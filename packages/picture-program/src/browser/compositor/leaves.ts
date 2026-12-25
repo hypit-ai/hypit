@@ -26,8 +26,7 @@ import { GPU_TEXTURE_USAGE, type GpuTexture, type GpuTextureView } from "../webg
 import { quantizeDensityScale } from "./frame-geometry.js";
 import { surfTarget, type GpuContext, type TextureLedgerHandle } from "./gpu-context.js";
 import {
-  computeSequentialFloorPf,
-  findBestCheckpointInRange,
+  createSequentialHistoryEngine,
   shouldSaveSequentialCheckpoint,
 } from "./sequential-history.js";
 import {
@@ -80,11 +79,6 @@ type TrackedUploadTextureEntry = UploadTextureEntry & {
   ledger: TextureLedgerHandle;
 };
 
-type CheckpointEntry = {
-  readonly progFrame: number;
-  readonly snapshot: unknown;
-};
-
 export type EvaluatedPathMaskState = {
   readonly shapes: readonly {
     readonly path: PicturePath;
@@ -103,6 +97,7 @@ export type LeafRenderer = {
     targetPf: number,
     prerollFrames: number,
     clipOriginPf: number,
+    overrideSig?: string,
   ): number;
   renderCanvasLeaf(
     nodeId: string,
@@ -112,6 +107,8 @@ export type LeafRenderer = {
     signal: AbortSignal | undefined,
     resolvedInputs: Map<string, CanvasImageSource> | null,
     resolveInputsForInstant?: (stepInstant: SampleInstant) => Promise<Map<string, CanvasImageSource> | null>,
+    overrideSig?: string,
+    inputContentSig?: string,
   ): Promise<CompositorSurface | null>;
   evalPathMaskState(node: PathMaskNode, instant: SampleInstant): EvaluatedPathMaskState;
   rasterizePathMask(
@@ -157,8 +154,12 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
   const pathMaskFinalTextures = new Map<string, TrackedUploadTextureEntry>();
   const pathMaskShapeKeyCache = new WeakMap<PathMaskNode, string>();
   const spriteAtlasCache = new Map<string, SpriteAtlasBuilt>();
-  const canvasCheckpoints = new Map<string, CheckpointEntry[]>();
-  const maxCheckpointsPerNode = 64;
+  const sequentialHistory = createSequentialHistoryEngine<unknown>({
+    semantics: "pre-step",
+    maxCheckpointsPerNode: 64,
+    preserveOriginCheckpoint: true,
+    maxCheckpointDistance: 600,
+  });
   let pathMaskCanvasA: OffscreenCanvas | null = null;
   let pathMaskCanvasB: OffscreenCanvas | null = null;
 
@@ -190,62 +191,33 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     try { return structuredClone(value); } catch { return value; }
   }
 
-  function findNearestCheckpoint(cpKey: string, targetProgFrame: number): CheckpointEntry | null {
-    const list = canvasCheckpoints.get(cpKey);
-    if (!list || list.length === 0) return null;
-    return findBestCheckpointInRange(list, 0, targetProgFrame, true);
-  }
-
   function planPrerollStart(
     nodeId: string,
     targetPf: number,
     prerollFrames: number,
     clipOriginPf: number,
+    overrideSig?: string,
   ): number {
     const leaf = host.getRendersById().get(nodeId);
-    if (leaf?.lastProgFrame !== undefined && targetPf === leaf.lastProgFrame + 1) {
-      return targetPf;
-    }
-    if (leaf?.lastProgFrame === targetPf) {
-      const compNode = host.getState().document.compositor?.nodes[nodeId];
-      const hasInputs = compNode?.kind === "canvas-leaf"
-        && compNode.inputs !== undefined
-        && Object.keys(compNode.inputs).length > 0;
-      if (!hasInputs && canvasTextures.has(nodeId)) {
-        return targetPf;
-      }
-    }
     const canCheckpoint = typeof leaf?.captureState === "function" && typeof leaf?.restoreState === "function";
-    if (canCheckpoint) {
-      const restored = findNearestCheckpoint(nodeId, targetPf);
-      if (restored !== null && restored.progFrame >= clipOriginPf && targetPf - restored.progFrame <= 600) {
-        return restored.progFrame;
-      }
-    }
-    return computeSequentialFloorPf(targetPf, prerollFrames, clipOriginPf);
+    const compNode = host.getState().document.compositor?.nodes[nodeId];
+    const hasInputs = compNode?.kind === "canvas-leaf"
+      && compNode.inputs !== undefined
+      && Object.keys(compNode.inputs).length > 0;
+    return sequentialHistory.planPrerollStart({
+      nodeId,
+      targetPf,
+      prerollFrames,
+      clipOriginPf,
+      ...(overrideSig === undefined ? {} : { overrideSig }),
+      hasCachedSameFrameOutput: !hasInputs && canvasTextures.has(nodeId),
+      canUseCheckpoints: canCheckpoint,
+    });
   }
 
   function saveCheckpoint(cpKey: string, progFrame: number, snapshot: unknown): void {
     if (snapshot === undefined) return;
-    let list = canvasCheckpoints.get(cpKey);
-    if (!list) {
-      list = [];
-      canvasCheckpoints.set(cpKey, list);
-    }
-    const cloned = cloneCheckpointSnapshot(snapshot);
-    const existing = list.findIndex(item => item.progFrame === progFrame);
-    if (existing >= 0) {
-      list[existing] = { progFrame, snapshot: cloned };
-      return;
-    }
-    list.push({ progFrame, snapshot: cloned });
-    if (list.length > maxCheckpointsPerNode) {
-      list.sort((a, b) => a.progFrame - b.progFrame);
-      while (list.length > maxCheckpointsPerNode) {
-        const dropIdx = list.length > 2 ? 1 : 0;
-        list.splice(dropIdx, 1);
-      }
-    }
+    sequentialHistory.saveCheckpoint(cpKey, progFrame, cloneCheckpointSnapshot(snapshot));
   }
 
   function resolveLeafExactTime(leaf: RuntimeVisualEntry, instant: SampleInstant): ExactTemporalValue {
@@ -486,6 +458,8 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     signal: AbortSignal | undefined,
     resolvedInputs: Map<string, CanvasImageSource> | null,
     resolveInputsForInstant?: (stepInstant: SampleInstant) => Promise<Map<string, CanvasImageSource> | null>,
+    overrideSig = "",
+    inputContentSig = "",
   ): Promise<CompositorSurface | null> {
     const leaf = host.getRendersById().get(nodeId);
     const cached = canvasTextures.get(nodeId);
@@ -580,14 +554,39 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     const cacheKey = isStatic && !hasLiveInputs && !hasAnimParams
       ? ("static|" + pw + "x" + ph + "|" + fontKey)
       : ((hasAnimParams ? ("pf=" + instant.key + "|") : "") + timeKey + "|" + pw + "x" + ph + "|" + fontKey);
-    if (!hasLiveInputs && cached && cached.key === cacheKey && (
-      isStatic
-      || temporal.mode === "pure"
-      || (temporal.mode === "sequential" && leaf.lastProgFrame === targetPf)
-    )) {
+    const leafToken = hasLiveInputs ? ("leaf:" + nodeId + ":" + cacheKey + "|in=" + inputContentSig + "@" + instant.key) : ("leaf:" + nodeId + ":" + cacheKey);
+    if (!hasLiveInputs && cached && cached.key === cacheKey && (isStatic || temporal.mode === "pure")) {
       cached.ledger.touch();
       gpu.textureLedger.pinForFrame(cached.ledger);
-      return { tex: cached.tex, view: cached.view, width: pw, height: ph, region, pooled: false, contentToken: "leaf:" + nodeId + ":" + cacheKey };
+      return { tex: cached.tex, view: cached.view, width: pw, height: ph, region, pooled: false, contentToken: leafToken };
+    }
+    const seqHistoryKey = `${pw}x${ph}|${fontKey}|${overrideSig}`;
+    const seqSameFrameSig = hasLiveInputs ? inputContentSig : cacheKey;
+    const seqDensityKey = Math.round(effectiveDensity * 1000);
+    let seqPlan: ReturnType<typeof sequentialHistory.planExecution> | null = null;
+    if (temporal.mode === "sequential") {
+      const clipOriginPf = resolveSpanOriginProgFrame(state.document.spans[nodeId], targetPf);
+      const prerollFrames = canvasSequentialPrerollFrames(temporal, state.frameRate);
+      const canCheckpoint = typeof leaf.captureState === "function" && typeof leaf.restoreState === "function";
+      const hasCachedOutput = Boolean(cached && cached.width === pw && cached.height === ph && cached.key === cacheKey);
+      seqPlan = sequentialHistory.planExecution({
+        nodeId,
+        targetPf,
+        prerollFrames,
+        clipOriginPf,
+        historyKey: seqHistoryKey,
+        overrideSig,
+        densityKey: seqDensityKey,
+        sameFrameSig: seqSameFrameSig,
+        hasCachedSameFrameOutput: hasCachedOutput,
+        canUseCheckpoints: canCheckpoint,
+        canContinueState: leaf.lastProgFrame !== undefined && leaf.lastProgFrame === sequentialHistory.getState(nodeId)?.lastProgFrame,
+      });
+      if (seqPlan.kind === "same-frame" && cached) {
+        cached.ledger.touch();
+        gpu.textureLedger.pinForFrame(cached.ledger);
+        return { tex: cached.tex, view: cached.view, width: pw, height: ph, region, pooled: false, contentToken: leafToken };
+      }
     }
     const c = leaf.canvas;
     if (c.width !== pw) c.width = pw;
@@ -604,11 +603,9 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
           leaf.seek?.(frozenTime);
         }
         renderResult = leaf.render(frozenTime, effectiveDensity, renderCtx);
-      } else if (temporal.mode === "sequential") {
+      } else if (temporal.mode === "sequential" && seqPlan !== null) {
         const clipOriginPf = resolveSpanOriginProgFrame(state.document.spans[nodeId], targetPf);
-        const isSequentialAdvance = leaf.lastProgFrame !== undefined && targetPf === leaf.lastProgFrame + 1;
-        const needsPreroll = !isSequentialAdvance;
-        let fullHistoryValid = !needsPreroll ? (leaf.lastFullHistoryValid === true) : false;
+        let fullHistoryValid = seqPlan.kind === "same-frame" ? true : seqPlan.fullHistoryValid;
         const runPrerollStep = async (stepPf: number, saveCp: boolean): Promise<void> => {
           signal?.throwIfAborted();
           const stepInstant = makeSampleInstant(rational(BigInt(stepPf)), clock);
@@ -623,30 +620,33 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
           }
           leaf.render!(stepFrozenTime, effectiveDensity, makeRenderCtx(effectiveDensity, stepInstant, stepInputs));
         };
-        if (needsPreroll) {
-          const restored = canCheckpoint ? findNearestCheckpoint(cpKey, targetPf) : null;
-          if (restored !== null && restored.progFrame >= clipOriginPf && targetPf - restored.progFrame <= 600) {
-            fullHistoryValid = true;
-            leaf.restoreState!(cloneCheckpointSnapshot(restored.snapshot));
-            for (let stepPf = restored.progFrame; stepPf < targetPf; stepPf++) {
-              const shouldSave = stepPf > restored.progFrame
-                && shouldSaveSequentialCheckpoint(stepPf, clipOriginPf, cpInterval, fullHistoryValid);
-              await runPrerollStep(stepPf, shouldSave);
-            }
-          } else {
-            const prerollFrames = canvasSequentialPrerollFrames(temporal, state.frameRate);
-            const startPf = computeSequentialFloorPf(targetPf, prerollFrames, clipOriginPf);
-            fullHistoryValid = startPf === clipOriginPf;
-            const startInstant = makeSampleInstant(rational(BigInt(startPf)), clock);
-            const startRawTime = resolveLeafExactTime(leaf, startInstant);
-            const startFrozenTime = host.readTime({ ticks: startRawTime.ticks, timeBase: { ...startRawTime.timeBase } });
-            leaf.activeInstant = startInstant;
-            leaf.seek?.(startFrozenTime);
-            for (let stepPf = startPf; stepPf < targetPf; stepPf++) {
-              const shouldSave = canCheckpoint
-                && shouldSaveSequentialCheckpoint(stepPf, clipOriginPf, cpInterval, fullHistoryValid);
-              await runPrerollStep(stepPf, shouldSave);
-            }
+        if (seqPlan.kind === "continue") {
+          for (let stepPf = seqPlan.startPf; stepPf < targetPf; stepPf++) {
+            const shouldSave = canCheckpoint
+              && shouldSaveSequentialCheckpoint(stepPf, clipOriginPf, cpInterval, fullHistoryValid);
+            await runPrerollStep(stepPf, shouldSave);
+          }
+        } else if (seqPlan.kind === "restore-checkpoint") {
+          const restored = seqPlan.checkpoint;
+          leaf.restoreState!(cloneCheckpointSnapshot(restored.payload));
+          sequentialHistory.markRestored(nodeId, restored.progFrame, clipOriginPf);
+          for (let stepPf = restored.progFrame; stepPf < targetPf; stepPf++) {
+            const shouldSave = stepPf > restored.progFrame
+              && shouldSaveSequentialCheckpoint(stepPf, clipOriginPf, cpInterval, fullHistoryValid);
+            await runPrerollStep(stepPf, shouldSave);
+          }
+        } else if (seqPlan.kind === "cold-start") {
+          const startPf = seqPlan.startPf;
+          const startInstant = makeSampleInstant(rational(BigInt(startPf)), clock);
+          const startRawTime = resolveLeafExactTime(leaf, startInstant);
+          const startFrozenTime = host.readTime({ ticks: startRawTime.ticks, timeBase: { ...startRawTime.timeBase } });
+          leaf.activeInstant = startInstant;
+          leaf.seek?.(startFrozenTime);
+          sequentialHistory.markColdStart(nodeId, startPf, clipOriginPf);
+          for (let stepPf = startPf; stepPf < targetPf; stepPf++) {
+            const shouldSave = canCheckpoint
+              && shouldSaveSequentialCheckpoint(stepPf, clipOriginPf, cpInterval, fullHistoryValid);
+            await runPrerollStep(stepPf, shouldSave);
           }
         }
         leaf.currentInputs = resolvedInputs ?? null;
@@ -658,6 +658,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
         renderResult = leaf.render(frozenTime, effectiveDensity, renderCtx);
         leaf.lastProgFrame = targetPf;
         leaf.lastFullHistoryValid = fullHistoryValid;
+        sequentialHistory.commitFrame(nodeId, targetPf, fullHistoryValid, seqSameFrameSig);
       } else {
         renderResult = leaf.render(frozenTime, effectiveDensity, renderCtx);
       }
@@ -665,6 +666,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
       if (temporal.mode === "sequential") {
         delete leaf.lastProgFrame;
         leaf.lastFullHistoryValid = false;
+        sequentialHistory.markDirty(nodeId);
       }
       throw host.formatComponentError(leaf, "render", err, pf);
     } finally {
@@ -675,7 +677,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
       cached.key = cacheKey;
       cached.ledger.touch();
       gpu.textureLedger.pinForFrame(cached.ledger);
-      return { tex: cached.tex, view: cached.view, width: pw, height: ph, region, pooled: false, contentToken: "leaf:" + nodeId + ":" + cacheKey };
+      return { tex: cached.tex, view: cached.view, width: pw, height: ph, region, pooled: false, contentToken: leafToken };
     }
     let entry = cached;
     if (!entry || entry.width !== pw || entry.height !== ph) {
@@ -695,7 +697,6 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     canvasTextures.set(nodeId, entry);
     gpu.textureLedger.pinForFrame(entry.ledger);
     gpu.textureLedger.enforceBudget(entry.ledger);
-    const leafToken = hasLiveInputs ? ("leaf:" + nodeId + ":" + cacheKey + "|in@" + instant.key) : ("leaf:" + nodeId + ":" + cacheKey);
     return { tex: entry.tex, view: entry.view, width: pw, height: ph, region, pooled: false, contentToken: leafToken };
   }
 
@@ -1003,7 +1004,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
       deleteCanvasTexture(nodeId);
       deletePathMaskTexture(nodeId);
       deletePathMaskFinalTexture(nodeId);
-      if (!preserveCheckpoints) canvasCheckpoints.delete(nodeId);
+      sequentialHistory.invalidateNode(nodeId, { preserveCheckpoints });
     },
     clearCachedTextures(): void {
       for (const id of [...spriteAtlasCache.keys()]) deleteSpriteAtlas(id);
@@ -1016,16 +1017,14 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
       for (const id of [...canvasTextures.keys()]) deleteCanvasTexture(id);
       for (const id of [...pathMaskTextures.keys()]) deletePathMaskTexture(id);
       for (const id of [...pathMaskFinalTextures.keys()]) deletePathMaskFinalTexture(id);
-      canvasCheckpoints.clear();
+      sequentialHistory.clearAll();
     },
     pruneLive(liveNodeIds: ReadonlySet<string>): void {
       for (const id of [...spriteAtlasCache.keys()]) if (!liveNodeIds.has(id)) deleteSpriteAtlas(id);
       for (const id of [...canvasTextures.keys()]) if (!liveNodeIds.has(id)) deleteCanvasTexture(id);
       for (const id of [...pathMaskTextures.keys()]) if (!liveNodeIds.has(id)) deletePathMaskTexture(id);
       for (const id of [...pathMaskFinalTextures.keys()]) if (!liveNodeIds.has(id)) deletePathMaskFinalTexture(id);
-      for (const key of [...canvasCheckpoints.keys()]) {
-        if (!liveNodeIds.has(key)) canvasCheckpoints.delete(key);
-      }
+      sequentialHistory.pruneLive(liveNodeIds);
     },
     dispose(): void {
       for (const entry of spriteAtlasCache.values()) { entry.ledger.remove(); for (const page of entry.pages) { try { page.tex.destroy(); } catch {} } }
@@ -1036,9 +1035,9 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
       canvasTextures.clear();
       pathMaskTextures.clear();
       pathMaskFinalTextures.clear();
+      sequentialHistory.dispose();
       pathMaskCanvasA = null;
       pathMaskCanvasB = null;
-      canvasCheckpoints.clear();
     },
   };
 }

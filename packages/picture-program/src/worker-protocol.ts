@@ -18,6 +18,23 @@ export type PictureWorkerPresentOptions = {
   readonly sourceRenditions?: Readonly<Record<string, PictureProgramVideoSourceOverride>>;
 };
 
+/** Mutually exclusive destination for `encoded-h264` export output. */
+export type PictureWorkerEncodedH264Destination =
+  | {
+      readonly kind: "upload";
+      /** HTTP upload endpoint for streaming Annex-B chunks to Host. */
+      readonly uploadChunkUrl: string;
+    }
+  | {
+      readonly kind: "opfs";
+      /** Write a faststart BT.709 MP4 directly into browser OPFS under this key with zero video upload. */
+      readonly opfsKey: string;
+    }
+  | {
+      /** Return the muxed faststart BT.709 MP4 inline as a transferable ArrayBuffer (for client local-download). */
+      readonly kind: "inline";
+    };
+
 export type PictureWorkerExportRequest =
   | {
       readonly sink: "encoded-h264";
@@ -28,12 +45,7 @@ export type PictureWorkerExportRequest =
       readonly frameRate: PictureFrameRate;
       readonly bitrate: number;
       readonly gopFrames: number;
-      /** HTTP upload endpoint for streaming Annex-B chunks to Host (omit when writing directly to OPFS or inline MP4). */
-      readonly uploadChunkUrl?: string;
-      /** Write a faststart BT.709 MP4 directly into browser OPFS under this key with zero video upload. */
-      readonly opfsKey?: string;
-      /** Return the muxed faststart BT.709 MP4 inline as a transferable ArrayBuffer (for client local-download). */
-      readonly returnInlineMp4?: boolean;
+      readonly destination: PictureWorkerEncodedH264Destination;
       readonly progressUrl?: string;
       /** Optional pacing profile: `"background"` yields GPU queue depth to 1 and honors worker `setPaused` gates. */
       readonly pacing?: "background";

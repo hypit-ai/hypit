@@ -42,7 +42,6 @@ import {
   createDeviceLostError,
   createPictureCompositor,
   type CompositorHostDeps,
-  type CompositorNodeOverride,
   type CompositorPolicy,
   type LutTableEntry,
   type PictureCompositor,
@@ -822,8 +821,8 @@ function createPictureRuntime(input: {
     if (!comp || !comp.nodes || !comp.root) return EMPTY_FOOTPRINT;
     const cap = computeMotionBlurSamplesCap(options);
     const liveComp = getCurrentCompositor();
-    const policy = options?.nodeOverrides?.length
-      ? { nodeOverrides: options.nodeOverrides as readonly CompositorNodeOverride[] }
+    const policy: CompositorPolicy | null = options?.nodeOverrides?.length
+      ? { nodeOverrides: options.nodeOverrides }
       : null;
     const density = gpuDevice.getEffectiveDensity(options?.density ?? 1);
     return collectFrameTemporalFootprint({
@@ -841,7 +840,7 @@ function createPictureRuntime(input: {
             getFeedbackPrerollStart: (nodeId, targetPf, prerollFrames, clipOriginPf) =>
               liveComp.getFeedbackPrerollStart(nodeId, targetPf, prerollFrames, clipOriginPf, policy, density),
             getCanvasLeafPrerollStart: (nodeId, targetPf, prerollFrames, clipOriginPf) =>
-              liveComp.getCanvasLeafPrerollStart(nodeId, targetPf, prerollFrames, clipOriginPf),
+              liveComp.getCanvasLeafPrerollStart(nodeId, targetPf, prerollFrames, clipOriginPf, policy),
           }
         : {}),
     });
@@ -2124,47 +2123,74 @@ function createPictureRuntime(input: {
     checkVisual();
   }
 
-  async function presentFrame(
-    frame: number,
-    options: PictureWorkerPresentOptions | undefined,
-    signal: AbortSignal,
-    playing: boolean,
-  ): Promise<RenderFrameResult> {
-    assertFrame(frame);
-    if (fontsDirty) await ensureFontsReady(signal);
-    signal.throwIfAborted();
-    const footprint = collectFrameFootprint(frame, options);
+  type PreparedFrameAssets = {
+    readonly values: AcquiredVideoSample[];
+    readonly dagUseCounts: ReadonlyMap<string, number>;
+    readonly release: () => void;
+  };
+
+  /**
+   * Unified per-frame asset preparation shared by interactive presentation (`presentFrame`)
+   * and offline capture/export (`prepareFrameForCapture`): fonts, temporal footprint, active
+   * canvas readiness, concurrent image + video decoding (or capture prefetch hit + L2 promote),
+   * and final visual error check.
+   */
+  async function prepareFrameAssets(params: {
+    readonly frame: number;
+    readonly signal: AbortSignal;
+    readonly options: PictureWorkerPresentOptions | undefined;
+    readonly footprint: FrameTemporalFootprint;
+    readonly decodeMode: WebCodecsDecodeMode;
+    readonly isInteractiveOverride: boolean;
+    readonly useCapturePrefetch: boolean;
+    readonly waitCanvasBeforeVideo: boolean;
+    readonly warmPlaybackDecoder: boolean;
+  }): Promise<PreparedFrameAssets> {
+    const {
+      frame,
+      signal,
+      options,
+      footprint,
+      decodeMode,
+      isInteractiveOverride,
+      useCapturePrefetch,
+      waitCanvasBeforeVideo,
+      warmPlaybackDecoder,
+    } = params;
     const activeEntries = activeRenders(frame, footprint.activeCanvasIds);
     checkActiveEntries(activeEntries);
     const pendingCanvas = activeEntries.filter(entry => !entry.ready);
-    if (playing && pendingCanvas.length > 0) {
-      checkVisual();
-      warmDecoder(frame, options);
-      return { hit: "hold", provisional: true, presented: false };
+    if (waitCanvasBeforeVideo && pendingCanvas.length > 0) {
+      await waitForFrame(Promise.all(pendingCanvas.map(entry => entry.readyPromise)), signal);
+      signal.throwIfAborted();
+      checkActiveEntries(activeEntries);
     }
-    const nodeOverrides = options?.nodeOverrides as readonly CompositorNodeOverride[] | undefined;
-    const density = gpuDevice.getEffectiveDensity(options?.density ?? 1);
-    const comp = (await gpuDevice.ensureReady(signal)) as PictureCompositor;
-    const framePolicy: CompositorPolicy | null = nodeOverrides?.length
-      ? { nodeOverrides, motionBlurSamplesCap: PICTURE_MOTION_BLUR_SAMPLES.draft, ...(playing ? { holdOnProvisional: true } : {}) }
-      : options?.draft || (options?.policyMode === "realtime" && density < 1)
-        ? { motionBlurSamplesCap: PICTURE_MOTION_BLUR_SAMPLES.draft, ...(playing ? { holdOnProvisional: true } : {}) }
-        : playing ? { holdOnProvisional: true } : null;
+
+    const prepared: AcquiredVideoSample[] = [];
+    const releaseAll = (): void => releaseVideoBatch({ values: prepared });
     try {
-      if (nodeOverrides?.length && interactiveFrame?.frame === frame && interactiveFrame.comp === comp) {
+      const imgWait = decodeImages(frame, signal, footprint.activeImageIds);
+      let fromPrefetch = false;
+      if (useCapturePrefetch && prefetchedCapture && prefetchedCapture.frame === frame) {
+        const hit = prefetchedCapture;
+        prefetchedCapture = null;
+        fromPrefetch = true;
+        const [imgRes, vidRes] = await Promise.allSettled([
+          imgWait ? waitForFrame(imgWait, signal) : Promise.resolve(),
+          waitForFrame(hit.promise, signal),
+        ]);
         signal.throwIfAborted();
-        return await comp.renderFrame(frame, signal, density, framePolicy, true, null, footprint.dagUseCounts);
-      }
-      releaseInteractiveFrame();
-      const prepared: AcquiredVideoSample[] = [];
-      try {
-        const imgWait = decodeImages(frame, signal, footprint.activeImageIds);
+        if (vidRes.status === "fulfilled") {
+          for (const value of vidRes.value.values) prepared.push(value);
+        }
+        if (imgRes.status === "rejected") throw imgRes.reason;
+        if (vidRes.status === "rejected") throw vidRes.reason;
+      } else {
+        if (useCapturePrefetch && prefetchedCapture) clearCapturePrefetch();
         const tasks: Promise<unknown>[] = [];
-        if (imgWait) tasks.push(imgWait);
+        if (imgWait) tasks.push(useCapturePrefetch ? waitForFrame(imgWait, signal) : imgWait);
         const queriesBySource = footprint.videosBySource;
         const urlCounts = countActiveVideoUrls(queriesBySource, options);
-        const decodeMode: WebCodecsDecodeMode = playing ? "sequential" : "scrub";
-        const isInteractiveOverride = Boolean(nodeOverrides?.length);
         for (const entry of videos) {
           const qList = queriesBySource.get(entry.id);
           if (!qList || qList.length === 0) {
@@ -2190,16 +2216,71 @@ function createPictureRuntime(input: {
           const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
           if (failed) throw failed.reason;
         }
-        applyVideoBatch(prepared);
-        if (!playing && pendingCanvas.length > 0) {
-          await waitForFrame(Promise.all(pendingCanvas.map(entry => entry.readyPromise)), signal);
-          signal.throwIfAborted();
-        }
-        checkActiveEntries(activeEntries);
-        warmDecoder(frame, options);
-        if (fontsDirty) await ensureFontsReady(signal);
+      }
+
+      if (fromPrefetch && prepared.length > 0) {
+        promoteBatchToL2(prepared);
+      }
+      applyVideoBatch(prepared);
+      if (!waitCanvasBeforeVideo && pendingCanvas.length > 0) {
+        await waitForFrame(Promise.all(pendingCanvas.map(entry => entry.readyPromise)), signal);
         signal.throwIfAborted();
-        checkVisual();
+      }
+      checkActiveEntries(activeEntries);
+      if (warmPlaybackDecoder) warmDecoder(frame, options);
+      if (fontsDirty) await ensureFontsReady(signal);
+      signal.throwIfAborted();
+      checkVisual();
+      return { values: prepared, dagUseCounts: footprint.dagUseCounts, release: releaseAll };
+    } catch (error) {
+      releaseAll();
+      throw error;
+    }
+  }
+
+  async function presentFrame(
+    frame: number,
+    options: PictureWorkerPresentOptions | undefined,
+    signal: AbortSignal,
+    playing: boolean,
+  ): Promise<RenderFrameResult> {
+    assertFrame(frame);
+    if (fontsDirty) await ensureFontsReady(signal);
+    signal.throwIfAborted();
+    const footprint = collectFrameFootprint(frame, options);
+    const activeEntries = activeRenders(frame, footprint.activeCanvasIds);
+    checkActiveEntries(activeEntries);
+    if (playing && activeEntries.some(entry => !entry.ready)) {
+      checkVisual();
+      warmDecoder(frame, options);
+      return { hit: "hold", provisional: true, presented: false };
+    }
+    const nodeOverrides = options?.nodeOverrides;
+    const density = gpuDevice.getEffectiveDensity(options?.density ?? 1);
+    const comp = (await gpuDevice.ensureReady(signal)) as PictureCompositor;
+    const framePolicy: CompositorPolicy | null = nodeOverrides?.length
+      ? { nodeOverrides, motionBlurSamplesCap: PICTURE_MOTION_BLUR_SAMPLES.draft, ...(playing ? { holdOnProvisional: true } : {}) }
+      : options?.draft || (options?.policyMode === "realtime" && density < 1)
+        ? { motionBlurSamplesCap: PICTURE_MOTION_BLUR_SAMPLES.draft, ...(playing ? { holdOnProvisional: true } : {}) }
+        : playing ? { holdOnProvisional: true } : null;
+    try {
+      if (nodeOverrides?.length && interactiveFrame?.frame === frame && interactiveFrame.comp === comp) {
+        signal.throwIfAborted();
+        return await comp.renderFrame(frame, signal, density, framePolicy, true, null, footprint.dagUseCounts);
+      }
+      releaseInteractiveFrame();
+      const assets = await prepareFrameAssets({
+        frame,
+        signal,
+        options,
+        footprint,
+        decodeMode: playing ? "sequential" : "scrub",
+        isInteractiveOverride: Boolean(nodeOverrides?.length),
+        useCapturePrefetch: false,
+        waitCanvasBeforeVideo: false,
+        warmPlaybackDecoder: true,
+      });
+      try {
         const rendered = await comp.renderFrame(
           frame,
           signal,
@@ -2207,14 +2288,14 @@ function createPictureRuntime(input: {
           framePolicy,
           true,
           null,
-          footprint.dagUseCounts,
+          assets.dagUseCounts,
         );
         if (nodeOverrides?.length && !signal.aborted && comp === gpuDevice.getCurrentCompositor()) {
-          interactiveFrame = { frame, comp, values: prepared };
+          interactiveFrame = { frame, comp, values: assets.values };
         }
         return rendered;
       } finally {
-        if (interactiveFrame?.values !== prepared) releaseVideoBatch({ values: prepared });
+        if (interactiveFrame?.values !== assets.values) assets.release();
       }
     } catch (error) {
       releaseInteractiveFrame();
@@ -2533,44 +2614,21 @@ function createPictureRuntime(input: {
     signal: AbortSignal,
   ): Promise<{ readonly release: () => void; readonly dagUseCounts: ReadonlyMap<string, number> }> {
     signal.throwIfAborted();
-    const footprint = collectFrameFootprint(frame, undefined);
-    const preImg = decodeImages(frame, signal, footprint.activeImageIds);
-    if (preImg) await waitForFrame(preImg, signal);
     if (fontsDirty) await ensureFontsReady(signal);
     signal.throwIfAborted();
-    const activeEntries = activeRenders(frame, footprint.activeCanvasIds);
-    checkActiveEntries(activeEntries);
-    const pendingCanvas = activeEntries.filter(entry => !entry.ready);
-    if (pendingCanvas.length > 0) await waitForFrame(Promise.all(pendingCanvas.map(entry => entry.readyPromise)), signal);
-    signal.throwIfAborted();
-    checkActiveEntries(activeEntries);
-    let videoPromise: Promise<{ readonly values: AcquiredVideoSample[] }>;
-    let fromPrefetch = false;
-    if (prefetchedCapture && prefetchedCapture.frame === frame) {
-      const hit = prefetchedCapture;
-      prefetchedCapture = null;
-      fromPrefetch = true;
-      videoPromise = waitForFrame(hit.promise, signal);
-    } else {
-      if (prefetchedCapture) clearCapturePrefetch();
-      videoPromise = decodeVideosBatch(frame, signal, true, footprint.videosBySource);
-    }
-    const batch = await videoPromise;
-    const releaseAll = (): void => releaseVideoBatch(batch);
-    try {
-      signal.throwIfAborted();
-      if (fromPrefetch && batch.values.length > 0) {
-        promoteBatchToL2(batch.values);
-      }
-      applyVideoBatch(batch.values);
-      if (fontsDirty) await ensureFontsReady(signal);
-      signal.throwIfAborted();
-      checkVisual();
-      return { release: releaseAll, dagUseCounts: footprint.dagUseCounts };
-    } catch (error) {
-      releaseAll();
-      throw error;
-    }
+    const footprint = collectFrameFootprint(frame, undefined);
+    const assets = await prepareFrameAssets({
+      frame,
+      signal,
+      options: undefined,
+      footprint,
+      decodeMode: captureSequentialMode ? "sequential" : "scrub",
+      isInteractiveOverride: false,
+      useCapturePrefetch: true,
+      waitCanvasBeforeVideo: true,
+      warmPlaybackDecoder: false,
+    });
+    return { release: assets.release, dagUseCounts: assets.dagUseCounts };
   }
 
   async function renderCompositorFrameForCapture(

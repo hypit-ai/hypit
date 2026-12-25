@@ -325,26 +325,43 @@ export function createProgrammeWorkerHost(input: {
               entry.transform[12]!, entry.transform[13]!, entry.transform[14]!, entry.transform[15]!,
             ];
           }
+          const explicitOpacity = entry.opacity !== undefined && Number.isFinite(entry.opacity)
+            ? Math.max(0, Math.min(1, entry.opacity))
+            : undefined;
+          const mergeOpacityIntoPose = explicitOpacity !== undefined && binding.opacityNode === binding.position;
+          const poseOpacity = entry.culled
+            ? 0
+            : mergeOpacityIntoPose
+              ? explicitOpacity
+              : binding.positionKind === "spatial"
+                ? 1
+                : undefined;
           if (binding.positionKind === "spatial") {
-            const restoredOpacity = !entry.culled && entry.opacity === undefined && binding.baseOpacity !== undefined
-              ? binding.baseOpacity
-              : undefined;
             changes.push({
               node: binding.position,
               kind: "spatial",
               transform: poseMatrix,
-              ...(entry.culled ? { opacity: 0 } : restoredOpacity !== undefined ? { opacity: restoredOpacity } : {}),
+              ...(poseOpacity === undefined ? {} : { opacity: poseOpacity }),
             });
           } else {
             changes.push({
               node: binding.position,
               kind: "remap",
               matrix: poseMatrix,
-              ...(entry.culled ? { opacity: 0 } : {}),
+              ...(poseOpacity === undefined ? {} : { opacity: poseOpacity }),
             });
           }
-        }
-        if (entry.opacity !== undefined && Number.isFinite(entry.opacity)) {
+          if (explicitOpacity !== undefined && !mergeOpacityIntoPose) {
+            const op = entry.culled ? 0 : explicitOpacity;
+            if (binding.opacityKind === "box") {
+              changes.push({ node: binding.opacityNode, kind: "box", opacity: op });
+            } else if (binding.opacityKind === "spatial") {
+              changes.push({ node: binding.opacityNode, kind: "spatial", opacity: op });
+            } else {
+              changes.push({ node: binding.opacityNode, kind: "remap", opacity: op });
+            }
+          }
+        } else if (entry.opacity !== undefined && Number.isFinite(entry.opacity)) {
           const op = entry.culled ? 0 : Math.max(0, Math.min(1, entry.opacity));
           if (binding.opacityKind === "box") {
             changes.push({ node: binding.opacityNode, kind: "box", opacity: op });

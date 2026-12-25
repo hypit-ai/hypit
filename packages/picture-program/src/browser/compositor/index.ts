@@ -25,7 +25,6 @@ export type {
   BakeVideoFrameInput,
   CachedVideoFrameHandle,
   CompositorHostDeps,
-  CompositorNodeOverride,
   CompositorPolicy,
   LutTableEntry,
   PictureCompositor,
@@ -119,8 +118,12 @@ export async function createPictureCompositor(
       const { densityKey } = computeRootOutputDimensions(state.canvas.width, state.canvas.height, outputDensity ?? 1);
       return shaderFeedback.planPrerollStart(nodeId, targetFrame, prerollFrames, clipOriginFrame, overrideSig, densityKey);
     },
-    getCanvasLeafPrerollStart: (nodeId, targetFrame, prerollFrames, clipOriginFrame) =>
-      leaves.planPrerollStart(nodeId, targetFrame, prerollFrames, clipOriginFrame),
+    getCanvasLeafPrerollStart: (nodeId, targetFrame, prerollFrames, clipOriginFrame, policy) => {
+      const compNodes = host.getState().document.compositor?.nodes;
+      const overridesByNode = indexOverridesByNode(policy?.nodeOverrides);
+      const overrideSig = compNodes ? computeSubtreeOverrideSig(nodeId, compNodes, overridesByNode) : "";
+      return leaves.planPrerollStart(nodeId, targetFrame, prerollFrames, clipOriginFrame, overrideSig);
+    },
     precompileShaders: async () => {
       await passes.precompileShaders();
       const doc = host.getState().document;

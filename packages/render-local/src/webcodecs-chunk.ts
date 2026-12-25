@@ -161,7 +161,7 @@ export async function encodeWebCodecsH264Chunk(
         frameRate: input.frameRate,
         bitrate,
         gopFrames,
-        opfsKey: input.opfsKey,
+        destination: { kind: "opfs", opfsKey: input.opfsKey },
         progressUrl: progressStream.progressUrl,
         ...(input.pacing === undefined ? {} : { pacing: input.pacing }),
       }, input.signal);
@@ -196,7 +196,7 @@ export async function encodeWebCodecsH264Chunk(
       frameRate: input.frameRate,
       bitrate,
       gopFrames,
-      uploadChunkUrl: stream.uploadChunkUrl,
+      destination: { kind: "upload", uploadChunkUrl: stream.uploadChunkUrl },
       progressUrl: stream.progressUrl,
       ...(input.pacing === undefined ? {} : { pacing: input.pacing }),
     }, input.signal);

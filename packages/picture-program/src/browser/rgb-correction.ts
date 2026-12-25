@@ -67,18 +67,35 @@ export function prepareCorrection(correction: PictureRgbCorrection | undefined):
   return prepared;
 }
 
-type TexEntry = { readonly tex: GpuTexture; readonly view: GpuTextureView };
+type TexEntry = {
+  readonly tex: GpuTexture;
+  readonly view: GpuTextureView;
+  readonly ledger?: { touch(): void; remove(): void } | undefined;
+};
+
+export type CorrectionTextureLedger = {
+  register(input: {
+    readonly bytes: number;
+    readonly pinned?: boolean;
+    readonly evict: () => void;
+  }): { touch(): void; remove(): void };
+  pinForFrame(handle: { touch(): void; remove(): void } | null | undefined): void;
+  enforceBudget(keepHandle?: { touch(): void; remove(): void }): void;
+};
 
 export function createCorrectionTextures(
   device: GpuDevice,
   destroyTexture: (tex: GpuTexture) => void,
+  ledger?: CorrectionTextureLedger,
 ): CorrectionTextureResolver {
+  const bytesPerTexel = (format: GpuTextureFormat): number => (format === "rgba32float" ? 16 : 4);
   const makeTex = (
     width: number,
     height: number,
     format: GpuTextureFormat,
     data: Float32Array | null,
     bytesPerRow: number,
+    evict?: () => void,
   ): TexEntry => {
     const tex = device.createTexture({
       size: [width, height, 1],
@@ -88,26 +105,32 @@ export function createCorrectionTextures(
     if (data) {
       device.queue.writeTexture({ texture: tex }, data, { bytesPerRow, rowsPerImage: height }, [width, height, 1]);
     }
-    return { tex, view: tex.createView() };
+    const handle = ledger && evict
+      ? ledger.register({ bytes: width * height * bytesPerTexel(format), evict })
+      : undefined;
+    if (handle) {
+      ledger!.pinForFrame(handle);
+      ledger!.enforceBudget(handle);
+    }
+    return { tex, view: tex.createView(), ledger: handle };
   };
 
   const emptyRows = makeTex(1, 1, "r32float", new Float32Array(1), 4);
   const emptyBoundary = makeTex(1, 1, "r32float", new Float32Array(1), 4);
   const emptyRanges = makeTex(2, 1, "rgba32float", new Float32Array(8), 32);
   let boundaryEntry: TexEntry | null = null;
-  const maxCachedCorrections = 64;
   const rowsCache = new Map<PreparedCorrection, TexEntry>();
   const rangeCache = new Map<PreparedCorrection, TexEntry>();
 
-  const touchEntry = (cache: Map<PreparedCorrection, TexEntry>, key: PreparedCorrection, entry: TexEntry): void => {
-    cache.delete(key);
-    cache.set(key, entry);
-    while (cache.size > maxCachedCorrections) {
-      const oldest = cache.keys().next().value;
-      if (oldest === undefined) break;
-      const evicted = cache.get(oldest);
-      cache.delete(oldest);
-      if (evicted) destroyTexture(evicted.tex);
+  const removeEntry = (entry: TexEntry): void => {
+    entry.ledger?.remove();
+    destroyTexture(entry.tex);
+  };
+
+  const touchEntry = (entry: TexEntry): void => {
+    if (entry.ledger) {
+      entry.ledger.touch();
+      ledger?.pinForFrame(entry.ledger);
     }
   };
 
@@ -133,10 +156,23 @@ export function createCorrectionTextures(
         const row = correction.curves[name];
         if (row) rows.set(row, index * pictureRgbCurveSamples);
       }
-      rowsEntry = makeTex(pictureRgbCurveSamples, pictureRgbCurveNames.length, "r32float", rows, pictureRgbCurveSamples * 4);
-      touchEntry(rowsCache, correction, rowsEntry);
+      rowsEntry = makeTex(
+        pictureRgbCurveSamples,
+        pictureRgbCurveNames.length,
+        "r32float",
+        rows,
+        pictureRgbCurveSamples * 4,
+        () => {
+          const cur = rowsCache.get(correction);
+          if (cur) {
+            rowsCache.delete(correction);
+            destroyTexture(cur.tex);
+          }
+        },
+      );
+      rowsCache.set(correction, rowsEntry);
     } else {
-      touchEntry(rowsCache, correction, rowsEntry);
+      touchEntry(rowsEntry);
     }
     if ((correction.useSaturationAxis || correction.vibrance) && !boundaryEntry) {
       boundaryEntry = makeTex(
@@ -145,14 +181,36 @@ export function createCorrectionTextures(
         "r32float",
         getSaturationBoundary(),
         oklabHueSamples * 4,
+        () => {
+          if (boundaryEntry) {
+            const cur = boundaryEntry;
+            boundaryEntry = null;
+            destroyTexture(cur.tex);
+          }
+        },
       );
+    } else if (boundaryEntry) {
+      touchEntry(boundaryEntry);
     }
     let rangeEntry = rangeCache.get(correction);
     if (correction.rangeCount > 0 && !rangeEntry) {
-      rangeEntry = makeTex(2, correction.rangeCount, "rgba32float", correction.packedRanges, 32);
-      touchEntry(rangeCache, correction, rangeEntry);
+      rangeEntry = makeTex(
+        2,
+        correction.rangeCount,
+        "rgba32float",
+        correction.packedRanges,
+        32,
+        () => {
+          const cur = rangeCache.get(correction);
+          if (cur) {
+            rangeCache.delete(correction);
+            destroyTexture(cur.tex);
+          }
+        },
+      );
+      rangeCache.set(correction, rangeEntry);
     } else if (rangeEntry) {
-      touchEntry(rangeCache, correction, rangeEntry);
+      touchEntry(rangeEntry);
     }
     return {
       useCorrection: 1,
@@ -168,19 +226,19 @@ export function createCorrectionTextures(
   }) as CorrectionTextureResolver;
 
   resolve.clear = (): void => {
-    for (const entry of rowsCache.values()) destroyTexture(entry.tex);
+    for (const entry of rowsCache.values()) removeEntry(entry);
     rowsCache.clear();
-    for (const entry of rangeCache.values()) destroyTexture(entry.tex);
+    for (const entry of rangeCache.values()) removeEntry(entry);
     rangeCache.clear();
   };
 
   resolve.dispose = (): void => {
     resolve.clear();
-    destroyTexture(emptyRows.tex);
-    destroyTexture(emptyBoundary.tex);
-    destroyTexture(emptyRanges.tex);
+    removeEntry(emptyRows);
+    removeEntry(emptyBoundary);
+    removeEntry(emptyRanges);
     if (boundaryEntry) {
-      destroyTexture(boundaryEntry.tex);
+      removeEntry(boundaryEntry);
       boundaryEntry = null;
     }
   };

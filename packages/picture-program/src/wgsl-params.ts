@@ -197,10 +197,9 @@ function parseWgslPositiveIntAttr(raw: string, attrName: string, label: string):
 
 /**
  * Parse an optional `struct Params { ... }` declaration from a WGSL fragment or compute pass
- * and compute exact WGSL uniform-address-space byte offsets (including explicit `@align` and `@size`).
+ * (already stripped of comments) and compute exact WGSL uniform-address-space byte offsets.
  */
-export function parseWgslParamsLayout(source: string, label = "WGSL shader"): WgslParamsLayout | null {
-  const stripped = stripWgslComments(source);
+function parseWgslParamsLayoutFromStripped(stripped: string, label: string): WgslParamsLayout | null {
   if (!/@(?:fragment|compute)\b/u.test(stripped)) {
     throw new Error(`${label} requires a WGSL @fragment or @compute entry point.`);
   }
@@ -273,9 +272,23 @@ export function parseWgslParamsLayout(source: string, label = "WGSL shader"): Wg
 }
 
 /**
+ * Parse an optional `struct Params { ... }` declaration from a WGSL fragment or compute pass
+ * and compute exact WGSL uniform-address-space byte offsets (including explicit `@align` and `@size`).
+ */
+export function parseWgslParamsLayout(source: string, label = "WGSL shader"): WgslParamsLayout | null {
+  return parseWgslParamsLayoutFromStripped(stripWgslComments(source), label);
+}
+
+export type WgslFragmentPassValidation = {
+  readonly layout: WgslParamsLayout | null;
+  readonly usesTimeUniforms: boolean;
+};
+
+/**
  * Validate structural WGSL fragment-pass contracts that can be verified at compile time
  * before WebGPU/Dawn compilation (entry point `main`, reserved header collisions, binding names,
- * upstream source resolution, baseline WebGPU limits, and `struct Params` layout).
+ * upstream source resolution, baseline WebGPU limits, `struct Params` layout, and time-uniform usage)
+ * in a single comment-strip pass.
  */
 export function validateWgslFragmentPass(
   source: string,
@@ -283,7 +296,7 @@ export function validateWgslFragmentPass(
   availableInputs?: ReadonlySet<string>,
   label = "WGSL shader",
   passSamplers?: Readonly<Record<string, unknown>>,
-): WgslParamsLayout | null {
+): WgslFragmentPassValidation {
   if (hasUnclosedWgslBlockComment(source)) {
     throw createFatalGpuRenderError(`${label} contains an unclosed WGSL /* block comment.`);
   }
@@ -310,7 +323,7 @@ export function validateWgslFragmentPass(
   }
   let layout: WgslParamsLayout | null;
   try {
-    layout = parseWgslParamsLayout(source, label);
+    layout = parseWgslParamsLayoutFromStripped(stripped, label);
   } catch (err) {
     throw createFatalGpuRenderError(err instanceof Error ? err.message : String(err), { cause: err });
   }
@@ -355,12 +368,13 @@ export function validateWgslFragmentPass(
       );
     }
   }
-  return layout;
+  return { layout, usesTimeUniforms: WGSL_TIME_UNIFORM_RE.test(stripped) };
 }
 
 export type WgslComputePassValidation = {
   readonly layout: WgslParamsLayout | null;
   readonly workgroupSize: readonly [number, number];
+  readonly usesTimeUniforms: boolean;
 };
 
 function parseWgslWorkgroupInt(token: string, label: string): number {
@@ -432,7 +446,7 @@ export function validateWgslComputePass(
   }
   let layout: WgslParamsLayout | null;
   try {
-    layout = parseWgslParamsLayout(source, label);
+    layout = parseWgslParamsLayoutFromStripped(stripped, label);
   } catch (err) {
     throw createFatalGpuRenderError(err instanceof Error ? err.message : String(err), { cause: err });
   }
@@ -477,7 +491,7 @@ export function validateWgslComputePass(
       );
     }
   }
-  return { layout, workgroupSize: [wx, wy] };
+  return { layout, workgroupSize: [wx, wy], usesTimeUniforms: WGSL_TIME_UNIFORM_RE.test(stripped) };
 }
 
 export const FATAL_GPU_RENDER_ERROR_CODE = "FATAL_GPU_RENDER_ERROR" as const;

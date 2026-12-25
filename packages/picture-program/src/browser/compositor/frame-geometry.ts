@@ -4,69 +4,86 @@ import { rectExpand, rectExpandUniform, rectIntersect, rectShift, rectUnion } fr
 import { MAX_RENDER_DENSITY, MIN_RENDER_DENSITY } from "../display-surface.js";
 
 /**
- * Unified NF-5 spatial geometry, ROI/DoD work-region expansion, density quantization,
+ * Unified NF-5 spatial geometry, ROI/DoD work-region solver, density quantization,
  * and region-alignment helpers shared across compositor frame evaluation.
  */
 
 const DENSITY_QUANTIZATION_STEPS_PER_OCTAVE = 8;
 
-export function computeBlurWorkRegion(input: {
-  readonly sup: PictureRect;
-  readonly target: PictureRect;
+export type NodeWorkRegionSpec = {
+  /** Node's full output domain (after pass/effect outset and clip). */
+  readonly outputDomain: PictureRect;
+  /** Maximum valid upstream sampling bounds (defaults to `outputDomain`). */
+  readonly samplingBounds?: PictureRect;
+  /** Optional parent-requested visible ROI (`null` = evaluate full `outputDomain`). */
   readonly requestedRegion: PictureRect | null;
-  readonly blurMargin: number;
-}): PictureRect {
-  const { sup, target, requestedRegion, blurMargin } = input;
-  return requestedRegion && blurMargin > 0
-    ? rectIntersect(sup, rectExpandUniform(target, blurMargin))
-    : target;
-}
+  /**
+   * Optional directional/uniform upstream sampling margin in local pixels:
+   * - `number`: symmetric uniform margin (blur, feather, detail kernel, shadow blur).
+   * - `PictureOutset`: directional margin (shader `inputMargin`).
+   * - `"unbounded"`: non-local sampling (shader without explicit `inputMargin`); evaluates full domain.
+   */
+  readonly inputMargin?: number | PictureOutset | "unbounded" | undefined;
+  /** Optional shifted upstream sampling offset (e.g. shadow caster shifted by `(-offsetX, -offsetY)`). */
+  readonly inputShift?: readonly [number, number];
+  /** When true, always evaluates the full `outputDomain` (e.g. stateful `shader.feedback` buffers). */
+  readonly lockToFullDomain?: boolean;
+};
 
-export function computeShadowWorkRegion(input: {
-  readonly sup: PictureRect;
-  readonly inputSup: PictureRect;
-  readonly target: PictureRect;
-  readonly requestedRegion: PictureRect | null;
-  readonly offsetX: number;
-  readonly offsetY: number;
-  readonly blurMargin: number;
-}): PictureRect {
-  const { sup, inputSup, target, requestedRegion, offsetX, offsetY, blurMargin } = input;
-  const workBounds = rectUnion([sup, inputSup]);
-  if (!requestedRegion) return workBounds;
-  const casterRoi = rectExpandUniform(rectShift(target, -offsetX, -offsetY), blurMargin);
-  return rectIntersect(workBounds, rectUnion([target, casterRoi]));
-}
+/**
+ * Single authoritative NF-5 ROI/DoD work-region solver replacing the 3 separate blur/shadow/shader
+ * formulas. Returns both the tight `outputRegion` and the expanded `workRegion` required to
+ * sample upstream pixels without border clamping artifacts.
+ */
+export function solveNodeWorkRegion(
+  spec: NodeWorkRegionSpec,
+): { readonly outputRegion: PictureRect; readonly workRegion: PictureRect } {
+  const {
+    outputDomain,
+    samplingBounds = outputDomain,
+    requestedRegion,
+    inputMargin = 0,
+    inputShift,
+    lockToFullDomain = false,
+  } = spec;
 
-export function computeShaderWorkRegion(input: {
-  readonly baseRegion: PictureRect;
-  readonly currentRegion: PictureRect;
-  readonly neighborUnion?: PictureRect | null;
-  readonly requestedRegion: PictureRect | null;
-  readonly inputMargin: PictureOutset | undefined;
-  readonly hasFeedback: boolean;
-}): { readonly outputRegion: PictureRect; readonly workRegion: PictureRect } {
-  const { baseRegion, currentRegion, neighborUnion, requestedRegion, inputMargin, hasFeedback } = input;
-  if (hasFeedback) {
-    return { outputRegion: currentRegion, workRegion: currentRegion };
+  if (lockToFullDomain) {
+    return { outputRegion: outputDomain, workRegion: outputDomain };
   }
-  const boundUnion = neighborUnion && neighborUnion.width > 0 && neighborUnion.height > 0
-    ? rectUnion([baseRegion, neighborUnion, currentRegion])
-    : rectUnion([baseRegion, currentRegion]);
-  if (inputMargin !== undefined) {
-    const outputRegion = requestedRegion ? rectIntersect(currentRegion, requestedRegion) : currentRegion;
-    if (outputRegion.width <= 0 || outputRegion.height <= 0) {
-      return { outputRegion, workRegion: outputRegion };
-    }
-    const padded = rectIntersect(boundUnion, rectExpand(outputRegion, inputMargin));
-    const workRegion = padded.width > 0 && padded.height > 0 ? rectUnion([outputRegion, padded]) : outputRegion;
+  if (inputMargin === "unbounded") {
+    const workRegion = samplingBounds === outputDomain
+      ? outputDomain
+      : rectUnion([outputDomain, samplingBounds]);
+    return { outputRegion: outputDomain, workRegion };
+  }
+
+  const outputRegion = requestedRegion ? rectIntersect(outputDomain, requestedRegion) : outputDomain;
+  if (outputRegion.width <= 0 || outputRegion.height <= 0) {
+    return { outputRegion, workRegion: outputRegion };
+  }
+  if (!requestedRegion) {
+    const workRegion = inputShift !== undefined ? samplingBounds : outputDomain;
     return { outputRegion, workRegion };
   }
-  // Shaders without an explicit `inputMargin` may sample arbitrary non-local UVs across their full domain.
-  const workRegion = neighborUnion && neighborUnion.width > 0 && neighborUnion.height > 0
-    ? rectUnion([currentRegion, neighborUnion])
-    : currentRegion;
-  return { outputRegion: currentRegion, workRegion };
+
+  let expanded: PictureRect;
+  if (typeof inputMargin === "number") {
+    const shifted = inputShift !== undefined
+      ? rectShift(outputRegion, inputShift[0], inputShift[1])
+      : outputRegion;
+    expanded = inputMargin > 0 ? rectExpandUniform(shifted, inputMargin) : shifted;
+    if (inputShift !== undefined) {
+      expanded = rectUnion([outputRegion, expanded]);
+    }
+  } else {
+    expanded = rectExpand(outputRegion, inputMargin);
+  }
+
+  const clamped = rectIntersect(samplingBounds, expanded);
+  const workRegion = clamped.width > 0 && clamped.height > 0
+    ? rectUnion([outputRegion, clamped])
+    : outputRegion;
+  return { outputRegion, workRegion };
 }
 
 export function computeSpatialClip(

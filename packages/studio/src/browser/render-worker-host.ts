@@ -561,9 +561,20 @@ export function startStudioRenderWorkerHost(options: {
       let effectivePayload = payload;
       if (kind === "exportVisualRange" && payload.request !== null && typeof payload.request === "object") {
         const req = payload.request as Record<string, unknown>;
+        const rawDest = req.destination;
+        const resolvedDest = (rawDest !== null && typeof rawDest === "object"
+          && (rawDest as { readonly kind?: unknown }).kind === "upload"
+          && typeof (rawDest as { readonly uploadChunkUrl?: unknown }).uploadChunkUrl === "string"
+          && (rawDest as { readonly uploadChunkUrl: string }).uploadChunkUrl.length > 0)
+          ? {
+              kind: "upload",
+              uploadChunkUrl: resolveSameOriginStageUrl((rawDest as { readonly uploadChunkUrl: string }).uploadChunkUrl),
+            }
+          : rawDest;
         effectivePayload = {
           request: {
             ...req,
+            ...(rawDest === undefined ? {} : { destination: resolvedDest }),
             ...(typeof req.uploadChunkUrl === "string" && req.uploadChunkUrl.length > 0
               ? { uploadChunkUrl: resolveSameOriginStageUrl(req.uploadChunkUrl) }
               : {}),

@@ -8,6 +8,7 @@ import {
 } from "../webgpu-types.js";
 import {
   computeMipLevelCount,
+  estimateTextureBytes,
   type GpuContext,
   type TextureLedgerHandle,
 } from "./gpu-context.js";
@@ -19,16 +20,17 @@ import {
 } from "./types.js";
 import {
   SHADER_FEEDBACK_CHECKPOINT_STRIDE,
-  computeSequentialFloorPf,
-  findBestCheckpointInRange,
+  createSequentialHistoryEngine,
   shouldSaveSequentialCheckpoint,
+  type SequentialCheckpointRecord,
 } from "./sequential-history.js";
 
 /**
  * GPU-native persistent feedback state manager for `shader` nodes (`PictureShaderProgram.feedback`).
  *
- * Maintains per-node persistent `rgba16float`/`rgba8unorm` GPU textures, sparse GPU-to-GPU
- * checkpoints (`copyTextureToTexture` every 15 frames when full history from clip origin is valid,
+ * Built on the shared `SequentialHistoryEngine` (`post-step` semantics): maintains per-node
+ * persistent `rgba16float`/`rgba8unorm` GPU textures, sparse GPU-to-GPU checkpoints
+ * (`copyTextureToTexture` every 15 frames when full history from clip origin is valid,
  * zero CPU readback), and deterministic preroll planning so sequential export, single-frame PNG
  * capture, and sparse contact-sheet capture produce bit-identical pixels.
  */
@@ -54,26 +56,18 @@ type FeedbackTextureSlot = {
   readonly bytes: number;
 };
 
-type FeedbackCheckpoint = {
-  readonly progFrame: number;
+type FeedbackCheckpointPayload = {
   readonly buffers: Map<string, FeedbackTextureSlot>;
-  readonly ledgerHandle: TextureLedgerHandle;
+  ledgerHandle: TextureLedgerHandle;
 };
 
-type FeedbackNodeState = {
-  historyKey: string;
-  overrideSig: string;
-  densityKey: number;
-  lastProgFrame: number;
-  historyStartPf: number;
-  fullHistoryValid: boolean;
+type FeedbackGpuBuffers = {
   readonly currentBuffers: Map<string, FeedbackTextureSlot>;
   currentLedgerHandle: TextureLedgerHandle | null;
   lastOutput: FeedbackTextureSlot | null;
   lastOutputProgFrame: number;
   lastOutputRegion: PictureRect | null;
   lastOutputLedgerHandle: TextureLedgerHandle | null;
-  readonly checkpoints: FeedbackCheckpoint[];
 };
 
 export type FeedbackStepPlan =
@@ -120,7 +114,26 @@ export type ShaderFeedbackManager = {
 };
 
 export function createShaderFeedbackManager(gpu: GpuContext): ShaderFeedbackManager {
-  const nodeStates = new Map<string, FeedbackNodeState>();
+  const gpuBuffersByNode = new Map<string, FeedbackGpuBuffers>();
+
+  function destroySlot(slot: FeedbackTextureSlot | null | undefined, immediate = false): void {
+    if (!slot) return;
+    if (immediate) {
+      try { slot.tex.destroy(); } catch {}
+    } else {
+      gpu.destroyResource(slot.tex);
+    }
+  }
+
+  const history = createSequentialHistoryEngine<FeedbackCheckpointPayload>({
+    semantics: "post-step",
+    maxCheckpointsPerNode: MAX_CHECKPOINTS_PER_NODE,
+    onDisposeCheckpoint: (_nodeId, cp, immediate) => {
+      cp.payload.ledgerHandle.remove();
+      for (const slot of cp.payload.buffers.values()) destroySlot(slot, immediate);
+      cp.payload.buffers.clear();
+    },
+  });
 
   function allocSlot(
     width: number,
@@ -144,18 +157,8 @@ export function createShaderFeedbackManager(gpu: GpuContext): ShaderFeedbackMana
     });
     const view = tex.createView();
     const renderView = mipLevelCount > 1 ? tex.createView({ baseMipLevel: 0, mipLevelCount: 1 }) : null;
-    const bpp = fmt === FLOAT16_FORMAT ? 8 : 4;
-    const bytes = mipLevelCount > 1 ? Math.ceil((w * h * bpp * 4) / 3) : w * h * bpp;
+    const bytes = estimateTextureBytes(w, h, fmt, mipLevelCount);
     return { tex, view, renderView, width: w, height: h, format: fmt, mipLevelCount, bytes };
-  }
-
-  function destroySlot(slot: FeedbackTextureSlot | null | undefined, immediate = false): void {
-    if (!slot) return;
-    if (immediate) {
-      try { slot.tex.destroy(); } catch {}
-    } else {
-      gpu.destroyResource(slot.tex);
-    }
   }
 
   function clearSlotToZero(slot: FeedbackTextureSlot): void {
@@ -203,37 +206,56 @@ export function createShaderFeedbackManager(gpu: GpuContext): ShaderFeedbackMana
     }
   }
 
-  function clearLastOutput(st: FeedbackNodeState, immediate = false): void {
-    st.lastOutputLedgerHandle?.remove();
-    st.lastOutputLedgerHandle = null;
-    destroySlot(st.lastOutput, immediate);
-    st.lastOutput = null;
-    st.lastOutputProgFrame = -1;
-    st.lastOutputRegion = null;
-  }
-
-  function removeCheckpoint(st: FeedbackNodeState, cp: FeedbackCheckpoint, immediate = false): void {
-    const idx = st.checkpoints.indexOf(cp);
-    if (idx >= 0) st.checkpoints.splice(idx, 1);
-    cp.ledgerHandle.remove();
-    for (const slot of cp.buffers.values()) destroySlot(slot, immediate);
-    cp.buffers.clear();
+  function clearLastOutput(bufs: FeedbackGpuBuffers, immediate = false): void {
+    bufs.lastOutputLedgerHandle?.remove();
+    bufs.lastOutputLedgerHandle = null;
+    destroySlot(bufs.lastOutput, immediate);
+    bufs.lastOutput = null;
+    bufs.lastOutputProgFrame = -1;
+    bufs.lastOutputRegion = null;
   }
 
   function destroyNodeState(nodeId: string, immediate = false): void {
-    const st = nodeStates.get(nodeId);
-    if (!st) return;
-    nodeStates.delete(nodeId);
-    st.currentLedgerHandle?.remove();
-    st.currentLedgerHandle = null;
-    for (const slot of st.currentBuffers.values()) destroySlot(slot, immediate);
-    st.currentBuffers.clear();
-    clearLastOutput(st, immediate);
-    for (const cp of [...st.checkpoints]) removeCheckpoint(st, cp, immediate);
+    const bufs = gpuBuffersByNode.get(nodeId);
+    if (bufs) {
+      gpuBuffersByNode.delete(nodeId);
+      bufs.currentLedgerHandle?.remove();
+      bufs.currentLedgerHandle = null;
+      for (const slot of bufs.currentBuffers.values()) destroySlot(slot, immediate);
+      bufs.currentBuffers.clear();
+      clearLastOutput(bufs, immediate);
+    }
+    history.invalidateNode(nodeId, { immediate });
   }
 
-  function findBestCheckpoint(st: FeedbackNodeState, floorPf: number, targetPf: number): FeedbackCheckpoint | null {
-    return findBestCheckpointInRange(st.checkpoints, floorPf, targetPf, false);
+  function ensureGpuBuffers(nodeId: string): FeedbackGpuBuffers {
+    let bufs = gpuBuffersByNode.get(nodeId);
+    if (!bufs) {
+      bufs = {
+        currentBuffers: new Map(),
+        currentLedgerHandle: null,
+        lastOutput: null,
+        lastOutputProgFrame: -1,
+        lastOutputRegion: null,
+        lastOutputLedgerHandle: null,
+      };
+      gpuBuffersByNode.set(nodeId, bufs);
+    }
+    return bufs;
+  }
+
+  function hasValidSameFrameOutput(
+    bufs: FeedbackGpuBuffers | undefined,
+    targetPf: number,
+    wantMipmappedOutput: boolean,
+  ): boolean {
+    return Boolean(
+      bufs
+      && bufs.lastOutputProgFrame === targetPf
+      && bufs.lastOutput !== null
+      && bufs.lastOutputRegion !== null
+      && (!wantMipmappedOutput || bufs.lastOutput.mipLevelCount > 1),
+    );
   }
 
   function planPrerollStart(
@@ -246,33 +268,24 @@ export function createShaderFeedbackManager(gpu: GpuContext): ShaderFeedbackMana
     historyKey?: string,
     wantMipmappedOutput = false,
   ): number {
-    const floorPf = computeSequentialFloorPf(targetPf, prerollFrames, clipOriginPf);
-    const st = nodeStates.get(nodeId);
-    if (!st) return floorPf;
-    if (historyKey !== undefined && st.historyKey !== historyKey) return floorPf;
-    if (overrideSig !== undefined && st.overrideSig !== overrideSig) return floorPf;
-    if (densityKey !== undefined && st.densityKey !== densityKey) return floorPf;
-    if (
-      st.lastProgFrame === targetPf
-      && st.lastOutputProgFrame === targetPf
-      && st.lastOutput !== null
-      && (!wantMipmappedOutput || st.lastOutput.mipLevelCount > 1)
-    ) {
-      return targetPf;
-    }
-    if (st.lastProgFrame >= floorPf && st.lastProgFrame < targetPf && st.historyStartPf <= floorPf && st.currentBuffers.size > 0) {
-      return st.lastProgFrame + 1;
-    }
-    const cp = findBestCheckpoint(st, floorPf, targetPf);
-    if (cp !== null) return cp.progFrame + 1;
-    return floorPf;
+    const bufs = gpuBuffersByNode.get(nodeId);
+    return history.planPrerollStart({
+      nodeId,
+      targetPf,
+      prerollFrames,
+      clipOriginPf,
+      ...(overrideSig === undefined ? {} : { overrideSig }),
+      ...(densityKey === undefined ? {} : { densityKey }),
+      ...(historyKey === undefined ? {} : { historyKey }),
+      hasCachedSameFrameOutput: hasValidSameFrameOutput(bufs, targetPf, wantMipmappedOutput),
+    });
   }
 
-  function ensureCurrentBuffers(nodeId: string, st: FeedbackNodeState, specs: readonly FeedbackBufferSpec[]): boolean {
-    let matches = st.currentBuffers.size === specs.length;
+  function ensureCurrentBuffers(nodeId: string, bufs: FeedbackGpuBuffers, specs: readonly FeedbackBufferSpec[]): boolean {
+    let matches = bufs.currentBuffers.size === specs.length;
     if (matches) {
       for (const spec of specs) {
-        const slot = st.currentBuffers.get(spec.name);
+        const slot = bufs.currentBuffers.get(spec.name);
         const wantMips = spec.mipmapped ? computeMipLevelCount(spec.width, spec.height) : 1;
         if (!slot || slot.width !== spec.width || slot.height !== spec.height || slot.format !== spec.format || slot.mipLevelCount !== wantMips) {
           matches = false;
@@ -281,26 +294,26 @@ export function createShaderFeedbackManager(gpu: GpuContext): ShaderFeedbackMana
       }
     }
     if (matches) {
-      st.currentLedgerHandle?.setPinned(true);
-      st.currentLedgerHandle?.touch();
+      bufs.currentLedgerHandle?.setPinned(true);
+      bufs.currentLedgerHandle?.touch();
       return false;
     }
-    st.currentLedgerHandle?.remove();
-    st.currentLedgerHandle = null;
-    for (const slot of st.currentBuffers.values()) destroySlot(slot);
-    st.currentBuffers.clear();
+    bufs.currentLedgerHandle?.remove();
+    bufs.currentLedgerHandle = null;
+    for (const slot of bufs.currentBuffers.values()) destroySlot(slot);
+    bufs.currentBuffers.clear();
     let totalBytes = 0;
     for (const spec of specs) {
       const slot = allocSlot(spec.width, spec.height, spec.format, spec.mipmapped);
-      st.currentBuffers.set(spec.name, slot);
+      bufs.currentBuffers.set(spec.name, slot);
       totalBytes += slot.bytes;
     }
-    st.currentLedgerHandle = gpu.textureLedger.register({
+    bufs.currentLedgerHandle = gpu.textureLedger.register({
       bytes: totalBytes,
       pinned: true,
       evict: () => { destroyNodeState(nodeId); },
     });
-    gpu.textureLedger.enforceBudget(st.currentLedgerHandle);
+    gpu.textureLedger.enforceBudget(bufs.currentLedgerHandle);
     return true;
   }
 
@@ -326,42 +339,20 @@ export function createShaderFeedbackManager(gpu: GpuContext): ShaderFeedbackMana
       bufferSpecs,
       wantMipmappedOutput,
     } = input;
-    let st = nodeStates.get(nodeId);
-    if (st && st.historyKey !== historyKey) {
-      destroyNodeState(nodeId);
-      st = undefined;
-    }
-    if (!st) {
-      st = {
-        historyKey,
-        overrideSig,
-        densityKey,
-        lastProgFrame: -1,
-        historyStartPf: Number.POSITIVE_INFINITY,
-        fullHistoryValid: false,
-        currentBuffers: new Map(),
-        currentLedgerHandle: null,
-        lastOutput: null,
-        lastOutputProgFrame: -1,
-        lastOutputRegion: null,
-        lastOutputLedgerHandle: null,
-        checkpoints: [],
-      };
-      nodeStates.set(nodeId, st);
-    }
 
-    if (
-      st.lastProgFrame === targetPf
-      && st.lastOutputProgFrame === targetPf
-      && st.lastOutput !== null
-      && st.lastOutputRegion !== null
-      && (!wantMipmappedOutput || st.lastOutput.mipLevelCount > 1)
-    ) {
-      st.currentLedgerHandle?.touch();
-      st.lastOutputLedgerHandle?.touch();
-      gpu.textureLedger.pinForFrame(st.currentLedgerHandle);
-      gpu.textureLedger.pinForFrame(st.lastOutputLedgerHandle);
-      const out = st.lastOutput;
+    const priorState = history.getState(nodeId);
+    if (priorState && priorState.historyKey !== historyKey) {
+      destroyNodeState(nodeId);
+    }
+    const bufs = ensureGpuBuffers(nodeId);
+
+    const sameFrameReady = hasValidSameFrameOutput(bufs, targetPf, wantMipmappedOutput);
+    if (sameFrameReady && history.getState(nodeId)?.lastProgFrame === targetPf) {
+      bufs.currentLedgerHandle?.touch();
+      bufs.lastOutputLedgerHandle?.touch();
+      gpu.textureLedger.pinForFrame(bufs.currentLedgerHandle);
+      gpu.textureLedger.pinForFrame(bufs.lastOutputLedgerHandle);
+      const out = bufs.lastOutput!;
       return {
         kind: "same-frame",
         output: {
@@ -373,59 +364,67 @@ export function createShaderFeedbackManager(gpu: GpuContext): ShaderFeedbackMana
           mipLevelCount: out.mipLevelCount,
           format: out.format,
           bytes: out.bytes,
-          region: { ...st.lastOutputRegion },
+          region: { ...bufs.lastOutputRegion! },
           pooled: false,
           contentToken: `fb:${nodeId}:${historyKey}@${targetPf}`,
         },
       };
     }
 
-    const reallocated = ensureCurrentBuffers(nodeId, st, bufferSpecs);
-    const floorPf = computeSequentialFloorPf(targetPf, prerollFrames, clipOriginPf);
+    const reallocated = ensureCurrentBuffers(nodeId, bufs, bufferSpecs);
+    const plan = history.planExecution({
+      nodeId,
+      targetPf,
+      prerollFrames,
+      clipOriginPf,
+      historyKey,
+      overrideSig,
+      densityKey,
+      hasCachedSameFrameOutput: false,
+      canContinueState: !reallocated && bufs.currentBuffers.size > 0,
+      isCheckpointCompatible: (cp: SequentialCheckpointRecord<FeedbackCheckpointPayload>) => {
+        if (cp.payload.buffers.size !== bufferSpecs.length) return false;
+        for (const spec of bufferSpecs) {
+          const src = cp.payload.buffers.get(spec.name);
+          const dst = bufs.currentBuffers.get(spec.name);
+          if (!src || !dst || src.width !== dst.width || src.height !== dst.height || src.format !== dst.format) {
+            return false;
+          }
+        }
+        return true;
+      },
+    });
 
-    if (!reallocated && st.lastProgFrame >= floorPf && st.lastProgFrame < targetPf && st.historyStartPf <= floorPf) {
-      return { kind: "step", startPf: st.lastProgFrame + 1 };
+    if (plan.kind === "continue") {
+      return { kind: "step", startPf: plan.startPf };
+    }
+    if (plan.kind === "restore-checkpoint") {
+      const cp = plan.checkpoint;
+      for (const [name, src] of cp.payload.buffers) {
+        copySlotToSlot(src, bufs.currentBuffers.get(name)!);
+      }
+      cp.payload.ledgerHandle.touch();
+      gpu.textureLedger.pinForFrame(cp.payload.ledgerHandle);
+      history.markRestored(nodeId, cp.progFrame, clipOriginPf);
+      return { kind: "step", startPf: plan.startPf };
     }
 
-    const cp = findBestCheckpoint(st, floorPf, targetPf);
-    if (cp !== null && cp.buffers.size === bufferSpecs.length) {
-      let compatible = true;
-      for (const spec of bufferSpecs) {
-        const src = cp.buffers.get(spec.name);
-        const dst = st.currentBuffers.get(spec.name);
-        if (!src || !dst || src.width !== dst.width || src.height !== dst.height || src.format !== dst.format) {
-          compatible = false;
-          break;
-        }
-      }
-      if (compatible) {
-        for (const [name, src] of cp.buffers) {
-          copySlotToSlot(src, st.currentBuffers.get(name)!);
-        }
-        cp.ledgerHandle.touch();
-        gpu.textureLedger.pinForFrame(cp.ledgerHandle);
-        st.lastProgFrame = cp.progFrame;
-        st.historyStartPf = clipOriginPf;
-        st.fullHistoryValid = true;
-        return { kind: "step", startPf: cp.progFrame + 1 };
-      }
-    }
-
-    for (const slot of st.currentBuffers.values()) {
+    // cold-start
+    const floorPf = plan.kind === "cold-start" ? plan.startPf : targetPf;
+    for (const slot of bufs.currentBuffers.values()) {
       clearSlotToZero(slot);
     }
-    st.lastProgFrame = floorPf - 1;
-    st.historyStartPf = floorPf;
-    st.fullHistoryValid = floorPf === clipOriginPf;
+    history.markColdStart(nodeId, floorPf, clipOriginPf);
     return { kind: "step", startPf: floorPf };
   }
 
   function getReadableSurfaces(nodeId: string, region: PictureRect): ReadonlyMap<string, CompositorSurface> {
     const out = new Map<string, CompositorSurface>();
-    const st = nodeStates.get(nodeId);
-    if (!st) return out;
-    gpu.textureLedger.pinForFrame(st.currentLedgerHandle);
-    for (const [name, slot] of st.currentBuffers) {
+    const bufs = gpuBuffersByNode.get(nodeId);
+    const st = history.getState(nodeId);
+    if (!bufs || !st) return out;
+    gpu.textureLedger.pinForFrame(bufs.currentLedgerHandle);
+    for (const [name, slot] of bufs.currentBuffers) {
       out.set(name, {
         tex: slot.tex,
         view: slot.view,
@@ -453,18 +452,19 @@ export function createShaderFeedbackManager(gpu: GpuContext): ShaderFeedbackMana
     readonly isTargetFrame: boolean;
   }): void {
     const { nodeId, pf, clipOriginPf, passOutputs, feedback, finalOutput, isTargetFrame } = input;
-    const st = nodeStates.get(nodeId);
-    if (!st) return;
+    const bufs = gpuBuffersByNode.get(nodeId);
+    const st = history.getState(nodeId);
+    if (!bufs || !st) return;
 
     for (const [bufName, bufSpec] of Object.entries(feedback.buffers)) {
       const src = passOutputs.get(bufSpec.source);
-      const dst = st.currentBuffers.get(bufName);
+      const dst = bufs.currentBuffers.get(bufName);
       if (src && dst) {
         copySurfaceToSlot(src, dst);
       }
     }
-    st.lastProgFrame = pf;
-    st.currentLedgerHandle?.touch();
+    history.commitFrame(nodeId, pf, st.fullHistoryValid);
+    bufs.currentLedgerHandle?.touch();
 
     const shouldCheckpoint = shouldSaveSequentialCheckpoint(
       pf,
@@ -473,76 +473,72 @@ export function createShaderFeedbackManager(gpu: GpuContext): ShaderFeedbackMana
       st.fullHistoryValid,
     );
     if (shouldCheckpoint && !st.checkpoints.some(c => c.progFrame === pf)) {
-      while (st.checkpoints.length >= MAX_CHECKPOINTS_PER_NODE) {
-        removeCheckpoint(st, st.checkpoints[0]!);
-      }
       const cpBuffers = new Map<string, FeedbackTextureSlot>();
       let cpBytes = 0;
-      for (const [name, slot] of st.currentBuffers) {
+      for (const [name, slot] of bufs.currentBuffers) {
         const clone = allocSlot(slot.width, slot.height, slot.format, false);
         copySlotToSlot(slot, clone);
         cpBuffers.set(name, clone);
         cpBytes += clone.bytes;
       }
-      const cp: FeedbackCheckpoint = {
-        progFrame: pf,
+      const payload: FeedbackCheckpointPayload = {
         buffers: cpBuffers,
-        ledgerHandle: gpu.textureLedger.register({
-          bytes: cpBytes,
-          pinned: false,
-          evict: () => {
-            const owner = nodeStates.get(nodeId);
-            if (owner) removeCheckpoint(owner, cp);
-          },
-        }),
+        ledgerHandle: null as unknown as TextureLedgerHandle,
       };
-      st.checkpoints.push(cp);
-      gpu.textureLedger.enforceBudget(cp.ledgerHandle);
+      const rec = history.saveCheckpoint(nodeId, pf, payload);
+      payload.ledgerHandle = gpu.textureLedger.register({
+        bytes: cpBytes,
+        pinned: false,
+        evict: () => {
+          history.removeCheckpoint(nodeId, rec);
+        },
+      });
+      gpu.textureLedger.enforceBudget(payload.ledgerHandle);
     }
 
     if (isTargetFrame) {
       if (!finalOutput) {
-        clearLastOutput(st);
+        clearLastOutput(bufs);
       } else {
         const outFmt = finalOutput.format ?? OFFSCREEN_FORMAT;
         const outMips = finalOutput.mipLevelCount ?? 1;
         const wantMip = outMips > 1;
         if (
-          !st.lastOutput
-          || st.lastOutput.width !== finalOutput.width
-          || st.lastOutput.height !== finalOutput.height
-          || st.lastOutput.format !== outFmt
-          || st.lastOutput.mipLevelCount !== outMips
+          !bufs.lastOutput
+          || bufs.lastOutput.width !== finalOutput.width
+          || bufs.lastOutput.height !== finalOutput.height
+          || bufs.lastOutput.format !== outFmt
+          || bufs.lastOutput.mipLevelCount !== outMips
         ) {
-          clearLastOutput(st);
-          st.lastOutput = allocSlot(finalOutput.width, finalOutput.height, outFmt, wantMip);
-          st.lastOutputLedgerHandle = gpu.textureLedger.register({
-            bytes: st.lastOutput.bytes,
+          clearLastOutput(bufs);
+          bufs.lastOutput = allocSlot(finalOutput.width, finalOutput.height, outFmt, wantMip);
+          bufs.lastOutputLedgerHandle = gpu.textureLedger.register({
+            bytes: bufs.lastOutput.bytes,
             pinned: false,
             evict: () => {
-              const owner = nodeStates.get(nodeId);
+              const owner = gpuBuffersByNode.get(nodeId);
               if (owner) clearLastOutput(owner);
             },
           });
         }
-        copySurfaceToSlot(finalOutput, st.lastOutput);
-        st.lastOutputProgFrame = pf;
-        st.lastOutputRegion = { ...finalOutput.region };
-        st.lastOutputLedgerHandle?.touch();
-        gpu.textureLedger.pinForFrame(st.lastOutputLedgerHandle);
-        gpu.textureLedger.enforceBudget(st.lastOutputLedgerHandle ?? undefined);
+        copySurfaceToSlot(finalOutput, bufs.lastOutput);
+        bufs.lastOutputProgFrame = pf;
+        bufs.lastOutputRegion = { ...finalOutput.region };
+        bufs.lastOutputLedgerHandle?.touch();
+        gpu.textureLedger.pinForFrame(bufs.lastOutputLedgerHandle);
+        gpu.textureLedger.enforceBudget(bufs.lastOutputLedgerHandle ?? undefined);
       }
-    } else if (st.lastOutput !== null) {
+    } else if (bufs.lastOutput !== null) {
       // Clear any earlier target output when stepping an intermediate preroll frame so an abort
       // mid-preroll can never return a stale output on a subsequent `same-frame` hit.
-      clearLastOutput(st);
+      clearLastOutput(bufs);
     }
   }
 
   function finishNodeStep(nodeId: string): void {
-    const st = nodeStates.get(nodeId);
-    if (st) {
-      st.currentLedgerHandle?.setPinned(false);
+    const bufs = gpuBuffersByNode.get(nodeId);
+    if (bufs) {
+      bufs.currentLedgerHandle?.setPinned(false);
     }
   }
 
@@ -556,15 +552,18 @@ export function createShaderFeedbackManager(gpu: GpuContext): ShaderFeedbackMana
       destroyNodeState(nodeId);
     },
     clearAll(): void {
-      for (const id of [...nodeStates.keys()]) destroyNodeState(id);
+      for (const id of [...gpuBuffersByNode.keys()]) destroyNodeState(id);
+      history.clearAll();
     },
     pruneLive(liveNodeIds: ReadonlySet<string>): void {
-      for (const id of [...nodeStates.keys()]) {
+      for (const id of [...gpuBuffersByNode.keys()]) {
         if (!liveNodeIds.has(id)) destroyNodeState(id);
       }
+      history.pruneLive(liveNodeIds);
     },
     dispose(): void {
-      for (const id of [...nodeStates.keys()]) destroyNodeState(id, true);
+      for (const id of [...gpuBuffersByNode.keys()]) destroyNodeState(id, true);
+      history.dispose();
     },
   };
 }

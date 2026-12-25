@@ -78,7 +78,6 @@ type SpatialItemBase = {
   readonly perspective: number;
   readonly mirrored?: boolean;
   readonly backfaceVisible?: boolean;
-  readonly opacity: number;
 };
 
 type WorldTransformData = {
@@ -258,7 +257,6 @@ export function createBuiltinEvaluator(
             degZ += (Math.atan2(tan[1]!, tan[0]!) * 180) / Math.PI;
           }
         }
-        const opacity = Math.max(0, Math.min(1, reader.param<number>("opacity", b.opacity)));
         let compTimeRat: Rational | null = null;
         const getCompTimeRat = () => (compTimeRat ??= context.controlTimeRat("comp", frame));
         const evalRig = createScene3dRigEvaluator(data.rigs, getCompTimeRat, compDurRat, reader);
@@ -291,7 +289,6 @@ export function createBuiltinEvaluator(
         }
         return {
           transform: project25dAboutCanvasCenter(world, canvas, persp),
-          opacity,
         };
       };
     }

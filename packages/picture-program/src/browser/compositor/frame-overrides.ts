@@ -1,6 +1,6 @@
 import { compositorChildIds } from "../../compositor-graph.js";
-import type { PictureCompositorDocument, PictureCompositorNode } from "../../gpu-compositor.js";
-import type { CompositorNodeOverride, RuntimeCompositorNode } from "./types.js";
+import type { PictureCompositorDocument, PictureCompositorNode, PictureNodeOverride } from "../../gpu-compositor.js";
+import type { RuntimeCompositorNode } from "./types.js";
 
 /**
  * Shared Tier-0 live node override application, per-subtree override hashing,
@@ -42,10 +42,10 @@ export function computeRootOutputDimensions(
 }
 
 export function indexOverridesByNode(
-  overrides: readonly CompositorNodeOverride[] | undefined,
-): ReadonlyMap<string, readonly CompositorNodeOverride[]> | null {
+  overrides: readonly PictureNodeOverride[] | undefined,
+): ReadonlyMap<string, readonly PictureNodeOverride[]> | null {
   if (!overrides || overrides.length === 0) return null;
-  const byNode = new Map<string, CompositorNodeOverride[]>();
+  const byNode = new Map<string, PictureNodeOverride[]>();
   for (let i = 0; i < overrides.length; i += 1) {
     const ov = overrides[i]!;
     let list = byNode.get(ov.node);
@@ -66,7 +66,7 @@ export function indexOverridesByNode(
 export function computeSubtreeOverrideSig(
   rootId: string,
   compNodes: Readonly<Record<string, PictureCompositorNode>>,
-  overridesByNode: ReadonlyMap<string, readonly CompositorNodeOverride[]> | null,
+  overridesByNode: ReadonlyMap<string, readonly PictureNodeOverride[]> | null,
 ): string {
   if (overridesByNode === null || overridesByNode.size === 0) return "";
   const seen = new Set<string>();
@@ -87,7 +87,7 @@ export function computeSubtreeOverrideSig(
   }
   if (matchedNodeIds.length === 0) return "";
   matchedNodeIds.sort();
-  const relevant: CompositorNodeOverride[] = [];
+  const relevant: PictureNodeOverride[] = [];
   for (let i = 0; i < matchedNodeIds.length; i += 1) {
     const list = overridesByNode.get(matchedNodeIds[i]!)!;
     for (let j = 0; j < list.length; j += 1) {
@@ -97,13 +97,110 @@ export function computeSubtreeOverrideSig(
   return JSON.stringify(relevant);
 }
 
+type OverrideKind = PictureNodeOverride["kind"];
+type OverrideApplier<K extends OverrideKind> = (
+  node: Extract<RuntimeCompositorNode, { readonly kind: K }>,
+  change: Extract<PictureNodeOverride, { readonly kind: K }>,
+  flags: { usesBackdropBlend: boolean },
+) => RuntimeCompositorNode;
+
+const OVERRIDE_APPLIERS: { readonly [K in OverrideKind]: OverrideApplier<K> } = {
+  remap: (node, change) => ({
+    ...node,
+    ...(change.matrix !== undefined ? { matrix: change.matrix } : {}),
+    ...(change.opacity !== undefined ? { opacity: change.opacity } : {}),
+  }) as RuntimeCompositorNode,
+  crop: (node, change) => ({ ...node, rect: change.rect, reference: change.rect }) as RuntimeCompositorNode,
+  spatial: (node, change) => ({
+    ...node,
+    stateOverride: {
+      ...(node.stateOverride ?? {}),
+      ...(change.transform !== undefined ? { transform: change.transform } : {}),
+      ...(change.opacity !== undefined ? { opacity: change.opacity } : {}),
+      ...(change.clip !== undefined ? { clip: change.clip } : {}),
+      ...(change.clipRadius !== undefined ? { clipRadius: change.clipRadius } : {}),
+    },
+  }) as RuntimeCompositorNode,
+  box: (node, change, flags) => {
+    if (change.blendMode !== undefined && change.blendMode !== "normal") {
+      flags.usesBackdropBlend = true;
+    }
+    return {
+      ...node,
+      ...(change.opacity !== undefined ? { opacity: change.opacity } : {}),
+      ...(change.blendMode !== undefined ? { blendMode: change.blendMode } : {}),
+    } as RuntimeCompositorNode;
+  },
+  "rgb-transfer": (node, change) => ({
+    ...node,
+    transferOverride: {
+      ...(node.transferOverride ?? {}),
+      ...(Object.prototype.hasOwnProperty.call(change, "linear") ? { linear: change.linear } : {}),
+      ...(Object.prototype.hasOwnProperty.call(change, "correction") ? { correction: change.correction } : {}),
+      ...(Object.prototype.hasOwnProperty.call(change, "detail") ? { detail: change.detail } : {}),
+      ...(change.lutAmount !== undefined ? { lutAmount: change.lutAmount } : {}),
+    },
+  }) as RuntimeCompositorNode,
+  blur: (node, change) => {
+    const { radiusParam: _rp, ...rest } = node;
+    return { ...rest, radius: change.radius } as RuntimeCompositorNode;
+  },
+  border: (node, change) => {
+    const next: Record<string, unknown> = { ...node };
+    if (change.color !== undefined) { next.color = change.color; delete next.colorParam; }
+    if (change.width !== undefined) { next.width = change.width; delete next.widthParam; }
+    return next as unknown as RuntimeCompositorNode;
+  },
+  shadow: (node, change) => {
+    const next: Record<string, unknown> = { ...node };
+    if (change.color !== undefined) { next.color = change.color; delete next.colorParam; }
+    if (change.opacity !== undefined) { next.opacity = change.opacity; delete next.opacityParam; }
+    if (change.offset !== undefined) {
+      next.offset = change.offset;
+      delete next.offsetParam;
+      delete next.offsetXParam;
+      delete next.offsetYParam;
+    }
+    if (change.blur !== undefined) { next.blur = change.blur; delete next.blurParam; }
+    if (change.outset !== undefined) { next.outset = change.outset; }
+    return next as unknown as RuntimeCompositorNode;
+  },
+  shader: (node, change) => {
+    const hasOutset = Object.prototype.hasOwnProperty.call(change, "outset");
+    const hasMargin = Object.prototype.hasOwnProperty.call(change, "inputMargin");
+    let nextSpatial = node.spatial;
+    if (hasOutset && node.spatial !== "render") {
+      const baseSp = (node.spatial && typeof node.spatial === "object") ? { ...node.spatial } : {};
+      if (change.outset === null || change.outset === undefined) {
+        delete (baseSp as { outset?: unknown }).outset;
+        nextSpatial = Object.keys(baseSp).length > 0 ? baseSp : undefined;
+      } else {
+        nextSpatial = { ...baseSp, outset: change.outset };
+      }
+    }
+    const next: Record<string, unknown> = {
+      ...node,
+      ...(change.uniforms !== undefined ? { uniformsOverride: { ...(node.uniformsOverride ?? {}), ...change.uniforms } } : {}),
+    };
+    if (hasOutset) {
+      if (nextSpatial === undefined) delete next.spatial;
+      else next.spatial = nextSpatial;
+    }
+    if (hasMargin) {
+      if (change.inputMargin === null || change.inputMargin === undefined) delete next.inputMargin;
+      else next.inputMargin = change.inputMargin;
+    }
+    return next as unknown as RuntimeCompositorNode;
+  },
+};
+
 export function applyNodeOverrides(
   installed: PictureCompositorDocument,
-  overrides: readonly CompositorNodeOverride[] | undefined,
+  overrides: readonly PictureNodeOverride[] | undefined,
 ): {
   readonly comp: PictureCompositorDocument;
   readonly compNodes: Record<string, RuntimeCompositorNode>;
-  readonly overridesByNode: ReadonlyMap<string, readonly CompositorNodeOverride[]> | null;
+  readonly overridesByNode: ReadonlyMap<string, readonly PictureNodeOverride[]> | null;
 } {
   const overridesByNode = indexOverridesByNode(overrides);
   if (!overrides || overrides.length === 0) {
@@ -113,128 +210,23 @@ export function applyNodeOverrides(
       overridesByNode: null,
     };
   }
-  let overrideUsesBackdropBlend = false;
+  const flags = { usesBackdropBlend: false };
   const nodes = Object.create(installed.nodes) as Record<string, RuntimeCompositorNode>;
   for (const change of overrides) {
     const node = nodes[change.node] ?? (installed.nodes[change.node] as RuntimeCompositorNode | undefined);
     if (!node || node.kind !== change.kind) {
       throw new Error("Unavailable Picture node override for " + change.node);
     }
-    switch (change.kind) {
-      case "remap":
-        nodes[change.node] = {
-          ...node,
-          ...(change.matrix !== undefined ? { matrix: change.matrix } : {}),
-          ...(change.opacity !== undefined ? { opacity: change.opacity } : {}),
-        } as RuntimeCompositorNode;
-        break;
-      case "crop":
-        nodes[change.node] = { ...node, rect: change.rect, reference: change.rect } as RuntimeCompositorNode;
-        break;
-      case "spatial": {
-        const spatialNode = node as Extract<RuntimeCompositorNode, { readonly kind: "spatial" }>;
-        nodes[change.node] = {
-          ...spatialNode,
-          stateOverride: {
-            ...(spatialNode.stateOverride ?? {}),
-            ...(change.transform !== undefined ? { transform: change.transform } : {}),
-            ...(change.opacity !== undefined ? { opacity: change.opacity } : {}),
-            ...(change.clip !== undefined ? { clip: change.clip } : {}),
-            ...(change.clipRadius !== undefined ? { clipRadius: change.clipRadius } : {}),
-          },
-        } as RuntimeCompositorNode;
-        break;
-      }
-      case "box":
-        if (change.blendMode !== undefined && change.blendMode !== "normal") {
-          overrideUsesBackdropBlend = true;
-        }
-        nodes[change.node] = {
-          ...node,
-          ...(change.opacity !== undefined ? { opacity: change.opacity } : {}),
-          ...(change.blendMode !== undefined ? { blendMode: change.blendMode } : {}),
-        } as RuntimeCompositorNode;
-        break;
-      case "rgb-transfer": {
-        const rgbNode = node as Extract<RuntimeCompositorNode, { readonly kind: "rgb-transfer" }>;
-        nodes[change.node] = {
-          ...rgbNode,
-          transferOverride: {
-            ...(rgbNode.transferOverride ?? {}),
-            ...(Object.prototype.hasOwnProperty.call(change, "linear") ? { linear: change.linear } : {}),
-            ...(Object.prototype.hasOwnProperty.call(change, "correction") ? { correction: change.correction } : {}),
-            ...(Object.prototype.hasOwnProperty.call(change, "detail") ? { detail: change.detail } : {}),
-            ...(change.lutAmount !== undefined ? { lutAmount: change.lutAmount } : {}),
-          },
-        } as RuntimeCompositorNode;
-        break;
-      }
-      case "blur": {
-        const { radiusParam: _rp, ...rest } = node as Extract<RuntimeCompositorNode, { readonly kind: "blur" }>;
-        nodes[change.node] = { ...rest, radius: change.radius } as RuntimeCompositorNode;
-        break;
-      }
-      case "border": {
-        const bNode = node as Extract<RuntimeCompositorNode, { readonly kind: "border" }>;
-        const next: Record<string, unknown> = { ...bNode };
-        if (change.color !== undefined) { next.color = change.color; delete next.colorParam; }
-        if (change.width !== undefined) { next.width = change.width; delete next.widthParam; }
-        nodes[change.node] = next as unknown as RuntimeCompositorNode;
-        break;
-      }
-      case "shadow": {
-        const sNode = node as Extract<RuntimeCompositorNode, { readonly kind: "shadow" }>;
-        const next: Record<string, unknown> = { ...sNode };
-        if (change.color !== undefined) { next.color = change.color; delete next.colorParam; }
-        if (change.opacity !== undefined) { next.opacity = change.opacity; delete next.opacityParam; }
-        if (change.offset !== undefined) {
-          next.offset = change.offset;
-          delete next.offsetParam;
-          delete next.offsetXParam;
-          delete next.offsetYParam;
-        }
-        if (change.blur !== undefined) { next.blur = change.blur; delete next.blurParam; }
-        if (change.outset !== undefined) { next.outset = change.outset; }
-        nodes[change.node] = next as unknown as RuntimeCompositorNode;
-        break;
-      }
-      case "shader": {
-        const shNode = node as Extract<RuntimeCompositorNode, { readonly kind: "shader" }>;
-        const hasOutset = Object.prototype.hasOwnProperty.call(change, "outset");
-        const hasMargin = Object.prototype.hasOwnProperty.call(change, "inputMargin");
-        let nextSpatial = shNode.spatial;
-        if (hasOutset && shNode.spatial !== "render") {
-          const baseSp = (shNode.spatial && typeof shNode.spatial === "object") ? { ...shNode.spatial } : {};
-          if (change.outset === null || change.outset === undefined) {
-            delete (baseSp as { outset?: unknown }).outset;
-            nextSpatial = Object.keys(baseSp).length > 0 ? baseSp : undefined;
-          } else {
-            nextSpatial = { ...baseSp, outset: change.outset };
-          }
-        }
-        const next: Record<string, unknown> = {
-          ...shNode,
-          ...(change.uniforms !== undefined ? { uniformsOverride: { ...(shNode.uniformsOverride ?? {}), ...change.uniforms } } : {}),
-        };
-        if (hasOutset) {
-          if (nextSpatial === undefined) delete next.spatial;
-          else next.spatial = nextSpatial;
-        }
-        if (hasMargin) {
-          if (change.inputMargin === null || change.inputMargin === undefined) delete next.inputMargin;
-          else next.inputMargin = change.inputMargin;
-        }
-        nodes[change.node] = next as unknown as RuntimeCompositorNode;
-        break;
-      }
-      default:
-        throw new Error("Unsupported Picture node override for " + (change as { readonly node: string }).node);
+    const apply = OVERRIDE_APPLIERS[change.kind] as OverrideApplier<OverrideKind> | undefined;
+    if (apply === undefined) {
+      throw new Error("Unsupported Picture node override for " + change.node);
     }
+    nodes[change.node] = apply(node as never, change as never, flags);
   }
   const comp: PictureCompositorDocument = {
     ...installed,
     nodes,
-    ...(overrideUsesBackdropBlend ? { usesBackdropBlend: true, canRenderDirectToScreen: false } : {}),
+    ...(flags.usesBackdropBlend ? { usesBackdropBlend: true, canRenderDirectToScreen: false } : {}),
   };
   return { comp, compNodes: nodes, overridesByNode };
 }

@@ -1,19 +1,8 @@
-import { srgbToLinearRgb, srgbToLinearRgba } from "@hypit/media";
-import {
-  addRational,
-  compareRational,
-  divideRational,
-  exactTemporalRational,
-  rational,
-  rationalToNumber,
-  subtractRational,
-} from "@hypit/temporal/algebra";
+import { srgbToLinearRgba } from "@hypit/media";
+import { rational } from "@hypit/temporal/algebra";
 import { compositorChildIds, type WorkingColorSpace } from "../../compositor-graph.js";
 import {
-  DEFAULT_MOTION_AOV_DIRECTION,
   PICTURE_GAUSSIAN_BLUR,
-  shaderFeedbackPrerollFrames,
-  type PictureDissolveEasing,
   type PictureSpatialEvaluation,
   type PictureUniformValue,
   type PictureCompositorDocument,
@@ -24,11 +13,9 @@ import type { PictureRect } from "../../picture-space.js";
 import {
   activeDiscreteFrameForInstant,
   collectFrameTemporalFootprint,
-  computeMotionNeighborInstants,
   computeShaderTemporalTapInstant,
   computeTemporalSampleSchedule,
   makeSampleInstant,
-  resolveSpanOriginProgFrame,
   type SampleClock,
   type SampleInstant,
   type TemporalSamplePoint,
@@ -38,11 +25,9 @@ import {
   BLEND_MODES,
   evalAnimatedParamOn,
   evalUniformBindings,
-  parseColorRgb,
   parseCssColor,
 } from "../animation-eval.js";
 import {
-  gaussianSupportMargin,
   isAxisAligned2d,
   isUniformAxisAligned2d,
   mapAxisAlignedRect,
@@ -54,18 +39,16 @@ import {
   rectContains,
   rectEmpty,
   rectExpand,
-  rectExpandUniform,
   rectIntersect,
   rectUnion,
   unmapAxisAlignedRect,
   type Mat4,
 } from "../../space-math.js";
-import type { GpuBindGroupEntry, GpuTexture } from "../webgpu-types.js";
-import { MAX_RENDER_DENSITY } from "../display-surface.js";
+import type { GpuTexture } from "../webgpu-types.js";
+import { evalBuiltinEffectNode, type EffectsEvalContext } from "./eval-effects.js";
+import { evalShaderNode, type ShaderDynamicResult, type ShaderEvalContext } from "./eval-shader.js";
+import { evalTemporalNode, type TemporalEvalContext } from "./eval-temporal.js";
 import {
-  computeBlurWorkRegion,
-  computeShaderWorkRegion,
-  computeShadowWorkRegion,
   computeSpatialClip,
   isIdentityMat4Approx,
   quantize2dChildDensity,
@@ -86,7 +69,7 @@ import { PATH_MASK_AA_MARGIN_PX, type LeafRenderer } from "./leaves.js";
 import type { MediaSurfaces } from "./media-surfaces.js";
 import type { OpticalFlowEngine } from "./optical-flow.js";
 import type { ShaderAndGradePasses } from "./passes.js";
-import type { FeedbackBufferSpec, ShaderFeedbackManager } from "./shader-feedback.js";
+import type { ShaderFeedbackManager } from "./shader-feedback.js";
 import {
   createSpace3dBspCache,
   renderSpace3dNode,
@@ -104,7 +87,6 @@ import {
   type PackOutputRequest,
   type RenderFrameResult,
   type RenderTarget,
-  type RgbTransferOverride,
   type RuntimeCompositorNode,
 } from "./types.js";
 
@@ -112,11 +94,6 @@ import {
 
 type TemporalNode = Extract<PictureCompositorNode, { readonly kind: "temporal" }>;
 type AlphaMixNode = Extract<PictureCompositorNode, { readonly kind: "alpha-mix" }>;
-
-type ShaderDynamicResult = {
-  readonly uniforms: Record<string, PictureUniformValue>;
-  readonly spatial?: PictureSpatialEvaluation;
-};
 
 type ShutterChainEntry = {
   readonly id: string;
@@ -144,13 +121,6 @@ export type FrameRenderer = {
     precomputedDagUseCounts?: ReadonlyMap<string, number> | null,
   ): Promise<RenderFrameResult>;
 };
-
-function evalDissolveEasing(x: number, kind: PictureDissolveEasing): number {
-  if (kind === "ease-in") return x * x;
-  if (kind === "ease-out") return 1 - (1 - x) * (1 - x);
-  if (kind === "ease-in-out") return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
-  return x;
-}
 
 export function createFrameRenderer(
   gpu: GpuContext,
@@ -273,26 +243,6 @@ export function createFrameRenderer(
     const supportCache = new Map<string, PictureRect>();
     let dagUseCountsMap: ReadonlyMap<string, number> | null = precomputedDagUseCounts;
     const dagSurfaceCache = new Map<string, DagCacheEntry>();
-    const sequentialFrameResults = new Map<string, { readonly nodeId: string; readonly surf: CompositorSurface | null }>();
-    const deferredSequentialReleases: CompositorSurface[] = [];
-    const invalidateSequentialNodeCache = (nodeId: string): void => {
-      for (const [k, rec] of [...sequentialFrameResults.entries()]) {
-        if (rec.nodeId !== nodeId) continue;
-        sequentialFrameResults.delete(k);
-        // Defer releasing pooled surfaces until end of frame so any earlier in-frame consumer
-        // still holding a non-pooled handle to `rec.surf` cannot alias a recycled texture mid-frame.
-        if (rec.surf?.pooled) deferredSequentialReleases.push(rec.surf);
-      }
-    };
-    const releaseSequentialFrameResults = (): void => {
-      for (const rec of sequentialFrameResults.values()) {
-        if (rec.surf?.pooled) gpu.releaseSurface(rec.surf);
-      }
-      sequentialFrameResults.clear();
-      for (const surf of deferredSequentialReleases.splice(0)) {
-        gpu.releaseSurface(surf);
-      }
-    };
     const requestedDepthNodes = new Map<string, CompositorSurface | null>();
     const depthNodeKey = (id: string, sampleInst: SampleInstant, d: number): string =>
       `${id}@${instantCacheKey(sampleInst)}@${Math.round(d * 1000)}`;
@@ -643,7 +593,7 @@ export function createFrameRenderer(
           getFeedbackPrerollStart: (fbNodeId, targetPf, prerollFrames, clipOriginPf) =>
             shaderFeedback.planPrerollStart(fbNodeId, targetPf, prerollFrames, clipOriginPf, getSubtreeOverrideSig(fbNodeId), rootDensityKey),
           getCanvasLeafPrerollStart: (leafNodeId, targetPf, prerollFrames, clipOriginPf) =>
-            leaves.planPrerollStart(leafNodeId, targetPf, prerollFrames, clipOriginPf),
+            leaves.planPrerollStart(leafNodeId, targetPf, prerollFrames, clipOriginPf, getSubtreeOverrideSig(leafNodeId)),
         }).dagUseCounts;
       }
       const key = `${nodeId}|${inst.key}|${inst.shutterHost?.key ?? ""}`;
@@ -1101,32 +1051,105 @@ export function createFrameRenderer(
       }
     }
 
-    function prepareMatteSurface(
-      rawMatteSurf: CompositorSurface,
-      mode: "alpha" | "luma" | undefined,
-      feather: number,
-      opacity: number,
-      q: { readonly region: PictureRect; readonly width: number; readonly height: number },
-      density: number,
-    ): { readonly surf: CompositorSurface; readonly owned: boolean; readonly effectiveMode: number; readonly effectiveOpacity: number } {
-      if (feather <= PICTURE_GAUSSIAN_BLUR.zeroEpsilon) {
-        return { surf: rawMatteSurf, owned: false, effectiveMode: mode === "luma" ? 1 : 0, effectiveOpacity: opacity };
-      }
-      const blurScale = feather > PICTURE_GAUSSIAN_BLUR.quarterScaleThresholdPx
-        ? 0.25
-        : feather > PICTURE_GAUSSIAN_BLUR.halfScaleThresholdPx ? 0.5 : 1;
-      const bw = Math.max(1, Math.min(gpu.maxTexSize, Math.round(q.width * blurScale)));
-      const bh = Math.max(1, Math.min(gpu.maxTexSize, Math.round(q.height * blurScale)));
-      const blurX = gpu.acquireSurface(bw, bh, q.region, rawMatteSurf.format);
-      const blurY = gpu.acquireSurface(bw, bh, q.region, rawMatteSurf.format);
+    async function withSubframeInvariantCache<T>(enabled: boolean, fn: () => Promise<T>): Promise<T> {
+      const prevInvCache = subframeInvariantCache;
+      const localInvCache = enabled ? new Map<string, { readonly surf: CompositorSurface } | null>() : null;
+      subframeInvariantCache = localInvCache;
       try {
-        gpu.runGaussianBlurPass(blurX, rawMatteSurf.view!, 1, 0, q.region.width, q.region.height, feather, density * blurScale, 1, mode === "luma" ? 2 : 1);
-        gpu.runGaussianBlurPass(blurY, blurX.view!, 0, 1, q.region.width, q.region.height, feather, density * blurScale, opacity, 1);
-        return { surf: blurY, owned: true, effectiveMode: 0, effectiveOpacity: 1 };
+        return await fn();
       } finally {
-        gpu.releaseSurface(blurX);
+        subframeInvariantCache = prevInvCache;
+        releaseSubframeInvariantCache(localInvCache);
       }
     }
+
+    async function withSuspendedSubframeInvariantCache<T>(fn: () => Promise<T>): Promise<T> {
+      const prevInvCache = subframeInvariantCache;
+      subframeInvariantCache = null;
+      try {
+        return await fn();
+      } finally {
+        subframeInvariantCache = prevInvCache;
+      }
+    }
+
+    const effectsEvalCtx: EffectsEvalContext = {
+      gpu,
+      host,
+      leaves,
+      passes,
+      compNodes,
+      sharedNodeSet,
+      nodeIsLinear,
+      surfaceFormatFor,
+      nodeSupport,
+      evalDynamic,
+      evalMatteControl,
+      quantizeRegion,
+      compositeContentToken,
+      acquireInputSurfaceOrHandoff,
+      evalToSurface,
+      renderIntoTarget,
+    };
+
+    const temporalEvalCtx: TemporalEvalContext = {
+      gpu,
+      media,
+      signal,
+      compInstanceSeq,
+      activeDiscreteFrame,
+      instantCacheKey,
+      temporalScheduleFor,
+      surfaceFormatFor,
+      nodeSupport,
+      quantizeRegion,
+      getSubtreeOverrideSig,
+      collectSubtreeMediaTokens,
+      tryCheckSpace3dShutterStationary,
+      tryAnalyzeShutterTransformChain,
+      evalShutterTransformSample,
+      shutterChainIsStationary,
+      isDirectSurfaceTemporalInput,
+      withSubframeInvariantCache,
+      evalToSurface,
+      renderIntoTarget,
+    };
+
+    const shaderEvalCtx: ShaderEvalContext = {
+      gpu,
+      host,
+      media,
+      passes,
+      opticalFlow,
+      shaderFeedback,
+      space3dBspCache,
+      comp,
+      compNodes,
+      videosById,
+      policy,
+      signal,
+      clock,
+      maxProgFrame,
+      rootDensity,
+      rootDensityKey,
+      compInstanceSeq,
+      requestedDepthNodes,
+      isNodeActive,
+      activeDiscreteFrame,
+      instantCacheKey,
+      nodeIsLinear,
+      surfaceFormatFor,
+      nodeSupport,
+      evalDynamic,
+      quantizeRegion,
+      getSubtreeOverrideSig,
+      makeEmptyAovSurface,
+      findSpace3dNodeId,
+      depthNodeKey,
+      withSuspendedSubframeInvariantCache,
+      acquireInputSurfaceOrHandoff,
+      evalToSurface,
+    };
 
     async function evalToSurface(
       nodeId: string,
@@ -1171,7 +1194,7 @@ export function createFrameRenderer(
         inputKey: string,
         inputDensity: number,
         sampleInstant: SampleInstant,
-      ): Promise<CanvasImageSource | null> {
+      ): Promise<{ readonly source: CanvasImageSource; readonly contentToken: string } | null> {
         let curId = childId;
         let curNode = compNodes[curId];
         while (
@@ -1186,7 +1209,9 @@ export function createFrameRenderer(
         if (!nodeIsLinear(curId)) {
           if (curNode.kind === "image" && !curNode.picture) {
             const img = host.getImageBitmap(curId, curNode);
-            return img && img.kind === "bitmap" && img.bitmap.width > 0 ? img.bitmap : null;
+            return img && img.kind === "bitmap" && img.bitmap.width > 0
+              ? { source: img.bitmap, contentToken: `img:${curId}:${curNode.url}` }
+              : null;
           }
           if (curNode.kind === "video") {
             const videoEntry = videosById.get(curNode.sourceId);
@@ -1202,14 +1227,15 @@ export function createFrameRenderer(
               && media.videoNormalizationPlan(hit.origin, activeInterp, hit.source) === null
               && activeInterp?.picture?.alphaMode !== "premultiplied"
             ) {
-              return hit.source as CanvasImageSource;
+              return { source: hit.source as CanvasImageSource, contentToken: hit.contentToken };
             }
           }
         }
         const surf = await evalToSurface(childId, inputDensity, null, sampleInstant);
         if (!surf) return null;
         try {
-          return await media.surfaceToInputCanvas(ownerNodeId, inputKey, surf, signal, nodeIsLinear(childId));
+          const canvas = await media.surfaceToInputCanvas(ownerNodeId, inputKey, surf, signal, nodeIsLinear(childId));
+          return { source: canvas, contentToken: surf.contentToken };
         } finally {
           gpu.releaseSurface(surf);
         }
@@ -1224,40 +1250,36 @@ export function createFrameRenderer(
         const effInstant = isSeq && inst.shutterHost !== undefined
           ? makeSampleInstant(inst.shutterHost.progFrameRat, clock)
           : inst;
-        const seqKey = `${nodeId}@${effInstant.key}@${Math.round(density * 1000)}`;
-        let res: CompositorSurface | null;
-        if (isSeq && sequentialFrameResults.has(seqKey)) {
-          const cachedSeq = sequentialFrameResults.get(seqKey)!.surf;
-          res = cachedSeq ? { ...cachedSeq, pooled: false } : null;
-        } else {
-          if (isSeq) invalidateSequentialNodeCache(nodeId);
-          const hasLeafInputs = Boolean(node.inputs && Object.keys(node.inputs).length > 0);
-          const resolveAllInputsAt = async (sampleInst: SampleInstant): Promise<Map<string, CanvasImageSource> | null> => {
-            if (!hasLeafInputs || !node.inputs) return null;
-            const out = new Map<string, CanvasImageSource>();
-            for (const [name, childId] of Object.entries(node.inputs)) {
-              const src = await resolveCanvasInputSource(nodeId, childId, nodeId + ":" + name, density, sampleInst);
-              if (src !== null) out.set(name, src);
+        const hasLeafInputs = Boolean(node.inputs && Object.keys(node.inputs).length > 0);
+        const resolveAllInputsWithSig = async (
+          sampleInst: SampleInstant,
+        ): Promise<{ readonly inputs: Map<string, CanvasImageSource> | null; readonly sig: string }> => {
+          if (!hasLeafInputs || !node.inputs) return { inputs: null, sig: "" };
+          const out = new Map<string, CanvasImageSource>();
+          const parts: string[] = [];
+          for (const [name, childId] of Object.entries(node.inputs)) {
+            const resolved = await resolveCanvasInputSource(nodeId, childId, nodeId + ":" + name, density, sampleInst);
+            if (resolved !== null) {
+              out.set(name, resolved.source);
+              parts.push(`${name}=${resolved.contentToken}`);
+            } else {
+              parts.push(`${name}=null`);
             }
-            return out;
-          };
-          const resolvedInputs = hasLeafInputs ? await resolveAllInputsAt(effInstant) : null;
-          const rawRes = await leaves.renderCanvasLeaf(
-            nodeId,
-            node,
-            effInstant,
-            density,
-            signal,
-            resolvedInputs,
-            isSeq && hasLeafInputs ? resolveAllInputsAt : undefined,
-          );
-          if (isSeq) {
-            sequentialFrameResults.set(seqKey, { nodeId, surf: rawRes });
-            res = rawRes ? { ...rawRes, pooled: false } : null;
-          } else {
-            res = rawRes;
           }
-        }
+          return { inputs: out, sig: parts.join("|") };
+        };
+        const resolved = hasLeafInputs ? await resolveAllInputsWithSig(effInstant) : { inputs: null, sig: "" };
+        const res = await leaves.renderCanvasLeaf(
+          nodeId,
+          node,
+          effInstant,
+          density,
+          signal,
+          resolved.inputs,
+          isSeq && hasLeafInputs ? async stepInst => (await resolveAllInputsWithSig(stepInst)).inputs : undefined,
+          getSubtreeOverrideSig(nodeId),
+          resolved.sig,
+        );
         if (res && nodeIsLinear(nodeId)) {
           const lin = gpu.runColorSpaceConvertPass(res, "srgb-to-linear", FLOAT16_FORMAT);
           lin.contentToken = res.contentToken + "|lin";
@@ -1267,1346 +1289,22 @@ export function createFrameRenderer(
         return res;
       }
       if (node.kind === "temporal") {
-        const isShutter = node.semantics === "shutter";
-        if (isShutter && inst.shutterHost !== undefined) {
-          return await evalToSurface(node.input, density, requestedRegion, inst);
-        }
-        const schedule = temporalScheduleFor(node, inst);
-        if (schedule.length <= 1) {
-          return await evalToSurface(node.input, density, requestedRegion, schedule[0]!.instant);
-        }
-        if (isShutter && node.mode !== "max") {
-          const hostInstant = inst;
-          const hostDf = activeDiscreteFrame(hostInstant);
-          if (tryCheckSpace3dShutterStationary(node.input, schedule, hostInstant, density)) {
-            gpu.stats.temporalShutterBypassed += 1;
-            return await evalToSurface(node.input, density, requestedRegion, hostInstant);
-          }
-          const analyzed = tryAnalyzeShutterTransformChain(node.input, hostDf);
-          if (analyzed) {
-            const evaluated: { readonly mat: Mat4; readonly op: number; readonly weight: number }[] = [];
-            let chainOk = true;
-            for (let i = 0; i < schedule.length; i++) {
-              const ev = evalShutterTransformSample(analyzed.chain, schedule[i]!.instant);
-              if (!ev) { chainOk = false; break; }
-              evaluated.push({ mat: ev.mat, op: ev.op, weight: schedule[i]!.weight });
-            }
-            if (chainOk) {
-              const baseSup = nodeSupport(analyzed.baseId, hostInstant);
-              if (baseSup.width <= 0 || baseSup.height <= 0) return null;
-              if (shutterChainIsStationary(baseSup, evaluated)) {
-                gpu.stats.temporalShutterBypassed += 1;
-                return await evalToSurface(node.input, density, requestedRegion, hostInstant);
-              }
-              let maxMag = 1;
-              for (let i = 0; i < evaluated.length; i++) {
-                if (evaluated[i]!.op <= 1e-5) continue;
-                const mag = pictureMagnification(baseSup, evaluated[i]!.mat);
-                if (mag > maxMag) maxMag = mag;
-              }
-              const baseDensity = Math.min(density * Math.min(MAX_RENDER_DENSITY, maxMag), gpu.maxTexSize / Math.max(1, Math.max(baseSup.width, baseSup.height)));
-              const baseSurf = await evalToSurface(analyzed.baseId, Math.max(1e-3, baseDensity), null, hostInstant, true);
-              if (!baseSurf) return null;
-              let ownedBase = baseSurf;
-              if (baseSurf.externalSource) {
-                ownedBase = media.materializeExternalSurface(baseSurf);
-                gpu.releaseSurface(baseSurf);
-              }
-              const q = quantizeRegion(target, density);
-              const acc = gpu.acquireSurface(q.width, q.height, q.region, surfaceFormatFor(nodeId));
-              const accTarget = surfTarget(acc);
-              try {
-                gpu.clearTarget(accTarget, [0, 0, 0, 0]);
-                for (let i = 0; i < evaluated.length; i++) {
-                  const s = evaluated[i]!;
-                  if (s.op <= 1e-5 || s.weight <= 0) continue;
-                  gpu.drawQuad(accTarget, q.region, q.width, q.height, surfView(ownedBase), ownedBase.region, s.mat, s.op * s.weight, null, 0, "add");
-                }
-                gpu.stats.temporalShutterFastDraws += 1;
-                const subOv = getSubtreeOverrideSig(nodeId);
-                acc.contentToken = `tfast:${compInstanceSeq}:${nodeId}:${ownedBase.contentToken}@${instantCacheKey(inst)}@${q.width}x${q.height}${subOv ? `|ov=${subOv}` : ""}`;
-                return acc;
-              } catch (err) {
-                gpu.releaseSurface(acc);
-                throw err;
-              } finally {
-                gpu.releaseSurface(ownedBase);
-              }
-            }
-          }
-        }
-        const q = quantizeRegion(target, density);
-        const directInput = isDirectSurfaceTemporalInput(node.input);
-        const acc = gpu.acquireSurface(q.width, q.height, q.region, surfaceFormatFor(nodeId));
-        const sampleSurf = directInput ? null : gpu.acquireSurface(q.width, q.height, q.region, surfaceFormatFor(node.input));
-        const accTarget = surfTarget(acc);
-        const sampleTarget = sampleSurf ? surfTarget(sampleSurf) : null;
-        const blend = node.mode === "max" ? "max" : "add";
-        const maxScheduleWeight = node.mode === "max"
-          ? (schedule.reduce((m, s) => (s.weight > m ? s.weight : m), 0) || 1)
-          : 1;
-        const prevInvCache = subframeInvariantCache;
-        const localInvCache = isShutter ? new Map<string, { readonly surf: CompositorSurface } | null>() : null;
-        subframeInvariantCache = localInvCache;
-        try {
-          gpu.clearTarget(accTarget, [0, 0, 0, 0]);
-          for (const { instant: sampleInstant, weight } of schedule) {
-            signal?.throwIfAborted();
-            if (weight <= 0) continue;
-            const sampleOpacity = node.mode === "max" ? (weight / maxScheduleWeight) : weight;
-            if (directInput) {
-              const s = await evalToSurface(node.input, density, q.region, sampleInstant);
-              if (s) {
-                try {
-                  gpu.drawQuad(
-                    accTarget, q.region, q.width, q.height,
-                    s.externalSource ? null : surfView(s),
-                    s.region, mat4Identity(), sampleOpacity, null, 0, blend,
-                    null, s.uvRot || 0, s.externalSource || null,
-                  );
-                } finally {
-                  gpu.releaseSurface(s);
-                }
-              }
-            } else {
-              gpu.clearTarget(sampleTarget!, [0, 0, 0, 0]);
-              await renderIntoTarget(node.input, sampleTarget!, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, sampleInstant);
-              gpu.drawQuad(accTarget, q.region, q.width, q.height, sampleSurf!.view!, q.region, mat4Identity(), sampleOpacity, null, 0, blend);
-            }
-          }
-          const subOv = getSubtreeOverrideSig(nodeId);
-          acc.contentToken = `temp:${compInstanceSeq}:${nodeId}@${instantCacheKey(inst)}@${q.width}x${q.height}|m=${collectSubtreeMediaTokens(nodeId, inst)}${subOv ? `|ov=${subOv}` : ""}`;
-          return acc;
-        } catch (err) {
-          gpu.releaseSurface(acc);
-          throw err;
-        } finally {
-          subframeInvariantCache = prevInvCache;
-          releaseSubframeInvariantCache(localInvCache);
-          if (sampleSurf) gpu.releaseSurface(sampleSurf);
-        }
+        return await evalTemporalNode(temporalEvalCtx, nodeId, node, target, requestedRegion, density, inst);
       }
-      if (node.kind === "color-space-convert") {
-        const innerId = node.input;
-        const innerNode = compNodes[innerId];
-        const innerNotShared = sharedNodeSet === null || !sharedNodeSet.has(innerId);
-        // C4-B Fusion 1: fuse `color-space-convert(rgb-transfer(x))` directly into rgb-transfer's outLinear flag
-        // when the inner rgb-transfer is unshared and has no spatial detail blur kernel.
-        if (innerNode?.kind === "rgb-transfer" && innerNotShared && isNodeActive(innerId, df)) {
-          const evalOverride = (innerNode.evaluate !== undefined || innerNode.builtinEvaluator !== undefined)
-            ? ((evalDynamic(innerId, innerNode, inst) as RgbTransferOverride | null) ?? null)
-            : null;
-          const override = innerNode.transferOverride
-            ? (evalOverride ? { ...evalOverride, ...innerNode.transferOverride } : innerNode.transferOverride)
-            : evalOverride;
-          const baseTransfer = host.getRgbTransfers()[innerNode.transfer];
-          const detail = override && Object.prototype.hasOwnProperty.call(override, "detail") ? (override.detail ?? undefined) : baseTransfer?.detail;
-          const lutAmount = override && override.lutAmount !== undefined ? Math.max(0, Math.min(1, override.lutAmount)) : (baseTransfer?.lut?.amount ?? 0);
-          if (
-            (detail?.sharpen ?? 0) === 0
-            && (detail?.clarity ?? 0) === 0
-            && (detail?.vignette ?? 0) === 0
-            && (detail?.grain ?? 0) === 0
-            && lutAmount === 0
-          ) {
-            const q = quantizeRegion(target, density);
-            const inp = gpu.acquireSurface(q.width, q.height, q.region, surfaceFormatFor(innerNode.input));
-            try {
-              const inpTarget = surfTarget(inp);
-              gpu.clearTarget(inpTarget, [0, 0, 0, 0]);
-              await renderIntoTarget(innerNode.input, inpTarget, inp.region, inp.width, inp.height, mat4Identity(), 1, null, 0, density, inst);
-              inp.contentToken = compositeContentToken(innerNode.input, inst, q);
-              gpu.stats.fusedColorTransferPasses += 1;
-              return passes.runRgbTransfer(
-                inp,
-                innerNode.transfer,
-                df,
-                innerNode.reference,
-                override,
-                surfaceFormatFor(nodeId),
-                node.direction === "srgb-to-linear",
-                nodeIsLinear(innerNode.input),
-              );
-            } catch (err) {
-              gpu.releaseSurface(inp);
-              throw err;
-            }
-          }
-        }
-        // Zero-copy direct convert when input is an unshared rasterizing surface producer (skips extra copy surface).
-        if (
-          innerNode && innerNotShared
-          && (innerNode.kind === "blur" || innerNode.kind === "dissolve" || innerNode.kind === "alpha-mix"
-            || innerNode.kind === "shader" || innerNode.kind === "space-3d" || innerNode.kind === "temporal")
-        ) {
-          const directSurf = await evalToSurface(innerId, density, target, inst);
-          if (!directSurf) return null;
-          if (!directSurf.externalSource) {
-            try {
-              return gpu.runColorSpaceConvertPass(directSurf, node.direction, surfaceFormatFor(nodeId));
-            } finally {
-              gpu.releaseSurface(directSurf);
-            }
-          }
-          gpu.releaseSurface(directSurf);
-        }
-        const q = quantizeRegion(target, density);
-        const inpFmt = surfaceFormatFor(node.input);
-        const inp = gpu.acquireSurface(q.width, q.height, q.region, inpFmt);
-        try {
-          const inpTarget = surfTarget(inp);
-          gpu.clearTarget(inpTarget, [0, 0, 0, 0]);
-          await renderIntoTarget(node.input, inpTarget, inp.region, inp.width, inp.height, mat4Identity(), 1, null, 0, density, inst);
-          inp.contentToken = compositeContentToken(node.input, inst, q);
-          return gpu.runColorSpaceConvertPass(inp, node.direction, surfaceFormatFor(nodeId));
-        } finally {
-          gpu.releaseSurface(inp);
-        }
-      }
-      if (node.kind === "rgb-transfer") {
-        const evalOverride = (node.evaluate !== undefined || node.builtinEvaluator !== undefined)
-          ? ((evalDynamic(nodeId, node, inst) as RgbTransferOverride | null) ?? null)
-          : null;
-        const override = node.transferOverride
-          ? (evalOverride ? { ...evalOverride, ...node.transferOverride } : node.transferOverride)
-          : evalOverride;
-        const baseTransfer = host.getRgbTransfers()[node.transfer];
-        const detail = override && Object.prototype.hasOwnProperty.call(override, "detail") ? (override.detail ?? undefined) : baseTransfer?.detail;
-        const hasDetailKernel = Boolean((detail?.sharpen ?? 0) !== 0 || (detail?.clarity ?? 0) !== 0);
-        const workRegion = requestedRegion && hasDetailKernel
-          ? rectIntersect(sup, rectExpandUniform(target, Math.ceil(Math.min(node.reference.width, node.reference.height) / 40) + 4))
-          : target;
-        const q = quantizeRegion(workRegion, density);
-        // C4-B Fusion 2: fuse `rgb-transfer(color-space-convert(x))` directly into rgb-transfer's inLinear flag.
-        const innerId = node.input;
-        const innerNode = compNodes[innerId];
-        const fuseInnerCsc = innerNode?.kind === "color-space-convert"
-          && (sharedNodeSet === null || !sharedNodeSet.has(innerId))
-          && isNodeActive(innerId, df);
-        const sourceId = fuseInnerCsc ? innerNode.input : node.input;
-        const sourceNode = compNodes[sourceId];
-        const sourceNotShared = sharedNodeSet === null || !sharedNodeSet.has(sourceId);
-        // C5-C: Zero-copy direct-surface handoff into rgb-transfer when source is an unshared rasterizing surface producer
-        // with matching region & bounded resolution (skips intermediate copy surface allocation & drawQuad copy pass).
-        if (
-          !hasDetailKernel
-          && sourceNode !== undefined
-          && sourceNotShared
-          && (sourceNode.kind === "blur" || sourceNode.kind === "rgb-transfer" || sourceNode.kind === "dissolve"
-            || sourceNode.kind === "alpha-mix" || sourceNode.kind === "shader" || sourceNode.kind === "space-3d"
-            || sourceNode.kind === "temporal" || sourceNode.kind === "video")
-        ) {
-          const directSurf = await evalToSurface(sourceId, density, target, inst);
-          if (!directSurf) return null;
-          if (
-            !directSurf.externalSource
-            && !directSurf.uvRot
-            && directSurf.view != null
-            && directSurf.width <= q.width + 64
-            && directSurf.height <= q.height + 64
-            && ((detail?.grain ?? 0) === 0 || (directSurf.width >= q.width - 2 && directSurf.height >= q.height - 2))
-            && rectContains(directSurf.region, q.region)
-          ) {
-            if (fuseInnerCsc) gpu.stats.fusedColorTransferPasses += 1;
-            gpu.stats.directSurfaceHandoffs += 1;
-            try {
-              return passes.runRgbTransfer(
-                directSurf,
-                node.transfer,
-                df,
-                node.reference,
-                override,
-                surfaceFormatFor(nodeId),
-                nodeIsLinear(nodeId),
-                fuseInnerCsc ? nodeIsLinear(sourceId) : nodeIsLinear(nodeId),
-              );
-            } catch (err) {
-              gpu.releaseSurface(directSurf);
-              throw err;
-            }
-          }
-          gpu.releaseSurface(directSurf);
-        }
-        const inp = gpu.acquireSurface(q.width, q.height, q.region, surfaceFormatFor(sourceId));
-        try {
-          const inpTarget = surfTarget(inp);
-          gpu.clearTarget(inpTarget, [0, 0, 0, 0]);
-          await renderIntoTarget(sourceId, inpTarget, inp.region, inp.width, inp.height, mat4Identity(), 1, null, 0, density, inst);
-          inp.contentToken = compositeContentToken(sourceId, inst, q);
-          if (fuseInnerCsc) gpu.stats.fusedColorTransferPasses += 1;
-          return passes.runRgbTransfer(
-            inp,
-            node.transfer,
-            df,
-            node.reference,
-            override,
-            surfaceFormatFor(nodeId),
-            nodeIsLinear(nodeId),
-            fuseInnerCsc ? nodeIsLinear(sourceId) : nodeIsLinear(nodeId),
-          );
-        } catch (err) {
-          gpu.releaseSurface(inp);
-          throw err;
-        }
-      }
-      if (node.kind === "blur") {
-        const radius = Math.max(0, node.radiusParam ? evalAnimatedParamOn<number>(host.timeEval, node, node.radiusParam, inst, node.radius) : node.radius);
-        if (radius <= PICTURE_GAUSSIAN_BLUR.zeroEpsilon) {
-          return await evalToSurface(node.input, density, target, inst);
-        }
-        const blurMargin = gaussianSupportMargin(radius);
-        const workRegion = computeBlurWorkRegion({ sup, target, requestedRegion, blurMargin });
-        const q = quantizeRegion(workRegion, density);
-        const fmt = surfaceFormatFor(nodeId);
-        const inpFmt: OffscreenSurfaceFormat = (surfaceFormatFor(node.input) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-        const inp = await acquireInputSurfaceOrHandoff(node.input, q, inpFmt, density, inst);
-        try {
-          const blurScale = radius > PICTURE_GAUSSIAN_BLUR.quarterScaleThresholdPx
-            ? 0.25
-            : radius > PICTURE_GAUSSIAN_BLUR.halfScaleThresholdPx ? 0.5 : 1;
-          const bw = Math.max(1, Math.min(gpu.maxTexSize, Math.round(q.width * blurScale)));
-          const bh = Math.max(1, Math.min(gpu.maxTexSize, Math.round(q.height * blurScale)));
-          const blurX = gpu.acquireSurface(bw, bh, q.region, fmt);
-          const out = gpu.acquireSurface(bw, bh, q.region, fmt);
-          try {
-            gpu.flushPendingClear(inp.view);
-            gpu.runGaussianBlurPass(blurX, inp.view!, 1, 0, q.region.width, q.region.height, radius, density * blurScale, 1, 0);
-            gpu.runGaussianBlurPass(out, blurX.view!, 0, 1, q.region.width, q.region.height, radius, density * blurScale, 1, 0);
-            out.contentToken = `blur:${inp.contentToken}|r=${radius.toFixed(3)}|${bw}x${bh}|${fmt}`;
-            return out;
-          } catch (err) {
-            gpu.releaseSurface(out);
-            throw err;
-          } finally {
-            gpu.releaseSurface(blurX);
-          }
-        } finally {
-          gpu.releaseSurface(inp);
-        }
-      }
-      if (node.kind === "border") {
-        const width = Math.max(0, node.widthParam ? evalAnimatedParamOn<number>(host.timeEval, node, node.widthParam, inst, node.width) : node.width);
-        if (width <= 1e-6) {
-          return await evalToSurface(node.input, density, target, inst);
-        }
-        const color = node.colorParam ? parseColorRgb(evalAnimatedParamOn(host.timeEval, node, node.colorParam, inst, null), node.color) : node.color;
-        const q = quantizeRegion(target, density);
-        const fmt = surfaceFormatFor(nodeId);
-        const inpFmt: OffscreenSurfaceFormat = (surfaceFormatFor(node.input) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-        const inp = await acquireInputSurfaceOrHandoff(node.input, q, inpFmt, density, inst);
-        const out = gpu.acquireSurface(q.width, q.height, q.region, fmt);
-        try {
-          const bRef = node.fitToInput ? nodeSupport(node.input, inst) : node.reference;
-          const bColor = nodeIsLinear(nodeId) ? srgbToLinearRgb(color) : color;
-          gpu.borderU[0] = q.region.x; gpu.borderU[1] = q.region.y; gpu.borderU[2] = q.region.width; gpu.borderU[3] = q.region.height;
-          gpu.borderU[4] = bRef.x; gpu.borderU[5] = bRef.y; gpu.borderU[6] = bRef.width; gpu.borderU[7] = bRef.height;
-          gpu.borderU[8] = bColor[0]; gpu.borderU[9] = bColor[1]; gpu.borderU[10] = bColor[2]; gpu.borderU[11] = width;
-          gpu.borderU[12] = q.width; gpu.borderU[13] = q.height; gpu.borderU[14] = 0; gpu.borderU[15] = 0;
-          const uBinding = gpu.writeUniformFloats(gpu.borderU);
-          const bg = gpu.device.createBindGroup({
-            layout: gpu.bglU1Tex1Samp,
-            entries: [
-              { binding: 0, resource: uBinding },
-              { binding: 1, resource: gpu.linearSampler },
-              { binding: 2, resource: inp.view! },
-            ],
-          });
-          gpu.flushPendingClear(inp.view);
-          const enc = gpu.ensureEncoder();
-          const pass = enc.beginRenderPass({ colorAttachments: [{ view: out.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-          pass.setViewport(0, 0, q.width, q.height, 0, 1);
-          pass.setPipeline(gpu.getFullPipeline("border", fmt));
-          pass.setBindGroup(0, bg);
-          pass.draw(3);
-          pass.end();
-          out.contentToken = `border:${inp.contentToken}|w=${width.toFixed(3)}|c=${color[0].toFixed(3)},${color[1].toFixed(3)},${color[2].toFixed(3)}|${q.width}x${q.height}|${fmt}`;
-          return out;
-        } catch (err) {
-          gpu.releaseSurface(out);
-          throw err;
-        } finally {
-          gpu.releaseSurface(inp);
-        }
-      }
-      if (node.kind === "shadow") {
-        const color = node.colorParam ? parseColorRgb(evalAnimatedParamOn(host.timeEval, node, node.colorParam, inst, null), node.color) : node.color;
-        const rawOp = node.opacityParam
-          ? evalAnimatedParamOn<number>(host.timeEval, node, node.opacityParam, inst, node.opacity) * (node.opacityScale ?? 1)
-          : node.opacity;
-        const shadowOpacity = Math.max(0, Math.min(1, rawOp));
-        if (shadowOpacity <= 1e-6) {
-          return await evalToSurface(node.input, density, target, inst);
-        }
-        let ox = node.offset[0], oy = node.offset[1];
-        if (node.offsetParam) {
-          const v = evalAnimatedParamOn<readonly [number, number]>(host.timeEval, node, node.offsetParam, inst, node.offset);
-          if (Array.isArray(v)) { ox = v[0]; oy = v[1]; }
-        }
-        if (node.offsetXParam) ox = evalAnimatedParamOn<number>(host.timeEval, node, node.offsetXParam, inst, ox);
-        if (node.offsetYParam) oy = evalAnimatedParamOn<number>(host.timeEval, node, node.offsetYParam, inst, oy);
-        const blur = Math.max(0, node.blurParam ? evalAnimatedParamOn<number>(host.timeEval, node, node.blurParam, inst, node.blur) : node.blur);
-        const blurMargin = gaussianSupportMargin(blur);
-        const inputSup = nodeSupport(node.input, inst);
-        const workRegion = computeShadowWorkRegion({ sup, inputSup, target, requestedRegion, offsetX: ox, offsetY: oy, blurMargin });
-        const q = quantizeRegion(workRegion, density);
-        const blurScale = blur > PICTURE_GAUSSIAN_BLUR.quarterScaleThresholdPx
-          ? 0.25
-          : blur > PICTURE_GAUSSIAN_BLUR.halfScaleThresholdPx ? 0.5 : 1;
-        const bw = Math.max(1, Math.min(gpu.maxTexSize, Math.round(q.width * blurScale)));
-        const bh = Math.max(1, Math.min(gpu.maxTexSize, Math.round(q.height * blurScale)));
-        const fmt = surfaceFormatFor(nodeId);
-        const inpFmt: OffscreenSurfaceFormat = (surfaceFormatFor(node.input) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-        const inp = await acquireInputSurfaceOrHandoff(node.input, q, inpFmt, density, inst);
-        const blurX = gpu.acquireSurface(bw, bh, q.region);
-        const blurY = gpu.acquireSurface(bw, bh, q.region);
-        const out = gpu.acquireSurface(q.width, q.height, q.region, fmt);
-        try {
-          gpu.flushPendingClear(inp.view);
-          gpu.runGaussianBlurPass(blurX, inp.view!, 1, 0, q.region.width, q.region.height, blur, density * blurScale, 1, 3);
-          gpu.runGaussianBlurPass(blurY, blurX.view!, 0, 1, q.region.width, q.region.height, blur, density * blurScale, 1, 3);
-          const sColor = nodeIsLinear(nodeId) ? srgbToLinearRgb(color) : color;
-          gpu.shadowCompU[0] = q.region.x; gpu.shadowCompU[1] = q.region.y; gpu.shadowCompU[2] = q.region.width; gpu.shadowCompU[3] = q.region.height;
-          gpu.shadowCompU[4] = sColor[0]; gpu.shadowCompU[5] = sColor[1]; gpu.shadowCompU[6] = sColor[2]; gpu.shadowCompU[7] = shadowOpacity;
-          gpu.shadowCompU[8] = ox; gpu.shadowCompU[9] = oy; gpu.shadowCompU[10] = 0; gpu.shadowCompU[11] = 0;
-          const uBinding = gpu.writeUniformFloats(gpu.shadowCompU);
-          const bg = gpu.device.createBindGroup({
-            layout: gpu.bglU1Tex2Samp,
-            entries: [
-              { binding: 0, resource: uBinding },
-              { binding: 1, resource: gpu.linearSampler },
-              { binding: 2, resource: inp.view! },
-              { binding: 3, resource: blurY.view! },
-            ],
-          });
-          const enc = gpu.ensureEncoder();
-          const pass = enc.beginRenderPass({ colorAttachments: [{ view: out.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-          pass.setViewport(0, 0, q.width, q.height, 0, 1);
-          pass.setPipeline(gpu.getFullPipeline("shadowComp", fmt));
-          pass.setBindGroup(0, bg);
-          pass.draw(3);
-          pass.end();
-          out.contentToken = `shadow:${inp.contentToken}|b=${blur.toFixed(3)}|o=${shadowOpacity.toFixed(3)}|off=${ox.toFixed(2)},${oy.toFixed(2)}|c=${color[0].toFixed(3)},${color[1].toFixed(3)},${color[2].toFixed(3)}|${q.width}x${q.height}|${fmt}`;
-          return out;
-        } catch (err) {
-          gpu.releaseSurface(out);
-          throw err;
-        } finally {
-          gpu.releaseSurface(inp);
-          gpu.releaseSurface(blurX);
-          gpu.releaseSurface(blurY);
-        }
-      }
-      if (node.kind === "dissolve") {
-        let progress: number;
-        if (node.progressParam) {
-          const v = evalAnimatedParamOn<number>(host.timeEval, node, node.progressParam, inst, node.progress ?? 1);
-          progress = Math.max(0, Math.min(1, typeof v === "number" && Number.isFinite(v) ? v : (node.progress ?? 1)));
-        } else if (typeof node.progress === "number") {
-          progress = Math.max(0, Math.min(1, node.progress));
-        } else {
-          const ctrlName = node.progressControl ?? "progress";
-          const tRat = host.timeEval.readControlTimeRat(node.controls, ctrlName, inst);
-          const durRat = node.duration !== undefined ? exactTemporalRational(node.duration) : rational(1n);
-          const rawP = durRat.numerator > 0n
-            ? Math.max(0, Math.min(1, rationalToNumber(divideRational(tRat, durRat))))
-            : 1;
-          progress = evalDissolveEasing(rawP, node.easing ?? "linear");
-        }
-        if (progress <= 1e-6) {
-          return await evalToSurface(node.outgoing, density, target, inst);
-        }
-        if (progress >= 1 - 1e-6) {
-          return await evalToSurface(node.incoming, density, target, inst);
-        }
-        const q = quantizeRegion(target, density);
-        const fmt = surfaceFormatFor(nodeId);
-        const outFmt: OffscreenSurfaceFormat = (surfaceFormatFor(node.outgoing) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-        const inFmt: OffscreenSurfaceFormat = (surfaceFormatFor(node.incoming) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-        let outSurf: CompositorSurface | null = null;
-        let inSurf: CompositorSurface | null = null;
-        let res: CompositorSurface | null = null;
-        try {
-          outSurf = await acquireInputSurfaceOrHandoff(node.outgoing, q, outFmt, density, inst);
-          inSurf = await acquireInputSurfaceOrHandoff(node.incoming, q, inFmt, density, inst);
-          res = gpu.acquireSurface(q.width, q.height, q.region, fmt);
-          gpu.dissolveU[0] = progress; gpu.dissolveU[1] = 0; gpu.dissolveU[2] = 0; gpu.dissolveU[3] = 0;
-          const uBinding = gpu.writeUniformFloats(gpu.dissolveU);
-          const bg = gpu.device.createBindGroup({
-            layout: gpu.bglU1Tex2Samp,
-            entries: [
-              { binding: 0, resource: uBinding },
-              { binding: 1, resource: gpu.linearSampler },
-              { binding: 2, resource: outSurf.view! },
-              { binding: 3, resource: inSurf.view! },
-            ],
-          });
-          gpu.flushPendingClear(outSurf.view);
-          gpu.flushPendingClear(inSurf.view);
-          const enc = gpu.ensureEncoder();
-          const pass = enc.beginRenderPass({ colorAttachments: [{ view: res.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-          pass.setViewport(0, 0, q.width, q.height, 0, 1);
-          pass.setPipeline(gpu.getFullPipeline("dissolve", fmt));
-          pass.setBindGroup(0, bg);
-          pass.draw(3);
-          pass.end();
-          res.contentToken = `diss:${outSurf.contentToken}\0${inSurf.contentToken}|p=${progress.toFixed(5)}|${q.width}x${q.height}|${fmt}`;
-          return res;
-        } catch (err) {
-          if (res) gpu.releaseSurface(res);
-          throw err;
-        } finally {
-          if (outSurf) gpu.releaseSurface(outSurf);
-          if (inSurf) gpu.releaseSurface(inSurf);
-        }
-      }
-      if (node.kind === "alpha-mix") {
-        const { feather, opacity: matteOp } = evalMatteControl(node, inst);
-        const hasContent = node.content !== undefined;
-        if (matteOp <= 1e-6) {
-          if (node.invert) return await evalToSurface(node.effect, density, target, inst);
-          return hasContent ? await evalToSurface(node.content!, density, target, inst) : null;
-        }
-        const featherMargin = gaussianSupportMargin(feather);
-        const workRegion = requestedRegion && featherMargin > 0
-          ? rectIntersect(sup, rectExpandUniform(target, featherMargin))
-          : target;
-        const q = quantizeRegion(workRegion, density);
-        const fmt = surfaceFormatFor(nodeId);
-        const contentFmt: OffscreenSurfaceFormat = (hasContent && (surfaceFormatFor(node.content!) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT)) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-        const effectFmt: OffscreenSurfaceFormat = (surfaceFormatFor(node.effect) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-        const matteNode = compNodes[node.matte];
-        // Path-masks and 8-bit mattes always supply [0, 1] scalar coverage weights;
-        // preserve float16 precision when a linear-light matte source requires high dynamic range / dark-tone precision.
-        const matteNeedsFloat16 = matteNode?.kind !== "path-mask"
-          && surfaceFormatFor(node.matte) === FLOAT16_FORMAT;
-        const matteFmt: OffscreenSurfaceFormat = matteNeedsFloat16 ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-        let contentSurf: CompositorSurface | null = null;
-        let effectSurf: CompositorSurface | null = null;
-        let rawMatteSurf: CompositorSurface | null = null;
-        let preparedMatte: ReturnType<typeof prepareMatteSurface> | null = null;
-        try {
-          if (hasContent) {
-            contentSurf = await acquireInputSurfaceOrHandoff(node.content!, q, contentFmt, density, inst);
-          }
-          effectSurf = await acquireInputSurfaceOrHandoff(node.effect, q, effectFmt, density, inst);
-          rawMatteSurf = await acquireInputSurfaceOrHandoff(node.matte, q, matteFmt, density, inst);
-          gpu.flushPendingClear(rawMatteSurf.view);
-          preparedMatte = prepareMatteSurface(rawMatteSurf, node.mode, feather, matteOp, q, density);
-          const out = gpu.acquireSurface(q.width, q.height, q.region, fmt);
-          gpu.matteU[0] = preparedMatte.effectiveMode;
-          gpu.matteU[1] = node.invert ? 1 : 0;
-          gpu.matteU[2] = preparedMatte.effectiveOpacity;
-          gpu.matteU[3] = hasContent ? 1 : 0;
-          const uBinding = gpu.writeUniformFloats(gpu.matteU);
-          const bg = gpu.device.createBindGroup({
-            layout: gpu.bglU1Tex3Samp,
-            entries: [
-              { binding: 0, resource: uBinding },
-              { binding: 1, resource: gpu.linearSampler },
-              { binding: 2, resource: contentSurf ? contentSurf.view! : gpu.empty2dView },
-              { binding: 3, resource: effectSurf.view! },
-              { binding: 4, resource: preparedMatte.surf.view! },
-            ],
-          });
-          gpu.flushPendingClear(contentSurf?.view);
-          gpu.flushPendingClear(effectSurf.view);
-          gpu.flushPendingClear(preparedMatte.surf.view);
-          const enc = gpu.ensureEncoder();
-          const pass = enc.beginRenderPass({ colorAttachments: [{ view: out.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-          pass.setViewport(0, 0, q.width, q.height, 0, 1);
-          pass.setPipeline(gpu.getFullPipeline("alphaMix", fmt));
-          pass.setBindGroup(0, bg);
-          pass.draw(3);
-          pass.end();
-          out.contentToken = `amix:${contentSurf?.contentToken ?? ""}\0${effectSurf.contentToken}\0${rawMatteSurf.contentToken}|f=${feather.toFixed(3)}|o=${matteOp.toFixed(3)}|${node.mode ?? "alpha"}|${node.invert ? 1 : 0}|${q.width}x${q.height}|${fmt}`;
-          return out;
-        } finally {
-          if (preparedMatte && preparedMatte.owned) gpu.releaseSurface(preparedMatte.surf);
-          if (contentSurf) gpu.releaseSurface(contentSurf);
-          if (effectSurf) gpu.releaseSurface(effectSurf);
-          if (rawMatteSurf) gpu.releaseSurface(rawMatteSurf);
-        }
-      }
-      if (node.kind === "path-mask") {
-        return leaves.rasterizePathMask(nodeId, node, quantizeRegion(target, density), density, inst);
+      if (
+        node.kind === "color-space-convert"
+        || node.kind === "rgb-transfer"
+        || node.kind === "blur"
+        || node.kind === "border"
+        || node.kind === "shadow"
+        || node.kind === "dissolve"
+        || node.kind === "alpha-mix"
+        || node.kind === "path-mask"
+      ) {
+        return await evalBuiltinEffectNode(effectsEvalCtx, nodeId, node, sup, target, requestedRegion, density, inst, df);
       }
       if (node.kind === "shader") {
-        const hasFeedback = node.feedback !== undefined;
-        const effInst = hasFeedback && inst.shutterHost !== undefined
-          ? makeSampleInstant(inst.shutterHost.progFrameRat, clock)
-          : inst;
-        const rootEv = evalDynamic(nodeId, node, effInst) as ShaderDynamicResult | null;
-        const rootSp = rootEv?.spatial ?? {};
-        const inputIds = Object.values(node.inputs);
-        const tapEntries = node.temporalInputs !== undefined ? Object.entries(node.temporalInputs) : [];
-        const aovEntries = node.aovInputs !== undefined ? Object.entries(node.aovInputs) : [];
-        const multiSampledInputNames = new Set<string>();
-        for (const [, tap] of tapEntries) {
-          multiSampledInputNames.add(tap.input);
-        }
-        for (const [, aov] of aovEntries) {
-          if (aov.kind === "motion") {
-            multiSampledInputNames.add(aov.input);
-          } else if (aov.kind === "motion-pair") {
-            multiSampledInputNames.add(aov.from);
-            multiSampledInputNames.add(aov.to);
-          }
-        }
-
-        let baseRegion: PictureRect;
-        let neighborUnion: PictureRect | null = null;
-        if (hasFeedback) {
-          baseRegion = node.reference;
-        } else {
-          const supportRects: PictureRect[] = [];
-          for (const cid of inputIds) supportRects.push(nodeSupport(cid, effInst));
-          for (const [, tap] of tapEntries) {
-            const childId = node.inputs[tap.input]!;
-            const tapInst = computeShaderTemporalTapInstant({ tap, center: effInst, maxProgFrame, clock });
-            if (tapInst !== null) supportRects.push(nodeSupport(childId, tapInst));
-          }
-          baseRegion = supportRects.length === 0 ? node.reference : rectUnion(supportRects);
-          if (rootSp.includeReference) baseRegion = rectUnion([baseRegion, node.reference]);
-          const motionAovs = aovEntries.filter(([, a]) => a.kind === "motion");
-          if (motionAovs.length > 0) {
-            const nbrs = computeMotionNeighborInstants({ center: effInst, maxProgFrame, clock });
-            const nbrRects: PictureRect[] = [];
-            for (const [, aov] of motionAovs) {
-              if (aov.kind !== "motion") continue;
-              const childId = node.inputs[aov.input];
-              if (childId === undefined) continue;
-              const dir = aov.direction ?? DEFAULT_MOTION_AOV_DIRECTION;
-              if ((dir === "backward" || dir === "centered") && nbrs.prev !== null) {
-                nbrRects.push(nodeSupport(childId, nbrs.prev));
-              }
-              if ((dir === "forward" || dir === "centered") && nbrs.next !== null) {
-                nbrRects.push(nodeSupport(childId, nbrs.next));
-              }
-            }
-            if (nbrRects.length > 0) neighborUnion = rectUnion(nbrRects);
-          }
-        }
-        if (baseRegion.width <= 0 || baseRegion.height <= 0) return null;
-        let currentRegion = baseRegion;
-        for (const pass of node.passes) if (pass.outset) currentRegion = rectExpand(currentRegion, pass.outset);
-        if (rootSp.outset) currentRegion = rectExpand(currentRegion, rootSp.outset);
-        const clipRect = computeSpatialClip(node.reference, rootSp.clip, rootSp.clipInset);
-        if (clipRect) currentRegion = rectIntersect(currentRegion, clipRect);
-        if (currentRegion.width <= 0 || currentRegion.height <= 0) return null;
-        const { outputRegion, workRegion } = computeShaderWorkRegion({
-          baseRegion,
-          currentRegion,
-          neighborUnion,
-          requestedRegion,
-          inputMargin: node.inputMargin,
-          hasFeedback,
-        });
-        if (outputRegion.width <= 0 || outputRegion.height <= 0) return null;
-
-        const evalDensity = hasFeedback ? rootDensity : density;
-        const qFull = quantizeRegion(outputRegion, evalDensity);
-        const qWork = workRegion === outputRegion || rectsApproxEqual(workRegion, outputRegion)
-          ? qFull
-          : quantizeRegion(workRegion, evalDensity);
-        const nodeFmt = surfaceFormatFor(nodeId);
-        const frameDurationSec = state.frameRate.denominator / Math.max(1, state.frameRate.numerator);
-
-        // Resolve unambiguous active upstream video source at `sampleDf` for analytic `u_source_velocity`
-        // (skips inactive sibling clips under an adjust-layer box).
-        const resolvePrimaryVideoSourceId = (sampleDf: number): string | null => {
-          if (node.sourceTime !== undefined || inputIds.length === 0) return null;
-          let foundVideoId: string | null = null;
-          let ambiguous = false;
-          const seenVel = new Set<string>();
-          const findVid = (cid: string): void => {
-            if (ambiguous || seenVel.has(cid)) return;
-            seenVel.add(cid);
-            if (!isNodeActive(cid, sampleDf)) return;
-            const cn = compNodes[cid];
-            if (!cn) return;
-            if (cn.kind === "video") {
-              if (foundVideoId === null) foundVideoId = cn.sourceId;
-              else if (foundVideoId !== cn.sourceId) ambiguous = true;
-              return;
-            }
-            for (const sub of compositorChildIds(cn)) findVid(sub);
-          };
-          for (const cid of inputIds) findVid(cid);
-          return ambiguous ? null : foundVideoId;
-        };
-
-        const mipmappedSources = new Set<string>();
-        for (const pass of node.passes) {
-          if (pass.mipmapped === true) mipmappedSources.add(pass.id);
-          if (pass.samplers !== undefined) {
-            for (const [bindingName, samplerSpec] of Object.entries(pass.samplers)) {
-              if (samplerSpec.filter === "mipmap-linear") {
-                const srcKey = pass.inputs[bindingName];
-                if (srcKey !== undefined) mipmappedSources.add(srcKey);
-              }
-            }
-          }
-        }
-
-        const feedbackSourcePrec = new Map<string, OffscreenSurfaceFormat>();
-        if (node.feedback !== undefined) {
-          for (const spec of Object.values(node.feedback.buffers)) {
-            const want = spec.precision === "rgba8" ? OFFSCREEN_FORMAT : FLOAT16_FORMAT;
-            if (feedbackSourcePrec.get(spec.source) !== FLOAT16_FORMAT) {
-              feedbackSourcePrec.set(spec.source, want);
-            }
-          }
-        }
-
-        const lastUsePass = new Map<string, number>();
-        for (let pIdx = 0; pIdx < node.passes.length; pIdx++) {
-          const pass = node.passes[pIdx]!;
-          for (const sourceKey of Object.values(pass.inputs)) {
-            lastUsePass.set(sourceKey, pIdx);
-          }
-        }
-        if (node.feedback !== undefined) {
-          for (const spec of Object.values(node.feedback.buffers)) {
-            lastUsePass.set(spec.source, node.passes.length);
-          }
-        }
-
-        const runShaderStep = async (
-          stepInst: SampleInstant,
-          stepPf: number,
-          isTargetStep: boolean,
-          clipOriginPf: number,
-          feedbackSurfaces: ReadonlyMap<string, CompositorSurface> | null,
-        ): Promise<CompositorSurface | null> => {
-          const ev = stepInst === effInst ? rootEv : (evalDynamic(nodeId, node, stepInst) as ShaderDynamicResult | null);
-          const pf = stepInst.progFrame;
-          const tSec = rationalToNumber(stepInst.timeRat);
-          const sourceTimeSec = node.sourceTime !== undefined
-            ? (host.timeEval.readSourceTimeSec(node.sourceTime, stepInst) ?? tSec)
-            : tSec;
-          let sourceVelocity = 1;
-          if (node.sourceTime !== undefined) {
-            sourceVelocity = host.timeEval.readSourceTimeVelocity(node.sourceTime, stepInst) ?? 1;
-          } else {
-            const activeVideoSourceId = resolvePrimaryVideoSourceId(activeDiscreteFrame(stepInst));
-            if (activeVideoSourceId !== null) {
-              const ve = videosById.get(activeVideoSourceId);
-              if (ve?.sourceTime !== undefined) {
-                sourceVelocity = host.timeEval.evalTimeMapVelocityAtInstant(ve.sourceTime, stepInst) ?? 1;
-              }
-            }
-          }
-
-          const resolvedTaps: readonly { readonly name: string; readonly childId: string; readonly tapInst: SampleInstant | null }[] =
-            tapEntries.map(([tapName, tap]) => {
-              const childId = node.inputs[tap.input]!;
-              return {
-                name: tapName,
-                childId,
-                tapInst: computeShaderTemporalTapInstant({ tap, center: stepInst, maxProgFrame, clock }),
-              };
-            });
-
-          const buffers = new Map<string, CompositorSurface>();
-          const ownedBuffers = new Set<CompositorSurface>();
-          const aovReleases: (() => void)[] = [];
-          const depthSpaceByAovName = new Map<string, string | null>();
-          const registeredDepthKeys = new Map<string, string>();
-          if (feedbackSurfaces !== null) {
-            for (const [fbName, fbSurf] of feedbackSurfaces) {
-              buffers.set(fbName, fbSurf);
-            }
-          }
-
-          try {
-            // Pre-register on-demand analytical 3D depth requests before evaluating inputs so `space-3d`
-            // emits color + depth in one pass with zero overhead when no depth AOV is requested.
-            for (const [aovName, aov] of aovEntries) {
-              if (aov.kind !== "depth") continue;
-              const childId = node.inputs[aov.input];
-              const space3dId = childId !== undefined ? findSpace3dNodeId(childId, stepInst) : null;
-              depthSpaceByAovName.set(aovName, space3dId);
-              if (space3dId !== null) {
-                const dKey = depthNodeKey(space3dId, stepInst, evalDensity);
-                if (!registeredDepthKeys.has(space3dId) && !requestedDepthNodes.has(dKey)) {
-                  requestedDepthNodes.set(dKey, null);
-                  registeredDepthKeys.set(space3dId, dKey);
-                }
-              }
-            }
-
-            const inputTokenParts: string[] = [];
-            for (const [inputName, childId] of Object.entries(node.inputs)) {
-              const needsMip = mipmappedSources.has(inputName);
-              const inputFmt = surfaceFormatFor(childId);
-              const needOwned = !isTargetStep || multiSampledInputNames.has(inputName);
-              let surf: CompositorSurface;
-              if (!isNodeActive(childId, activeDiscreteFrame(stepInst))) {
-                surf = gpu.acquireSurface(qWork.width, qWork.height, qWork.region, inputFmt, needsMip);
-                gpu.clearTarget(surfTarget(surf), [0, 0, 0, 0]);
-                if (needsMip && (surf.mipLevelCount ?? 1) > 1 && surf.tex) {
-                  gpu.flushPendingClear(surf.renderView ?? surf.view);
-                  gpu.generateMipmaps(surf.tex, surf.width, surf.height, inputFmt, surf.mipLevelCount!, surf.renderView ?? undefined);
-                }
-                surf.contentToken = `empty:${qWork.width}x${qWork.height}`;
-              } else {
-                surf = await acquireInputSurfaceOrHandoff(childId, qWork, inputFmt, evalDensity, stepInst, needOwned, needsMip);
-              }
-              inputTokenParts.push(`${inputName}=${surf.contentToken}`);
-              buffers.set(inputName, surf);
-              ownedBuffers.add(surf);
-            }
-            if (resolvedTaps.length > 0) {
-              const prevInvCache = subframeInvariantCache;
-              subframeInvariantCache = null;
-              try {
-                for (const tap of resolvedTaps) {
-                  const needsMip = mipmappedSources.has(tap.name);
-                  const tapFmt = surfaceFormatFor(tap.childId);
-                  let surf: CompositorSurface;
-                  if (tap.tapInst === null || !isNodeActive(tap.childId, activeDiscreteFrame(tap.tapInst))) {
-                    surf = gpu.acquireSurface(qWork.width, qWork.height, qWork.region, tapFmt, needsMip);
-                    gpu.clearTarget(surfTarget(surf), [0, 0, 0, 0]);
-                    if (needsMip && (surf.mipLevelCount ?? 1) > 1 && surf.tex) {
-                      gpu.flushPendingClear(surf.renderView ?? surf.view);
-                      gpu.generateMipmaps(surf.tex, surf.width, surf.height, tapFmt, surf.mipLevelCount!, surf.renderView ?? undefined);
-                    }
-                    surf.contentToken = `empty:${qWork.width}x${qWork.height}`;
-                  } else {
-                    surf = await acquireInputSurfaceOrHandoff(tap.childId, qWork, tapFmt, evalDensity, tap.tapInst, true, needsMip);
-                  }
-                  inputTokenParts.push(`${tap.name}=${surf.contentToken}`);
-                  buffers.set(tap.name, surf);
-                  ownedBuffers.add(surf);
-                }
-              } finally {
-                subframeInvariantCache = prevInvCache;
-              }
-            }
-
-            if (aovEntries.length > 0) {
-              const resolvedDepthBySpaceId = new Map<string, CompositorSurface>();
-              const motionNeighborsByInput = new Map<string, { prevSurf: CompositorSurface | null; nextSurf: CompositorSurface | null; prevFetched: boolean; nextFetched: boolean }>();
-              const aovNeighbors = aovEntries.some(([, a]) => a.kind === "motion")
-                ? computeMotionNeighborInstants({ center: stepInst, maxProgFrame, clock })
-                : null;
-              const getMotionNeighbor = async (inputName: string, side: "prev" | "next"): Promise<CompositorSurface | null> => {
-                let rec = motionNeighborsByInput.get(inputName);
-                if (!rec) {
-                  rec = { prevSurf: null, nextSurf: null, prevFetched: false, nextFetched: false };
-                  motionNeighborsByInput.set(inputName, rec);
-                }
-                if (side === "prev" && rec.prevFetched) return rec.prevSurf;
-                if (side === "next" && rec.nextFetched) return rec.nextSurf;
-                const nbrInst = side === "prev" ? aovNeighbors?.prev ?? null : aovNeighbors?.next ?? null;
-                const childId = node.inputs[inputName]!;
-                let surf: CompositorSurface | null = null;
-                if (nbrInst !== null && isNodeActive(childId, activeDiscreteFrame(nbrInst))) {
-                  const prevInvCache = subframeInvariantCache;
-                  subframeInvariantCache = null;
-                  try {
-                    surf = await acquireInputSurfaceOrHandoff(childId, qWork, surfaceFormatFor(childId), density, nbrInst, true, false);
-                  } finally {
-                    subframeInvariantCache = prevInvCache;
-                  }
-                  ownedBuffers.add(surf);
-                }
-                if (side === "prev") {
-                  rec.prevSurf = surf;
-                  rec.prevFetched = true;
-                } else {
-                  rec.nextSurf = surf;
-                  rec.nextFetched = true;
-                }
-                return surf;
-              };
-
-              const shaderLinear = nodeIsLinear(nodeId);
-              const unitRect: PictureRect = { x: 0, y: 0, width: 1, height: 1 };
-              for (const [aovName, aov] of aovEntries) {
-                if (aov.kind === "depth") {
-                  const space3dId = depthSpaceByAovName.get(aovName) ?? null;
-                  if (space3dId === null) {
-                    buffers.set(aovName, makeEmptyAovSurface(qWork.region));
-                    continue;
-                  }
-                  let depthSurf = resolvedDepthBySpaceId.get(space3dId) ?? null;
-                  if (depthSurf === null) {
-                    const dKey = registeredDepthKeys.get(space3dId) ?? depthNodeKey(space3dId, stepInst, density);
-                    let rawDepth = requestedDepthNodes.get(dKey) ?? null;
-                    if (registeredDepthKeys.delete(space3dId)) {
-                      requestedDepthNodes.delete(dKey);
-                    }
-                    if (rawDepth === null) {
-                      const s3dNode = compNodes[space3dId];
-                      if (s3dNode && s3dNode.kind === "space-3d" && isNodeActive(space3dId, activeDiscreteFrame(stepInst))) {
-                        const s3dEv = evalDynamic(space3dId, s3dNode, stepInst) as Space3dEvaluation | null;
-                        const s3dFull = quantizeRegion(s3dNode.reference, density);
-                        const discardedColor = await renderSpace3dNode({
-                          gpu,
-                          nodeId: space3dId,
-                          node: s3dNode,
-                          ev: s3dEv,
-                          qFull: s3dFull,
-                          nodeFmt: surfaceFormatFor(space3dId),
-                          density,
-                          instant: stepInst,
-                          bspCache: space3dBspCache,
-                          evalChildSurface: (cid, texDensity, ci) => evalToSurface(cid, texDensity, null, ci, false, true),
-                          materializeExternalSurface: surf => media.materializeExternalSurface(surf, true),
-                          onDepthSurface: d => { rawDepth = d; },
-                        });
-                        gpu.releaseSurface(discardedColor);
-                      }
-                    }
-                    if (rawDepth === null) {
-                      depthSurf = makeEmptyAovSurface(qWork.region);
-                    } else {
-                      if (rawDepth.width !== qWork.width || rawDepth.height !== qWork.height || !rectsApproxEqual(rawDepth.region, qWork.region)) {
-                        const aligned = gpu.acquireSurface(qWork.width, qWork.height, qWork.region, FLOAT16_FORMAT);
-                        try {
-                          const aTarget = surfTarget(aligned);
-                          gpu.clearTarget(aTarget, [0, 0, 0, 0]);
-                          gpu.flushPendingClear(rawDepth.view);
-                          // Depth AOV must resample with nearest filtering to avoid phantom mid-air depth values across edges.
-                          gpu.drawQuad(aTarget, qWork.region, qWork.width, qWork.height, rawDepth.view!, rawDepth.region, mat4Identity(), 1, null, 0, "none", null, 0, null, true);
-                          aligned.contentToken = `${rawDepth.contentToken}|align:${qWork.width}x${qWork.height}`;
-                        } catch (err) {
-                          gpu.releaseSurface(aligned);
-                          gpu.releaseSurface(rawDepth);
-                          throw err;
-                        }
-                        gpu.releaseSurface(rawDepth);
-                        rawDepth = aligned;
-                      }
-                      ownedBuffers.add(rawDepth);
-                      depthSurf = rawDepth;
-                    }
-                    resolvedDepthBySpaceId.set(space3dId, depthSurf);
-                  }
-                  buffers.set(aovName, depthSurf);
-                } else if (aov.kind === "motion-pair") {
-                  const surfA = buffers.get(aov.from)!;
-                  const surfB = buffers.get(aov.to)!;
-                  const tokA = surfA.contentToken;
-                  const tokB = surfB.contentToken;
-                  const pairKey = tokA.length > 0 && tokB.length > 0
-                    ? `aovPair:${tokA}\0${tokB}:${surfA.width}x${surfA.height}:${shaderLinear ? 1 : 0}`
-                    : null;
-                  const handle = opticalFlow.computeFlowAov({ cacheKey: pairKey, surfA, surfB, isLinear: shaderLinear });
-                  aovReleases.push(handle.release);
-                  buffers.set(aovName, handle.flowSurf);
-                  if (aov.cut !== undefined) buffers.set(aov.cut, handle.cutSurf);
-                } else {
-                  const currSurf = buffers.get(aov.input)!;
-                  const direction = aov.direction ?? DEFAULT_MOTION_AOV_DIRECTION;
-                  const inputLinear = nodeIsLinear(node.inputs[aov.input]!);
-                  if (direction === "forward") {
-                    const nextSurf = await getMotionNeighbor(aov.input, "next");
-                    if (!nextSurf) {
-                      buffers.set(aovName, makeEmptyAovSurface(qWork.region));
-                      if (aov.cut !== undefined) buffers.set(aov.cut, makeEmptyAovSurface(unitRect));
-                    } else {
-                      const cTok = currSurf.contentToken;
-                      const nTok = nextSurf.contentToken;
-                      const fwdKey = cTok.length > 0 && nTok.length > 0
-                        ? `aovFlow:${cTok}\0${nTok}:${currSurf.width}x${currSurf.height}:${inputLinear ? 1 : 0}`
-                        : null;
-                      const handle = opticalFlow.computeFlowAov({ cacheKey: fwdKey, surfA: currSurf, surfB: nextSurf, isLinear: inputLinear });
-                      aovReleases.push(handle.release);
-                      buffers.set(aovName, handle.flowSurf);
-                      if (aov.cut !== undefined) buffers.set(aov.cut, handle.cutSurf);
-                    }
-                  } else if (direction === "backward") {
-                    const prevSurf = await getMotionNeighbor(aov.input, "prev");
-                    if (!prevSurf) {
-                      buffers.set(aovName, makeEmptyAovSurface(qWork.region));
-                      if (aov.cut !== undefined) buffers.set(aov.cut, makeEmptyAovSurface(unitRect));
-                    } else {
-                      const pTok = prevSurf.contentToken;
-                      const cTok = currSurf.contentToken;
-                      const bwdKey = pTok.length > 0 && cTok.length > 0
-                        ? `aovFlow:${pTok}\0${cTok}:${currSurf.width}x${currSurf.height}:${inputLinear ? 1 : 0}`
-                        : null;
-                      const handle = opticalFlow.computeFlowAov({ cacheKey: bwdKey, surfA: prevSurf, surfB: currSurf, isLinear: inputLinear });
-                      aovReleases.push(handle.release);
-                      buffers.set(aovName, handle.flowSurf);
-                      if (aov.cut !== undefined) buffers.set(aov.cut, handle.cutSurf);
-                    }
-                  } else {
-                    const readScalarUniform = (name: string, fallback: number): number => {
-                      const raw = ev?.uniforms?.[name];
-                      return typeof raw === "number" && Number.isFinite(raw) ? raw : fallback;
-                    };
-                    let velocityScale = aov.velocityScaleMultiplier ?? 1;
-                    if (aov.velocityScaleUniforms !== undefined) {
-                      for (const uName of aov.velocityScaleUniforms) {
-                        velocityScale *= Math.max(0, readScalarUniform(uName, 1));
-                      }
-                    }
-                    const maxRadiusPx = aov.maxRadiusUniform !== undefined
-                      ? Math.max(0, readScalarUniform(aov.maxRadiusUniform, 1e6))
-                      : 1e6;
-                    if (velocityScale <= 1e-4 || maxRadiusPx <= 0.1) {
-                      buffers.set(aovName, makeEmptyAovSurface(qWork.region));
-                      if (aov.neighborMax !== undefined) buffers.set(aov.neighborMax, makeEmptyAovSurface(qWork.region));
-                      if (aov.cut !== undefined) buffers.set(aov.cut, makeEmptyAovSurface(unitRect));
-                    } else {
-                      const prevSurf = await getMotionNeighbor(aov.input, "prev");
-                      const nextSurf = await getMotionNeighbor(aov.input, "next");
-                      const handle = opticalFlow.computeCenteredVelocityAov({
-                        currSurf,
-                        prevSurf,
-                        nextSurf,
-                        isLinear: inputLinear,
-                        needCut: aov.cut !== undefined,
-                        needNeighborMax: aov.neighborMax !== undefined,
-                        velocityScale,
-                        maxRadiusPx,
-                      });
-                      aovReleases.push(handle.release);
-                      buffers.set(aovName, handle.flowSurf);
-                      if (aov.neighborMax !== undefined) {
-                        buffers.set(aov.neighborMax, handle.neighborMaxSurf ?? makeEmptyAovSurface(qWork.region));
-                      }
-                      if (aov.cut !== undefined) buffers.set(aov.cut, handle.cutSurf);
-                    }
-                  }
-                }
-              }
-            }
-
-            let spatialVelComputed = false;
-            let spatialVelX = 0;
-            let spatialVelY = 0;
-            const ensureSpatialVelocity = (): void => {
-              if (spatialVelComputed) return;
-              spatialVelComputed = true;
-              const halfRat = rational(1n, 2n);
-              let minBound = 0;
-              let maxBound = maxProgFrame;
-              const nodeSpans = state.document.spans[nodeId];
-              if (nodeSpans !== undefined) {
-                const curDf = activeDiscreteFrame(stepInst);
-                for (let si = 0; si < nodeSpans.length; si++) {
-                  const sp = nodeSpans[si]!;
-                  if (curDf >= sp.startFrame && curDf < sp.endFrameExclusive) {
-                    minBound = Math.max(minBound, sp.startFrame);
-                    maxBound = Math.min(maxBound, Math.max(sp.startFrame, sp.endFrameExclusive - 1));
-                    break;
-                  }
-                }
-              }
-              const minRat = rational(BigInt(minBound), 1n);
-              const maxRat = rational(BigInt(maxBound), 1n);
-              let prevRat = subtractRational(stepInst.progFrameRat, halfRat);
-              if (compareRational(prevRat, minRat) < 0) prevRat = minRat;
-              let nextRat = addRational(stepInst.progFrameRat, halfRat);
-              if (compareRational(nextRat, maxRat) > 0) nextRat = maxRat;
-              const centerAt = (sample: SampleInstant): readonly [number, number] | null => {
-                let r = inputIds.length === 0 ? node.reference : rectUnion(inputIds.map(cid => nodeSupport(cid, sample)));
-                if (r.width <= 0 || r.height <= 0) return null;
-                const sampleEv = evalDynamic(nodeId, node, sample) as ShaderDynamicResult | null;
-                if (sampleEv?.spatial?.transform) r = projectPicture(r, sampleEv.spatial.transform);
-                return [r.x + r.width * 0.5, r.y + r.height * 0.5];
-              };
-              let p0Inst = makeSampleInstant(prevRat, clock);
-              let p1Inst = makeSampleInstant(nextRat, clock);
-              let c0 = centerAt(p0Inst);
-              let c1 = centerAt(p1Inst);
-              if (c0 === null && c1 !== null) {
-                p0Inst = stepInst;
-                c0 = centerAt(stepInst);
-              } else if (c1 === null && c0 !== null) {
-                p1Inst = stepInst;
-                c1 = centerAt(stepInst);
-              }
-              const dtSec = rationalToNumber(p1Inst.timeRat) - rationalToNumber(p0Inst.timeRat);
-              if (dtSec > 1e-6 && c0 !== null && c1 !== null) {
-                spatialVelX = (c1[0] - c0[0]) / dtSec;
-                spatialVelY = (c1[1] - c0[1]) / dtSec;
-              }
-            };
-
-            let lastSurf: CompositorSurface | null = null;
-            const lastPassIdx = node.passes.length - 1;
-            for (let pIdx = 0; pIdx < node.passes.length; pIdx++) {
-              const pass = node.passes[pIdx]!;
-              const passScale = pass.scale ?? 1;
-              const passW = Math.max(1, Math.min(gpu.maxTexSize, Math.round(qWork.width * passScale)));
-              const passH = Math.max(1, Math.min(gpu.maxTexSize, Math.round(qWork.height * passScale)));
-              const fbFmt = feedbackSourcePrec.get(pass.id);
-              const passFmt: OffscreenSurfaceFormat = pass.precision === "rgba16f"
-                ? FLOAT16_FORMAT
-                : pass.precision === "rgba8"
-                  ? OFFSCREEN_FORMAT
-                  : fbFmt !== undefined
-                    ? fbFmt
-                    : (node.precision === "rgba16f" || (pIdx === lastPassIdx && nodeFmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT);
-              const passMipmapped = pass.mipmapped === true || mipmappedSources.has(pass.id) || (pIdx === lastPassIdx && isTargetStep && mipmapped);
-              const outSurf = gpu.acquireSurface(passW, passH, qWork.region, passFmt, passMipmapped, pass.kind === "compute");
-              ownedBuffers.add(outSurf);
-
-              const fillBuiltins = (): void => {
-                gpu.customBuiltinsU[0] = qWork.region.x; gpu.customBuiltinsU[1] = qWork.region.y;
-                gpu.customBuiltinsU[2] = qWork.region.width; gpu.customBuiltinsU[3] = qWork.region.height;
-                gpu.customBuiltinsU[4] = node.reference.x; gpu.customBuiltinsU[5] = node.reference.y;
-                gpu.customBuiltinsU[6] = node.reference.width; gpu.customBuiltinsU[7] = node.reference.height;
-                gpu.customBuiltinsU[8] = passW; gpu.customBuiltinsU[9] = passH;
-                gpu.customBuiltinsU[10] = density * passScale;
-                gpu.customBuiltinsU[11] = inputIds.length === 0 ? sourceTimeSec : tSec;
-                gpu.customBuiltinsU[12] = pf;
-                gpu.customBuiltinsU[13] = sourceTimeSec;
-                gpu.customBuiltinsU[14] = sourceVelocity;
-                gpu.customBuiltinsU[15] = frameDurationSec;
-                gpu.customBuiltinsU[16] = spatialVelX;
-                gpu.customBuiltinsU[17] = spatialVelY;
-                gpu.customBuiltinsU[18] = nodeIsLinear(nodeId) ? 1 : 0;
-                gpu.customBuiltinsU[19] = policy?.motionBlurSamplesCap !== undefined
-                  ? 0
-                  : (comp.quality === "draft" ? 0 : comp.quality === "high" ? 2 : 1);
-              };
-
-              if (pass.kind === "compute") {
-                const entry = await passes.ensureCustomComputePipeline(
-                  pass.shader,
-                  pass.inputs,
-                  passFmt,
-                  { nodeId, passId: pass.id },
-                  pass.samplers,
-                  pass.workgroupSize,
-                );
-                if (entry.usesSpatialVelocity) ensureSpatialVelocity();
-                fillBuiltins();
-
-                const executeComputePass = (): void => {
-                  const bBinding = gpu.writeUniformFloats(gpu.customBuiltinsU);
-                  const bg0Entries: GpuBindGroupEntry[] = [
-                    { binding: 0, resource: bBinding },
-                    { binding: 1, resource: gpu.linearSampler },
-                    { binding: 2, resource: outSurf.renderView ?? outSurf.view! },
-                  ];
-                  for (let idx = 0; idx < entry.sortedNames.length; idx++) {
-                    const bindingName = entry.sortedNames[idx]!;
-                    const sourceKey = pass.inputs[bindingName]!;
-                    const src = buffers.get(sourceKey);
-                    if (!src) throw new Error("Missing shader compute pass input " + sourceKey);
-                    gpu.flushPendingClear(src.renderView ?? src.view);
-                    bg0Entries.push({ binding: 3 + idx, resource: src.view! });
-                  }
-                  for (let sIdx = 0; sIdx < entry.sortedSamplerNames.length; sIdx++) {
-                    bg0Entries.push({
-                      binding: 3 + entry.sortedNames.length + sIdx,
-                      resource: gpu.getSampler(entry.samplerSpecs[sIdx]!),
-                    });
-                  }
-                  const bg0 = gpu.device.createBindGroup({ layout: entry.bgl0, entries: bg0Entries });
-                  let bg1 = null;
-                  if (entry.layout) {
-                    const uBinding = passes.packCustomParams(entry, ev?.uniforms);
-                    bg1 = gpu.device.createBindGroup({ layout: gpu.customGroup1Bgl, entries: [{ binding: 0, resource: uBinding }] });
-                  }
-
-                  const enc = gpu.ensureEncoder();
-                  const cPass = enc.beginComputePass();
-                  cPass.setPipeline(entry.pipeline);
-                  cPass.setBindGroup(0, bg0);
-                  if (bg1) cPass.setBindGroup(1, bg1);
-                  const [wx, wy] = entry.workgroupSize;
-                  cPass.dispatchWorkgroups(Math.ceil(passW / wx), Math.ceil(passH / wy), 1);
-                  cPass.end();
-                };
-
-                if (!entry.validatedDispatch) {
-                  gpu.flushEncoder();
-                  await gpu.runValidatedGpuWork(`compute-shader ${nodeId}/${pass.id}`, () => {
-                    executeComputePass();
-                    gpu.flushEncoder();
-                  });
-                  entry.validatedDispatch = true;
-                } else {
-                  executeComputePass();
-                }
-              } else {
-                const entry = await passes.ensureCustomPipeline(pass.shader, pass.inputs, passFmt, { nodeId, passId: pass.id }, pass.samplers);
-                if (entry.usesSpatialVelocity) ensureSpatialVelocity();
-                fillBuiltins();
-
-                const executePassDraw = (): void => {
-                  const bBinding = gpu.writeUniformFloats(gpu.customBuiltinsU);
-                  const bg0Entries: GpuBindGroupEntry[] = [
-                    { binding: 0, resource: bBinding },
-                    { binding: 1, resource: gpu.linearSampler },
-                  ];
-                  for (let idx = 0; idx < entry.sortedNames.length; idx++) {
-                    const bindingName = entry.sortedNames[idx]!;
-                    const sourceKey = pass.inputs[bindingName]!;
-                    const src = buffers.get(sourceKey);
-                    if (!src) throw new Error("Missing shader pass input " + sourceKey);
-                    gpu.flushPendingClear(src.renderView ?? src.view);
-                    bg0Entries.push({ binding: 2 + idx, resource: src.view! });
-                  }
-                  for (let sIdx = 0; sIdx < entry.sortedSamplerNames.length; sIdx++) {
-                    bg0Entries.push({
-                      binding: 2 + entry.sortedNames.length + sIdx,
-                      resource: gpu.getSampler(entry.samplerSpecs[sIdx]!),
-                    });
-                  }
-                  const bg0 = gpu.device.createBindGroup({ layout: entry.bgl0, entries: bg0Entries });
-                  let bg1 = null;
-                  if (entry.layout) {
-                    const uBinding = passes.packCustomParams(entry, ev?.uniforms);
-                    bg1 = gpu.device.createBindGroup({ layout: gpu.customGroup1Bgl, entries: [{ binding: 0, resource: uBinding }] });
-                  }
-
-                  const enc = gpu.ensureEncoder();
-                  const rPass = enc.beginRenderPass({
-                    colorAttachments: [{ view: outSurf.renderView ?? outSurf.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
-                  });
-                  rPass.setViewport(0, 0, passW, passH, 0, 1);
-                  rPass.setPipeline(entry.pipeline);
-                  rPass.setBindGroup(0, bg0);
-                  if (bg1) rPass.setBindGroup(1, bg1);
-                  rPass.draw(3);
-                  rPass.end();
-                };
-
-                if (!entry.validatedDraw) {
-                  gpu.flushEncoder();
-                  await gpu.runValidatedGpuWork(`shader ${nodeId}/${pass.id}`, () => {
-                    executePassDraw();
-                    gpu.flushEncoder();
-                  });
-                  entry.validatedDraw = true;
-                } else {
-                  executePassDraw();
-                }
-              }
-
-              if (passMipmapped && (outSurf.mipLevelCount ?? 1) > 1 && outSurf.tex) {
-                gpu.generateMipmaps(outSurf.tex, outSurf.width, outSurf.height, passFmt, outSurf.mipLevelCount!, outSurf.renderView ?? undefined);
-              }
-
-              buffers.set(pass.id, outSurf);
-              lastSurf = outSurf;
-              // Release any input or intermediate buffer that is no longer read by subsequent passes (or feedback commit).
-              for (const [key, buf] of [...buffers.entries()]) {
-                if (buf === lastSurf) continue;
-                if ((lastUsePass.get(key) ?? -1) <= pIdx) {
-                  buffers.delete(key);
-                  let stillReferenced = false;
-                  for (const other of buffers.values()) {
-                    if (other === buf) { stillReferenced = true; break; }
-                  }
-                  if (!stillReferenced && ownedBuffers.delete(buf)) gpu.releaseSurface(buf);
-                }
-              }
-            }
-            if (isTargetStep && lastSurf !== null) {
-              if (qWork !== qFull && !rectsApproxEqual(qWork.region, qFull.region)) {
-                const cropped = gpu.acquireSurface(qFull.width, qFull.height, qFull.region, lastSurf.format, mipmapped);
-                ownedBuffers.add(cropped);
-                const cTarget = surfTarget(cropped);
-                gpu.clearTarget(cTarget, [0, 0, 0, 0]);
-                gpu.drawQuad(cTarget, qFull.region, qFull.width, qFull.height, lastSurf.view!, lastSurf.region, mat4Identity(), 1, null, 0);
-                if (mipmapped && (cropped.mipLevelCount ?? 1) > 1 && cropped.tex) {
-                  gpu.flushPendingClear(cropped.renderView ?? cropped.view);
-                  gpu.generateMipmaps(cropped.tex, cropped.width, cropped.height, lastSurf.format ?? OFFSCREEN_FORMAT, cropped.mipLevelCount!, cropped.renderView ?? undefined);
-                }
-                lastSurf = cropped;
-              }
-              const subOv = getSubtreeOverrideSig(nodeId);
-              const isStaticShader = node.contract?.temporal === "static"
-                && !hasFeedback
-                && tapEntries.length === 0
-                && aovEntries.length === 0;
-              const timeTag = isStaticShader ? "" : `@${instantCacheKey(stepInst)}`;
-              lastSurf.contentToken = `shader:${compInstanceSeq}:${nodeId}${timeTag}|${lastSurf.width}x${lastSurf.height}|in=${inputTokenParts.join(",")}${subOv ? `|ov=${subOv}` : ""}`;
-            }
-            if (node.feedback !== undefined) {
-              shaderFeedback.commitStep({
-                nodeId,
-                pf: stepPf,
-                clipOriginPf,
-                passOutputs: buffers,
-                feedback: node.feedback,
-                finalOutput: isTargetStep ? lastSurf : null,
-                isTargetFrame: isTargetStep,
-              });
-            }
-            const keepSurf = isTargetStep ? lastSurf : null;
-            for (const s of ownedBuffers) if (s !== keepSurf) gpu.releaseSurface(s);
-            return keepSurf;
-          } catch (err) {
-            for (const s of ownedBuffers) gpu.releaseSurface(s);
-            throw err;
-          } finally {
-            for (const rel of aovReleases) rel();
-            for (const dKey of registeredDepthKeys.values()) {
-              const unclaimed = requestedDepthNodes.get(dKey);
-              if (unclaimed) gpu.releaseSurface(unclaimed);
-              requestedDepthNodes.delete(dKey);
-            }
-          }
-        };
-
-        if (!hasFeedback) {
-          return await runShaderStep(effInst, activeDiscreteFrame(effInst), true, 0, null);
-        }
-
-        const feedbackSpec = node.feedback!;
-        const targetPf = Math.max(0, Math.min(maxProgFrame, Math.round(effInst.progFrame)));
-        const clipOriginPf = resolveSpanOriginProgFrame(state.document.spans[nodeId], targetPf);
-        const prerollFrames = shaderFeedbackPrerollFrames(feedbackSpec, state.frameRate);
-        const fbOverrideSig = getSubtreeOverrideSig(nodeId);
-        const historyKey = `${compInstanceSeq}|${qWork.width}x${qWork.height}|${qWork.region.x.toFixed(2)},${qWork.region.y.toFixed(2)},${qWork.region.width.toFixed(2)},${qWork.region.height.toFixed(2)}|${rootDensityKey}|${fbOverrideSig}`;
-        const passById = new Map(node.passes.map(p => [p.id, p] as const));
-        const bufferSpecs: FeedbackBufferSpec[] = Object.entries(feedbackSpec.buffers).map(([bufName, bufSpec]) => {
-          const srcPass = passById.get(bufSpec.source);
-          const passScale = srcPass?.scale ?? 1;
-          const bw = Math.max(1, Math.min(gpu.maxTexSize, Math.round(qWork.width * passScale)));
-          const bh = Math.max(1, Math.min(gpu.maxTexSize, Math.round(qWork.height * passScale)));
-          const format: OffscreenSurfaceFormat = bufSpec.precision === "rgba8" ? OFFSCREEN_FORMAT : FLOAT16_FORMAT;
-          return { name: bufName, width: bw, height: bh, format, mipmapped: mipmappedSources.has(bufName) };
-        });
-
-        const plan = shaderFeedback.beginStep({
-          nodeId,
-          targetPf,
-          historyKey,
-          overrideSig: fbOverrideSig,
-          densityKey: rootDensityKey,
-          clipOriginPf,
-          prerollFrames,
-          bufferSpecs,
-          wantMipmappedOutput: mipmapped,
-        });
-        if (plan.kind === "same-frame") {
-          return plan.output;
-        }
-
-        const prevInvCache = subframeInvariantCache;
-        subframeInvariantCache = null;
-        try {
-          let resultSurf: CompositorSurface | null = null;
-          for (let stepPf = plan.startPf; stepPf <= targetPf; stepPf += 1) {
-            signal?.throwIfAborted();
-            const isTarget = stepPf === targetPf;
-            const stepInst = isTarget ? effInst : makeSampleInstant(rational(BigInt(stepPf)), clock);
-            const readableFb = shaderFeedback.getReadableSurfaces(nodeId, qWork.region);
-            const out = await runShaderStep(stepInst, stepPf, isTarget, clipOriginPf, readableFb);
-            if (isTarget) {
-              resultSurf = out;
-            } else if ((stepPf - plan.startPf) % 4 === 3) {
-              // Flush periodically during multi-frame preroll to avoid WDDM 2s TDR on Windows.
-              gpu.flushEncoder();
-            }
-          }
-          return resultSurf;
-        } finally {
-          subframeInvariantCache = prevInvCache;
-          shaderFeedback.finishNodeStep(nodeId);
-        }
+        return await evalShaderNode(shaderEvalCtx, nodeId, node, requestedRegion, density, inst, mipmapped);
       }
 
       if (node.kind === "space-3d") {
@@ -2653,6 +1351,41 @@ export function createFrameRenderer(
       } catch (err) {
         gpu.releaseSurface(out);
         throw err;
+      }
+    }
+
+    function drawTransformedWithClipIsolation(
+      target: RenderTarget,
+      targetRegion: PictureRect,
+      targetW: number,
+      targetH: number,
+      surf: CompositorSurface,
+      localMatrix: Mat4,
+      worldMatrix: Mat4,
+      nextWorld: Mat4,
+      localOpacity: number,
+      parentOpacity: number,
+      clipRect: PictureRect | null,
+      clipRadius: number,
+      sup: PictureRect,
+      density: number,
+      isoFmt: OffscreenSurfaceFormat,
+    ): void {
+      if (clipRect && (!isAxisAligned2d(localMatrix) || (clipRadius > 0 && !isUniformAxisAligned2d(localMatrix)))) {
+        const q2 = quantizeRegion(sup, density);
+        const surf2 = gpu.acquireSurface(q2.width, q2.height, q2.region, isoFmt);
+        try {
+          const s2Target = surfTarget(surf2);
+          gpu.clearTarget(s2Target, [0, 0, 0, 0]);
+          gpu.drawQuad(s2Target, q2.region, q2.width, q2.height, surf.view!, surf.region, localMatrix, localOpacity, null, 0);
+          gpu.drawQuad(target, targetRegion, targetW, targetH, surf2.view!, surf2.region, worldMatrix, parentOpacity, clipRect, clipRadius);
+        } finally {
+          gpu.releaseSurface(surf2);
+        }
+      } else {
+        const mappedClip = clipRect ? unmapAxisAlignedRect(clipRect, localMatrix) : null;
+        const mappedRadius = (clipRect && clipRadius > 0) ? (clipRadius / localMatrix[0]!) : 0;
+        gpu.drawQuad(target, targetRegion, targetW, targetH, surf.view!, surf.region, nextWorld, parentOpacity * localOpacity, mappedClip, mappedRadius);
       }
     }
 
@@ -2872,20 +1605,11 @@ export function createFrameRenderer(
             for (const childId of node.children) {
               await renderIntoTarget(childId, sTarget, q.region, q.width, q.height, mat4Identity(), 1, null, 0, childDensity, inst);
             }
-            if (clipRect && (!isAxisAligned2d(localMatrix) || (clipRadius > 0 && !uniformBoxMatrix))) {
-              const q2 = quantizeRegion(sup, density);
-              const surf2 = gpu.acquireSurface(q2.width, q2.height, q2.region, isoFmt);
-              try {
-                const s2Target = surfTarget(surf2);
-                gpu.clearTarget(s2Target, [0, 0, 0, 0]);
-                gpu.drawQuad(s2Target, q2.region, q2.width, q2.height, surf.view!, surf.region, localMatrix, boxOpacity, null, 0);
-                gpu.drawQuad(target, targetRegion, targetW, targetH, surf2.view!, surf2.region, worldMatrix, opacity, clipRect, clipRadius);
-              } finally { gpu.releaseSurface(surf2); }
-            } else {
-              const mappedClip = clipRect ? unmapAxisAlignedRect(clipRect, localMatrix) : null;
-              const mappedRadius = (clipRect && clipRadius > 0) ? (clipRadius / localMatrix[0]!) : 0;
-              gpu.drawQuad(target, targetRegion, targetW, targetH, surf.view!, surf.region, nextWorld, opacity * boxOpacity, mappedClip, mappedRadius);
-            }
+            drawTransformedWithClipIsolation(
+              target, targetRegion, targetW, targetH,
+              surf, localMatrix, worldMatrix, nextWorld,
+              boxOpacity, opacity, clipRect, clipRadius, sup, density, isoFmt,
+            );
           } finally {
             gpu.releaseSurface(surf);
           }
@@ -2943,20 +1667,11 @@ export function createFrameRenderer(
             const sTarget = surfTarget(surf);
             gpu.clearTarget(sTarget, [0, 0, 0, 0]);
             await renderIntoTarget(node.input, sTarget, q.region, q.width, q.height, mat4Identity(), 1, null, 0, childDensity, inst);
-            if (clipRect && (!isAxisAligned2d(node.matrix) || (clipRadius > 0 && !isUniformAxisAligned2d(node.matrix)))) {
-              const q2 = quantizeRegion(sup, density);
-              const surf2 = gpu.acquireSurface(q2.width, q2.height, q2.region, isoFmt);
-              try {
-                const s2Target = surfTarget(surf2);
-                gpu.clearTarget(s2Target, [0, 0, 0, 0]);
-                gpu.drawQuad(s2Target, q2.region, q2.width, q2.height, surf.view!, surf.region, node.matrix, remapOpacity, null, 0);
-                gpu.drawQuad(target, targetRegion, targetW, targetH, surf2.view!, surf2.region, worldMatrix, opacity, clipRect, clipRadius);
-              } finally { gpu.releaseSurface(surf2); }
-            } else {
-              const mappedClip = clipRect ? unmapAxisAlignedRect(clipRect, node.matrix) : null;
-              const mappedRadius = (clipRect && clipRadius > 0) ? (clipRadius / node.matrix[0]!) : 0;
-              gpu.drawQuad(target, targetRegion, targetW, targetH, surf.view!, surf.region, nextWorld, nextOpacity, mappedClip, mappedRadius);
-            }
+            drawTransformedWithClipIsolation(
+              target, targetRegion, targetW, targetH,
+              surf, node.matrix, worldMatrix, nextWorld,
+              remapOpacity, opacity, clipRect, clipRadius, sup, density, isoFmt,
+            );
           } finally { gpu.releaseSurface(surf); }
           return;
         }
@@ -3036,20 +1751,11 @@ export function createFrameRenderer(
             const sTarget = surfTarget(surf);
             gpu.clearTarget(sTarget, [0, 0, 0, 0]);
             await renderIntoTarget(node.input, sTarget, q.region, q.width, q.height, mat4Identity(), 1, localClip, localClipRadius, childDensity, inst);
-            if (clipRect && (!isAxisAligned2d(m) || (clipRadius > 0 && !uniformAxisAligned))) {
-              const q2 = quantizeRegion(sup, density);
-              const surf2 = gpu.acquireSurface(q2.width, q2.height, q2.region, isoFmt);
-              try {
-                const s2Target = surfTarget(surf2);
-                gpu.clearTarget(s2Target, [0, 0, 0, 0]);
-                gpu.drawQuad(s2Target, q2.region, q2.width, q2.height, surf.view!, surf.region, m, op, null, 0);
-                gpu.drawQuad(target, targetRegion, targetW, targetH, surf2.view!, surf2.region, worldMatrix, opacity, clipRect, clipRadius);
-              } finally { gpu.releaseSurface(surf2); }
-            } else {
-              const mappedClip = clipRect ? unmapAxisAlignedRect(clipRect, m) : null;
-              const mappedRadius = (clipRect && clipRadius > 0) ? (clipRadius / m[0]!) : 0;
-              gpu.drawQuad(target, targetRegion, targetW, targetH, surf.view!, surf.region, nextWorld, opacity * op, mappedClip, mappedRadius);
-            }
+            drawTransformedWithClipIsolation(
+              target, targetRegion, targetW, targetH,
+              surf, m, worldMatrix, nextWorld,
+              op, opacity, clipRect, clipRadius, sup, density, isoFmt,
+            );
           } finally {
             gpu.releaseSurface(surf);
           }
@@ -3103,21 +1809,12 @@ export function createFrameRenderer(
         const surf = await evalToSurface(nodeId, childDensity, shaderRequestedRegion, inst);
         if (!surf) return;
         try {
-          if (clipRect && (!isAxisAligned2d(m) || (clipRadius > 0 && !isUniformAxisAligned2d(m)))) {
-            const q = quantizeRegion(sup, density);
-            const isoFmt: OffscreenSurfaceFormat = (target.format === FLOAT16_FORMAT || surfaceFormatFor(nodeId) === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-            const clipped = gpu.acquireSurface(q.width, q.height, q.region, isoFmt);
-            try {
-              const cTarget = surfTarget(clipped);
-              gpu.clearTarget(cTarget, [0, 0, 0, 0]);
-              gpu.drawQuad(cTarget, q.region, q.width, q.height, surf.view!, surf.region, m, 1, null, 0);
-              gpu.drawQuad(target, targetRegion, targetW, targetH, clipped.view!, clipped.region, worldMatrix, opacity, clipRect, clipRadius);
-            } finally { gpu.releaseSurface(clipped); }
-          } else {
-            const nextClip = clipRect ? unmapAxisAlignedRect(clipRect, m) : null;
-            const nextRadius = (clipRect && clipRadius > 0) ? (clipRadius / m[0]!) : 0;
-            gpu.drawQuad(target, targetRegion, targetW, targetH, surf.view!, surf.region, nextWorld, opacity, nextClip, nextRadius);
-          }
+          const isoFmt: OffscreenSurfaceFormat = (target.format === FLOAT16_FORMAT || surfaceFormatFor(nodeId) === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+          drawTransformedWithClipIsolation(
+            target, targetRegion, targetW, targetH,
+            surf, m, worldMatrix, nextWorld,
+            1, opacity, clipRect, clipRadius, sup, density, isoFmt,
+          );
         } finally {
           gpu.releaseSurface(surf);
         }
@@ -3242,39 +1939,36 @@ export function createFrameRenderer(
       }
     }
 
+    const finishRootToTarget = (
+      rootSurf: CompositorSurface,
+      destTarget: RenderTarget,
+      destFormat: string,
+    ): void => {
+      if (rootIsLinear) {
+        gpu.runPackPass(
+          destTarget.view,
+          destFormat,
+          pixelW,
+          pixelH,
+          rootSurf.view!,
+          workingBgRgba,
+          effectiveAlpha === "straight" ? 2 : 0,
+          true,
+          rootDisplayTransform,
+          rootDitherStep8,
+        );
+      } else {
+        gpu.clearTarget(destTarget, bgRgba);
+        gpu.drawQuad(destTarget, canvasRegion, pixelW, pixelH, rootSurf.view!, canvasRegion, mat4Identity(), 1, null, 0);
+      }
+    };
+
     if (!gpu.brokenCanvasSwapchain) {
       if (gpu.canvas.width !== pixelW) gpu.canvas.width = pixelW;
       if (gpu.canvas.height !== pixelH) gpu.canvas.height = pixelH;
     }
     gpu.beginFrame();
     try {
-      if (packOutput !== null && !presentToScreen) {
-        const rootSurf = gpu.acquireSurface(pixelW, pixelH, canvasRegion, rootFormat);
-        try {
-          const rootT = surfTarget(rootSurf);
-          gpu.clearTarget(rootT, [0, 0, 0, 0]);
-          await renderIntoTarget(comp.root, rootT, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, 0, rootDensity);
-          signal?.throwIfAborted();
-          gpu.assertAlive("renderFrame-pack-post-render");
-          gpu.startPackedReadback(
-            packOutput.readbackSlot,
-            rootSurf.view!,
-            pixelW,
-            pixelH,
-            workingBgRgba,
-            effectiveAlpha === "straight" ? 1 : 0,
-            rootIsLinear,
-            rootDisplayTransform,
-            packOutput.bitDepth,
-            packOutput.bitDepth === 8 ? rootDitherStep8 : 0,
-          );
-        } finally {
-          gpu.releaseSurface(rootSurf);
-        }
-        gpu.assertAlive("renderFrame-pack-commit");
-        gpu.consumeGpuError("renderFrame-pack-commit");
-        return { hit: "miss", provisional: gpu.currentFrameProvisional, presented: false };
-      }
       if (directFastPath) {
         if (gpu.canvas.width !== pixelW) gpu.canvas.width = pixelW;
         if (gpu.canvas.height !== pixelH) gpu.canvas.height = pixelH;
@@ -3300,13 +1994,7 @@ export function createFrameRenderer(
             if (gpu.brokenCanvasSwapchain) {
               const presentSurf = gpu.acquireSurface(pixelW, pixelH, canvasRegion);
               try {
-                if (rootIsLinear) {
-                  gpu.runPackPass(presentSurf.view!, OFFSCREEN_FORMAT, pixelW, pixelH, rootSurf.view!, workingBgRgba, effectiveAlpha === "straight" ? 2 : 0, true, rootDisplayTransform, rootDitherStep8);
-                } else {
-                  const presentT = surfTarget(presentSurf);
-                  gpu.clearTarget(presentT, bgRgba);
-                  gpu.drawQuad(presentT, canvasRegion, pixelW, pixelH, rootSurf.view!, canvasRegion, mat4Identity(), 1, null, 0);
-                }
+                finishRootToTarget(rootSurf, surfTarget(presentSurf), OFFSCREEN_FORMAT);
                 await gpu.presentTextureViaReadback(presentSurf.tex as GpuTexture, pixelW, pixelH, effectiveAlpha === "straight", signal);
               } finally {
                 gpu.releaseSurface(presentSurf);
@@ -3316,30 +2004,23 @@ export function createFrameRenderer(
               if (gpu.canvas.height !== pixelH) gpu.canvas.height = pixelH;
               const screenTex = gpu.ctx!.getCurrentTexture();
               const screenTarget: RenderTarget = { tex: screenTex, view: screenTex.createView(), format: gpu.presentationFormat, isScreen: true };
-              if (rootIsLinear) {
-                gpu.runPackPass(screenTarget.view, gpu.presentationFormat, pixelW, pixelH, rootSurf.view!, workingBgRgba, effectiveAlpha === "straight" ? 2 : 0, true, rootDisplayTransform, rootDitherStep8);
-              } else {
-                gpu.clearTarget(screenTarget, bgRgba);
-                gpu.drawQuad(screenTarget, canvasRegion, pixelW, pixelH, rootSurf.view!, canvasRegion, mat4Identity(), 1, null, 0);
-              }
+              finishRootToTarget(rootSurf, screenTarget, gpu.presentationFormat);
             }
-            if (packOutput !== null) {
-              gpu.startPackedReadback(
-                packOutput.readbackSlot,
-                rootSurf.view!,
-                pixelW,
-                pixelH,
-                workingBgRgba,
-                effectiveAlpha === "straight" ? 1 : 0,
-                rootIsLinear,
-                rootDisplayTransform,
-                packOutput.bitDepth,
-                packOutput.bitDepth === 8 ? rootDitherStep8 : 0,
-              );
-            } else if (!gpu.brokenCanvasSwapchain) {
-              gpu.flushEncoder();
-            }
-          } else {
+          }
+          if (packOutput !== null) {
+            gpu.startPackedReadback(
+              packOutput.readbackSlot,
+              rootSurf.view!,
+              pixelW,
+              pixelH,
+              workingBgRgba,
+              effectiveAlpha === "straight" ? 1 : 0,
+              rootIsLinear,
+              rootDisplayTransform,
+              packOutput.bitDepth,
+              packOutput.bitDepth === 8 ? rootDitherStep8 : 0,
+            );
+          } else if (!presentToScreen || !gpu.brokenCanvasSwapchain) {
             gpu.flushEncoder();
           }
         } finally {
@@ -3349,7 +2030,6 @@ export function createFrameRenderer(
     } finally {
       gpu.discardPendingEncoder();
       releaseDagCache();
-      releaseSequentialFrameResults();
       releaseRequestedDepthNodes();
       gpu.endFrame();
     }

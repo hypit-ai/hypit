@@ -363,9 +363,17 @@ export type PictureShaderAovInput =
       /**
        * - `"forward"` (default): `curr -> next` bidirectional UV flow `(fwdU, fwdV, bwdU, bwdV)`.
        * - `"backward"`: `prev -> curr` bidirectional UV flow `(fwdU, fwdV, bwdU, bwdV)`.
-       * - `"centered"`: symmetric 1-frame velocity `(velU, velV, speedFlowPx, valid)` combining prev/next with cut guard.
        */
-      readonly direction?: PictureShaderMotionDirection;
+      readonly direction?: "forward" | "backward";
+      /** Optional companion 1x1 scene-cut metric input name (`(cutFlag, mWarp, mRaw, mFb)`). */
+      readonly cut?: string;
+    }
+  | {
+      readonly kind: "motion";
+      /** Upstream input key declared on the shader node (`inputs`) whose adjacent frame(s) drive optical flow. */
+      readonly input: string;
+      /** Symmetric 1-frame velocity `(velU, velV, speedFlowPx, valid)` combining prev/next with cut guard. */
+      readonly direction: "centered";
       /** Optional companion 1x1 scene-cut metric input name (`(cutFlag, mWarp, mRaw, mFb)`). */
       readonly cut?: string;
       /**
@@ -401,16 +409,8 @@ export type PictureShaderAovInput =
       readonly input: string;
     };
 
-export type PictureShaderPass = {
+type PictureShaderPassBase = {
   readonly id: string;
-  /** Pass execution stage: `"fragment"` (default full-screen render pass) or `"compute"` (WebGPU compute pass). */
-  readonly kind?: PictureShaderPassKind;
-  /** WGSL fragment shader source defining `@fragment fn main(in: FullOut) -> @location(0) vec4<f32>` (required when `kind` is `"fragment"` or omitted). */
-  readonly fragment?: string;
-  /** WGSL compute shader source defining `@compute @workgroup_size(wx, wy, 1) fn main(...)` writing `u_out` (required when `kind === "compute"`). */
-  readonly compute?: string;
-  /** Optional explicit `[wx, wy]` workgroup dimensions for compute passes (must match WGSL `@workgroup_size`; `wx, wy in [1, 256]`, `wx * wy <= 256`). */
-  readonly workgroupSize?: readonly [number, number];
   /** Maps WGSL `texture_2d<f32>` binding names to upstream input names ("signal", "outgoing", "incoming", temporal tap name, feedback buffer name, or prior pass id). */
   readonly inputs: Readonly<Record<string, string>>;
   /** Optional per-binding sampler specifications keyed by WGSL texture binding name in `inputs` (exposes `samp_<name>` and `sample_<name>(uv, lod)`). */
@@ -424,6 +424,40 @@ export type PictureShaderPass = {
   /** When true, generates a full GPU mipmap pyramid on this pass's output texture for downstream `mipmap-linear` / `textureSampleLevel` sampling. */
   readonly mipmapped?: boolean;
 };
+
+export type PictureShaderFragmentPass = PictureShaderPassBase & {
+  readonly kind?: "fragment";
+  /** WGSL fragment shader source defining `@fragment fn main(in: FullOut) -> @location(0) vec4<f32>`. */
+  readonly fragment: string;
+};
+
+export type PictureShaderComputePass = PictureShaderPassBase & {
+  readonly kind: "compute";
+  /** WGSL compute shader source defining `@compute @workgroup_size(wx, wy, 1) fn main(...)` writing `u_out`. */
+  readonly compute: string;
+  /** Optional explicit `[wx, wy]` workgroup dimensions for compute passes (must match WGSL `@workgroup_size`; `wx, wy in [1, 256]`, `wx * wy <= 256`). */
+  readonly workgroupSize?: readonly [number, number];
+};
+
+export type PictureShaderPass = PictureShaderFragmentPass | PictureShaderComputePass;
+
+type PictureCompositorShaderPassBase = {
+  readonly id: string;
+  readonly shader: number;
+  readonly inputs: Readonly<Record<string, string>>;
+  readonly samplers?: Readonly<Record<string, PictureSamplerSpec>>;
+  readonly scale?: number;
+  readonly outset?: PictureOutset;
+  readonly precision?: PictureSurfacePrecision;
+  readonly mipmapped?: boolean;
+};
+
+export type PictureCompositorShaderPass =
+  | (PictureCompositorShaderPassBase & { readonly kind?: "fragment" })
+  | (PictureCompositorShaderPassBase & {
+      readonly kind: "compute";
+      readonly workgroupSize: readonly [number, number];
+    });
 
 export type PictureShaderProgram = {
   readonly passes: readonly PictureShaderPass[];
@@ -891,6 +925,10 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly data?: unknown;
       readonly controls?: Readonly<Record<string, number>>;
       readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
+      /** Optional Stage-2 fused input color space (when fused with an inner `color-space-convert`). */
+      readonly inputSpace?: "srgb" | "linear-srgb";
+      /** Optional Stage-2 fused output color space (when fused with an outer `color-space-convert`). */
+      readonly outputSpace?: "srgb" | "linear-srgb";
     }
   | {
       readonly kind: "alpha-mix";
@@ -989,18 +1027,7 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly aovInputs?: Readonly<Record<string, PictureShaderAovInput>>;
       readonly feedback?: PictureShaderFeedback;
       readonly inputMargin?: PictureOutset;
-      readonly passes: readonly {
-        readonly id: string;
-        readonly kind?: PictureShaderPassKind;
-        readonly shader: number;
-        readonly workgroupSize?: readonly [number, number];
-        readonly inputs: Readonly<Record<string, string>>;
-        readonly samplers?: Readonly<Record<string, PictureSamplerSpec>>;
-        readonly scale?: number;
-        readonly outset?: PictureOutset;
-        readonly precision?: PictureSurfacePrecision;
-        readonly mipmapped?: boolean;
-      }[];
+      readonly passes: readonly PictureCompositorShaderPass[];
       readonly uniforms?: Readonly<Record<string, PictureUniformValue>>;
       readonly uniformBindings?: Readonly<Record<string, PictureUniformBinding>>;
       readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
@@ -1386,10 +1413,21 @@ function assertPictureSamplerSpec(value: unknown, label: string): void {
   }
 }
 
-export function assertPictureShaderProgram(
+export type ValidatedPictureShaderPass = {
+  readonly layout: WgslParamsLayout | null;
+  readonly usesTimeUniforms: boolean;
+  readonly workgroupSize?: readonly [number, number];
+};
+
+export type ValidatedPictureShaderProgram = {
+  readonly usesTimeUniforms: boolean;
+  readonly passes: readonly ValidatedPictureShaderPass[];
+};
+
+export function validatePictureShaderProgram(
   value: PictureShaderProgram,
   availableInputs?: Iterable<string>,
-): void {
+): ValidatedPictureShaderProgram {
   if (value === null || typeof value !== "object" || Array.isArray(value)
     || !Array.isArray(value.passes) || value.passes.length === 0) {
     throw new Error("Picture shader program requires at least one pass.");
@@ -1510,6 +1548,7 @@ export function assertPictureShaderProgram(
       }
       checkAovKey(aovName, "Picture shader AOV input");
       if (aov.kind === "motion") {
+        const rawMotion = aov as Record<string, unknown>;
         if (typeof aov.input !== "string" || aov.input.length === 0) {
           throw new Error(`Picture shader motion AOV "${aovName}" requires a non-empty input name.`);
         }
@@ -1526,37 +1565,37 @@ export function assertPictureShaderProgram(
           checkAovKey(aov.cut, `Picture shader motion AOV "${aovName}".cut`);
         }
         const effectiveDir = aov.direction ?? DEFAULT_MOTION_AOV_DIRECTION;
-        if (aov.neighborMax !== undefined) {
+        if (rawMotion.neighborMax !== undefined) {
           if (effectiveDir !== "centered") {
             throw new Error(`Picture shader motion AOV "${aovName}".neighborMax requires direction "centered".`);
           }
-          if (typeof aov.neighborMax !== "string") {
+          if (typeof rawMotion.neighborMax !== "string") {
             throw new Error(`Picture shader motion AOV "${aovName}".neighborMax must be a non-empty string.`);
           }
-          checkAovKey(aov.neighborMax, `Picture shader motion AOV "${aovName}".neighborMax`);
+          checkAovKey(rawMotion.neighborMax, `Picture shader motion AOV "${aovName}".neighborMax`);
         }
-        if (aov.velocityScaleUniforms !== undefined) {
+        if (rawMotion.velocityScaleUniforms !== undefined) {
           if (effectiveDir !== "centered") {
             throw new Error(`Picture shader motion AOV "${aovName}".velocityScaleUniforms requires direction "centered".`);
           }
-          if (!Array.isArray(aov.velocityScaleUniforms) || aov.velocityScaleUniforms.length === 0
-            || !aov.velocityScaleUniforms.every(u => typeof u === "string" && u.length > 0)) {
+          if (!Array.isArray(rawMotion.velocityScaleUniforms) || rawMotion.velocityScaleUniforms.length === 0
+            || !rawMotion.velocityScaleUniforms.every((u: unknown) => typeof u === "string" && u.length > 0)) {
             throw new Error(`Picture shader motion AOV "${aovName}".velocityScaleUniforms must be a non-empty list of uniform names.`);
           }
         }
-        if (aov.velocityScaleMultiplier !== undefined) {
+        if (rawMotion.velocityScaleMultiplier !== undefined) {
           if (effectiveDir !== "centered") {
             throw new Error(`Picture shader motion AOV "${aovName}".velocityScaleMultiplier requires direction "centered".`);
           }
-          if (typeof aov.velocityScaleMultiplier !== "number" || !Number.isFinite(aov.velocityScaleMultiplier) || aov.velocityScaleMultiplier < 0) {
+          if (typeof rawMotion.velocityScaleMultiplier !== "number" || !Number.isFinite(rawMotion.velocityScaleMultiplier) || rawMotion.velocityScaleMultiplier < 0) {
             throw new Error(`Picture shader motion AOV "${aovName}".velocityScaleMultiplier must be a finite non-negative number.`);
           }
         }
-        if (aov.maxRadiusUniform !== undefined) {
+        if (rawMotion.maxRadiusUniform !== undefined) {
           if (effectiveDir !== "centered") {
             throw new Error(`Picture shader motion AOV "${aovName}".maxRadiusUniform requires direction "centered".`);
           }
-          if (typeof aov.maxRadiusUniform !== "string" || aov.maxRadiusUniform.length === 0) {
+          if (typeof rawMotion.maxRadiusUniform !== "string" || rawMotion.maxRadiusUniform.length === 0) {
             throw new Error(`Picture shader motion AOV "${aovName}".maxRadiusUniform must be a non-empty string.`);
           }
         }
@@ -1589,6 +1628,8 @@ export function assertPictureShaderProgram(
     }
   }
   const seen = new Set<string>();
+  const validatedPasses: ValidatedPictureShaderPass[] = [];
+  let usesTimeUniforms = false;
   for (const pass of value.passes) {
     if (pass === null || typeof pass !== "object" || typeof pass.id !== "string" || pass.id.length === 0 || seen.has(pass.id)) {
       throw new Error("Picture shader pass requires a unique non-empty id.");
@@ -1597,6 +1638,7 @@ export function assertPictureShaderProgram(
       throw new Error(`Picture shader pass "${pass.id}" collides with a feedback or AOV input name.`);
     }
     seen.add(pass.id);
+    const rawPass = pass as Record<string, unknown>;
     const kind = pass.kind ?? "fragment";
     if (kind !== "fragment" && kind !== "compute") {
       throw new Error(`Picture shader pass ${pass.id} kind must be 'fragment' or 'compute'.`);
@@ -1620,40 +1662,47 @@ export function assertPictureShaderProgram(
       throw new Error(`Picture shader pass ${pass.id} mipmapped must be boolean.`);
     }
     if (kind === "compute") {
-      if (pass.fragment !== undefined) {
+      if (rawPass.fragment !== undefined) {
         throw new Error(`Picture shader compute pass ${pass.id} cannot specify fragment source.`);
       }
-      if (typeof pass.compute !== "string" || pass.compute.trim().length === 0) {
+      const computeSrc = rawPass.compute;
+      if (typeof computeSrc !== "string" || computeSrc.trim().length === 0) {
         throw new Error(`Picture shader compute pass ${pass.id} requires WGSL compute source.`);
       }
-      if (pass.workgroupSize !== undefined) {
-        if (!Array.isArray(pass.workgroupSize) || pass.workgroupSize.length !== 2
-          || !Number.isSafeInteger(pass.workgroupSize[0]) || !Number.isSafeInteger(pass.workgroupSize[1])
-          || pass.workgroupSize[0] < 1 || pass.workgroupSize[0] > 256
-          || pass.workgroupSize[1] < 1 || pass.workgroupSize[1] > 256
-          || pass.workgroupSize[0] * pass.workgroupSize[1] > 256) {
+      const wgSize = rawPass.workgroupSize as readonly [number, number] | undefined;
+      if (wgSize !== undefined) {
+        if (!Array.isArray(wgSize) || wgSize.length !== 2
+          || !Number.isSafeInteger(wgSize[0]) || !Number.isSafeInteger(wgSize[1])
+          || wgSize[0] < 1 || wgSize[0] > 256
+          || wgSize[1] < 1 || wgSize[1] > 256
+          || wgSize[0] * wgSize[1] > 256) {
           throw new Error(`Picture shader compute pass ${pass.id} workgroupSize must be [wx, wy] with wx, wy in [1, 256] and wx * wy <= 256.`);
         }
       }
-      validateWgslComputePass(
-        pass.compute,
+      const res = validateWgslComputePass(
+        computeSrc,
         pass.inputs,
         available,
         `Picture shader compute pass ${pass.id}`,
         pass.samplers,
-        pass.workgroupSize,
+        wgSize,
       );
+      if (res.usesTimeUniforms) usesTimeUniforms = true;
+      validatedPasses.push(res);
     } else {
-      if (pass.compute !== undefined) {
+      if (rawPass.compute !== undefined) {
         throw new Error(`Picture shader fragment pass ${pass.id} cannot specify compute source.`);
       }
-      if (pass.workgroupSize !== undefined) {
+      if (rawPass.workgroupSize !== undefined) {
         throw new Error(`Picture shader fragment pass ${pass.id} cannot specify workgroupSize.`);
       }
-      if (typeof pass.fragment !== "string" || pass.fragment.trim().length === 0) {
+      const fragSrc = rawPass.fragment;
+      if (typeof fragSrc !== "string" || fragSrc.trim().length === 0) {
         throw new Error(`Picture shader pass ${pass.id} requires WGSL fragment source.`);
       }
-      validateWgslFragmentPass(pass.fragment, pass.inputs, available, `Picture shader pass ${pass.id}`, pass.samplers);
+      const res = validateWgslFragmentPass(fragSrc, pass.inputs, available, `Picture shader pass ${pass.id}`, pass.samplers);
+      if (res.usesTimeUniforms) usesTimeUniforms = true;
+      validatedPasses.push(res);
     }
     if (available !== undefined) available.add(pass.id);
     if (pass.scale !== undefined && (typeof pass.scale !== "number" || !Number.isFinite(pass.scale) || pass.scale <= 0 || pass.scale > 4)) {
@@ -1686,6 +1735,14 @@ export function assertPictureShaderProgram(
     throw new Error("Picture shader evaluator must be a non-empty string.");
   }
   if (value.spatial !== undefined && value.spatial !== "render") assertPictureSpatialState(value.spatial);
+  return { usesTimeUniforms, passes: validatedPasses };
+}
+
+export function assertPictureShaderProgram(
+  value: PictureShaderProgram,
+  availableInputs?: Iterable<string>,
+): void {
+  validatePictureShaderProgram(value, availableInputs);
 }
 
 export function assertPictureTemporalProgram(value: PictureTemporalProgram): void {
@@ -1917,7 +1974,7 @@ export type PictureNodeOverride =
     readonly kind: "spatial";
     readonly transform?: readonly number[];
     readonly opacity?: number;
-    readonly clip?: "reference";
+    readonly clip?: PictureRect | "reference" | null;
     readonly clipRadius?: number;
   }
   | {

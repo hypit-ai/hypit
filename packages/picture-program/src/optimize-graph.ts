@@ -16,6 +16,7 @@ import {
   type PictureCompositorDocument,
   type PictureCompositorNode,
 } from "./gpu-compositor.js";
+import { isNodeShutterSubframeInvariant, mapCompositorNodeChildren } from "./node-descriptors.js";
 import type { PictureDocument } from "./picture-program.js";
 import { pictureArtifactUrl } from "./program.js";
 import { isIdentityMat4, mat4Multiply, rectContains } from "./space-math.js";
@@ -49,68 +50,6 @@ function isPassThroughBox(node: Extract<PictureCompositorNode, { readonly kind: 
   if (node.scale !== undefined && Math.abs(node.scale - 1) >= 1e-9) return false;
   if (node.offset !== undefined && (Math.abs(node.offset[0]) >= 1e-9 || Math.abs(node.offset[1]) >= 1e-9)) return false;
   return true;
-}
-
-function rewriteNodeChildren(node: PictureCompositorNode, mapId: (id: string) => string): PictureCompositorNode {
-  switch (node.kind) {
-    case "box": {
-      let changed = false;
-      const children = node.children.map(cid => {
-        const next = mapId(cid);
-        if (next !== cid) changed = true;
-        return next;
-      });
-      return changed ? { ...node, children } : node;
-    }
-    case "crop":
-    case "remap":
-    case "rgb-transfer":
-    case "color-space-convert":
-    case "spatial":
-    case "temporal":
-    case "blur":
-    case "border":
-    case "shadow": {
-      const next = mapId(node.input);
-      return next === node.input ? node : { ...node, input: next };
-    }
-    case "dissolve": {
-      const outgoing = mapId(node.outgoing);
-      const incoming = mapId(node.incoming);
-      return outgoing === node.outgoing && incoming === node.incoming ? node : { ...node, outgoing, incoming };
-    }
-    case "alpha-mix": {
-      const content = node.content === undefined ? undefined : mapId(node.content);
-      const effect = mapId(node.effect);
-      const matte = mapId(node.matte);
-      if (content === node.content && effect === node.effect && matte === node.matte) return node;
-      return { ...node, ...(content === undefined ? {} : { content }), effect, matte };
-    }
-    case "shader":
-    case "space-3d": {
-      let changed = false;
-      const inputs: Record<string, string> = {};
-      for (const [name, cid] of Object.entries(node.inputs)) {
-        const next = mapId(cid);
-        if (next !== cid) changed = true;
-        inputs[name] = next;
-      }
-      return changed ? { ...node, inputs } : node;
-    }
-    case "canvas-leaf": {
-      if (node.inputs === undefined) return node;
-      let changed = false;
-      const inputs: Record<string, string> = {};
-      for (const [name, cid] of Object.entries(node.inputs)) {
-        const next = mapId(cid);
-        if (next !== cid) changed = true;
-        inputs[name] = next;
-      }
-      return changed ? { ...node, inputs } : node;
-    }
-    default:
-      return node;
-  }
 }
 
 export type OptimizePictureGraphInput = {
@@ -216,60 +155,10 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
     const node = working[id];
     if (node === undefined) return true;
     subframeInvVisiting.add(cacheKey);
-    let invariant = false;
-    switch (node.kind) {
-      case "image":
-        invariant = true;
-        break;
-      case "video":
-        invariant = node.contract.temporal === "static"
-          || !videoSourceCanVaryAcrossShutter(videoBySourceId.get(node.sourceId), shutterReachFactor);
-        break;
-      case "canvas-leaf":
-        invariant = (node.contract.temporal === "static" || node.temporal?.mode === "sequential")
-          && (node.inputs === undefined || Object.values(node.inputs).every(cid => isShutterSubframeInvariant(cid, shutterReachFactor)));
-        break;
-      case "path-mask":
-        invariant = node.contract.temporal === "static";
-        break;
-      case "box":
-        invariant = node.children.every(cid => isShutterSubframeInvariant(cid, shutterReachFactor));
-        break;
-      case "crop":
-      case "remap":
-        invariant = isShutterSubframeInvariant(node.input, shutterReachFactor);
-        break;
-      case "temporal":
-        invariant = node.semantics === "shutter" && isShutterSubframeInvariant(node.input, shutterReachFactor);
-        break;
-      case "spatial":
-      case "rgb-transfer":
-      case "color-space-convert":
-      case "blur":
-      case "border":
-      case "shadow":
-        invariant = node.contract.temporal === "static" && isShutterSubframeInvariant(node.input, shutterReachFactor);
-        break;
-      case "dissolve":
-        invariant = node.contract.temporal === "static"
-          && isShutterSubframeInvariant(node.outgoing, shutterReachFactor)
-          && isShutterSubframeInvariant(node.incoming, shutterReachFactor);
-        break;
-      case "alpha-mix":
-        invariant = node.contract.temporal === "static"
-          && (node.content === undefined || isShutterSubframeInvariant(node.content, shutterReachFactor))
-          && isShutterSubframeInvariant(node.effect, shutterReachFactor)
-          && isShutterSubframeInvariant(node.matte, shutterReachFactor);
-        break;
-      case "shader":
-        invariant = (node.contract.temporal === "static" || node.feedback !== undefined)
-          && Object.values(node.inputs).every(cid => isShutterSubframeInvariant(cid, shutterReachFactor));
-        break;
-      case "space-3d":
-        invariant = node.contract.temporal === "static"
-          && Object.values(node.inputs).every(cid => isShutterSubframeInvariant(cid, shutterReachFactor));
-        break;
-    }
+    const invariant = isNodeShutterSubframeInvariant(node, {
+      isChildInvariant: cid => isShutterSubframeInvariant(cid, shutterReachFactor),
+      isVideoSourceDynamic: sourceId => videoSourceCanVaryAcrossShutter(videoBySourceId.get(sourceId), shutterReachFactor),
+    });
     subframeInvVisiting.delete(cacheKey);
     subframeInvCache.set(cacheKey, invariant);
     return invariant;
@@ -378,76 +267,14 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
         subframeInvCache.clear();
         break;
       }
-      case "rgb-transfer":
-      case "color-space-convert":
-      case "spatial":
-      case "blur":
-      case "border":
-      case "shadow": {
-        const nextInput = simplify(raw.input);
-        if (nextInput !== raw.input) {
-          next = { ...raw, input: nextInput };
+      default: {
+        const mapped = mapCompositorNodeChildren(raw, simplify);
+        if (mapped !== raw) {
+          next = mapped;
           working[id] = next;
         }
         break;
       }
-      case "dissolve": {
-        const nextOutgoing = simplify(raw.outgoing);
-        const nextIncoming = simplify(raw.incoming);
-        if (nextOutgoing !== raw.outgoing || nextIncoming !== raw.incoming) {
-          next = { ...raw, outgoing: nextOutgoing, incoming: nextIncoming };
-          working[id] = next;
-        }
-        break;
-      }
-      case "alpha-mix": {
-        const nextContent = raw.content === undefined ? undefined : simplify(raw.content);
-        const nextEffect = simplify(raw.effect);
-        const nextMatte = simplify(raw.matte);
-        if (nextContent !== raw.content || nextEffect !== raw.effect || nextMatte !== raw.matte) {
-          next = {
-            ...raw,
-            ...(nextContent === undefined ? {} : { content: nextContent }),
-            effect: nextEffect,
-            matte: nextMatte,
-          };
-          working[id] = next;
-        }
-        break;
-      }
-      case "shader":
-      case "space-3d": {
-        let changed = false;
-        const nextInputs: Record<string, string> = {};
-        for (const [name, cid] of Object.entries(raw.inputs)) {
-          const sc = simplify(cid);
-          if (sc !== cid) changed = true;
-          nextInputs[name] = sc;
-        }
-        if (changed) {
-          next = { ...raw, inputs: nextInputs };
-          working[id] = next;
-        }
-        break;
-      }
-      case "canvas-leaf": {
-        if (raw.inputs !== undefined) {
-          let changed = false;
-          const nextInputs: Record<string, string> = {};
-          for (const [name, cid] of Object.entries(raw.inputs)) {
-            const sc = simplify(cid);
-            if (sc !== cid) changed = true;
-            nextInputs[name] = sc;
-          }
-          if (changed) {
-            next = { ...raw, inputs: nextInputs };
-            working[id] = next;
-          }
-        }
-        break;
-      }
-      default:
-        break;
     }
 
     visiting.delete(id);
@@ -471,6 +298,84 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
   };
 
   let liveNodes = pruneReachable(nextRoot, working);
+
+  // Pass 1.5: Stage 2 `color-space-convert <-> rgb-transfer` fusion
+  // Eliminates runtime child-peeking by lowering adjacent unshared CSC + rgb-transfer pairs into
+  // explicit `inputSpace`/`outputSpace` attributes on the fused `rgb-transfer` IR node.
+  const preFuseFanOut = analyzeCompositorFanOut({ root: nextRoot, nodes: liveNodes }).fanOut;
+  const preFuseSpaces = analyzeCompositorColorSpaces({
+    root: nextRoot,
+    nodes: liveNodes,
+    ...(compositor.workingSpace === undefined ? {} : { workingSpace: compositor.workingSpace }),
+  });
+  const fuseOrder = compositorPostOrder(nextRoot, liveNodes);
+  const fusedNodes: Record<string, PictureCompositorNode> = Object.create(null);
+  let anyCscFused = false;
+  for (let i = 0; i < fuseOrder.length; i++) {
+    const id = fuseOrder[i]!;
+    const node = liveNodes[id]!;
+    // Fusion A: `rgb-transfer(color-space-convert(x))` -> fuse CSC into `rgb-transfer.inputSpace`.
+    if (node.kind === "rgb-transfer" && node.inputSpace === undefined) {
+      const innerId = node.input;
+      const inner = fusedNodes[innerId] ?? liveNodes[innerId];
+      if (
+        inner?.kind === "color-space-convert"
+        && !retainedNodes?.has(innerId)
+        && (preFuseFanOut.get(innerId) ?? 0) === 1
+        && spansCover(spans[innerId], spans[id])
+      ) {
+        const innerInputSpace = inner.direction === "srgb-to-linear" ? "srgb" : "linear-srgb";
+        const ownOutSpace = node.outputSpace ?? preFuseSpaces[id] ?? "srgb";
+        fusedNodes[id] = {
+          ...node,
+          input: inner.input,
+          inputSpace: innerInputSpace,
+          outputSpace: ownOutSpace,
+        };
+        anyCscFused = true;
+        continue;
+      }
+    }
+    // Fusion B: `color-space-convert(rgb-transfer(x))` -> fuse CSC into `rgb-transfer.outputSpace`
+    // when the inner static transfer has no spatial detail blur/vignette/grain or 3D LUT.
+    if (node.kind === "color-space-convert" && !retainedNodes?.has(id) && input.transfers !== undefined) {
+      const innerId = node.input;
+      const inner = fusedNodes[innerId] ?? liveNodes[innerId];
+      if (
+        inner?.kind === "rgb-transfer"
+        && !retainedNodes?.has(innerId)
+        && (preFuseFanOut.get(innerId) ?? 0) === 1
+        && inner.evaluate === undefined
+        && inner.builtinEvaluator === undefined
+        && spansCover(spans[innerId], spans[id])
+      ) {
+        const transfer = input.transfers[inner.transfer];
+        const detail = transfer?.detail;
+        const lutAmount = transfer?.lut?.amount ?? 0;
+        if (
+          (detail?.sharpen ?? 0) === 0
+          && (detail?.clarity ?? 0) === 0
+          && (detail?.vignette ?? 0) === 0
+          && (detail?.grain ?? 0) === 0
+          && lutAmount === 0
+        ) {
+          const outSpace = node.direction === "srgb-to-linear" ? "linear-srgb" : "srgb";
+          const inSpace = inner.inputSpace ?? (node.direction === "srgb-to-linear" ? "srgb" : "linear-srgb");
+          fusedNodes[id] = {
+            ...inner,
+            inputSpace: inSpace,
+            outputSpace: outSpace,
+          };
+          anyCscFused = true;
+          continue;
+        }
+      }
+    }
+    fusedNodes[id] = node;
+  }
+  if (anyCscFused) {
+    liveNodes = pruneReachable(nextRoot, fusedNodes);
+  }
 
   // Shared lookup tables for Stage 2 DAG CSE structural fingerprinting.
   const artifactByUrl = new Map((input.artifacts ?? []).map(artifact => [
@@ -552,7 +457,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
   for (let i = 0; i < postOrder.length; i++) {
     const id = postOrder[i]!;
     const rawNode = liveNodes[id]!;
-    const rewritten = rewriteNodeChildren(rawNode, cid => cseSurvivor.get(cid) ?? cid);
+    const rewritten = mapCompositorNodeChildren(rawNode, cid => cseSurvivor.get(cid) ?? cid);
     const cseEligible = !retainedNodes?.has(id)
       && rewritten.contract.temporal !== "sequential"
       && !(rewritten.kind === "canvas-leaf" && rewritten.temporal?.mode === "sequential");
@@ -601,7 +506,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
     for (let i = 0; i < foldOrder.length; i++) {
       const id = foldOrder[i]!;
       const rawNode = liveNodes[id]!;
-      const rewritten = rewriteNodeChildren(rawNode, cid => foldSurvivor.get(cid) ?? cid);
+      const rewritten = mapCompositorNodeChildren(rawNode, cid => foldSurvivor.get(cid) ?? cid);
       const retained = retainedNodes?.has(id) === true;
       if (!retained && rewritten.kind === "crop") {
         const inDod = dod.get(rawNode.kind === "crop" ? rawNode.input : rewritten.input);
@@ -649,7 +554,12 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
   for (const node of Object.values(liveNodes)) {
     if (node.kind === "box" && node.blendMode !== undefined && node.blendMode !== "normal") usesBackdropBlend = true;
     if (node.kind === "canvas-leaf") hasCanvasLeaf = true;
-    if (node.kind === "color-space-convert") hasColorSpaceConvert = true;
+    if (
+      node.kind === "color-space-convert"
+      || (node.kind === "rgb-transfer" && (node.inputSpace !== undefined || node.outputSpace !== undefined))
+    ) {
+      hasColorSpaceConvert = true;
+    }
   }
 
   const nodeColorSpaces = analyzeCompositorColorSpaces({

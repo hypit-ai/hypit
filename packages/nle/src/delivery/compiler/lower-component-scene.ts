@@ -6,7 +6,11 @@ import type {
   PictureRead,
   ResolvedSource,
 } from "./types.js";
-import type { PictureAnimatedTrack } from "@hypit/picture-program";
+import {
+  isPictureCanvasVisual,
+  isPictureShaderVisual,
+  type PictureAnimatedTrack,
+} from "@hypit/picture-program";
 import {
   isNleComponentScene,
   type NleComponentScene,
@@ -54,6 +58,7 @@ import {
 import {
   lowerMediaInputNode,
   lowerNamedMediaInputs,
+  lowerNamedPictureInputs,
   lowerPictureInputNode,
   pictureEffectNode,
   type PictureEffect,
@@ -85,7 +90,7 @@ export function resolveComponentPicture(project: NleProject,
 
 export function resolvePictureItem(
   project: NleProject,
-  track: NlePictureTrack | undefined,
+  _track: NlePictureTrack | undefined,
   item: NlePicturePresentItem,
   host: NleRenderResolver,
   compositionCanvas?: NleCanvas,
@@ -105,6 +110,193 @@ export function resolvePictureItem(
       ...(duration === undefined ? {} : { time: { id: `${item.id}:source-time`, duration } }),
     },
   };
+}
+
+/**
+ * Single authoritative component-source lowering shared by composition items (`lowerPicturePresentWithLower`)
+ * and standalone component previews (`lowerNleComponentPicture`). Resolves the component once and lowers
+ * scene, multi-input canvas/shader, or single-occurrence `use` graphs plus optional component motion blur.
+ */
+export function lowerComponentPictureSource(input: {
+  readonly project: NleProject;
+  readonly item: NleComponentItem;
+  readonly host: NleRenderResolver;
+  readonly compositionCanvas: NleCanvas;
+  readonly animContext: NleAnimationCompileContext;
+  readonly occurrences: Record<string, PictureOccurrence>;
+  readonly nodes: Record<string, PictureNode>;
+  readonly domain: LocalTemporalDomain;
+  readonly localTime: LocalTemporalDomain;
+  readonly start: ExactTemporalValue;
+  readonly scope: { readonly start: ExactTemporalValue; readonly duration: ExactTemporalValue };
+  readonly env: PictureInputLoweringEnv;
+  readonly occurrenceId: string;
+  readonly rootNodeId: string;
+  readonly blurNodeId: string;
+  readonly placementClock?: TemporalMap;
+  readonly window?: NleTimeMapping;
+  readonly compScope?: { readonly start: ExactTemporalValue; readonly duration: ExactTemporalValue };
+}): { readonly root: string; readonly space: LocalSpatialDomain } {
+  const {
+    project,
+    item,
+    host,
+    compositionCanvas,
+    animContext,
+    occurrences,
+    nodes,
+    domain,
+    localTime,
+    start,
+    scope,
+    env,
+    occurrenceId,
+    rootNodeId,
+    blurNodeId,
+    placementClock,
+    window,
+    compScope,
+  } = input;
+  const { picture: compPicture, declaredPorts, duration: compDuration } = resolveComponentPicture(
+    project,
+    item,
+    host,
+    compositionCanvas,
+    animContext,
+  );
+  const compAnim = compPicture.animatedParams;
+  const wrapMotionBlur = (root: string): string => {
+    if (compPicture.motionBlur === undefined) return root;
+    nodes[blurNodeId] = {
+      kind: "temporal",
+      input: root,
+      temporal: shutterTemporalProgram(compPicture.motionBlur),
+    };
+    return blurNodeId;
+  };
+
+  if (isNleComponentScene(compPicture.visual)) {
+    const scene = lowerComponentSceneGraph({
+      id: item.id,
+      region: compPicture.region,
+      scene: compPicture.visual,
+      occurrences,
+      nodes,
+      parent: domain,
+      start,
+      duration: localTime.duration,
+      scope,
+      item,
+      localTime,
+      sourceDuration: compDuration,
+      ...(declaredPorts === undefined ? {} : { declaredPorts }),
+      env,
+      ...(compAnim === undefined ? {} : { animatedParams: compAnim }),
+      ...(placementClock === undefined ? {} : { itemClock: placementClock }),
+      ...(window === undefined ? {} : { window }),
+      ...(compScope === undefined ? {} : { compScope }),
+    });
+    return { root: wrapMotionBlur(scene.root), space: scene.space };
+  }
+
+  const compSpace = sealLocalSpatialDomain({ id: `${item.id}:source-space`, region: compPicture.region });
+  const compSourceTime = compDuration === undefined
+    ? undefined
+    : sealLocalTemporalDomain({ id: `${item.id}:source-time`, duration: compDuration });
+  occurrences[occurrenceId] = {
+    id: occurrenceId,
+    content: { kind: "visual", visual: compPicture.visual },
+    domain: localTime,
+    placement: { parent: domain, start, active: { start: exactTemporalZero(), end: localTime.duration } },
+    picture: pictureRead(
+      item,
+      localTime,
+      {
+        spatialDomain: compSpace,
+        ...(compSourceTime === undefined ? {} : { time: compSourceTime }),
+      },
+      undefined,
+      window,
+    ),
+  };
+
+  const hasMediaInputs = compPicture.mediaInputs !== undefined && Object.keys(compPicture.mediaInputs).length > 0;
+  const hasPictureInputs = item.pictureInputs !== undefined && Object.keys(item.pictureInputs).length > 0;
+  if (
+    (hasMediaInputs || hasPictureInputs)
+    && (isPictureCanvasVisual(compPicture.visual) || isPictureShaderVisual(compPicture.visual))
+  ) {
+    const mediaExtraInputs = lowerNamedMediaInputs({
+      prefix: item.id,
+      mediaInputs: compPicture.mediaInputs,
+      occurrences,
+      nodes,
+      parent: domain,
+      start,
+      duration: localTime.duration,
+      targetDomain: compSpace,
+    });
+    const picExtraInputs = lowerNamedPictureInputs({
+      prefix: item.id,
+      pictureInputs: item.pictureInputs,
+      ...(declaredPorts === undefined ? {} : { declaredPorts }),
+      env,
+      occurrences,
+      nodes,
+      parent: domain,
+      start,
+      duration: localTime.duration,
+      scope,
+      targetDomain: compSpace,
+    });
+    for (const name of Object.keys(picExtraInputs)) {
+      assert(mediaExtraInputs[name] === undefined, `NLE Component ${item.id} input "${name}" collides between pictureInputs and mediaInputs.`);
+    }
+    const extraInputs = { ...mediaExtraInputs, ...picExtraInputs };
+    if (isPictureCanvasVisual(compPicture.visual)) {
+      const compControls = bindScopeAnimatedControls(rootNodeId, compAnim, scope.start, scope.duration, domain, placementClock, compScope);
+      nodes[rootNodeId] = {
+        kind: "canvas",
+        visual: compPicture.visual,
+        inputs: extraInputs,
+        controlMappings: compControls ?? {},
+        ...(compAnim === undefined ? {} : { animatedParams: compAnim }),
+        spatialDomain: compSpace,
+        sourceOccurrence: occurrenceId,
+      };
+    } else {
+      const mergedAnim = compAnim === undefined && compPicture.visual.shader.animatedParams === undefined
+        ? undefined
+        : { ...(compAnim ?? {}), ...(compPicture.visual.shader.animatedParams ?? {}) };
+      const compControls = bindScopeAnimatedControls(rootNodeId, mergedAnim, scope.start, scope.duration, domain, placementClock, compScope);
+      const shader = mergedAnim === undefined
+        ? compPicture.visual.shader
+        : { ...compPicture.visual.shader, animatedParams: mergedAnim };
+      nodes[rootNodeId] = {
+        kind: "shader",
+        shader,
+        inputs: extraInputs,
+        controlMappings: compControls ?? {},
+        spatialDomain: compSpace,
+        sourceOccurrence: occurrenceId,
+        ...(compPicture.visual.dependencies === undefined ? {} : { dependencies: compPicture.visual.dependencies }),
+      };
+    }
+    return { root: wrapMotionBlur(rootNodeId), space: compSpace };
+  }
+
+  const shaderAnim = isPictureShaderVisual(compPicture.visual) ? compPicture.visual.shader.animatedParams : undefined;
+  const mergedAnim = compAnim === undefined && shaderAnim === undefined
+    ? undefined
+    : { ...(compAnim ?? {}), ...(shaderAnim ?? {}) };
+  const useControls = bindScopeAnimatedControls(rootNodeId, mergedAnim, scope.start, scope.duration, domain, placementClock, compScope);
+  nodes[rootNodeId] = {
+    kind: "use",
+    occurrence: occurrenceId,
+    ...(useControls === undefined ? {} : { controlMappings: useControls }),
+    ...(compAnim === undefined ? {} : { animatedParams: compAnim }),
+  };
+  return { root: wrapMotionBlur(rootNodeId), space: compSpace };
 }
 
 

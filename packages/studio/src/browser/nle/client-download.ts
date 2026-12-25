@@ -260,7 +260,7 @@ export async function executeClientLocalDownload(input: {
           frameRate: plan.frameRate,
           bitrate: plan.bitrate,
           gopFrames: plan.gopFrames,
-          returnInlineMp4: true,
+          destination: { kind: "inline" },
         },
       },
       signal,

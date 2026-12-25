@@ -9,13 +9,10 @@ import type {
   PictureNode,
   PictureOccurrence,
 } from "./types.js";
-import {
-  isPictureCanvasVisual,
-  isPictureShaderVisual,
-  type PictureAnimatedTrack,
-  type PictureSpace3dSurface,
+import type {
+  PictureAnimatedTrack,
+  PictureSpace3dSurface,
 } from "@hypit/picture-program";
-import { isNleComponentScene } from "../render-contribution.js";
 import {
   addExactTemporalValues,
   compareExactTemporalValues,
@@ -101,9 +98,8 @@ import {
   pictureProcessNode,
 } from "./lower-processes.js";
 import {
-  lowerComponentSceneGraph,
+  lowerComponentPictureSource,
   resolveComponentPicture,
-  resolvePictureItem,
 } from "./lower-component-scene.js";
 import { lowerAudioComposition } from "./lower-audio.js";
 import {
@@ -1204,9 +1200,6 @@ export function lowerNleComponentPicture(
     ? {}
     : { colorSpace: composition.picture.colorSpace };
 
-  const { picture: compPicture, declaredPorts, duration: compDurationResolved } = resolveComponentPicture(
-    project, item, host, composition.picture.canvas, animContext,
-  );
   const domain = sealLocalTemporalDomain({ id: `${composition.id}:${item.id}:preview`, duration: item.duration });
   const localTime = sealLocalTemporalDomain({ id: `${item.id}:time`, duration: item.duration });
   const occurrences: Record<string, PictureOccurrence> = {};
@@ -1392,140 +1385,29 @@ export function lowerNleComponentPicture(
     ...(signalRoots === undefined ? {} : { signalRoots }),
   };
 
-  if (isNleComponentScene(compPicture.visual)) {
-    const scene = lowerComponentSceneGraph({
-      id: item.id,
-      region: compPicture.region,
-      scene: compPicture.visual,
-      occurrences,
-      nodes: pictureNodes,
-      parent: domain,
-      start: zero,
-      duration: item.duration,
-      scope: { start: zero, duration: item.duration },
-      item,
-      localTime,
-      sourceDuration: compDurationResolved,
-      ...(declaredPorts === undefined ? {} : { declaredPorts }),
-      env,
-      ...(compPicture.animatedParams === undefined ? {} : { animatedParams: compPicture.animatedParams }),
-      compScope,
-    });
-    let sceneRoot = scene.root;
-    if (compPicture.motionBlur !== undefined) {
-      pictureNodes["component-motion-blur"] = {
-        kind: "temporal",
-        input: sceneRoot,
-        temporal: shutterTemporalProgram(compPicture.motionBlur),
-      };
-      sceneRoot = "component-motion-blur";
-    }
-    return sealCompilationGraph({
-      id: `${project.id}:${composition.id}:${item.id}`,
-      domain,
-      pictureDomain: scene.space,
-      picture: { root: sceneRoot, nodes: pictureNodes, occurrences, ...colorSpaceField },
-    });
-  }
-
-  const source = resolvePictureItem(project, track, item, host, composition.picture.canvas, animContext);
-  assert(source.picture !== undefined, `NLE Component ${item.id} requires a Picture source.`);
-  const occurrence: PictureOccurrence = {
-    id: item.id,
-    domain: localTime,
-    content: source.content,
-    placement: { parent: domain, start: zero, active: { start: zero, end: item.duration } },
-    picture: pictureRead(item, localTime, source.picture, undefined),
-  };
-  occurrences[item.id] = occurrence;
-  const compAnim = compPicture.animatedParams;
-  const hasMediaInputs = compPicture.mediaInputs !== undefined && Object.keys(compPicture.mediaInputs).length > 0;
-  const hasPictureInputs = item.pictureInputs !== undefined && Object.keys(item.pictureInputs).length > 0;
-  if ((hasMediaInputs || hasPictureInputs)
-    && (isPictureCanvasVisual(compPicture.visual) || isPictureShaderVisual(compPicture.visual))) {
-    const mediaExtraInputs = lowerNamedMediaInputs({
-      prefix: item.id,
-      mediaInputs: compPicture.mediaInputs,
-      occurrences,
-      nodes: pictureNodes,
-      parent: domain,
-      start: zero,
-      duration: item.duration,
-      targetDomain: source.picture.spatialDomain,
-    });
-    const picExtraInputs = lowerNamedPictureInputs({
-      prefix: item.id,
-      pictureInputs: item.pictureInputs,
-      ...(declaredPorts === undefined ? {} : { declaredPorts }),
-      env,
-      occurrences,
-      nodes: pictureNodes,
-      parent: domain,
-      start: zero,
-      duration: item.duration,
-      scope: { start: zero, duration: item.duration },
-      targetDomain: source.picture.spatialDomain,
-    });
-    for (const name of Object.keys(picExtraInputs)) {
-      assert(mediaExtraInputs[name] === undefined, `NLE Component ${item.id} input "${name}" collides between pictureInputs and mediaInputs.`);
-    }
-    const extraInputs = { ...mediaExtraInputs, ...picExtraInputs };
-    if (isPictureCanvasVisual(compPicture.visual)) {
-      const compControls = bindScopeAnimatedControls("component-picture", compAnim, zero, item.duration, domain, undefined, compScope);
-      pictureNodes["component-picture"] = {
-        kind: "canvas",
-        visual: compPicture.visual,
-        inputs: extraInputs,
-        controlMappings: compControls ?? {},
-        ...(compAnim === undefined ? {} : { animatedParams: compAnim }),
-        spatialDomain: source.picture.spatialDomain,
-        sourceOccurrence: item.id,
-      };
-    } else {
-      const mergedAnim = compAnim === undefined && compPicture.visual.shader.animatedParams === undefined
-        ? undefined
-        : { ...(compAnim ?? {}), ...(compPicture.visual.shader.animatedParams ?? {}) };
-      const compControls = bindScopeAnimatedControls("component-picture", mergedAnim, zero, item.duration, domain, undefined, compScope);
-      const shader = mergedAnim === undefined
-        ? compPicture.visual.shader
-        : { ...compPicture.visual.shader, animatedParams: mergedAnim };
-      pictureNodes["component-picture"] = {
-        kind: "shader",
-        shader,
-        inputs: extraInputs,
-        controlMappings: compControls ?? {},
-        spatialDomain: source.picture.spatialDomain,
-        sourceOccurrence: item.id,
-        ...(compPicture.visual.dependencies === undefined ? {} : { dependencies: compPicture.visual.dependencies }),
-      };
-    }
-  } else {
-    const shaderAnim = isPictureShaderVisual(compPicture.visual) ? compPicture.visual.shader.animatedParams : undefined;
-    const mergedAnim = compAnim === undefined && shaderAnim === undefined
-      ? undefined
-      : { ...(compAnim ?? {}), ...(shaderAnim ?? {}) };
-    const compControls = bindScopeAnimatedControls("component-picture", mergedAnim, zero, item.duration, domain, undefined, compScope);
-    pictureNodes["component-picture"] = {
-      kind: "use",
-      occurrence: item.id,
-      ...(compControls === undefined ? {} : { controlMappings: compControls }),
-      ...(compAnim === undefined ? {} : { animatedParams: compAnim }),
-    };
-  }
-  let compRoot = "component-picture";
-  if (compPicture.motionBlur !== undefined) {
-    pictureNodes["component-motion-blur"] = {
-      kind: "temporal",
-      input: compRoot,
-      temporal: shutterTemporalProgram(compPicture.motionBlur),
-    };
-    compRoot = "component-motion-blur";
-  }
+  const lowered = lowerComponentPictureSource({
+    project,
+    item,
+    host,
+    compositionCanvas: composition.picture.canvas,
+    animContext,
+    occurrences,
+    nodes: pictureNodes,
+    domain,
+    localTime,
+    start: zero,
+    scope: { start: zero, duration: item.duration },
+    env,
+    occurrenceId: item.id,
+    rootNodeId: "component-picture",
+    blurNodeId: "component-motion-blur",
+    compScope,
+  });
   return sealCompilationGraph({
     id: `${project.id}:${composition.id}:${item.id}`,
     domain,
-    pictureDomain: source.picture.spatialDomain,
-    picture: { root: compRoot, nodes: pictureNodes, occurrences, ...colorSpaceField },
+    pictureDomain: lowered.space,
+    picture: { root: lowered.root, nodes: pictureNodes, occurrences, ...colorSpaceField },
   });
 }
 

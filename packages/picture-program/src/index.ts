@@ -19,6 +19,7 @@ export * from "./picture-space.js";
 export { isIdentityMat4, mat4Identity, mat4Multiply, projectPicture, rectContains, type Mat4 } from "./space-math.js";
 export * from "./wgsl-params.js";
 export * from "./gpu-compositor.js";
+export * from "./node-descriptors.js";
 export * from "./time-map.js";
 export * from "./temporal-footprint.js";
 export * from "./optimize-graph.js";

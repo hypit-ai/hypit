@@ -7,6 +7,7 @@ import {
   type PictureCompositorNode,
   type PictureVideoTemporalBudget,
 } from "./gpu-compositor.js";
+import { compositorChildIds, compositorContentChildIds } from "./node-descriptors.js";
 import type { PictureRect } from "./picture-space.js";
 import type { PictureFrameSpan, PictureVideoSource } from "./types.js";
 import { pictureTimeMapSpeedBounds } from "./time-map.js";
@@ -43,51 +44,7 @@ export function isDestructiveStencilBlend(mode: string | undefined): boolean {
   return mode === "stencil-alpha" || mode === "stencil-luma";
 }
 
-/** All direct child compositor node IDs referenced by `node`. */
-export function compositorChildIds(node: PictureCompositorNode | undefined): readonly string[] {
-  if (!node) return [];
-  switch (node.kind) {
-    case "box": return node.children;
-    case "crop":
-    case "remap":
-    case "rgb-transfer":
-    case "color-space-convert":
-    case "spatial":
-    case "temporal":
-    case "blur":
-    case "border":
-    case "shadow": return [node.input];
-    case "dissolve": return [node.outgoing, node.incoming];
-    case "alpha-mix": return node.content === undefined ? [node.effect, node.matte] : [node.content, node.effect, node.matte];
-    case "shader":
-    case "space-3d": return Object.values(node.inputs);
-    case "canvas-leaf": return node.inputs === undefined ? [] : Object.values(node.inputs);
-    default: return [];
-  }
-}
-
-/** Direct color/content child node IDs (excludes matte-only alpha/luma branches for precision propagation). */
-export function compositorContentChildIds(node: PictureCompositorNode | undefined): readonly string[] {
-  if (!node) return [];
-  switch (node.kind) {
-    case "box": return node.children;
-    case "crop":
-    case "remap":
-    case "spatial":
-    case "blur":
-    case "border":
-    case "shadow":
-    case "rgb-transfer":
-    case "color-space-convert":
-    case "temporal": return [node.input];
-    case "dissolve": return [node.outgoing, node.incoming];
-    case "alpha-mix": return node.content === undefined ? [node.effect] : [node.content, node.effect];
-    case "shader":
-    case "space-3d": return Object.values(node.inputs);
-    case "canvas-leaf": return node.inputs === undefined ? [] : Object.values(node.inputs);
-    default: return [];
-  }
-}
+export { compositorChildIds, compositorContentChildIds };
 
 /** Deterministic 128-bit FNV-mixed structural fingerprint (browser- and Node-safe, zero crypto dep). */
 export function hash128(text: string): string {
@@ -143,7 +100,9 @@ export function analyzeCompositorColorSpaces(
     if (node === undefined) return;
     const effectiveSpace: WorkingColorSpace = node.kind === "color-space-convert"
       ? (node.direction === "srgb-to-linear" ? "linear-srgb" : "srgb")
-      : space;
+      : node.kind === "rgb-transfer" && node.outputSpace !== undefined
+        ? node.outputSpace
+        : space;
     if (isContentEdge) {
       const priorContent = contentSpaces[id];
       if (priorContent !== undefined && priorContent !== effectiveSpace) {
@@ -157,6 +116,10 @@ export function analyzeCompositorColorSpaces(
     spaces[id] = effectiveSpace;
     if (node.kind === "color-space-convert") {
       visit(node.input, node.direction === "srgb-to-linear" ? "srgb" : "linear-srgb", true);
+      return;
+    }
+    if (node.kind === "rgb-transfer" && node.inputSpace !== undefined) {
+      visit(node.input, node.inputSpace, true);
       return;
     }
     const contentSet = new Set(compositorContentChildIds(node));
@@ -194,8 +157,10 @@ export function analyzeCompositorSurfaceFormats(
     let res = false;
     if (nodeSpaces[id] === "linear-srgb") {
       res = true;
-    } else if (node.kind === "temporal" || node.kind === "rgb-transfer") {
+    } else if (node.kind === "temporal") {
       res = true;
+    } else if (node.kind === "rgb-transfer") {
+      res = node.outputSpace !== "srgb";
     } else if (node.kind === "color-space-convert") {
       res = node.direction === "srgb-to-linear";
     } else if (node.kind === "shader") {
@@ -247,6 +212,8 @@ export function analyzeCompositorSurfaceFormats(
       formats[id] = "rgba16f";
     } else if (node.kind === "color-space-convert") {
       formats[id] = node.direction === "srgb-to-linear" ? "rgba16f" : "rgba8";
+    } else if (node.kind === "rgb-transfer" && node.outputSpace !== undefined) {
+      formats[id] = node.outputSpace === "linear-srgb" ? "rgba16f" : "rgba8";
     } else if (node.kind === "temporal") {
       formats[id] = "rgba16f";
     } else if (node.kind === "shader" && (node.passes[node.passes.length - 1]?.precision ?? node.precision) === "rgba16f") {
@@ -805,7 +772,7 @@ export function canonicalCompositorNodePayload(
             },
         node.builtinEvaluator,
         node.evaluate === undefined ? undefined : ctx.evaluators[node.evaluate],
-        node.data, node.animatedParams, timing,
+        node.data, node.animatedParams, node.inputSpace, node.outputSpace, timing,
         childRef ? childRef(node.input) : null,
       ];
     }
@@ -870,7 +837,7 @@ export function canonicalCompositorNodePayload(
         node.temporalInputs, node.aovInputs, node.feedback, node.inputMargin, node.spatial, node.precision,
         resources,
         node.passes.map(pass => [
-          pass.id, pass.kind ?? "fragment", pass.workgroupSize, pass.inputs, pass.samplers,
+          pass.id, pass.kind ?? "fragment", pass.kind === "compute" ? pass.workgroupSize : undefined, pass.inputs, pass.samplers,
           pass.scale, pass.outset, pass.precision, pass.mipmapped, ctx.shaders[pass.shader],
         ]),
         node.evaluate === undefined ? undefined : ctx.evaluators[node.evaluate],

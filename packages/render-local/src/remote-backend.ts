@@ -853,7 +853,9 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
         }
         const rewritten: WorkerVisualExportRequest = {
           ...exportReq,
-          ...(exportReq.uploadChunkUrl === undefined ? {} : { uploadChunkUrl: toStageRelativeUrl(exportReq.uploadChunkUrl) }),
+          destination: exportReq.destination.kind === "upload"
+            ? { kind: "upload", uploadChunkUrl: toStageRelativeUrl(exportReq.destination.uploadChunkUrl) }
+            : exportReq.destination,
           ...(exportReq.progressUrl === undefined ? {} : { progressUrl: toStageRelativeUrl(exportReq.progressUrl) }),
         };
         return await callWorker<WorkerVisualExportResult>(

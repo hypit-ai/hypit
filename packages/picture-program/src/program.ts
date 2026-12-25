@@ -1,4 +1,5 @@
 import { joinPictureTemporalMode, type PictureNodeTemporalMode } from "./gpu-compositor.js";
+import { compositorNodeArtifactUrls, rewriteCompositorNodeArtifactUrls } from "./node-descriptors.js";
 import type { PictureDocument } from "./picture-program.js";
 import {
   verifyPictureInterpretation,
@@ -48,6 +49,26 @@ export function pictureArtifactUrl(id: string): string {
   return `hypit-artifact://${id}`;
 }
 
+/** Collect all `hypit-artifact://` IDs referenced in the 4 authoritative document URL slots (zero full-tree stringify). */
+export function collectDocumentArtifactIds(
+  document: Pick<PictureDocument, "fonts" | "entries" | "compositor">,
+): Set<string> {
+  const referenced = new Set<string>();
+  const collect = (url: string): void => {
+    for (const match of url.matchAll(ARTIFACT_URI)) {
+      referenced.add(match[1]!);
+    }
+  };
+  for (const font of document.fonts) collect(font.url);
+  for (const entry of document.entries) {
+    for (const url of Object.values(entry.resources)) collect(url);
+  }
+  for (const node of Object.values(document.compositor.nodes)) {
+    for (const url of compositorNodeArtifactUrls(node)) collect(url);
+  }
+  return referenced;
+}
+
 export function assertPictureProgram(value: PictureProgram): void {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Picture Programme must be an object.");
   if (!Number.isSafeInteger(value.frameRate.numerator) || value.frameRate.numerator <= 0
@@ -86,10 +107,8 @@ export function assertPictureProgram(value: PictureProgram): void {
     if (artifact.kind === "picture") verifyPictureInterpretation(artifact.picture,
       `Picture Programme Artifact ${artifact.id} Picture`);
   }
-  const referenced = new Set([
-    ...[...JSON.stringify(value.document).matchAll(ARTIFACT_URI)].map((match) => match[1]!),
-    ...value.videoSources.map((source) => source.artifactId),
-  ]);
+  const referenced = collectDocumentArtifactIds(value.document);
+  for (const source of value.videoSources) referenced.add(source.artifactId);
   if (referenced.size !== artifactIds.size || [...referenced].some((id) => !artifactIds.has(id))) {
     throw new Error("Picture Programme Artifact placeholders do not match its declared dependencies.");
   }
@@ -297,24 +316,73 @@ export class PictureProgramMaterializer {
     } else {
       for (const [id, address] of addresses) this.#addresses.set(id, address);
     }
-    const replace = (value: unknown): unknown => {
-      if (typeof value === "string") return value.replace(ARTIFACT_URI, (_value, id: string) => {
-        const address = addresses.get(id);
-        if (address === undefined) throw new Error(`Picture Programme Artifact ${id} is undeclared.`);
-        return address;
-      });
-      if (value !== null && typeof value === "object") {
-        const held = this.#records.get(value);
-        if (held !== undefined) return held;
-        const converted = Array.isArray(value) ? value.map(child => replace(child))
-          : Object.fromEntries(Object.entries(value).map(([key, child]) => [key, replace(child)]));
-        this.#records.set(value, converted);
-        return converted;
+    const replaceUrl = (value: string): string => value.replace(ARTIFACT_URI, (_value, id: string) => {
+      const address = addresses.get(id);
+      if (address === undefined) throw new Error(`Picture Programme Artifact ${id} is undeclared.`);
+      return address;
+    });
+    const replaceRecord = (record: Readonly<Record<string, string>>): Readonly<Record<string, string>> => {
+      const held = this.#records.get(record);
+      if (held !== undefined) return held as Readonly<Record<string, string>>;
+      let changed = false;
+      const out: Record<string, string> = {};
+      for (const [key, url] of Object.entries(record)) {
+        const nextUrl = replaceUrl(url);
+        if (nextUrl !== url) changed = true;
+        out[key] = nextUrl;
       }
-      return value;
+      const result = changed ? out : record;
+      this.#records.set(record, result);
+      return result;
     };
+    /**
+     * Slot-targeted artifact materialization: patches only the 4 known URL slots (`fonts[].url`,
+     * `entries[].resources`, `image.url`, `shader.resources`), leaving `lutTables`, `shaders`,
+     * `evaluators`, `setups`, `timeMaps`, `transfers`, `spans`, and `segments` untouched by reference.
+     */
     const replaceDocument = (doc: PictureDocument): PictureDocument => {
-      return replace(doc) as PictureDocument;
+      const cachedDoc = this.#records.get(doc);
+      if (cachedDoc !== undefined) return cachedDoc as PictureDocument;
+
+      let fontsChanged = false;
+      const nextFonts = doc.fonts.map(font => {
+        const nextUrl = replaceUrl(font.url);
+        if (nextUrl === font.url) return font;
+        fontsChanged = true;
+        return { ...font, url: nextUrl };
+      });
+      const fonts = fontsChanged ? nextFonts : doc.fonts;
+
+      let entriesChanged = false;
+      const nextEntries = doc.entries.map(entry => {
+        const nextResources = replaceRecord(entry.resources);
+        if (nextResources === entry.resources) return entry;
+        entriesChanged = true;
+        return { ...entry, resources: nextResources };
+      });
+      const entries = entriesChanged ? nextEntries : doc.entries;
+
+      let nodesChanged = false;
+      const nextNodes: Record<string, PictureDocument["compositor"]["nodes"][string]> = Object.create(null);
+      for (const [id, node] of Object.entries(doc.compositor.nodes)) {
+        const cachedNode = this.#records.get(node);
+        let materializedNode: PictureDocument["compositor"]["nodes"][string];
+        if (cachedNode !== undefined) {
+          materializedNode = cachedNode as PictureDocument["compositor"]["nodes"][string];
+        } else {
+          materializedNode = rewriteCompositorNodeArtifactUrls(node, replaceUrl);
+          this.#records.set(node, materializedNode);
+        }
+        if (materializedNode !== node) nodesChanged = true;
+        nextNodes[id] = materializedNode;
+      }
+      const compositor = nodesChanged ? { ...doc.compositor, nodes: nextNodes } : doc.compositor;
+
+      const result = (fontsChanged || entriesChanged || nodesChanged)
+        ? { ...doc, fonts, entries, compositor }
+        : doc;
+      this.#records.set(doc, result);
+      return result;
     };
     let sources = resolveVideoSource === undefined ? this.#sources.get(program.videoSources) : undefined;
     if (sources === undefined) {

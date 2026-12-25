@@ -1,6 +1,6 @@
 import { pictureItemClock, selectItemPictureSource } from "./transition-picture-time.js";
 import { sealCompilationGraph } from "./program.js";
-import { invertSpatialMap, sealLocalSpatialDomain, type LocalSpatialDomain } from "./spatial.js";
+import { invertSpatialMap, type LocalSpatialDomain } from "./spatial.js";
 import type {
   CompilationGraph,
   NlePicturePlacementPart,
@@ -8,12 +8,7 @@ import type {
   PictureNode,
   PictureOccurrence,
 } from "./types.js";
-import {
-  isPictureCanvasVisual,
-  isPictureShaderVisual,
-  type PictureAnimatedTrack,
-} from "@hypit/picture-program";
-import { isNleComponentScene } from "../render-contribution.js";
+import type { PictureAnimatedTrack } from "@hypit/picture-program";
 import {
   compareExactTemporalValues,
   exactTemporalRational,
@@ -45,7 +40,6 @@ import type {
   NleComposition,
   NlePictureColorSpace,
   NlePictureItem,
-  NlePictureMotionBlur,
   NlePicturePresentItem,
   NlePictureTrack,
   NleProject,
@@ -74,14 +68,11 @@ import {
 } from "./lower-animations.js";
 import {
   applyEffectMask,
-  lowerNamedMediaInputs,
-  lowerNamedPictureInputs,
   pictureProcessContext,
   pictureProcessNode,
 } from "./lower-processes.js";
 import {
-  lowerComponentSceneGraph,
-  resolveComponentPicture,
+  lowerComponentPictureSource,
   resolvePictureItem,
 } from "./lower-component-scene.js";
 
@@ -246,206 +237,178 @@ export function lowerPicturePresentWithLower(
     const hasParent = transform?.parent !== undefined;
     const inheritedStacks = (context.inheritedStacks ?? []).filter(hasStackTransform);
     const hasInherited = inheritedStacks.length > 0;
-    const compiledPosition = animations?.position !== undefined
-      ? compileNleAnimatedTrack(animations.position, item.duration, 0, animContext)
-      : undefined;
     const has25d = hasNlePicture25d(transform);
     const blendMode = picture.blendMode;
     const motionBlur = picture.motionBlur;
-    let composed: string;
-    if (!hasSpatialAnim && !hasOpacityAnim && !hasParent && !hasInherited) {
-      if (!has25d) {
-        pictureNodes[placed] = { kind: "remap", input: root, mapping: placementMap(pictureDomain, localPicture, item) };
-        placements.set(placed, { kind: "position", item: id });
-        composed = placed;
-        if (motionBlur !== undefined) {
-          const blurred = `${id}:picture-motion-blur`;
-          pictureNodes[blurred] = { kind: "temporal", input: composed, temporal: shutterTemporalProgram(motionBlur) };
-          composed = blurred;
-        }
-        const opacity = picture.opacity;
-        if ((opacity !== undefined && opacity < 1) || (blendMode !== undefined && blendMode !== "normal")) {
-          const composited = `${id}:picture-composite`;
-          pictureNodes[composited] = {
-            kind: "composite",
-            input: composed,
-            ...(opacity !== undefined && opacity < 1 ? { opacity } : {}),
-            ...(blendMode !== undefined && blendMode !== "normal" ? { blendMode } : {}),
-          };
-          placements.set(composited, { kind: "composite", item: id });
-          composed = composited;
-        }
-      } else {
-        pictureNodes[placed] = {
-          kind: "remap",
-          input: root,
-          mapping: invertSpatialMap({
-            target: localPicture,
-            source: pictureDomain,
-            transform: { kind: "affine", xx: 1, xy: 0, yx: 0, yy: 1, tx: 0, ty: 0 },
-          }),
-        };
-        const culled = isNlePictureBackfaceCulled(transform, frame, composition.picture.canvas);
-        const opacity = picture.opacity;
-        const poseId = `${id}:picture-25d`;
-        placements.set(poseId, { kind: "position", item: id });
-        const transform4x4 = nleProject25dAboutCenter(
-          nlePictureModel4x4(frame, transform),
-          composition.picture.canvas,
-          transform?.perspective ?? DEFAULT_NLE_PERSPECTIVE,
-        );
-        pictureNodes[poseId] = {
-          kind: "spatial",
-          input: placed,
-          controlMappings: {},
-          spatial: {
-            state: culled
-              ? { opacity: 0 }
-              : {
-                  transform: transform4x4,
-                  ...(opacity !== undefined && opacity < 1 ? { opacity } : {}),
-                },
-          },
-        };
-        composed = poseId;
-        if (!culled && motionBlur !== undefined) {
-          const blurred = `${id}:picture-motion-blur`;
-          pictureNodes[blurred] = { kind: "temporal", input: composed, temporal: shutterTemporalProgram(motionBlur) };
-          composed = blurred;
-        }
-        if (!culled && blendMode !== undefined && blendMode !== "normal") {
-          const blended = `${id}:picture-composite`;
-          pictureNodes[blended] = { kind: "composite", input: composed, blendMode };
-          placements.set(blended, { kind: "composite", item: id });
-          composed = blended;
-        }
-      }
-    } else {
-      const makeAnimControls = (params: Readonly<Record<string, PictureAnimatedTrack>>, forceComp: boolean): Readonly<Record<string, TemporalMap>> => {
-        const mapped = bindScopeAnimatedControls(`${id}:picture-animate`, params, item.start, item.duration, domain, placementClock) ?? {};
-        if (!forceComp || mapped.comp !== undefined) return mapped;
-        return {
-          ...mapped,
-          comp: operatorControlMapping(
-            resolveNleProcessTime(undefined, domain.duration),
-            exactTemporalZero(),
-            domain,
-            { id: `${id}:picture-animate:comp`, duration: domain.duration },
-          ),
-        };
+
+    const makeAnimControls = (
+      controlPrefix: string,
+      params: Readonly<Record<string, PictureAnimatedTrack>>,
+      forceComp: boolean,
+    ): Readonly<Record<string, TemporalMap>> => {
+      const mapped = bindScopeAnimatedControls(controlPrefix, params, item.start, item.duration, domain, placementClock) ?? {};
+      if (!forceComp || mapped.comp !== undefined) return mapped;
+      return {
+        ...mapped,
+        comp: operatorControlMapping(
+          resolveNleProcessTime(undefined, domain.duration),
+          exactTemporalZero(),
+          domain,
+          { id: `${controlPrefix}:comp`, duration: domain.duration },
+        ),
       };
-      if (hasSpatialAnim || has25d || hasParent || hasInherited) {
-        pictureNodes[placed] = {
-          kind: "remap",
-          input: root,
-          mapping: invertSpatialMap({
-            target: localPicture,
-            source: pictureDomain,
-            transform: { kind: "affine", xx: 1, xy: 0, yx: 0, yy: 1, tx: 0, ty: 0 },
-          }),
-        };
-        const animatedParams: Record<string, PictureAnimatedTrack> = {};
-        if (compiledPosition !== undefined) animatedParams.position = compiledPosition;
-        if (animations?.x !== undefined) animatedParams.x = compileNleAnimatedTrack(animations.x, item.duration, 0, animContext);
-        if (animations?.y !== undefined) animatedParams.y = compileNleAnimatedTrack(animations.y, item.duration, 0, animContext);
-        if (animations?.z !== undefined) animatedParams.z = compileNleAnimatedTrack(animations.z, item.duration, 0, animContext);
-        if (animations?.size !== undefined) animatedParams.size = compileNleAnimatedTrack(animations.size, item.duration, 0, animContext);
-        if (animations?.width !== undefined) animatedParams.width = compileNleAnimatedTrack(animations.width, item.duration, 0, animContext);
-        if (animations?.height !== undefined) animatedParams.height = compileNleAnimatedTrack(animations.height, item.duration, 0, animContext);
-        if (animations?.anchor !== undefined) animatedParams.anchor = compileNleAnimatedTrack(animations.anchor, item.duration, 0, animContext);
-        if (animations?.anchorX !== undefined) animatedParams.anchorX = compileNleAnimatedTrack(animations.anchorX, item.duration, 0, animContext);
-        if (animations?.anchorY !== undefined) animatedParams.anchorY = compileNleAnimatedTrack(animations.anchorY, item.duration, 0, animContext);
-        if (animations?.scale !== undefined) animatedParams.scale = compileNleAnimatedTrack(animations.scale, item.duration, 0, animContext);
-        if (animations?.scaleX !== undefined) animatedParams.scaleX = compileNleAnimatedTrack(animations.scaleX, item.duration, 0, animContext);
-        if (animations?.scaleY !== undefined) animatedParams.scaleY = compileNleAnimatedTrack(animations.scaleY, item.duration, 0, animContext);
-        if (animations?.rotationX !== undefined) animatedParams.rotationX = compileNleAnimatedTrack(animations.rotationX, item.duration, 0, animContext);
-        if (animations?.rotationY !== undefined) animatedParams.rotationY = compileNleAnimatedTrack(animations.rotationY, item.duration, 0, animContext);
-        if (animations?.rotationZ !== undefined) animatedParams.rotationZ = compileNleAnimatedTrack(animations.rotationZ, item.duration, 0, animContext);
-        if (animations?.perspective !== undefined) animatedParams.perspective = compileNleAnimatedTrack(animations.perspective, item.duration, 0, animContext);
-        if (animations?.opacity !== undefined) animatedParams.opacity = compileNleAnimatedTrack(animations.opacity, item.duration, 0, animContext);
-        const stackBundle = hasInherited ? compileStackTransformChain(inheritedStacks, duration, "s_", animContext) : undefined;
-        if (stackBundle !== undefined) Object.assign(animatedParams, stackBundle.animatedParams);
-        const rigRoots = [
-          ...(hasParent ? [transform!.parent!] : []),
-          ...(stackBundle?.parentRigs ?? []),
-        ];
-        const rigBundle = rigRoots.length > 0 ? compileRigChain(composition, rigRoots, animContext) : undefined;
-        if (rigBundle !== undefined) Object.assign(animatedParams, rigBundle.animatedParams);
-        const animControls = makeAnimControls(animatedParams, hasParent || hasInherited);
-        const animated = `${id}:picture-animate`;
-        if (!hasSpatialAnim && !hasParent && !hasInherited) {
-          placements.set(animated, { kind: "position", item: id });
-        }
-        pictureNodes[animated] = {
-          kind: "spatial",
-          input: placed,
-          controlMappings: animControls,
-          spatial: {
-            builtinEvaluator: "nle-world-transform",
-            ...(Object.keys(animatedParams).length > 0 ? { animatedParams } : {}),
-            data: {
-              hasPosition: animations?.position !== undefined,
-              hasSize: animations?.size !== undefined,
-              hasAnchor: animations?.anchor !== undefined,
-              hasScale: animations?.scale !== undefined,
-              autoOrient: animations?.position?.autoOrient === true,
-              canvasCx: composition.picture.canvas.width * 0.5,
-              canvasCy: composition.picture.canvas.height * 0.5,
-              compDuration: formatExactRationalWire(exactTemporalRational(duration)),
-              ...(hasParent ? { parentRig: transform!.parent } : {}),
-              ...(rigBundle !== undefined ? { rigs: rigBundle.rigs } : {}),
-              ...(stackBundle !== undefined ? { inheritedStacks: stackBundle.stacks } : {}),
-              base: {
-                x: transform?.x ?? 0,
-                y: transform?.y ?? 0,
-                z: transform?.z ?? 0,
-                width: frame.width,
-                height: frame.height,
-                scaleX: transform?.scaleX ?? 1,
-                scaleY: transform?.scaleY ?? 1,
-                rotationX: transform?.rotationX ?? 0,
-                rotationY: transform?.rotationY ?? 0,
-                rotationZ: transform?.rotationZ ?? 0,
-                perspective: transform?.perspective ?? DEFAULT_NLE_PERSPECTIVE,
-                backfaceVisible: transform?.backfaceVisible !== false,
-                mirrored: transform?.mirrored === true,
-                anchorX: transform?.anchorX ?? 0.5,
-                anchorY: transform?.anchorY ?? 0.5,
-                opacity: picture.opacity ?? 1,
-              },
+    };
+
+    // Stage 3 (Spatial pose): strictly orthogonal to opacity and blendMode.
+    let composed: string;
+    let staticCulled = false;
+    if (hasSpatialAnim || hasParent || hasInherited) {
+      pictureNodes[placed] = {
+        kind: "remap",
+        input: root,
+        mapping: invertSpatialMap({
+          target: localPicture,
+          source: pictureDomain,
+          transform: { kind: "affine", xx: 1, xy: 0, yx: 0, yy: 1, tx: 0, ty: 0 },
+        }),
+      };
+      const animatedParams: Record<string, PictureAnimatedTrack> = {};
+      if (animations?.position !== undefined) animatedParams.position = compileNleAnimatedTrack(animations.position, item.duration, 0, animContext);
+      if (animations?.x !== undefined) animatedParams.x = compileNleAnimatedTrack(animations.x, item.duration, 0, animContext);
+      if (animations?.y !== undefined) animatedParams.y = compileNleAnimatedTrack(animations.y, item.duration, 0, animContext);
+      if (animations?.z !== undefined) animatedParams.z = compileNleAnimatedTrack(animations.z, item.duration, 0, animContext);
+      if (animations?.size !== undefined) animatedParams.size = compileNleAnimatedTrack(animations.size, item.duration, 0, animContext);
+      if (animations?.width !== undefined) animatedParams.width = compileNleAnimatedTrack(animations.width, item.duration, 0, animContext);
+      if (animations?.height !== undefined) animatedParams.height = compileNleAnimatedTrack(animations.height, item.duration, 0, animContext);
+      if (animations?.anchor !== undefined) animatedParams.anchor = compileNleAnimatedTrack(animations.anchor, item.duration, 0, animContext);
+      if (animations?.anchorX !== undefined) animatedParams.anchorX = compileNleAnimatedTrack(animations.anchorX, item.duration, 0, animContext);
+      if (animations?.anchorY !== undefined) animatedParams.anchorY = compileNleAnimatedTrack(animations.anchorY, item.duration, 0, animContext);
+      if (animations?.scale !== undefined) animatedParams.scale = compileNleAnimatedTrack(animations.scale, item.duration, 0, animContext);
+      if (animations?.scaleX !== undefined) animatedParams.scaleX = compileNleAnimatedTrack(animations.scaleX, item.duration, 0, animContext);
+      if (animations?.scaleY !== undefined) animatedParams.scaleY = compileNleAnimatedTrack(animations.scaleY, item.duration, 0, animContext);
+      if (animations?.rotationX !== undefined) animatedParams.rotationX = compileNleAnimatedTrack(animations.rotationX, item.duration, 0, animContext);
+      if (animations?.rotationY !== undefined) animatedParams.rotationY = compileNleAnimatedTrack(animations.rotationY, item.duration, 0, animContext);
+      if (animations?.rotationZ !== undefined) animatedParams.rotationZ = compileNleAnimatedTrack(animations.rotationZ, item.duration, 0, animContext);
+      if (animations?.perspective !== undefined) animatedParams.perspective = compileNleAnimatedTrack(animations.perspective, item.duration, 0, animContext);
+      const stackBundle = hasInherited ? compileStackTransformChain(inheritedStacks, duration, "s_", animContext) : undefined;
+      if (stackBundle !== undefined) Object.assign(animatedParams, stackBundle.animatedParams);
+      const rigRoots = [
+        ...(hasParent ? [transform!.parent!] : []),
+        ...(stackBundle?.parentRigs ?? []),
+      ];
+      const rigBundle = rigRoots.length > 0 ? compileRigChain(composition, rigRoots, animContext) : undefined;
+      if (rigBundle !== undefined) Object.assign(animatedParams, rigBundle.animatedParams);
+      const animated = `${id}:picture-animate`;
+      pictureNodes[animated] = {
+        kind: "spatial",
+        input: placed,
+        controlMappings: makeAnimControls(animated, animatedParams, hasParent || hasInherited),
+        spatial: {
+          builtinEvaluator: "nle-world-transform",
+          ...(Object.keys(animatedParams).length > 0 ? { animatedParams } : {}),
+          data: {
+            hasPosition: animations?.position !== undefined,
+            hasSize: animations?.size !== undefined,
+            hasAnchor: animations?.anchor !== undefined,
+            hasScale: animations?.scale !== undefined,
+            autoOrient: animations?.position?.autoOrient === true,
+            canvasCx: composition.picture.canvas.width * 0.5,
+            canvasCy: composition.picture.canvas.height * 0.5,
+            compDuration: formatExactRationalWire(exactTemporalRational(duration)),
+            ...(hasParent ? { parentRig: transform!.parent } : {}),
+            ...(rigBundle !== undefined ? { rigs: rigBundle.rigs } : {}),
+            ...(stackBundle !== undefined ? { inheritedStacks: stackBundle.stacks } : {}),
+            base: {
+              x: transform?.x ?? 0,
+              y: transform?.y ?? 0,
+              z: transform?.z ?? 0,
+              width: frame.width,
+              height: frame.height,
+              scaleX: transform?.scaleX ?? 1,
+              scaleY: transform?.scaleY ?? 1,
+              rotationX: transform?.rotationX ?? 0,
+              rotationY: transform?.rotationY ?? 0,
+              rotationZ: transform?.rotationZ ?? 0,
+              perspective: transform?.perspective ?? DEFAULT_NLE_PERSPECTIVE,
+              backfaceVisible: transform?.backfaceVisible !== false,
+              mirrored: transform?.mirrored === true,
+              anchorX: transform?.anchorX ?? 0.5,
+              anchorY: transform?.anchorY ?? 0.5,
             },
           },
-        };
-        composed = animated;
-      } else {
-        pictureNodes[placed] = { kind: "remap", input: root, mapping: placementMap(pictureDomain, localPicture, item) };
-        placements.set(placed, { kind: "position", item: id });
-        const compiledOpacity = compileNleAnimatedTrack(animations!.opacity!, item.duration, 0, animContext);
-        const animated = `${id}:picture-animate`;
-        placements.set(animated, { kind: "opacity", item: id });
-        pictureNodes[animated] = {
-          kind: "spatial",
-          input: placed,
-          controlMappings: makeAnimControls({ opacity: compiledOpacity }, false),
-          spatial: {
-            builtinEvaluator: "nle-opacity",
-            animatedParams: { opacity: compiledOpacity },
-            data: { opacity: picture.opacity ?? 1 },
-          },
-        };
-        composed = animated;
-      }
-      if (motionBlur !== undefined) {
-        const blurred = `${id}:picture-motion-blur`;
-        pictureNodes[blurred] = { kind: "temporal", input: composed, temporal: shutterTemporalProgram(motionBlur) };
-        composed = blurred;
-      }
-      if (blendMode !== undefined && blendMode !== "normal") {
-        const blended = `${id}:picture-composite`;
-        pictureNodes[blended] = { kind: "composite", input: composed, blendMode };
-        placements.set(blended, { kind: "composite", item: id });
-        composed = blended;
-      }
+        },
+      };
+      composed = animated;
+    } else if (has25d) {
+      pictureNodes[placed] = {
+        kind: "remap",
+        input: root,
+        mapping: invertSpatialMap({
+          target: localPicture,
+          source: pictureDomain,
+          transform: { kind: "affine", xx: 1, xy: 0, yx: 0, yy: 1, tx: 0, ty: 0 },
+        }),
+      };
+      staticCulled = isNlePictureBackfaceCulled(transform, frame, composition.picture.canvas);
+      const poseId = `${id}:picture-25d`;
+      placements.set(poseId, { kind: "position", item: id });
+      const transform4x4 = nleProject25dAboutCenter(
+        nlePictureModel4x4(frame, transform),
+        composition.picture.canvas,
+        transform?.perspective ?? DEFAULT_NLE_PERSPECTIVE,
+      );
+      pictureNodes[poseId] = {
+        kind: "spatial",
+        input: placed,
+        controlMappings: {},
+        spatial: {
+          state: staticCulled ? { opacity: 0 } : { transform: transform4x4 },
+        },
+      };
+      composed = poseId;
+    } else {
+      pictureNodes[placed] = { kind: "remap", input: root, mapping: placementMap(pictureDomain, localPicture, item) };
+      placements.set(placed, { kind: "position", item: id });
+      composed = placed;
+    }
+
+    // Optional shutter motion blur wraps the spatial pose before opacity / blend compositing.
+    if (!staticCulled && motionBlur !== undefined) {
+      const blurred = `${id}:picture-motion-blur`;
+      pictureNodes[blurred] = { kind: "temporal", input: composed, temporal: shutterTemporalProgram(motionBlur) };
+      composed = blurred;
+    }
+
+    // Stage 4 (Opacity + Blend): identical across static 2D, static 2.5D, and animated spatial items.
+    if (hasOpacityAnim) {
+      const compiledOpacity = compileNleAnimatedTrack(animations!.opacity!, item.duration, 0, animContext);
+      const opacityId = `${id}:picture-opacity`;
+      placements.set(opacityId, { kind: "opacity", item: id });
+      pictureNodes[opacityId] = {
+        kind: "spatial",
+        input: composed,
+        controlMappings: makeAnimControls(opacityId, { opacity: compiledOpacity }, false),
+        spatial: {
+          builtinEvaluator: "nle-opacity",
+          animatedParams: { opacity: compiledOpacity },
+          data: { opacity: picture.opacity ?? 1 },
+        },
+      };
+      composed = opacityId;
+    }
+    const opacity = picture.opacity;
+    const needStaticOpacity = !hasOpacityAnim && opacity !== undefined && opacity < 1;
+    const needBlend = !staticCulled && blendMode !== undefined && blendMode !== "normal";
+    if (needStaticOpacity || needBlend) {
+      const composited = `${id}:picture-composite`;
+      pictureNodes[composited] = {
+        kind: "composite",
+        input: composed,
+        ...(needStaticOpacity ? { opacity } : {}),
+        ...(needBlend ? { blendMode } : {}),
+      };
+      placements.set(composited, { kind: "composite", item: id });
+      composed = composited;
     }
     pictureNodes[restricted] = { kind: "restrict", input: composed, range: pictureRange };
     itemPictureRoots.set(id, restricted);
@@ -508,131 +471,35 @@ export function lowerPicturePresentWithLower(
     return finish();
   }
 
-  let componentAnimatedParams: Readonly<Record<string, PictureAnimatedTrack>> | undefined;
-  let componentMotionBlur: NlePictureMotionBlur | undefined;
   if (item.source === "component") {
-    const { picture: compPicture, declaredPorts, duration: compDuration } = resolveComponentPicture(project, item, host, composition.picture.canvas, animContext);
-    componentAnimatedParams = compPicture.animatedParams;
-    componentMotionBlur = compPicture.motionBlur;
     const compStart = localRange === undefined ? item.start : pictureRange.start;
     const compTime = localRange === undefined ? authoredTime : pictureTime;
+    const bounds = host.componentDefinitions.resolve(project, item);
+    const compDuration = bounds.kind === "timed" ? (bounds.duration ?? item.duration) : undefined;
     const compWindow = itemClock === undefined || compDuration === undefined
       ? undefined
       : extendedSource(sealLocalTemporalDomain({ id: `${id}:source-time`, duration: compDuration }));
-
-    if (isNleComponentScene(compPicture.visual)) {
-      const scene = lowerComponentSceneGraph({
-        id,
-        region: compPicture.region,
-        scene: compPicture.visual,
-        occurrences,
-        nodes: pictureNodes,
-        parent: domain,
-        start: compStart,
-        duration: compTime.duration,
-        scope: { start: item.start, duration: item.duration },
-        item,
-        localTime: compTime,
-        sourceDuration: compDuration,
-        ...(declaredPorts === undefined ? {} : { declaredPorts }),
-        env,
-        ...(componentAnimatedParams === undefined ? {} : { animatedParams: componentAnimatedParams }),
-        ...(placementClock === undefined ? {} : { itemClock: placementClock }),
-        ...(compWindow === undefined ? {} : { window: compWindow }),
-      });
-      let sceneRoot = scene.root;
-      if (componentMotionBlur !== undefined) {
-        const blurred = `${id}:component-motion-blur`;
-        pictureNodes[blurred] = { kind: "temporal", input: sceneRoot, temporal: shutterTemporalProgram(componentMotionBlur) };
-        sceneRoot = blurred;
-      }
-      placePicture(sceneRoot, scene.space);
-      return finish();
-    }
-
-    const hasMediaInputs = compPicture.mediaInputs !== undefined && Object.keys(compPicture.mediaInputs).length > 0;
-    const hasPictureInputs = item.pictureInputs !== undefined && Object.keys(item.pictureInputs).length > 0;
-    if ((hasMediaInputs || hasPictureInputs)
-      && (isPictureCanvasVisual(compPicture.visual) || isPictureShaderVisual(compPicture.visual))) {
-      const compSpace = sealLocalSpatialDomain({ id: `${id}:source-space`, region: compPicture.region });
-      const compSourceTime = compDuration === undefined ? undefined : sealLocalTemporalDomain({ id: `${id}:source-time`, duration: compDuration });
-      const occId = localRange === undefined ? id : `${id}:picture-read`;
-      occurrences[occId] = {
-        id: occId,
-        content: { kind: "visual", visual: compPicture.visual },
-        domain: compTime,
-        placement: { parent: domain, start: compStart, active: { start: exactTemporalZero(), end: compTime.duration } },
-        picture: pictureRead(item, compTime, {
-          spatialDomain: compSpace,
-          ...(compSourceTime === undefined ? {} : { time: compSourceTime }),
-        }, undefined, compWindow),
-      };
-      const mediaExtraInputs = lowerNamedMediaInputs({
-        prefix: id,
-        mediaInputs: compPicture.mediaInputs,
-        occurrences,
-        nodes: pictureNodes,
-        parent: domain,
-        start: compStart,
-        duration: compTime.duration,
-        targetDomain: compSpace,
-      });
-      const picExtraInputs = lowerNamedPictureInputs({
-        prefix: id,
-        pictureInputs: item.pictureInputs,
-        ...(declaredPorts === undefined ? {} : { declaredPorts }),
-        env,
-        occurrences,
-        nodes: pictureNodes,
-        parent: domain,
-        start: compStart,
-        duration: compTime.duration,
-        scope: { start: item.start, duration: item.duration },
-        targetDomain: compSpace,
-      });
-      for (const name of Object.keys(picExtraInputs)) {
-        assert(mediaExtraInputs[name] === undefined, `NLE Component ${id} input "${name}" collides between pictureInputs and mediaInputs.`);
-      }
-      const extraInputs = { ...mediaExtraInputs, ...picExtraInputs };
-      const rootNodeId = `${id}:picture`;
-      if (isPictureCanvasVisual(compPicture.visual)) {
-        const compControls = bindScopeAnimatedControls(rootNodeId, componentAnimatedParams, item.start, item.duration, domain, placementClock);
-        pictureNodes[rootNodeId] = {
-          kind: "canvas",
-          visual: compPicture.visual,
-          inputs: extraInputs,
-          controlMappings: compControls ?? {},
-          ...(componentAnimatedParams === undefined ? {} : { animatedParams: componentAnimatedParams }),
-          spatialDomain: compSpace,
-          sourceOccurrence: occId,
-        };
-      } else {
-        const mergedAnim = componentAnimatedParams === undefined && compPicture.visual.shader.animatedParams === undefined
-          ? undefined
-          : { ...(componentAnimatedParams ?? {}), ...(compPicture.visual.shader.animatedParams ?? {}) };
-        const compControls = bindScopeAnimatedControls(rootNodeId, mergedAnim, item.start, item.duration, domain, placementClock);
-        const shader = mergedAnim === undefined
-          ? compPicture.visual.shader
-          : { ...compPicture.visual.shader, animatedParams: mergedAnim };
-        pictureNodes[rootNodeId] = {
-          kind: "shader",
-          shader,
-          inputs: extraInputs,
-          controlMappings: compControls ?? {},
-          spatialDomain: compSpace,
-          sourceOccurrence: occId,
-          ...(compPicture.visual.dependencies === undefined ? {} : { dependencies: compPicture.visual.dependencies }),
-        };
-      }
-      let compRoot = rootNodeId;
-      if (componentMotionBlur !== undefined) {
-        const blurred = `${id}:component-motion-blur`;
-        pictureNodes[blurred] = { kind: "temporal", input: compRoot, temporal: shutterTemporalProgram(componentMotionBlur) };
-        compRoot = blurred;
-      }
-      placePicture(compRoot, compSpace);
-      return finish();
-    }
+    const lowered = lowerComponentPictureSource({
+      project,
+      item,
+      host,
+      compositionCanvas: composition.picture.canvas,
+      animContext,
+      occurrences,
+      nodes: pictureNodes,
+      domain,
+      localTime: compTime,
+      start: compStart,
+      scope: { start: item.start, duration: item.duration },
+      env,
+      occurrenceId: localRange === undefined ? id : `${id}:picture-read`,
+      rootNodeId: `${id}:picture`,
+      blurNodeId: `${id}:component-motion-blur`,
+      ...(placementClock === undefined ? {} : { placementClock }),
+      ...(compWindow === undefined ? {} : { window: compWindow }),
+    });
+    placePicture(lowered.root, lowered.space);
+    return finish();
   }
 
   const resolved = resolvePictureItem(project, track, item, host, composition.picture.canvas, animContext);
@@ -660,26 +527,11 @@ export function lowerPicturePresentWithLower(
     picture: pictureReadValue,
   };
   const input = `${id}:picture`;
-  const shaderAnim = resolved.content.kind === "visual" && isPictureShaderVisual(resolved.content.visual)
-    ? resolved.content.visual.shader.animatedParams
-    : undefined;
-  const mergedAnim = componentAnimatedParams === undefined && shaderAnim === undefined
-    ? undefined
-    : { ...(componentAnimatedParams ?? {}), ...(shaderAnim ?? {}) };
-  const useControls = bindScopeAnimatedControls(input, mergedAnim, item.start, item.duration, domain, placementClock);
   pictureNodes[input] = {
     kind: "use",
     occurrence: pictureId,
-    ...(useControls === undefined ? {} : { controlMappings: useControls }),
-    ...(componentAnimatedParams === undefined ? {} : { animatedParams: componentAnimatedParams }),
   };
-  let sourceRoot = input;
-  if (componentMotionBlur !== undefined) {
-    const blurred = `${id}:component-motion-blur`;
-    pictureNodes[blurred] = { kind: "temporal", input: sourceRoot, temporal: shutterTemporalProgram(componentMotionBlur) };
-    sourceRoot = blurred;
-  }
-  placePicture(sourceRoot, picture.spatialDomain);
+  placePicture(input, picture.spatialDomain);
   return finish();
 }
 

@@ -147,6 +147,7 @@ type ReadbackSlot = {
   byteLength: number;
   packedBytes: number;
   mapPromise: Promise<void> | null;
+  ledger: TextureLedgerHandle | null;
 };
 
 const isMacPlatform = typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent || "");
@@ -183,6 +184,62 @@ export function computeMipLevelCount(width: number, height: number): number {
   if (maxDim <= 1) return 1;
   return Math.min(8, Math.floor(Math.log2(maxDim)) + 1);
 }
+
+/** Single authoritative GPU texture byte-size estimator (replaces scattered hand-computed mip formulas). */
+export function estimateTextureBytes(
+  width: number,
+  height: number,
+  format: GpuTextureFormat,
+  mipLevelCount = 1,
+  depthOrArrayLayers = 1,
+): number {
+  let bpp: number;
+  switch (format) {
+    case "r8unorm":
+    case "r8uint":
+      bpp = 1;
+      break;
+    case "r16uint":
+    case "r16float":
+    case "rg8unorm":
+    case "rg8uint":
+      bpp = 2;
+      break;
+    case "rgba16float":
+    case "rgba16uint":
+    case "rg32float":
+      bpp = 8;
+      break;
+    case "rgba32float":
+      bpp = 16;
+      break;
+    default:
+      bpp = 4;
+      break;
+  }
+  const base = Math.max(1, width | 0) * Math.max(1, height | 0) * Math.max(1, depthOrArrayLayers | 0) * bpp;
+  return mipLevelCount > 1 ? Math.ceil((base * 4) / 3) : base;
+}
+
+export type TrackedGpuTexture = {
+  readonly tex: GpuTexture;
+  readonly view: GpuTextureView;
+  readonly renderView: GpuTextureView | null;
+  readonly width: number;
+  readonly height: number;
+  readonly format: GpuTextureFormat;
+  readonly mipLevelCount: number;
+  readonly bytes: number;
+  readonly ledger: TextureLedgerHandle;
+  destroy(immediate?: boolean): void;
+};
+
+export type TrackedGpuBuffer = {
+  readonly buf: GpuBuffer;
+  readonly bytes: number;
+  readonly ledger: TextureLedgerHandle;
+  destroy(immediate?: boolean): void;
+};
 
 export function surfTarget(s: CompositorSurface): RenderTarget {
   return {
@@ -288,6 +345,23 @@ export type GpuContext = {
   beginFrame(): void;
   endFrame(): void;
   readonly textureLedger: GpuTextureLedger;
+  allocTrackedTexture(input: {
+    readonly width: number;
+    readonly height: number;
+    readonly format: GpuTextureFormat;
+    readonly usage: number;
+    readonly mipLevelCount?: number;
+    readonly dimension?: "2d" | "3d";
+    readonly depthOrArrayLayers?: number;
+    readonly pinned?: boolean;
+    readonly evict: () => void;
+  }): TrackedGpuTexture;
+  allocTrackedBuffer(input: {
+    readonly size: number;
+    readonly usage: number;
+    readonly pinned?: boolean;
+    readonly evict: () => void;
+  }): TrackedGpuBuffer;
   acquireSurface(
     width: number,
     height: number,
@@ -1245,167 +1319,8 @@ export async function createGpuContext(
   device.queue.writeTexture({ texture: emptyU16Tex }, new Uint16Array([0]), { bytesPerRow: 2, rowsPerImage: 1 }, [1, 1, 1]);
   const emptyU16View = emptyU16Tex.createView();
 
-  type YuvPlaneScratch = {
-    readonly tex: GpuTexture;
-    readonly view: GpuTextureView;
-    readonly width: number;
-    readonly height: number;
-    readonly format: GpuTextureFormat;
-  };
-  let yuvScratchY: YuvPlaneScratch | null = null;
-  let yuvScratchU: YuvPlaneScratch | null = null;
-  let yuvScratchV: YuvPlaneScratch | null = null;
-  function ensureYuvScratchPlane(
-    current: YuvPlaneScratch | null,
-    width: number,
-    height: number,
-    format: GpuTextureFormat,
-  ): YuvPlaneScratch {
-    if (current && current.width === width && current.height === height && current.format === format) {
-      return current;
-    }
-    if (current) destroyResource(current.tex);
-    const tex = device.createTexture({
-      size: [width, height, 1],
-      format,
-      usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST,
-    });
-    return { tex, view: tex.createView(), width, height, format };
-  }
-  const resolveCorrection = createCorrectionTextures(device, destroyResource);
-
-  // Double-buffered Sink B readback slots
-  let packStorageBuf: GpuBuffer | null = null;
-  let packStorageBytes = 0;
-  const readbackSlots: [ReadbackSlot, ReadbackSlot] = [
-    { buf: null, byteLength: 0, packedBytes: 0, mapPromise: null },
-    { buf: null, byteLength: 0, packedBytes: 0, mapPromise: null },
-  ];
-  function ensurePackStorageBuffer(byteLength: number): GpuBuffer {
-    if (packStorageBuf && packStorageBytes >= byteLength) return packStorageBuf;
-    if (packStorageBuf) { try { packStorageBuf.destroy(); } catch {} }
-    packStorageBuf = device.createBuffer({
-      size: byteLength,
-      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC,
-    });
-    packStorageBytes = byteLength;
-    return packStorageBuf;
-  }
-  function detachAndDestroySlotBuffer(slot: {
-    buf: GpuBuffer | null;
-    byteLength: number;
-    mapPromise: Promise<void> | null;
-  }): void {
-    const stale = slot.buf;
-    slot.buf = null;
-    slot.byteLength = 0;
-    slot.mapPromise = null;
-    if (stale) {
-      // Destroying the GPUBuffer synchronously aborts any in-flight `mapAsync` and prevents the
-      // next readback on this slot from reusing a buffer still in `pending` or `mapped` state.
-      try { stale.destroy(); } catch {}
-    }
-  }
-  function discardPackedSlot(slotIndex: 0 | 1): void {
-    const slot = readbackSlots[slotIndex];
-    if (!slot) return;
-    if (slot.mapPromise !== null || (slot.buf !== null && slot.buf.mapState !== undefined && slot.buf.mapState !== "unmapped")) {
-      detachAndDestroySlotBuffer(slot);
-    }
-  }
-  function startPackedReadback(
-    slotIndex: 0 | 1,
-    srcView: GpuTextureView,
-    width: number,
-    height: number,
-    bgRgba: readonly [number, number, number, number],
-    alphaMode: number,
-    encodeSrgb: boolean,
-    displayTransform: number,
-    bitDepth: 8 | 16,
-    ditherStep: number,
-  ): void {
-    const slot = readbackSlots[slotIndex];
-    if (!slot) throw new Error("Invalid readback slot " + slotIndex);
-    if (slot.mapPromise !== null || (slot.buf !== null && slot.buf.mapState !== undefined && slot.buf.mapState !== "unmapped")) {
-      detachAndDestroySlotBuffer(slot);
-    }
-    const bytesPerPixel = bitDepth === 16 ? 8 : 4;
-    const packedBytes = width * height * bytesPerPixel;
-    const storageBuf = ensurePackStorageBuffer(packedBytes);
-    if (!slot.buf || slot.byteLength < packedBytes) {
-      if (slot.buf) { try { slot.buf.destroy(); } catch {} }
-      slot.buf = device.createBuffer({
-        size: packedBytes,
-        usage: GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.MAP_READ,
-      });
-      slot.byteLength = packedBytes;
-    }
-    slot.packedBytes = packedBytes;
-
-    packBufferF32[0] = bgRgba[0];
-    packBufferF32[1] = bgRgba[1];
-    packBufferF32[2] = bgRgba[2];
-    packBufferF32[3] = bgRgba[3];
-    packBufferF32[4] = alphaMode;
-    packBufferF32[5] = encodeSrgb ? 1 : 0;
-    packBufferF32[6] = displayTransform;
-    packBufferF32[7] = ditherStep;
-    packBufferU32[8] = width >>> 0;
-    packBufferU32[9] = height >>> 0;
-    packBufferU32[10] = bitDepth >>> 0;
-    packBufferU32[11] = 0;
-
-    const uBinding = writeUniformBytes(new Uint8Array(packBufferUniformBuf));
-    const bg = device.createBindGroup({
-      layout: bglPackBuffer,
-      entries: [
-        { binding: 0, resource: uBinding },
-        { binding: 1, resource: srcView },
-        { binding: 2, resource: { buffer: storageBuf, offset: 0, size: packedBytes } },
-      ],
-    });
-    flushPendingClear(srcView);
-    flushAllPendingClears();
-    const enc = ensureEncoder();
-    const cpass = enc.beginComputePass({ label: "cs_pack_buffer" });
-    cpass.setPipeline(packBufferPipe);
-    cpass.setBindGroup(0, bg);
-    cpass.dispatchWorkgroups(Math.ceil(width / 16), Math.ceil(height / 16), 1);
-    cpass.end();
-    enc.copyBufferToBuffer(storageBuf, 0, slot.buf, 0, packedBytes);
-    flushEncoder();
-    const p = slot.buf.mapAsync(GPU_MAP_MODE.READ, 0, packedBytes);
-    p.catch(() => {});
-    slot.mapPromise = p;
-    assertAlive("startPackedReadback");
-  }
-  async function readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number> {
-    const slot = readbackSlots[slotIndex];
-    if (!slot || !slot.buf || !slot.mapPromise) throw new Error("Readback slot " + slotIndex + " has no pending readback.");
-    const p = slot.mapPromise;
-    const packedBytes = slot.packedBytes;
-    if (dst.byteLength < packedBytes) throw new Error("Readback destination buffer too small.");
-    try {
-      await host.waitForFrame(p, signal);
-    } catch (err) {
-      detachAndDestroySlotBuffer(slot);
-      throw err;
-    }
-    slot.mapPromise = null;
-    assertAlive("readPackedSlot");
-    const mapped = new Uint8Array(slot.buf.getMappedRange(0, packedBytes));
-    try {
-      dst.set(mapped);
-      return packedBytes;
-    } finally {
-      slot.buf.unmap();
-    }
-  }
-
-  // Unified single-worker GPU texture ledger shared across all 6 texture caches
-  // (`surfacePool`, `imageTextures`, `videoFrameCache`, `canvasTextures`, `spriteAtlasCache`,
-  // `pathMaskTextures`/`pathMaskFinalTextures`).
+  // Unified single-worker GPU resource ledger covering all textures, buffers, LUTs,
+  // correction curves, YUV scratch planes, readback buffers, feedback buffers, and optical flow.
   type LedgerEntry = {
     bytes: number;
     pinned: boolean;
@@ -1509,13 +1424,9 @@ export async function createGpuContext(
       const budget = currentLedgerBudgetBytes();
       if (ledgerTotalBytes <= budget) return;
       const keepEntry = keepHandle ? ledgerHandleToEntry.get(keepHandle) : undefined;
-      // Mid-frame / pre-frame eviction protects both the current and immediately preceding frame
-      // so static canvas/image textures used later in the frame are never evicted before draw.
-      // At `endFrame()` (after all nodes ran), any entry untouched in `frameSerial` is eligible.
       const protectedFloor = endOfFrame ? frameSerial : Math.max(0, activeFrameSerial() - 1);
       ledgerEvicting = true;
       try {
-        // Pass 1: Evict globally least-recently-used unpinned entries older than `protectedFloor`.
         while (ledgerTotalBytes > budget) {
           let victim: LedgerEntry | undefined;
           let victimSeq = Infinity;
@@ -1530,8 +1441,6 @@ export async function createGpuContext(
           removeLedgerEntry(victim);
           try { victim.evict(); } catch {}
         }
-        // Pass 2: Hard burst ceiling (2x budget) prevents a single pathological frame from
-        // ballooning VRAM mid-frame; `framePinnedEntries` keeps frame-active textures safe past submit.
         const burstCeiling = budget * 2;
         while (ledgerTotalBytes > burstCeiling) {
           let victim: LedgerEntry | undefined;
@@ -1552,6 +1461,301 @@ export async function createGpuContext(
       }
     },
   };
+
+  function allocTrackedTexture(input: {
+    readonly width: number;
+    readonly height: number;
+    readonly format: GpuTextureFormat;
+    readonly usage: number;
+    readonly mipLevelCount?: number;
+    readonly dimension?: "2d" | "3d";
+    readonly depthOrArrayLayers?: number;
+    readonly pinned?: boolean;
+    readonly evict: () => void;
+  }): TrackedGpuTexture {
+    const w = Math.max(1, Math.min(maxTexSize, input.width | 0));
+    const h = Math.max(1, Math.min(maxTexSize, input.height | 0));
+    const depth = Math.max(1, (input.depthOrArrayLayers ?? 1) | 0);
+    const mips = input.mipLevelCount !== undefined
+      ? Math.max(1, Math.min(input.mipLevelCount | 0, computeMipLevelCount(w, h)))
+      : 1;
+    const tex = device.createTexture({
+      size: [w, h, depth],
+      ...(input.dimension !== undefined ? { dimension: input.dimension } : {}),
+      format: input.format,
+      ...(mips > 1 ? { mipLevelCount: mips } : {}),
+      usage: input.usage,
+    });
+    const view = input.dimension === "3d" ? tex.createView({ dimension: "3d" }) : tex.createView();
+    const renderView = mips > 1 ? tex.createView({ baseMipLevel: 0, mipLevelCount: 1 }) : null;
+    const bytes = estimateTextureBytes(w, h, input.format, mips, depth);
+    const ledger = textureLedger.register({
+      bytes,
+      ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
+      evict: input.evict,
+    });
+    textureLedger.enforceBudget(ledger);
+    let freed = false;
+    return {
+      tex,
+      view,
+      renderView,
+      width: w,
+      height: h,
+      format: input.format,
+      mipLevelCount: mips,
+      bytes,
+      ledger,
+      destroy(immediate = false): void {
+        if (freed) return;
+        freed = true;
+        ledger.remove();
+        if (immediate) {
+          try { tex.destroy(); } catch {}
+        } else {
+          destroyResource(tex);
+        }
+      },
+    };
+  }
+
+  function allocTrackedBuffer(input: {
+    readonly size: number;
+    readonly usage: number;
+    readonly pinned?: boolean;
+    readonly evict: () => void;
+  }): TrackedGpuBuffer {
+    const size = Math.max(4, input.size | 0);
+    const buf = device.createBuffer({ size, usage: input.usage });
+    const ledger = textureLedger.register({
+      bytes: size,
+      ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
+      evict: input.evict,
+    });
+    textureLedger.enforceBudget(ledger);
+    let freed = false;
+    return {
+      buf,
+      bytes: size,
+      ledger,
+      destroy(immediate = false): void {
+        if (freed) return;
+        freed = true;
+        ledger.remove();
+        if (immediate) {
+          try { buf.destroy(); } catch {}
+        } else {
+          destroyResource(buf);
+        }
+      },
+    };
+  }
+
+  type YuvPlaneScratch = {
+    readonly tex: GpuTexture;
+    readonly view: GpuTextureView;
+    readonly width: number;
+    readonly height: number;
+    readonly format: GpuTextureFormat;
+    readonly ledger: TextureLedgerHandle;
+  };
+  let yuvScratchY: YuvPlaneScratch | null = null;
+  let yuvScratchU: YuvPlaneScratch | null = null;
+  let yuvScratchV: YuvPlaneScratch | null = null;
+  function ensureYuvScratchPlane(
+    slotName: "y" | "u" | "v",
+    current: YuvPlaneScratch | null,
+    width: number,
+    height: number,
+    format: GpuTextureFormat,
+  ): YuvPlaneScratch {
+    if (current && current.width === width && current.height === height && current.format === format) {
+      current.ledger.touch();
+      textureLedger.pinForFrame(current.ledger);
+      return current;
+    }
+    if (current) {
+      current.ledger.remove();
+      destroyResource(current.tex);
+    }
+    const tracked = allocTrackedTexture({
+      width,
+      height,
+      format,
+      usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST,
+      evict: () => {
+        if (slotName === "y" && yuvScratchY?.tex === tracked.tex) { yuvScratchY = null; destroyResource(tracked.tex); }
+        else if (slotName === "u" && yuvScratchU?.tex === tracked.tex) { yuvScratchU = null; destroyResource(tracked.tex); }
+        else if (slotName === "v" && yuvScratchV?.tex === tracked.tex) { yuvScratchV = null; destroyResource(tracked.tex); }
+      },
+    });
+    textureLedger.pinForFrame(tracked.ledger);
+    return { tex: tracked.tex, view: tracked.view, width: tracked.width, height: tracked.height, format, ledger: tracked.ledger };
+  }
+  const resolveCorrection = createCorrectionTextures(device, destroyResource, textureLedger);
+
+  // Double-buffered Sink B readback slots (all tracked in `textureLedger`)
+  let packStorageBuf: GpuBuffer | null = null;
+  let packStorageBytes = 0;
+  let packStorageLedger: TextureLedgerHandle | null = null;
+  const readbackSlots: [ReadbackSlot, ReadbackSlot] = [
+    { buf: null, byteLength: 0, packedBytes: 0, mapPromise: null, ledger: null },
+    { buf: null, byteLength: 0, packedBytes: 0, mapPromise: null, ledger: null },
+  ];
+  function ensurePackStorageBuffer(byteLength: number): GpuBuffer {
+    if (packStorageBuf && packStorageBytes >= byteLength) {
+      packStorageLedger?.touch();
+      textureLedger.pinForFrame(packStorageLedger);
+      return packStorageBuf;
+    }
+    if (packStorageBuf) {
+      packStorageLedger?.remove();
+      packStorageLedger = null;
+      try { packStorageBuf.destroy(); } catch {}
+    }
+    const tracked = allocTrackedBuffer({
+      size: byteLength,
+      usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC,
+      evict: () => {
+        if (packStorageBuf === tracked.buf) {
+          packStorageBuf = null;
+          packStorageBytes = 0;
+          packStorageLedger = null;
+          try { tracked.buf.destroy(); } catch {}
+        }
+      },
+    });
+    packStorageBuf = tracked.buf;
+    packStorageBytes = tracked.bytes;
+    packStorageLedger = tracked.ledger;
+    textureLedger.pinForFrame(tracked.ledger);
+    return packStorageBuf;
+  }
+  function detachAndDestroySlotBuffer(slot: ReadbackSlot): void {
+    const stale = slot.buf;
+    slot.ledger?.remove();
+    slot.ledger = null;
+    slot.buf = null;
+    slot.byteLength = 0;
+    slot.mapPromise = null;
+    if (stale) {
+      // Destroying the GPUBuffer synchronously aborts any in-flight `mapAsync` and prevents the
+      // next readback on this slot from reusing a buffer still in `pending` or `mapped` state.
+      try { stale.destroy(); } catch {}
+    }
+  }
+  function discardPackedSlot(slotIndex: 0 | 1): void {
+    const slot = readbackSlots[slotIndex];
+    if (!slot) return;
+    if (slot.mapPromise !== null || (slot.buf !== null && slot.buf.mapState !== undefined && slot.buf.mapState !== "unmapped")) {
+      detachAndDestroySlotBuffer(slot);
+    }
+  }
+  function startPackedReadback(
+    slotIndex: 0 | 1,
+    srcView: GpuTextureView,
+    width: number,
+    height: number,
+    bgRgba: readonly [number, number, number, number],
+    alphaMode: number,
+    encodeSrgb: boolean,
+    displayTransform: number,
+    bitDepth: 8 | 16,
+    ditherStep: number,
+  ): void {
+    const slot = readbackSlots[slotIndex];
+    if (!slot) throw new Error("Invalid readback slot " + slotIndex);
+    if (slot.mapPromise !== null || (slot.buf !== null && slot.buf.mapState !== undefined && slot.buf.mapState !== "unmapped")) {
+      detachAndDestroySlotBuffer(slot);
+    }
+    const bytesPerPixel = bitDepth === 16 ? 8 : 4;
+    const packedBytes = width * height * bytesPerPixel;
+    const storageBuf = ensurePackStorageBuffer(packedBytes);
+    if (!slot.buf || slot.byteLength < packedBytes) {
+      if (slot.buf) detachAndDestroySlotBuffer(slot);
+      const tracked = allocTrackedBuffer({
+        size: packedBytes,
+        usage: GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.MAP_READ,
+        pinned: true,
+        evict: () => {
+          if (slot.buf === tracked.buf && slot.mapPromise === null) {
+            slot.buf = null;
+            slot.byteLength = 0;
+            slot.ledger = null;
+            try { tracked.buf.destroy(); } catch {}
+          }
+        },
+      });
+      slot.buf = tracked.buf;
+      slot.byteLength = tracked.bytes;
+      slot.ledger = tracked.ledger;
+    } else {
+      slot.ledger?.setPinned(true);
+      slot.ledger?.touch();
+    }
+    textureLedger.pinForFrame(slot.ledger);
+    slot.packedBytes = packedBytes;
+
+    packBufferF32[0] = bgRgba[0];
+    packBufferF32[1] = bgRgba[1];
+    packBufferF32[2] = bgRgba[2];
+    packBufferF32[3] = bgRgba[3];
+    packBufferF32[4] = alphaMode;
+    packBufferF32[5] = encodeSrgb ? 1 : 0;
+    packBufferF32[6] = displayTransform;
+    packBufferF32[7] = ditherStep;
+    packBufferU32[8] = width >>> 0;
+    packBufferU32[9] = height >>> 0;
+    packBufferU32[10] = bitDepth >>> 0;
+    packBufferU32[11] = 0;
+
+    const uBinding = writeUniformBytes(new Uint8Array(packBufferUniformBuf));
+    const bg = device.createBindGroup({
+      layout: bglPackBuffer,
+      entries: [
+        { binding: 0, resource: uBinding },
+        { binding: 1, resource: srcView },
+        { binding: 2, resource: { buffer: storageBuf, offset: 0, size: packedBytes } },
+      ],
+    });
+    flushPendingClear(srcView);
+    flushAllPendingClears();
+    const enc = ensureEncoder();
+    const cpass = enc.beginComputePass({ label: "cs_pack_buffer" });
+    cpass.setPipeline(packBufferPipe);
+    cpass.setBindGroup(0, bg);
+    cpass.dispatchWorkgroups(Math.ceil(width / 16), Math.ceil(height / 16), 1);
+    cpass.end();
+    enc.copyBufferToBuffer(storageBuf, 0, slot.buf, 0, packedBytes);
+    flushEncoder();
+    const p = slot.buf.mapAsync(GPU_MAP_MODE.READ, 0, packedBytes);
+    p.catch(() => {});
+    slot.mapPromise = p;
+    assertAlive("startPackedReadback");
+  }
+  async function readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number> {
+    const slot = readbackSlots[slotIndex];
+    if (!slot || !slot.buf || !slot.mapPromise) throw new Error("Readback slot " + slotIndex + " has no pending readback.");
+    const p = slot.mapPromise;
+    const packedBytes = slot.packedBytes;
+    if (dst.byteLength < packedBytes) throw new Error("Readback destination buffer too small.");
+    try {
+      await host.waitForFrame(p, signal);
+    } catch (err) {
+      detachAndDestroySlotBuffer(slot);
+      throw err;
+    }
+    slot.mapPromise = null;
+    assertAlive("readPackedSlot");
+    const mapped = new Uint8Array(slot.buf.getMappedRange(0, packedBytes));
+    try {
+      dst.set(mapped);
+      return packedBytes;
+    } finally {
+      slot.buf.unmap();
+      slot.ledger?.setPinned(false);
+    }
+  }
 
   // Pooled offscreen GPUTexture surfaces with frame-generation retention
   // (Chromium viz::ResourcePool / Unreal FRenderTargetPool pattern) accounted in `textureLedger`
@@ -1676,7 +1880,6 @@ export async function createGpuContext(
       surfaceLastUsed.set(s, frameSerial);
       return s;
     }
-    const bpp = fmt === FLOAT16_FORMAT ? 8 : 4;
     const tex = device.createTexture({
       size: [w, h, 1],
       format: fmt,
@@ -1689,7 +1892,7 @@ export async function createGpuContext(
     });
     const view = tex.createView();
     const renderView = mipLevelCount > 1 ? tex.createView({ baseMipLevel: 0, mipLevelCount: 1 }) : undefined;
-    const bytes = mipLevelCount > 1 ? Math.ceil((w * h * bpp * 4) / 3) : w * h * bpp;
+    const bytes = estimateTextureBytes(w, h, fmt, mipLevelCount);
     const created: CompositorSurface = {
       tex,
       view,
@@ -2253,8 +2456,8 @@ export async function createGpuContext(
     const uFmt: GpuTextureFormat = yuv.biplanar
       ? (yuv.bytesPerSample === 2 ? "rg16uint" : "rg8uint")
       : (yuv.bytesPerSample === 2 ? "r16uint" : "r8uint");
-    yuvScratchY = ensureYuvScratchPlane(yuvScratchY, yuv.width, yuv.height, yFmt);
-    yuvScratchU = ensureYuvScratchPlane(yuvScratchU, yuv.chromaWidth, yuv.chromaHeight, uFmt);
+    yuvScratchY = ensureYuvScratchPlane("y", yuvScratchY, yuv.width, yuv.height, yFmt);
+    yuvScratchU = ensureYuvScratchPlane("u", yuvScratchU, yuv.chromaWidth, yuv.chromaHeight, uFmt);
     device.queue.writeTexture(
       { texture: yuvScratchY.tex },
       yuv.buffer,
@@ -2271,7 +2474,7 @@ export async function createGpuContext(
     if (!yuv.biplanar) {
       const planeV = yuv.planes[2];
       if (!planeV) return;
-      yuvScratchV = ensureYuvScratchPlane(yuvScratchV, yuv.chromaWidth, yuv.chromaHeight, yFmt);
+      yuvScratchV = ensureYuvScratchPlane("v", yuvScratchV, yuv.chromaWidth, yuv.chromaHeight, yFmt);
       device.queue.writeTexture(
         { texture: yuvScratchV.tex },
         yuv.buffer,
@@ -2470,6 +2673,7 @@ export async function createGpuContext(
   let readbackImageData: ImageData | null = null;
   let readbackBuffer: GpuBuffer | null = null;
   let readbackBufferSize = 0;
+  let readbackBufferLedger: TextureLedgerHandle | null = null;
   let externalUploadTex: (UploadTextureEntry & { readonly ledger: TextureLedgerHandle }) | null = null;
 
   function deleteExternalUploadTex(): void {
@@ -2506,14 +2710,34 @@ export async function createGpuContext(
     const bytesPerRow = (w * 4 + 255) & ~255;
     const needed = bytesPerRow * h;
     if (!readbackBuffer || readbackBufferSize < needed || readbackBuffer.mapState !== "unmapped") {
-      if (readbackBuffer) { try { readbackBuffer.destroy(); } catch {} }
-      readbackBuffer = device.createBuffer({
+      if (readbackBuffer) {
+        readbackBufferLedger?.remove();
+        readbackBufferLedger = null;
+        try { readbackBuffer.destroy(); } catch {}
+      }
+      const tracked = allocTrackedBuffer({
         size: needed,
         usage: GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.MAP_READ,
+        pinned: true,
+        evict: () => {
+          if (readbackBuffer === tracked.buf && tracked.buf.mapState === "unmapped") {
+            readbackBuffer = null;
+            readbackBufferSize = 0;
+            readbackBufferLedger = null;
+            try { tracked.buf.destroy(); } catch {}
+          }
+        },
       });
-      readbackBufferSize = needed;
+      readbackBuffer = tracked.buf;
+      readbackBufferSize = tracked.bytes;
+      readbackBufferLedger = tracked.ledger;
+    } else {
+      readbackBufferLedger?.setPinned(true);
+      readbackBufferLedger?.touch();
     }
     const buf = readbackBuffer;
+    const bufLedger = readbackBufferLedger;
+    textureLedger.pinForFrame(bufLedger);
     flushAllPendingClears();
     const enc = ensureEncoder();
     enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow, rowsPerImage: h }, [w, h, 1]);
@@ -2563,8 +2787,14 @@ export async function createGpuContext(
     } finally {
       if (isMapped) {
         try { buf.unmap(); } catch {}
+        bufLedger?.setPinned(false);
       } else {
-        void mapP.then(() => { try { buf.unmap(); } catch {} }, () => {});
+        void mapP.then(() => {
+          try { buf.unmap(); } catch {}
+          bufLedger?.setPinned(false);
+        }, () => {
+          bufLedger?.setPinned(false);
+        });
       }
     }
   }
@@ -2731,6 +2961,8 @@ export async function createGpuContext(
     beginFrame,
     endFrame,
     textureLedger,
+    allocTrackedTexture,
+    allocTrackedBuffer,
     acquireSurface,
     releaseSurface,
     clearSurfacePool,
@@ -2770,13 +3002,15 @@ export async function createGpuContext(
       disposed = true;
       endActivePass();
       currentEncoder = null;
-      if (readbackBuffer) { try { readbackBuffer.destroy(); } catch {} readbackBuffer = null; readbackBufferSize = 0; }
+      if (readbackBuffer) { readbackBufferLedger?.remove(); readbackBufferLedger = null; try { readbackBuffer.destroy(); } catch {} readbackBuffer = null; readbackBufferSize = 0; }
       readbackImageData = null;
       if (externalUploadTex) { externalUploadTex.ledger.remove(); try { externalUploadTex.tex.destroy(); } catch {} externalUploadTex = null; }
       for (const s of surfaceLru) { pooledSurfaceSet.delete(s); surfaceLedgerHandles.get(s)?.remove(); surfaceLedgerHandles.delete(s); try { surfTex(s)?.destroy(); } catch {} }
       for (const res of pendingDestroy.splice(0)) { try { res.destroy(); } catch {} }
-      if (packStorageBuf) { try { packStorageBuf.destroy(); } catch {} packStorageBuf = null; packStorageBytes = 0; }
+      if (packStorageBuf) { packStorageLedger?.remove(); packStorageLedger = null; try { packStorageBuf.destroy(); } catch {} packStorageBuf = null; packStorageBytes = 0; }
       for (const slot of readbackSlots) {
+        slot.ledger?.remove();
+        slot.ledger = null;
         slot.mapPromise = null;
         if (slot.buf) { try { slot.buf.destroy(); } catch {} slot.buf = null; }
         slot.byteLength = 0;
@@ -2790,9 +3024,9 @@ export async function createGpuContext(
       try { emptyLutTex.destroy(); } catch {}
       try { empty2dTex.destroy(); } catch {}
       try { emptyU16Tex.destroy(); } catch {}
-      if (yuvScratchY) { try { yuvScratchY.tex.destroy(); } catch {} yuvScratchY = null; }
-      if (yuvScratchU) { try { yuvScratchU.tex.destroy(); } catch {} yuvScratchU = null; }
-      if (yuvScratchV) { try { yuvScratchV.tex.destroy(); } catch {} yuvScratchV = null; }
+      if (yuvScratchY) { yuvScratchY.ledger.remove(); try { yuvScratchY.tex.destroy(); } catch {} yuvScratchY = null; }
+      if (yuvScratchU) { yuvScratchU.ledger.remove(); try { yuvScratchU.tex.destroy(); } catch {} yuvScratchU = null; }
+      if (yuvScratchV) { yuvScratchV.ledger.remove(); try { yuvScratchV.tex.destroy(); } catch {} yuvScratchV = null; }
       resolveCorrection.dispose();
       surfaceLru.length = 0;
       surfaceBuckets.clear();

@@ -3,6 +3,7 @@ import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import type {
   PictureAnimatedTrack,
   PictureBlendMode,
+  PictureNodeOverride,
   PictureOutset,
   PictureSpatialEvaluation,
   PictureUniformValue,
@@ -122,7 +123,7 @@ export type RuntimeVideoEntry = {
   readonly usage: PictureProgramVideoSourceState["usage"];
   readonly sourceTime: PictureTimeMap;
   readonly sourceFrameRate?: PictureProgramVideoSourceState["sourceFrameRate"];
-  readonly reconstruction?: "sided" | "nearest" | "frame-blend" | "optical-flow";
+  readonly reconstruction?: "nearest" | "frame-blend" | "optical-flow";
   readonly packedAlpha?: VideoPackedAlpha | undefined;
   currentFrameSubframeVarying: boolean;
   resolvedSlots: Map<string, VideoFrameSlot> | null;
@@ -263,49 +264,10 @@ export type RenderTarget = {
   readonly isScreen: boolean;
 };
 
-export type CompositorNodeOverride =
-  | { readonly node: string; readonly kind: "remap"; readonly matrix?: readonly number[]; readonly opacity?: number }
-  | { readonly node: string; readonly kind: "crop"; readonly rect: PictureRect }
-  | {
-      readonly node: string;
-      readonly kind: "spatial";
-      readonly transform?: readonly number[];
-      readonly opacity?: number;
-      readonly clip?: PictureRect | "reference" | null;
-      readonly clipRadius?: number;
-    }
-  | { readonly node: string; readonly kind: "box"; readonly opacity?: number; readonly blendMode?: PictureBlendMode }
-  | {
-      readonly node: string;
-      readonly kind: "rgb-transfer";
-      readonly linear?: PictureLinearRgbTransfer | null;
-      readonly correction?: PictureRgbCorrection | null;
-      readonly detail?: PictureDetail | null;
-      readonly lutAmount?: number;
-    }
-  | { readonly node: string; readonly kind: "blur"; readonly radius: number }
-  | { readonly node: string; readonly kind: "border"; readonly color?: readonly [number, number, number]; readonly width?: number }
-  | {
-      readonly node: string;
-      readonly kind: "shadow";
-      readonly color?: readonly [number, number, number];
-      readonly opacity?: number;
-      readonly offset?: readonly [number, number];
-      readonly blur?: number;
-      readonly outset?: PictureOutset;
-    }
-  | {
-      readonly node: string;
-      readonly kind: "shader";
-      readonly uniforms?: Readonly<Record<string, PictureUniformValue>>;
-      readonly outset?: PictureOutset | null;
-      readonly inputMargin?: PictureOutset | null;
-    };
-
 export type CompositorPolicy = {
   readonly motionBlurSamplesCap?: number;
   readonly holdOnProvisional?: boolean;
-  readonly nodeOverrides?: readonly CompositorNodeOverride[];
+  readonly nodeOverrides?: readonly PictureNodeOverride[];
 };
 
 export type PackOutputRequest = {
@@ -396,6 +358,7 @@ export type PictureCompositor = Omit<
     targetFrame: number,
     prerollFrames: number,
     clipOriginFrame: number,
+    policy?: CompositorPolicy | null,
   ): number;
   clearSurfacePool(releaseCachedAssets?: boolean): void;
   renderFrame(

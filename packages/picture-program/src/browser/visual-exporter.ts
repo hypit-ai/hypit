@@ -149,6 +149,88 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     };
   }
 
+  type ExportFrameStep = {
+    readonly ordinal: number;
+    readonly frame: number;
+    readonly staticKey: string | null;
+    readonly nextStaticKey: string | null;
+    readonly isStaticReuse: boolean;
+    readonly prefetchTarget: number | undefined;
+  };
+
+  /**
+   * Shared export frame-loop driver across `encoded-h264`, `raw-rgba`, and `exportStills`:
+   * resets decode/render counters, handles background pause + 30s stall-watchdog heartbeats,
+   * detects consecutive static-signature reuse, computes 1-frame decode lookahead prefetch
+   * targets, and collects decode/render/encode timings.
+   */
+  async function driveExportFrames(opts: {
+    readonly totalFrames: number;
+    readonly frameAt: (ordinal: number) => number;
+    readonly isBackground: boolean;
+    readonly progressUrl: string | undefined;
+    readonly reportProgress: (completedFrames: number, force?: boolean) => void;
+    readonly getCompletedForHeartbeat: () => number;
+    readonly signal: AbortSignal;
+    readonly beforeFrame?: () => Promise<void>;
+    readonly canReuseStatic: () => boolean;
+    readonly onFrame: (
+      step: ExportFrameStep,
+      metrics: { readonly addDecodeMs: (ms: number) => void; readonly addRenderMs: (ms: number) => void; readonly addEncodeMs: (ms: number) => void },
+    ) => Promise<void>;
+  }): Promise<{
+    readonly addEncodeMs: (ms: number) => void;
+    readonly toTimings: () => BrowserVisualExportTimings;
+  }> {
+    let totalDecodeMs = 0;
+    let totalRenderMs = 0;
+    let totalEncodeMs = 0;
+    let staticReuseFrames = 0;
+    let lastStaticKey: string | null = null;
+    deps.resetDecodeStats?.();
+    deps.resetRenderStats?.();
+
+    const metrics = {
+      addDecodeMs: (ms: number) => { totalDecodeMs += ms; },
+      addRenderMs: (ms: number) => { totalRenderMs += ms; },
+      addEncodeMs: (ms: number) => { totalEncodeMs += ms; },
+    };
+
+    for (let ordinal = 0; ordinal < opts.totalFrames; ordinal += 1) {
+      if (opts.isBackground && deps.waitIfPaused !== undefined && deps.isPaused?.() === true) {
+        // Keep Host stall watchdog alive while legitimately paused during long foreground playback.
+        const heartbeat = opts.progressUrl
+          ? setInterval(() => { opts.reportProgress(opts.getCompletedForHeartbeat(), true); }, 30_000)
+          : undefined;
+        try {
+          await deps.waitIfPaused(opts.signal);
+        } finally {
+          if (heartbeat !== undefined) clearInterval(heartbeat);
+        }
+      }
+      if (opts.beforeFrame !== undefined) await opts.beforeFrame();
+      opts.signal.throwIfAborted();
+
+      const frame = opts.frameAt(ordinal);
+      const staticKey = deps.getStaticSignature(frame);
+      const nextFrame = ordinal + 1 < opts.totalFrames ? opts.frameAt(ordinal + 1) : undefined;
+      const nextStaticKey = nextFrame !== undefined ? deps.getStaticSignature(nextFrame) : null;
+      const isStaticReuse = staticKey !== null && staticKey === lastStaticKey && opts.canReuseStatic();
+      const prefetchTarget = !isStaticReuse && !opts.isBackground && nextFrame !== undefined && !(staticKey !== null && nextStaticKey === staticKey)
+        ? nextFrame
+        : undefined;
+
+      if (isStaticReuse) staticReuseFrames += 1;
+      await opts.onFrame({ ordinal, frame, staticKey, nextStaticKey, isStaticReuse, prefetchTarget }, metrics);
+      if (!isStaticReuse) lastStaticKey = staticKey;
+    }
+
+    return {
+      addEncodeMs: metrics.addEncodeMs,
+      toTimings: () => buildTimings(opts.totalFrames, totalDecodeMs, totalRenderMs, totalEncodeMs, staticReuseFrames),
+    };
+  }
+
   function createProgressReporter(progressUrl: string | undefined, totalFrames: number) {
     let lastProgressAt = 0;
     return (completedFrames: number, force = false): void => {
@@ -200,15 +282,16 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     const totalFrames = input.endFrameExclusive - input.startFrame;
     const timestampAt = (ordinal: number): number => frameTimestampUs(ordinal, input.frameRate);
     const gop = Math.max(1, Math.round(input.gopFrames));
-    const localMp4Mode = input.opfsKey !== undefined || input.returnInlineMp4 === true;
+    const dest = input.destination;
+    const localMp4Mode = dest.kind === "opfs" || dest.kind === "inline";
+    const uploadUrl = dest.kind === "upload" ? dest.uploadChunkUrl : null;
     const { width: encWidth, height: encHeight } = encodeDims(input);
 
-    if (!localMp4Mode && (input.uploadChunkUrl === undefined || input.uploadChunkUrl.length === 0)) {
-      throw new Error("encoded-h264 export requires uploadChunkUrl, opfsKey, or returnInlineMp4.");
+    if (dest.kind === "upload" && uploadUrl!.length === 0) {
+      throw new Error("encoded-h264 upload destination requires a non-empty uploadChunkUrl.");
     }
 
-    if (resetStream && !localMp4Mode) {
-      const uploadUrl = input.uploadChunkUrl!;
+    if (resetStream && uploadUrl !== null) {
       const sep = uploadUrl.includes("?") ? "&" : "?";
       const resetRes = await fetch(`${uploadUrl}${sep}reset=1`, {
         method: "POST",
@@ -259,7 +342,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       uploadChain = uploadChain.then(async () => {
         if (failure !== null) return;
         signal.throwIfAborted();
-        const res = await fetch(input.uploadChunkUrl!, {
+        const res = await fetch(uploadUrl!, {
           method: "POST",
           headers: { "content-type": "application/octet-stream" },
           body: merged as unknown as BodyInit,
@@ -345,7 +428,6 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
 
     const reportProgress = createProgressReporter(input.progressUrl, totalFrames);
 
-    let lastStaticKey: string | null = null;
     const staticCache: { frame: VideoFrame | null } = { frame: null };
     const closeCachedStatic = (): void => {
       if (staticCache.frame !== null) {
@@ -354,12 +436,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       }
     };
     const i420Scratch: { i420?: Uint8Array } = {};
-    let totalDecodeMs = 0;
-    let totalRenderMs = 0;
-    let totalEncodeMs = 0;
-    let staticReuseFrames = 0;
-    deps.resetDecodeStats?.();
-    deps.resetRenderStats?.();
+    let pumpEncodeMs = 0;
 
     type QueuedEncodeFrame = {
       readonly ordinal: number;
@@ -412,7 +489,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
             item.frame.close();
             notify();
           }
-          totalEncodeMs += encWaitMs + (performance.now() - encSubmitStart);
+          pumpEncodeMs += encWaitMs + (performance.now() - encSubmitStart);
           reportProgress(item.ordinal + 1, item.ordinal + 1 === totalFrames);
         }
       } catch (err) {
@@ -422,74 +499,60 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       }
     })();
 
-    const waitBackgroundPauseIfNeeded = async (): Promise<void> => {
-      if (!isBackground || deps.waitIfPaused === undefined || deps.isPaused?.() !== true) return;
-      // Keep Host stall watchdog alive while legitimately paused during long foreground playback.
-      const heartbeat = input.progressUrl
-        ? setInterval(() => { reportProgress(encodedCount, true); }, 30_000)
-        : undefined;
-      try {
-        await deps.waitIfPaused(signal);
-      } finally {
-        if (heartbeat !== undefined) clearInterval(heartbeat);
-      }
-    };
-
     try {
-      for (let ordinal = 0; ordinal < totalFrames; ordinal++) {
-        await waitBackgroundPauseIfNeeded();
-        await waitProducerSlot();
-
-        const frame = input.startFrame + ordinal;
-        const staticKey = deps.getStaticSignature(frame);
-        const timestamp = timestampAt(ordinal);
-        const duration = Math.max(1, timestampAt(ordinal + 1) - timestamp);
-        if (staticKey !== null && staticKey === lastStaticKey && staticCache.frame !== null) {
-          staticReuseFrames += 1;
-          const vf = new VideoFrame(staticCache.frame, { timestamp, duration });
-          pendingEncode.push({ ordinal, frame: vf, keyFrame: ordinal % gop === 0 });
-          notify();
-          continue;
-        }
-        closeCachedStatic();
-        const nextFrame = ordinal + 1 < totalFrames ? frame + 1 : undefined;
-        const nextStatic = nextFrame !== undefined ? deps.getStaticSignature(nextFrame) : null;
-        const prefetchTarget = !isBackground && nextFrame !== undefined && !(staticKey !== null && nextStatic === staticKey)
-          ? nextFrame
-          : undefined;
-        const rendered = await deps.renderFrameToCanvas(frame, signal, prefetchTarget);
-        totalDecodeMs += rendered.decodeMs;
-        totalRenderMs += rendered.renderMs;
-        if (failure !== null) throw failure;
-        if (pumpError !== null) throw pumpError;
-        signal.throwIfAborted();
-
-        const vf = createVideoFrameFromCanvas(
-          rendered.canvas,
-          timestamp,
-          duration,
-          rendered.isReadback2d === true,
-          i420Scratch,
-        );
-        if (staticKey !== null && nextStatic === staticKey) {
-          staticCache.frame = vf;
-          try {
-            const queued = new VideoFrame(staticCache.frame, { timestamp, duration });
-            pendingEncode.push({ ordinal, frame: queued, keyFrame: ordinal % gop === 0 });
-          } catch (err) {
-            closeCachedStatic();
-            throw err;
+      const driver = await driveExportFrames({
+        totalFrames,
+        frameAt: ordinal => input.startFrame + ordinal,
+        isBackground,
+        progressUrl: input.progressUrl,
+        reportProgress,
+        getCompletedForHeartbeat: () => encodedCount,
+        signal,
+        beforeFrame: waitProducerSlot,
+        canReuseStatic: () => staticCache.frame !== null,
+        async onFrame(step, metrics) {
+          const timestamp = timestampAt(step.ordinal);
+          const duration = Math.max(1, timestampAt(step.ordinal + 1) - timestamp);
+          if (step.isStaticReuse) {
+            const vf = new VideoFrame(staticCache.frame!, { timestamp, duration });
+            pendingEncode.push({ ordinal: step.ordinal, frame: vf, keyFrame: step.ordinal % gop === 0 });
+            notify();
+            return;
           }
-        } else {
-          pendingEncode.push({ ordinal, frame: vf, keyFrame: ordinal % gop === 0 });
-        }
-        lastStaticKey = staticKey;
-        notify();
-        if (isBackground) {
-          // Bound shared GPU queue depth to 1 frame so Chromium's UI/Timeline compositor never starves.
-          await deps.waitSubmittedWorkDone?.();
-        }
-      }
+          closeCachedStatic();
+          const rendered = await deps.renderFrameToCanvas(step.frame, signal, step.prefetchTarget);
+          metrics.addDecodeMs(rendered.decodeMs);
+          metrics.addRenderMs(rendered.renderMs);
+          if (failure !== null) throw failure;
+          if (pumpError !== null) throw pumpError;
+          signal.throwIfAborted();
+
+          const vf = createVideoFrameFromCanvas(
+            rendered.canvas,
+            timestamp,
+            duration,
+            rendered.isReadback2d === true,
+            i420Scratch,
+          );
+          if (step.staticKey !== null && step.nextStaticKey === step.staticKey) {
+            staticCache.frame = vf;
+            try {
+              const queued = new VideoFrame(staticCache.frame, { timestamp, duration });
+              pendingEncode.push({ ordinal: step.ordinal, frame: queued, keyFrame: step.ordinal % gop === 0 });
+            } catch (err) {
+              closeCachedStatic();
+              throw err;
+            }
+          } else {
+            pendingEncode.push({ ordinal: step.ordinal, frame: vf, keyFrame: step.ordinal % gop === 0 });
+          }
+          notify();
+          if (isBackground) {
+            // Bound shared GPU queue depth to 1 frame so Chromium's UI/Timeline compositor never starves.
+            await deps.waitSubmittedWorkDone?.();
+          }
+        },
+      });
 
       producerDone = true;
       notify();
@@ -500,7 +563,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
 
       const flushStart = performance.now();
       if (encoderConfigured) await encoder.flush();
-      totalEncodeMs += performance.now() - flushStart;
+      driver.addEncodeMs(pumpEncodeMs + (performance.now() - flushStart));
       scheduleUpload(true);
       await uploadChain;
       await deps.waitSubmittedWorkDone?.();
@@ -520,10 +583,9 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
           frames: collectedLocalFrames,
         });
         bytesWritten = mp4Bytes.byteLength;
-        if (input.opfsKey !== undefined) {
-          await writeOpfsFile(input.opfsKey, mp4Bytes);
-        }
-        if (input.returnInlineMp4 === true) {
+        if (dest.kind === "opfs") {
+          await writeOpfsFile(dest.opfsKey, mp4Bytes);
+        } else {
           inlineMp4 = mp4Bytes.buffer.slice(mp4Bytes.byteOffset, mp4Bytes.byteOffset + mp4Bytes.byteLength) as ArrayBuffer;
         }
       }
@@ -535,9 +597,9 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         latencyMode: selected.config.latencyMode === "realtime" ? "realtime" : "quality",
         bytesWritten,
         ...(observedColorimetry === undefined ? {} : { colorimetry: observedColorimetry }),
-        ...(input.opfsKey === undefined ? {} : { opfsKey: input.opfsKey }),
+        ...(dest.kind === "opfs" ? { opfsKey: dest.opfsKey } : {}),
         ...(inlineMp4 === undefined ? {} : { inlineMp4 }),
-        timings: buildTimings(totalFrames, totalDecodeMs, totalRenderMs, totalEncodeMs, staticReuseFrames),
+        timings: driver.toTimings(),
       };
     } finally {
       producerDone = true;
@@ -648,14 +710,8 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     let pendingSlot: (0 | 1) | null = null;
     let nextSlot: 0 | 1 = 0;
     let pendingRepeats = 0;
-    let lastStaticKey: string | null = null;
     let hasSentAnyFrame = false;
-    let totalDecodeMs = 0;
-    let totalRenderMs = 0;
-    let totalEncodeMs = 0;
-    let staticReuseFrames = 0;
-    deps.resetDecodeStats?.();
-    deps.resetRenderStats?.();
+    let rawEncodeMs = 0;
 
     const drainPendingSlot = async (): Promise<void> => {
       if (pendingSlot === null) return;
@@ -671,7 +727,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         freeBuffers.push(buf);
         throw err;
       }
-      totalEncodeMs += performance.now() - readStart;
+      rawEncodeMs += performance.now() - readStart;
       hasSentAnyFrame = true;
       submittedFrames += 1;
       reportProgress(submittedFrames, submittedFrames === totalFrames);
@@ -684,77 +740,65 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       const waitStart = performance.now();
       await waitUploadSlot(false);
       enqueueRepeatUpload(count);
-      totalEncodeMs += performance.now() - waitStart;
+      rawEncodeMs += performance.now() - waitStart;
       submittedFrames += count;
       reportProgress(submittedFrames, submittedFrames === totalFrames);
     };
 
     const isBackground = input.pacing === "background";
     try {
-      for (let ordinal = 0; ordinal < totalFrames; ordinal++) {
-        if (isBackground && deps.waitIfPaused !== undefined && deps.isPaused?.() === true) {
-          const heartbeat = input.progressUrl
-            ? setInterval(() => { reportProgress(submittedFrames, true); }, 30_000)
-            : undefined;
-          try {
-            await deps.waitIfPaused(signal);
-          } finally {
-            if (heartbeat !== undefined) clearInterval(heartbeat);
+      const driver = await driveExportFrames({
+        totalFrames,
+        frameAt: ordinal => input.startFrame + ordinal,
+        isBackground,
+        progressUrl: input.progressUrl,
+        reportProgress,
+        getCompletedForHeartbeat: () => submittedFrames,
+        signal,
+        beforeFrame: async () => { if (failure !== null) throw failure; },
+        canReuseStatic: () => hasSentAnyFrame || pendingSlot !== null,
+        async onFrame(step, metrics) {
+          if (step.isStaticReuse) {
+            // Ensure the base frame is drained & uploaded before repeating it on the host sink.
+            if (pendingSlot !== null) await drainPendingSlot();
+            pendingRepeats += 1;
+            if (pendingRepeats >= RAW_STATIC_REPEAT_FLUSH) {
+              await flushPendingRepeats();
+            }
+            return;
           }
-        }
-        if (failure !== null) throw failure;
-        signal.throwIfAborted();
 
-        const frame = input.startFrame + ordinal;
-        const staticKey = deps.getStaticSignature(frame);
-        if (staticKey !== null && staticKey === lastStaticKey && (hasSentAnyFrame || pendingSlot !== null)) {
-          // Ensure the base frame is drained & uploaded before repeating it on the host sink.
-          if (pendingSlot !== null) await drainPendingSlot();
-          staticReuseFrames += 1;
-          pendingRepeats += 1;
-          if (pendingRepeats >= RAW_STATIC_REPEAT_FLUSH) {
+          if (pendingRepeats > 0) {
             await flushPendingRepeats();
           }
-          continue;
-        }
 
-        if (pendingRepeats > 0) {
-          await flushPendingRepeats();
-        }
+          const slot: 0 | 1 = nextSlot;
+          nextSlot = slot === 0 ? 1 : 0;
+          const rendered = await deps.renderFrameToPackSlot(
+            step.frame,
+            slot,
+            input.alpha,
+            input.bitDepth,
+            input.background,
+            pendingSlot === null,
+            signal,
+            step.prefetchTarget,
+          );
+          metrics.addDecodeMs(rendered.decodeMs);
+          metrics.addRenderMs(rendered.renderMs);
+          if (failure !== null) throw failure;
+          signal.throwIfAborted();
 
-        const nextFrame = ordinal + 1 < totalFrames ? frame + 1 : undefined;
-        const nextStatic = nextFrame !== undefined ? deps.getStaticSignature(nextFrame) : null;
-        const prefetchTarget = !isBackground && nextFrame !== undefined && !(staticKey !== null && nextStatic === staticKey)
-          ? nextFrame
-          : undefined;
-
-        const slot: 0 | 1 = nextSlot;
-        nextSlot = slot === 0 ? 1 : 0;
-        const rendered = await deps.renderFrameToPackSlot(
-          frame,
-          slot,
-          input.alpha,
-          input.bitDepth,
-          input.background,
-          pendingSlot === null,
-          signal,
-          prefetchTarget,
-        );
-        totalDecodeMs += rendered.decodeMs;
-        totalRenderMs += rendered.renderMs;
-        if (failure !== null) throw failure;
-        signal.throwIfAborted();
-
-        // Previous frame's readback buffer copy ran concurrently with this frame's decode + draw; drain it now.
-        if (pendingSlot !== null) {
-          await drainPendingSlot();
-        }
-        pendingSlot = slot;
-        lastStaticKey = staticKey;
-        if (isBackground) {
-          await drainPendingSlot();
-        }
-      }
+          // Previous frame's readback buffer copy ran concurrently with this frame's decode + draw; drain it now.
+          if (pendingSlot !== null) {
+            await drainPendingSlot();
+          }
+          pendingSlot = slot;
+          if (isBackground) {
+            await drainPendingSlot();
+          }
+        },
+      });
 
       if (pendingSlot !== null) {
         await drainPendingSlot();
@@ -765,7 +809,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       const flushStart = performance.now();
       await uploadChain;
       await deps.waitSubmittedWorkDone?.();
-      totalEncodeMs += performance.now() - flushStart;
+      driver.addEncodeMs(rawEncodeMs + (performance.now() - flushStart));
       if (failure !== null) throw failure;
       signal.throwIfAborted();
 
@@ -777,7 +821,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         encodedFrames: uploadedFrames,
         hardwareEncoder: false,
         bytesWritten,
-        timings: buildTimings(totalFrames, totalDecodeMs, totalRenderMs, totalEncodeMs, staticReuseFrames),
+        timings: driver.toTimings(),
       };
     } finally {
       pendingSlot = null;
@@ -845,20 +889,12 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     const perPage = sheet === undefined ? 1 : sheet.columns * sheet.rows;
     const composer = geometry === undefined ? undefined : new ContactSheetPageBuffer(geometry, input.alpha);
 
-    let totalDecodeMs = 0;
-    let totalRenderMs = 0;
-    let totalEncodeMs = 0;
-    let staticReuseFrames = 0;
     let bytesWritten = 0;
     let encodedOutputs = 0;
     let slotInPage = 0;
     let pageIndex = 0;
-    let lastStaticKey: string | null = null;
     let hasLastFrame = false;
     let cachedStillBlob: Uint8Array | null = null;
-
-    deps.resetDecodeStats?.();
-    deps.resetRenderStats?.();
 
     const uploadStill = async (index: number, bytes: Uint8Array): Promise<void> => {
       signal.throwIfAborted();
@@ -876,88 +912,84 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     };
 
     try {
-      for (let ordinal = 0; ordinal < totalFrames; ordinal += 1) {
-        signal.throwIfAborted();
-        const frame = explicitFrames !== undefined ? explicitFrames[ordinal]! : input.startFrame + ordinal;
-        const staticKey = deps.getStaticSignature(frame);
-        const reuseStatic = staticKey !== null && staticKey === lastStaticKey && hasLastFrame;
-        if (reuseStatic) {
-          staticReuseFrames += 1;
-        } else {
-          const nextFrame = ordinal + 1 < totalFrames
-            ? (explicitFrames !== undefined ? explicitFrames[ordinal + 1]! : frame + 1)
-            : undefined;
-          const nextStatic = nextFrame !== undefined ? deps.getStaticSignature(nextFrame) : null;
-          const prefetchTarget = nextFrame !== undefined && !(staticKey !== null && nextStatic === staticKey)
-            ? nextFrame
-            : undefined;
-          const rendered = await deps.renderFrameToPackSlot(
-            frame,
-            0,
-            input.alpha,
-            8,
-            input.background,
-            true,
-            signal,
-            prefetchTarget,
-          );
-          totalDecodeMs += rendered.decodeMs;
-          totalRenderMs += rendered.renderMs;
-          signal.throwIfAborted();
-          const readStart = performance.now();
-          await deps.readPackedSlot(0, frameScratch, signal);
-          totalEncodeMs += performance.now() - readStart;
-          hasLastFrame = true;
-          lastStaticKey = staticKey;
-          cachedStillBlob = null;
-        }
+      const driver = await driveExportFrames({
+        totalFrames,
+        frameAt: ordinal => (explicitFrames !== undefined ? explicitFrames[ordinal]! : input.startFrame + ordinal),
+        isBackground: false,
+        progressUrl: input.progressUrl,
+        reportProgress,
+        getCompletedForHeartbeat: () => encodedOutputs,
+        signal,
+        canReuseStatic: () => hasLastFrame,
+        async onFrame(step, metrics) {
+          if (!step.isStaticReuse) {
+            const rendered = await deps.renderFrameToPackSlot(
+              step.frame,
+              0,
+              input.alpha,
+              8,
+              input.background,
+              true,
+              signal,
+              step.prefetchTarget,
+            );
+            metrics.addDecodeMs(rendered.decodeMs);
+            metrics.addRenderMs(rendered.renderMs);
+            signal.throwIfAborted();
+            const readStart = performance.now();
+            await deps.readPackedSlot(0, frameScratch, signal);
+            metrics.addEncodeMs(performance.now() - readStart);
+            hasLastFrame = true;
+            cachedStillBlob = null;
+          }
 
-        if (composer !== undefined && geometry !== undefined) {
-          const encodeStart = performance.now();
-          composer.placeFrame(slotInPage, frameScratch, input.stillFrames?.[ordinal]);
-          slotInPage += 1;
-          if (slotInPage === perPage || ordinal === totalFrames - 1) {
-            const blob = await encodeRgbaBufferToBlob(
-              composer.pixels,
-              geometry.sheetWidth,
-              geometry.sheetHeight,
-              input.format,
-              input.quality,
-            );
-            const encoded = new Uint8Array(await blob.arrayBuffer());
-            totalEncodeMs += performance.now() - encodeStart;
-            await uploadStill(pageIndex, encoded);
-            pageIndex += 1;
-            slotInPage = 0;
-            composer.reset();
-          } else {
-            totalEncodeMs += performance.now() - encodeStart;
-          }
-        } else {
-          let encoded: Uint8Array | null = cachedStillBlob;
-          if (encoded === null) {
+          if (composer !== undefined && geometry !== undefined) {
             const encodeStart = performance.now();
-            const blob = await encodeRgbaBufferToBlob(
-              frameScratch,
-              input.width,
-              input.height,
-              input.format,
-              input.quality,
-            );
-            encoded = new Uint8Array(await blob.arrayBuffer());
-            totalEncodeMs += performance.now() - encodeStart;
-            if (staticKey !== null) cachedStillBlob = encoded;
+            composer.placeFrame(slotInPage, frameScratch, input.stillFrames?.[step.ordinal]);
+            slotInPage += 1;
+            if (slotInPage === perPage || step.ordinal === totalFrames - 1) {
+              const blob = await encodeRgbaBufferToBlob(
+                composer.pixels,
+                geometry.sheetWidth,
+                geometry.sheetHeight,
+                input.format,
+                input.quality,
+              );
+              const encoded = new Uint8Array(await blob.arrayBuffer());
+              metrics.addEncodeMs(performance.now() - encodeStart);
+              await uploadStill(pageIndex, encoded);
+              pageIndex += 1;
+              slotInPage = 0;
+              composer.reset();
+            } else {
+              metrics.addEncodeMs(performance.now() - encodeStart);
+            }
+          } else {
+            let encoded: Uint8Array | null = cachedStillBlob;
+            if (encoded === null) {
+              const encodeStart = performance.now();
+              const blob = await encodeRgbaBufferToBlob(
+                frameScratch,
+                input.width,
+                input.height,
+                input.format,
+                input.quality,
+              );
+              encoded = new Uint8Array(await blob.arrayBuffer());
+              metrics.addEncodeMs(performance.now() - encodeStart);
+              if (step.staticKey !== null) cachedStillBlob = encoded;
+            }
+            await uploadStill(step.ordinal, encoded);
           }
-          await uploadStill(ordinal, encoded);
-        }
-        reportProgress(ordinal + 1, ordinal + 1 === totalFrames);
-      }
+          reportProgress(step.ordinal + 1, step.ordinal + 1 === totalFrames);
+        },
+      });
 
       await deps.waitSubmittedWorkDone?.();
       return {
         encodedOutputs,
         bytesWritten,
-        timings: buildTimings(totalFrames, totalDecodeMs, totalRenderMs, totalEncodeMs, staticReuseFrames),
+        timings: driver.toTimings(),
       };
     } finally {
       deps.discardPackedSlot(0);

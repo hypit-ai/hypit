@@ -9,18 +9,18 @@ import {
   assertPictureDissolveProgram,
   assertPictureMediaMatteProgram,
   assertPicturePathMaskProgram,
-  assertPictureShaderProgram,
   assertPictureShadowProgram,
   assertPictureSpace3dProgram,
   assertPictureSpatialProgram,
   assertPictureTemporalProgram,
   joinPictureTemporalMode,
   pictureBlendModes,
-  shaderUsesTimeUniforms,
+  validatePictureShaderProgram,
   type PictureAnimatedTrack,
   type PictureBlendMode,
   type PictureBlurProgram,
   type PictureBorderProgram,
+  type PictureCompositorShaderPass,
   type PictureDissolveProgram,
   type PictureOutset,
   type PicturePathMaskProgram,
@@ -34,13 +34,20 @@ import {
   type PictureCompositorNode,
   type PictureNodeContract,
   type PictureNodeTemporalMode,
+  type ValidatedPictureShaderProgram,
 } from "./gpu-compositor.js";
 import { analyzePictureTimeMapRange, assertPictureTimeMap, isPictureTimeMapConstantOnSpans, type PictureTimeMap } from "./time-map.js";
 import { assertPictureLut3d, packPictureLut3d, type PictureLut3d } from "./lut3d.js";
-import { parseWgslParamsLayout, validateWgslComputePass } from "./wgsl-params.js";
+import type { WgslParamsLayout } from "./wgsl-params.js";
 import { canonicalCompositorNodePayload, compositorChildIds, hash128, hashLutTable } from "./compositor-graph.js";
+import { preserveCompositorInternedHandles } from "./node-descriptors.js";
 import { optimizePictureGraph } from "./optimize-graph.js";
-import { assertPictureProgram, pictureArtifactUrl, recordPictureProgramSuccessor } from "./program.js";
+import {
+  assertPictureProgram,
+  collectDocumentArtifactIds,
+  pictureArtifactUrl,
+  recordPictureProgramSuccessor,
+} from "./program.js";
 import type { PictureReconstruction } from "./reconstruction.js";
 import { assertPictureRgbTransfer, type PictureRgbTransfer } from "./rgb-transfer.js";
 import { assertPictureCanvasVisual } from "./visual.js";
@@ -560,6 +567,7 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
   const validated = new Set<string>();
   const visiting = new Set<string>();
   const domIdToNodeId = new Map<string, string>();
+  const validatedShaders = new Map<string, ValidatedPictureShaderProgram>();
   const validate = (id: string): void => {
     assert(!visiting.has(id), `Picture DAG node ${id} forms a cycle.`);
     if (validated.has(id)) return;
@@ -665,7 +673,7 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
       validate(node.incoming);
       validateControls(id, node.controls);
     } else if (node.kind === "shader") {
-      assertPictureShaderProgram(node.shader, Object.keys(node.inputs));
+      validatedShaders.set(id, validatePictureShaderProgram(node.shader, Object.keys(node.inputs)));
       Object.values(node.inputs).forEach(validate);
       if (node.sourceTime !== undefined) assertPictureTimeMap(node.sourceTime, `Picture ${id} sourceTime`);
       validateControls(id, node.controls);
@@ -706,6 +714,7 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
   const videoSources: PictureVideoSource[] = [];
   const setups = new Map<string, number>();
   const shaders = new Map<string, number>();
+  const shaderLayoutsBySource = new Map<string, WgslParamsLayout | null>();
   const evaluators = new Map<string, number>();
   const timeMaps = new Map<string, number>();
   const intern = (table: Map<string, number>, value: string): number => {
@@ -994,6 +1003,7 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
       const hasFeedback = node.shader.feedback !== undefined;
       const hasMotionAov = hasEntries(node.shader.aovInputs)
         && Object.values(node.shader.aovInputs!).some(aov => aov.kind === "motion");
+      const shaderValidation = validatedShaders.get(id)!;
       const temporal: PictureNodeTemporalMode = hasFeedback
         ? "sequential"
         : (node.shader.evaluate !== undefined
@@ -1001,7 +1011,7 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
           || hasEntries(node.shader.animatedParams)
           || hasEntries(node.shader.temporalInputs)
           || hasMotionAov
-          || shaderUsesTimeUniforms(node.shader.passes)
+          || shaderValidation.usesTimeUniforms
           ? "pure"
           : "static");
       const contract: PictureNodeContract = hasFeedback
@@ -1014,24 +1024,32 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
         ...(hasEntries(node.shader.aovInputs) ? { aovInputs: node.shader.aovInputs } : {}),
         ...(hasFeedback ? { feedback: node.shader.feedback } : {}),
         ...(node.shader.inputMargin !== undefined ? { inputMargin: node.shader.inputMargin } : {}),
-        passes: node.shader.passes.map(pass => {
-          const kind = pass.kind ?? "fragment";
-          const src = kind === "compute" ? pass.compute! : pass.fragment!;
-          const workgroupSize = kind === "compute"
-            ? (pass.workgroupSize
-              ?? validateWgslComputePass(src, pass.inputs, undefined, `Picture shader compute pass ${pass.id}`, pass.samplers).workgroupSize)
-            : undefined;
-          return {
+        passes: node.shader.passes.map((pass, passIdx): PictureCompositorShaderPass => {
+          const passMeta = shaderValidation.passes[passIdx]!;
+          const common = {
             id: pass.id,
-            ...(kind === "compute" ? { kind: "compute" as const } : {}),
-            shader: intern(shaders, src),
-            ...(workgroupSize !== undefined ? { workgroupSize } : {}),
             inputs: pass.inputs,
             ...(pass.samplers !== undefined ? { samplers: pass.samplers } : {}),
             ...(pass.scale !== undefined ? { scale: pass.scale } : {}),
             ...(pass.outset !== undefined ? { outset: pass.outset } : {}),
             ...(pass.precision !== undefined ? { precision: pass.precision } : {}),
             ...(pass.mipmapped !== undefined ? { mipmapped: pass.mipmapped } : {}),
+          };
+          if (pass.kind === "compute") {
+            const src = pass.compute;
+            if (!shaderLayoutsBySource.has(src)) shaderLayoutsBySource.set(src, passMeta.layout);
+            return {
+              ...common,
+              kind: "compute",
+              shader: intern(shaders, src),
+              workgroupSize: passMeta.workgroupSize!,
+            };
+          }
+          const src = pass.fragment;
+          if (!shaderLayoutsBySource.has(src)) shaderLayoutsBySource.set(src, passMeta.layout);
+          return {
+            ...common,
+            shader: intern(shaders, src),
           };
         }),
         ...(node.shader.uniforms !== undefined ? { uniforms: node.shader.uniforms } : {}),
@@ -1163,7 +1181,7 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
     root: rootId,
     nodes: compositorNodes,
     shaders: shaderSources,
-    shaderLayouts: shaderSources.map((src, idx) => parseWgslParamsLayout(src, `shader-${idx}`)),
+    shaderLayouts: shaderSources.map(src => shaderLayoutsBySource.get(src) ?? null),
     evaluators: [...evaluators.keys()],
     temporal: initialTemporal,
     ...(input.quality === undefined ? {} : { quality: input.quality }),
@@ -1228,8 +1246,6 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
   return program;
 }
 
-const ARTIFACT_REF_PATTERN = /hypit-artifact:\/\/([A-Za-z][A-Za-z0-9._:-]*)/gu;
-
 /** Prune spans, fonts, entries, video sources, and artifacts to match the optimized DAG. */
 function pruneDocumentToCompositor(input: {
   readonly compositor: PictureCompositorDocument;
@@ -1261,10 +1277,12 @@ function pruneDocumentToCompositor(input: {
     if (node.kind === "video") liveVideoIds.add(node.sourceId);
   }
   const liveVideoSources = input.videoSources.filter(source => liveVideoIds.has(source.id));
-  const referencedArtifacts = new Set<string>([
-    ...[...JSON.stringify({ fonts: liveFonts, entries: liveEntries, compositor: input.compositor }).matchAll(ARTIFACT_REF_PATTERN)].map(match => match[1]!),
-    ...liveVideoSources.map(source => source.artifactId),
-  ]);
+  const referencedArtifacts = collectDocumentArtifactIds({
+    fonts: liveFonts,
+    entries: liveEntries,
+    compositor: input.compositor,
+  });
+  for (const source of liveVideoSources) referencedArtifacts.add(source.artifactId);
   const liveArtifacts = input.artifacts.filter(artifact => referencedArtifacts.has(artifact.id));
   return {
     spans: liveSpans,
@@ -1483,8 +1501,12 @@ export class PictureCompilation {
           || !sameJson(node.shader.animatedParams, previous.shader.animatedParams)
           || !sameJson(node.shader.uniformBindings, previous.shader.uniformBindings)
           || !sameJson(
-            node.shader.passes.map(p => [p.kind ?? "fragment", p.fragment ?? null, p.compute ?? null, p.workgroupSize ?? null, p.samplers ?? null, p.mipmapped ?? false]),
-            previous.shader.passes.map(p => [p.kind ?? "fragment", p.fragment ?? null, p.compute ?? null, p.workgroupSize ?? null, p.samplers ?? null, p.mipmapped ?? false]),
+            node.shader.passes.map(p => p.kind === "compute"
+              ? ["compute", null, p.compute, p.workgroupSize ?? null, p.samplers ?? null, p.mipmapped ?? false]
+              : ["fragment", p.fragment, null, null, p.samplers ?? null, p.mipmapped ?? false]),
+            previous.shader.passes.map(p => p.kind === "compute"
+              ? ["compute", null, p.compute, p.workgroupSize ?? null, p.samplers ?? null, p.mipmapped ?? false]
+              : ["fragment", p.fragment, null, null, p.samplers ?? null, p.mipmapped ?? false]),
           ))) return this.#reset(input);
       const fragment = compilePictureProgramInternal({ ...input, root: id, nodes: ownGraph(id, node) }, false);
       compiled.push({ id, node, previous, fragment });
@@ -1493,6 +1515,7 @@ export class PictureCompilation {
     for (const { id: nodeId, node, previous, fragment } of compiled) {
       const id = pictureElementId(nodeId);
       let compNode = fragment.document.compositor.nodes[id]!;
+      const priorComp = this.#rawCompositor.nodes[id];
       if (node.kind === "rgb-transfer" && compNode.kind === "rgb-transfer") {
         const local = fragment.document.transfers[0]!;
         let lut = local.lut;
@@ -1503,7 +1526,6 @@ export class PictureCompilation {
           lut = { ...lut, table: index };
         }
         const transfer = { ...local, lut };
-        const priorComp = this.#rawCompositor.nodes[id];
         const priorIndex = priorComp?.kind === "rgb-transfer" ? priorComp.transfer : -1;
         const users = this.#transferUsers.get(priorIndex);
         const reusable = users !== undefined && [...users].every(userId => {
@@ -1513,60 +1535,12 @@ export class PictureCompilation {
         let index = reusable ? priorIndex : transfers.findIndex(value => JSON.stringify(value) === JSON.stringify(transfer));
         if (reusable) { const next = [...transfers]; next[index] = transfer; transfers = next; }
         if (index < 0) { index = transfers.length; transfers = [...transfers, transfer]; }
-        compNode = {
-          ...compNode,
-          transfer: index,
-          ...(priorComp?.kind === "rgb-transfer" && priorComp.evaluate !== undefined ? { evaluate: priorComp.evaluate } : {}),
-          ...(priorComp?.kind === "rgb-transfer" && priorComp.controls !== undefined ? { controls: priorComp.controls } : {}),
-        };
+        compNode = preserveCompositorInternedHandles({ ...compNode, transfer: index }, priorComp);
         users?.delete(nodeId);
         const nextUsers = this.#transferUsers.get(index) ?? new Set<string>();
         nextUsers.add(nodeId); this.#transferUsers.set(index, nextUsers);
-      } else if (node.kind === "spatial" && compNode.kind === "spatial") {
-        const priorComp = this.#rawCompositor.nodes[id];
-        if (priorComp?.kind === "spatial") {
-          compNode = {
-            ...compNode,
-            ...(priorComp.evaluate === undefined ? {} : { evaluate: priorComp.evaluate }),
-            ...(priorComp.controls === undefined ? {} : { controls: priorComp.controls }),
-          };
-        }
-      } else if (node.kind === "blur" && compNode.kind === "blur") {
-        const priorComp = this.#rawCompositor.nodes[id];
-        if (priorComp?.kind === "blur" && priorComp.controls !== undefined) {
-          compNode = { ...compNode, controls: priorComp.controls };
-        }
-      } else if (node.kind === "border" && compNode.kind === "border") {
-        const priorComp = this.#rawCompositor.nodes[id];
-        if (priorComp?.kind === "border" && priorComp.controls !== undefined) {
-          compNode = { ...compNode, controls: priorComp.controls };
-        }
-      } else if (node.kind === "shadow" && compNode.kind === "shadow") {
-        const priorComp = this.#rawCompositor.nodes[id];
-        if (priorComp?.kind === "shadow" && priorComp.controls !== undefined) {
-          compNode = { ...compNode, controls: priorComp.controls };
-        }
-      } else if (node.kind === "dissolve" && compNode.kind === "dissolve") {
-        const priorComp = this.#rawCompositor.nodes[id];
-        if (priorComp?.kind === "dissolve" && priorComp.controls !== undefined) {
-          compNode = { ...compNode, controls: priorComp.controls };
-        }
-      } else if (node.kind === "shader" && compNode.kind === "shader") {
-        const priorComp = this.#rawCompositor.nodes[id];
-        if (priorComp?.kind === "shader") {
-          compNode = {
-            ...compNode,
-            passes: compNode.passes.map((pass, idx) => ({ ...pass, shader: priorComp.passes[idx]!.shader })),
-            ...(priorComp.evaluate === undefined ? {} : { evaluate: priorComp.evaluate }),
-            ...(priorComp.controls === undefined ? {} : { controls: priorComp.controls }),
-            ...(priorComp.sourceTime === undefined ? {} : { sourceTime: priorComp.sourceTime }),
-          };
-        }
-      } else if (node.kind === "canvas" && compNode.kind === "canvas-leaf") {
-        const priorComp = this.#rawCompositor.nodes[id];
-        if (priorComp?.kind === "canvas-leaf" && priorComp.controls !== undefined) {
-          compNode = { ...compNode, controls: priorComp.controls };
-        }
+      } else {
+        compNode = preserveCompositorInternedHandles(compNode, priorComp);
       }
       if (JSON.stringify(compNode) !== JSON.stringify(compositorNodes[id])) {
         compositorNodes = { ...compositorNodes, [id]: compNode };

@@ -533,15 +533,12 @@ function programmePresentation(
     if (opacityAnimId !== undefined && nodes[opacityAnimId]?.kind === "spatial") {
       opacityNode = opacityAnimId;
       opacityKind = "spatial";
-    } else if (pose.kind === "spatial") {
-      opacityNode = placed;
-      opacityKind = "spatial";
     } else if (compositeId !== undefined && nodes[compositeId]?.kind === "box") {
       opacityNode = compositeId;
       opacityKind = "box";
     } else {
       opacityNode = placed;
-      opacityKind = "remap";
+      opacityKind = pose.kind;
     }
     const frame = itemFrames.get(item);
     const presentItem = presentItems.get(item);
@@ -557,9 +554,6 @@ function programmePresentation(
     )) {
       continue;
     }
-    const baseOpacity = pose.kind === "spatial" && !poseHasEvaluator
-      ? (presentItem?.picture.opacity ?? 1)
-      : undefined;
     placements.push({
       item,
       position: placed,
@@ -568,7 +562,6 @@ function programmePresentation(
       fitEditable,
       baseWidth: frame?.width ?? fit.sample.width,
       baseHeight: frame?.height ?? fit.sample.height,
-      ...(baseOpacity === undefined ? {} : { baseOpacity }),
       ...(clip === undefined ? {} : { clip }),
       opacityNode,
       opacityKind,
@@ -768,15 +761,18 @@ function effectToNodeOverride(
     for (let i = 0; i < afterS.passes.length; i += 1) {
       const installedPass = installedNode.passes[i]!;
       const nextPass = afterS.passes[i]!;
-      const nextKind = nextPass.kind ?? "fragment";
-      if ((installedPass.kind ?? "fragment") !== nextKind) return undefined;
-      if (shaders[installedPass.shader] !== (nextKind === "compute" ? nextPass.compute : nextPass.fragment)) return undefined;
-      if (
-        nextKind === "compute"
-        && nextPass.workgroupSize !== undefined
-        && JSON.stringify(installedPass.workgroupSize ?? null) !== JSON.stringify(nextPass.workgroupSize)
-      ) {
-        return undefined;
+      if (nextPass.kind === "compute") {
+        if (installedPass.kind !== "compute") return undefined;
+        if (shaders[installedPass.shader] !== nextPass.compute) return undefined;
+        if (
+          nextPass.workgroupSize !== undefined
+          && JSON.stringify(installedPass.workgroupSize) !== JSON.stringify(nextPass.workgroupSize)
+        ) {
+          return undefined;
+        }
+      } else {
+        if (installedPass.kind === "compute") return undefined;
+        if (shaders[installedPass.shader] !== nextPass.fragment) return undefined;
       }
       if (JSON.stringify(installedPass.inputs) !== JSON.stringify(nextPass.inputs)) return undefined;
       if (JSON.stringify(installedPass.samplers ?? null) !== JSON.stringify(nextPass.samplers ?? null)) return undefined;

@@ -8,6 +8,7 @@ import {
   type NlePictureInput,
   type NlePictureInputs,
   type NlePictureItem,
+  type NlePictureLayer,
   type NlePictureTrack,
   type NleProject,
   type NleProjectPath,
@@ -25,7 +26,13 @@ export type NleLoweringUnit = {
   readonly value: NlePictureItemLoweringResult;
 };
 
-type Location = { readonly path: NleProjectPath; readonly composition: number; readonly track: number; readonly item: number };
+type Location = {
+  readonly path: NleProjectPath;
+  readonly composition: number;
+  readonly trackPath: NleProjectPath;
+  readonly item: number;
+  readonly inSpace3d: boolean;
+};
 const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
 const at = (project: NleProject, path: NleProjectPath): unknown => path.reduce<unknown>((value, key) =>
   value !== null && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined, project);
@@ -63,7 +70,8 @@ const itemHasCompositionPictureInput = (item: NlePictureItem): boolean => {
 };
 
 // Inputs to Picture composition selection and parent wiring. Local rendering reads the complete Item separately.
-const connection = (item: NlePictureItem) => ({
+// Items inside a `<space>` also contribute their surface geometry/opacity/blendMode directly to the enclosing `space-3d` node.
+const connection = (item: NlePictureItem, inSpace3d: boolean) => ({
   id: item.id,
   kind: item.kind,
   start: item.start,
@@ -88,6 +96,16 @@ const connection = (item: NlePictureItem) => ({
           mask: maskConnection(process.mask),
         })),
         ...(item.source === "composition" ? { composition: item.composition } : {}),
+        ...(inSpace3d
+          ? {
+              frame: item.picture.frame,
+              transform: item.picture.transform,
+              animations: item.picture.animations,
+              opacity: item.picture.opacity,
+              blendMode: item.picture.blendMode,
+              motionBlur: item.picture.motionBlur,
+            }
+          : {}),
       }),
 });
 
@@ -112,17 +130,27 @@ export class NleIncrementalLowering {
       return;
     }
     snapshot.compositions.forEach((composition, c) => {
-      composition.picture.tracks.forEach((layer, t) => {
-        if (isNlePictureStack(layer) || isNlePictureSpace(layer)) return;
-        layer.items.forEach((item, i) => {
-          this.#locations.set(item.id, {
-            path: ["compositions", String(c), "picture", "tracks", String(t), "items", String(i)],
-            composition: c,
-            track: t,
-            item: i,
-          });
+      const walkLayers = (layers: readonly NlePictureLayer[], prefix: NleProjectPath, inSpace3d: boolean) => {
+        layers.forEach((layer, idx) => {
+          const layerPath = [...prefix, String(idx)];
+          if (isNlePictureStack(layer)) {
+            walkLayers(layer.tracks, [...layerPath, "tracks"], inSpace3d);
+          } else if (isNlePictureSpace(layer)) {
+            walkLayers(layer.tracks, [...layerPath, "tracks"], true);
+          } else {
+            layer.items.forEach((item, i) => {
+              this.#locations.set(item.id, {
+                path: [...layerPath, "items", String(i)],
+                composition: c,
+                trackPath: layerPath,
+                item: i,
+                inSpace3d,
+              });
+            });
+          }
         });
-      });
+      };
+      walkLayers(composition.picture.tracks, ["compositions", String(c), "picture", "tracks"], false);
       for (const transition of composition.picture.transitions) {
         for (const reference of transition.parameterRefs ?? []) {
           const index = snapshot.parameterRecords?.findIndex(value => value.id === reference) ?? -1;
@@ -171,11 +199,6 @@ export class NleIncrementalLowering {
   }
 
   affected(next: NleProject): readonly string[] | undefined {
-    const hasContainer = (layer: import("../../types.js").NlePictureLayer) => isNlePictureStack(layer) || isNlePictureSpace(layer);
-    if (this.snapshot.compositions.some(c => c.picture.tracks.some(hasContainer))
-      || next.compositions.some(c => c.picture.tracks.some(hasContainer))) {
-      return undefined;
-    }
     const paths = nleProjectChanges(this.snapshot, next);
     if (paths === undefined) return undefined;
     const affected = new Set<string>();
@@ -188,11 +211,24 @@ export class NleIncrementalLowering {
       if (this.#transitionParameterRecords.has(key)) return undefined;
       if (path[0] === "compositions" && path[2] === "picture" && (path[3] === "signals" || path[3] === "rigs")) return undefined;
       const dependents = this.#dependents.get(key);
-      if (path[0] === "compositions" && path[2] === "picture" && path[3] === "tracks"
-        && !same(connection(before as NlePictureItem), connection(after as NlePictureItem))) return undefined;
+      const isPictureTrackItemPath = path.length >= 7
+        && path[0] === "compositions"
+        && path[2] === "picture"
+        && path[3] === "tracks"
+        && path.at(-2) === "items"
+        && path.at(-3) !== "camera";
+      if (isPictureTrackItemPath) {
+        const beforeItem = before as NlePictureItem | undefined;
+        const afterItem = after as NlePictureItem | undefined;
+        if (beforeItem === undefined || afterItem === undefined) return undefined;
+        const inSpace3d = this.#locations.get(beforeItem.id)?.inSpace3d === true;
+        if (!same(connection(beforeItem, inSpace3d), connection(afterItem, inSpace3d))) return undefined;
+      } else if (path[0] === "compositions" && path[2] === "picture" && path[3] === "tracks") {
+        // Container-level edits (stack/space transform, opacity, processes, camera shots) require full re-lower.
+        return undefined;
+      }
       if (dependents === undefined) {
-        if ((path.length === 7 && path[0] === "compositions" && path[2] === "picture" && path[3] === "tracks" && path[5] === "items")
-          || (path.length === 2 && path[0] === "parameterRecords")) continue;
+        if (isPictureTrackItemPath || (path.length === 2 && path[0] === "parameterRecords")) continue;
         return undefined;
       }
       for (const id of dependents) affected.add(id);
@@ -203,7 +239,7 @@ export class NleIncrementalLowering {
   input(next: NleProject, id: string) {
     const location = this.#locations.get(id)!;
     const composition = next.compositions[location.composition]!;
-    const track = composition.picture.tracks[location.track]! as NlePictureTrack;
+    const track = at(next, location.trackPath) as NlePictureTrack;
     return { composition, track, item: track.items[location.item]! };
   }
 
