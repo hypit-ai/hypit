@@ -290,6 +290,7 @@ export function writeVocabularyHelp(io: CliIo): void {
     "  hypit vocabulary                         every installed package with its tags and models",
     "  hypit vocabulary <package…> [--tag <tag>] the Surfaces a package declares: module, import, attributes, children, ports, example",
     "  hypit vocabulary --visual [<shape>]      the value shapes and rules a drawing Producer must emit",
+    "  hypit vocabulary --project <directory>   inspect that project instead of the current directory",
     "",
     "Read the package README the listing names before writing its elements. Add --json for a machine view.",
     "",
@@ -301,12 +302,32 @@ export async function runVocabularyCli(
   io: CliIo,
   cwd = process.cwd(),
   distributionRoot?: string,
+  resolveProjectRoot?: (projectRoot?: string) => Promise<string>,
 ): Promise<void> {
   const rest = argv.slice(1);
   if (rest.includes("--help")) { writeVocabularyHelp(io); return; }
   const json = rest.includes("--json");
-  const words = rest.filter((item) => item !== "--json" && item !== "--debug" && item !== "--verbose" && item !== "--no-color");
-  const projectRoot = await findProjectRoot({ cwd }) ?? distributionRoot ?? resolve(cwd);
+  let requestedProject: string | undefined;
+  const words: string[] = [];
+  for (let index = 0; index < rest.length; index += 1) {
+    const item = rest[index]!;
+    if (item === "--project") {
+      const value = rest[index + 1];
+      assert(value !== undefined && !value.startsWith("--"), "--project requires a directory");
+      requestedProject = value;
+      index += 1;
+    } else if (item.startsWith("--project=")) {
+      requestedProject = item.slice("--project=".length);
+      assert(requestedProject.length > 0, "--project requires a directory");
+    } else if (item === "--json" || item === "--debug" || item === "--verbose" || item === "--no-color") {
+      continue;
+    } else {
+      words.push(item);
+    }
+  }
+  const projectRoot = requestedProject !== undefined && resolveProjectRoot
+    ? await resolveProjectRoot(requestedProject)
+    : await findProjectRoot({ cwd }) ?? distributionRoot ?? resolve(cwd);
 
   if (words[0] === "--visual") {
     const shape = words[1];

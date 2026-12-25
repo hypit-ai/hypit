@@ -116,6 +116,30 @@ test("the visual schema prints every shape and refuses an unknown one", () => {
   assert.throws(() => visualSchema("sprite"), /shape must be one of/);
 });
 
+test("vocabulary accepts --project like the other CLI commands", async () => {
+  const root = await mkdtemp(join(tmpdir(), "hypit-vocabulary-project-"));
+  const project = join(root, "project");
+  const distribution = join(root, "distribution");
+  try {
+    await mkdir(project, { recursive: true });
+    await mkdir(join(distribution, "packages", "bundled"), { recursive: true });
+    await writeFile(join(distribution, "packages", "bundled", "package.json"), JSON.stringify({
+      name: "@hypit/bundled", version: "1.0.0", type: "module", description: "bundled",
+    }));
+    const output = io();
+    await runVocabularyCli(
+      ["vocabulary", "--project", project, "--json"],
+      output.io,
+      root,
+      distribution,
+      async (explicit) => resolve(explicit!),
+    );
+    assert.equal(JSON.parse(output.text()).projectRoot, project);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("the command prints human and JSON views", async () => {
   const human = io();
   await runVocabularyCli(["vocabulary", "@hypit/media-operations", "--tag", "StillVideo"], human.io, repositoryRoot);
