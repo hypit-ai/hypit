@@ -491,11 +491,15 @@ function readTimeMapping(value: XmlElement, optional: readonly string[] = []): N
     ...(posterizeAttr === undefined ? {} : { posterize: positiveRate(posterizeAttr, "time posterize") }),
     pieces: value.children.map((piece, index): TemporalMapPiece => {
     if (piece.name === "linear") {
-      attributes(piece, ["target-start", "target-end", "source-start", "rate"], ["wrap-start", "wrap-end"]);
+      attributes(piece, ["target-start", "target-end", "source-start", "rate"], ["wrap-start", "wrap-end", "hold-side"]);
       assertChildren(piece, []);
       const wrapStart = optionalAttr(piece, "wrap-start");
       const wrapEnd = optionalAttr(piece, "wrap-end");
       if ((wrapStart === undefined) !== (wrapEnd === undefined)) fail(`<linear> requires both wrap attributes.`);
+      const holdSideAttr = optionalAttr(piece, "hold-side");
+      if (holdSideAttr !== undefined && holdSideAttr !== "before" && holdSideAttr !== "after") {
+        fail(`<linear> hold-side ${holdSideAttr} is invalid.`);
+      }
       return {
         target: {
           start: time(attr(piece, "target-start"), `time piece ${index} target-start`),
@@ -507,6 +511,7 @@ function readTimeMapping(value: XmlElement, optional: readonly string[] = []): N
           start: time(wrapStart, `time piece ${index} wrap-start`),
           end: time(wrapEnd!, `time piece ${index} wrap-end`),
         } }),
+        ...(holdSideAttr === undefined ? {} : { holdSide: holdSideAttr }),
       };
     }
     attributes(piece, [
@@ -1366,6 +1371,9 @@ function readPictureAppearance(value: XmlElement): NlePictureAppearance {
   const motionBlur = optionalChild(value, "motion-blur");
   const opacity = optionalAttr(value, "opacity");
   const blendMode = optionalAttr(value, "blend-mode");
+  if (blendMode !== undefined && !nlePictureBlendModes.includes(blendMode as NlePictureBlendMode)) {
+    fail(`<${value.name}> blend-mode ${blendMode} is invalid.`);
+  }
   const animations = readPictureAnimations(value);
   const processes = value.children.filter(child => child.name === "process").map(readPictureProcess);
   return {
@@ -1373,7 +1381,7 @@ function readPictureAppearance(value: XmlElement): NlePictureAppearance {
     ...(transform === undefined ? {} : { transform }),
     ...(motionBlur === undefined ? {} : { motionBlur: readMotionBlur(motionBlur) }),
     ...(opacity === undefined ? {} : { opacity: numberAttr(value, "opacity") }),
-    ...(blendMode === undefined ? {} : { blendMode: blendMode as NonNullable<NlePictureAppearance["blendMode"]> }),
+    ...(blendMode === undefined ? {} : { blendMode: blendMode as NlePictureBlendMode }),
     ...(animations === undefined ? {} : { animations }),
     ...(processes.length === 0 ? {} : { processes }),
   };
@@ -1987,7 +1995,8 @@ function timeMapping(value: NleTimeMapping, depth: number, name: string, control
       result += `${indent}  <linear${a("target-start", exact(piece.target.start))}${a("target-end", exact(piece.target.end))}`
         + `${a("source-start", exact(piece.sourceAtStart))}${a("rate", `${piece.rate.numerator}/${piece.rate.denominator}`)}`
         + `${a("wrap-start", piece.wrap === undefined ? undefined : exact(piece.wrap.start))}`
-        + `${a("wrap-end", piece.wrap === undefined ? undefined : exact(piece.wrap.end))} />\n`;
+        + `${a("wrap-end", piece.wrap === undefined ? undefined : exact(piece.wrap.end))}`
+        + `${a("hold-side", piece.holdSide)} />\n`;
     } else {
       result += `${indent}  <cubic${a("target-start", exact(piece.target.start))}${a("target-end", exact(piece.target.end))}`
         + `${a("source-start", exact(piece.sourceAtStart))}${a("source-control-1", exact(piece.sourceControl1))}`

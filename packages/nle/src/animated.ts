@@ -1970,9 +1970,12 @@ export function bakeCompiledNleNumberTrack(
       }
     }
   }
+  const preserveBounds = compiled.loop === "offset" || compiled.loop === "continue";
   return {
     type: "number",
     ...(compiled.loop === undefined ? {} : { loop: compiled.loop }),
+    ...(preserveBounds && compiled.min !== undefined ? { min: compiled.min } : {}),
+    ...(preserveBounds && compiled.max !== undefined ? { max: compiled.max } : {}),
     keyframes: out,
   };
 }

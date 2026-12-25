@@ -429,7 +429,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       } else {
         const probe = await fetchRange(url, pos, Math.min(fileSize - 1, pos + 15), signal);
         headerBytes = probe.bytes;
-        headerOffset = 0;
+        headerOffset = probe.isFull ? pos : 0;
       }
       if (headerBytes.byteLength - headerOffset < 8) break;
       const view = new DataView(headerBytes.buffer, headerBytes.byteOffset + headerOffset, headerBytes.byteLength - headerOffset);
@@ -451,7 +451,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           return { moovBytes: first.bytes.subarray(contentStart, contentEnd), fileSize, fullBuffer: null, initialBytes: first.bytes };
         }
         const fetched = await fetchRange(url, contentStart, contentEnd - 1, signal);
-        return { moovBytes: fetched.bytes, fileSize, fullBuffer: null, initialBytes: first.bytes };
+        const moovBytes = fetched.isFull ? fetched.bytes.subarray(contentStart, contentEnd) : fetched.bytes;
+        return { moovBytes, fileSize, fullBuffer: fetched.isFull ? fetched.bytes : null, initialBytes: first.bytes };
       }
       pos += size;
     }
@@ -610,7 +611,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       } else {
         const probe = await fetchRange(input.url, pos, Math.min(input.fileSize - 1, pos + 15), input.signal);
         headerBytes = probe.bytes;
-        headerOffset = 0;
+        headerOffset = probe.isFull ? pos : 0;
       }
       if (headerBytes.byteLength - headerOffset < 8) break;
       const view = new DataView(headerBytes.buffer, headerBytes.byteOffset + headerOffset, headerBytes.byteLength - headerOffset);
@@ -632,7 +633,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           parseMoof(pos, input.initialBytes.subarray(contentStart, contentEnd));
         } else {
           const fetched = await fetchRange(input.url, contentStart, contentEnd - 1, input.signal);
-          parseMoof(pos, fetched.bytes);
+          parseMoof(pos, fetched.isFull ? fetched.bytes.subarray(contentStart, contentEnd) : fetched.bytes);
         }
       }
       pos += size;

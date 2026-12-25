@@ -362,7 +362,6 @@ export function collectFrameTemporalFootprint(input: {
   const activeCanvasIds = new Set<string>();
   const dagUseCounts = new Map<string, number>();
   const queryDedup = new Set<string>();
-  const visited = new Set<string>();
 
   const recordQuery = (q: VideoTemporalQuery): void => {
     const hostKey = q.instant.shutterHost?.key ?? "";
@@ -377,6 +376,9 @@ export function collectFrameTemporalFootprint(input: {
     list.push(q);
   };
 
+  const visitedCounted = new Set<string>();
+  const visitedUncounted = new Set<string>();
+
   const walk = (nodeId: string, instant: SampleInstant, countUse = true): void => {
     const df = activeDiscreteFrameForInstant(instant, maxProgFrame);
     const node = nodes[nodeId];
@@ -384,9 +386,13 @@ export function collectFrameTemporalFootprint(input: {
     const visitKey = `${nodeId}|${instant.key}|${instant.shutterHost?.key ?? ""}`;
     if (countUse) {
       dagUseCounts.set(visitKey, (dagUseCounts.get(visitKey) ?? 0) + 1);
+      if (visitedCounted.has(visitKey)) return;
+      visitedCounted.add(visitKey);
+      visitedUncounted.add(visitKey);
+    } else {
+      if (visitedUncounted.has(visitKey)) return;
+      visitedUncounted.add(visitKey);
     }
-    if (visited.has(visitKey)) return;
-    visited.add(visitKey);
 
     if (node.kind === "image") {
       activeImageIds.add(nodeId);
@@ -505,7 +511,7 @@ export function collectFrameTemporalFootprint(input: {
           : Math.max(clipOriginPf, targetPf - prerollFrames);
         const startPf = Math.max(clipOriginPf, Math.min(targetPf, rawStart));
         for (let pf = startPf; pf <= targetPf; pf += 1) {
-          walkShaderAtInstant(makeSampleInstant(rational(BigInt(pf)), clock));
+          walkShaderAtInstant(pf === targetPf ? effInstant : makeSampleInstant(rational(BigInt(pf)), clock));
         }
       } else {
         walkShaderAtInstant(instant);

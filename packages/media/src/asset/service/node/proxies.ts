@@ -166,10 +166,7 @@ export class NodeProjectMediaProxies implements ProjectMediaProxies {
     const picture = source.interpretation.picture;
     if (picture === undefined || picture.kind !== "signal") return undefined;
     if (!mediaProxySupported(source.interpretation)) {
-      if (picture.interpretation.picture.alphaMode !== "opaque") {
-        return "Accepted Media carries alpha; an opaque proxy would change the picture.";
-      }
-      return "Accepted Media color or bit depth is outside 8-bit BT.709 SDR; a proxy would alter its picture.";
+      return "Accepted Media carries alpha; an opaque proxy would change the picture.";
     }
     if (compareExactTemporalValues(picture.presentationStart, exactTemporalZero()) !== 0) {
       return "Accepted Media does not start at its own clock origin; a re-encoded proxy would shift its frames.";

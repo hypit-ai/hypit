@@ -80,6 +80,7 @@ export async function openStaged(
         ffmpegPath: options.ffmpegPath ?? "ffmpeg",
         ...(options.ffprobePath === undefined ? {} : { ffprobePath: options.ffprobePath }),
         ...(options.remuxCacheRoot === undefined ? {} : { cacheDir: options.remuxCacheRoot }),
+        ...(options.allowHevcDirect === undefined ? {} : { allowHevcDirect: options.allowHevcDirect }),
         signal,
       },
     );

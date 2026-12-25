@@ -97,6 +97,7 @@ import {
   lowerNamedPictureInputs,
   pictureAdjust,
   pictureAdjustRun,
+  pictureProcessContext,
   pictureProcessNode,
 } from "./lower-processes.js";
 import {
@@ -244,7 +245,13 @@ function createTransitionChainBuilder(input: {
       assert(extraInputs[name] === undefined, `NLE Transition ${value.id} input "${name}" collides between pictureInputs and mediaInputs.`);
     }
     const allInputs = { ...extraInputs, ...loweredPictureInputs, ...inputs };
-    const animParams = "shader" in effect ? effect.shader.animatedParams : "canvas" in effect ? effect.animatedParams : undefined;
+    const animParams = "dissolve" in effect
+      ? effect.dissolve.animatedParams
+      : "shader" in effect
+        ? effect.shader.animatedParams
+        : "canvas" in effect
+          ? effect.animatedParams
+          : undefined;
     const controlMappings = linearControlMappings(value.id, mergeAnimatedControlNames(effect.controls, animParams), start, transitionDomain.duration);
     pictureNodes[applied] = "dissolve" in effect
       ? {
@@ -1019,28 +1026,14 @@ function lowerPictureComposition(
       const stackScope: ProcessScope = { id: layer.id, start: exactTemporalZero(), duration };
       for (const process of layer.processes ?? []) {
         if (!process.enabled) continue;
-        const resolvedProc = resolveNleProcess(project, process);
-        const resources = resolveAssetResources(resolvedProc.assets, host);
-        const declaredPorts = host.pictureInputPorts("pictureProcess", resolvedProc.operator, `Stack ${layer.id} Process ${resolvedProc.id}`);
-        const pictureInputsInfo = describePictureInputs(project, resolvedProc.pictureInputs, declaredPorts, host, composition.picture.canvas);
-        const activeRange = resolvedProc.activeRange;
-        const procScope: ProcessScope = activeRange === undefined
-          ? stackScope
-          : {
-              id: layer.id,
-              start: activeRange.start,
-              duration: subtractExactTemporalValues(activeRange.end, activeRange.start),
-            };
-        const compiledAnimations = compileAnimationMap(resolvedProc.animations, procScope.duration, animContext);
-        const procCtx: ProcessContext = {
-          scope: procScope,
-          parameters: resolvedProc.parameters,
-          ...(resolvedProc.animations === undefined ? {} : { animations: resolvedProc.animations }),
-          ...(compiledAnimations === undefined ? {} : { compiledAnimations }),
-          ...(resources === undefined ? {} : { resources }),
-          ...(pictureInputsInfo === undefined ? {} : { pictureInputs: pictureInputsInfo }),
-          controlDuration: nleProcessControlDuration(resolvedProc.controlTime, procScope.duration),
-        };
+        const { resolved: resolvedProc, declaredPorts, context: procCtx } = pictureProcessContext(
+          project,
+          process,
+          stackScope,
+          host,
+          composition.picture.canvas,
+          animContext,
+        );
         stackRoot = pictureProcessNode(
           pictureNodes, occurrences, stackRoot, resolvedProc, procCtx, declaredPorts, compositionEnv, domain, pictureDomain, undefined, wholeRange,
           effectNode => placements.set(effectNode, { kind: "process", item: layer.id, process: process.id }),

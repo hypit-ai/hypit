@@ -84,6 +84,7 @@ export function compositorContentChildIds(node: PictureCompositorNode | undefine
     case "alpha-mix": return node.content === undefined ? [node.effect] : [node.content, node.effect];
     case "shader":
     case "space-3d": return Object.values(node.inputs);
+    case "canvas-leaf": return node.inputs === undefined ? [] : Object.values(node.inputs);
     default: return [];
   }
 }
@@ -135,19 +136,35 @@ export function analyzeCompositorColorSpaces(
 ): Readonly<Record<string, WorkingColorSpace>> {
   const rootSpace: WorkingColorSpace = compositor.workingSpace?.colorSpace === "linear-srgb" ? "linear-srgb" : "srgb";
   const spaces: Record<string, WorkingColorSpace> = Object.create(null);
-  const visit = (id: string, space: WorkingColorSpace): void => {
-    if (!id || spaces[id] !== undefined) return;
+  const contentSpaces: Record<string, WorkingColorSpace> = Object.create(null);
+  const visit = (id: string, space: WorkingColorSpace, isContentEdge: boolean): void => {
+    if (!id) return;
     const node = compositor.nodes[id];
     if (node === undefined) return;
+    const effectiveSpace: WorkingColorSpace = node.kind === "color-space-convert"
+      ? (node.direction === "srgb-to-linear" ? "linear-srgb" : "srgb")
+      : space;
+    if (isContentEdge) {
+      const priorContent = contentSpaces[id];
+      if (priorContent !== undefined && priorContent !== effectiveSpace) {
+        throw new Error(
+          `Compositor node "${id}" is consumed in conflicting working color spaces ("${priorContent}" vs "${effectiveSpace}").`,
+        );
+      }
+      contentSpaces[id] = effectiveSpace;
+    }
+    if (spaces[id] !== undefined) return;
+    spaces[id] = effectiveSpace;
     if (node.kind === "color-space-convert") {
-      spaces[id] = node.direction === "srgb-to-linear" ? "linear-srgb" : "srgb";
-      visit(node.input, node.direction === "srgb-to-linear" ? "srgb" : "linear-srgb");
+      visit(node.input, node.direction === "srgb-to-linear" ? "srgb" : "linear-srgb", true);
       return;
     }
-    spaces[id] = space;
-    for (const cid of compositorChildIds(node)) visit(cid, space);
+    const contentSet = new Set(compositorContentChildIds(node));
+    for (const cid of compositorChildIds(node)) {
+      visit(cid, effectiveSpace, isContentEdge && contentSet.has(cid));
+    }
   };
-  visit(compositor.root, rootSpace);
+  visit(compositor.root, rootSpace, true);
   return spaces;
 }
 
@@ -879,6 +896,7 @@ export function analyzeCompositorVideoTemporalBudgets(
 ): Readonly<Record<string, PictureVideoTemporalBudget>> | undefined {
   if (videoSources === undefined || videoSources.length === 0) return undefined;
   const maxSpanBySource = new Map<string, number>();
+  const maxAccByNode = new Map<string, number>();
   const visiting = new Set<string>();
   const walk = (id: string, accSpan: number): void => {
     const node = compositor.nodes[id];
@@ -888,9 +906,11 @@ export function analyzeCompositorVideoTemporalBudgets(
       if (accSpan > prev) maxSpanBySource.set(node.sourceId, accSpan);
       return;
     }
-    const visitKey = `${id}@${accSpan}`;
-    if (visiting.has(visitKey)) return;
-    visiting.add(visitKey);
+    const best = maxAccByNode.get(id);
+    if (best !== undefined && accSpan <= best) return;
+    if (visiting.has(id)) return;
+    maxAccByNode.set(id, accSpan);
+    visiting.add(id);
     if (node.kind === "temporal") {
       const radius = temporalOperatorFrameRadius(node, frameRate);
       walk(node.input, accSpan + radius.back + radius.fwd);
@@ -903,7 +923,7 @@ export function analyzeCompositorVideoTemporalBudgets(
     } else {
       for (const cid of compositorChildIds(node)) walk(cid, accSpan);
     }
-    visiting.delete(visitKey);
+    visiting.delete(id);
   };
   walk(compositor.root, 0);
 

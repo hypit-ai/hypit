@@ -142,6 +142,7 @@ export type FrameRenderer = {
     policy?: CompositorPolicy | null,
     presentToScreen?: boolean,
     packOutput?: PackOutputRequest | null,
+    precomputedDagUseCounts?: ReadonlyMap<string, number> | null,
   ): Promise<RenderFrameResult>;
 };
 
@@ -208,6 +209,7 @@ export function createFrameRenderer(
     policy: CompositorPolicy | null = null,
     presentToScreen = true,
     packOutput: PackOutputRequest | null = null,
+    precomputedDagUseCounts: ReadonlyMap<string, number> | null = null,
   ): Promise<RenderFrameResult> {
     gpu.assertAlive("renderFrame-enter");
     const state = host.getState();
@@ -231,12 +233,12 @@ export function createFrameRenderer(
       }
       return sig;
     };
-    const rootSpace: WorkingColorSpace = (state.document.workingSpace?.colorSpace ?? installed.workingSpace?.colorSpace) === "linear-srgb"
+    const rootSpace: WorkingColorSpace = installed.workingSpace?.colorSpace === "linear-srgb"
       ? "linear-srgb"
       : "srgb";
     const rootIsLinear = rootSpace === "linear-srgb";
     const rootDisplayTransformName = rootIsLinear
-      ? (state.document.workingSpace?.displayTransform ?? installed.workingSpace?.displayTransform ?? "standard")
+      ? (installed.workingSpace?.displayTransform ?? "standard")
       : "standard";
     const rootDisplayTransform = rootDisplayTransformName === "filmic" ? 1 : rootDisplayTransformName === "agx" ? 2 : 0;
     const rootDitherStep8 = rootIsLinear ? 1 / 255 : 0;
@@ -270,7 +272,7 @@ export function createFrameRenderer(
     let subframeInvariantCache: Map<string, { readonly surf: CompositorSurface } | null> | null = null;
     const evalCache = new Map<string, unknown>();
     const supportCache = new Map<string, PictureRect>();
-    let dagUseCountsMap: Map<string, number> | null = null;
+    let dagUseCountsMap: ReadonlyMap<string, number> | null = precomputedDagUseCounts;
     const dagSurfaceCache = new Map<string, DagCacheEntry>();
     const sequentialFrameResults = new Map<string, { readonly nodeId: string; readonly surf: CompositorSurface | null }>();
     const deferredSequentialReleases: CompositorSurface[] = [];
@@ -1902,10 +1904,11 @@ export function createFrameRenderer(
         });
         if (outputRegion.width <= 0 || outputRegion.height <= 0) return null;
 
-        const qFull = quantizeRegion(outputRegion, density);
+        const evalDensity = hasFeedback ? rootDensity : density;
+        const qFull = quantizeRegion(outputRegion, evalDensity);
         const qWork = workRegion === outputRegion || rectsApproxEqual(workRegion, outputRegion)
           ? qFull
-          : quantizeRegion(workRegion, density);
+          : quantizeRegion(workRegion, evalDensity);
         const nodeFmt = surfaceFormatFor(nodeId);
         const frameDurationSec = state.frameRate.denominator / Math.max(1, state.frameRate.numerator);
 
@@ -2025,7 +2028,7 @@ export function createFrameRenderer(
               const space3dId = childId !== undefined ? findSpace3dNodeId(childId, stepInst) : null;
               depthSpaceByAovName.set(aovName, space3dId);
               if (space3dId !== null) {
-                const dKey = depthNodeKey(space3dId, stepInst, density);
+                const dKey = depthNodeKey(space3dId, stepInst, evalDensity);
                 if (!registeredDepthKeys.has(space3dId) && !requestedDepthNodes.has(dKey)) {
                   requestedDepthNodes.set(dKey, null);
                   registeredDepthKeys.set(space3dId, dKey);
@@ -2048,7 +2051,7 @@ export function createFrameRenderer(
                 }
                 surf.contentToken = `empty:${qWork.width}x${qWork.height}`;
               } else {
-                surf = await acquireInputSurfaceOrHandoff(childId, qWork, inputFmt, density, stepInst, needOwned, needsMip);
+                surf = await acquireInputSurfaceOrHandoff(childId, qWork, inputFmt, evalDensity, stepInst, needOwned, needsMip);
               }
               inputTokenParts.push(`${inputName}=${surf.contentToken}`);
               buffers.set(inputName, surf);
@@ -2071,7 +2074,7 @@ export function createFrameRenderer(
                     }
                     surf.contentToken = `empty:${qWork.width}x${qWork.height}`;
                   } else {
-                    surf = await acquireInputSurfaceOrHandoff(tap.childId, qWork, tapFmt, density, tap.tapInst, true, needsMip);
+                    surf = await acquireInputSurfaceOrHandoff(tap.childId, qWork, tapFmt, evalDensity, tap.tapInst, true, needsMip);
                   }
                   inputTokenParts.push(`${tap.name}=${surf.contentToken}`);
                   buffers.set(tap.name, surf);
@@ -2557,8 +2560,7 @@ export function createFrameRenderer(
         const clipOriginPf = resolveSpanOriginProgFrame(state.document.spans[nodeId], targetPf);
         const prerollFrames = shaderFeedbackPrerollFrames(feedbackSpec, state.frameRate);
         const fbOverrideSig = getSubtreeOverrideSig(nodeId);
-        const densityKey = Math.round(density * 1000);
-        const historyKey = `${compInstanceSeq}|${qWork.width}x${qWork.height}|${qWork.region.x.toFixed(2)},${qWork.region.y.toFixed(2)},${qWork.region.width.toFixed(2)},${qWork.region.height.toFixed(2)}|${densityKey}|${fbOverrideSig}`;
+        const historyKey = `${compInstanceSeq}|${qWork.width}x${qWork.height}|${qWork.region.x.toFixed(2)},${qWork.region.y.toFixed(2)},${qWork.region.width.toFixed(2)},${qWork.region.height.toFixed(2)}|${rootDensityKey}|${fbOverrideSig}`;
         const passById = new Map(node.passes.map(p => [p.id, p] as const));
         const bufferSpecs: FeedbackBufferSpec[] = Object.entries(feedbackSpec.buffers).map(([bufName, bufSpec]) => {
           const srcPass = passById.get(bufSpec.source);
@@ -2590,9 +2592,9 @@ export function createFrameRenderer(
           let resultSurf: CompositorSurface | null = null;
           for (let stepPf = plan.startPf; stepPf <= targetPf; stepPf += 1) {
             signal?.throwIfAborted();
-            const stepInst = makeSampleInstant(rational(BigInt(stepPf)), clock);
-            const readableFb = shaderFeedback.getReadableSurfaces(nodeId, qWork.region);
             const isTarget = stepPf === targetPf;
+            const stepInst = isTarget ? effInst : makeSampleInstant(rational(BigInt(stepPf)), clock);
+            const readableFb = shaderFeedback.getReadableSurfaces(nodeId, qWork.region);
             const out = await runShaderStep(stepInst, stepPf, isTarget, clipOriginPf, readableFb);
             if (isTarget) {
               resultSurf = out;
@@ -3306,7 +3308,7 @@ export function createFrameRenderer(
                   gpu.clearTarget(presentT, bgRgba);
                   gpu.drawQuad(presentT, canvasRegion, pixelW, pixelH, rootSurf.view!, canvasRegion, mat4Identity(), 1, null, 0);
                 }
-                await gpu.presentTextureViaReadback(presentSurf.tex as GpuTexture, pixelW, pixelH, alpha === "straight", signal);
+                await gpu.presentTextureViaReadback(presentSurf.tex as GpuTexture, pixelW, pixelH, effectiveAlpha === "straight", signal);
               } finally {
                 gpu.releaseSurface(presentSurf);
               }

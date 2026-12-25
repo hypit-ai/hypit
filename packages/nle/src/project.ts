@@ -162,13 +162,20 @@ function assertPieceShape(value: unknown, label: string): asserts value is Tempo
   record(value, label);
   const affine = Object.hasOwn(value, "rate");
   onlyKeys(value, affine
-    ? ["target", "sourceAtStart", "rate", "wrap"]
+    ? ["target", "sourceAtStart", "rate", "wrap", "holdSide"]
     : ["target", "sourceAtStart", "sourceControl1", "sourceControl2", "sourceAtEnd"], label);
   assertRangeShape(value.target, `${label}.target`);
   assertTimeShape(value.sourceAtStart, `${label}.sourceAtStart`);
   if (affine) {
     assertRateShape(value.rate, `${label}.rate`);
     if (value.wrap !== undefined) assertRangeShape(value.wrap, `${label}.wrap`);
+    if (value.holdSide !== undefined) {
+      assert(
+        (value.holdSide === "before" || value.holdSide === "after")
+          && (value.rate as { readonly numerator: number }).numerator === 0,
+        `${label}.holdSide requires rate numerator 0 and must be "before" or "after".`,
+      );
+    }
   } else {
     assertTimeShape(value.sourceControl1, `${label}.sourceControl1`);
     assertTimeShape(value.sourceControl2, `${label}.sourceControl2`);

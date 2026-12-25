@@ -502,7 +502,7 @@ async function prepareCompositionGraph(input: NleCompilationInput, outputs: NleC
           catch { return previous.resolver.resolveAsset(reference); }
         },
       };
-      const lowering = previous.lowering.update(project, affected, resolver);
+      const lowering = previous.lowering.update(project, affected, mergedResolver);
       input.signal?.throwIfAborted();
       if (lowering !== undefined && files.isCurrent()) {
         input.cache!.preparations.delete(key);
@@ -696,8 +696,9 @@ export async function prepareNleCompilation(input: NleCompilationInput): Promise
       if (input.pictureDemand !== undefined) throw new Error("Finite Picture demand is consumed through compilePicture.");
       const span = pictureRangeFrameSpan(program, output.frameRate, output.range);
       const frame = span.startFrame;
+      const supportFrames = expandTemporalSupportFrames(program, output.frameRate, [frame]);
       return {
-        program: compilePicture(program, { ...output, frames: [frame] }, input.cache?.picture),
+        program: compilePicture(program, { ...output, frames: supportFrames }, input.cache?.picture),
         frames: [frame],
         picture: { alpha: "opaque", matte: output.canvas.background },
       };

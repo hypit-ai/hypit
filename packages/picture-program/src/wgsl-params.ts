@@ -23,7 +23,7 @@ export type WgslParamsLayout = {
 const WGSL_TIME_UNIFORM_RE = /\bb\.(?:u_time|u_frame|u_source_time|u_source_velocity|u_spatial_velocity)\b/u;
 const WGSL_SPATIAL_VELOCITY_RE = /\bb\.u_spatial_velocity\b/u;
 const WGSL_PARAMS_STRUCT_RE = /\bstruct\s+Params\s*\{([\s\S]*?)\}/u;
-const WGSL_FRAGMENT_MAIN_RE = /@fragment\s+(?:@[A-Za-z_][A-Za-z0-9_]*(?:\s*\([^)]*\))?\s*)*fn\s+main\s*\(/u;
+const WGSL_FRAGMENT_MAIN_RE = /((?:@[A-Za-z_][A-Za-z0-9_]*(?:\s*\([^)]*\))?\s*)+)fn\s+main\s*\(/u;
 const WGSL_COMPUTE_MAIN_RE = /((?:@[A-Za-z_][A-Za-z0-9_]*(?:\s*\([^)]*\))?\s*)+)fn\s+main\s*\(/u;
 const WGSL_WORKGROUP_SIZE_RE = /@workgroup_size\s*\(\s*([^)]+)\s*\)/u;
 const WGSL_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/u;
@@ -291,7 +291,8 @@ export function validateWgslFragmentPass(
   if (/@(?:vertex|compute)\b/u.test(stripped)) {
     throw createFatalGpuRenderError(`${label} fragment pass cannot declare @vertex or @compute entry points.`);
   }
-  if (!WGSL_FRAGMENT_MAIN_RE.test(stripped)) {
+  const fragMatch = WGSL_FRAGMENT_MAIN_RE.exec(stripped);
+  if (fragMatch === null || !/@fragment\b/u.test(fragMatch[1]!)) {
     throw createFatalGpuRenderError(`${label} requires a WGSL @fragment fn main(...) entry point.`);
   }
   const structCollision = WGSL_RESERVED_HEADER_STRUCT_RE.exec(stripped);
@@ -364,7 +365,7 @@ export type WgslComputePassValidation = {
 
 function parseWgslWorkgroupInt(token: string, label: string): number {
   const cleaned = token.trim().replace(/[iu]$/u, "");
-  if (!/^[1-9]\d*$/u.test(cleaned)) {
+  if (!/^(?:[1-9]\d*|0[xX][0-9a-fA-F]+)$/u.test(cleaned)) {
     throw createFatalGpuRenderError(`${label} @workgroup_size component "${token.trim()}" must be a positive integer literal.`);
   }
   const value = Number(cleaned);

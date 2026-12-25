@@ -41,6 +41,7 @@ export type PictureCompositorHandle = {
       readonly background?: string;
       readonly readbackSlot: 0 | 1;
     } | null,
+    dagUseCounts?: ReadonlyMap<string, number> | null,
   ): Promise<unknown>;
   readPackedSlot?(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;
   discardPackedSlot?(slotIndex: 0 | 1): void;
@@ -79,6 +80,7 @@ export type DisplaySurface = {
   readonly getEpoch: () => number;
   readonly getState: () => DisplaySurfaceState;
   readonly getError: () => string | null;
+  readonly getMode: () => DisplaySurfaceMode;
   readonly setMode: (mode: DisplaySurfaceMode) => void;
   readonly getEffectiveDensity: (requestedDensity: number) => number;
   readonly getPresentationCanvas: () => OffscreenCanvas;
@@ -284,6 +286,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     getEpoch: () => epoch,
     getState: () => deviceState,
     getError: () => lastError,
+    getMode: () => mode,
     setMode,
     getEffectiveDensity: (requestedDensity: number) => Math.max(MIN_RENDER_DENSITY, Math.min(MAX_RENDER_DENSITY, requestedDensity)),
     getPresentationCanvas: () => presentation,

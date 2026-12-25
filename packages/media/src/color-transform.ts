@@ -222,6 +222,18 @@ export function transformPictureColorToSdrBt709(
   let bg = m[1][0] * lr + m[1][1] * lg + m[1][2] * lb;
   let bb = m[2][0] * lr + m[2][1] * lg + m[2][2] * lb;
 
+  const y0 = Math.max(0, 0.2126 * br + 0.7152 * bg + 0.0722 * bb);
+  const minC = Math.min(br, bg, bb);
+  if (minC < 0 && y0 > 1e-6) {
+    const s = y0 / (y0 - minC);
+    br = y0 + (br - y0) * s;
+    bg = y0 + (bg - y0) * s;
+    bb = y0 + (bb - y0) * s;
+  }
+  br = Math.max(0, br);
+  bg = Math.max(0, bg);
+  bb = Math.max(0, bb);
+
   const y = Math.max(0, 0.2126 * br + 0.7152 * bg + 0.0722 * bb);
   if (pictureTransferNeedsToneMap(transfer)) {
     const knee = 0.75;
@@ -235,15 +247,8 @@ export function transformPictureColorToSdrBt709(
     }
   }
 
-  // Soft gamut compression toward luminance so wide-gamut primaries never hue-shift under hard clipping.
+  // Soft upper-gamut compression toward luminance so wide-gamut primaries never hue-shift under hard clipping.
   const yAfter = clamp01(0.2126 * br + 0.7152 * bg + 0.0722 * bb);
-  const minC = Math.min(br, bg, bb);
-  if (minC < 0 && yAfter > 1e-6) {
-    const s = yAfter / (yAfter - minC);
-    br = yAfter + (br - yAfter) * s;
-    bg = yAfter + (bg - yAfter) * s;
-    bb = yAfter + (bb - yAfter) * s;
-  }
   const maxC = Math.max(br, bg, bb);
   if (maxC > 1.0 && maxC > yAfter + 1e-6) {
     const s = (1.0 - yAfter) / (maxC - yAfter);
@@ -394,11 +399,6 @@ fn cstApply(rgb: vec3<f32>, transferId: i32, gamutMat: mat3x3<f32>) -> vec3<f32>
     b = b * (yOut / y);
   }
   let yAfter = clamp(dot(b, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-  let minC = min(b.r, min(b.g, b.b));
-  if (minC < 0.0 && yAfter > 1e-6) {
-    let s = yAfter / (yAfter - minC);
-    b = vec3<f32>(yAfter) + (b - vec3<f32>(yAfter)) * s;
-  }
   let maxC = max(b.r, max(b.g, b.b));
   if (maxC > 1.0 && maxC > yAfter + 1e-6) {
     let s = (1.0 - yAfter) / (maxC - yAfter);

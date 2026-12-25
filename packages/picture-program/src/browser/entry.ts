@@ -76,6 +76,7 @@ type WorkerVisualRuntime = RuntimeVisualEntry & {
   canvasContextKind?: string;
   sourceTime?: number;
   controls?: Readonly<Record<string, number>>;
+  animatedParams?: Readonly<Record<string, import("../gpu-compositor.js").PictureAnimatedTrack>>;
 };
 
 type WorkerVideoEntry = RuntimeVideoEntry;
@@ -522,17 +523,22 @@ function createPictureRuntime(input: {
       }
     };
     try {
+      const compNode = state.document.compositor.nodes[entry.id];
+      const leafMeta = compNode?.kind === "canvas-leaf" ? compNode : undefined;
       const normalizedOutset = Object.freeze({
-        top: Math.max(0, Math.ceil(entry.outset?.top ?? 0)),
-        right: Math.max(0, Math.ceil(entry.outset?.right ?? 0)),
-        bottom: Math.max(0, Math.ceil(entry.outset?.bottom ?? 0)),
-        left: Math.max(0, Math.ceil(entry.outset?.left ?? 0)),
+        top: Math.max(0, Math.ceil(leafMeta?.outset?.top ?? 0)),
+        right: Math.max(0, Math.ceil(leafMeta?.outset?.right ?? 0)),
+        bottom: Math.max(0, Math.ceil(leafMeta?.outset?.bottom ?? 0)),
+        left: Math.max(0, Math.ceil(leafMeta?.outset?.left ?? 0)),
       });
-      const initW = Math.max(1, Math.round((entry.reference?.width ?? state.canvas.width) + normalizedOutset.left + normalizedOutset.right));
-      const initH = Math.max(1, Math.round((entry.reference?.height ?? state.canvas.height) + normalizedOutset.top + normalizedOutset.bottom));
+      const initW = Math.max(1, Math.round((leafMeta?.reference.width ?? state.canvas.width) + normalizedOutset.left + normalizedOutset.right));
+      const initH = Math.max(1, Math.round((leafMeta?.reference.height ?? state.canvas.height) + normalizedOutset.top + normalizedOutset.bottom));
       const canvas = new OffscreenCanvas(initW, initH);
       const runtime: WorkerVisualRuntime = {
         ...entry,
+        ...(leafMeta?.controls === undefined ? {} : { controls: leafMeta.controls }),
+        ...(leafMeta?.animatedParams === undefined ? {} : { animatedParams: leafMeta.animatedParams }),
+        ...(leafMeta?.temporal === undefined ? {} : { temporal: leafMeta.temporal }),
         outset: normalizedOutset,
         canvas,
         dispose,
@@ -594,7 +600,7 @@ function createPictureRuntime(input: {
           return u === undefined ? undefined : resolveRuntimeUrl(u);
         },
         loadImage,
-        reference: entry.reference === undefined ? undefined : Object.freeze({ ...entry.reference }),
+        reference: leafMeta === undefined ? undefined : Object.freeze({ ...leafMeta.reference }),
         outset: normalizedOutset,
         frameRate: state.frameRate.numerator / state.frameRate.denominator,
         input: (name: string) => runtime.currentInputs?.get(name) ?? null,
@@ -823,9 +829,9 @@ function createPictureRuntime(input: {
     return collectFrameTemporalFootprint({
       compositor: comp,
       spans: state.document.spans,
-      ...(state.document.workingSpace?.colorSpace === undefined
+      ...(comp.workingSpace?.colorSpace === undefined
         ? {}
-        : { workingSpace: state.document.workingSpace.colorSpace }),
+        : { workingSpace: comp.workingSpace.colorSpace }),
       frame,
       frameCount: state.frameCount,
       clock: sampleClock(),
@@ -1038,7 +1044,7 @@ function createPictureRuntime(input: {
     const override: PictureProgramVideoSourceOverride | undefined = options?.sourceRenditions?.[entry.id];
     const rawUrl = override?.url || entry.url;
     const baseResolved = rawUrl ? resolveRuntimeUrl(rawUrl) : "";
-    const streamIndex = override !== undefined ? 0 : entry.streamIndex;
+    const streamIndex = override?.streamIndex ?? (override !== undefined ? 0 : entry.streamIndex);
     return {
       url: baseResolved && streamIndex > 0 ? `${baseResolved}#hypit-stream=${streamIndex}` : baseResolved,
       interpretation: override?.interpretation || entry.interpretation,
@@ -2105,7 +2111,7 @@ function createPictureRuntime(input: {
       if (rec && !rec.started) void startImageLoad(rec);
     }
     const pendingImages = [...imageNodes.values()]
-      .filter(rec => rec.started && rec.bitmap === null && rec.promise !== null)
+      .filter(rec => rec.started && rec.bitmap === null && rec.image16 === null && rec.promise !== null)
       .map(rec => waitForFrame(rec.promise!, signal));
     if (pendingImages.length > 0) await Promise.all(pendingImages);
     await ensureFontsReady(signal);
@@ -2147,7 +2153,7 @@ function createPictureRuntime(input: {
     try {
       if (nodeOverrides?.length && interactiveFrame?.frame === frame && interactiveFrame.comp === comp) {
         signal.throwIfAborted();
-        return await comp.renderFrame(frame, signal, density, framePolicy, true);
+        return await comp.renderFrame(frame, signal, density, framePolicy, true, null, footprint.dagUseCounts);
       }
       releaseInteractiveFrame();
       const prepared: AcquiredVideoSample[] = [];
@@ -2200,6 +2206,8 @@ function createPictureRuntime(input: {
           density,
           framePolicy,
           true,
+          null,
+          footprint.dagUseCounts,
         );
         if (nodeOverrides?.length && !signal.aborted && comp === gpuDevice.getCurrentCompositor()) {
           interactiveFrame = { frame, comp, values: prepared };
@@ -2283,12 +2291,16 @@ function createPictureRuntime(input: {
     const resetEntries = new Set<string>();
     for (const entry of next.document.entries) {
       const old = oldEntries.get(entry.id);
+      const oldComp = state.document.compositor.nodes[entry.id];
+      const nextComp = next.document.compositor.nodes[entry.id];
+      const oldLeaf = oldComp?.kind === "canvas-leaf" ? oldComp : undefined;
+      const nextLeaf = nextComp?.kind === "canvas-leaf" ? nextComp : undefined;
       if (
         fontsChanged || !old || !same(old.data, entry.data) || !same(old.resources, entry.resources)
-        || !same(old.reference, entry.reference) || !same(old.outset, entry.outset)
+        || !same(oldLeaf?.reference, nextLeaf?.reference) || !same(oldLeaf?.outset, nextLeaf?.outset)
         || setups[old.setup] !== next.document.setups[entry.setup]
         || (old.prepare === undefined ? undefined : setups[old.prepare]) !== (entry.prepare === undefined ? undefined : next.document.setups[entry.prepare])
-        || !same(old.temporal, entry.temporal)
+        || !same(oldLeaf?.temporal, nextLeaf?.temporal)
         || (old.sourceTime === undefined) !== (entry.sourceTime === undefined)
         || (entry.sourceTime === undefined && !same(state.frameRate, next.frameRate))
       ) {
@@ -2311,9 +2323,17 @@ function createPictureRuntime(input: {
     for (const entry of entries) {
       const runtime = rendersById.get(entry.id);
       if (runtime) {
+        const compNode = state.document.compositor.nodes[entry.id];
+        const leafMeta = compNode?.kind === "canvas-leaf" ? compNode : undefined;
         if (entry.sourceTime === undefined) delete runtime.sourceTime;
-        if (entry.controls === undefined) delete runtime.controls;
-        Object.assign(runtime, entry);
+        if (leafMeta?.controls === undefined) delete runtime.controls;
+        if (leafMeta?.animatedParams === undefined) delete runtime.animatedParams;
+        Object.assign(
+          runtime,
+          entry,
+          leafMeta?.controls === undefined ? {} : { controls: leafMeta.controls },
+          leafMeta?.animatedParams === undefined ? {} : { animatedParams: leafMeta.animatedParams },
+        );
       }
     }
     const liveSetups = new Set(setups);
@@ -2327,6 +2347,11 @@ function createPictureRuntime(input: {
     if (update.document.lutTables !== undefined) {
       lutTables = structuredClone(state.document.lutTables) as LutTableEntry[];
     }
+    const trackUrlFor = (rawUrl: string, streamIndex: number): string => {
+      if (!rawUrl) return "";
+      const resolved = resolveRuntimeUrl(rawUrl);
+      return resolved && streamIndex > 0 ? `${resolved}#hypit-stream=${streamIndex}` : resolved;
+    };
     const replacedUrls: string[] = [];
     videos = sourcePlans.map(plan => {
       const old = oldVideos.get(plan.id);
@@ -2334,16 +2359,18 @@ function createPictureRuntime(input: {
         oldVideos.delete(plan.id);
         if (old.url !== plan.url || old.streamIndex !== plan.streamIndex) {
           videoPool.releaseStream(old.id);
-          if (old.url && old.url !== plan.url) replacedUrls.push(resolveRuntimeUrl(old.url));
+          const oldTrackUrl = trackUrlFor(old.url, old.streamIndex);
+          const nextTrackUrl = trackUrlFor(plan.url, plan.streamIndex);
+          if (oldTrackUrl && oldTrackUrl !== nextTrackUrl) replacedUrls.push(oldTrackUrl);
         }
       }
       return createVideo(plan);
     });
     videosById = new Map(videos.map(entry => [entry.id, entry]));
-    const liveVideoUrls = new Set(videos.map(entry => entry.url ? resolveRuntimeUrl(entry.url) : "").filter(Boolean));
+    const liveVideoUrls = new Set(videos.map(entry => trackUrlFor(entry.url, entry.streamIndex)).filter(Boolean));
     for (const entry of oldVideos.values()) {
       videoPool.releaseStream(entry.id);
-      const resolved = entry.url ? resolveRuntimeUrl(entry.url) : "";
+      const resolved = trackUrlFor(entry.url, entry.streamIndex);
       if (resolved && !liveVideoUrls.has(resolved)) {
         videoPool.releaseUrl(resolved);
         getCurrentCompositor()?.releaseCachedVideoFramesForUrl(resolved);
@@ -2371,40 +2398,48 @@ function createPictureRuntime(input: {
     return update.revision;
   }
 
-  async function updateProgram(update: PictureProgramUpdate, nextBaseUrl?: string): Promise<{ readonly revision: number }> {
-    const prevState = state;
-    const prevBaseUrl = baseUrl;
-    const prevRevision = installedRevision;
-    const prevLutTables = lutTables;
-    const nextRevision = applyProgramUpdate(update, nextBaseUrl);
-    try {
-      await (gpuDevice.getCurrentCompositor()?.precompileShaders?.() ?? Promise.resolve());
-      installedRevision = nextRevision;
-      return { revision: installedRevision };
-    } catch (error) {
-      state = prevState;
-      baseUrl = prevBaseUrl;
-      installedRevision = prevRevision;
-      entries = state.document.entries;
-      setups = state.document.setups;
-      timeMaps = state.document.timeMaps;
-      sourcePlans = state.sources;
-      rgbTransfers = state.document.transfers;
-      lutTables = prevLutTables;
-      videos = sourcePlans.map(plan => createVideo(plan));
-      videosById = new Map(videos.map(entry => [entry.id, entry]));
-      syncFonts();
-      syncImageNodes();
-      entriesById = new Map(entries.map(entry => [entry.id, entry]));
-      renderEntries = entries.map(entry => ({ entry, spans: spansById(entry.id) }));
-      renderAt = indexFrameWork(renderEntries);
-      gpuDevice.getCurrentCompositor()?.clearTables();
-      gpuDevice.getCurrentCompositor()?.pruneLive(
-        new Set(Object.keys(state.document.compositor.nodes)),
-        new Set(videos.map(entry => entry.id)),
-      );
-      throw error;
-    }
+  async function updateProgram(
+    update: PictureProgramUpdate,
+    nextBaseUrl?: string,
+    signal?: AbortSignal,
+  ): Promise<{ readonly revision: number }> {
+    const run = async (): Promise<{ readonly revision: number }> => {
+      const prevState = state;
+      const prevBaseUrl = baseUrl;
+      const prevRevision = installedRevision;
+      const prevLutTables = lutTables;
+      const nextRevision = applyProgramUpdate(update, nextBaseUrl);
+      try {
+        await (gpuDevice.getCurrentCompositor()?.precompileShaders?.() ?? Promise.resolve());
+        installedRevision = nextRevision;
+        return { revision: installedRevision };
+      } catch (error) {
+        state = prevState;
+        baseUrl = prevBaseUrl;
+        installedRevision = prevRevision;
+        entries = state.document.entries;
+        setups = state.document.setups;
+        timeMaps = state.document.timeMaps;
+        sourcePlans = state.sources;
+        rgbTransfers = state.document.transfers;
+        lutTables = prevLutTables;
+        videos = sourcePlans.map(plan => createVideo(plan));
+        videosById = new Map(videos.map(entry => [entry.id, entry]));
+        syncFonts();
+        syncImageNodes();
+        entriesById = new Map(entries.map(entry => [entry.id, entry]));
+        renderEntries = entries.map(entry => ({ entry, spans: spansById(entry.id) }));
+        renderAt = indexFrameWork(renderEntries);
+        gpuDevice.getCurrentCompositor()?.clearTables();
+        gpuDevice.getCurrentCompositor()?.pruneLive(
+          new Set(Object.keys(state.document.compositor.nodes)),
+          new Set(videos.map(entry => entry.id)),
+        );
+        throw error;
+      }
+    };
+    const effectiveSignal = signal ?? new AbortController().signal;
+    return await runSerializedPresent(effectiveSignal, run);
   }
 
   function releaseVideoBatch(batch: { readonly values: readonly AcquiredVideoSample[] } | undefined): void {
@@ -2493,7 +2528,10 @@ function createPictureRuntime(input: {
     prefetchedCapture = { frame, controller, promise };
   }
 
-  async function prepareFrameForCapture(frame: number, signal: AbortSignal): Promise<{ readonly release: () => void }> {
+  async function prepareFrameForCapture(
+    frame: number,
+    signal: AbortSignal,
+  ): Promise<{ readonly release: () => void; readonly dagUseCounts: ReadonlyMap<string, number> }> {
     signal.throwIfAborted();
     const footprint = collectFrameFootprint(frame, undefined);
     const preImg = decodeImages(frame, signal, footprint.activeImageIds);
@@ -2528,7 +2566,7 @@ function createPictureRuntime(input: {
       if (fontsDirty) await ensureFontsReady(signal);
       signal.throwIfAborted();
       checkVisual();
-      return { release: releaseAll };
+      return { release: releaseAll, dagUseCounts: footprint.dagUseCounts };
     } catch (error) {
       releaseAll();
       throw error;
@@ -2542,21 +2580,27 @@ function createPictureRuntime(input: {
     presentToScreen: boolean | undefined,
     packOutput: { readonly alpha: "opaque" | "straight"; readonly bitDepth: 8 | 16; readonly background?: string; readonly readbackSlot: 0 | 1 } | null = null,
     allowRecover = true,
+    dagUseCounts?: ReadonlyMap<string, number>,
   ): Promise<void> {
+    const prevMode = gpuDevice.getMode();
     gpuDevice.setMode("headless");
-    const maxAttempts = allowRecover ? 2 : 1;
-    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      const comp = (await gpuDevice.ensureReady(signal)) as PictureCompositor;
-      try {
-        await comp.renderFrame(frame, signal, density, null, presentToScreen, packOutput);
-        return;
-      } catch (error) {
-        if (error && typeof error === "object" && (error as { code?: string }).code === "GPU_DEVICE_LOST" && attempt === 0 && allowRecover) {
-          gpuDevice.markLost((error as Error).message || "capture-render");
-          continue;
+    try {
+      const maxAttempts = allowRecover ? 2 : 1;
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        const comp = (await gpuDevice.ensureReady(signal)) as PictureCompositor;
+        try {
+          await comp.renderFrame(frame, signal, density, null, presentToScreen, packOutput, dagUseCounts ?? null);
+          return;
+        } catch (error) {
+          if (error && typeof error === "object" && (error as { code?: string }).code === "GPU_DEVICE_LOST" && attempt === 0 && allowRecover) {
+            gpuDevice.markLost((error as Error).message || "capture-render");
+            continue;
+          }
+          throw error;
         }
-        throw error;
       }
+    } finally {
+      gpuDevice.setMode(prevMode);
     }
   }
 
@@ -2568,7 +2612,7 @@ function createPictureRuntime(input: {
       if (nextPrefetchFrame !== undefined) startCapturePrefetch(nextPrefetchFrame, signal);
       try {
         const renderStart = performance.now();
-        await renderCompositorFrameForCapture(frame, signal, 1, true, null, true);
+        await renderCompositorFrameForCapture(frame, signal, 1, true, null, true, prepared.dagUseCounts);
         const renderMs = performance.now() - renderStart;
         const comp = gpuDevice.getCurrentCompositor();
         return {
@@ -2600,6 +2644,7 @@ function createPictureRuntime(input: {
             readbackSlot: slot,
           },
           allowRecover,
+          prepared.dagUseCounts,
         );
         const renderMs = performance.now() - renderStart;
         return { decodeMs, renderMs };
@@ -2655,7 +2700,8 @@ function createPictureRuntime(input: {
     activeCaptureCount += 1;
     let release: (() => void) | undefined;
     try {
-      release = (await prepareFrameForCapture(frame, signal)).release;
+      const preparedCapture = await prepareFrameForCapture(frame, signal);
+      release = preparedCapture.release;
       const alpha: "opaque" | "straight" = transparent ? "straight" : "opaque";
       const background = transparent ? undefined : state.canvas.background;
       await renderCompositorFrameForCapture(
@@ -2665,6 +2711,7 @@ function createPictureRuntime(input: {
         false,
         { alpha, bitDepth: 8, ...(background !== undefined ? { background } : {}), readbackSlot: 0 },
         true,
+        preparedCapture.dagUseCounts,
       );
       const { width, height } = state.canvas;
       const needed = width * height * 4;
@@ -2792,9 +2839,14 @@ function createPictureRuntime(input: {
     precompileShaders: () => gpuDevice.getCurrentCompositor()?.precompileShaders?.() ?? Promise.resolve(),
     getGpuInfo: () => gpuDevice.getCurrentCompositor()?.getGpuInfo() ?? null,
     async ensureGpuReady(signal?: AbortSignal) {
+      const prevMode = gpuDevice.getMode();
       gpuDevice.setMode("headless");
-      const comp = await gpuDevice.ensureReady(signal);
-      return comp.getGpuInfo();
+      try {
+        const comp = await gpuDevice.ensureReady(signal);
+        return comp.getGpuInfo();
+      } finally {
+        gpuDevice.setMode(prevMode);
+      }
     },
     getDeviceState: () => gpuDevice.getState(),
     warmFrame(frame: number, options?: PictureWorkerPresentOptions) {
@@ -2817,9 +2869,17 @@ function createPictureRuntime(input: {
       videoPool.clear();
       getCurrentCompositor()?.clearVideoFrameCache();
     },
-    captureFrame,
-    exportVisualRange,
-    exportStills,
+    captureFrame: (
+      frame: number,
+      transparent: boolean,
+      format: "png" | "jpg",
+      quality: number,
+      signal: AbortSignal,
+    ) => runSerializedPresent(signal, () => captureFrame(frame, transparent, format, quality, signal)),
+    exportVisualRange: (request: PictureWorkerExportRequest, signal: AbortSignal) =>
+      runSerializedPresent(signal, () => exportVisualRange(request, signal)),
+    exportStills: (request: PictureWorkerStillExportRequest, signal: AbortSignal) =>
+      runSerializedPresent(signal, () => exportStills(request, signal)),
     isSafeToHibernate,
     hibernateIdleResources,
     dispose,
@@ -3001,7 +3061,7 @@ workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcReq
           postWorkerMessage({ kind: "result", id: req.id, value: true });
           return;
         case "update": {
-          const updated = await runtime.update(req.update, req.baseUrl);
+          const updated = await runtime.update(req.update, req.baseUrl, controller.signal);
           postWorkerMessage({
             kind: "result",
             id: req.id,

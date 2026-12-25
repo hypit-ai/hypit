@@ -71,6 +71,8 @@ export type LocalPictureRenderOptions = {
   readonly cache?: PictureVideoDeliveryCacheHint;
   /** Allow lossless H.264 stream-copy pass-through on unmodified IDR-aligned spans (defaults to true for standard/high MP4). */
   readonly smartRender?: boolean;
+  /** Whether the executing WebCodecs client supports direct 8-bit HEVC decoding (defaults to client profile platform). */
+  readonly allowHevcDirect?: boolean;
   readonly videoEncoder?: PictureVideoEncoder;
   readonly format?: PictureVideoFormat;
   /** Optional loop count for animated image formats ("gif" | "webp"). Defaults to 0 (infinite). */

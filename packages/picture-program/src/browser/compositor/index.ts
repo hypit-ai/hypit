@@ -100,8 +100,8 @@ export async function createPictureCompositor(
     epoch,
     isAlive: () => gpu.isAlive(),
     dispose,
-    renderFrame: (frame, signal, outputDensity, policy, presentToScreen, packOutput) =>
-      frameRenderer.renderFrame(frame, signal, outputDensity, policy, presentToScreen, packOutput),
+    renderFrame: (frame, signal, outputDensity, policy, presentToScreen, packOutput, dagUseCounts) =>
+      frameRenderer.renderFrame(frame, signal, outputDensity, policy, presentToScreen, packOutput, dagUseCounts),
     readPackedSlot: (slotIndex, dst, signal) => gpu.readPackedSlot(slotIndex, dst, signal),
     discardPackedSlot: slotIndex => gpu.discardPackedSlot(slotIndex),
     getGpuInfo: () => gpu.getGpuInfo(),
@@ -131,8 +131,7 @@ export async function createPictureCompositor(
       if (usesFlow) {
         const fmts = new Set<OffscreenSurfaceFormat>([OFFSCREEN_FORMAT]);
         if (
-          doc.workingSpace?.colorSpace === "linear-srgb"
-          || comp?.workingSpace?.colorSpace === "linear-srgb"
+          comp?.workingSpace?.colorSpace === "linear-srgb"
           || (comp?.nodeSurfaceFormats && Object.values(comp.nodeSurfaceFormats).some(f => f === "rgba16f"))
         ) {
           fmts.add(FLOAT16_FORMAT);

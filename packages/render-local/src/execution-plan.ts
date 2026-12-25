@@ -122,7 +122,7 @@ function findSoleUnmodifiedVideoSource(
   endFrameExclusive: number,
 ): PictureVideoSource | undefined {
   const { compositor, spans } = program.document;
-  if ((program.document.workingSpace?.colorSpace ?? compositor.workingSpace?.colorSpace) === "linear-srgb") {
+  if (compositor.workingSpace?.colorSpace === "linear-srgb") {
     return undefined;
   }
   const canvasRect = { x: 0, y: 0, width: program.canvas.width, height: program.canvas.height };
@@ -382,7 +382,7 @@ async function tryPlanFullPassthrough(input: {
   readonly signal?: AbortSignal;
 }): Promise<readonly Extract<DeliveryExecutionSegment, { readonly kind: "passthrough-copy" }>[] | undefined> {
   const { program, range, ffprobePath, signal } = input;
-  if (program.document.workingSpace?.colorSpace === "linear-srgb") return undefined;
+  if (program.document.compositor.workingSpace?.colorSpace === "linear-srgb") return undefined;
   const boundaries = new Set<number>([range.startFrame, range.endFrameExclusive]);
   for (const nodeSpans of Object.values(program.document.spans)) {
     for (const span of nodeSpans) {
@@ -646,13 +646,18 @@ export async function concatMediaSegmentsLosslessly(input: {
     : [];
   const containerArgs = spec.faststart ? ["-movflags", "+faststart"] : [];
   if (input.segmentPaths.length === 1) {
+    const singlePath = input.segmentPaths[0]!;
     if (input.audioPath === undefined) {
-      await copyFile(input.segmentPaths[0]!, input.destination);
-      return;
+      const needsRemux = input.format === "mp4" && canonicalTimescale !== undefined
+        && (await readMp4FileVideoTimescale(singlePath)) !== canonicalTimescale;
+      if (!needsRemux) {
+        await copyFile(singlePath, input.destination);
+        return;
+      }
     }
     await execFileAsync(input.ffmpegPath, [
       "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-      "-i", input.segmentPaths[0]!,
+      "-i", singlePath,
       ...audioArgs,
       ...timescaleArgs,
       ...containerArgs,
@@ -782,7 +787,7 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
 
     const targetFps = program.frameRate.numerator / program.frameRate.denominator;
     const targetBitrate = computeH264TargetBitrate(quality, program.canvas.width, program.canvas.height, targetFps);
-    const targetColorSpace: "srgb" | "linear-srgb" = (program.document.workingSpace?.colorSpace ?? program.document.compositor.workingSpace?.colorSpace) === "linear-srgb" ? "linear-srgb" : "srgb";
+    const targetColorSpace: "srgb" | "linear-srgb" = program.document.compositor.workingSpace?.colorSpace === "linear-srgb" ? "linear-srgb" : "srgb";
     let cursor = range.startFrame;
     for (const candidate of candidates) {
       signal?.throwIfAborted();

@@ -395,23 +395,6 @@ export type PictureShaderAovInput =
       readonly to: string;
       /** Optional companion 1x1 scene-cut metric input name (`(cutFlag, mWarp, mRaw, mFb)`). */
       readonly cut?: string;
-      /**
-       * Optional McGuire dilated tile-max velocity AOV input name (`direction: "centered"` only).
-       * Computed inside the same single GPUComputePassEncoder as the centered velocity field.
-       */
-      readonly neighborMax?: string;
-      /**
-       * Optional shader uniform names whose product (times `velocityScaleMultiplier`) scales the
-       * centered velocity field in `cs_vel_combine`. When `<= 1e-4`, optical flow is skipped.
-       */
-      readonly velocityScaleUniforms?: readonly string[];
-      /** Optional constant multiplier combined with `velocityScaleUniforms` (defaults to `1`). */
-      readonly velocityScaleMultiplier?: number;
-      /**
-       * Optional shader uniform name clamping logical-pixel velocity magnitude and sizing
-       * `neighborMax` tile dilation. When `<= 0.1`, optical flow is skipped.
-       */
-      readonly maxRadiusUniform?: string;
     }
   | {
       readonly kind: "depth";
@@ -1758,6 +1741,7 @@ export function assertPictureBlurProgram(value: PictureBlurProgram, label = "Pic
   if (typeof value.radius !== "number" || !Number.isFinite(value.radius) || value.radius < 0) {
     throw new Error(`${label}.radius must be finite and non-negative.`);
   }
+  if (value.outset !== undefined) assertPictureOutset(value.outset, `${label} outset`);
   assertPictureAnimatedParams(value.animatedParams, `${label} animatedParams`);
   if (value.radiusParam !== undefined && value.animatedParams?.[value.radiusParam] === undefined) {
     throw new Error(`${label}.radiusParam references undeclared param ${value.radiusParam}.`);
@@ -1868,6 +1852,9 @@ export function assertPictureDissolveProgram(value: PictureDissolveProgram, labe
     throw new Error(`${label}.progressControl must be a non-empty string.`);
   }
   assertPictureAnimatedParams(value.animatedParams, `${label}.animatedParams`);
+  if (value.progressParam !== undefined && value.animatedParams?.[value.progressParam] === undefined) {
+    throw new Error(`${label}.progressParam references undeclared param ${value.progressParam}.`);
+  }
 }
 
 export function assertPictureSpace3dProgram(value: PictureSpace3dProgram, label = "Picture space-3d"): void {

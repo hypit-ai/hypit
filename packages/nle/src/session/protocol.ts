@@ -179,6 +179,8 @@ export type NleStudioPictureTransform = {
 export type NleStudioProgrammeSourceRendition = {
   readonly url: string;
   readonly transport: VideoRenditionTransport;
+  readonly streamIndex?: number;
+  readonly presentationStart?: ExactTemporalValue;
   readonly interpretation: VideoPictureInterpretation;
   readonly packedAlpha?: VideoPackedAlpha;
   /** True when the interactive preview rendition uses a lossy proxy instead of canonical delivery media. */

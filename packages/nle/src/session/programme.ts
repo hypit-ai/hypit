@@ -212,22 +212,52 @@ function buildWebAudioPlan(
           && node.media.interpretation.audio.streamIndex !== streams[0]!.streamIndex) {
           return false;
         }
+        // Compose media-level audio clock mapping (must be single-stage, single-piece, unit-rate unwrapped).
+        const audioMap = node.media.interpretation.audio?.map;
+        let mediaAudioPieceStart = 0;
+        let mediaAudioPieceEnd = Infinity;
+        let mediaAudioSourceAtStart = 0;
+        if (audioMap !== undefined) {
+          if (audioMap.stages.length !== 1) return false;
+          const aStage = audioMap.stages[0]!;
+          if (aStage.pieces.length !== 1) return false;
+          const aPiece = aStage.pieces[0]!;
+          if (!("rate" in aPiece) || aPiece.wrap !== undefined
+            || aPiece.rate.numerator !== aPiece.rate.denominator) {
+            return false;
+          }
+          mediaAudioPieceStart = exactSeconds(aPiece.target.start);
+          mediaAudioPieceEnd = exactSeconds(aPiece.target.end);
+          mediaAudioSourceAtStart = exactSeconds(aPiece.sourceAtStart);
+        }
         if (node.mapping.stages.length !== 1) return false;
         const stage = node.mapping.stages[0]!;
         if (stage.pieces.length !== 1) return false;
         const piece = stage.pieces[0]!;
-        if (!("rate" in piece) || piece.wrap !== undefined) return false;
-        const rate = piece.rate.numerator / piece.rate.denominator;
-        if (!Number.isFinite(rate) || rate < 0.25 || rate > 4) return false;
+        // WebAudio `playbackRate` pitch-shifts retimed audio; route any non-1x audio through Host `atempo`
+        // (`LocalAudioMixdownStore`) so interactive preview matches delivered pitch and timing identically.
+        if (!("rate" in piece) || piece.wrap !== undefined || piece.rate.numerator !== piece.rate.denominator) {
+          return false;
+        }
         const baseStart = exactSeconds(node.targetStart);
         const targetStart = baseStart + exactSeconds(node.targetRange.start);
         const targetEnd = baseStart + exactSeconds(node.targetRange.end);
         const pieceStart = baseStart + exactSeconds(piece.target.start);
         const pieceEnd = baseStart + exactSeconds(piece.target.end);
-        const rangeStart = Math.max(clipStart, targetStart, pieceStart);
-        const rangeEnd = Math.min(clipEnd, targetEnd, pieceEnd);
+        let rangeStart = Math.max(clipStart, targetStart, pieceStart);
+        let rangeEnd = Math.min(clipEnd, targetEnd, pieceEnd);
         if (rangeEnd <= rangeStart) return true;
-        const sourceOffsetSec = exactSeconds(piece.sourceAtStart) + (rangeStart - pieceStart) * rate;
+        const pieceSourceAtStart = exactSeconds(piece.sourceAtStart);
+        if (audioMap !== undefined) {
+          // Intersect target range with media-domain coverage `[mediaAudioPieceStart, mediaAudioPieceEnd]`.
+          const validStart = pieceStart + (mediaAudioPieceStart - pieceSourceAtStart);
+          const validEnd = pieceStart + (mediaAudioPieceEnd - pieceSourceAtStart);
+          rangeStart = Math.max(rangeStart, validStart);
+          rangeEnd = Math.min(rangeEnd, validEnd);
+          if (rangeEnd <= rangeStart) return true;
+        }
+        const mediaTimeAtRangeStart = pieceSourceAtStart + (rangeStart - pieceStart);
+        const sourceOffsetSec = mediaAudioSourceAtStart + (mediaTimeAtRangeStart - mediaAudioPieceStart);
         if (sourceOffsetSec < -1e-4) return false;
         if (gain > 1e-6) {
           cues.push({
@@ -235,7 +265,7 @@ function buildWebAudioPlan(
             startSec: rangeStart,
             endSec: rangeEnd,
             sourceOffsetSec: Math.max(0, sourceOffsetSec),
-            playbackRate: rate,
+            playbackRate: 1,
             gain,
             ...(gainTracks.length === 0 ? {} : { gainTracks }),
             ...(pan === undefined ? {} : { pan }),
@@ -784,7 +814,7 @@ export class NleStudioProgramme {
   #installingWindow: PictureWindow | undefined;
   readonly #pendingInstallations = new Map<PictureWindow, Programme>();
   readonly #sharedAudios = new Map<string, SharedAudio>();
-  readonly #resources = new Map<string, { resource: MediaResource; owners: Set<PictureWindow> }>();
+  readonly #resources = new Map<string, { resource: MediaResource; owners: Set<PictureWindow | SharedAudio> }>();
   #revision = 0;
   readonly #viewportId = randomUUID();
   readonly #compilationCache: NleCompilationCache;
@@ -897,6 +927,8 @@ export class NleStudioProgramme {
         sourceRenditions[source.id] = {
           url: source.resource.address,
           transport: "container-stream",
+          streamIndex: source.streamIndex,
+          presentationStart: source.presentationStart,
           interpretation: source.interpretation,
           ...(source.packedAlpha === undefined ? {} : { packedAlpha: source.packedAlpha }),
         };
@@ -906,6 +938,8 @@ export class NleStudioProgramme {
         sourceRenditions[source.id] = {
           url: this.#leaseResource(window, source.resource),
           transport: "container-stream",
+          streamIndex: source.streamIndex,
+          presentationStart: source.presentationStart,
           interpretation: source.interpretation,
           packedAlpha: source.packedAlpha,
         };
@@ -932,6 +966,8 @@ export class NleStudioProgramme {
         sourceRenditions[source.id] = {
           url: this.#leaseResource(window, resolved.resource),
           transport: resolved.transport,
+          streamIndex: resolved.streamIndex,
+          presentationStart: resolved.presentationStart,
           interpretation: resolved.interpretation,
           ...(resolved.packedAlpha === undefined ? {} : { packedAlpha: resolved.packedAlpha }),
           ...(resolved.origin === "proxy" ? { proxy: true } : {}),
@@ -940,6 +976,8 @@ export class NleStudioProgramme {
         sourceRenditions[source.id] = {
           url: this.#leaseResource(window, source.resource),
           transport: "container-stream",
+          streamIndex: source.streamIndex,
+          presentationStart: source.presentationStart,
           interpretation: source.interpretation,
         };
       }
@@ -990,6 +1028,10 @@ export class NleStudioProgramme {
   #retireAudio(value: SharedAudio | undefined): void {
     if (value === undefined) return;
     value.controller.abort();
+    for (const [key, entry] of this.#resources) {
+      entry.owners.delete(value);
+      if (entry.owners.size === 0) this.#resources.delete(key);
+    }
     const closed = Promise.allSettled([value.audio]);
     this.#retiring.add(closed);
     void closed.finally(() => this.#retiring.delete(closed)).catch(() => undefined);
@@ -1327,6 +1369,8 @@ export class NleStudioProgramme {
           beforeFrames: Math.min(600, discovered.back),
           afterFrames: Math.min(600, discovered.fwd),
         });
+      } else {
+        this.#observedTemporalDemand.delete(demandCacheKey);
       }
       const supportFrames = compilation.expandTemporalFrames(rate, baseFrames);
       const needsWiderDemand = supportFrames.length > 0
@@ -1345,6 +1389,8 @@ export class NleStudioProgramme {
             beforeFrames: Math.min(600, refined.back),
             afterFrames: Math.min(600, refined.fwd),
           });
+        } else {
+          this.#observedTemporalDemand.delete(demandCacheKey);
         }
       }
       window.prepared = compilation;
@@ -1571,13 +1617,13 @@ export class NleStudioProgramme {
     return entry.resource;
   }
 
-  #leaseAudioResource(resource: MediaResource): string {
+  #leaseAudioResource(owner: SharedAudio, resource: MediaResource): string {
     const version = this.host.files.resourceVersion(resource.address);
     if (version === undefined) throw new Error(`Preview audio resource is unavailable: ${resource.address}.`);
     const key = createHash("sha256").update(JSON.stringify([resource, version])).digest("hex");
-    if (!this.#resources.has(key)) {
-      this.#resources.set(key, { resource, owners: new Set<PictureWindow>() });
-    }
+    const entry = this.#resources.get(key) ?? { resource, owners: new Set<PictureWindow | SharedAudio>() };
+    entry.owners.add(owner);
+    this.#resources.set(key, entry);
     return `../../programme-assets/${key}`;
   }
 
@@ -1630,7 +1676,7 @@ export class NleStudioProgramme {
       this.segments.syncAudioProgram(value.projection.composition, undefined, this.#viewportId);
       return { kind: "silent" };
     }
-    const plan = buildWebAudioPlan(audio, (resource) => this.#leaseAudioResource(resource));
+    const plan = buildWebAudioPlan(audio, (resource) => this.#leaseAudioResource(shared, resource));
     this.segments.syncAudioProgram(
       value.projection.composition,
       plan.kind === "server-wav" ? audio : undefined,

@@ -33,10 +33,15 @@ export class NlePictureSamplingCache {
         values.add(id);
         parents.set(input, values);
       }
-      if (node.kind === 'use') {
-        const values = uses.get(node.occurrence) ?? new Set();
+      const occ = node.kind === 'use'
+        ? node.occurrence
+        : (node.kind === 'shader' || node.kind === 'canvas')
+          ? node.sourceOccurrence
+          : undefined;
+      if (occ !== undefined) {
+        const values = uses.get(occ) ?? new Set();
         values.add(id);
-        uses.set(node.occurrence, values);
+        uses.set(occ, values);
       }
       if (node.kind === 'composition')
         this.#index(node.child);
@@ -81,11 +86,16 @@ export class NlePictureSamplingCache {
             if (values?.size === 0)
               index.parents.delete(input);
           }
-        if (old?.kind === 'use') {
-          const values = index.uses.get(old.occurrence);
+        const oldOcc = old?.kind === 'use'
+          ? old.occurrence
+          : (old?.kind === 'shader' || old?.kind === 'canvas')
+            ? old.sourceOccurrence
+            : undefined;
+        if (oldOcc !== undefined) {
+          const values = index.uses.get(oldOcc);
           values?.delete(id);
           if (values?.size === 0)
-            index.uses.delete(old.occurrence);
+            index.uses.delete(oldOcc);
         }
         if (node !== undefined)
           for (const input of pictureInputs(node)) {
@@ -93,10 +103,15 @@ export class NlePictureSamplingCache {
             values.add(id);
             index.parents.set(input, values);
           }
-        if (node?.kind === 'use') {
-          const values = index.uses.get(node.occurrence) ?? new Set();
+        const nextOcc = node?.kind === 'use'
+          ? node.occurrence
+          : (node?.kind === 'shader' || node?.kind === 'canvas')
+            ? node.sourceOccurrence
+            : undefined;
+        if (nextOcc !== undefined) {
+          const values = index.uses.get(nextOcc) ?? new Set();
           values.add(id);
-          index.uses.set(node.occurrence, values);
+          index.uses.set(nextOcc, values);
         }
         if (node?.kind === 'composition' && !update(node.child))
           return false;

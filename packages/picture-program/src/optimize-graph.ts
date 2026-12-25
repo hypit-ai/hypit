@@ -484,6 +484,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
       source.streamIndex,
       source.presentationStart,
       source.interpretation,
+      source.packedAlpha,
       source.sourceFrameRate,
       source.reconstruction,
       source.usage,
@@ -496,7 +497,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
 
   const nodeTimingKeys = (id: string, node: PictureCompositorNode): [string, string][] => {
     const entry = entryById.get(id);
-    const controls = "controls" in node ? node.controls : entry?.controls;
+    const controls = "controls" in node ? node.controls : undefined;
     const timingKeys: [string, string][] = [];
     if (controls !== undefined) {
       for (const [name, index] of Object.entries(controls).sort(([a], [b]) => a.localeCompare(b))) {

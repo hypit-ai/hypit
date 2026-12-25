@@ -208,8 +208,17 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     clipOriginPf: number,
   ): number {
     const leaf = host.getRendersById().get(nodeId);
-    if (leaf?.lastProgFrame === targetPf || (leaf?.lastProgFrame !== undefined && targetPf === leaf.lastProgFrame + 1)) {
+    if (leaf?.lastProgFrame !== undefined && targetPf === leaf.lastProgFrame + 1) {
       return targetPf;
+    }
+    if (leaf?.lastProgFrame === targetPf) {
+      const compNode = host.getState().document.compositor?.nodes[nodeId];
+      const hasInputs = compNode?.kind === "canvas-leaf"
+        && compNode.inputs !== undefined
+        && Object.keys(compNode.inputs).length > 0;
+      if (!hasInputs && canvasTextures.has(nodeId)) {
+        return targetPf;
+      }
     }
     const canCheckpoint = typeof leaf?.captureState === "function" && typeof leaf?.restoreState === "function";
     if (canCheckpoint) {

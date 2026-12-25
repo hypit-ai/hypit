@@ -95,7 +95,7 @@ const AAC_SAMPLE_RATES = [
   16000, 12000, 11025, 8000, 7350,
 ] as const;
 
-const HIGH_PROFILES = new Set([100, 110, 122, 144]);
+const HIGH_PROFILES = new Set([100, 110, 122, 144, 244]);
 
 // ---------------------------------------------------------------------------
 // Low-level Big-Endian & ISO-BMFF Box Builders
@@ -796,6 +796,10 @@ export function extractMp4H264Track(mp4Bytes: Uint8Array): ExtractedMp4H264Track
         samplesPerChunk: readU32(mp4Bytes, stscBody + 12 + i * 12),
         descIndex: readU32(mp4Bytes, stscBody + 16 + i * 12),
       });
+    }
+
+    if (stscEntries.length === 0) {
+      throw new Error("MP4 video track stsc table is empty.");
     }
 
     const samples: ExtractedMp4H264Sample[] = [];

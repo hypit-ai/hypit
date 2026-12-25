@@ -611,6 +611,13 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     };
   };
 
+  const allowHevcDirectForClient = (): boolean => {
+    const profile = clientProfile();
+    return profile?.platform !== undefined
+      ? profile.platform === "darwin"
+      : process.platform === "darwin";
+  };
+
   const executeStill = async (
     renderer: PictureVideoRenderer,
     plan: PictureVideoDeliveryPlan,
@@ -704,6 +711,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           format,
           stageRegistry,
           ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
+          allowHevcDirect: allowHevcDirectForClient(),
           ...(warmWorker === undefined ? {} : { warmWorker }),
           ...(segmentStore === undefined ? {} : { segmentStore }),
           ...(plan.cache === undefined ? {} : { cache: plan.cache }),
@@ -849,6 +857,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           ...(plan.loop === undefined ? {} : { loop: plan.loop }),
           ...(audioPathPromise === undefined ? {} : { audioPathPromise, onAudioMuxed: () => { audioAlreadyMuxed = true; } }),
           ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
+          allowHevcDirect: allowHevcDirectForClient(),
           ...(warmWorker === undefined ? {} : { warmWorker }),
           ...(segmentStore === undefined ? {} : { segmentStore }),
           ...(plan.cache === undefined ? {} : { cache: plan.cache }),
@@ -1011,6 +1020,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
             ffprobePath: media.paths.ffprobePath,
             stageRegistry,
             ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
+            allowHevcDirect: allowHevcDirectForClient(),
             indexVideoFrames: media.indexVideoFrames,
             ...(callerSignal === undefined ? {} : { signal: callerSignal }),
           },
@@ -1058,6 +1068,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           ffprobePath: media.paths.ffprobePath,
           stageRegistry,
           ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
+          allowHevcDirect: allowHevcDirectForClient(),
           indexVideoFrames: media.indexVideoFrames,
           ...(signal === undefined ? {} : { signal }),
         },
@@ -1074,6 +1085,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           ffprobePath: media.paths.ffprobePath,
           stageRegistry,
           indexVideoFrames: media.indexVideoFrames,
+          allowHevcDirect: allowHevcDirectForClient(),
           ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
           ...(signal === undefined ? {} : { signal }),
         },
@@ -1095,6 +1107,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
 
       const workDir = await mkdtemp(join(tmpdir(), "hypit-client-dl-"));
       let mounted: Awaited<ReturnType<RenderStageRegistry["mount"]>> | undefined;
+      let releaseGpu: (() => void) | undefined;
       try {
         const execPlan = await planDeliveryExecution({
           program,
@@ -1123,6 +1136,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
               audio: plan.audio,
               format: "aac",
               bitrateKbps: 192,
+              ...(plan.cache === undefined ? {} : { cache: { scope: plan.cache.scope } }),
               ...(plan.range === undefined ? {} : { range: plan.range }),
             },
             {
@@ -1143,6 +1157,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
         const needsGpuStage = execPlan.gpuFrames > 0 || execPlan.segments.some(
           seg => seg.kind === "cached-segment" && seg.artifact.location?.kind === "client-opfs",
         );
+        const allowHevcDirect = allowHevcDirectForClient();
         if (needsGpuStage) {
           const stageDir = join(workDir, "stage");
           const stagedFiles = await stagePictureProgram(
@@ -1154,6 +1169,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
               ffmpegPath: media.paths.ffmpegPath,
               ffprobePath: media.paths.ffprobePath,
               ...(media.remuxCacheRoot === undefined ? {} : { cacheDir: media.remuxCacheRoot }),
+              allowHevcDirect,
               ...(signal === undefined ? {} : { signal }),
             },
           );
@@ -1269,6 +1285,9 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
         const gpuFrames = segments
           .filter((seg) => seg.kind === "gpu-render")
           .reduce((sum, seg) => sum + (seg.endFrameExclusive - seg.startFrame), 0);
+        if (gpuFrames > 0) {
+          releaseGpu = gpuGate.beginExport("Paused for client browser download GPU export.");
+        }
 
         const downloadPlan: PictureClientDownloadPlan = {
           sessionId,
@@ -1294,11 +1313,15 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           async close() {
             if (closed) return;
             closed = true;
+            releaseGpu?.();
+            releaseGpu = undefined;
             await mounted?.close().catch(() => undefined);
             await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
           },
         };
       } catch (error) {
+        releaseGpu?.();
+        releaseGpu = undefined;
         await mounted?.close().catch(() => undefined);
         await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
         throw error;

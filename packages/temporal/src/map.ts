@@ -902,29 +902,72 @@ export function imageTemporalMapRegions(
   };
 }
 
+function posterizePreimageRegions(
+  stage: TemporalMapStage,
+  piece: TemporalMapPiece,
+  rawRegions: readonly TemporalMapRegion[],
+): readonly TemporalMapRegion[] {
+  if (stage.posterize === undefined || rawRegions.length === 0) return rawRegions;
+  const rateRat = rational(BigInt(stage.posterize.numerator), BigInt(stage.posterize.denominator));
+  const minBound = exactTemporalRational(piece.target.start);
+  const maxBound = exactTemporalRational(piece.target.end);
+  const qFirst = floorRational(multiply(minBound, rateRat));
+  const qLast = ceilRational(multiply(maxBound, rateRat)) - 1n;
+  if (qLast < qFirst) return [];
+  const expanded: TemporalMapRegion[] = [];
+  const minPoint = mapPoint(piece.target.start, "after");
+  const clampEnd = (qNext: bigint): ExactTemporalValue => {
+    const candidate = divide(rational(qNext), rateRat);
+    return compare(candidate, maxBound) < 0 ? exactTemporalValue(candidate) : piece.target.end;
+  };
+  for (const region of rawRegions) {
+    if (pointInsideRegion(minPoint, region)) {
+      expanded.push(mapRegion(minPoint, mapPoint(clampEnd(qFirst + 1n), "before")));
+    }
+    const a = exactTemporalRational(region.start.position);
+    const b = exactTemporalRational(region.end.position);
+    const qStartRaw = ceilRational(multiply(a, rateRat));
+    const qEndRaw = region.end.side === "after"
+      ? floorRational(multiply(b, rateRat))
+      : ceilRational(multiply(b, rateRat)) - 1n;
+    const qLo = qStartRaw > qFirst + 1n ? qStartRaw : qFirst + 1n;
+    const qHi = qEndRaw < qLast ? qEndRaw : qLast;
+    if (qLo <= qHi) {
+      expanded.push(mapRegion(
+        mapPoint(exactTemporalValue(divide(rational(qLo), rateRat)), "after"),
+        mapPoint(clampEnd(qHi + 1n), "before"),
+      ));
+    }
+  }
+  return expanded;
+}
+
 function stagePreimage(
   stage: TemporalMapStage,
   source: readonly TemporalMapRegion[],
 ): readonly TemporalMapRegion[] {
   const results: TemporalMapRegion[] = [];
   for (const piece of stage.pieces) {
+    const pieceResults: TemporalMapRegion[] = [];
     if (isAffineTemporalMapPiece(piece)) {
       for (const branch of affineBranches(piece)) for (const region of source) {
         const inverse = affineBranchPreimage(branch, region);
-        if (inverse !== undefined) results.push(inverse);
+        if (inverse !== undefined) pieceResults.push(inverse);
       }
+      results.push(...posterizePreimageRegions(stage, piece, normalizeMapRegions(pieceResults)));
       continue;
     }
     const image = pieceImage(piece);
     const intersects = source.some((region) => intersectMapRegions(image, region) !== undefined);
     if (pieceDirection(piece) === 0) {
-      const held = mapPoint(piece.sourceAtStart, "after");
+      const held = mapPoint(piece.sourceAtStart, heldSide(piece));
       if (source.some((region) => pointInsideRegion(held, region))) {
-        results.push(mapRegion(mapPoint(piece.target.start, "after"), mapPoint(piece.target.end, "before")));
+        pieceResults.push(mapRegion(mapPoint(piece.target.start, "after"), mapPoint(piece.target.end, "before")));
       }
     } else if (intersects) {
       throw new Error("Exact Temporal Map preimage does not approximate cubic roots; split or resolve the curve before inversion.");
     }
+    results.push(...posterizePreimageRegions(stage, piece, normalizeMapRegions(pieceResults)));
   }
   return normalizeMapRegions(results);
 }

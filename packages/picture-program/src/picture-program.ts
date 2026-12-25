@@ -5,7 +5,9 @@ import {
   assertPictureAnimatedParams,
   assertPictureBlurProgram,
   assertPictureBorderProgram,
+  assertPictureBuiltinEvaluatorId,
   assertPictureDissolveProgram,
+  assertPictureMediaMatteProgram,
   assertPicturePathMaskProgram,
   assertPictureShaderProgram,
   assertPictureShadowProgram,
@@ -13,6 +15,7 @@ import {
   assertPictureSpatialProgram,
   assertPictureTemporalProgram,
   joinPictureTemporalMode,
+  pictureBlendModes,
   shaderUsesTimeUniforms,
   type PictureAnimatedTrack,
   type PictureBlendMode,
@@ -189,6 +192,7 @@ export type PictureGraphNode =
       readonly sourceTime: PictureTimeMap;
       readonly sourceFrameRate?: PictureVideoSource["sourceFrameRate"];
       readonly reconstruction?: PictureReconstruction;
+      readonly packedAlpha?: PictureVideoSource["packedAlpha"];
     });
 
 export function pictureGraphNodeChildren(node: PictureGraphNode): readonly string[] {
@@ -253,19 +257,13 @@ export type PictureDocument = {
   readonly spans: Readonly<Record<string, readonly PictureFrameSpan[]>>;
   readonly fonts: readonly PictureFontFace[];
   readonly compositor: PictureCompositorDocument;
-  readonly workingSpace: PictureWorkingSpace | null;
   readonly segments?: readonly PictureSegment[];
   readonly entries: readonly {
     readonly id: string;
     readonly sourceTime?: number;
-    readonly controls?: Readonly<Record<string, number>>;
-    readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
     readonly data?: unknown;
-    readonly reference?: PictureRect;
-    readonly outset?: PictureOutset;
     readonly prepare?: number;
     readonly setup: number;
-    readonly temporal?: PictureTemporalSemantics;
     readonly resources: Readonly<Record<string, string>>;
   }[];
   readonly setups: readonly string[];
@@ -409,7 +407,7 @@ export function computePictureSegments(input: {
     };
 
     visit(doc.compositor.root);
-    const workingSpaceKey = doc.workingSpace ?? null;
+    const workingSpaceKey = doc.compositor.workingSpace ?? null;
     const rateKey = rationalStr(rational(BigInt(frameRate.numerator), BigInt(frameRate.denominator)));
     const signature = "seg-" + hash128(JSON.stringify([canvas.width, canvas.height, canvas.background, rateKey, workingSpaceKey, sharedFonts, activeParts]));
     const prev = segments.at(-1);
@@ -588,6 +586,13 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
       }
       if (node.scale !== undefined) assert(Number.isFinite(node.scale), `Picture ${id} scale is invalid.`);
       if (node.matrix !== undefined) assertMatrix16(node.matrix, `Picture ${id} matrix`);
+      if (node.blendMode !== undefined) {
+        assert((pictureBlendModes as readonly string[]).includes(node.blendMode), `Picture ${id} blendMode is invalid.`);
+      }
+      if (node.opacity !== undefined) {
+        assert(typeof node.opacity === "number" && Number.isFinite(node.opacity) && node.opacity >= 0 && node.opacity <= 1,
+          `Picture ${id} opacity must lie in [0, 1].`);
+      }
       node.children.forEach(validate);
     } else if (node.kind === "crop") {
       assertPictureRect(node.rect, `Picture ${id} crop`);
@@ -599,12 +604,24 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
       if (node.content !== undefined) validate(node.content);
       validate(node.effect);
       validate(node.matte);
-      assertPictureAnimatedParams(node.animatedParams, `Picture ${id} animatedParams`);
+      assertPictureMediaMatteProgram({
+        ...(node.mode === undefined ? {} : { mode: node.mode }),
+        ...(node.invert === undefined ? {} : { invert: node.invert }),
+        ...(node.feather === undefined ? {} : { feather: node.feather }),
+        ...(node.featherParam === undefined ? {} : { featherParam: node.featherParam }),
+        ...(node.opacity === undefined ? {} : { opacity: node.opacity }),
+        ...(node.opacityParam === undefined ? {} : { opacityParam: node.opacityParam }),
+        ...(node.opacityScale === undefined ? {} : { opacityScale: node.opacityScale }),
+        ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
+      }, `Picture ${id} alpha-mix`);
       validateControls(id, node.controls);
     } else if (node.kind === "rgb-transfer") {
       validate(node.input);
-      const { transfer, evaluate, controls, animatedParams } = node;
+      const { transfer, builtinEvaluator, evaluate, controls, animatedParams } = node;
       assertPictureRgbTransfer(transfer);
+      if (builtinEvaluator !== undefined) {
+        assertPictureBuiltinEvaluatorId(builtinEvaluator, `Picture ${id} rgb-transfer builtinEvaluator`);
+      }
       if (evaluate !== undefined && (typeof evaluate !== "string" || evaluate.trim().length === 0)) {
         throw new Error(`Picture ${id} rgb-transfer evaluator must be a non-empty string.`);
       }
@@ -709,14 +726,9 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
   const programs: {
     readonly id: string;
     readonly sourceTime?: number;
-    readonly controls?: Readonly<Record<string, number>>;
-    readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
     readonly data?: unknown;
-    readonly reference?: PictureRect;
-    readonly outset?: PictureOutset;
     readonly prepare?: number;
     readonly setup: number;
-    readonly temporal?: PictureTemporalSemantics;
     readonly resources: Readonly<Record<string, string>>;
   }[] = [];
   const spans: Record<string, readonly PictureFrameSpan[]> = Object.create(null);
@@ -1066,15 +1078,10 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
       }
       programs.push({
         id: domId,
-        reference,
-        ...(node.program.outset === undefined ? {} : { outset: node.program.outset }),
         ...(node.sourceTime === undefined ? {} : { sourceTime: internTimeMap(node.sourceTime)! }),
-        ...(controls === undefined ? {} : { controls }),
-        ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
         ...(node.program.data === undefined ? {} : { data: node.program.data }),
         ...(node.program.prepare === undefined ? {} : { prepare: intern(setups, node.program.prepare) }),
         setup: intern(setups, node.program.setup),
-        ...(node.program.temporal === undefined ? {} : { temporal: node.program.temporal }),
         resources,
       });
       const canvasTemporal: PictureNodeTemporalMode =
@@ -1133,6 +1140,7 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
       ...(node.reconstruction === undefined ? {} : {
         reconstruction: structuredClone(node.reconstruction),
       }),
+      ...(node.packedAlpha === undefined ? {} : { packedAlpha: node.packedAlpha }),
     });
     compositorNodes[domId] = {
       kind: "video",
@@ -1195,7 +1203,6 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
     spans: pruned.spans,
     fonts: pruned.fonts,
     compositor: finalCompositor,
-    workingSpace: input.workingSpace === undefined ? null : structuredClone(input.workingSpace),
     entries: pruned.entries,
     setups: setupList, timeMaps: timeMapList,
     transfers, lutTables: packedLutTables,
@@ -1453,9 +1460,6 @@ export class PictureCompilation {
           || node.spatial.evaluate !== previous.spatial.evaluate
           || node.controls !== previous.controls
           || !sameJson(node.spatial.animatedParams, previous.spatial.animatedParams))) return this.#reset(input);
-      if (node.kind === "path-mask" && previous.kind === "path-mask"
-        && (node.controls !== previous.controls
-          || !sameJson(node.pathMask, previous.pathMask))) return this.#reset(input);
       if (node.kind === "blur" && previous.kind === "blur"
         && (node.controls !== previous.controls
           || !sameJson(node.blur.animatedParams, previous.blur.animatedParams))) return this.#reset(input);
@@ -1482,12 +1486,6 @@ export class PictureCompilation {
             node.shader.passes.map(p => [p.kind ?? "fragment", p.fragment ?? null, p.compute ?? null, p.workgroupSize ?? null, p.samplers ?? null, p.mipmapped ?? false]),
             previous.shader.passes.map(p => [p.kind ?? "fragment", p.fragment ?? null, p.compute ?? null, p.workgroupSize ?? null, p.samplers ?? null, p.mipmapped ?? false]),
           ))) return this.#reset(input);
-      if (node.kind === "space-3d" && previous.kind === "space-3d"
-        && (node.space3d.builtinEvaluator !== previous.space3d.builtinEvaluator
-          || node.space3d.evaluate !== previous.space3d.evaluate
-          || node.controls !== previous.controls
-          || !sameJson(node.space3d.animatedParams, previous.space3d.animatedParams)
-          || !sameJson(node.space3d.surfaces, previous.space3d.surfaces))) return this.#reset(input);
       const fragment = compilePictureProgramInternal({ ...input, root: id, nodes: ownGraph(id, node) }, false);
       compiled.push({ id, node, previous, fragment });
     }
@@ -1564,15 +1562,10 @@ export class PictureCompilation {
             ...(priorComp.sourceTime === undefined ? {} : { sourceTime: priorComp.sourceTime }),
           };
         }
-      } else if (node.kind === "space-3d" && compNode.kind === "space-3d") {
+      } else if (node.kind === "canvas" && compNode.kind === "canvas-leaf") {
         const priorComp = this.#rawCompositor.nodes[id];
-        if (priorComp?.kind === "space-3d") {
-          compNode = {
-            ...compNode,
-            ...(priorComp.builtinEvaluator === undefined ? {} : { builtinEvaluator: priorComp.builtinEvaluator }),
-            ...(priorComp.evaluate === undefined ? {} : { evaluate: priorComp.evaluate }),
-            ...(priorComp.controls === undefined ? {} : { controls: priorComp.controls }),
-          };
+        if (priorComp?.kind === "canvas-leaf" && priorComp.controls !== undefined) {
+          compNode = { ...compNode, controls: priorComp.controls };
         }
       }
       if (JSON.stringify(compNode) !== JSON.stringify(compositorNodes[id])) {
@@ -1601,7 +1594,6 @@ export class PictureCompilation {
             ...entry,
             setup: prior.setup,
             ...(prior.prepare === undefined ? {} : { prepare: prior.prepare }),
-            ...(prior.controls === undefined ? {} : { controls: prior.controls }),
             ...(prior.sourceTime === undefined ? {} : { sourceTime: prior.sourceTime }),
           };
           const next = [...entries]; next[index] = replacement; entries = next;

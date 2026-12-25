@@ -27,6 +27,7 @@ export async function openLiveStage(program: PictureProgram, options: LocalPictu
         ffmpegPath: options.ffmpegPath ?? "ffmpeg",
         ...(options.ffprobePath === undefined ? {} : { ffprobePath: options.ffprobePath }),
         ...(options.remuxCacheRoot === undefined ? {} : { cacheDir: options.remuxCacheRoot }),
+        ...(options.allowHevcDirect === undefined ? {} : { allowHevcDirect: options.allowHevcDirect }),
         ...(signal === undefined ? {} : { signal }),
       },
     );

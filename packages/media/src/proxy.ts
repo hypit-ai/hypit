@@ -68,7 +68,11 @@ export function mediaProxyNeeded(interpretation: MediaInterpretation, profile: M
   return extent.widthPx > profile.maxWidth || extent.heightPx > profile.maxHeight;
 }
 
-/** Whether an opaque 8-bit SDR BT.709 proxy represents this picture cleanly (including CST-normalized HDR/10-bit/Log). */
+/**
+ * Whether an opaque preview proxy represents this picture cleanly.
+ * 8-bit SDR BT.709 sources encode to closed-GOP H.264; high-bit-depth, HDR, Log, or wide-gamut
+ * sources encode to 10-bit VP9 Profile 2 preserving original colorimetry and scene-linear headroom.
+ */
 export function mediaProxySupported(interpretation: MediaInterpretation): boolean {
   const picture = interpretation.picture;
   if (picture === undefined || picture.kind !== "signal") return false;

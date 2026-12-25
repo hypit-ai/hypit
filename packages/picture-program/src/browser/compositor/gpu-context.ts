@@ -1454,7 +1454,7 @@ export async function createGpuContext(
   function currentLedgerBudgetBytes(): number {
     const st = host.getState();
     const is4k = st.canvas.width * st.canvas.height > GPU_CACHE_4K_PIXEL_THRESHOLD;
-    const isLinear = (st.document.workingSpace?.colorSpace ?? st.document.compositor.workingSpace?.colorSpace) === "linear-srgb";
+    const isLinear = st.document.compositor.workingSpace?.colorSpace === "linear-srgb";
     if (is4k) return isLinear ? GPU_CACHE_BUDGET_4K_LINEAR_BYTES : GPU_CACHE_BUDGET_4K_BYTES;
     return isLinear ? GPU_CACHE_BUDGET_4K_BYTES : GPU_CACHE_BUDGET_1080P_BYTES;
   }
@@ -2642,7 +2642,7 @@ export async function createGpuContext(
       } else {
         externalUploadTex.ledger.touch();
       }
-      textureLedger.pinForFrame(externalUploadTex.ledger);
+      externalUploadTex.ledger.touch();
       uploadTexture(externalUploadTex, source as VideoSourceLike, { opaque: isOpaqueVideoSource(source) });
       drawQuad(screenTarget, canvasRegion, pixelW, pixelH, externalUploadTex.view, canvasRegion, mat4Identity(), 1, null, 0, "none");
       flushEncoder();

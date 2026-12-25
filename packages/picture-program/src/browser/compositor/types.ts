@@ -405,6 +405,7 @@ export type PictureCompositor = Omit<
     policy?: CompositorPolicy | null,
     presentToScreen?: boolean,
     packOutput?: PackOutputRequest | null,
+    dagUseCounts?: ReadonlyMap<string, number> | null,
   ): Promise<RenderFrameResult>;
   readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;
   discardPackedSlot(slotIndex: 0 | 1): void;

@@ -26,6 +26,7 @@ export async function stagePictureProgram(
     readonly ffmpegPath: string;
     readonly ffprobePath?: string;
     readonly cacheDir?: string;
+    readonly allowHevcDirect?: boolean;
     readonly signal?: AbortSignal;
   },
 ): Promise<StagedPictureFiles> {
@@ -53,24 +54,34 @@ export async function stagePictureProgram(
     const resourceVersion = "-" + createHash("sha256").update(JSON.stringify([
       information.dev, information.ino, information.size, information.mtimeMs, information.ctimeMs,
     ])).digest("hex").slice(0, 24);
+    const sourceKeyFor = (src: typeof program.videoSources[number]): string => {
+      const interpHash = createHash("sha256")
+        .update(JSON.stringify(src.interpretation))
+        .digest("hex")
+        .slice(0, 12);
+      return `${src.artifactId}#${src.streamIndex}#${interpHash}#${src.packedAlpha ?? ""}`;
+    };
     const artifactVideoSources = videoSourcesByArtifact.get(artifact.id) ?? [];
-    const distinctStreamSources = new Map<number, typeof program.videoSources[number]>();
+    const distinctStreamSources = new Map<string, typeof program.videoSources[number]>();
     let hasPackedAlphaSource = false;
     for (const src of artifactVideoSources) {
       if (src.packedAlpha !== undefined) {
         hasPackedAlphaSource = true;
         continue;
       }
-      if (!distinctStreamSources.has(src.streamIndex)) {
-        distinctStreamSources.set(src.streamIndex, src);
+      const key = sourceKeyFor(src);
+      if (!distinctStreamSources.has(key)) {
+        distinctStreamSources.set(key, src);
       }
     }
 
     let singleStreamServedPath: string | undefined;
     const isSingleUnpackedStream = distinctStreamSources.size === 1 && !hasPackedAlphaSource;
     if (selected.has(artifact.id) && distinctStreamSources.size > 0 && prepareVideo !== undefined) {
-      for (const [streamIdx, videoSource] of distinctStreamSources) {
-        const suffix = isSingleUnpackedStream ? ".tier-a.mp4" : `-s${streamIdx}.tier-a.mp4`;
+      let variantIdx = 0;
+      for (const [streamKey, videoSource] of distinctStreamSources) {
+        const suffix = isSingleUnpackedStream ? ".tier-a.mp4" : `-s${videoSource.streamIndex}-v${variantIdx}.tier-a.mp4`;
+        variantIdx += 1;
         const relativeStream = `artifacts/${artifact.id}${resourceVersion}${suffix}`;
         const target = join(directory, relativeStream);
         const prepared = await ensureTierAVideoMp4({
@@ -80,12 +91,12 @@ export async function stagePictureProgram(
           interpretation: videoSource.interpretation,
           destinationPath: target,
           ...(prepareVideo.cacheDir === undefined ? {} : { cacheDir: prepareVideo.cacheDir }),
+          ...(prepareVideo.allowHevcDirect === undefined ? {} : { allowHevcDirect: prepareVideo.allowHevcDirect }),
           ffmpegPath: prepareVideo.ffmpegPath,
           ...(prepareVideo.ffprobePath === undefined ? {} : { ffprobePath: prepareVideo.ffprobePath }),
           ...(prepareVideo.signal === undefined ? {} : { signal: prepareVideo.signal }),
         });
         if (prepared !== undefined) {
-          const streamKey = `${artifact.id}#${streamIdx}`;
           preparedVideos.set(streamKey, { prepared, url: `./${relativeStream}` });
           if (isSingleUnpackedStream) {
             singleStreamServedPath = prepared.path;
@@ -117,7 +128,11 @@ export async function stagePictureProgram(
       return path;
     },
     (source) => {
-      const entry = preparedVideos.get(`${source.artifactId}#${source.streamIndex}`);
+      const interpHash = createHash("sha256")
+        .update(JSON.stringify(source.interpretation))
+        .digest("hex")
+        .slice(0, 12);
+      const entry = preparedVideos.get(`${source.artifactId}#${source.streamIndex}#${interpHash}#${source.packedAlpha ?? ""}`);
       if (entry === undefined) return undefined;
       return {
         url: entry.url,
