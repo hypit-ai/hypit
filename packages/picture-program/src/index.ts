@@ -16,6 +16,7 @@ export { isIdentityMat4, projectPicture, rectContains } from "./space-math.js";
 export * from "./wgsl-params.js";
 export * from "./gpu-compositor.js";
 export * from "./time-map.js";
+export * from "./temporal-footprint.js";
 export * from "./optimize-graph.js";
 export * from "./contact-sheet.js";
 export * from "./mp4-muxer.js";

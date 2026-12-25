@@ -1,6 +1,6 @@
 import { waveformPreviewResolution } from "@hypit/media";
 import type { NleStudioTimelinePreview } from "@hypit/nle/session/protocol";
-import type { TemporalRate } from "@hypit/temporal/algebra";
+import type { ExactTemporalValue, TemporalMap, TemporalRate } from "@hypit/temporal/algebra";
 import { createTransparencyPattern } from "../shared/preview-theme.js";
 import { rasterizeWaveform, selectWaveformTier } from "../shared/waveform.js";
 import { drawFilmstrip, planFilmstrip } from "./filmstrip-sampling.js";
@@ -14,6 +14,41 @@ import { computeWaveformSpans, createClipPictureSampler, previewSourceForAudio,
 const stampSize = 24;
 const waveformTileWidthPx = 512;
 const maxCachedWaveformTiles = 96;
+const waveformClockKeys = new WeakMap<TemporalMap, string>();
+
+function exactTimeKey(value: ExactTemporalValue): string {
+  return `${value.ticks}@${value.timeBase.numerator}/${value.timeBase.denominator}`;
+}
+
+function waveformClockSignature(clock: TemporalMap): string {
+  const cached = waveformClockKeys.get(clock);
+  if (cached !== undefined) return cached;
+  const parts: string[] = [];
+  for (const stage of clock.stages) {
+    parts.push(`s:${exactTimeKey(stage.target.duration)}`);
+    if (stage.posterize !== undefined) {
+      parts.push(`p:${stage.posterize.numerator}/${stage.posterize.denominator}`);
+    }
+    for (const piece of stage.pieces) {
+      parts.push(
+        `${exactTimeKey(piece.target.start)}-${exactTimeKey(piece.target.end)}:${exactTimeKey(piece.sourceAtStart)}`,
+      );
+      if ("rate" in piece) {
+        parts.push(`a:${piece.rate.numerator}/${piece.rate.denominator}`);
+        if (piece.wrap !== undefined) {
+          parts.push(`w:${exactTimeKey(piece.wrap.start)}-${exactTimeKey(piece.wrap.end)}`);
+        }
+      } else {
+        parts.push(
+          `c:${exactTimeKey(piece.sourceControl1)},${exactTimeKey(piece.sourceControl2)},${exactTimeKey(piece.sourceAtEnd)}`,
+        );
+      }
+    }
+  }
+  const key = parts.join(";");
+  waveformClockKeys.set(clock, key);
+  return key;
+}
 
 /** Bounded LRU cache of pre-rasterized 512px clip-local waveform canvases for steady-zoom scroll/scrubbing. */
 export class WaveformTileCache {
@@ -157,6 +192,7 @@ export function drawCardPreview(
     const baseline = cy + ch;
     const tileCache = env.waveformTiles;
     const useTileCache = steadyZoom && tileCache !== undefined && typeof document !== "undefined";
+    const clockKey = useTileCache ? waveformClockSignature(sampler.clock) : "";
     if (tileCache !== undefined) tileCache.syncTheme(theme.audioWave, env.dpr);
 
     const renderSpan = (span: ReturnType<typeof computeWaveformSpans>[number]) => {
@@ -184,7 +220,7 @@ export function drawCardPreview(
       if (tier === undefined) return;
 
       const tileKey = useTileCache
-        ? `${env.waveform?.item ?? ""}|${env.generation}|${span.leftPx}|${span.widthPx.toFixed(1)}|${ch}|${env.pixelsPerSecond.toFixed(4)}|${span.fromSeconds.toFixed(4)}|${span.toSeconds.toFixed(4)}|${tier.resolution}|${blocks.length}`
+        ? `${env.waveform?.item ?? ""}|${env.generation}|${clockKey}|${span.leftPx}|${span.widthPx.toFixed(1)}|${ch}|${env.pixelsPerSecond.toFixed(4)}|${span.fromSeconds.toFixed(4)}|${span.toSeconds.toFixed(4)}|${tier.resolution}|${blocks.length}`
         : "";
       if (useTileCache) {
         const cached = tileCache.get(tileKey);
@@ -196,7 +232,7 @@ export function drawCardPreview(
 
       const amplitudes = rasterizeWaveform(tier, span.fromSeconds, span.toSeconds, columns, span.sourceAt);
       const frame = env.waveform?.frame;
-      const sampleKey = env.waveform ? env.waveform.item + "/" + span.leftPx : "";
+      const sampleKey = env.waveform ? `${env.waveform.item}/${clockKey}/${span.leftPx}` : "";
       const wave = refineWaveform(frame?.samples.get(sampleKey), tier.resolution, amplitudes, frame?.now ?? 0);
       frame?.samples.set(sampleKey, wave);
       const isRefining = frame !== undefined && wave.transition !== undefined;

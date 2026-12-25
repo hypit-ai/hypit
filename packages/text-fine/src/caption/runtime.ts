@@ -12,7 +12,21 @@ const _tfCapScratchCtx = _tfCapScratch.getContext('2d');
 const _tfCapBlurScratch = new OffscreenCanvas(1, 1);
 const _tfCapBlurScratchCtx = _tfCapBlurScratch.getContext('2d');
 const rational = value => [BigInt(value.ticks) * BigInt(value.timeBase.numerator), BigInt(value.timeBase.denominator)];
-const seconds = value => Number(value[0]) / Number(value[1]);
+const seconds = value => {
+  const [n, d] = value;
+  if (n === 0n) return 0;
+  const neg = n < 0n;
+  const an = neg ? -n : n;
+  if (an <= 9007199254740991n && d <= 9007199254740991n) {
+    const r = Number(an) / Number(d);
+    return neg ? -r : r;
+  }
+  const q = an / d;
+  const rem = an % d;
+  const frac = Number((rem * 1_000_000_000_000n) / d) / 1_000_000_000_000;
+  const r = Number(q) + frac;
+  return neg ? -r : r;
+};
 const before = (left, right) => left[0] * right[1] < right[0] * left[1];
 const fps = data.motionRate.numerator / data.motionRate.denominator;
 const clamp = value => Math.max(0, Math.min(1, value));
@@ -252,6 +266,10 @@ const ensureState = () => {
     };
   });
 
+  let captionEnd = [0n, 1n];
+  for (const r of records) {
+    if (before(captionEnd, r.end)) captionEnd = r.end;
+  }
   const captionEndFrame = records.reduce((m, r) => Math.max(m, r.endFrame), 0);
   const allBaseRuns = layout.placed.filter(p => p.run.id.startsWith('caption-run-'));
   const visualCueRect = unionBounds(allBaseRuns.map(rectOf)) || { x: 0, y: 0, width: layout.contentW, height: layout.contentH };
@@ -295,19 +313,20 @@ const ensureState = () => {
   const staticBase = allBaseRuns.filter(p => !claimedIds.has(p.run.id));
 
   cachedState = {
-    layout, fit, records, captionEndFrame, boxOf,
+    layout, fit, records, captionEnd, captionEndFrame, boxOf,
     cuePath, cueBounds, staticBase,
     cueRect: visualCueRect,
   };
   return cachedState;
 };
 
-const activeBoxAt = (st, localFrame, startFrame, endFrame, forGpu) => {
-  const untilEnd = endFrame - localFrame, sinceStart = localFrame - startFrame;
-  if (data.activeBox.mode === 'off' || sinceStart < 0 || untilEnd <= 0) {
+const activeBoxAt = (st, source, localFrame, startRat, endRat, startFrame, endFrame, forGpu) => {
+  if (data.activeBox.mode === 'off' || before(source, startRat) || !before(source, endRat)) {
     return { active: false, motion: { ...neutral, opacity: 0, sx: 0.82, sy: 0.82 } };
   }
-  const duration = sinceStart + untilEnd;
+  const sinceStart = Math.max(0, localFrame - startFrame);
+  const untilEnd = Math.max(0, endFrame - localFrame);
+  const duration = Math.max(0, endFrame - startFrame);
   const enterFrames = data.activeBox.enter === 'none' ? 0 : Math.min(data.activeBox.transitionFrames, duration);
   const exitFrames = data.activeBox.exit === 'none' ? 0 : Math.min(data.activeBox.transitionFrames, duration);
   if (enterFrames > 0 && sinceStart < enterFrames) {
@@ -319,28 +338,28 @@ const activeBoxAt = (st, localFrame, startFrame, endFrame, forGpu) => {
   return { active: true, motion: neutral };
 };
 
-const atomLifecycleAt = (rec, localFrame, forGpu) => {
+const atomLifecycleAt = (rec, source, localFrame, forGpu) => {
   const duration = Math.max(0, rec.endFrame - rec.startFrame);
   const enterFrames = data.atom.enter === 'none' ? 0 : Math.min(data.atom.enterFrames, duration);
   const exitFrames = data.atom.exit === 'none' ? 0 : Math.min(data.atom.exitFrames, Math.max(0, duration - enterFrames));
-  const sinceStart = localFrame - rec.startFrame;
-  const untilEnd = rec.endFrame - localFrame;
   const waits = data.atom.reveal === 'on-start' || data.atom.enter !== 'none';
-  if (sinceStart < 0) return waits ? { ...neutral, opacity: 0 } : neutral;
-  if (untilEnd <= 0 && data.atom.exit !== 'none') return oneShotEval(data.atom.exit, 0, undefined, forGpu);
+  if (before(source, rec.start)) return waits ? { ...neutral, opacity: 0 } : neutral;
+  if (!before(source, rec.end) && data.atom.exit !== 'none') return oneShotEval(data.atom.exit, 0, undefined, forGpu);
+  const sinceStart = Math.max(0, localFrame - rec.startFrame);
+  const untilEnd = Math.max(0, rec.endFrame - localFrame);
   if (enterFrames > 0 && sinceStart < enterFrames) return oneShotEval(data.atom.enter, sinceStart / enterFrames, undefined, forGpu);
   if (exitFrames > 0 && untilEnd < exitFrames) return oneShotEval(data.atom.exit, untilEnd / exitFrames, undefined, forGpu);
   return neutral;
 };
 
-const activeResponseAt = (rec, localFrame, forGpu) => {
-  if (data.activeResponse.kind === 'none' || localFrame < rec.startFrame || localFrame >= rec.activationEndFrame) return neutral;
+const activeResponseAt = (rec, source, localFrame, forGpu) => {
+  if (data.activeResponse.kind === 'none' || before(source, rec.start) || !before(source, rec.activationEnd)) return neutral;
   if (data.activeResponse.kind === 'scale') {
     const s = data.activeResponse.scale;
     return { ...neutral, sx: s, sy: s };
   }
   const frames = Math.min(data.activeResponse.frames, rec.activationEndFrame - rec.startFrame);
-  const sinceStart = localFrame - rec.startFrame;
+  const sinceStart = Math.max(0, localFrame - rec.startFrame);
   if (frames <= 0 || sinceStart > frames) return neutral;
   const progress = clamp(sinceStart / frames);
   if (data.activeResponse.kind === 'pop' || data.activeResponse.kind === 'spring') {
@@ -555,7 +574,12 @@ const renderCanvas = (sourceTime, density, renderCtx) => {
     if (data.activeBox.mode !== 'off') {
       const bx = (data.activeBox.mode === 'current' && !current) || !started
         ? { active: false, motion: { ...neutral, opacity: 0 } }
-        : activeBoxAt(st, localFrame, rec.startFrame, data.activeBox.mode === 'current' ? rec.activationEndFrame : st.captionEndFrame, false);
+        : activeBoxAt(
+            st, source, localFrame,
+            rec.start, data.activeBox.mode === 'current' ? rec.activationEnd : st.captionEnd,
+            rec.startFrame, data.activeBox.mode === 'current' ? rec.activationEndFrame : st.captionEndFrame,
+            false,
+          );
       if (data.activeBox.continuity === 'isolated' && bx.motion.opacity > 1e-5 && rec.currentPath && rec.currentBounds) {
         drawWithMotion(ctx, bx.motion, rec.currentBounds, null, activeBoxLocalPad, c => tfDrawCaptionBox(c, rec.currentPath, data.activeBox));
       } else if (data.activeBox.continuity === 'joined' && bx.active) {
@@ -579,8 +603,8 @@ const renderCanvas = (sourceTime, density, renderCtx) => {
     for (const rec of st.records) {
       const started = !before(source, rec.start);
       const current = started && before(source, rec.activationEnd);
-      const lifecycle = atomLifecycleAt(rec, localFrame, false);
-      const response = current ? activeResponseAt(rec, localFrame, false) : neutral;
+      const lifecycle = atomLifecycleAt(rec, source, localFrame, false);
+      const response = current ? activeResponseAt(rec, source, localFrame, false) : neutral;
       const atomLoop = data.loop.target === 'active-atom' && current ? loopEval(localFrame, rec.startFrame, true, false) : neutral;
       const underlineM = activationAt(rec, localFrame, started, current, data.activeUnderline.mode, false);
 
@@ -834,8 +858,8 @@ const drawSprites = sourceTime => {
     const rec = st.records[i];
     const started = !before(source, rec.start);
     const current = started && before(source, rec.activationEnd);
-    const lifecycle = atomLifecycleAt(rec, localFrame, true);
-    const response = current ? activeResponseAt(rec, localFrame, true) : neutral;
+    const lifecycle = atomLifecycleAt(rec, source, localFrame, true);
+    const response = current ? activeResponseAt(rec, source, localFrame, true) : neutral;
     const atomLoop = data.loop.target === 'active-atom' && current ? loopEval(localFrame, rec.startFrame, true, true) : neutral;
     const underline = activationAt(rec, localFrame, started, current, data.activeUnderline.mode, false);
 
@@ -902,7 +926,12 @@ const drawSprites = sourceTime => {
     if (data.activeBox.mode !== 'off') {
       const bx = (data.activeBox.mode === 'current' && !current) || !started
         ? { active: false, motion: { ...neutral, opacity: 0 } }
-        : activeBoxAt(st, localFrame, rec.startFrame, data.activeBox.mode === 'current' ? rec.activationEndFrame : st.captionEndFrame, true);
+        : activeBoxAt(
+            st, source, localFrame,
+            rec.start, data.activeBox.mode === 'current' ? rec.activationEnd : st.captionEnd,
+            rec.startFrame, data.activeBox.mode === 'current' ? rec.activationEndFrame : st.captionEndFrame,
+            true,
+          );
       if (bx.motion.unsupported) return null;
       const boxId = atlas.activeBoxIds.get(i);
       if (boxId !== undefined) {

@@ -14,6 +14,7 @@ import {
 } from "./animated.js";
 import { snapshotNleProject } from "./project-changes.js";
 import { resolveNleCompositionSignals } from "./composition-signals.js";
+import { inferAudiovisualMediaType } from "@hypit/media";
 import { assertProjectRelativePath, HypitError } from "@hypit/project";
 import { NleDocumentError } from "./document-error.js";
 import { assertImplementationBinding, assertPackageSymbol } from "./implementation.js";
@@ -373,7 +374,7 @@ function assertAssetReference(value: unknown, label: string): void {
 function assertMediaReference(value: unknown, label: string): void {
   assertAssetReference(value, label);
   const path = (value as { readonly path: string }).path;
-  assert(path.endsWith(".media.json"), `${label}.path must name a Media Asset manifest.`);
+  assert(inferAudiovisualMediaType(path) !== undefined, `${label}.path must name an audiovisual Media Asset file.`);
 }
 
 function assertPositiveRateShape(value: unknown, label: string): asserts value is TemporalRate {
@@ -2004,12 +2005,20 @@ export function assertNleProject(value: unknown): asserts value is NleProject {
     assertValueChannels(candidate.values, candidate.id);
 
     record(candidate.picture, `NLE Composition ${candidate.id}.picture`);
-    onlyKeys(candidate.picture, ["canvas", "colorSpace", "tracks", "signals", "rigs", "transitions"], `NLE Composition ${candidate.id}.picture`);
+    onlyKeys(candidate.picture, ["canvas", "colorSpace", "displayTransform", "tracks", "signals", "rigs", "transitions"], `NLE Composition ${candidate.id}.picture`);
     assertCanvas(candidate.picture.canvas);
     if (candidate.picture.colorSpace !== undefined) {
       assert(
         candidate.picture.colorSpace === "srgb" || candidate.picture.colorSpace === "linear-srgb",
         `NLE Composition ${candidate.id}.picture.colorSpace must be "srgb" or "linear-srgb".`,
+      );
+    }
+    if (candidate.picture.displayTransform !== undefined) {
+      assert(
+        candidate.picture.displayTransform === "standard"
+          || candidate.picture.displayTransform === "filmic"
+          || candidate.picture.displayTransform === "agx",
+        `NLE Composition ${candidate.id}.picture.displayTransform must be "standard", "filmic", or "agx".`,
       );
     }
     assert(Array.isArray(candidate.picture.tracks), `NLE Composition ${candidate.id}.picture.tracks must be an array.`);

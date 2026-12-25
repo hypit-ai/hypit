@@ -1,4 +1,4 @@
-import type { ProjectMediaAssetChange, ProjectMediaLibraryChange } from "@hypit/media/asset/service";
+import type { ProjectAssetChange } from "@hypit/media/asset/service";
 import { defaultNleAudioBusId, type NleProcessScope, type NleTimelineAppearance } from "@hypit/nle";
 import type {
   NleStudioInvalidation,
@@ -669,7 +669,7 @@ export function useCatalogAndMediaActions({
         const current = sessionRef.current;
         if (current === undefined || prepared.kind === "asset") return;
         const invalidated: NleStudioInvalidation[] = prepared.adoptedAssets.length > 0
-          ? ["catalog", "media", "media-library"]
+          ? ["catalog", "media"]
           : ["catalog"];
         const refreshed = await client.refreshOpen(current, { status: current.status, invalidated });
         storeSession(refreshed);
@@ -802,7 +802,7 @@ export function useCatalogAndMediaActions({
         await refreshGlobalLibrary();
         const current = sessionRef.current;
         if (current === undefined || prepared.kind !== "asset") return;
-        const refreshed = await client.refreshOpen(current, { status: current.status, invalidated: ["media", "media-library"] });
+        const refreshed = await client.refreshOpen(current, { status: current.status, invalidated: ["media"] });
         storeSession(refreshed);
         if (prepared.adoptedPath === undefined) return;
         if (card.assetKind === "lut") {
@@ -872,7 +872,7 @@ export function useCatalogAndMediaActions({
         if (media.length > 0) {
           const latest = sessionRef.current;
           if (latest !== undefined) {
-            storeSession(await client.refreshOpen(latest, { status: latest.status, invalidated: ["media", "media-library"] }));
+            storeSession(await client.refreshOpen(latest, { status: latest.status, invalidated: ["media"] }));
           }
         }
         if (targetPlacement !== undefined && media.length > 0) {
@@ -895,46 +895,39 @@ export function useCatalogAndMediaActions({
       }
     }, { afterGestures: true });
 
-  const changeMediaLibrary = (change: ProjectMediaLibraryChange) => {
-    const library = sessionRef.current?.mediaLibrary;
-    if (library?.state !== "available") return;
-    void enqueue(async () => {
-      onFailure(undefined);
-      try {
-        await client.editMediaLibrary({ ...change, expectedRevision: library.revision });
-        const latest = sessionRef.current;
-        if (latest !== undefined) {
-          storeSession(await client.refreshOpen(latest, { status: latest.status, invalidated: ["media-library"] }));
-        }
-      } catch (error) {
-        const current = sessionRef.current;
-        if (current) storeSession(await client.refreshOpen(current, { status: current.status, invalidated: ["media-library"] }));
-        throw error;
-      }
-    });
-  };
-
-  const changeMediaAsset = (change: ProjectMediaAssetChange) => void enqueue(async () => {
+  const changeMediaAsset = (change: ProjectAssetChange) => void enqueue(async () => {
     const current = sessionRef.current;
     if (current === undefined) return;
     onFailure(undefined);
-    await client.editMediaAsset({ ...change, expectedGeneration: current.media.generation });
-    const latest = sessionRef.current;
-    if (latest !== undefined) {
-      storeSession(await client.refreshOpen(latest, {
-        status: latest.status,
-        invalidated: change.kind === "asset.remove"
-          ? ["media", "media-library"]
-          : change.kind === "asset.reinterpret"
-            ? ["media", "timeline", "canvas", "inspector", "preview"]
-            : ["media", "timeline", "canvas", "inspector"],
-      }));
+    try {
+      const result = await client.editMediaAsset({ ...change, expectedGeneration: current.media.generation });
+      const latest = sessionRef.current;
+      if (latest !== undefined) {
+        const rewrotePaths = result.rewrites !== undefined && Object.keys(result.rewrites).length > 0;
+        const invalidated: NleStudioInvalidation[] = change.kind === "asset.reinterpret"
+          ? ["media", "timeline", "canvas", "inspector", "preview"]
+          : rewrotePaths
+            ? ["project", "media", "timeline", "canvas", "inspector", "preview"]
+            : change.kind === "asset.rename" || change.kind === "asset.move"
+              ? ["project", "media", "timeline", "canvas", "inspector"]
+              : ["media"];
+        storeSession(await client.refreshOpen(latest, {
+          status: latest.status,
+          invalidated,
+        }));
+      }
+      if (change.kind === "asset.remove") clearRemovedSource(change.asset.path);
+    } catch (error) {
+      const latest = sessionRef.current;
+      if (latest !== undefined) {
+        storeSession(await client.refreshOpen(latest, { status: latest.status, invalidated: ["media"] }));
+      }
+      throw error;
     }
-    if (change.kind === "asset.remove") clearRemovedSource(change.asset.path);
   });
 
   moveDraggedMediaRef.current = (asset, folder) =>
-    changeMediaLibrary({ kind: "asset.move", asset: { path: asset }, folder });
+    changeMediaAsset({ kind: "asset.move", asset: { path: asset }, folder });
 
   dropAssetRef.current = drop => {
     if (session === undefined) return;
@@ -989,7 +982,6 @@ export function useCatalogAndMediaActions({
     ensureAndPlaceGlobalAsset,
     addProjectMedia,
     importProjectMedia,
-    changeMediaLibrary,
     changeMediaAsset,
     activateCatalogEntry,
   };

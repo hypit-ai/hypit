@@ -14,6 +14,7 @@ import type {
   NleInspectorFieldDriver,
   NleInspectorSlider,
 } from "@hypit/nle/surface";
+import { parseExactRationalWire, rationalToNumber } from "@hypit/temporal/algebra";
 import { Crosshair, Diamond, Link2, Trash2, Unlink2 } from "lucide-react";
 import { createContext, useContext, useMemo, useState, useSyncExternalStore } from "react";
 import { NumberField, RangeField } from "./controls.js";
@@ -140,7 +141,7 @@ export function useDrivenValue<T extends number | string | boolean>(
     active ? ctx.playheadClock.read : readZero,
   );
   if (!active) return fallback;
-  const compTimeSeconds = ctx.fps > 0 ? frame / ctx.fps : 0;
+  const compTimeSeconds = ctx.fps > 0 ? Math.floor(frame) / ctx.fps : 0;
   const evaluated = evaluateCompiledDriver(driver, compiled, compTimeSeconds);
   return (typeof evaluated === typeof fallback ? evaluated : fallback) as T;
 }
@@ -193,7 +194,7 @@ function DriverMenuBody({
   const currentFrame = Math.floor(frame);
   const keyframeRows = driver.kind === "keyframes" && compiled !== undefined
     ? compiled.keyframes.map((kf, index) => {
-        const absSeconds = Math.max(0, originSeconds + kf.t);
+        const absSeconds = Math.max(0, originSeconds + rationalToNumber(parseExactRationalWire(kf.t)));
         const targetFrame = Math.max(0, Math.round(absSeconds * fps));
         const value = extractDriverDisplayValue(kf.v, driver);
         return { index, targetFrame, tc: timecode(targetFrame, fps), value: formatDisplayScalar(value, unit) };

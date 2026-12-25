@@ -731,14 +731,24 @@ export function HistoryVideoThumb({ src, posterSrc, title, hovered, onAspect, on
 }
 
 const RATES = [0.5, 1, 1.5, 2] as const;
-const FRAME_STEP = 1 / 30;
+const DEFAULT_FRAME_STEP = 1 / 30;
+
+type VideoFrameCallbackMetadataLike = {
+  readonly mediaTime: number;
+  readonly presentedFrames: number;
+};
+
+type VideoWithFrameCallback = HTMLVideoElement & {
+  requestVideoFrameCallback?: (callback: (now: number, metadata: VideoFrameCallbackMetadataLike) => void) => number;
+  cancelVideoFrameCallback?: (handle: number) => void;
+};
 
 /**
  * Full custom Lightbox video player whose frame fits the video's true aspect ratio
  * (so portrait 9:16 videos get a tall snug portrait player instead of a landscape box).
  */
-export function LightboxVideo({ src, title, fallbackAspect = 16 / 9, onMeta }: {
-  src: string; title: string; fallbackAspect?: number;
+export function LightboxVideo({ src, title, fallbackAspect = 16 / 9, fps, onMeta }: {
+  src: string; title: string; fallbackAspect?: number; fps?: number | undefined;
   onMeta?: ((meta: MediaMeta) => void) | undefined;
 }) {
   const t = useCanvasT();
@@ -746,6 +756,7 @@ export function LightboxVideo({ src, title, fallbackAspect = 16 / 9, onMeta }: {
   const frameRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const idleTimer = useRef(0);
+  const measuredFrameStepRef = useRef<number | undefined>(undefined);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>();
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number }>();
   const [duration, setDuration] = useState<number>();
@@ -786,6 +797,7 @@ export function LightboxVideo({ src, title, fallbackAspect = 16 / 9, onMeta }: {
   }, []);
 
   useEffect(() => {
+    measuredFrameStepRef.current = undefined;
     setNaturalSize(undefined);
     setDuration(undefined);
     setTime(0);
@@ -798,6 +810,46 @@ export function LightboxVideo({ src, title, fallbackAspect = 16 / 9, onMeta }: {
       videoRef.current?.pause();
     };
   }, [src, stopPlayback]);
+
+  // Estimate native inter-frame duration via requestVideoFrameCallback when fps is not explicitly provided.
+  useEffect(() => {
+    if (fps !== undefined && Number.isFinite(fps) && fps > 0) {
+      measuredFrameStepRef.current = 1 / fps;
+      return;
+    }
+    const video = videoRef.current as VideoWithFrameCallback | null;
+    if (!video || typeof video.requestVideoFrameCallback !== "function") return;
+    let cancelled = false;
+    let handle = 0;
+    let lastMediaTime: number | undefined;
+    let lastPresentedFrames: number | undefined;
+    const onFrame = (_now: number, meta: VideoFrameCallbackMetadataLike) => {
+      if (cancelled) return;
+      if (lastMediaTime !== undefined && lastPresentedFrames !== undefined) {
+        const dFrames = meta.presentedFrames - lastPresentedFrames;
+        const dTime = meta.mediaTime - lastMediaTime;
+        if (dFrames > 0 && dTime > 0) {
+          const step = dTime / dFrames;
+          if (step >= 1 / 240 && step <= 1 / 5) {
+            const prev = measuredFrameStepRef.current;
+            measuredFrameStepRef.current = prev === undefined ? step : Math.min(prev, step);
+          }
+        }
+      }
+      lastMediaTime = meta.mediaTime;
+      lastPresentedFrames = meta.presentedFrames;
+      if (typeof video.requestVideoFrameCallback === "function") {
+        handle = video.requestVideoFrameCallback(onFrame);
+      }
+    };
+    handle = video.requestVideoFrameCallback(onFrame);
+    return () => {
+      cancelled = true;
+      if (handle && typeof video.cancelVideoFrameCallback === "function") {
+        video.cancelVideoFrameCallback(handle);
+      }
+    };
+  }, [src, fps]);
 
   const scheduleHide = useCallback((currentlyPlaying: boolean) => {
     window.clearTimeout(idleTimer.current);
@@ -841,11 +893,12 @@ export function LightboxVideo({ src, title, fallbackAspect = 16 / 9, onMeta }: {
       releaseAudioFocus(stopPlayback);
       setPlaying(false);
     }
-    const next = Math.max(0, Math.min(duration, video.currentTime + delta * FRAME_STEP));
+    const frameStep = measuredFrameStepRef.current ?? (fps && fps > 0 ? 1 / fps : DEFAULT_FRAME_STEP);
+    const next = Math.max(0, Math.min(duration, video.currentTime + delta * frameStep));
     video.currentTime = next;
     setTime(next);
     scheduleHide(false);
-  }, [duration, playing, stopPlayback, scheduleHide]);
+  }, [duration, fps, playing, stopPlayback, scheduleHide]);
 
   const toggleMute = useCallback(() => {
     const video = videoRef.current;

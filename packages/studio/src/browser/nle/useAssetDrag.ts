@@ -19,7 +19,12 @@ import {
   type TimelineIndex,
   type TimelineSnap,
 } from "@hypit/nle/timeline";
-import { subtractExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
+import {
+  compareExactTemporalValues,
+  exactTemporalZero,
+  subtractExactTemporalValues,
+  type ExactTemporalValue,
+} from "@hypit/temporal/algebra";
 import { useState, type PointerEvent as ReactPointerEvent } from "react";
 import { catalogDragId, isEdgeTimedProcessBlockedForStack, stockAssetDragPrefix, type StudioCatalogActivation } from "./catalogDrag.js";
 import type { MediaDrop, TimelinePlacementPosition } from "./mediaDrag.js";
@@ -213,11 +218,13 @@ export function useAssetDrag(
       heldSnap = nextSnap;
       const target = resolved === undefined ? undefined : toStudioDropDestination(resolved.target);
       const at = frameFromSnap(heldSnap);
-      const time = heldSnap === undefined
+      const rawTime = heldSnap === undefined
         ? studioPositionTime(at, scene.editRate)
         : heldSnap.movingEdge === 0
           ? editTime(heldSnap.frame)
           : subtractExactTemporalValues(editTime(heldSnap.frame), asset?.duration ?? studioPositionTime(duration, scene.editRate));
+      const zeroTime = exactTemporalZero();
+      const time = compareExactTemporalValues(rawTime, zeroTime) < 0 ? zeroTime : rawTime;
       const position: TimelinePlacementPosition = {
         contentTop: localY + scrollTop - (timelineRowHeight({ appearance: destinationAppearance }) - 6) / 2,
         pixels,

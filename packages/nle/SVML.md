@@ -66,7 +66,7 @@ name current Project objects directly. There are no query, expression or fallbac
 | `parameter-record` | `id`, `name`, `package`, `symbol`, `group` | `target` (`component` \| `operator`) | one `parameters` |
 | `composition` | `id`, `name` | none | zero or more `val`, one `picture`, zero or one `audio`, zero or more `group` |
 | `val` | `id` | `name`, `type`, `loop` | one or more `keyframe` |
-| `picture` | `width`, `height` | `color-space` (`srgb` \| `linear-srgb`) | `track`, `stack`, `space`, `signal`, `rig`, `transition` |
+| `picture` | `width`, `height` | `color-space` (`srgb` \| `linear-srgb`), `display-transform` (`standard` \| `filmic` \| `agx`) | `track`, `stack`, `space`, `signal`, `rig`, `transition` |
 | `audio` | none | none | `track`, `bus`, `crossfade` |
 | `picture > track` | `id`, `enabled` | `name` | `present`, `adjust` |
 | `picture > stack` | `id`, `enabled`, `isolate` | `name`, `opacity` (`isolate="true"`), `blend-mode` (`isolate="true"`) | optional `transform`, `clip`, `motion-blur`, `animate`, `mask`, `process`, nested `track` / `stack` / `space` |
@@ -86,7 +86,7 @@ Picture and Audio live in separate domain blocks inside each `<composition>`:
 
 - `<val id="..." name?="..." type?="..." loop?="...">` declares optional Composition-local shared time-varying value
   channels evaluated on the Composition clock and consumable by both Picture and Audio `<animate ref="...">` bindings.
-- `<picture width="..." height="..." color-space?="srgb|linear-srgb">` defines the positive, unit-neutral Picture canvas
+- `<picture width="..." height="..." color-space?="srgb|linear-srgb" display-transform?="standard|filmic|agx">` defines the positive, unit-neutral Picture canvas
   and owns Z-ordered Picture layers (`<track>`, recursive coaxial `<stack isolate="false|true">`, and shared 3D `<space>`
   containers ordered bottom-to-top to define paint order), optional offscreen Picture `<signal>` tracks (Composition-local
   auxiliary Picture buses that never enter main Z-order compositing or extend programme duration), optional Null `<rig>`
@@ -94,7 +94,11 @@ Picture and Audio live in separate domain blocks inside each `<composition>`:
   duration), and Picture `<transition>` relations (on both main Tracks outside `<space>` and `<signal>` tracks). Optional
   `color-space` defaults to `srgb` (omitted on canonical serialization, `uint8` compositing); setting
   `color-space="linear-srgb"` opts the Composition into full-pipeline `rgba16float` linear-light compositing (retaining
-  `> 1.0` HDR energy through blurs, shutters, glow, and additive blends before encoding back to BT.709/sRGB at delivery).
+  `> 1.0` HDR energy through blurs, shutters, bloom, halation, and additive/HDR blends before encoding back to BT.709/sRGB at delivery).
+  Optional `display-transform` defaults to `standard` (omitted on canonical serialization); when `color-space="linear-srgb"`,
+  setting `display-transform="filmic"` (mid-gray anchored ACES fit) or `display-transform="agx"` (canonical Blender 4 / AgX inset-log2-outset
+  view transform) applies cinematic highlight roll-off and chroma desaturation once at root display/delivery exit (nested sub-compositions
+  never apply display transform prematurely).
   When a nested `<composition>` differs in `color-space` from its parent (via `<present source="composition">` or
   `<picture-input source="composition">`), delivery lowering inserts a transparent boundary conversion automatically
   with no additional SVML syntax.
@@ -112,7 +116,7 @@ Adjust windows apply inside the active programme. The edit range reaches the end
 disabled Tracks, disabled Items and Adjusts).
 
 Picture Tracks are universal ordered layers (`<track id="..." name?="..." enabled="true">`) with no `role` attribute.
-Any Picture Track outside `<space>` holds either disjoint Picture `<present>` items (Media, Media Frame, Composition,
+Any Picture Track outside `<space>` holds either disjoint Picture `<present>` items (Media, Composition,
 or Component) or disjoint `<adjust>` items — never both on the same Track. The authored Picture Track order determines
 paint order and the signal available to each `<adjust>`. Audio Tracks also carry no `role` attribute. A Track `name` is
 an optional user label; an unnamed Track is presented by its derived Track kind (Picture / Adjustment / Audio
@@ -128,7 +132,7 @@ one `<source-time>`, one Stage-1 `<frame>`, optional Stage-3 `<transform>`, and 
 <present id="take-v" name="Take" source="media"
          start="0/1" duration="10/1" enabled="true"
          opacity="0.85" blend-mode="screen">
-  <media path="media/take.media.json">
+  <media path="assets/take.mp4">
     <reconstruction package="@hypit/motion-fine" symbol="frame-blend">
       <parameters>{}</parameters>
     </reconstruction>
@@ -239,7 +243,7 @@ the group. Separate shutters on sibling items integrate each item before the sib
 <present id="board" source="component" start="2/1" duration="6/1" enabled="true">
   <component package="@hypit/ranking-board" symbol="tier-board">
     <parameters>{"entries":[{"id":"first","tier":"s"}]}</parameters>
-    <asset-input name="entries.first.media" path="assets/first/first.media.json" />
+    <asset-input name="entries.first.media" path="assets/first.png" />
   </component>
   <source-time>
     <linear target-start="0/1" target-end="6/1" source-start="0/1" rate="1/1" />
@@ -250,7 +254,7 @@ the group. Separate shutters on sibling items integrate each item before the sib
 ```
 
 `<parameters>` contains the closed local parameters for this occurrence. `<asset-input>` maps one package-owned
-input name to one project-relative Asset path managed by `ProjectAssetService` (audiovisual `.media.json` manifests,
+input name to one project-relative Asset path managed by `ProjectAssetService` (bare audiovisual files,
 `.cube` LUTs, fonts, Lottie JSON, 3D models or data files). Input names are unique within an occurrence.
 Typography font stacks inside a Component may reference a bound font `asset-input` slot using `asset:<name>`
 (alongside `./path`, `package:<pkg>:<path>`, `@fontsource/<name>`, or a system family name).
@@ -284,7 +288,7 @@ for `gain` and `pan`, and ordered Audio `<process>` children:
 <present id="take-a" name="Take Audio" source="media"
          start="0/1" duration="10/1" enabled="true"
          gain="0.8" pan="-0.25">
-  <media path="media/take.media.json" />
+  <media path="assets/take.mp4" />
   <source-time>
     <linear target-start="0/1" target-end="10/1"
             source-start="0/1" rate="1/1" />
@@ -403,7 +407,7 @@ A Process is ordered, occurrence-local use of one package Operator:
          active-start="1/1" active-end="4/1">
   <parameters>{"radius":12}</parameters>
   <parameter-ref ref="shared-blur" />
-  <asset-input name="mask" path="assets/mask/mask.media.json" />
+  <asset-input name="mask" path="assets/mask.png" />
 </process>
 ```
 
@@ -482,7 +486,7 @@ children (declared in SDK via `p.picture({ label, required?, defaultFit?, space?
 ```xml
 <signal id="matte-sig" name="Track Matte" enabled="true">
   <present id="matte-clip" source="media" start="0/1" duration="5/1" enabled="true">
-    <media path="assets/matte.media.json" />
+    <media path="assets/matte.mp4" />
     <source-time><linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" /></source-time>
     <frame width="1920" height="1080" fit="fill" />
   </present>
@@ -539,7 +543,7 @@ through the mask weight. Audio Processes cannot carry `<mask>`.
   tracks for `feather` and `opacity`:
 
 ```xml
-<mask kind="picture" source="media" path="assets/luma-mask.media.json" channel="luma" feather="4" fit="cover">
+<mask kind="picture" source="media" path="assets/luma-mask.mp4" channel="luma" feather="4" fit="cover">
   <source-time><linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" /></source-time>
 </mask>
 ```
@@ -635,7 +639,7 @@ back to the default straight-on camera at `(canvasWidth / 2, canvasHeight / 2, 1
             package="@hypit/motion-fine" symbol="dissolve">
   <parameters>{}</parameters>
   <parameter-ref ref="shared-dissolve" />
-  <asset-input name="luma" path="assets/wipes/luma.media.json" />
+  <asset-input name="luma" path="assets/wipes/luma.png" />
 </transition>
 ```
 
@@ -679,13 +683,13 @@ Audio mixing is Composition-local and independent of Track order. Inside `<audio
       <parameters>{"mode":"highpass","frequency":120,"width":1200}</parameters>
     </process>
     <present id="voice-a" source="media" start="0/1" duration="4/1" enabled="true">
-      <media path="media/take-1.media.json" />
+      <media path="assets/take-1.wav" />
       <source-time>
         <linear target-start="0/1" target-end="4/1" source-start="0/1" rate="1/1" />
       </source-time>
     </present>
     <present id="voice-b" source="media" start="4/1" duration="4/1" enabled="true">
-      <media path="media/take-2.media.json" />
+      <media path="assets/take-2.wav" />
       <source-time>
         <linear target-start="0/1" target-end="4/1" source-start="0/1" rate="1/1" />
       </source-time>

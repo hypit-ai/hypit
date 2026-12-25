@@ -169,6 +169,7 @@ export function nleAddressValues(project: NleProject): Map<NleAddress, string> {
       name: comp.name,
       canvas: comp.picture.canvas,
       colorSpace: comp.picture.colorSpace ?? "srgb",
+      displayTransform: comp.picture.displayTransform ?? "standard",
       pictureLayers: comp.picture.tracks.map(layer => layer.id),
       signals: (comp.picture.signals ?? []).map(signal => signal.id),
       rigs: (comp.picture.rigs ?? []).map(rig => rig.id),

@@ -1,11 +1,21 @@
+import {
+  computeRootOutputDimensions,
+  computeSubtreeOverrideSig,
+  indexOverridesByNode,
+} from "./frame-overrides.js";
 import { createGpuContext } from "./gpu-context.js";
 import { createLeafRenderer } from "./leaves.js";
 import { createMediaSurfaces } from "./media-surfaces.js";
+import { createOpticalFlowEngine } from "./optical-flow.js";
 import { createShaderAndGradePasses } from "./passes.js";
 import { createFrameRenderer } from "./render-frame.js";
+import { createShaderFeedbackManager } from "./shader-feedback.js";
 import {
   createDeviceLostError,
+  FLOAT16_FORMAT,
+  OFFSCREEN_FORMAT,
   type CompositorHostDeps,
+  type OffscreenSurfaceFormat,
   type PictureCompositor,
   type RuntimeVisualEntry,
 } from "./types.js";
@@ -32,21 +42,27 @@ export async function createPictureCompositor(
   host: CompositorHostDeps,
 ): Promise<PictureCompositor> {
   const gpu = await createGpuContext(canvas, onDeviceLost, host);
-  const media = createMediaSurfaces(gpu, host);
+  const opticalFlow = createOpticalFlowEngine(gpu);
+  const media = createMediaSurfaces(gpu, host, opticalFlow);
   const leaves = createLeafRenderer(gpu, host);
   const passes = createShaderAndGradePasses(gpu, host);
-  const frameRenderer = createFrameRenderer(gpu, host, media, leaves, passes);
+  const shaderFeedback = createShaderFeedbackManager(gpu);
+  const frameRenderer = createFrameRenderer(gpu, host, media, leaves, passes, opticalFlow, shaderFeedback);
 
-  function invalidateLeaf(nodeId: string): void {
-    leaves.invalidateNode(nodeId);
+  function invalidateLeaf(nodeId: string, preserveCheckpoints = false): void {
+    leaves.invalidateNode(nodeId, preserveCheckpoints);
     media.invalidateNode(nodeId);
     passes.invalidateNode(nodeId);
+    shaderFeedback.invalidateNode(nodeId);
+    opticalFlow.clearCache();
     frameRenderer.clearCaches(false);
   }
 
   function invalidateAllLeaves(): void {
     leaves.invalidateAll();
     media.invalidateAllCanvasInputs();
+    shaderFeedback.clearAll();
+    opticalFlow.clearCache();
     frameRenderer.clearCaches(false);
   }
 
@@ -56,6 +72,8 @@ export async function createPictureCompositor(
 
   function clearTables(): void {
     passes.clearTables();
+    shaderFeedback.clearAll();
+    opticalFlow.clearCache();
     frameRenderer.clearCaches(false);
   }
 
@@ -63,14 +81,18 @@ export async function createPictureCompositor(
     leaves.pruneLive(liveNodeIds);
     media.pruneLive(liveNodeIds, liveSourceIds);
     passes.pruneLive(liveNodeIds);
+    shaderFeedback.pruneLive(liveNodeIds);
+    opticalFlow.clearCache();
     frameRenderer.clearCaches(false);
   }
 
   function dispose(): void {
     frameRenderer.clearCaches(true);
+    shaderFeedback.dispose();
     leaves.dispose();
     media.dispose();
     passes.dispose();
+    opticalFlow.dispose();
     gpu.dispose();
   }
 
@@ -89,7 +111,35 @@ export async function createPictureCompositor(
     bakeVideoFrameToCache: input => media.bakeVideoFrameToCache(input),
     releaseCachedVideoFramesForUrl: url => media.releaseCachedVideoFramesForUrl(url),
     clearVideoFrameCache: () => media.clearVideoFrameCache(),
-    precompileShaders: () => passes.precompileShaders(),
+    getFeedbackPrerollStart: (nodeId, targetFrame, prerollFrames, clipOriginFrame, policy, outputDensity) => {
+      const state = host.getState();
+      const compNodes = state.document.compositor?.nodes;
+      const overridesByNode = indexOverridesByNode(policy?.nodeOverrides);
+      const overrideSig = compNodes ? computeSubtreeOverrideSig(nodeId, compNodes, overridesByNode) : "";
+      const { densityKey } = computeRootOutputDimensions(state.canvas.width, state.canvas.height, outputDensity ?? 1);
+      return shaderFeedback.planPrerollStart(nodeId, targetFrame, prerollFrames, clipOriginFrame, overrideSig, densityKey);
+    },
+    getCanvasLeafPrerollStart: (nodeId, targetFrame, prerollFrames, clipOriginFrame) =>
+      leaves.planPrerollStart(nodeId, targetFrame, prerollFrames, clipOriginFrame),
+    precompileShaders: async () => {
+      await passes.precompileShaders();
+      const doc = host.getState().document;
+      const comp = doc.compositor;
+      const usesFlow = Boolean(comp && Object.values(comp.nodes).some(n =>
+        n.kind === "shader" && n.aovInputs !== undefined && Object.values(n.aovInputs).some(a => a.kind === "motion" || a.kind === "motion-pair")))
+        || [...host.getVideosById().values()].some(v => v.reconstruction === "optical-flow");
+      if (usesFlow) {
+        const fmts = new Set<OffscreenSurfaceFormat>([OFFSCREEN_FORMAT]);
+        if (
+          doc.workingSpace?.colorSpace === "linear-srgb"
+          || comp?.workingSpace?.colorSpace === "linear-srgb"
+          || (comp?.nodeSurfaceFormats && Object.values(comp.nodeSurfaceFormats).some(f => f === "rgba16f"))
+        ) {
+          fmts.add(FLOAT16_FORMAT);
+        }
+        await opticalFlow.precompile([...fmts]);
+      }
+    },
     waitSubmittedWorkDone: () => gpu.waitSubmittedWorkDone(),
     getOutputCanvas: () => gpu.getOutputCanvas(),
     isCpuReadbackOutput: () => gpu.isCpuReadbackOutput(),
@@ -100,6 +150,8 @@ export async function createPictureCompositor(
     pruneLive,
     clearSurfacePool: (releaseCachedAssets = false) => {
       frameRenderer.clearCaches(true);
+      shaderFeedback.clearAll();
+      opticalFlow.clearCache();
       if (releaseCachedAssets) {
         leaves.clearCachedTextures();
         media.clearCachedTextures();

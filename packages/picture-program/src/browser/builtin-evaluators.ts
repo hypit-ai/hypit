@@ -1,16 +1,29 @@
-import type { ExactTemporalValue } from "@hypit/temporal/algebra";
+import {
+  compareRational,
+  parseExactRationalWire,
+  type ExactRationalWire,
+  type Rational,
+} from "@hypit/temporal/algebra";
 import type { PictureBuiltinEvaluatorId } from "../gpu-compositor.js";
 import type { PictureRect } from "../picture-space.js";
+import type { SampleInstant } from "../temporal-footprint.js";
+import {
+  sampleFadeLumaRow,
+  sampleToneCurveRow,
+  sampleWheelCurveRow,
+  type PictureRgbCorrection,
+  type PictureRgbCurveName,
+} from "../rgb-transfer.js";
 import { mat4Identity, mat4Multiply, type Mat4 } from "../space-math.js";
 
 export type BuiltinEvaluatorContext = {
   readonly reference: Readonly<PictureRect>;
   readonly frameRate: number;
   resource(id: string): string | undefined;
-  param<T = unknown>(name: string, frame?: number, fallback?: T): T;
-  paramTangent(name: string, frame?: number): readonly number[] | null;
-  paramVisible(name: string, frame?: number): boolean;
-  controlPosition(name: string, frame: number): ExactTemporalValue | null | undefined;
+  param<T = unknown>(name: string, instant: SampleInstant, fallback?: T): T;
+  paramTangent(name: string, instant: SampleInstant): readonly number[] | null;
+  paramVisible(name: string, instant: SampleInstant): boolean;
+  controlTimeRat(name: string, instant: SampleInstant): Rational;
 };
 
 type XformSpec = {
@@ -34,8 +47,8 @@ type XformSpec = {
 };
 
 type RigItemSpec = XformSpec & {
-  readonly start: number;
-  readonly end: number;
+  readonly start: ExactRationalWire;
+  readonly end: ExactRationalWire;
 };
 
 type RigsTable = Readonly<Record<string, readonly RigItemSpec[]>>;
@@ -89,6 +102,7 @@ type SpatialData = {
   readonly parentRig?: string;
   readonly inheritedStacks?: readonly XformSpec[];
   readonly rigs?: RigsTable;
+  readonly compDuration?: ExactRationalWire;
   readonly canvasCx?: number;
   readonly canvasCy?: number;
 };
@@ -96,13 +110,14 @@ type SpatialData = {
 type StackTransformData = {
   readonly stacks: readonly XformSpec[];
   readonly rigs?: RigsTable;
+  readonly compDuration?: ExactRationalWire;
   readonly canvasCx: number;
   readonly canvasCy: number;
 };
 
 type Space3dShotSpec = {
-  readonly start: number;
-  readonly end: number;
+  readonly start: ExactRationalWire;
+  readonly end: ExactRationalWire;
   readonly prefix: string;
   readonly hasPosition: boolean;
   readonly hasLookAt: boolean;
@@ -124,8 +139,8 @@ type Space3dShotSpec = {
 };
 
 type Space3dSurfaceSpec = {
-  readonly start: number;
-  readonly end: number;
+  readonly start: ExactRationalWire;
+  readonly end: ExactRationalWire;
   readonly prefix: string;
   readonly hasPosition: boolean;
   readonly hasSize: boolean;
@@ -160,7 +175,7 @@ type Space3dData = {
   readonly defaultFov: number;
   readonly defaultNear: number;
   readonly defaultFar: number;
-  readonly compDuration: number;
+  readonly compDuration: ExactRationalWire;
   readonly rigs?: RigsTable;
   readonly cameraShots?: readonly Space3dShotSpec[];
   readonly surfaces?: readonly Space3dSurfaceSpec[];
@@ -170,26 +185,32 @@ type ColorGradeData = {
   readonly base: Readonly<Record<string, number>>;
   readonly animated: {
     readonly linear?: boolean;
+    readonly correction?: boolean;
     readonly detail?: boolean;
     readonly lutAmount?: boolean;
   };
+  readonly staticCorrection?: {
+    readonly curves?: Readonly<Partial<Record<PictureRgbCurveName, readonly number[]>>>;
+    readonly baseLumaOffsets?: readonly number[];
+    readonly ranges?: PictureRgbCorrection["ranges"];
+  };
 };
 
-function evalXform(spec: XformSpec, context: BuiltinEvaluatorContext, frame: number): Mat4 {
+function evalXform(spec: XformSpec, context: BuiltinEvaluatorContext, instant: SampleInstant): Mat4 {
   const p = spec.prefix;
-  const rpos = spec.hasPosition ? context.param<readonly number[] | null>(p + "position", frame, [spec.x, spec.y, spec.z]) : null;
-  const rxv = rpos ? rpos[0]! : context.param<number>(p + "x", frame, spec.x);
-  const ryv = rpos ? rpos[1]! : context.param<number>(p + "y", frame, spec.y);
-  const rzv = (rpos && rpos.length >= 3) ? rpos[2]! : context.param<number>(p + "z", frame, spec.z);
-  const rsc = spec.hasScale ? context.param<readonly number[] | null>(p + "scale", frame, [spec.scaleX, spec.scaleY, spec.scaleZ]) : null;
-  const rsx = Math.max(0, rsc ? rsc[0]! : context.param<number>(p + "scaleX", frame, spec.scaleX));
-  const rsy = Math.max(0, rsc ? rsc[1]! : context.param<number>(p + "scaleY", frame, spec.scaleY));
-  const rsz = Math.max(0, (rsc && rsc.length >= 3) ? rsc[2]! : context.param<number>(p + "scaleZ", frame, spec.scaleZ));
-  const rdegX = context.param<number>(p + "rotationX", frame, spec.rotationX);
-  const rdegY = context.param<number>(p + "rotationY", frame, spec.rotationY);
-  let rdegZ = context.param<number>(p + "rotationZ", frame, spec.rotationZ);
+  const rpos = spec.hasPosition ? context.param<readonly number[] | null>(p + "position", instant, [spec.x, spec.y, spec.z]) : null;
+  const rxv = rpos ? rpos[0]! : context.param<number>(p + "x", instant, spec.x);
+  const ryv = rpos ? rpos[1]! : context.param<number>(p + "y", instant, spec.y);
+  const rzv = (rpos && rpos.length >= 3) ? rpos[2]! : context.param<number>(p + "z", instant, spec.z);
+  const rsc = spec.hasScale ? context.param<readonly number[] | null>(p + "scale", instant, [spec.scaleX, spec.scaleY, spec.scaleZ]) : null;
+  const rsx = Math.max(0, rsc ? rsc[0]! : context.param<number>(p + "scaleX", instant, spec.scaleX));
+  const rsy = Math.max(0, rsc ? rsc[1]! : context.param<number>(p + "scaleY", instant, spec.scaleY));
+  const rsz = Math.max(0, (rsc && rsc.length >= 3) ? rsc[2]! : context.param<number>(p + "scaleZ", instant, spec.scaleZ));
+  const rdegX = context.param<number>(p + "rotationX", instant, spec.rotationX);
+  const rdegY = context.param<number>(p + "rotationY", instant, spec.rotationY);
+  let rdegZ = context.param<number>(p + "rotationZ", instant, spec.rotationZ);
   if (spec.autoOrient) {
-    const rtan = context.paramTangent(p + "position", frame);
+    const rtan = context.paramTangent(p + "position", instant);
     if (rtan && (rtan[0]! !== 0 || rtan[1]! !== 0)) {
       rdegZ += (Math.atan2(rtan[1]!, rtan[0]!) * 180) / Math.PI;
     }
@@ -214,32 +235,40 @@ function evalXform(spec: XformSpec, context: BuiltinEvaluatorContext, frame: num
   ];
 }
 
-function makeRigEvaluator(rigs: RigsTable | undefined, context: BuiltinEvaluatorContext, frame: number) {
-  let compTime: number | null = null;
-  const getCompTime = (): number => {
-    if (compTime === null) {
-      const compExact = context.controlPosition("comp", frame);
-      compTime = compExact ? (Number(compExact.ticks) * compExact.timeBase.numerator) / compExact.timeBase.denominator : 0;
+function makeRigEvaluator(
+  rigs: RigsTable | undefined,
+  context: BuiltinEvaluatorContext,
+  instant: SampleInstant,
+  compDuration?: ExactRationalWire,
+) {
+  let compTimeRat: Rational | null = null;
+  const compDurRat = compDuration !== undefined ? parseExactRationalWire(compDuration) : undefined;
+  const getCompTimeRat = (): Rational => {
+    if (compTimeRat === null) {
+      compTimeRat = context.controlTimeRat("comp", instant);
     }
-    return compTime;
+    return compTimeRat;
   };
   const evalRig = (rigId: string): Mat4 | null => {
     if (!rigs) return null;
     const items = rigs[rigId];
     if (!items || items.length === 0) return null;
-    const tComp = getCompTime();
+    const tComp = getCompTimeRat();
     let active: RigItemSpec | null = null;
     for (let i = 0; i < items.length; i++) {
       const it = items[i]!;
-      if (tComp >= it.start - 1e-9 && tComp < it.end - 1e-9) { active = it; break; }
+      const startR = parseExactRationalWire(it.start);
+      const endR = parseExactRationalWire(it.end);
+      const atEnd = compDurRat !== undefined && compareRational(endR, compDurRat) >= 0 && compareRational(tComp, endR) <= 0;
+      if (compareRational(tComp, startR) >= 0 && (compareRational(tComp, endR) < 0 || atEnd)) { active = it; break; }
     }
     if (!active) return null;
-    const localM = evalXform(active, context, frame);
+    const localM = evalXform(active, context, instant);
     if (!active.parent) return localM;
     const parentM = evalRig(active.parent);
     return parentM ? mat4Multiply(parentM, localM) : localM;
   };
-  return { getCompTime, evalRig };
+  return { getCompTimeRat, evalRig };
 }
 
 function cross3(a: readonly [number, number, number], b: readonly [number, number, number]): [number, number, number] {
@@ -267,11 +296,11 @@ export function createBuiltinEvaluator(
   id: PictureBuiltinEvaluatorId,
   rawData: unknown,
   context: BuiltinEvaluatorContext,
-): (frame: number) => unknown {
+): (instant: SampleInstant) => unknown {
   switch (id) {
     case "nle-opacity": {
       const data = rawData as { readonly opacity: number };
-      return (frame: number) => ({
+      return (frame: SampleInstant) => ({
         opacity: Math.max(0, Math.min(1, context.param<number>("opacity", frame, data.opacity))),
       });
     }
@@ -279,7 +308,7 @@ export function createBuiltinEvaluator(
     case "nle-framing": {
       const data = rawData as FramingData;
       const b = data.base;
-      return (frame: number) => {
+      return (frame: SampleInstant) => {
         const sz = data.hasSize ? context.param<readonly number[] | null>("size", frame, [b.width, b.height]) : null;
         const W = Math.max(1e-3, sz ? sz[0]! : context.param<number>("width", frame, b.width));
         const H = Math.max(1e-3, sz ? sz[1]! : context.param<number>("height", frame, b.height));
@@ -324,7 +353,7 @@ export function createBuiltinEvaluator(
     case "nle-spatial": {
       const data = rawData as SpatialData;
       const b = data.base;
-      return (frame: number) => {
+      return (frame: SampleInstant) => {
         if (
           (data.hasPosition && !context.paramVisible("position", frame))
           || (!data.hasPosition && (!context.paramVisible("x", frame) || !context.paramVisible("y", frame)))
@@ -397,8 +426,8 @@ export function createBuiltinEvaluator(
 
     case "nle-stack-transform": {
       const data = rawData as StackTransformData;
-      return (frame: number) => {
-        const { evalRig } = makeRigEvaluator(data.rigs, context, frame);
+      return (frame: SampleInstant) => {
+        const { evalRig } = makeRigEvaluator(data.rigs, context, frame, data.compDuration);
         let world: Mat4 = mat4Identity();
         for (let s = 0; s < data.stacks.length; s++) {
           const spec = data.stacks[s]!;
@@ -429,7 +458,7 @@ export function createBuiltinEvaluator(
       const b = data.base;
       const canvasCx = data.canvasCx ?? 0;
       const canvasCy = data.canvasCy ?? 0;
-      return (frame: number) => {
+      return (frame: SampleInstant) => {
         if (
           (data.hasPosition && !context.paramVisible("position", frame))
           || (!data.hasPosition && (!context.paramVisible("x", frame) || !context.paramVisible("y", frame)))
@@ -460,7 +489,7 @@ export function createBuiltinEvaluator(
           }
         }
         const opacity = Math.max(0, Math.min(1, context.param<number>("opacity", frame, b.opacity)));
-        const { evalRig } = makeRigEvaluator(data.rigs, context, frame);
+        const { evalRig } = makeRigEvaluator(data.rigs, context, frame, data.compDuration);
         const rx = (degX * Math.PI) / 180, ry = (degY * Math.PI) / 180, rz = ((degZ % 360) * Math.PI) / 180;
         const cx = Math.cos(rx), sxr = Math.sin(rx);
         const cy = Math.cos(ry), syr = Math.sin(ry);
@@ -527,15 +556,18 @@ export function createBuiltinEvaluator(
 
     case "nle-space-3d": {
       const data = rawData as Space3dData;
-      return (frame: number) => {
-        const { getCompTime, evalRig } = makeRigEvaluator(data.rigs, context, frame);
-        const tComp = getCompTime();
+      const compDurRat = parseExactRationalWire(data.compDuration);
+      return (frame: SampleInstant) => {
+        const { getCompTimeRat, evalRig } = makeRigEvaluator(data.rigs, context, frame, data.compDuration);
+        const tComp = getCompTimeRat();
         let activeShot: Space3dShotSpec | null = null;
         const shots = data.cameraShots ?? [];
         for (let i = 0; i < shots.length; i++) {
           const sh = shots[i]!;
-          const atCompEnd = sh.end >= data.compDuration - 1e-9 && tComp <= sh.end + 1e-9;
-          if (tComp >= sh.start - 1e-9 && (tComp < sh.end - 1e-9 || atCompEnd)) {
+          const startR = parseExactRationalWire(sh.start);
+          const endR = parseExactRationalWire(sh.end);
+          const atCompEnd = compareRational(endR, compDurRat) >= 0 && compareRational(tComp, endR) <= 0;
+          if (compareRational(tComp, startR) >= 0 && (compareRational(tComp, endR) < 0 || atCompEnd)) {
             activeShot = sh;
             break;
           }
@@ -611,8 +643,10 @@ export function createBuiltinEvaluator(
         const specs = data.surfaces ?? [];
         for (let i = 0; i < specs.length; i++) {
           const s = specs[i]!;
-          const atEnd = s.end >= data.compDuration - 1e-9 && tComp <= s.end + 1e-9;
-          if (tComp < s.start - 1e-9 || (!atEnd && tComp >= s.end - 1e-9)) {
+          const startR = parseExactRationalWire(s.start);
+          const endR = parseExactRationalWire(s.end);
+          const atEnd = compareRational(endR, compDurRat) >= 0 && compareRational(tComp, endR) <= 0;
+          if (compareRational(tComp, startR) < 0 || (!atEnd && compareRational(tComp, endR) >= 0)) {
             surfaces.push(null);
             continue;
           }
@@ -682,7 +716,7 @@ export function createBuiltinEvaluator(
       const data = rawData as ColorGradeData;
       const b = data.base;
       const anim = data.animated;
-      return (frame: number) => {
+      return (frame: SampleInstant) => {
         const val = (k: string, lo: number, hi: number): number =>
           Math.max(lo, Math.min(hi, context.param<number>(k, frame, b[k] ?? 0)));
         const out: Record<string, unknown> = {};
@@ -708,6 +742,55 @@ export function createBuiltinEvaluator(
               ...(rolloff === 0 ? {} : { highlightRolloff: rolloff }),
             };
           }
+        }
+        if (anim.correction) {
+          const highlights = val("highlights", -1, 1);
+          const shadows = val("shadows", -1, 1);
+          const whites = val("whites", -1, 1);
+          const blacks = val("blacks", -1, 1);
+          const fade = val("fade", 0, 1);
+          const vibrance = val("vibrance", -1, 1);
+          const wheelAmount = val("wheels.amount", 0, 1);
+          const curves: Partial<Record<PictureRgbCurveName, readonly number[]>> = {
+            ...(data.staticCorrection?.curves ?? {}),
+          };
+          const toneRow = sampleToneCurveRow(highlights, shadows, whites, blacks);
+          if (toneRow !== undefined) curves.tone = toneRow;
+          const lumaRow = sampleFadeLumaRow(fade, data.staticCorrection?.baseLumaOffsets);
+          if (lumaRow !== undefined) curves.luma = lumaRow;
+          const wheelL = sampleWheelCurveRow(
+            wheelAmount,
+            val("wheels.global.lightness", -0.25, 0.25),
+            val("wheels.shadows.lightness", -0.25, 0.25),
+            val("wheels.midtones.lightness", -0.25, 0.25),
+            val("wheels.highlights.lightness", -0.25, 0.25),
+          );
+          if (wheelL !== undefined) curves.wheelL = wheelL;
+          const wheelA = sampleWheelCurveRow(
+            wheelAmount,
+            val("wheels.global.a", -0.1, 0.1),
+            val("wheels.shadows.a", -0.1, 0.1),
+            val("wheels.midtones.a", -0.1, 0.1),
+            val("wheels.highlights.a", -0.1, 0.1),
+          );
+          if (wheelA !== undefined) curves.wheelA = wheelA;
+          const wheelB = sampleWheelCurveRow(
+            wheelAmount,
+            val("wheels.global.b", -0.1, 0.1),
+            val("wheels.shadows.b", -0.1, 0.1),
+            val("wheels.midtones.b", -0.1, 0.1),
+            val("wheels.highlights.b", -0.1, 0.1),
+          );
+          if (wheelB !== undefined) curves.wheelB = wheelB;
+          const ranges = data.staticCorrection?.ranges;
+          const hasRanges = ranges !== undefined && ranges.length > 0;
+          out.correction = (Object.keys(curves).length === 0 && vibrance === 0 && !hasRanges)
+            ? undefined
+            : {
+                curves,
+                ...(vibrance === 0 ? {} : { vibrance }),
+                ...(hasRanges ? { ranges } : {}),
+              };
         }
         if (anim.detail) {
           const sharpen = val("sharpen", 0, 1);

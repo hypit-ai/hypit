@@ -8,6 +8,8 @@ import {
   compareExactTemporalValues,
   exactTemporalRational,
   exactTemporalZero,
+  rational,
+  rationalToNumber,
   scaleExactTemporalValue,
   subtractExactTemporalValues,
   type ExactTemporalValue,
@@ -139,7 +141,7 @@ export function computeExactRate(
   const maxSafe = BigInt(Number.MAX_SAFE_INTEGER);
   if (num > maxSafe || den > maxSafe) {
     // Bound to microsecond precision while remaining strictly exact rational.
-    const ratio = Number(num) / Number(den);
+    const ratio = rationalToNumber(rational(num, den));
     const scaled = Math.max(1, Math.round(ratio * 1_000_000));
     const g2 = gcdBigInt(BigInt(scaled), 1_000_000n);
     return {

@@ -142,32 +142,34 @@ Supports `video`, `image`, `audio`, `lut` (`.cube`), `font`, `lottie`, `model-3d
 
 ```sh
 hypit asset inspect [--kind video|image|audio|lut|font|lottie|model-3d|data] --json
-hypit asset inspect assets/take-1/take-1.media.json --json   # Dimensions, averageFrameRate, colorimetry, alpha, audioStreams
-hypit asset import /path/to/clip.mp4 [--to assets/takes/take-1] [--name "Take 1"] [--folder <id>] [--link]
+hypit asset inspect assets/take-1.mp4 --json   # Dimensions, averageFrameRate, colorimetry, alpha, audioStreams
+hypit asset import /path/to/clip.mp4 [--to assets/takes/take-1.mp4] [--folder takes]
 hypit asset import /path/to/look.cube --to assets/looks/film.cube
-hypit asset adopt <invocation-id> [--wait] [--output <name>] [--resource <name>] [--to assets/shots/hero] [--name "Hero"] [--folder <id>|--folder-name <name>] [--keep] [--environment <id>]
-hypit asset remove-folder <folder-id> --expected-revision <rev>  # Removes virtual folder from assets/library.json without deleting files
-hypit asset remove assets/unused/unused.media.json               # Refuses removal if strongly referenced by timeline.svml or canvas.json
+hypit asset adopt <invocation-id> [--wait] [--output <name>] [--resource <name>] [--to assets/shots/hero] [--folder shots] [--keep] [--environment <id>]
+hypit asset remove-folder <folder-path>        # Permanently removes real folder under assets/ (blocked if any file inside is referenced)
+hypit asset remove assets/unused.mp4           # Refuses removal if strongly referenced by timeline.svml or canvas.json
 ```
 
-For audiovisual media, `--to` sets the asset directory (e.g. `--to assets/takes/take-1` →
-`assets/takes/take-1/take-1.media.json`) or an explicit `.media.json` path (multi-output
-`asset adopt` treats `--to` as a directory prefix under `assets/`); for non-AV files
-(`.cube`, fonts, `.glb`, `.json`), `--to` is the exact target file path. Use `--link` on
-`asset import` only when explicitly keeping a large external media file by link instead of copying
-into `assets/`. `asset adopt` streams completed Execution outputs directly into `assets/` without
-scratch files and releases the Execution Delivery Spool by default (pass `--keep` only when
-another consumer still needs the same Invocation). `asset remove` protects all `timeline.svml`
-references plus `canvas.json` strong references (`media` nodes, wired inputs, and
+All project assets are plain bare files stored directly inside `<project>/assets/` (or any real
+subfolder under `assets/`); copying or dropping files directly into `assets/` is picked up
+automatically and probed into `.hypit/cache/assets/probe.json`. `--to` sets the explicit target
+file path under `assets/` (for multi-output `asset adopt`, `--to` acts as a directory prefix under
+`assets/`), and `--folder` places the file inside a real subfolder under `assets/`. `asset adopt`
+streams completed Execution outputs directly into `assets/` without scratch files and releases the
+Execution Delivery Spool by default (pass `--keep` only when another consumer still needs the same
+Invocation). `asset remove` and `asset remove-folder` protect all `timeline.svml` references (including
+font/LUT parameter paths) plus `canvas.json` strong references (`media` nodes, wired inputs, and
 `results[id].current`), while allowing unselected `results[id].outputs` history to be removed.
 
 For HDR / 10-bit / P3 / camera Log / premultiplied alpha / multi-audio-stream footage, fix metadata
-non-destructively without touching timeline timing (or rename / edit folders) via `asset update`:
+non-destructively in optional `<project>/assets.json` without touching timeline timing — or rename/move
+files and folders on disk with automatic reference rewriting across `timeline.svml`, `canvas.json`,
+and `assets.json` — via `asset update`:
 
 ```sh
-hypit asset update assets/take-1/take-1.media.json \
+hypit asset update assets/take-1.mp4 \
   [--preset <name>] [--primaries <p>] [--transfer <t>] [--matrix <m>] [--range <r>] \
-  [--alpha straight|premultiplied] [--rotation 0|90|180|270] [--sar <num:den>] [--audio-stream <idx>] [--name "Take 1"]
+  [--alpha straight|premultiplied] [--rotation 0|90|180|270] [--sar <num:den>] [--audio-stream <idx>] [--name "hero"]
 ```
 
 Reinterpretation automatically invalidates derived proxies, segment caches, and Smart Render

@@ -1,5 +1,11 @@
 import { projectPicture, type PictureRect } from "@hypit/picture-program";
-import { compareExactTemporalValues, exactTemporalRational, subtractExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
+import {
+  compareExactTemporalValues,
+  exactTemporalRational,
+  rationalToNumber,
+  subtractExactTemporalValues,
+  type ExactTemporalValue,
+} from "@hypit/temporal/algebra";
 import {
   evaluateNleAnimatedTrack,
   evaluateNleAnimatedTrackTangent,
@@ -134,8 +140,7 @@ function roundRect(rect: PictureRect): NleStage1Rect {
 }
 
 function exactToSeconds(value: ExactTemporalValue): number {
-  const r = exactTemporalRational(value);
-  return Number(r.numerator) / Number(r.denominator);
+  return rationalToNumber(exactTemporalRational(value));
 }
 
 function norm3(v: Vec3, fallback: Vec3): Vec3 {

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ProjectMediaCatalog, ProjectMediaCatalogEntry } from "@hypit/media/asset/service";
+import type { ProjectAssetCatalog, ProjectAssetCatalogEntry } from "@hypit/media/asset/service";
 import {
   flattenNlePictureBearingTracks,
   flattenNlePictureTracks,
@@ -130,7 +130,7 @@ function collectAudioItemDeps(item: NleAudioItem, paramRefs: Set<string>, assetP
   collectProcessDeps(item.processes, paramRefs, assetPaths);
 }
 
-function catalogEntryFingerprint(entry: ProjectMediaCatalogEntry | undefined, medium: RenderedPreviewMedium): unknown {
+function catalogEntryFingerprint(entry: ProjectAssetCatalogEntry | undefined, medium: RenderedPreviewMedium): unknown {
   if (entry === undefined) return null;
   if (entry.state !== "available") return [entry.state];
   if (entry.family === undefined) {
@@ -159,7 +159,7 @@ function catalogEntryFingerprint(entry: ProjectMediaCatalogEntry | undefined, me
 }
 
 function referencedAssetVersions(
-  catalog: ProjectMediaCatalog,
+  catalog: ProjectAssetCatalog,
   paths: ReadonlySet<string>,
   medium: RenderedPreviewMedium,
 ): readonly unknown[] {
@@ -353,7 +353,7 @@ function canonicalJson(value: unknown): string {
 /** Content-addressed freshness for rendered Timeline previews (component item or nested composition). */
 export function renderedPreviewVersion(
   project: NleProject,
-  catalog: ProjectMediaCatalog,
+  catalog: ProjectAssetCatalog,
   files: number,
   target: NleStudioRenderedPictureTarget,
   medium: RenderedPreviewMedium = "picture",
@@ -459,7 +459,7 @@ export function renderedPreviewVersion(
 export function timelinePreviewSources(
   project: NleProject,
   composition: NleComposition,
-  catalog: ProjectMediaCatalog,
+  catalog: ProjectAssetCatalog,
   options: {
     readonly media: boolean;
     readonly renderedPicture: boolean;

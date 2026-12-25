@@ -10,6 +10,7 @@ const mediaTypeAliases: Readonly<Record<string, string>> = {
   "audio/mp3": "audio/mpeg",
   "audio/x-flac": "audio/flac",
   "audio/x-m4a": "audio/mp4",
+  "audio/x-aiff": "audio/aiff",
   "image/jpg": "image/jpeg",
   "video/x-m4v": "video/mp4",
 };
@@ -20,6 +21,12 @@ const audiovisualTypesByExtension: Readonly<Record<string, string>> = {
   ".mov": "video/quicktime",
   ".webm": "video/webm",
   ".mkv": "video/x-matroska",
+  ".ts": "video/mp2t",
+  ".m2ts": "video/mp2t",
+  ".mts": "video/mp2t",
+  ".avi": "video/x-msvideo",
+  ".mpg": "video/mpeg",
+  ".mpeg": "video/mpeg",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -28,6 +35,9 @@ const audiovisualTypesByExtension: Readonly<Record<string, string>> = {
   ".avif": "image/avif",
   ".svg": "image/svg+xml",
   ".exr": "image/x-exr",
+  ".tif": "image/tiff",
+  ".tiff": "image/tiff",
+  ".bmp": "image/bmp",
   ".wav": "audio/wav",
   ".mp3": "audio/mpeg",
   ".opus": "audio/opus",
@@ -35,6 +45,8 @@ const audiovisualTypesByExtension: Readonly<Record<string, string>> = {
   ".aac": "audio/aac",
   ".flac": "audio/flac",
   ".ogg": "audio/ogg",
+  ".aif": "audio/aiff",
+  ".aiff": "audio/aiff",
 };
 
 const canonicalExtensionByMediaType: Readonly<Record<string, string>> = {
@@ -43,6 +55,9 @@ const canonicalExtensionByMediaType: Readonly<Record<string, string>> = {
   "video/quicktime": "mov",
   "video/webm": "webm",
   "video/x-matroska": "mkv",
+  "video/mp2t": "ts",
+  "video/x-msvideo": "avi",
+  "video/mpeg": "mpg",
   // Image
   "image/png": "png",
   "image/jpeg": "jpg",
@@ -51,6 +66,8 @@ const canonicalExtensionByMediaType: Readonly<Record<string, string>> = {
   "image/avif": "avif",
   "image/svg+xml": "svg",
   "image/x-exr": "exr",
+  "image/tiff": "tiff",
+  "image/bmp": "bmp",
   // Audio
   "audio/wav": "wav",
   "audio/mpeg": "mp3",
@@ -59,6 +76,7 @@ const canonicalExtensionByMediaType: Readonly<Record<string, string>> = {
   "audio/aac": "aac",
   "audio/flac": "flac",
   "audio/ogg": "ogg",
+  "audio/aiff": "aiff",
   // Non-audiovisual production assets
   "application/x-cube-lut": "cube",
   "font/woff2": "woff2",

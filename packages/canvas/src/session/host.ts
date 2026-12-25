@@ -13,7 +13,6 @@ import {
 } from "./operate.js";
 import {
   canvasStudioProduct,
-  type CanvasMediaLibraryProjection,
   type CanvasStudioApplyResponse,
   type CanvasStudioEvent,
   type CanvasStudioObservation,
@@ -64,26 +63,11 @@ export class CanvasStudioProductSession {
 
   async observe(value: unknown, locale?: string): Promise<CanvasStudioObservation> {
     const result = await this.canvas.observe(value, locale);
-    if (result.kind === "media") {
-      return {
-        ...result,
-        mediaLibrary: await this.observeMediaLibrary(),
-      };
-    }
     if (result.kind !== "catalog") return result;
     return {
       ...result,
-      mediaLibrary: await this.observeMediaLibrary(),
       derivedViews: this.#project.assets.views !== undefined,
     };
-  }
-
-  async observeMediaLibrary(): Promise<CanvasMediaLibraryProjection> {
-    try {
-      return { state: "available", ...await this.#project.assets.observeLibrary() };
-    } catch (error) {
-      return { state: "invalid", diagnostic: error instanceof Error ? error.message : String(error) };
-    }
   }
 
   async operate(value: unknown): Promise<CanvasStudioOperationReceipt> {
@@ -211,7 +195,6 @@ export class CanvasStudioProductSession {
     const stopCanvas = this.canvas.subscribe(change => listener({ kind: "canvas", ...change }));
     const stopProject = this.#project.subscribe(event => {
       if (event.kind === "media.catalog") listener({ kind: "media" });
-      if (event.kind === "media.library") listener({ kind: "media-library" });
     });
     return () => { stopCanvas(); stopProject(); };
   }

@@ -1,3 +1,17 @@
+import {
+  addRational,
+  compareRational,
+  decimalToRational,
+  divideRational,
+  floorDivideRational,
+  multiplyRational,
+  parseExactRationalWire,
+  rational,
+  rationalToNumber,
+  subtractRational,
+  type ExactRationalWire,
+  type Rational,
+} from "@hypit/temporal/algebra";
 import type {
   PictureAnimatedEasing,
   PictureAnimatedKeyframe,
@@ -10,6 +24,7 @@ import type {
   PictureUniformBinding,
   PictureUniformValue,
 } from "../gpu-compositor.js";
+import type { SampleInstant } from "../temporal-footprint.js";
 import type { TimeMapEvaluator } from "./time-map-eval.js";
 
 /** Blend modes, animated parameter tracks, spatial arc-length motion paths, 3D->2D projection, and CSS color parsing. */
@@ -317,24 +332,39 @@ function animAddDelta(
   return base;
 }
 
+const animKfRatCache = new WeakMap<PictureAnimatedTrack, readonly Rational[]>();
+
+function animKfRats(track: PictureAnimatedTrack): readonly Rational[] {
+  let cached = animKfRatCache.get(track);
+  if (cached) return cached;
+  cached = track.keyframes.map(kf => parseExactRationalWire(kf.t));
+  animKfRatCache.set(track, cached);
+  return cached;
+}
+
 function animEvalKeyframes(
   type: PictureAnimatedTrack["type"],
   kfs: readonly PictureAnimatedKeyframe[],
-  t: number,
+  rats: readonly Rational[],
+  tRat: Rational,
 ): PictureAnimatedValue {
   const first = kfs[0]!;
-  if (t <= first.t) return first.v;
-  const last = kfs[kfs.length - 1]!;
-  if (t >= last.t) return last.v;
+  if (compareRational(tRat, rats[0]!) <= 0) return first.v;
+  const lastIdx = kfs.length - 1;
+  const last = kfs[lastIdx]!;
+  if (compareRational(tRat, rats[lastIdx]!) >= 0) return last.v;
   const discrete = type === "boolean" || type === "string";
-  for (let i = 0; i < kfs.length - 1; i++) {
+  for (let i = 0; i < lastIdx; i++) {
     const a = kfs[i]!;
     const b = kfs[i + 1]!;
-    if (t < b.t) {
-      const span = b.t - a.t;
-      if (span <= 0) return b.v;
+    const aR = rats[i]!;
+    const bR = rats[i + 1]!;
+    if (compareRational(tRat, bR) < 0) {
+      const spanR = subtractRational(bR, aR);
+      if (spanR.numerator <= 0n) return b.v;
       if (discrete || a.e === "hold") return a.v;
-      return animInterp(type, a.v, b.v, animEvalEasing(a.e, (t - a.t) / span));
+      const u = Math.max(0, Math.min(1, rationalToNumber(divideRational(subtractRational(tRat, aR), spanR))));
+      return animInterp(type, a.v, b.v, animEvalEasing(a.e, u));
     }
   }
   return last.v;
@@ -534,7 +564,16 @@ function animGetSpatialPlan(track: PictureAnimatedTrack): SpatialPlan {
         cum += len;
       }
     }
-    spans.push({ startIdx, endIdx, t0: kfs[startIdx]!.t, t1: kfs[endIdx]!.t, e: kfs[startIdx]!.e, segments, totalLen: cum });
+    const rats = animKfRats(track);
+    spans.push({
+      startIdx,
+      endIdx,
+      t0: rationalToNumber(rats[startIdx]!),
+      t1: rationalToNumber(rats[endIdx]!),
+      e: kfs[startIdx]!.e,
+      segments,
+      totalLen: cum,
+    });
     startIdx = endIdx;
   }
   let firstTangent: Vec | null = null;
@@ -599,19 +638,24 @@ function animEvalSpatialSpan(span: SpatialSpan, p: number): { readonly value: Ve
 function animEvalSpatialPlanAt(
   track: PictureAnimatedTrack,
   plan: SpatialPlan,
-  t: number,
+  rats: readonly Rational[],
+  tRat: Rational,
 ): { readonly value: Vec; readonly tangent: Vec | null } {
   const kfs = track.keyframes;
   const first = kfs[0]!;
-  if (t <= first.t || plan.spans.length === 0) return { value: first.v as Vec, tangent: plan.firstTangent };
-  const last = kfs[kfs.length - 1]!;
-  if (t >= last.t) return { value: last.v as Vec, tangent: plan.lastTangent };
+  if (compareRational(tRat, rats[0]!) <= 0 || plan.spans.length === 0) return { value: first.v as Vec, tangent: plan.firstTangent };
+  const lastIdx = kfs.length - 1;
+  const last = kfs[lastIdx]!;
+  if (compareRational(tRat, rats[lastIdx]!) >= 0) return { value: last.v as Vec, tangent: plan.lastTangent };
   for (const span of plan.spans) {
-    if (t < span.t1) {
-      const dt = span.t1 - span.t0;
-      if (dt <= 0) return { value: kfs[span.endIdx]!.v as Vec, tangent: animSubTangent(span.segments[span.segments.length - 1]!, 1) };
+    const t0R = rats[span.startIdx]!;
+    const t1R = rats[span.endIdx]!;
+    if (compareRational(tRat, t1R) < 0) {
+      const dtR = subtractRational(t1R, t0R);
+      if (dtR.numerator <= 0n) return { value: kfs[span.endIdx]!.v as Vec, tangent: animSubTangent(span.segments[span.segments.length - 1]!, 1) };
       if (span.e === "hold") return { value: kfs[span.startIdx]!.v as Vec, tangent: animSubTangent(span.segments[0]!, 0) ?? plan.firstTangent };
-      const p = animEvalEasing(span.e, (t - span.t0) / dt);
+      const u = Math.max(0, Math.min(1, rationalToNumber(divideRational(subtractRational(tRat, t0R), dtR))));
+      const p = animEvalEasing(span.e, u);
       const res = animEvalSpatialSpan(span, p);
       return { value: res.value, tangent: res.tangent ?? plan.firstTangent };
     }
@@ -621,44 +665,49 @@ function animEvalSpatialPlanAt(
 
 function evalCompiledSpatialWithTangent(
   track: PictureAnimatedTrack,
-  t: number,
+  tRat: Rational,
 ): { readonly value: Vec; readonly tangent: Vec | null } {
   const kfs = track.keyframes;
   const first = kfs[0]!;
   const plan = animGetSpatialPlan(track);
-  if (kfs.length === 1 || t <= first.t) return { value: first.v as Vec, tangent: plan.firstTangent };
-  const last = kfs[kfs.length - 1]!;
-  if (t < last.t || !track.loop) return animEvalSpatialPlanAt(track, plan, t);
-  const totalSpan = last.t - first.t;
-  if (totalSpan <= 0) return { value: last.v as Vec, tangent: plan.lastTangent };
-  const elapsed = t - first.t;
+  const rats = animKfRats(track);
+  const firstR = rats[0]!;
+  if (kfs.length === 1 || compareRational(tRat, firstR) <= 0) return { value: first.v as Vec, tangent: plan.firstTangent };
+  const lastIdx = kfs.length - 1;
+  const last = kfs[lastIdx]!;
+  const lastR = rats[lastIdx]!;
+  if (compareRational(tRat, lastR) < 0 || !track.loop) return animEvalSpatialPlanAt(track, plan, rats, tRat);
+  const totalSpanR = subtractRational(lastR, firstR);
+  if (totalSpanR.numerator <= 0n) return { value: last.v as Vec, tangent: plan.lastTangent };
+  const elapsedR = subtractRational(tRat, firstR);
   if (track.loop === "cycle") {
-    const local = ((elapsed % totalSpan) + totalSpan) % totalSpan;
-    return animEvalSpatialPlanAt(track, plan, first.t + local);
+    const cycle = floorDivideRational(elapsedR, totalSpanR);
+    const remR = subtractRational(elapsedR, multiplyRational(totalSpanR, rational(cycle)));
+    return animEvalSpatialPlanAt(track, plan, rats, addRational(firstR, remR));
   }
   if (track.loop === "pingpong") {
-    const cycle = Math.floor(elapsed / totalSpan);
-    const rem = elapsed - cycle * totalSpan;
-    const rev = cycle % 2 === 1;
-    const res = animEvalSpatialPlanAt(track, plan, rev ? last.t - rem : first.t + rem);
+    const cycle = floorDivideRational(elapsedR, totalSpanR);
+    const remR = subtractRational(elapsedR, multiplyRational(totalSpanR, rational(cycle)));
+    const rev = (cycle & 1n) === 1n;
+    const res = animEvalSpatialPlanAt(track, plan, rats, rev ? subtractRational(lastR, remR) : addRational(firstR, remR));
     return { value: res.value, tangent: rev && res.tangent ? animVecNeg(res.tangent) : res.tangent };
   }
   if (track.loop === "offset") {
-    const cycle = Math.floor(elapsed / totalSpan);
-    const rem = elapsed - cycle * totalSpan;
-    const res = animEvalSpatialPlanAt(track, plan, first.t + rem);
-    return { value: animAddDelta(track.sourceType ?? track.type, res.value, first.v, last.v, cycle) as Vec, tangent: res.tangent };
+    const cycle = floorDivideRational(elapsedR, totalSpanR);
+    const remR = subtractRational(elapsedR, multiplyRational(totalSpanR, rational(cycle)));
+    const res = animEvalSpatialPlanAt(track, plan, rats, addRational(firstR, remR));
+    return { value: animAddDelta(track.sourceType ?? track.type, res.value, first.v, last.v, Number(cycle)) as Vec, tangent: res.tangent };
   }
   for (let s = plan.spans.length - 1; s >= 0; s--) {
     const span = plan.spans[s]!;
-    const dt = span.t1 - span.t0;
-    if (dt > 0) {
+    const dtR = subtractRational(rats[span.endIdx]!, rats[span.startIdx]!);
+    if (dtR.numerator > 0n) {
       const slope = animEndSlope(span.e);
       const lastSub = span.segments[span.segments.length - 1]!;
       const dir = animVecUnit(animSubTangent(lastSub, 1));
       if (slope === 0 || !dir || span.totalLen <= 1e-9) return { value: last.v as Vec, tangent: dir };
-      const speed = slope * (span.totalLen / dt);
-      return { value: animVecAddScaled(last.v as Vec, dir, speed * (t - last.t)), tangent: dir };
+      const factor = rationalToNumber(divideRational(subtractRational(tRat, lastR), dtR));
+      return { value: animVecAddScaled(last.v as Vec, dir, slope * span.totalLen * factor), tangent: dir };
     }
   }
   return { value: last.v as Vec, tangent: plan.lastTangent };
@@ -682,20 +731,22 @@ function projEvalParam<T>(
   name: string,
   t: number,
   fallback: T,
+  tRat: Rational,
 ): T {
   const tr = params?.[name];
   if (!tr) return fallback;
-  return evalCompiledAnimatedTrack(tr, t) as T;
+  return evalCompiledAnimatedTrack(tr, t, tRat) as T;
 }
 
 function projEvalTangent(
   params: Readonly<Record<string, PictureAnimatedTrack>> | undefined,
   name: string,
   t: number,
+  tRat: Rational,
 ): readonly number[] | null {
   const tr = params?.[name];
   if (!tr) return null;
-  return evalCompiledAnimatedTangent(tr, t);
+  return evalCompiledAnimatedTangent(tr, t, tRat);
 }
 
 type ProjXformSpec = {
@@ -713,14 +764,14 @@ type ProjXformSpec = {
   readonly rotationZ: number;
   readonly anchorX?: number;
   readonly anchorY?: number;
-  readonly start?: number;
-  readonly end?: number;
+  readonly start?: ExactRationalWire;
+  readonly end?: ExactRationalWire;
   readonly parent?: string;
 };
 
 type ProjCameraShotSpec = {
-  readonly start: number;
-  readonly end: number;
+  readonly start: ExactRationalWire;
+  readonly end: ExactRationalWire;
   readonly prefix: string;
   readonly hasPosition?: boolean;
   readonly x: number;
@@ -767,19 +818,20 @@ function projEvalXform(
   spec: ProjXformSpec,
   params: Readonly<Record<string, PictureAnimatedTrack>> | undefined,
   t: number,
+  tRat: Rational,
 ): number[] {
   const p = spec.prefix || "";
-  const pos = spec.hasPosition ? projEvalParam<readonly number[]>(params, p + "position", t, [spec.x, spec.y, spec.z]) : null;
-  const x = pos ? pos[0]! : projEvalParam(params, p + "x", t, spec.x);
-  const y = pos ? pos[1]! : projEvalParam(params, p + "y", t, spec.y);
-  const z = (pos && pos.length >= 3) ? pos[2]! : projEvalParam(params, p + "z", t, spec.z);
-  const sc = spec.hasScale ? projEvalParam<readonly number[]>(params, p + "scale", t, [spec.scaleX, spec.scaleY, spec.scaleZ]) : null;
-  const sx = Math.max(0, sc ? sc[0]! : projEvalParam(params, p + "scaleX", t, spec.scaleX));
-  const sy = Math.max(0, sc ? sc[1]! : projEvalParam(params, p + "scaleY", t, spec.scaleY));
-  const sz = Math.max(0, (sc && sc.length >= 3) ? sc[2]! : projEvalParam(params, p + "scaleZ", t, spec.scaleZ));
-  const degX = projEvalParam(params, p + "rotationX", t, spec.rotationX);
-  const degY = projEvalParam(params, p + "rotationY", t, spec.rotationY);
-  const degZ = projEvalParam(params, p + "rotationZ", t, spec.rotationZ);
+  const pos = spec.hasPosition ? projEvalParam<readonly number[]>(params, p + "position", t, [spec.x, spec.y, spec.z], tRat) : null;
+  const x = pos ? pos[0]! : projEvalParam(params, p + "x", t, spec.x, tRat);
+  const y = pos ? pos[1]! : projEvalParam(params, p + "y", t, spec.y, tRat);
+  const z = (pos && pos.length >= 3) ? pos[2]! : projEvalParam(params, p + "z", t, spec.z, tRat);
+  const sc = spec.hasScale ? projEvalParam<readonly number[]>(params, p + "scale", t, [spec.scaleX, spec.scaleY, spec.scaleZ], tRat) : null;
+  const sx = Math.max(0, sc ? sc[0]! : projEvalParam(params, p + "scaleX", t, spec.scaleX, tRat));
+  const sy = Math.max(0, sc ? sc[1]! : projEvalParam(params, p + "scaleY", t, spec.scaleY, tRat));
+  const sz = Math.max(0, (sc && sc.length >= 3) ? sc[2]! : projEvalParam(params, p + "scaleZ", t, spec.scaleZ, tRat));
+  const degX = projEvalParam(params, p + "rotationX", t, spec.rotationX, tRat);
+  const degY = projEvalParam(params, p + "rotationY", t, spec.rotationY, tRat);
+  const degZ = projEvalParam(params, p + "rotationZ", t, spec.rotationZ, tRat);
   const rx = (degX * Math.PI) / 180;
   const ry = (degY * Math.PI) / 180;
   const rz = ((degZ % 360) * Math.PI) / 180;
@@ -802,7 +854,9 @@ function projEvalXform(
 export function evalPointProjection3d(
   proj: PicturePointProjection3d,
   tComp: number,
+  tRatInput?: Rational,
 ): { readonly point: [number, number]; readonly visible: boolean } {
+  const tRat = tRatInput ?? decimalToRational(tComp);
   const params = proj.animatedParams;
   const cross3 = (a: readonly [number, number, number], b: readonly [number, number, number]): [number, number, number] => [
     a[1] * b[2] - a[2] * b[1],
@@ -819,6 +873,8 @@ export function evalPointProjection3d(
     m[2]! * pt[0] + m[6]! * pt[1] + m[10]! * pt[2] + m[14]!,
   ];
 
+  const ZERO_RAT = rational(0n);
+  const compDurRat = parseExactRationalWire(proj.compDuration);
   const rigCache: Record<string, number[] | null> = Object.create(null) as Record<string, number[] | null>;
   const evalRig = (rigId: string): number[] | null => {
     if (rigId in rigCache) return rigCache[rigId] ?? null;
@@ -830,10 +886,10 @@ export function evalPointProjection3d(
     let active: ProjXformSpec | null = null;
     for (let i = 0; i < items.length; i++) {
       const it = items[i]!;
-      const start = it.start ?? 0;
-      const end = it.end ?? proj.compDuration;
-      const atEnd = end >= proj.compDuration - 1e-9 && tComp <= end + 1e-9;
-      if (tComp >= start - 1e-9 && (tComp < end - 1e-9 || atEnd)) {
+      const startR = it.start !== undefined ? parseExactRationalWire(it.start) : ZERO_RAT;
+      const endR = it.end !== undefined ? parseExactRationalWire(it.end) : compDurRat;
+      const atEnd = compareRational(endR, compDurRat) >= 0 && compareRational(tRat, endR) <= 0;
+      if (compareRational(tRat, startR) >= 0 && (compareRational(tRat, endR) < 0 || atEnd)) {
         active = it;
         break;
       }
@@ -842,7 +898,7 @@ export function evalPointProjection3d(
       rigCache[rigId] = null;
       return null;
     }
-    let local = projEvalXform(active, params, tComp);
+    let local = projEvalXform(active, params, tComp, tRat);
     if (active.parent) {
       const pm = evalRig(active.parent);
       if (pm) local = projMatMul(pm, local);
@@ -855,8 +911,10 @@ export function evalPointProjection3d(
   const shots = (proj.cameraShots || []) as readonly ProjCameraShotSpec[];
   for (let i = 0; i < shots.length; i++) {
     const sh = shots[i]!;
-    const atEnd = sh.end >= proj.compDuration - 1e-9 && tComp <= sh.end + 1e-9;
-    if (tComp >= sh.start - 1e-9 && (tComp < sh.end - 1e-9 || atEnd)) {
+    const startR = parseExactRationalWire(sh.start);
+    const endR = parseExactRationalWire(sh.end);
+    const atEnd = compareRational(endR, compDurRat) >= 0 && compareRational(tRat, endR) <= 0;
+    if (compareRational(tRat, startR) >= 0 && (compareRational(tRat, endR) < 0 || atEnd)) {
       activeShot = sh;
       break;
     }
@@ -870,20 +928,20 @@ export function evalPointProjection3d(
   let near = proj.defaultNear;
   if (activeShot) {
     const p = activeShot.prefix;
-    const cpos = activeShot.hasPosition ? projEvalParam<readonly number[]>(params, p + "position", tComp, [activeShot.x, activeShot.y, activeShot.z]) : null;
-    const cx = cpos ? cpos[0]! : projEvalParam(params, p + "x", tComp, activeShot.x);
-    const cy = cpos ? cpos[1]! : projEvalParam(params, p + "y", tComp, activeShot.y);
-    const cz = (cpos && cpos.length >= 3) ? cpos[2]! : projEvalParam(params, p + "z", tComp, activeShot.z);
-    fov = Math.max(0.1, Math.min(179.9, projEvalParam(params, p + "fov", tComp, activeShot.fov)));
+    const cpos = activeShot.hasPosition ? projEvalParam<readonly number[]>(params, p + "position", tComp, [activeShot.x, activeShot.y, activeShot.z], tRat) : null;
+    const cx = cpos ? cpos[0]! : projEvalParam(params, p + "x", tComp, activeShot.x, tRat);
+    const cy = cpos ? cpos[1]! : projEvalParam(params, p + "y", tComp, activeShot.y, tRat);
+    const cz = (cpos && cpos.length >= 3) ? cpos[2]! : projEvalParam(params, p + "z", tComp, activeShot.z, tRat);
+    fov = Math.max(0.1, Math.min(179.9, projEvalParam(params, p + "fov", tComp, activeShot.fov, tRat)));
     near = activeShot.near;
-    const rollDeg = projEvalParam(params, p + "roll", tComp, activeShot.roll);
+    const rollDeg = projEvalParam(params, p + "roll", tComp, activeShot.roll, tRat);
     const parentM = activeShot.parent ? evalRig(activeShot.parent) : null;
     if (activeShot.hasLookAt) {
       camPos = parentM ? xformPt(parentM, [cx, cy, cz]) : [cx, cy, cz];
-      const ctgt = activeShot.hasTarget ? projEvalParam<readonly number[]>(params, p + "target", tComp, [activeShot.targetX, activeShot.targetY, activeShot.targetZ]) : null;
-      const tx = ctgt ? ctgt[0]! : projEvalParam(params, p + "targetX", tComp, activeShot.targetX);
-      const ty = ctgt ? ctgt[1]! : projEvalParam(params, p + "targetY", tComp, activeShot.targetY);
-      const tz = (ctgt && ctgt.length >= 3) ? ctgt[2]! : projEvalParam(params, p + "targetZ", tComp, activeShot.targetZ);
+      const ctgt = activeShot.hasTarget ? projEvalParam<readonly number[]>(params, p + "target", tComp, [activeShot.targetX, activeShot.targetY, activeShot.targetZ], tRat) : null;
+      const tx = ctgt ? ctgt[0]! : projEvalParam(params, p + "targetX", tComp, activeShot.targetX, tRat);
+      const ty = ctgt ? ctgt[1]! : projEvalParam(params, p + "targetY", tComp, activeShot.targetY, tRat);
+      const tz = (ctgt && ctgt.length >= 3) ? ctgt[2]! : projEvalParam(params, p + "targetZ", tComp, activeShot.targetZ, tRat);
       forward = norm3([tx - camPos[0], ty - camPos[1], tz - camPos[2]], [0, 0, -1]);
       const worldDown: [number, number, number] = Math.abs(forward[1]) > 0.999 ? [0, 0, -1] : [0, 1, 0];
       const right0 = norm3(cross3(forward, worldDown), [1, 0, 0]);
@@ -893,9 +951,9 @@ export function evalPointProjection3d(
       right = [right0[0] * cr + down0[0] * sr, right0[1] * cr + down0[1] * sr, right0[2] * cr + down0[2] * sr];
       down = [-right0[0] * sr + down0[0] * cr, -right0[1] * sr + down0[1] * cr, -right0[2] * sr + down0[2] * cr];
     } else {
-      const degX = projEvalParam(params, p + "rotationX", tComp, activeShot.rotationX);
-      const degY = projEvalParam(params, p + "rotationY", tComp, activeShot.rotationY);
-      const degZ = projEvalParam(params, p + "rotationZ", tComp, activeShot.rotationZ) + rollDeg;
+      const degX = projEvalParam(params, p + "rotationX", tComp, activeShot.rotationX, tRat);
+      const degY = projEvalParam(params, p + "rotationY", tComp, activeShot.rotationY, tRat);
+      const degZ = projEvalParam(params, p + "rotationZ", tComp, activeShot.rotationZ, tRat) + rollDeg;
       const rx = (degX * Math.PI) / 180, ry = (degY * Math.PI) / 180, rz = ((degZ % 360) * Math.PI) / 180;
       const ccx = Math.cos(rx), ssx = Math.sin(rx), ccy = Math.cos(ry), ssy = Math.sin(ry), ccz = Math.cos(rz), ssz = Math.sin(rz);
       let camM = [
@@ -919,24 +977,24 @@ export function evalPointProjection3d(
   } else {
     const s = proj.target.spec as ProjSurfaceSpec;
     const p = s.prefix;
-    const pos = s.hasPosition ? projEvalParam<readonly number[]>(params, p + "position", tComp, [s.x, s.y, s.z]) : null;
-    const x = pos ? pos[0]! : projEvalParam(params, p + "x", tComp, s.x);
-    const y = pos ? pos[1]! : projEvalParam(params, p + "y", tComp, s.y);
-    const z = (pos && pos.length >= 3) ? pos[2]! : projEvalParam(params, p + "z", tComp, s.z);
-    const sz = s.hasSize ? projEvalParam<readonly number[]>(params, p + "size", tComp, [s.width, s.height]) : null;
-    const w = Math.max(1e-3, sz ? sz[0]! : projEvalParam(params, p + "width", tComp, s.width));
-    const h = Math.max(1e-3, sz ? sz[1]! : projEvalParam(params, p + "height", tComp, s.height));
-    const anc = s.hasAnchor ? projEvalParam<readonly number[]>(params, p + "anchor", tComp, [s.anchorX, s.anchorY]) : null;
-    const ax = anc ? anc[0]! : projEvalParam(params, p + "anchorX", tComp, s.anchorX);
-    const ay = anc ? anc[1]! : projEvalParam(params, p + "anchorY", tComp, s.anchorY);
-    const sc = s.hasScale ? projEvalParam<readonly number[]>(params, p + "scale", tComp, [s.scaleX, s.scaleY]) : null;
-    const sx = Math.max(0, sc ? sc[0]! : projEvalParam(params, p + "scaleX", tComp, s.scaleX));
-    const sy = Math.max(0, sc ? sc[1]! : projEvalParam(params, p + "scaleY", tComp, s.scaleY));
-    const degX = projEvalParam(params, p + "rotationX", tComp, s.rotationX);
-    const degY = projEvalParam(params, p + "rotationY", tComp, s.rotationY);
-    let degZ = projEvalParam(params, p + "rotationZ", tComp, s.rotationZ);
+    const pos = s.hasPosition ? projEvalParam<readonly number[]>(params, p + "position", tComp, [s.x, s.y, s.z], tRat) : null;
+    const x = pos ? pos[0]! : projEvalParam(params, p + "x", tComp, s.x, tRat);
+    const y = pos ? pos[1]! : projEvalParam(params, p + "y", tComp, s.y, tRat);
+    const z = (pos && pos.length >= 3) ? pos[2]! : projEvalParam(params, p + "z", tComp, s.z, tRat);
+    const sz = s.hasSize ? projEvalParam<readonly number[]>(params, p + "size", tComp, [s.width, s.height], tRat) : null;
+    const w = Math.max(1e-3, sz ? sz[0]! : projEvalParam(params, p + "width", tComp, s.width, tRat));
+    const h = Math.max(1e-3, sz ? sz[1]! : projEvalParam(params, p + "height", tComp, s.height, tRat));
+    const anc = s.hasAnchor ? projEvalParam<readonly number[]>(params, p + "anchor", tComp, [s.anchorX, s.anchorY], tRat) : null;
+    const ax = anc ? anc[0]! : projEvalParam(params, p + "anchorX", tComp, s.anchorX, tRat);
+    const ay = anc ? anc[1]! : projEvalParam(params, p + "anchorY", tComp, s.anchorY, tRat);
+    const sc = s.hasScale ? projEvalParam<readonly number[]>(params, p + "scale", tComp, [s.scaleX, s.scaleY], tRat) : null;
+    const sx = Math.max(0, sc ? sc[0]! : projEvalParam(params, p + "scaleX", tComp, s.scaleX, tRat));
+    const sy = Math.max(0, sc ? sc[1]! : projEvalParam(params, p + "scaleY", tComp, s.scaleY, tRat));
+    const degX = projEvalParam(params, p + "rotationX", tComp, s.rotationX, tRat);
+    const degY = projEvalParam(params, p + "rotationY", tComp, s.rotationY, tRat);
+    let degZ = projEvalParam(params, p + "rotationZ", tComp, s.rotationZ, tRat);
     if (s.autoOrient) {
-      const tan = projEvalTangent(params, p + "position", tComp);
+      const tan = projEvalTangent(params, p + "position", tComp, tRat);
       if (tan && (tan[0]! !== 0 || tan[1]! !== 0)) degZ += (Math.atan2(tan[1]!, tan[0]!) * 180) / Math.PI;
     }
     const rx = (degX * Math.PI) / 180, ry = (degY * Math.PI) / 180, rz = ((degZ % 360) * Math.PI) / 180;
@@ -976,7 +1034,7 @@ export function evalPointProjection3d(
     const outerSpecs = proj.outerStacks as readonly ProjXformSpec[];
     for (let i = 0; i < outerSpecs.length; i++) {
       const spec = outerSpecs[i]!;
-      let sm = projEvalXform(spec, params, tComp);
+      let sm = projEvalXform(spec, params, tComp, tRat);
       if (spec.parent) {
         const pm = evalRig(spec.parent);
         if (pm) sm = projMatMul(pm, sm);
@@ -985,8 +1043,10 @@ export function evalPointProjection3d(
     }
     const ow = om[3]! * sx + om[7]! * sy + om[15]!;
     const safeOw = Math.abs(ow) > 1e-6 ? ow : 1;
-    sx = (om[0]! * sx + om[4]! * sy + om[12]!) / safeOw;
-    sy = (om[1]! * sx + om[5]! * sy + om[13]!) / safeOw;
+    const nextSx = (om[0]! * sx + om[4]! * sy + om[12]!) / safeOw;
+    const nextSy = (om[1]! * sx + om[5]! * sy + om[13]!) / safeOw;
+    sx = nextSx;
+    sy = nextSy;
   }
   return { point: [sx, sy], visible: true };
 }
@@ -1022,62 +1082,69 @@ function applyAnimatedTrackModifiers(track: PictureAnimatedTrack, raw: PictureAn
   return v;
 }
 
-function evalCompiledAnimatedTrackRaw(track: PictureAnimatedTrack, t: number): PictureAnimatedValue {
+function evalCompiledAnimatedTrackRaw(track: PictureAnimatedTrack, tRat: Rational): PictureAnimatedValue {
   if (track.project3d) {
-    return evalPointProjection3d(track.project3d, t).point;
+    return evalPointProjection3d(track.project3d, rationalToNumber(tRat), tRat).point;
   }
   const rawType = track.sourceType ?? track.type;
   if (rawType === "vec2" || rawType === "vec3") {
-    return evalCompiledSpatialWithTangent(track, t).value;
+    return evalCompiledSpatialWithTangent(track, tRat).value;
   }
   const kfs = track.keyframes;
   const first = kfs[0]!;
-  if (kfs.length === 1 || t <= first.t) return first.v;
-  const last = kfs[kfs.length - 1]!;
-  if (t < last.t || !track.loop) return animEvalKeyframes(rawType, kfs, t);
-  const span = last.t - first.t;
-  if (span <= 0) return last.v;
-  const elapsed = t - first.t;
+  const rats = animKfRats(track);
+  const firstR = rats[0]!;
+  if (kfs.length === 1 || compareRational(tRat, firstR) <= 0) return first.v;
+  const lastIdx = kfs.length - 1;
+  const last = kfs[lastIdx]!;
+  const lastR = rats[lastIdx]!;
+  if (compareRational(tRat, lastR) < 0 || !track.loop) return animEvalKeyframes(rawType, kfs, rats, tRat);
+  const spanR = subtractRational(lastR, firstR);
+  if (spanR.numerator <= 0n) return last.v;
+  const elapsedR = subtractRational(tRat, firstR);
   if (track.loop === "cycle") {
-    const local = ((elapsed % span) + span) % span;
-    return animEvalKeyframes(rawType, kfs, first.t + local);
+    const cycle = floorDivideRational(elapsedR, spanR);
+    const remR = subtractRational(elapsedR, multiplyRational(spanR, rational(cycle)));
+    return animEvalKeyframes(rawType, kfs, rats, addRational(firstR, remR));
   }
   if (track.loop === "pingpong") {
-    const cycle = Math.floor(elapsed / span);
-    const rem = elapsed - cycle * span;
-    return animEvalKeyframes(rawType, kfs, cycle % 2 === 1 ? last.t - rem : first.t + rem);
+    const cycle = floorDivideRational(elapsedR, spanR);
+    const remR = subtractRational(elapsedR, multiplyRational(spanR, rational(cycle)));
+    return animEvalKeyframes(rawType, kfs, rats, (cycle & 1n) === 1n ? subtractRational(lastR, remR) : addRational(firstR, remR));
   }
   if (track.loop === "offset") {
-    const cycle = Math.floor(elapsed / span);
-    const rem = elapsed - cycle * span;
-    const base = animEvalKeyframes(rawType, kfs, first.t + rem);
-    return animAddDelta(rawType, base, first.v, last.v, cycle);
+    const cycle = floorDivideRational(elapsedR, spanR);
+    const remR = subtractRational(elapsedR, multiplyRational(spanR, rational(cycle)));
+    const base = animEvalKeyframes(rawType, kfs, rats, addRational(firstR, remR));
+    return animAddDelta(rawType, base, first.v, last.v, Number(cycle));
   }
   for (let i = kfs.length - 2; i >= 0; i--) {
     const left = kfs[i]!;
-    const segSpan = last.t - left.t;
-    if (segSpan > 0) {
+    const segSpanR = subtractRational(lastR, rats[i]!);
+    if (segSpanR.numerator > 0n) {
       const slope = animEndSlope(left.e);
       if (slope === 0) return last.v;
-      return animAddDelta(rawType, last.v, left.v, last.v, slope * ((t - last.t) / segSpan));
+      const factor = rationalToNumber(divideRational(subtractRational(tRat, lastR), segSpanR));
+      return animAddDelta(rawType, last.v, left.v, last.v, slope * factor);
     }
   }
   return last.v;
 }
 
-export function evalCompiledAnimatedTrack(track: PictureAnimatedTrack, t: number): PictureAnimatedValue {
-  return applyAnimatedTrackModifiers(track, evalCompiledAnimatedTrackRaw(track, t));
+export function evalCompiledAnimatedTrack(track: PictureAnimatedTrack, t: number, tRat?: Rational): PictureAnimatedValue {
+  return applyAnimatedTrackModifiers(track, evalCompiledAnimatedTrackRaw(track, tRat ?? decimalToRational(t)));
 }
 
-export function evalCompiledAnimatedTangent(track: PictureAnimatedTrack, t: number): readonly number[] | null {
+export function evalCompiledAnimatedTangent(track: PictureAnimatedTrack, t: number, tRat?: Rational): readonly number[] | null {
   if (track.type !== "vec2" && track.type !== "vec3") return null;
+  const effRat = tRat ?? decimalToRational(t);
   if (track.project3d) {
-    const dt = 1 / 120;
-    const p0 = evalCompiledAnimatedTrack(track, t - dt) as readonly [number, number];
-    const p1 = evalCompiledAnimatedTrack(track, t + dt) as readonly [number, number];
+    const dtR = rational(1n, 120n);
+    const p0 = evalCompiledAnimatedTrack(track, t - 1 / 120, subtractRational(effRat, dtR)) as readonly [number, number];
+    const p1 = evalCompiledAnimatedTrack(track, t + 1 / 120, addRational(effRat, dtR)) as readonly [number, number];
     return [p1[0] - p0[0], p1[1] - p0[1]];
   }
-  const tan = evalCompiledSpatialWithTangent(track, t).tangent;
+  const tan = evalCompiledSpatialWithTangent(track, effRat).tangent;
   if (!tan) return null;
   if (track.scale === undefined) return tan;
   const scale = track.scale;
@@ -1088,53 +1155,49 @@ export type AnimatedParamHost = {
   readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>> | undefined;
   readonly controls?: Readonly<Record<string, number>> | undefined;
   readonly uniformBindings?: Readonly<Record<string, PictureUniformBinding>> | undefined;
-  __currentFrame?: number | undefined;
 };
 
 export function evalAnimatedParamOn<T = unknown>(
   timeEval: TimeMapEvaluator,
   host: AnimatedParamHost | null | undefined,
   name: string,
-  frame?: number,
+  instant: SampleInstant,
   fallback?: T,
 ): T {
   const track = host?.animatedParams?.[name];
   if (!track) return fallback as T;
-  const resolvedFrame = typeof frame === "number" ? frame : (host.__currentFrame ?? 0);
-  const t = timeEval.readControlTimeSec(host.controls, track.control ?? "time", resolvedFrame);
-  return evalCompiledAnimatedTrack(track, t) as unknown as T;
+  const tRat = timeEval.readControlTimeRat(host.controls, track.control ?? "time", instant);
+  return evalCompiledAnimatedTrack(track, rationalToNumber(tRat), tRat) as unknown as T;
 }
 
 export function evalAnimatedParamTangentOn(
   timeEval: TimeMapEvaluator,
   host: AnimatedParamHost | null | undefined,
   name: string,
-  frame?: number,
+  instant: SampleInstant,
 ): readonly number[] | null {
   const track = host?.animatedParams?.[name];
   if (!track) return null;
-  const resolvedFrame = typeof frame === "number" ? frame : (host.__currentFrame ?? 0);
-  const t = timeEval.readControlTimeSec(host.controls, track.control ?? "time", resolvedFrame);
-  return evalCompiledAnimatedTangent(track, t);
+  const tRat = timeEval.readControlTimeRat(host.controls, track.control ?? "time", instant);
+  return evalCompiledAnimatedTangent(track, rationalToNumber(tRat), tRat);
 }
 
 export function evalAnimatedParamVisibleOn(
   timeEval: TimeMapEvaluator,
   host: AnimatedParamHost | null | undefined,
   name: string,
-  frame?: number,
+  instant: SampleInstant,
 ): boolean {
   const track = host?.animatedParams?.[name];
   if (!track || !track.project3d) return true;
-  const resolvedFrame = typeof frame === "number" ? frame : (host.__currentFrame ?? 0);
-  const t = timeEval.readControlTimeSec(host.controls, track.control ?? "time", resolvedFrame);
-  return evalPointProjection3d(track.project3d, t).visible;
+  const tRat = timeEval.readControlTimeRat(host.controls, track.control ?? "time", instant);
+  return evalPointProjection3d(track.project3d, rationalToNumber(tRat), tRat).visible;
 }
 
 export function evalUniformBindings(
   timeEval: TimeMapEvaluator,
   node: AnimatedParamHost,
-  frame: number,
+  instant: SampleInstant,
 ): Record<string, PictureUniformValue> | null {
   const bindings = node.uniformBindings;
   if (!bindings) return null;
@@ -1143,7 +1206,7 @@ export function evalUniformBindings(
     const paramName = typeof spec === "string" ? spec : spec.param;
     const track = node.animatedParams?.[paramName];
     if (!track) continue;
-    const val = evalAnimatedParamOn<PictureAnimatedValue | undefined>(timeEval, node, paramName, frame);
+    const val = evalAnimatedParamOn<PictureAnimatedValue | undefined>(timeEval, node, paramName, instant);
     if (val === undefined) continue;
     const scale = typeof spec === "object" && spec.scale !== undefined ? spec.scale : 1;
     const offset = typeof spec === "object" && spec.offset !== undefined ? spec.offset : 0;

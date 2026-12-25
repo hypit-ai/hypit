@@ -429,12 +429,14 @@ export function StudioInspectorPane({
             name={currentComposition.name}
             canvas={currentComposition.canvas}
             colorSpace={currentComposition.colorSpace}
+            displayTransform={currentComposition.displayTransform}
             endFrame={playbackEnd}
             editRate={scene.editRate}
             disabled={false}
             onName={name => onOperateAndAccept({ ...operationContext, kind: "composition.update", name })}
             onCanvas={canvas => onOperateAndAccept({ ...operationContext, kind: "composition.update", width: canvas.width, height: canvas.height })}
             onColorSpace={colorSpace => onOperateAndAccept({ ...operationContext, kind: "composition.update", colorSpace })}
+            onDisplayTransform={displayTransform => onOperateAndAccept({ ...operationContext, kind: "composition.update", displayTransform })}
             onEditRate={editRate => onOperateAndAccept({ ...operationContext, kind: "project.update", editRate })}
           />
         ),
@@ -500,6 +502,7 @@ export function StudioInspectorPane({
     };
     const timingSection = itemInspector?.scene.sections.find(section => section.id === nlePictureInspectorSections.timing);
     const timingCap = session.timeline.timingCapabilities[selectedProjectItem.id];
+    const trackLocked = timelineIndex.trackOf(selectedProjectItem.id)?.locked === true;
     const speed = (rate !== undefined || speedCurve !== undefined || timingSection !== undefined) && (
       <SpeedInspector
         key={JSON.stringify([scene.composition, selectedProjectItem.id])}
@@ -511,12 +514,12 @@ export function StudioInspectorPane({
         scope={{ ...operationContext, item: selectedProjectItem.id }}
         duration={selectedProjectItem.durationFrames * scene.editRate.denominator / scene.editRate.numerator}
         editVersion={editVersion}
-        disabled={writes.disabled}
+        disabled={writes.disabled || trackLocked}
         onEdit={edit => onOperateAndAccept(edit, { waitForInspector: true })}
         timingSection={timingSection}
         canPosterize={timingCap?.posterize ?? false}
         canReconstruct={timingCap?.reconstruction ?? false}
-        timingDisabled={writes.disabled}
+        timingDisabled={writes.disabled || trackLocked}
         onTimingEdit={writes.onEdit}
       />
     );

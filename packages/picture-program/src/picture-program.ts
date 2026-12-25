@@ -1,6 +1,6 @@
 import type { PictureRect } from "./picture-space.js";
 import { pictureNeedsColorSpaceTransform, type MediaResource, type PictureInterpretation } from "@hypit/media";
-import { addRational, assertExactTemporalValue, compareRational, exactTemporalRational, multiplyRational, rational, type ExactTemporalValue } from "@hypit/temporal/algebra";
+import { addRational, assertExactTemporalValue, exactTemporalRational, multiplyRational, rational, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
   assertPictureAnimatedParams,
   assertPictureBlurProgram,
@@ -32,9 +32,9 @@ import {
   type PictureNodeContract,
   type PictureNodeTemporalMode,
 } from "./gpu-compositor.js";
-import { analyzePictureTimeMapRange, assertPictureTimeMap, type PictureTimeMap } from "./time-map.js";
+import { analyzePictureTimeMapRange, assertPictureTimeMap, isPictureTimeMapConstantOnSpans, type PictureTimeMap } from "./time-map.js";
 import { assertPictureLut3d, packPictureLut3d, type PictureLut3d } from "./lut3d.js";
-import { parseWgslParamsLayout } from "./wgsl-params.js";
+import { parseWgslParamsLayout, validateWgslComputePass } from "./wgsl-params.js";
 import { canonicalCompositorNodePayload, compositorChildIds, hash128, hashLutTable } from "./compositor-graph.js";
 import { optimizePictureGraph } from "./optimize-graph.js";
 import { assertPictureProgram, pictureArtifactUrl, recordPictureProgramSuccessor } from "./program.js";
@@ -186,7 +186,8 @@ export type PictureGraphNode =
       readonly streamIndex: number;
       readonly presentationStart: ExactTemporalValue;
       readonly interpretation: PictureVideoSource["interpretation"];
-      readonly sourceFrames: PictureVideoSource["sourceFrames"];
+      readonly sourceTime: PictureTimeMap;
+      readonly sourceFrameRate?: PictureVideoSource["sourceFrameRate"];
       readonly reconstruction?: PictureReconstruction;
     });
 
@@ -216,24 +217,21 @@ export type PictureProgramInput = {
   readonly retainedNodes?: ReadonlySet<string>;
   readonly id: string;
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
+  /** Global Programme frame count `[0, frameCount)` at physical time `k * D / N`. */
   readonly frameCount: number;
-  /** Logical output frames represented by this compact batch, in observed order. */
-  readonly outputFrames?: readonly number[];
-  /** Duration of the logical output clock, independent of this batch's sample count. */
-  readonly outputFrameCount?: number;
-  /** Optional non-zero programme start time when compiling a sub-range. */
-  readonly origin?: ExactTemporalValue;
   /** Optional explicit working color space & surface precision (defaults to sRGB uint8). */
   readonly workingSpace?: PictureWorkingSpace;
+  /** Optional explicit delivery/preview quality tier driving shader Builtins `u_quality`. */
+  readonly quality?: "draft" | "standard" | "high";
   readonly canvas: PictureCanvas;
   readonly root: string;
   readonly nodes: Readonly<Record<string, PictureGraphNode>>;
 };
 
 export type PictureSegment = {
-  /** Inclusive start frame in this batch's local frame index. */
+  /** Inclusive start ProgrammeFrame index. */
   readonly startFrame: number;
-  /** Exclusive end frame in this batch's local frame index. */
+  /** Exclusive end ProgrammeFrame index. */
   readonly endFrameExclusive: number;
   /** Deterministic signature of the active graph, timing, and parameters in this segment. */
   readonly signature: string;
@@ -272,46 +270,12 @@ export type PictureDocument = {
   }[];
   readonly setups: readonly string[];
   readonly timeMaps: readonly PictureTimeMap[];
-  /** Non-zero programme start time when compiling a sub-range, or `null` at zero origin. */
-  readonly origin: ExactTemporalValue | null;
-  readonly outputFrames: readonly number[] | null;
-  readonly outputFrameCount: number;
   readonly transfers: readonly (Omit<PictureRgbTransfer, "lut"> & { readonly lut?: { readonly table: number; readonly amount: number } | undefined })[];
   readonly lutTables: readonly ReturnType<typeof packPictureLut3d>[];
 };
 
 function rationalStr(value: { readonly numerator: bigint; readonly denominator: bigint }): string {
   return `${value.numerator.toString()}/${value.denominator.toString()}`;
-}
-
-/** Exact rational motion fingerprint for a sampled video frame series across [startFrame, endFrameExclusive). */
-function videoMotionFingerprint(
-  startFrame: number,
-  endFrameExclusive: number,
-  readAt: (frame: number) => ExactTemporalValue | null | undefined,
-): { readonly constant: boolean; readonly key: unknown } {
-  const first = readAt(startFrame);
-  if (first == null) {
-    for (let f = startFrame + 1; f < endFrameExclusive; f++) {
-      if (readAt(f) != null) return { constant: false, key: ["partial-null", f] };
-    }
-    return { constant: true, key: null };
-  }
-  const r0 = exactTemporalRational(first);
-  const lastFrame = endFrameExclusive - 1;
-  if (lastFrame <= startFrame) return { constant: true, key: ["const", rationalStr(r0)] };
-  let constant = true;
-  for (let f = startFrame + 1; f < endFrameExclusive; f++) {
-    const v = readAt(f);
-    if (v == null || compareRational(exactTemporalRational(v), r0) !== 0) {
-      constant = false;
-      break;
-    }
-  }
-  if (constant) return { constant: true, key: ["const", rationalStr(r0)] };
-  const last = readAt(lastFrame);
-  const rLast = last == null ? null : rationalStr(exactTemporalRational(last));
-  return { constant: false, key: ["moving", rationalStr(r0), rLast, endFrameExclusive - startFrame] };
 }
 
 /** Partition a PictureProgram into continuous Segments with exact rational timing and deterministic signatures. */
@@ -351,19 +315,16 @@ export function computePictureSegments(input: {
     const s = doc.spans[nodeId];
     return s !== undefined && s.some(span => frame >= span.startFrame && frame < span.endFrameExclusive);
   };
-  const originRat = doc.origin === null ? rational(0n) : exactTemporalRational(doc.origin);
   const dtRat = rational(BigInt(frameRate.denominator), BigInt(frameRate.numerator));
-  const progRat = (pf: number) => addRational(originRat, multiplyRational(rational(BigInt(pf)), dtRat));
+  const progRat = (pf: number) => multiplyRational(rational(BigInt(pf)), dtRat);
 
   const segments: PictureSegment[] = [];
   for (let i = 0; i < cuts.length - 1; i++) {
     const startFrame = cuts[i]!;
     const endFrameExclusive = cuts[i + 1]!;
     if (endFrameExclusive <= startFrame) continue;
-    const pfStart = doc.outputFrames === null ? startFrame : doc.outputFrames[startFrame]!;
-    const pfEnd = doc.outputFrames === null ? endFrameExclusive : doc.outputFrames[endFrameExclusive - 1]! + 1;
-    const segStart = progRat(pfStart);
-    const segEnd = progRat(pfEnd);
+    const segStart = progRat(startFrame);
+    const segEnd = progRat(endFrameExclusive);
     const timeMapMotion = (index: number) => {
       const map = doc.timeMaps[index];
       return map === undefined ? { constant: true, key: null } : analyzePictureTimeMapRange(map, segStart, segEnd);
@@ -388,7 +349,7 @@ export function computePictureSegments(input: {
       if (node.kind === "video") {
         const src = videoById.get(node.sourceId);
         const motion = src === undefined ? { constant: true, key: null }
-          : videoMotionFingerprint(startFrame, endFrameExclusive, f => src.sourceFrames[f]?.position);
+          : analyzePictureTimeMapRange(src.sourceTime, segStart, segEnd);
         temporal = joinPictureTemporalMode(temporal, motion.constant ? "static" : "pure");
       } else if (node.kind === "canvas-leaf") {
         let nodeTemporal: PictureNodeTemporalMode = node.contract.temporal;
@@ -435,13 +396,13 @@ export function computePictureSegments(input: {
         videoPayload: vNode => {
           const src = videoById.get(vNode.sourceId);
           const motion = src === undefined ? { constant: true, key: null }
-            : videoMotionFingerprint(startFrame, endFrameExclusive, f => src.sourceFrames[f]?.position);
+            : analyzePictureTimeMapRange(src.sourceTime, segStart, segEnd);
           return [
             src?.assetPath ?? src?.resource.address, src?.streamIndex, src?.presentationStart,
-            src?.interpretation, src?.reconstruction, motion.key,
+            src?.interpretation, src?.packedAlpha, src?.sourceFrameRate, src?.reconstruction, motion.key,
           ];
         },
-        temporalShutterValue: tNode => [tNode.shutter, rationalStr(dtRat)],
+        temporalShutterValue: tNode => [tNode.span, rationalStr(dtRat)],
         ...(extraTiming === undefined ? {} : { extraTiming }),
       }));
       for (const childId of compositorChildIds(node)) visit(childId);
@@ -588,14 +549,6 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
     && Number.isSafeInteger(input.canvas.width) && input.canvas.width > 0
     && Number.isSafeInteger(input.canvas.height) && input.canvas.height > 0
     && input.canvas.background.length > 0, "Picture Programme output is invalid.");
-  assert(input.outputFrames === undefined || (input.outputFrames.length === input.frameCount
-    && input.outputFrames.every((frame, index, frames) => Number.isSafeInteger(frame) && frame >= 0
-      && (index === 0 || frame > frames[index - 1]!))), "Picture Programme output indices are invalid.");
-  const outputFrameCount = input.outputFrameCount ?? input.frameCount;
-  assert(Number.isSafeInteger(outputFrameCount) && outputFrameCount > 0
-    && (input.outputFrames === undefined ? outputFrameCount === input.frameCount : input.outputFrames.every(frame => frame < outputFrameCount)),
-  "Picture Programme logical duration is invalid.");
-  if (input.origin !== undefined) assertExactTemporalValue(input.origin, "Picture Programme origin");
   assert(typeof input.root === "string" && input.root.length > 0 && input.nodes[input.root] !== undefined,
     "Picture Programme root node is missing.");
   const lutTables = new Map<PictureLut3d, number>();
@@ -695,7 +648,7 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
       validate(node.incoming);
       validateControls(id, node.controls);
     } else if (node.kind === "shader") {
-      assertPictureShaderProgram(node.shader);
+      assertPictureShaderProgram(node.shader, Object.keys(node.inputs));
       Object.values(node.inputs).forEach(validate);
       if (node.sourceTime !== undefined) assertPictureTimeMap(node.sourceTime, `Picture ${id} sourceTime`);
       validateControls(id, node.controls);
@@ -710,9 +663,14 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
       if (node.sourceTime !== undefined) assertPictureTimeMap(node.sourceTime, `Picture ${id} sourceTime`);
       validateControls(id, node.controls);
     } else if (node.kind === "video") {
-      assert(Number.isSafeInteger(node.streamIndex) && node.streamIndex >= 0
-        && node.sourceFrames.length === input.frameCount,
-      `Picture ${id} video sampling plan is invalid.`);
+      assert(Number.isSafeInteger(node.streamIndex) && node.streamIndex >= 0,
+        `Picture ${id} video stream index is invalid.`);
+      assertPictureTimeMap(node.sourceTime, `Picture ${id} sourceTime`);
+      if (node.sourceFrameRate !== undefined) {
+        assert(Number.isSafeInteger(node.sourceFrameRate.numerator) && node.sourceFrameRate.numerator > 0
+          && Number.isSafeInteger(node.sourceFrameRate.denominator) && node.sourceFrameRate.denominator > 0,
+        `Picture ${id} video sourceFrameRate is invalid.`);
+      }
     }
     visiting.delete(id);
     validated.add(id);
@@ -720,16 +678,7 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
   validate(input.root);
   const hasEntries = (value: Readonly<Record<string, unknown>> | undefined): boolean =>
     value !== undefined && Object.keys(value).length > 0;
-  const videoHasVaryingSamples = (frames: PictureVideoSource["sourceFrames"]): boolean => {
-    let first: ReturnType<typeof exactTemporalRational> | undefined;
-    for (const sample of frames) {
-      if (sample === null) continue;
-      const r = exactTemporalRational(sample.position);
-      if (first === undefined) first = r;
-      else if (compareRational(r, first) !== 0) return true;
-    }
-    return false;
-  };
+  const videoClock = { frameRate: input.frameRate };
   const { artifacts, ids } = collectArtifacts(input.root, input.nodes);
   const artifactIdFor = (resource: MediaResource): string => {
     const id = ids.get(resourceKey(resource));
@@ -923,7 +872,7 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
         outgoing: pictureElementId(node.outgoing),
         incoming: pictureElementId(node.incoming),
         ...(d.easing !== undefined ? { easing: d.easing } : {}),
-        ...(d.durationSeconds !== undefined ? { durationSeconds: d.durationSeconds } : {}),
+        ...(d.duration !== undefined ? { duration: d.duration } : {}),
         ...(d.progressControl !== undefined ? { progressControl: d.progressControl } : {}),
         ...(d.progress !== undefined ? { progress: d.progress } : {}),
         ...(d.progressParam !== undefined ? { progressParam: d.progressParam } : {}),
@@ -1014,8 +963,7 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
         kind: "temporal",
         input: pictureElementId(node.input),
         samples: node.temporal.samples,
-        shutter: node.temporal.shutter,
-        ...(node.temporal.shutterRatio !== undefined ? { shutterRatio: node.temporal.shutterRatio } : {}),
+        span: node.temporal.span,
         ...(node.temporal.semantics !== undefined ? { semantics: node.temporal.semantics } : {}),
         ...(node.temporal.anchor !== undefined ? { anchor: node.temporal.anchor } : {}),
         ...(node.temporal.weights !== undefined ? { weights: node.temporal.weights } : {}),
@@ -1031,24 +979,49 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
       const controls = internControls(node.controls);
       const resources = node.dependencies === undefined || node.dependencies.length === 0 ? undefined
         : Object.fromEntries(node.dependencies.map(dependency => [dependency.id, artifactUrl(dependency.resource)]));
-      const temporal: PictureNodeTemporalMode =
-        node.shader.evaluate !== undefined
+      const hasFeedback = node.shader.feedback !== undefined;
+      const hasMotionAov = hasEntries(node.shader.aovInputs)
+        && Object.values(node.shader.aovInputs!).some(aov => aov.kind === "motion");
+      const temporal: PictureNodeTemporalMode = hasFeedback
+        ? "sequential"
+        : (node.shader.evaluate !== undefined
           || hasEntries(node.shader.uniformBindings)
           || hasEntries(node.shader.animatedParams)
+          || hasEntries(node.shader.temporalInputs)
+          || hasMotionAov
           || shaderUsesTimeUniforms(node.shader.passes)
           ? "pure"
-          : "static";
+          : "static");
+      const contract: PictureNodeContract = hasFeedback
+        ? { temporal: "sequential", checkpointable: true }
+        : { temporal };
       compositorNodes[domId] = {
         kind: "shader",
         inputs: Object.fromEntries(Object.entries(node.inputs).map(([name, cid]) => [name, pictureElementId(cid)])),
-        passes: node.shader.passes.map(pass => ({
-          id: pass.id,
-          shader: intern(shaders, pass.fragment),
-          inputs: pass.inputs,
-          ...(pass.scale !== undefined ? { scale: pass.scale } : {}),
-          ...(pass.outset !== undefined ? { outset: pass.outset } : {}),
-          ...(pass.precision !== undefined ? { precision: pass.precision } : {}),
-        })),
+        ...(hasEntries(node.shader.temporalInputs) ? { temporalInputs: node.shader.temporalInputs } : {}),
+        ...(hasEntries(node.shader.aovInputs) ? { aovInputs: node.shader.aovInputs } : {}),
+        ...(hasFeedback ? { feedback: node.shader.feedback } : {}),
+        ...(node.shader.inputMargin !== undefined ? { inputMargin: node.shader.inputMargin } : {}),
+        passes: node.shader.passes.map(pass => {
+          const kind = pass.kind ?? "fragment";
+          const src = kind === "compute" ? pass.compute! : pass.fragment!;
+          const workgroupSize = kind === "compute"
+            ? (pass.workgroupSize
+              ?? validateWgslComputePass(src, pass.inputs, undefined, `Picture shader compute pass ${pass.id}`, pass.samplers).workgroupSize)
+            : undefined;
+          return {
+            id: pass.id,
+            ...(kind === "compute" ? { kind: "compute" as const } : {}),
+            shader: intern(shaders, src),
+            ...(workgroupSize !== undefined ? { workgroupSize } : {}),
+            inputs: pass.inputs,
+            ...(pass.samplers !== undefined ? { samplers: pass.samplers } : {}),
+            ...(pass.scale !== undefined ? { scale: pass.scale } : {}),
+            ...(pass.outset !== undefined ? { outset: pass.outset } : {}),
+            ...(pass.precision !== undefined ? { precision: pass.precision } : {}),
+            ...(pass.mipmapped !== undefined ? { mipmapped: pass.mipmapped } : {}),
+          };
+        }),
         ...(node.shader.uniforms !== undefined ? { uniforms: node.shader.uniforms } : {}),
         ...(node.shader.uniformBindings !== undefined ? { uniformBindings: node.shader.uniformBindings } : {}),
         ...(node.shader.animatedParams !== undefined ? { animatedParams: node.shader.animatedParams } : {}),
@@ -1060,7 +1033,7 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
         ...(node.shader.spatial !== undefined ? { spatial: node.shader.spatial } : {}),
         ...(node.shader.precision !== undefined ? { precision: node.shader.precision } : {}),
         reference,
-        contract: { temporal },
+        contract,
       };
       return;
     }
@@ -1156,7 +1129,8 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
       presentationStart: structuredClone(node.presentationStart),
       interpretation: structuredClone(node.interpretation),
       usage: node.spans.length === 0 ? { kind: "never" } : { kind: "frames", spans: node.spans.map((span) => ({ ...span })) },
-      sourceFrames: structuredClone(node.sourceFrames),
+      sourceTime: structuredClone(node.sourceTime),
+      ...(node.sourceFrameRate === undefined ? {} : { sourceFrameRate: structuredClone(node.sourceFrameRate) }),
       ...(node.reconstruction === undefined ? {} : {
         reconstruction: structuredClone(node.reconstruction),
       }),
@@ -1165,7 +1139,7 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
       kind: "video",
       sourceId,
       reference,
-      contract: { temporal: videoHasVaryingSamples(node.sourceFrames) ? "pure" : "static" },
+      contract: { temporal: isPictureTimeMapConstantOnSpans(node.sourceTime, node.spans, videoClock) ? "static" : "pure" },
     };
   };
   render(input.root);
@@ -1185,6 +1159,7 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
     shaderLayouts: shaderSources.map((src, idx) => parseWgslParamsLayout(src, `shader-${idx}`)),
     evaluators: [...evaluators.keys()],
     temporal: initialTemporal,
+    ...(input.quality === undefined ? {} : { quality: input.quality }),
     ...(input.workingSpace === undefined ? {} : { workingSpace: structuredClone(input.workingSpace) }),
   };
   const allFonts = [...fontFaces.values()].sort((left, right) => left.id.localeCompare(right.id));
@@ -1224,8 +1199,6 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
     workingSpace: input.workingSpace === undefined ? null : structuredClone(input.workingSpace),
     entries: pruned.entries,
     setups: setupList, timeMaps: timeMapList,
-    origin: input.origin === undefined ? null : structuredClone(input.origin),
-    outputFrames: input.outputFrames ?? null, outputFrameCount,
     transfers, lutTables: packedLutTables,
   };
   const segments = computePictureSegments({
@@ -1427,7 +1400,25 @@ export class PictureCompilation {
   }
   #update(input: PictureProgramInput, replacements: ReadonlyMap<string, PictureGraphNode>): PictureProgram {
     const sameJson = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
-    if (!sameJson(input.origin ?? null, this.#program.document.origin)) return this.#reset(input);
+    const sameSet = (a: ReadonlySet<string> | undefined, b: ReadonlySet<string> | undefined): boolean => {
+      if (a === b) return true;
+      if ((a?.size ?? 0) !== (b?.size ?? 0)) return false;
+      if (a === undefined || b === undefined) return true;
+      for (const v of a) if (!b.has(v)) return false;
+      return true;
+    };
+    if (
+      input.id !== this.#input.id
+      || input.root !== this.#input.root
+      || input.frameCount !== this.#input.frameCount
+      || !sameJson(input.frameRate, this.#input.frameRate)
+      || !sameJson(input.canvas, this.#input.canvas)
+      || input.quality !== this.#input.quality
+      || !sameJson(input.workingSpace, this.#input.workingSpace)
+      || !sameSet(input.retainedNodes, this.#input.retainedNodes)
+    ) {
+      return this.#reset(input);
+    }
     if (replacements.size === 0) return this.#program;
     // Interned execution tables are compacted at a bounded maintenance boundary.
     if (this.#program.document.transfers.length + this.#program.document.lutTables.length > this.#tableCeiling) return this.#reset(input);
@@ -1482,9 +1473,16 @@ export class PictureCompilation {
         && (node.shader.evaluate !== previous.shader.evaluate
           || node.controls !== previous.controls
           || node.sourceTime !== previous.sourceTime
+          || !sameJson(node.shader.temporalInputs, previous.shader.temporalInputs)
+          || !sameJson(node.shader.aovInputs, previous.shader.aovInputs)
+          || !sameJson(node.shader.feedback, previous.shader.feedback)
+          || !sameJson(node.shader.inputMargin, previous.shader.inputMargin)
           || !sameJson(node.shader.animatedParams, previous.shader.animatedParams)
           || !sameJson(node.shader.uniformBindings, previous.shader.uniformBindings)
-          || !sameJson(node.shader.passes.map(p => p.fragment), previous.shader.passes.map(p => p.fragment)))) return this.#reset(input);
+          || !sameJson(
+            node.shader.passes.map(p => [p.kind ?? "fragment", p.fragment ?? null, p.compute ?? null, p.workgroupSize ?? null, p.samplers ?? null, p.mipmapped ?? false]),
+            previous.shader.passes.map(p => [p.kind ?? "fragment", p.fragment ?? null, p.compute ?? null, p.workgroupSize ?? null, p.samplers ?? null, p.mipmapped ?? false]),
+          ))) return this.#reset(input);
       if (node.kind === "space-3d" && previous.kind === "space-3d"
         && (node.space3d.builtinEvaluator !== previous.space3d.builtinEvaluator
           || node.space3d.evaluate !== previous.space3d.evaluate

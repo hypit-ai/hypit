@@ -294,7 +294,8 @@ function ProgrammeTransportReadout({ playheadClock, end, fps, frameGrid, canSeek
   };
   const seekPosition = Math.min(frame, end);
   const fraction = end > 0 ? seekPosition / end : 0;
-  const currentLabel = timecode(Math.floor(frame), fps);
+  const displayedFrame = Math.floor(seekPosition);
+  const currentLabel = timecode(displayedFrame, fps);
   const endLabel = timecode(end, fps);
   return <>
     <input className="nle-monitor-seek"
@@ -308,7 +309,7 @@ function ProgrammeTransportReadout({ playheadClock, end, fps, frameGrid, canSeek
       onBlur={finishDrag}
       onChange={event => onSeek(event.currentTarget.valueAsNumber, dragging.current ? "scrub" : "commit")}/>
     <span className="nle-transport-time">
-      <span className="current" title={`${(frame / fps).toFixed(6)} s`}>{currentLabel}</span>
+      <span className="current" title={`${(displayedFrame / fps).toFixed(6)} s`}>{currentLabel}</span>
       <span className="separator">/</span><span className="total">{endLabel}</span></span>
   </>;
 }
@@ -347,11 +348,12 @@ function ReviewTransportTimecode({ playheadClock, end, fps }: {
   readonly fps: number;
 }) {
   const frame = usePlayheadFrame(playheadClock);
-  const currentLabel = reviewTimecode(Math.floor(Math.min(frame, end)), fps, end);
+  const displayedFrame = Math.floor(Math.min(frame, end));
+  const currentLabel = reviewTimecode(displayedFrame, fps, end);
   const endLabel = reviewTimecode(end, fps, end);
   return (
     <span className="nle-transport-time">
-      <span className="current" title={`${(frame / fps).toFixed(6)} s`}>{currentLabel}</span>
+      <span className="current" title={`${(displayedFrame / fps).toFixed(6)} s`}>{currentLabel}</span>
       <span className="separator">/</span>
       <span className="total">{endLabel}</span>
     </span>
@@ -479,8 +481,12 @@ export function PreviewMonitor({ projectName, source, onCloseSource, mediaGenera
   const seek = source === undefined ? programme.seek : playback.seek;
   const fraction = seekEnd > 0 ? seekPosition / seekEnd : 0;
   const { fps } = programme;
-  const currentLabel = timecode(playback.time * fps, fps);
-  const endLabel = timecode(source === undefined ? programme.end : sourceEnd * fps, fps);
+  const sourceRate = source?.kind === "project-media" ? source.entry.averageFrameRate : undefined;
+  const sourceFps = sourceRate !== undefined && sourceRate.denominator > 0 && sourceRate.numerator > 0
+    ? sourceRate.numerator / sourceRate.denominator
+    : fps;
+  const currentLabel = timecode(playback.time * sourceFps, sourceFps);
+  const endLabel = timecode(source === undefined ? programme.end : sourceEnd * sourceFps, sourceFps);
   const elementKey = `${playback.key}:${playback.attempt}`;
   const scrubber = (waveformSeek = false) => <input className={waveformSeek ? "nle-waveform-seek" : "nle-monitor-seek"}
     type="range" min={0} max={seekEnd || 1} step={source === undefined && programme.frameGrid ? 1 : "any"} value={seekPosition} disabled={!canSeek}

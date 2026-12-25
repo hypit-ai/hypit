@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Writable } from "node:stream";
-import type { OpfsSegmentMetaWire, PictureOutputColorimetry } from "@hypit/picture-program";
+import { isFatalGpuRenderError, type OpfsSegmentMetaWire, type PictureOutputColorimetry } from "@hypit/picture-program";
 import type {
   PictureRenderSegmentArtifact,
   PictureRenderSegmentEvent,
@@ -976,7 +976,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     const fps = program.frameRate.numerator / program.frameRate.denominator;
     const slices: readonly PictureRenderSegmentSlice[] = !isEphemeral && job.slices !== undefined && job.slices.length > 0
       ? [...job.slices].sort((a, b) => a.startFrame - b.startFrame)
-      : [{ signature: job.signature, startFrame: 0, frameCount: job.frameCount }];
+      : [{ signature: job.signature, startFrame: job.startFrame ?? 0, frameCount: job.frameCount }];
 
     const artifacts: PictureRenderSegmentArtifact[] = [];
     let completedFramesPrefix = 0;
@@ -1005,7 +1005,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
             endFrameExclusive: slice.startFrame + slice.frameCount,
             width,
             height,
-            fps,
             frameRate: program.frameRate,
             bitrate: targetBitrate,
             gopFrames,
@@ -1108,6 +1107,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           if (
             signal.aborted
             || isAbortError(error)
+            || isFatalGpuRenderError(error)
             || !activeBackendSupportsRawRgba(this.#warmWorker.backend)
           ) {
             throw error;
@@ -1118,7 +1118,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           try {
             await encodeWithRawRgbaFallback(probed.encoder, probed.hardware);
           } catch (fallbackError) {
-            if (signal.aborted || isAbortError(fallbackError) || probed.encoder === "libx264") throw fallbackError;
+            if (signal.aborted || isAbortError(fallbackError) || isFatalGpuRenderError(fallbackError) || probed.encoder === "libx264") throw fallbackError;
             await unlink(tmpMedia).catch(() => undefined);
             usedEncoder = "libx264";
             usedHardwareEncoder = false;

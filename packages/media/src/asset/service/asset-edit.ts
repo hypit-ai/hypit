@@ -1,176 +1,129 @@
 import {
-  PICTURE_ALPHA_MODES,
-  PICTURE_COLOR_MATRICES,
-  PICTURE_COLOR_PRIMARIES,
-  PICTURE_COLOR_RANGES,
-  PICTURE_COLOR_TRANSFERS,
-  PICTURE_INTERPRETATION_PRESETS,
-  type MediaRational,
-  type PictureAlphaMode,
-  type PictureColorMatrix,
-  type PictureColorPrimaries,
-  type PictureColorRange,
-  type PictureColorTransfer,
-  type PictureInterpretationPreset,
-} from "../../index.js";
-import {
-  normalizeMediaAssetDisplayName,
+  normalizeAssetEntryName,
+  normalizeAssetFolderPath,
+  readProjectMediaAssetReinterpretPatch,
   verifyMediaAssetReference,
   verifyProjectAssetReference,
   type MediaAssetReference,
   type ProjectAssetReference,
+  type ProjectMediaAssetReinterpretPatch,
 } from "../index.js";
 
-/** Non-temporal interpretation overrides applied safely to an existing Media Asset manifest. */
-export type ProjectMediaAssetReinterpretPatch = {
-  readonly colorPreset?: PictureInterpretationPreset;
-  readonly colorPrimaries?: PictureColorPrimaries;
-  readonly colorTransfer?: PictureColorTransfer;
-  readonly colorMatrix?: PictureColorMatrix;
-  readonly colorRange?: PictureColorRange;
-  readonly alphaMode?: PictureAlphaMode;
-  readonly rotationDegrees?: 0 | 90 | 180 | 270;
-  readonly sampleAspectRatio?: MediaRational;
-  readonly audioStreamIndex?: number;
-};
+export { readProjectMediaAssetReinterpretPatch, type ProjectMediaAssetReinterpretPatch };
 
-export type ProjectMediaAssetChange =
-  | { readonly kind: "asset.rename"; readonly asset: ProjectAssetReference; readonly displayName: string }
+export type ProjectAssetChange =
+  | { readonly kind: "asset.rename"; readonly asset: ProjectAssetReference; readonly name: string }
+  | { readonly kind: "asset.move"; readonly asset: ProjectAssetReference; readonly folder: string | null }
+  | { readonly kind: "asset.reinterpret"; readonly asset: MediaAssetReference; readonly patch: ProjectMediaAssetReinterpretPatch }
   | { readonly kind: "asset.remove"; readonly asset: ProjectAssetReference }
-  | { readonly kind: "asset.reinterpret"; readonly asset: MediaAssetReference; readonly patch: ProjectMediaAssetReinterpretPatch };
+  | { readonly kind: "folder.create"; readonly parent: string | null; readonly name: string }
+  | { readonly kind: "folder.rename"; readonly folder: string; readonly name: string }
+  | { readonly kind: "folder.move"; readonly folder: string; readonly parent: string | null }
+  | { readonly kind: "folder.remove"; readonly folder: string };
 
-export type ProjectMediaAssetEdit = ProjectMediaAssetChange & { readonly expectedGeneration: number };
+export type ProjectAssetEdit = ProjectAssetChange & { readonly expectedGeneration: number };
 
-const validPresets = new Set<string>(PICTURE_INTERPRETATION_PRESETS);
-const validPrimaries = new Set<string>(PICTURE_COLOR_PRIMARIES);
-const validTransfers = new Set<string>(PICTURE_COLOR_TRANSFERS);
-const validMatrices = new Set<string>(PICTURE_COLOR_MATRICES);
-const validRanges = new Set<string>(PICTURE_COLOR_RANGES);
-const validAlphaModes = new Set<string>(PICTURE_ALPHA_MODES);
-const validPatchKeys = new Set([
-  "colorPreset",
-  "colorPrimaries",
-  "colorTransfer",
-  "colorMatrix",
-  "colorRange",
-  "alphaMode",
-  "rotationDegrees",
-  "sampleAspectRatio",
-  "audioStreamIndex",
-]);
-
-export function readProjectMediaAssetReinterpretPatch(value: unknown): ProjectMediaAssetReinterpretPatch {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("Project Media Asset reinterpret patch must be an object.");
-  }
-  const raw = value as Record<string, unknown>;
-  const keys = Object.keys(raw).filter(key => raw[key] !== undefined);
-  if (keys.length === 0) {
-    throw new Error("Project Media Asset reinterpret patch must specify at least one field.");
-  }
-  for (const key of keys) {
-    if (!validPatchKeys.has(key)) {
-      throw new Error(`Project Media Asset reinterpret patch contains unknown field ${key}.`);
-    }
-  }
-  const patch: { -readonly [K in keyof ProjectMediaAssetReinterpretPatch]?: ProjectMediaAssetReinterpretPatch[K] } = {};
-  if (raw.colorPreset !== undefined) {
-    if (typeof raw.colorPreset !== "string" || !validPresets.has(raw.colorPreset)) {
-      throw new Error(`Project Media Asset reinterpret colorPreset ${String(raw.colorPreset)} is unsupported.`);
-    }
-    patch.colorPreset = raw.colorPreset as PictureInterpretationPreset;
-  }
-  if (raw.colorPrimaries !== undefined) {
-    if (typeof raw.colorPrimaries !== "string" || !validPrimaries.has(raw.colorPrimaries)) {
-      throw new Error(`Project Media Asset reinterpret colorPrimaries ${String(raw.colorPrimaries)} is unsupported.`);
-    }
-    patch.colorPrimaries = raw.colorPrimaries as PictureColorPrimaries;
-  }
-  if (raw.colorTransfer !== undefined) {
-    if (typeof raw.colorTransfer !== "string" || !validTransfers.has(raw.colorTransfer)) {
-      throw new Error(`Project Media Asset reinterpret colorTransfer ${String(raw.colorTransfer)} is unsupported.`);
-    }
-    patch.colorTransfer = raw.colorTransfer as PictureColorTransfer;
-  }
-  if (raw.colorMatrix !== undefined) {
-    if (typeof raw.colorMatrix !== "string" || !validMatrices.has(raw.colorMatrix)) {
-      throw new Error(`Project Media Asset reinterpret colorMatrix ${String(raw.colorMatrix)} is unsupported.`);
-    }
-    patch.colorMatrix = raw.colorMatrix as PictureColorMatrix;
-  }
-  if (raw.colorRange !== undefined) {
-    if (typeof raw.colorRange !== "string" || !validRanges.has(raw.colorRange)) {
-      throw new Error(`Project Media Asset reinterpret colorRange ${String(raw.colorRange)} is unsupported.`);
-    }
-    patch.colorRange = raw.colorRange as PictureColorRange;
-  }
-  if (raw.alphaMode !== undefined) {
-    if (typeof raw.alphaMode !== "string" || !validAlphaModes.has(raw.alphaMode)) {
-      throw new Error(`Project Media Asset reinterpret alphaMode ${String(raw.alphaMode)} is unsupported.`);
-    }
-    patch.alphaMode = raw.alphaMode as PictureAlphaMode;
-  }
-  if (raw.rotationDegrees !== undefined) {
-    if (raw.rotationDegrees !== 0 && raw.rotationDegrees !== 90 && raw.rotationDegrees !== 180 && raw.rotationDegrees !== 270) {
-      throw new Error("Project Media Asset reinterpret rotationDegrees must be 0, 90, 180, or 270.");
-    }
-    patch.rotationDegrees = raw.rotationDegrees;
-  }
-  if (raw.sampleAspectRatio !== undefined) {
-    if (raw.sampleAspectRatio === null || typeof raw.sampleAspectRatio !== "object" || Array.isArray(raw.sampleAspectRatio)) {
-      throw new Error("Project Media Asset reinterpret sampleAspectRatio must be an object.");
-    }
-    const sar = raw.sampleAspectRatio as Partial<MediaRational>;
-    if (typeof sar.numerator !== "number" || !Number.isSafeInteger(sar.numerator) || sar.numerator < 1
-      || typeof sar.denominator !== "number" || !Number.isSafeInteger(sar.denominator) || sar.denominator < 1) {
-      throw new Error("Project Media Asset reinterpret sampleAspectRatio must use positive integers.");
-    }
-    patch.sampleAspectRatio = { numerator: sar.numerator, denominator: sar.denominator };
-  }
-  if (raw.audioStreamIndex !== undefined) {
-    if (typeof raw.audioStreamIndex !== "number" || !Number.isSafeInteger(raw.audioStreamIndex) || raw.audioStreamIndex < 0) {
-      throw new Error("Project Media Asset reinterpret audioStreamIndex must be a non-negative integer.");
-    }
-    patch.audioStreamIndex = raw.audioStreamIndex;
-  }
-  return patch;
+function nullableFolder(value: unknown, subject: string): string | null {
+  return value === null ? null : normalizeAssetFolderPath(value, subject);
 }
 
-export function readProjectMediaAssetEdit(value: unknown): ProjectMediaAssetEdit {
-  const request = value as Partial<ProjectMediaAssetEdit> | null | undefined;
-  if (!request
-    || (request.kind !== "asset.rename" && request.kind !== "asset.remove" && request.kind !== "asset.reinterpret")
-    || typeof request.expectedGeneration !== "number" || !Number.isSafeInteger(request.expectedGeneration)
-    || request.expectedGeneration < 0) {
-    throw new Error("Project Asset edit is invalid.");
+function assertExactFields(value: Record<string, unknown>, keys: readonly string[], subject: string): void {
+  if (Object.keys(value).length !== keys.length || keys.some(key => !Object.hasOwn(value, key))) {
+    throw new Error(`${subject} must contain ${keys.join(", ")}.`);
   }
-  if (request.kind === "asset.reinterpret") {
-    verifyMediaAssetReference(request.asset);
-    if (Object.keys(request).length !== 4) {
-      throw new Error("Project Media Asset edit fields are invalid.");
+}
+
+export function readProjectAssetEdit(value: unknown): ProjectAssetEdit {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Project Asset edit must be an object.");
+  }
+  const request = value as Record<string, unknown>;
+  const kind = request.kind;
+  const expectedGeneration = request.expectedGeneration;
+  if (typeof expectedGeneration !== "number" || !Number.isSafeInteger(expectedGeneration) || expectedGeneration < 0) {
+    throw new Error("Project Asset edit requires a non-negative integer expectedGeneration.");
+  }
+  switch (kind) {
+    case "asset.rename": {
+      assertExactFields(request, ["kind", "expectedGeneration", "asset", "name"], "Project Asset rename edit");
+      verifyProjectAssetReference(request.asset);
+      return {
+        kind,
+        expectedGeneration,
+        asset: request.asset,
+        name: normalizeAssetEntryName(request.name, "Asset filename"),
+      };
     }
-    return {
-      kind: "asset.reinterpret",
-      asset: request.asset,
-      expectedGeneration: request.expectedGeneration,
-      patch: readProjectMediaAssetReinterpretPatch(request.patch),
-    };
+    case "asset.move": {
+      assertExactFields(request, ["kind", "expectedGeneration", "asset", "folder"], "Project Asset move edit");
+      verifyProjectAssetReference(request.asset);
+      return {
+        kind,
+        expectedGeneration,
+        asset: request.asset,
+        folder: nullableFolder(request.folder, "Destination folder"),
+      };
+    }
+    case "asset.reinterpret": {
+      assertExactFields(request, ["kind", "expectedGeneration", "asset", "patch"], "Project Asset reinterpret edit");
+      verifyMediaAssetReference(request.asset);
+      return {
+        kind,
+        expectedGeneration,
+        asset: request.asset,
+        patch: readProjectMediaAssetReinterpretPatch(request.patch),
+      };
+    }
+    case "asset.remove": {
+      assertExactFields(request, ["kind", "expectedGeneration", "asset"], "Project Asset remove edit");
+      verifyProjectAssetReference(request.asset);
+      return { kind, expectedGeneration, asset: request.asset };
+    }
+    case "folder.create": {
+      assertExactFields(request, ["kind", "expectedGeneration", "parent", "name"], "Project Asset folder create edit");
+      return {
+        kind,
+        expectedGeneration,
+        parent: nullableFolder(request.parent, "Parent folder"),
+        name: normalizeAssetEntryName(request.name, "Asset folder name"),
+      };
+    }
+    case "folder.rename": {
+      assertExactFields(request, ["kind", "expectedGeneration", "folder", "name"], "Project Asset folder rename edit");
+      return {
+        kind,
+        expectedGeneration,
+        folder: normalizeAssetFolderPath(request.folder, "Asset folder"),
+        name: normalizeAssetEntryName(request.name, "Asset folder name"),
+      };
+    }
+    case "folder.move": {
+      assertExactFields(request, ["kind", "expectedGeneration", "folder", "parent"], "Project Asset folder move edit");
+      return {
+        kind,
+        expectedGeneration,
+        folder: normalizeAssetFolderPath(request.folder, "Asset folder"),
+        parent: nullableFolder(request.parent, "Destination parent folder"),
+      };
+    }
+    case "folder.remove": {
+      assertExactFields(request, ["kind", "expectedGeneration", "folder"], "Project Asset folder remove edit");
+      return {
+        kind,
+        expectedGeneration,
+        folder: normalizeAssetFolderPath(request.folder, "Asset folder"),
+      };
+    }
+    default:
+      throw new Error("Project Asset edit kind is invalid.");
   }
-  verifyProjectAssetReference(request.asset);
-  if (Object.keys(request).length !== (request.kind === "asset.rename" ? 4 : 3)) {
-    throw new Error("Project Media Asset edit fields are invalid.");
-  }
-  const common = { asset: request.asset, expectedGeneration: request.expectedGeneration };
-  return request.kind === "asset.rename"
-    ? { ...common, kind: request.kind, displayName: normalizeMediaAssetDisplayName(request.displayName) }
-    : { ...common, kind: request.kind };
 }
 
 export class ProjectMediaAssetRevisionConflict extends Error {
   readonly category = "conflict";
   readonly code = "media-catalog-changed";
   constructor(expected: number, actual: number) {
-    super(`Project Media Catalog changed: expected generation ${expected}, found ${actual}.`);
+    super(`Project Asset Catalog changed: expected generation ${expected}, found ${actual}.`);
     this.name = "ProjectMediaAssetRevisionConflict";
   }
 }

@@ -11,8 +11,7 @@ export type H264EncoderCandidate = {
 export type H264EncoderSelectionOptions = {
   readonly width: number;
   readonly height: number;
-  readonly fps: number;
-  readonly frameRate?: PictureFrameRate;
+  readonly frameRate: PictureFrameRate;
   readonly bitrate: number;
   readonly requireHardware?: boolean;
   readonly preferSoftware?: boolean;
@@ -75,9 +74,8 @@ export async function selectH264EncoderCandidates(
     return [];
   }
   const canUseCache = !options.rejectedStrategies || options.rejectedStrategies.size === 0;
-  const rateKey = options.frameRate !== undefined
-    ? `${options.frameRate.numerator}/${options.frameRate.denominator}`
-    : `${Math.round(options.fps * 1000)}`;
+  const fps = options.frameRate.numerator / options.frameRate.denominator;
+  const rateKey = `${options.frameRate.numerator}/${options.frameRate.denominator}`;
   const cacheKey = canUseCache
     ? `${encWidth}x${encHeight}@${rateKey}:${options.bitrate}:${options.requireHardware === true ? 1 : 0}:${options.preferSoftware === true ? 1 : 0}`
     : "";
@@ -86,9 +84,7 @@ export async function selectH264EncoderCandidates(
     if (cached !== undefined) return [...cached];
   }
   const pixels = encWidth * encHeight;
-  const isAtMost30Fps = options.frameRate !== undefined
-    ? BigInt(options.frameRate.numerator) <= 30n * BigInt(options.frameRate.denominator)
-    : options.fps <= 30;
+  const isAtMost30Fps = BigInt(options.frameRate.numerator) <= 30n * BigInt(options.frameRate.denominator);
   const codecCandidates = pixels <= 1920 * 1080
     ? (isAtMost30Fps && options.bitrate <= 20_000_000
       ? ["avc1.4d4028", "avc1.640028", "avc1.42e028", "avc1.64002a", "avc1.640032"]
@@ -127,7 +123,7 @@ export async function selectH264EncoderCandidates(
           height: encHeight,
           bitrate: options.bitrate,
           bitrateMode: "variable",
-          framerate: options.fps,
+          framerate: fps,
           latencyMode: "quality",
           hardwareAcceleration: tier.accel,
           avc: { format: "annexb" },
@@ -154,7 +150,7 @@ export async function selectH264EncoderCandidates(
           width: encWidth,
           height: encHeight,
           bitrate: options.bitrate,
-          framerate: options.fps,
+          framerate: fps,
           latencyMode: "realtime",
           hardwareAcceleration: tier.accel,
           avc: { format: "annexb" },

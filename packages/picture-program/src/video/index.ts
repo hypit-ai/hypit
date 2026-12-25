@@ -63,6 +63,7 @@ export type VideoDeliveryFormatSpec = {
     | "image/webp"
     | "image/png"
     | "image/jpeg";
+  readonly rawPackBitDepth: 8 | 16;
   readonly supportsAlpha: boolean;
   readonly supportsAudio: boolean;
   readonly audioFormat?: "wav-16" | "wav-24";
@@ -77,6 +78,7 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
     kind: "video",
     extension: ".mp4",
     mediaType: "video/mp4",
+    rawPackBitDepth: 8,
     supportsAlpha: false,
     supportsAudio: true,
     audioFormat: "wav-16",
@@ -88,6 +90,7 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
     kind: "video",
     extension: ".mp4",
     mediaType: "video/mp4",
+    rawPackBitDepth: 16,
     supportsAlpha: false,
     supportsAudio: true,
     audioFormat: "wav-16",
@@ -99,6 +102,7 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
     kind: "video",
     extension: ".mov",
     mediaType: "video/quicktime",
+    rawPackBitDepth: 16,
     supportsAlpha: false,
     supportsAudio: true,
     audioFormat: "wav-24",
@@ -110,6 +114,7 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
     kind: "video",
     extension: ".mov",
     mediaType: "video/quicktime",
+    rawPackBitDepth: 16,
     supportsAlpha: true,
     supportsAudio: true,
     audioFormat: "wav-24",
@@ -121,6 +126,7 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
     kind: "video",
     extension: ".webm",
     mediaType: "video/webm",
+    rawPackBitDepth: 8,
     supportsAlpha: true,
     supportsAudio: true,
     audioFormat: "wav-16",
@@ -132,6 +138,7 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
     kind: "animated-image",
     extension: ".gif",
     mediaType: "image/gif",
+    rawPackBitDepth: 8,
     supportsAlpha: true,
     supportsAudio: false,
     faststart: false,
@@ -141,6 +148,7 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
     kind: "animated-image",
     extension: ".webp",
     mediaType: "image/webp",
+    rawPackBitDepth: 8,
     supportsAlpha: true,
     supportsAudio: false,
     faststart: false,
@@ -150,6 +158,7 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
     kind: "still-image",
     extension: ".png",
     mediaType: "image/png",
+    rawPackBitDepth: 8,
     supportsAlpha: true,
     supportsAudio: false,
     faststart: false,
@@ -159,6 +168,7 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
     kind: "still-image",
     extension: ".jpg",
     mediaType: "image/jpeg",
+    rawPackBitDepth: 8,
     supportsAlpha: false,
     supportsAudio: false,
     faststart: false,
@@ -544,7 +554,7 @@ export type PictureRenderSegmentArtifact = {
 
 export type PictureRenderSegmentSlice = {
   readonly signature: string;
-  /** Local frame offset within the contiguous compiled span program. */
+  /** ProgrammeFrame start index within the compiled program. */
   readonly startFrame: number;
   readonly frameCount: number;
 };
@@ -557,6 +567,8 @@ export type PictureRenderSegmentJob = {
   readonly order: number;
   readonly width: number;
   readonly height: number;
+  /** ProgrammeFrame start index when rendering a single segment without explicit slices (defaults to 0). */
+  readonly startFrame?: number;
   readonly frameCount: number;
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
   readonly quality: PictureRasterRequest["quality"];

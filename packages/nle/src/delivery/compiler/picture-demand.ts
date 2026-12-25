@@ -104,9 +104,9 @@ export function pictureDemandSelection(project: NleProject, entry: NleCompositio
   }
   const beforeFrames = demandWindow?.beforeFrames ?? 0;
   const afterFrames = demandWindow?.afterFrames ?? 0;
-  if (!Number.isSafeInteger(beforeFrames) || beforeFrames < 0 || beforeFrames > 120
-    || !Number.isSafeInteger(afterFrames) || afterFrames < 0 || afterFrames > 120) {
-    throw new Error('NLE Picture demand window requires nonnegative integer frame radii up to 120.');
+  if (!Number.isSafeInteger(beforeFrames) || beforeFrames < 0 || beforeFrames > 600
+    || !Number.isSafeInteger(afterFrames) || afterFrames < 0 || afterFrames > 600) {
+    throw new Error('NLE Picture demand window requires nonnegative integer frame radii up to 600.');
   }
   const compositions = new Map(project.compositions.map(c => [c.id, c]));
   const selected = new Map<string, Set<string>>();

@@ -1412,7 +1412,9 @@ export class TimelineSurfaceController {
     if (hit.kind === "playhead") {
       event.preventDefault();
       event.stopPropagation();
-      this.#callbacks.onSeek(Math.max(0, Math.min(this.#model.seekEnd, this.#clock.read() + step)), "commit");
+      const cur = this.#clock.read();
+      const next = step > 0 ? Math.floor(cur) + step : Math.ceil(cur) + step;
+      this.#callbacks.onSeek(Math.max(0, Math.min(this.#model.seekEnd, next)), "commit");
     } else if (hit.kind === "roll" || hit.kind === "resize") {
       event.preventDefault();
       event.stopPropagation();

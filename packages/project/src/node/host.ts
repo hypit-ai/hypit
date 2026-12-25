@@ -55,6 +55,8 @@ export type OpenNodeProjectHostOptions = {
   readonly componentModuleBridge?: Readonly<Record<string, string>>;
   /** Disable fs.watch for `<project>/components/` (defaults to true). */
   readonly watchComponents?: boolean;
+  /** Disable fs.watch for `<project>/assets/` and `assets.json` (defaults to true). */
+  readonly watchAssets?: boolean;
   readonly executionClients?: readonly ProjectExecutionClient[];
   readonly discoverExecutionClients?: ProjectExecutionDiscovery;
 };
@@ -97,7 +99,8 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
       proxies: { directory: proxyDirectory, executor: options.mediaProxyExecutor },
     }),
     ...(options.mediaRemuxExecutor === undefined ? {} : { remux: options.mediaRemuxExecutor }),
-    ...(options.mediaInspector === undefined ? {} : { inspect: options.mediaInspector }) });
+    ...(options.mediaInspector === undefined ? {} : { inspect: options.mediaInspector }),
+    ...(options.watchAssets === undefined ? {} : { watch: options.watchAssets }) });
   const packageFilesCache = new Map<string, ProjectFiles>();
   const resources = openProjectResourceGateway(assets, (packageName, path) => {
     const normalizedPath = path.startsWith("./") ? path.slice(2) : path;

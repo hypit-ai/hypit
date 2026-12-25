@@ -201,7 +201,7 @@ const fr: CanvasMessages = {
   "library.renameMedia": "Renommer le média",
   "library.deleteFolder": "Supprimer le dossier",
   "library.deleteMedia": "Supprimer le média",
-  "library.deleteFolderConfirm": "La suppression de « {name} » déplace ses médias et sous-dossiers au niveau supérieur.",
+  "library.deleteFolderConfirm": "La suppression de « {name} » supprime définitivement ce dossier ainsi que tous les fichiers non référencés qu'il contient.",
   "library.deleteMediaConfirm": "Retirer « {name} » des médias du projet ? Seuls les médias non référencés seront supprimés.",
 
   // Media player & lightbox controls

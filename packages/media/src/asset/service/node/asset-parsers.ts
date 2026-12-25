@@ -29,9 +29,18 @@ const productionExtensions: Readonly<Record<string, { readonly kind: ProjectProd
   ".vtt": { kind: "data", mediaType: "text/vtt" },
 };
 
+export function splitAssetExtension(fileName: string): { readonly stem: string; readonly extension: string } {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith(".lottie.json")) {
+    return { stem: fileName.slice(0, -".lottie.json".length), extension: fileName.slice(-".lottie.json".length) };
+  }
+  const ext = extname(fileName);
+  return { stem: ext.length > 0 ? fileName.slice(0, -ext.length) : fileName, extension: ext };
+}
+
 export function classifyProductionAssetFile(filePath: string): ProductionAssetTypeInfo | undefined {
   const name = basename(filePath).toLowerCase();
-  if (name.startsWith(".") || name === "library.json" || name.endsWith(".media.json")) return undefined;
+  if (name.startsWith(".")) return undefined;
   if (name.endsWith(".lottie.json")) {
     return { kind: "lottie", mediaType: "application/json", extension: ".lottie.json" };
   }

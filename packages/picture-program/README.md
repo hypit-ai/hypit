@@ -11,7 +11,7 @@ Internal workspace package owning renderer-neutral terminal IR for Picture, Audi
 The NLE compiler composes enclosing Composition reads, occurrence placements, and source/control clocks (including
 optional exact rational `posterize` stair-step quantization) into deduplicated piecewise [`PictureTimeMap`](src/time-map.ts)
 entries on `PictureDocument.timeMaps`. Picture Programme owns the midpoint quadrature convention, quality sample
-counts, exact rational subframe scheduling (`shutterRatio`), bounded multi-frame video `echo` & `frame-blend`
+counts, exact rational subframe scheduling (`PictureTemporalSpan`), bounded multi-frame video `echo` & `frame-blend`
 reconstruction sampling (over the pure L1 WebCodecs decoder pool and WebGPU L2 normalized `GPUTexture` cache with 0 decoder resets), and WebGPU accumulation. The browser
 compositor evaluates each `PictureTimeMap` directly in exact `BigInt` rational arithmetic for animations, Component source
 time, shader `b.u_source_time`, shutter subframes, and `echo` trails. Sparse capture preserves programme-frame

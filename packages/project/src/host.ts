@@ -43,7 +43,6 @@ export type ProjectHostEvent =
       /** Project-relative paths of entries added, changed or removed since the previous Catalog; absent before a baseline exists. */
       readonly entries?: readonly string[];
     }
-  | { readonly kind: "media.library"; readonly revision: string; readonly invalidated: readonly ["media-library"] }
   | { readonly kind: "components.changed"; readonly generation: number; readonly invalidated: readonly ["components"] }
   | { readonly kind: "manifest.changed"; readonly manifest: ProjectManifest; readonly invalidated: readonly ["manifest"] }
   | { readonly kind: "documents.changed"; readonly invalidated: readonly ["documents"] }
@@ -121,9 +120,7 @@ export class ProjectHost {
       catalogEntries = current;
       this.#emit({ kind: "media.catalog", generation, invalidated: ["media"], ...(changed === undefined ? {} : { entries: changed }) });
     });
-    const unsubscribeLibrary = this.assets.subscribeLibrary(revision =>
-      this.#emit({ kind: "media.library", revision, invalidated: ["media-library"] }));
-    this.#unsubscribeMedia = () => { unsubscribeCatalog(); unsubscribeLibrary(); };
+    this.#unsubscribeMedia = unsubscribeCatalog;
     this.#unsubscribeComponents = this.components?.subscribe(({ generation }) =>
       this.#emit({ kind: "components.changed", generation, invalidated: ["components"] })) ?? (() => undefined);
     this.#unsubscribeDocuments = this.documents.subscribe(() =>

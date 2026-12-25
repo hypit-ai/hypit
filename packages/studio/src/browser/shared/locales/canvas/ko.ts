@@ -201,7 +201,7 @@ const ko: CanvasMessages = {
   "library.renameMedia": "미디어 이름 변경",
   "library.deleteFolder": "폴더 삭제",
   "library.deleteMedia": "미디어 삭제",
-  "library.deleteFolderConfirm": "\"{name}\" 폴더를 삭제하면 내부의 미디어와 하위 폴더가 상위 폴더로 이동합니다.",
+  "library.deleteFolderConfirm": "\"{name}\" 폴더를 삭제하면 해당 폴더와 내부의 참조되지 않은 모든 파일이 영구 삭제됩니다.",
   "library.deleteMediaConfirm": "프로젝트 미디어에서 \"{name}\"을(를) 삭제할까요? 다른 곳에서 참조되지 않은 미디어만 제거됩니다.",
 
   // Media player & lightbox controls

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { Menu } from "@base-ui/react/menu";
-import type { ProjectMediaLibraryFolder } from "@hypit/media/asset/service";
+import type { ProjectAssetFolder } from "@hypit/media/asset/service";
 import {
   ArrowDownWideNarrow, Check, ChevronDown, ChevronRight, FolderPlus, LayoutGrid, List, ListFilter, Plus, Search, Upload, X,
 } from "lucide-react";
@@ -113,8 +113,17 @@ function LibraryOptions({ listView, onToggleView, sort, onSort, filter, onFilter
 }
 
 type LibraryTarget =
-  | { readonly kind: "folder"; readonly value: ProjectMediaLibraryFolder }
+  | { readonly kind: "folder"; readonly value: ProjectAssetFolder }
   | { readonly kind: "asset"; readonly value: PresentMediaEntry };
+
+function stripAssetExtension(name: string, fileExtension?: string): string {
+  if (fileExtension !== undefined && fileExtension.length > 0
+    && name.toLowerCase().endsWith(fileExtension.toLowerCase())
+    && name.length > fileExtension.length) {
+    return name.slice(0, -fileExtension.length);
+  }
+  return name;
+}
 
 type LibraryDialogState =
   | { readonly kind: "create"; readonly parent: string | null; readonly initialName: string }
@@ -202,10 +211,10 @@ export function MediaPicker({
   }, [session]);
 
   const effectiveFilter: LibraryFilter = media ?? filter;
-  const mediaLibrary = catalog.mediaLibrary;
-  const canEditLibrary = panel && !disabled && !saving && mediaLibrary.state === "available";
+  const rootTree = catalog.media.root;
+  const canEditLibrary = panel && !disabled && !saving;
   const presentEntries = useMemo(
-    () => catalog.media.entries.filter((item): item is PresentMediaEntry => item.state !== "invalid"),
+    () => catalog.media.entries.filter((item): item is PresentMediaEntry => item.state !== "invalid" && item.family !== undefined),
     [catalog.media.entries],
   );
   const availableEntries = useMemo(
@@ -214,14 +223,14 @@ export function MediaPicker({
     [presentEntries, media],
   );
   const locations = useMemo(
-    () => folderLocations(mediaLibrary.state === "available" ? mediaLibrary.root.folders : []),
-    [mediaLibrary],
+    () => folderLocations(rootTree.folders),
+    [rootTree.folders],
   );
   const currentLocation = locations.find(loc => loc.folder.id === folderId);
   const activeFolder = currentLocation?.folder.id ?? null;
   const currentFolders = useMemo(
-    () => currentLocation?.folder.folders ?? (mediaLibrary.state === "available" ? mediaLibrary.root.folders : []),
-    [currentLocation, mediaLibrary],
+    () => currentLocation?.folder.folders ?? rootTree.folders,
+    [currentLocation, rootTree.folders],
   );
 
   useEffect(() => {
@@ -233,15 +242,13 @@ export function MediaPicker({
 
   const items = useMemo(() => {
     const folders = term ? [] : filterLibraryFolders(currentFolders, presentEntries, effectiveFilter);
-    const assigned = mediaLibrary.state === "available"
-      ? new Set((currentLocation?.folder.assets ?? mediaLibrary.root.assets).map(asset => asset.path))
-      : undefined;
+    const assigned = new Set((currentLocation?.folder.assets ?? rootTree.assets).map(asset => asset.path));
     const listedMedia = presentEntries.filter(entry =>
       term ? mediaFileLabel(entry).toLocaleLowerCase().includes(term)
-        : assigned === undefined || assigned.has(entry.reference.path),
+        : assigned.has(entry.reference.path),
     );
     return arrangeLibraryItems(folders, listedMedia, effectiveFilter, sort);
-  }, [term, currentFolders, presentEntries, effectiveFilter, mediaLibrary, currentLocation, sort]);
+  }, [term, currentFolders, presentEntries, effectiveFilter, rootTree.assets, currentLocation, sort]);
 
   const selected = picked.flatMap(path => availableEntries.find(item => item.reference.path === path) ?? []);
   const invalid = selected.length !== picked.length || selected.length > limit;
@@ -281,21 +288,21 @@ export function MediaPicker({
   };
 
   const moveIntoFolder = async (folderTarget: string | null, assetPath: string | null, draggedFolderId: string | null) => {
-    if (mediaLibrary.state !== "available" || saving) return;
+    if (saving) return;
     if (assetPath) {
       try {
-        await session.editMediaLibrary({
+        await session.editMediaAsset({
           kind: "asset.move",
-          expectedRevision: mediaLibrary.revision,
+          expectedGeneration: catalog.media.generation,
           asset: { path: assetPath },
           folder: folderTarget,
         });
       } catch (err) { session.report(err); }
     } else if (draggedFolderId && draggedFolderId !== folderTarget) {
       try {
-        await session.editMediaLibrary({
+        await session.editMediaAsset({
           kind: "folder.move",
-          expectedRevision: mediaLibrary.revision,
+          expectedGeneration: catalog.media.generation,
           folder: draggedFolderId,
           parent: folderTarget,
         });
@@ -327,8 +334,7 @@ export function MediaPicker({
     },
   };
 
-  const showBreadcrumbs = mediaLibrary.state === "available"
-    && (currentLocation !== undefined || mediaLibrary.root.folders.length > 0 || panel);
+  const showBreadcrumbs = currentLocation !== undefined || rootTree.folders.length > 0 || panel;
 
   const emptyMessage = loading
     ? t("library.loading")
@@ -409,9 +415,6 @@ export function MediaPicker({
           </button>
         </span>)}
       </nav>
-    </div>}
-    {mediaLibrary.state === "invalid" && <div className="canvas-media-heading">
-      <p className="canvas-media-diagnostic" role="status">{mediaLibrary.diagnostic}</p>
     </div>}
 
     <ContextMenu.Root disabled={!canEditLibrary}>
@@ -526,29 +529,34 @@ export function MediaPicker({
         onClick={() => void confirm()}>{saving ? t("library.adding") : confirmLabel}</button>
     </footer>}
 
-    {dialog?.kind === "create" && mediaLibrary.state === "available" && <NamePromptDialog
+    {dialog?.kind === "create" && <NamePromptDialog
       title={t("library.newFolder")} initialName={dialog.initialName} confirmText={t("common.create")}
       close={() => setDialog(undefined)}
       onSubmit={async name => {
-        await session.editMediaLibrary({ kind: "folder.create", expectedRevision: mediaLibrary.revision, parent: dialog.parent, name });
+        await session.editMediaAsset({ kind: "folder.create", expectedGeneration: catalog.media.generation, parent: dialog.parent, name });
         setQuery("");
         setFilter("all");
       }}/>}
 
-    {dialog?.kind === "rename" && <NamePromptDialog
-      title={dialog.target.kind === "folder" ? t("library.renameFolder") : t("library.renameMedia")}
-      initialName={dialog.target.kind === "folder" ? dialog.target.value.name : dialog.target.value.displayName}
-      confirmText={t("common.save")}
-      close={() => setDialog(undefined)}
-      onSubmit={async name => {
-        if (dialog.target.kind === "folder") {
-          if (mediaLibrary.state !== "available" || name === dialog.target.value.name) return;
-          await session.editMediaLibrary({ kind: "folder.rename", expectedRevision: mediaLibrary.revision, folder: dialog.target.value.id, name });
-        } else {
-          if (name === dialog.target.value.displayName) return;
-          await session.editMediaAsset({ kind: "asset.rename", expectedGeneration: catalog.media.generation, asset: dialog.target.value.reference, displayName: name });
-        }
-      }}/>}
+    {dialog?.kind === "rename" && (() => {
+      const initialName = dialog.target.kind === "folder"
+        ? dialog.target.value.name
+        : stripAssetExtension(dialog.target.value.displayName, dialog.target.value.fileExtension);
+      return <NamePromptDialog
+        title={dialog.target.kind === "folder" ? t("library.renameFolder") : t("library.renameMedia")}
+        initialName={initialName}
+        confirmText={t("common.save")}
+        close={() => setDialog(undefined)}
+        onSubmit={async name => {
+          if (dialog.target.kind === "folder") {
+            if (name === dialog.target.value.name) return;
+            await session.editMediaAsset({ kind: "folder.rename", expectedGeneration: catalog.media.generation, folder: dialog.target.value.id, name });
+          } else {
+            if (name === initialName || name === dialog.target.value.displayName) return;
+            await session.editMediaAsset({ kind: "asset.rename", expectedGeneration: catalog.media.generation, asset: dialog.target.value.reference, name });
+          }
+        }}/>;
+    })()}
 
     {dialog?.kind === "remove" && <Dialog
       title={dialog.target.kind === "folder" ? t("library.deleteFolder") : t("library.deleteMedia")}
@@ -567,9 +575,8 @@ export function MediaPicker({
             void (async () => {
               try {
                 if (target.kind === "folder") {
-                  if (mediaLibrary.state !== "available") return;
-                  await session.editMediaLibrary({ kind: "folder.remove", expectedRevision: mediaLibrary.revision, folder: target.value.id });
-                  if (folderId === target.value.id) setFolderId(null);
+                  await session.editMediaAsset({ kind: "folder.remove", expectedGeneration: catalog.media.generation, folder: target.value.id });
+                  if (folderId === target.value.id || folderId?.startsWith(`${target.value.id}/`)) setFolderId(null);
                 } else {
                   await session.editMediaAsset({ kind: "asset.remove", expectedGeneration: catalog.media.generation, asset: target.value.reference });
                 }

@@ -8,6 +8,7 @@ import type { ProjectHost } from "@hypit/project";
 import {
   exactTemporalFrameCount,
   exactTemporalRational,
+  rationalToNumber,
   type ExactTemporalValue,
   type TemporalRate,
 } from "@hypit/temporal/algebra";
@@ -47,7 +48,6 @@ export type NleCoverFramePlan = {
 export type PreparedNleCoverFrame = {
   readonly compositionId: string;
   readonly frame: number;
-  readonly ordinal: number;
   readonly signature: string;
   readonly request: PictureFrameRequest;
 };
@@ -62,8 +62,7 @@ type ActiveVisualSpan = {
 };
 
 function exactSeconds(value: ExactTemporalValue): number {
-  const r = exactTemporalRational(value);
-  return Number(r.numerator) / Number(r.denominator);
+  return rationalToNumber(exactTemporalRational(value));
 }
 
 function rateToFps(rate: TemporalRate): number {
@@ -289,7 +288,6 @@ function programFingerprint(
   host: ProjectHost,
   compositionId: string,
   frame: number,
-  ordinal: number,
   program: PictureProgram,
 ): string {
   const resources = [...new Set([
@@ -302,7 +300,7 @@ function programFingerprint(
     return version;
   });
   return createHash("sha256")
-    .update(JSON.stringify(["nle-cover-1", compositionId, frame, ordinal, program, versions]))
+    .update(JSON.stringify(["nle-cover-2", compositionId, frame, program, versions]))
     .digest("hex");
 }
 
@@ -323,16 +321,13 @@ export async function prepareNleCoverFrame(input: {
     snapshot,
     composition: plan.compositionId,
     pictureOnly: true,
+    includeWarnings: false,
     ...(cache === undefined ? {} : { cache }),
     ...(signal === undefined ? {} : { signal }),
   });
   signal?.throwIfAborted();
   const editRate = snapshot.editRate;
   const compiledFrames = compilation.expandTemporalFrames(editRate, [frame]);
-  const ordinal = compiledFrames.indexOf(frame);
-  if (ordinal < 0) {
-    throw new Error(`Compiled cover programme is missing frame ${frame}.`);
-  }
   const program = compilation.compilePicture({
     frameRate: editRate,
     canvas: {
@@ -343,16 +338,15 @@ export async function prepareNleCoverFrame(input: {
     quality: "draft",
     frames: compiledFrames,
   });
-  const signature = programFingerprint(host, plan.compositionId, frame, ordinal, program);
+  const signature = programFingerprint(host, plan.compositionId, frame, program);
   return {
     compositionId: plan.compositionId,
     frame,
-    ordinal,
     signature,
     request: {
       program,
       picture: { alpha: "opaque" },
-      frames: [ordinal],
+      frames: [frame],
     },
   };
 }

@@ -1,11 +1,10 @@
-import type { ResolvedMedia } from "../../index.js";
-import type { MediaAdoptionContext, MediaAssetDocument, MediaAssetReference, ProjectAssetReference } from "../index.js";
-import { ProjectMediaAssetRevisionConflict, readProjectMediaAssetEdit, type ProjectMediaAssetEdit } from "./asset-edit.js";
+import type { MediaInterpretation, ResolvedMedia } from "../../index.js";
+import type { MediaAdoptionContext, MediaAssetReference, ProjectAssetReference } from "../index.js";
 import {
-  editProjectMediaFolders, moveProjectMediaAsset, parseProjectMediaLibrary, projectMediaLibrary, projectMediaLibraryFile,
-  ProjectMediaLibraryRevisionConflict, readProjectMediaLibraryEdit,
-  type ProjectMediaLibraryEdit, type ProjectMediaLibrarySnapshot,
-} from "./library.js";
+  ProjectMediaAssetRevisionConflict,
+  readProjectAssetEdit,
+  type ProjectAssetEdit,
+} from "./asset-edit.js";
 import type {
   AdoptLibraryProjectAssetRequest,
   AdoptLibraryProjectAssetResult,
@@ -14,7 +13,9 @@ import type {
   ProjectAssetCatalog,
   ProjectAssetCatalogEntry,
   ProjectAssetCollectionAdapter,
+  ProjectAssetEditResult,
   ProjectAssetKind,
+  ProjectAssetMutationHooks,
   ProjectAssetServiceListener,
   ProjectMediaFiles,
   ResolvedProjectAsset,
@@ -23,7 +24,7 @@ import type { ProjectMediaProxies } from "./proxies.js";
 import type { ProjectMediaRenditions } from "./renditions.js";
 import type { ProjectMediaViews } from "./views.js";
 
-/** One open lifetime for the unified Project Asset collection in a ProjectHost. */
+/** One open lifetime for the unified bare-file Project Asset collection in a ProjectHost. */
 export class ProjectAssetService {
   readonly views: ProjectMediaViews | undefined = undefined;
   readonly proxies: ProjectMediaProxies | undefined = undefined;
@@ -38,9 +39,9 @@ export class ProjectAssetService {
   ): Promise<AdoptProjectStreamResult>;
   readonly #adapter: ProjectAssetCollectionAdapter;
   readonly #listeners = new Set<ProjectAssetServiceListener>();
-  readonly #libraryListeners = new Set<(revision: string) => void>();
   #writes: Promise<void> = Promise.resolve();
-  #catalog: ProjectAssetCatalog = { generation: 0, entries: [] };
+  #catalog: ProjectAssetCatalog = { generation: 0, entries: [], root: { folders: [], assets: [] } };
+  #lastSnapshotKey: string | undefined;
   #observed = false;
   #refreshing: Promise<ProjectAssetCatalog> | undefined;
   #closed = false;
@@ -48,13 +49,17 @@ export class ProjectAssetService {
   constructor(adapter: ProjectAssetCollectionAdapter) {
     if (adapter === null || typeof adapter !== "object"
       || typeof adapter.scan !== "function"
-      || typeof adapter.readLibrary !== "function"
-      || typeof adapter.writeLibrary !== "function"
-      || typeof adapter.open !== "function"
-      || typeof adapter.renameAsset !== "function"
-      || typeof adapter.stageAssetRemoval !== "function"
+      || typeof adapter.interpret !== "function"
       || typeof adapter.resolveMedia !== "function"
-      || typeof adapter.resolveAsset !== "function") {
+      || typeof adapter.resolveAsset !== "function"
+      || typeof adapter.reinterpretAsset !== "function"
+      || typeof adapter.renameAsset !== "function"
+      || typeof adapter.moveAsset !== "function"
+      || typeof adapter.removeAsset !== "function"
+      || typeof adapter.createFolder !== "function"
+      || typeof adapter.renameFolder !== "function"
+      || typeof adapter.moveFolder !== "function"
+      || typeof adapter.removeFolder !== "function") {
       throw new Error("Project Asset Service requires a complete collection adapter.");
     }
     this.#adapter = adapter;
@@ -78,14 +83,21 @@ export class ProjectAssetService {
     return catalog.entries.filter(entry => entry.state !== "invalid" && allowed.has(entry.kind));
   }
 
-  async refresh(): Promise<ProjectAssetCatalog> {
+  async refresh(options?: { readonly onlyIfChanged?: boolean }): Promise<ProjectAssetCatalog> {
     this.#assertOpen();
     if (this.#refreshing !== undefined) return await this.#refreshing;
-    const task = this.#adapter.scan().then((entries) => {
+    const onlyIfChanged = options?.onlyIfChanged === true;
+    const task = this.#adapter.scan().then(({ entries, root }) => {
       this.#assertOpen();
+      const snapshotKey = JSON.stringify([entries, root]);
+      if (onlyIfChanged && this.#observed && snapshotKey === this.#lastSnapshotKey) {
+        return structuredClone(this.#catalog);
+      }
+      this.#lastSnapshotKey = snapshotKey;
       this.#catalog = {
         generation: this.#catalog.generation + 1,
         entries: structuredClone(entries),
+        root: structuredClone(root),
       };
       this.#observed = true;
       const snapshot = structuredClone(this.#catalog);
@@ -106,70 +118,76 @@ export class ProjectAssetService {
     }
   }
 
-  async open(reference: MediaAssetReference): Promise<MediaAssetDocument> {
+  async interpret(reference: MediaAssetReference, files?: ProjectMediaFiles): Promise<MediaInterpretation> {
     this.#assertOpen();
-    return await this.#adapter.open(structuredClone(reference));
+    return await this.#adapter.interpret(structuredClone(reference), files);
   }
 
-  editAsset(value: ProjectMediaAssetEdit, assertUnused: (asset: ProjectAssetReference) => Promise<void>): Promise<ProjectAssetCatalog> {
-    const request = readProjectMediaAssetEdit(value);
+  editAsset(
+    value: ProjectAssetEdit,
+    hooks: ProjectAssetMutationHooks,
+  ): Promise<ProjectAssetEditResult> {
+    const request = readProjectAssetEdit(value);
     return this.serializeWrite(async () => {
       const catalog = await this.observe();
       if (request.expectedGeneration !== catalog.generation) {
         throw new ProjectMediaAssetRevisionConflict(request.expectedGeneration, catalog.generation);
       }
-      if (request.kind === "asset.rename") {
-        const changed = await this.#adapter.renameAsset(request.asset, request.displayName);
-        return changed ? await this.#refreshEditedCatalog() : catalog;
-      }
-      if (request.kind === "asset.reinterpret") {
-        if (typeof this.#adapter.reinterpretAsset !== "function") {
-          throw new Error("Project Asset Service collection adapter does not support asset.reinterpret.");
+      let rewrites: ReadonlyMap<string, string> | undefined;
+      let changed = false;
+      switch (request.kind) {
+        case "asset.rename": {
+          rewrites = await this.#adapter.renameAsset(request.asset, request.name, hooks);
+          changed = rewrites !== undefined && rewrites.size > 0;
+          break;
         }
-        const changed = await this.#adapter.reinterpretAsset(request.asset, request.patch);
-        return changed ? await this.#refreshEditedCatalog() : catalog;
+        case "asset.move": {
+          rewrites = await this.#adapter.moveAsset(request.asset, request.folder, hooks);
+          changed = rewrites !== undefined && rewrites.size > 0;
+          break;
+        }
+        case "asset.reinterpret": {
+          changed = await this.#adapter.reinterpretAsset(request.asset, request.patch);
+          break;
+        }
+        case "asset.remove": {
+          changed = await this.#adapter.removeAsset(request.asset, hooks);
+          break;
+        }
+        case "folder.create": {
+          await this.#adapter.createFolder(request.parent, request.name);
+          changed = true;
+          break;
+        }
+        case "folder.rename": {
+          rewrites = await this.#adapter.renameFolder(request.folder, request.name, hooks);
+          changed = true;
+          break;
+        }
+        case "folder.move": {
+          rewrites = await this.#adapter.moveFolder(request.folder, request.parent, hooks);
+          changed = true;
+          break;
+        }
+        case "folder.remove": {
+          changed = await this.#adapter.removeFolder(request.folder, hooks);
+          break;
+        }
       }
-
-      const library = await this.readLibrary();
-      const placed = moveProjectMediaAsset(library.document.root, request.asset, null);
-      await assertUnused(request.asset);
-      const staged = await this.#adapter.stageAssetRemoval(request.asset);
-      if (staged === undefined && !placed) throw new Error(`Project Asset ${request.asset.path} is absent.`);
-      let revision: string | undefined;
-      try {
-        if (placed) revision = await this.writeLibrary(library);
-      } catch (error) {
-        await staged?.restore();
-        throw error;
-      }
-      try {
-        await staged?.discard();
-      } finally {
-        if (revision !== undefined) this.publishLibrary(revision);
-        await this.#refreshEditedCatalog();
-      }
-      return await this.observe();
+      const nextCatalog = changed ? await this.#refreshEditedCatalog() : catalog;
+      const rewriteRecord = rewrites !== undefined && rewrites.size > 0
+        ? Object.fromEntries(rewrites.entries())
+        : undefined;
+      return {
+        catalog: nextCatalog,
+        ...(rewriteRecord === undefined ? {} : { rewrites: rewriteRecord }),
+      };
     });
   }
 
   async #refreshEditedCatalog(): Promise<ProjectAssetCatalog> {
     await this.#refreshing;
     return await this.refresh();
-  }
-
-  protected async readLibrary(): Promise<{ revision: string; document: ReturnType<typeof parseProjectMediaLibrary> }> {
-    this.#assertOpen();
-    const { revision, source } = await this.#adapter.readLibrary();
-    try {
-      return { revision, document: parseProjectMediaLibrary(source) };
-    } catch (error) {
-      throw new Error(`Asset ${projectMediaLibraryFile}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
-    }
-  }
-
-  protected async writeLibrary(library: Awaited<ReturnType<ProjectAssetService["readLibrary"]>>): Promise<string> {
-    this.#assertOpen();
-    return await this.#adapter.writeLibrary(JSON.stringify(library.document, null, 2) + "\n", library.revision);
   }
 
   protected serializeWrite<T>(write: () => Promise<T>): Promise<T> {
@@ -179,46 +197,6 @@ export class ProjectAssetService {
     });
     this.#writes = result.then(() => undefined, () => undefined);
     return result;
-  }
-
-  protected publishLibrary(revision: string): void {
-    for (const listener of this.#libraryListeners) {
-      try { listener(revision); } catch { /* Observation cannot veto a committed edit. */ }
-    }
-  }
-
-  async observeLibrary(): Promise<ProjectMediaLibrarySnapshot> {
-    const [{ revision, document }, catalog] = await Promise.all([this.readLibrary(), this.observe()]);
-    return projectMediaLibrary(revision, document.root, catalog.entries.map(entry => entry.reference));
-  }
-
-  editLibrary(value: ProjectMediaLibraryEdit): Promise<ProjectMediaLibrarySnapshot> {
-    const request = readProjectMediaLibraryEdit(value);
-    return this.serializeWrite(async () => {
-      const library = await this.readLibrary();
-      if (request.expectedRevision !== library.revision) throw new ProjectMediaLibraryRevisionConflict();
-      const { root } = library.document;
-      const catalog = (await this.observe()).entries.map(entry => entry.reference);
-      let changed: boolean;
-      if (request.kind === "asset.move") {
-        if (request.folder !== null && !catalog.some(reference => reference.path === request.asset.path)) {
-          throw new Error(`Project Asset ${request.asset.path} is absent from the Catalog.`);
-        }
-        changed = moveProjectMediaAsset(root, request.asset, request.folder);
-      } else {
-        changed = editProjectMediaFolders(root, request);
-      }
-      if (!changed) return projectMediaLibrary(library.revision, root, catalog);
-      const revision = await this.writeLibrary(library);
-      this.publishLibrary(revision);
-      return projectMediaLibrary(revision, root, catalog);
-    });
-  }
-
-  subscribeLibrary(listener: (revision: string) => void): () => void {
-    this.#assertOpen();
-    this.#libraryListeners.add(listener);
-    return () => this.#libraryListeners.delete(listener);
   }
 
   async resolveMedia(
@@ -248,7 +226,6 @@ export class ProjectAssetService {
   async close(): Promise<void> {
     this.#closed = true;
     this.#listeners.clear();
-    this.#libraryListeners.clear();
     await this.views?.close();
     await this.renditions?.close();
     await this.proxies?.close();

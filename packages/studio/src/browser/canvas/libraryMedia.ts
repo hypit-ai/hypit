@@ -1,5 +1,5 @@
 import type { CanvasDocument } from "@hypit/canvas";
-import type { ProjectMediaCatalogEntry, ProjectMediaLibraryFolder } from "@hypit/media/asset/service";
+import type { ProjectAssetCatalogEntry, ProjectAssetFolder } from "@hypit/media/asset/service";
 import {
   arrangeLibraryItemsBySort,
   filterLibraryFoldersByType,
@@ -7,9 +7,10 @@ import {
   type SharedLibraryListItem,
   type SharedLibrarySort,
 } from "../shared/library-media.js";
+import { exactTemporalRational, rationalToNumber } from "@hypit/temporal/algebra";
 import { values } from "@hypit/canvas/board";
 
-export type PresentMediaEntry = Extract<ProjectMediaCatalogEntry, { readonly state: "available" | "missing"; readonly family: string }>;
+export type PresentMediaEntry = Extract<ProjectAssetCatalogEntry, { readonly state: "available" | "missing"; readonly family: string }>;
 export type AvailableMediaEntry = PresentMediaEntry;
 
 export type LibraryMediaType = "image" | "video" | "audio";
@@ -21,12 +22,17 @@ export type ExactTime = {
   readonly timeBase: { readonly numerator: number; readonly denominator: number };
 };
 
+const SAMPLE_TIME_DENOMINATOR = 60_000_000;
+
 export function mediaSeconds(time: ExactTime): number {
-  return Number(time.ticks) * time.timeBase.numerator / time.timeBase.denominator;
+  return rationalToNumber(exactTemporalRational(time));
 }
 
 export function sampleTime(seconds: number): ExactTime {
-  return { ticks: String(Math.round(seconds * 1_000_000)), timeBase: { numerator: 1, denominator: 1_000_000 } };
+  return {
+    ticks: String(Math.round(seconds * SAMPLE_TIME_DENOMINATOR)),
+    timeBase: { numerator: 1, denominator: SAMPLE_TIME_DENOMINATOR },
+  };
 }
 
 export function formatMediaDuration(time: ExactTime): string {
@@ -54,13 +60,13 @@ export function libraryMediaType(entry: PresentMediaEntry): LibraryMediaType | u
 }
 
 export type FolderLocation = {
-  readonly folder: ProjectMediaLibraryFolder;
-  readonly trail: readonly ProjectMediaLibraryFolder[];
+  readonly folder: ProjectAssetFolder;
+  readonly trail: readonly ProjectAssetFolder[];
 };
 
 export function folderLocations(
-  folders: readonly ProjectMediaLibraryFolder[],
-  parents: readonly ProjectMediaLibraryFolder[] = [],
+  folders: readonly ProjectAssetFolder[],
+  parents: readonly ProjectAssetFolder[] = [],
 ): FolderLocation[] {
   return folders.flatMap(folder => {
     const trail = [...parents, folder];
@@ -77,17 +83,17 @@ const canvasAccessors: LibraryEntryAccessors<PresentMediaEntry, LibraryMediaType
 };
 
 export function filterLibraryFolders(
-  folders: readonly ProjectMediaLibraryFolder[],
+  folders: readonly ProjectAssetFolder[],
   entries: readonly PresentMediaEntry[],
   filter: LibraryFilter,
-): readonly ProjectMediaLibraryFolder[] {
+): readonly ProjectAssetFolder[] {
   return filterLibraryFoldersByType(folders, entries, filter, canvasAccessors);
 }
 
 export type LibraryListItem = SharedLibraryListItem<PresentMediaEntry>;
 
 export function arrangeLibraryItems(
-  folders: readonly ProjectMediaLibraryFolder[],
+  folders: readonly ProjectAssetFolder[],
   entries: readonly PresentMediaEntry[],
   filter: LibraryFilter,
   sort: LibrarySort,

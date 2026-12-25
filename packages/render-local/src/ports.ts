@@ -624,7 +624,11 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     const formatSpec = videoDeliveryFormatSpec(format);
     const ext = formatSpec.extension;
     const range = plan.visual.range;
-    const totalFrames = range === undefined ? plan.visual.program.frameCount : range.endFrameExclusive - range.startFrame;
+    const totalFrames = plan.visual.frames !== undefined
+      ? plan.visual.frames.length
+      : range === undefined
+        ? plan.visual.program.frameCount
+        : range.endFrameExclusive - range.startFrame;
     const sheet = plan.sheet;
     const hasImageExt = /\.(?:png|jpe?g)$/iu.test(execOptions.destination);
     const existingDest = await stat(execOptions.destination).catch(() => undefined);

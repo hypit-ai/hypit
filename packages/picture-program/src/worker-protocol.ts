@@ -25,8 +25,7 @@ export type PictureWorkerExportRequest =
       readonly endFrameExclusive: number;
       readonly width: number;
       readonly height: number;
-      readonly fps: number;
-      readonly frameRate?: PictureFrameRate;
+      readonly frameRate: PictureFrameRate;
       readonly bitrate: number;
       readonly gopFrames: number;
       /** HTTP upload endpoint for streaming Annex-B chunks to Host (omit when writing directly to OPFS or inline MP4). */
@@ -45,8 +44,10 @@ export type PictureWorkerExportRequest =
       readonly endFrameExclusive: number;
       readonly width: number;
       readonly height: number;
-      readonly fps: number;
+      readonly frameRate: PictureFrameRate;
       readonly alpha: "opaque" | "straight";
+      /** Packed output channel precision for Sink B readback: 8-bit `rgba` (4 B/px) or 16-bit `rgba64le` (8 B/px). */
+      readonly bitDepth: 8 | 16;
       readonly background?: string;
       readonly uploadChunkUrl: string;
       readonly progressUrl?: string;
@@ -58,6 +59,8 @@ export type PictureWorkerStillExportRequest = {
   readonly quality: number;
   readonly startFrame: number;
   readonly endFrameExclusive: number;
+  /** Optional explicit slot ordinals within the compiled programme to export (used when temporal support frames were expanded). */
+  readonly frames?: readonly number[];
   readonly width: number;
   readonly height: number;
   readonly alpha: "opaque" | "straight";

@@ -71,6 +71,9 @@ function prepareCurveSection(map: TemporalMap, targetStart: ExactTemporalValue, 
     end: pcmClockIndex(addExactTemporalValues(targetStart, range.end), rate),
   }];
   for (const [index, stage] of map.stages.entries()) {
+    if (stage.posterize !== undefined) {
+      throw new Error("Curve Audio does not support posterized time maps.");
+    }
     const readable = continuousReads(stage.pieces).map(({ start, end }) => ({
       start: exactTemporalRational(start), end: exactTemporalRational(end),
     }));

@@ -16,7 +16,9 @@ import {
 import { isNleComponentScene } from "../render-contribution.js";
 import {
   compareExactTemporalValues,
+  exactTemporalRational,
   exactTemporalZero,
+  formatExactRationalWire,
   sealLocalTemporalDomain,
   sealTemporalMap,
   subtractExactTemporalValues,
@@ -391,6 +393,7 @@ export function lowerPicturePresentWithLower(
               ...(useWorldEvaluator ? {
                 canvasCx: composition.picture.canvas.width * 0.5,
                 canvasCy: composition.picture.canvas.height * 0.5,
+                compDuration: formatExactRationalWire(exactTemporalRational(duration)),
                 ...(hasParent ? { parentRig: transform!.parent } : {}),
                 ...(rigBundle !== undefined ? { rigs: rigBundle.rigs } : {}),
                 ...(stackBundle !== undefined ? { inheritedStacks: stackBundle.stacks } : {}),

@@ -160,6 +160,74 @@ export function localPictureProxyFilters(
   return filters;
 }
 
+/**
+ * Build deterministic FFmpeg filter chain converting a high-bit-depth / HDR / Log moving source
+ * into a 10-bit 4:2:0 (`yuv420p10le`) Tier A mezzanine WITHOUT destructive SDR `.cube` LUT baking.
+ */
+export function localPicturePreserve10BitFilters(
+  picture: PictureInterpretation,
+  extent: { readonly width: number; readonly height: number },
+  rotationDegrees: 0 | 90 | 180 | 270,
+): {
+  readonly filters: readonly string[];
+  readonly outMatrix: "bt601" | "bt709" | "bt2020nc";
+  readonly outRange: "limited" | "full";
+  readonly tagPrimaries: string;
+  readonly tagTransfer: string;
+  readonly tagMatrix: string;
+  readonly tagRange: "tv" | "pc";
+} {
+  const filters: string[] = [];
+  if (rotationDegrees === 90) filters.push("transpose=clock");
+  else if (rotationDegrees === 180) filters.push("hflip", "vflip");
+  else if (rotationDegrees === 270) filters.push("transpose=cclock");
+
+  const isRgb = picture.colorMatrix === "rgb";
+  const outMatrix: "bt601" | "bt709" | "bt2020nc" = isRgb
+    ? (picture.colorPrimaries === "bt2020" ? "bt2020nc" : "bt709")
+    : picture.colorMatrix;
+  const outRange: "limited" | "full" = isRgb ? "limited" : picture.colorRange;
+  const inRange = picture.colorRange === "full" ? "pc" : "tv";
+  const tagRange: "tv" | "pc" = outRange === "full" ? "pc" : "tv";
+  const scaleOutMatrix = ffmpegScaleMatrix(outMatrix) ?? "bt709";
+  const scaleInMatrix = ffmpegScaleMatrix(picture.colorMatrix);
+
+  const scaleArgs = [
+    `${extent.width}:${extent.height}`,
+    "flags=lanczos",
+    ...(scaleInMatrix === undefined ? [] : [`in_color_matrix=${scaleInMatrix}`]),
+    `in_range=${inRange}`,
+    `out_color_matrix=${scaleOutMatrix}`,
+    `out_range=${tagRange}`,
+  ].join(":");
+
+  const tagPrimaries = picture.colorPrimaries === "bt2020"
+    ? "bt2020"
+    : picture.colorPrimaries === "smpte432"
+      ? "smpte432"
+      : "bt709";
+  const tagTransfer = picture.colorTransfer === "smpte2084"
+    ? "smpte2084"
+    : picture.colorTransfer === "arib-std-b67"
+      ? "arib-std-b67"
+      : picture.colorTransfer === "srgb"
+        ? "iec61966-2-1"
+        : "bt709";
+  const tagMatrix = outMatrix === "bt2020nc"
+    ? "bt2020nc"
+    : outMatrix === "bt601"
+      ? "smpte170m"
+      : "bt709";
+
+  filters.push(
+    `scale=${scaleArgs}`,
+    "format=yuv420p10le",
+    `setparams=color_primaries=${tagPrimaries}:color_trc=${tagTransfer}:colorspace=${tagMatrix}:range=${tagRange}`,
+    "setsar=1",
+  );
+  return { filters, outMatrix, outRange, tagPrimaries, tagTransfer, tagMatrix, tagRange };
+}
+
 /** VP8 and VP9 WebM carry alpha separately from the color bitstream. */
 export function localPictureDecoderInputArgs(picture: PictureInterpretation, codec: string | undefined, stream: number): readonly string[] {
   if (picture.alphaMode === "opaque") return [];

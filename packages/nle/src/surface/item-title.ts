@@ -10,5 +10,5 @@ export function resolveNleItemTitle(project: NleProject, item: NleItem, observed
   }
   if (item.source === "composition") return findNleComposition(project, item.composition).name;
   if (item.source === "component") return observedTitle ?? item.component.symbol;
-  return observedTitle ?? item.asset.path.split("/").at(-1)!.replace(/\.media\.json$/u, "");
+  return observedTitle ?? item.asset.path.split("/").at(-1)!;
 }

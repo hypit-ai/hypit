@@ -1,5 +1,6 @@
 import { sealMediaInspection } from "@hypit/media";
 import type { MediaAudioStream, MediaInspection, MediaOtherStream, MediaRational, MediaStream, MediaTimestamp, PictureObservation } from "@hypit/media";
+import { addRational, compareRational, rational as makeRational, type Rational } from "@hypit/temporal/algebra";
 import { ffprobeDisplayRotation } from "./ffprobe-display.js";
 
 type JsonObject = Record<string, unknown>;
@@ -71,6 +72,9 @@ type TimingState = {
   decodedSampleFrames: number;
   firstPts: bigint | undefined;
   lastEndPts: bigint | undefined;
+  firstPtsRat: Rational | undefined;
+  lastEndPtsRat: Rational | undefined;
+  usedRationalFallback: boolean;
   complete: boolean;
 };
 
@@ -196,6 +200,9 @@ function timingState(
     decodedSampleFrames: 0,
     firstPts: undefined,
     lastEndPts: undefined,
+    firstPtsRat: undefined,
+    lastEndPtsRat: undefined,
+    usedRationalFallback: false,
     complete: timeBase !== undefined,
   };
 }
@@ -228,15 +235,40 @@ function observeFrame(state: TimingState, frame: FfprobeFrame): void {
   state.decodedSampleFrames += samples;
   if (state.timeBase === undefined) return;
   const pts = bigintValue(frame.pts) ?? bigintValue(frame.best_effort_timestamp);
-  const duration = bigintValue(frame.duration) ?? bigintValue(frame.pkt_duration)
+  const directDuration = bigintValue(frame.duration) ?? bigintValue(frame.pkt_duration);
+  const tickDuration = directDuration
     ?? (state.kind === "audio" ? sampleDurationTicks(samples, state.stream, state.timeBase) : undefined);
-  if (pts === undefined || duration === undefined || duration <= 0n) {
+  if (pts === undefined) {
     state.complete = false;
     return;
   }
-  const end = pts + duration;
-  if (state.firstPts === undefined || pts < state.firstPts) state.firstPts = pts;
-  if (state.lastEndPts === undefined || end > state.lastEndPts) state.lastEndPts = end;
+  const ptsRat = makeRational(pts * BigInt(state.timeBase.numerator), BigInt(state.timeBase.denominator));
+  if (tickDuration !== undefined && tickDuration > 0n) {
+    const end = pts + tickDuration;
+    if (state.firstPts === undefined || pts < state.firstPts) state.firstPts = pts;
+    if (state.lastEndPts === undefined || end > state.lastEndPts) state.lastEndPts = end;
+    const endRat = makeRational(end * BigInt(state.timeBase.numerator), BigInt(state.timeBase.denominator));
+    if (state.firstPtsRat === undefined || compareRational(ptsRat, state.firstPtsRat) < 0) state.firstPtsRat = ptsRat;
+    if (state.lastEndPtsRat === undefined || compareRational(endRat, state.lastEndPtsRat) > 0) state.lastEndPtsRat = endRat;
+    return;
+  }
+  const sampleRate = state.kind === "audio" ? positiveInteger(state.stream.sample_rate) : undefined;
+  if (sampleRate !== undefined && samples > 0) {
+    // Non-divisible audio container timebases (e.g. 1024-sample AAC @ 48kHz in 1/1000 MKV/WebM)
+    // preserve exact rational start/end timestamps rather than dropping the audio track.
+    state.usedRationalFallback = true;
+    const endRat = addRational(ptsRat, makeRational(BigInt(samples), BigInt(sampleRate)));
+    if (state.firstPtsRat === undefined || compareRational(ptsRat, state.firstPtsRat) < 0) state.firstPtsRat = ptsRat;
+    if (state.lastEndPtsRat === undefined || compareRational(endRat, state.lastEndPtsRat) > 0) state.lastEndPtsRat = endRat;
+    return;
+  }
+  state.complete = false;
+}
+
+function rationalToTimestamp(value: Rational): MediaTimestamp | undefined {
+  const den = Number(value.denominator);
+  if (!Number.isSafeInteger(den) || den < 1) return undefined;
+  return timestamp(value.numerator, { numerator: 1, denominator: den });
 }
 
 function timing(state: TimingState): {
@@ -249,8 +281,16 @@ function timing(state: TimingState): {
     decodedUnitCount: state.decodedUnitCount,
     decodedSampleFrames: state.decodedSampleFrames,
   };
-  if (!state.complete || state.timeBase === undefined
-    || state.firstPts === undefined || state.lastEndPts === undefined
+  if (!state.complete || state.timeBase === undefined) return base;
+  if (state.usedRationalFallback) {
+    if (state.firstPtsRat === undefined || state.lastEndPtsRat === undefined
+      || compareRational(state.lastEndPtsRat, state.firstPtsRat) <= 0) return base;
+    const startPts = rationalToTimestamp(state.firstPtsRat);
+    const endPts = rationalToTimestamp(state.lastEndPtsRat);
+    if (startPts === undefined || endPts === undefined) return base;
+    return { startPts, endPts, ...base };
+  }
+  if (state.firstPts === undefined || state.lastEndPts === undefined
     || state.lastEndPts <= state.firstPts) return base;
   return {
     startPts: timestamp(state.firstPts, state.timeBase),
@@ -320,7 +360,7 @@ export function createMediaInspectionCollector(
         sampleAspectRatio: sampleAspectRatio(stream.sample_aspect_ratio),
         rotationDegrees: ffprobeDisplayRotation(stream, `video stream ${index}`),
         picture: pictureObservation(stream, formats),
-        ...(rational(stream.avg_frame_rate, true) === undefined ? {} : { averageFrameRate: rational(stream.avg_frame_rate, true)! }),
+        ...(rational(stream.avg_frame_rate) === undefined ? {} : { averageFrameRate: rational(stream.avg_frame_rate)! }),
       };
     }
     if (codecType === "audio") {

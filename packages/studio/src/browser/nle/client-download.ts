@@ -91,6 +91,10 @@ function spawnLocalPictureWorker(
       const err = data.name === "AbortError"
         ? new DOMException(data.message || "Download worker aborted.", "AbortError")
         : new Error(data.message || "Download worker failed.");
+      if (data.name && err.name !== data.name) {
+        try { (err as { name: string }).name = data.name; } catch { /* ignore */ }
+      }
+      if (data.code) (err as { code?: string }).code = data.code;
       entry.reject(err);
     } else {
       entry.resolve(data.value);
@@ -253,7 +257,6 @@ export async function executeClientLocalDownload(input: {
           endFrameExclusive,
           width: plan.width,
           height: plan.height,
-          fps,
           frameRate: plan.frameRate,
           bitrate: plan.bitrate,
           gopFrames: plan.gopFrames,

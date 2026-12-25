@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   assertAudioProgram,
+  audioTrackCriticalSamplesInRange,
   evaluateAudioAutomationTrack,
   stereoPanMatrix,
   type AudioAutomationTrack,
@@ -15,8 +16,9 @@ import type { RenderedVisual } from "@hypit/picture-program";
 import { videoDeliveryFormatSpec, type PictureAudioFormat, type PictureVideoFormat } from "@hypit/picture-program/video";
 import { isWaveformPreviewResolution, type MediaAudioPeaks } from "@hypit/media";
 import {
-  addExactTemporalValues, compareExactTemporalValues, composeTemporalMaps, exactTemporalZero,
-  extrapolateTemporalAffineMapPiece, isAffineTemporalMapPiece, subtractExactTemporalValues, type ExactTemporalValue, type TemporalMap, type TemporalRange,
+  addExactTemporalValues, compareExactTemporalValues, composeTemporalMaps, exactTemporalRational, exactTemporalZero,
+  extrapolateTemporalAffineMapPiece, isAffineTemporalMapPiece, rational, rationalToNumber, subtractExactTemporalValues,
+  type ExactTemporalValue, type TemporalMap, type TemporalRange,
 } from "@hypit/temporal/algebra";
 import { terminateLocalChildGracefully } from "../process-tree.js";
 import { prepareAudioCurveRead, renderCurveAudio } from "./audio-curve.js";
@@ -26,8 +28,19 @@ import { runBoundedMediaProcess } from "./process.js";
 import { resolveLocalMediaToolchain, type LocalMediaToolchainOptions } from "./toolchain.js";
 import { peakWaveformFilter, readWaveformPeaks } from "./waveform.js";
 
-const seconds = (value: ExactTemporalValue): number => Number(BigInt(value.ticks))
-  * value.timeBase.numerator / value.timeBase.denominator;
+const MAX_EXPR_SAFE_BIGINT = 1125899906842624n; // 2^50 (exact integer inside IEEE-754 double)
+
+function exactExprTerm(value: ExactTemporalValue): string {
+  const r = exactTemporalRational(value);
+  const { numerator: n, denominator: d } = r;
+  if (n === 0n) return "0";
+  if (d === 1n && n >= -MAX_EXPR_SAFE_BIGINT && n <= MAX_EXPR_SAFE_BIGINT) return n.toString();
+  if (n >= -MAX_EXPR_SAFE_BIGINT && n <= MAX_EXPR_SAFE_BIGINT && d <= MAX_EXPR_SAFE_BIGINT) {
+    return `((${n.toString()})/(${d.toString()}))`;
+  }
+  return rationalToNumber(r).toPrecision(17);
+}
+
 function controlExpression(map: TemporalMap, subject: string, mode: "volume" | "sendcmd" = "volume"): string {
   const domain = map.stages[0]?.target;
   if (domain === undefined) throw new Error(`${subject} has no target clock.`);
@@ -37,18 +50,20 @@ function controlExpression(map: TemporalMap, subject: string, mode: "volume" | "
   const timeVar = mode === "sendcmd" ? "T" : "t";
   const comma = mode === "sendcmd" ? "\\\\," : "\\,";
   const branch = (time: ExactTemporalValue, before: string, after: string) =>
-    `if(lt(${timeVar}${comma}${seconds(time)})${comma}${before}${comma}${after})`;
-  let expression = String(seconds(extrapolateTemporalAffineMapPiece(last, last.target.end)));
+    `if(lt(${timeVar}${comma}${exactExprTerm(time)})${comma}${before}${comma}${after})`;
+  let expression = exactExprTerm(extrapolateTemporalAffineMapPiece(last, last.target.end));
   for (let index = pieces.length - 1; index >= 0; index -= 1) {
     const piece = pieces[index]!;
-    const start = seconds(piece.target.start);
-    const source = seconds(piece.sourceAtStart);
-    const rate = piece.rate.numerator / piece.rate.denominator;
-    expression = branch(piece.target.end, `((${rate})*(${timeVar}-(${start}))+(${source}))`, expression);
+    const start = exactExprTerm(piece.target.start);
+    const source = exactExprTerm(piece.sourceAtStart);
+    const rateExpr = piece.rate.denominator === 1
+      ? String(piece.rate.numerator)
+      : `((${piece.rate.numerator})/(${piece.rate.denominator}))`;
+    expression = branch(piece.target.end, `((${rateExpr})*(${timeVar}-(${start}))+(${source}))`, expression);
     const previous = pieces[index - 1];
     if (previous === undefined || compareExactTemporalValues(previous.target.end, piece.target.start) < 0) {
-      const held = previous === undefined ? source : seconds(extrapolateTemporalAffineMapPiece(previous, previous.target.end));
-      expression = branch(piece.target.start, String(held), expression);
+      const held = previous === undefined ? source : exactExprTerm(extrapolateTemporalAffineMapPiece(previous, previous.target.end));
+      expression = branch(piece.target.start, held, expression);
     }
   }
   return expression;
@@ -94,6 +109,7 @@ export function assertLocalAudioMediaReadExecutable(input: {
 type AudioAutomationEnvelopeTask = {
   readonly rate: number;
   readonly channels: 1 | 2;
+  readonly startSample: number;
   readonly sampleCount: number;
   readonly gain: number | AudioAutomationTrack;
   readonly pan: number | AudioAutomationTrack;
@@ -103,36 +119,40 @@ type AudioAutomationEnvelopeTask = {
 
 async function writeAutomationEnvelopeFiles(task: AudioAutomationEnvelopeTask, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
-  const { rate, channels, sampleCount, gain, pan, directPath, crossPath } = task;
-  const evalGain = (t: number) => Math.max(0, typeof gain === "number" ? gain : evaluateAudioAutomationTrack(gain, t));
-  const evalPan = (t: number) => Math.max(-1, Math.min(1, typeof pan === "number" ? pan : evaluateAudioAutomationTrack(pan, t)));
+  const { rate, channels, startSample, sampleCount, gain, pan, directPath, crossPath } = task;
+  const rateBig = BigInt(rate);
+  const evalGainAtSample = (sampleIdx: number) =>
+    Math.max(0, typeof gain === "number" ? gain : evaluateAudioAutomationTrack(gain, rational(BigInt(sampleIdx), rateBig)));
+  const evalPanAtSample = (sampleIdx: number) =>
+    Math.max(-1, Math.min(1, typeof pan === "number" ? pan : evaluateAudioAutomationTrack(pan, rational(BigInt(sampleIdx), rateBig))));
 
-  // Collect explicit step/keyframe boundaries and loop periods so discontinuities never smear across blocks.
-  const criticalTimes: number[] = [];
-  const loopTracks: AudioAutomationTrack[] = [];
-  if (typeof gain !== "number") {
-    for (const kf of gain.keyframes) criticalTimes.push(kf.time);
-    if (gain.loop !== undefined && gain.keyframes.length >= 2) loopTracks.push(gain);
-  }
-  if (typeof pan !== "number") {
-    for (const kf of pan.keyframes) criticalTimes.push(kf.time);
-    if (pan.loop !== undefined && pan.keyframes.length >= 2) loopTracks.push(pan);
-  }
-  criticalTimes.sort((a, b) => a - b);
-  const blockHasCritical = (t0: number, t1: number): boolean => {
-    for (const ct of criticalTimes) {
-      if (ct >= t0 && ct <= t1) return true;
-      if (ct > t1) break;
+  // Collect exact sample indices of all keyframe & loop discontinuities so steps never smear across blocks.
+  let denseCritical = false;
+  const criticalSamples: number[] = [];
+  const collectTrackCritical = (track: AudioAutomationTrack) => {
+    if (denseCritical) return;
+    const res = audioTrackCriticalSamplesInRange(track, startSample, startSample + sampleCount, rate);
+    if (res.dense) {
+      denseCritical = true;
+      return;
     }
-    for (const track of loopTracks) {
-      const firstT = track.keyframes[0]!.time;
-      const lastT = track.keyframes[track.keyframes.length - 1]!.time;
-      const span = lastT - firstT;
-      if (span > 0 && t1 >= lastT) {
-        if (Math.floor((Math.max(t0, firstT) - firstT) / span) !== Math.floor((t1 - firstT) / span)) return true;
-      }
+    for (let i = 0; i < res.samples.length; i += 1) {
+      criticalSamples.push(res.samples[i]!);
     }
-    return false;
+  };
+  if (typeof gain !== "number") collectTrackCritical(gain);
+  if (typeof pan !== "number") collectTrackCritical(pan);
+  if (!denseCritical) criticalSamples.sort((a, b) => a - b);
+
+  let critCursor = 0;
+  const blockHasCritical = (s0: number, s1: number): boolean => {
+    if (denseCritical) return true;
+    const lo = s0 - 1;
+    const hi = s1 + 1;
+    while (critCursor < criticalSamples.length && criticalSamples[critCursor]! < lo) {
+      critCursor += 1;
+    }
+    return critCursor < criticalSamples.length && criticalSamples[critCursor]! <= hi;
   };
 
   const BLOCK = 64;
@@ -140,17 +160,17 @@ async function writeAutomationEnvelopeFiles(task: AudioAutomationEnvelopeTask, s
     const buf = new Float32Array(sampleCount * channels);
     for (let s = 0; s < sampleCount; s += BLOCK) {
       const end = Math.min(sampleCount, s + BLOCK);
-      const t0 = s / rate;
-      const t1 = (end - 1) / rate;
-      if (end - s <= 2 || blockHasCritical(t0, t1)) {
+      const gs0 = startSample + s;
+      const gs1 = startSample + end - 1;
+      if (end - s <= 2 || blockHasCritical(gs0, gs1)) {
         for (let i = s; i < end; i += 1) {
-          const g = evalGain(i / rate);
+          const g = evalGainAtSample(startSample + i);
           if (channels === 1) buf[i] = g;
           else { buf[i * 2] = g; buf[i * 2 + 1] = g; }
         }
       } else {
-        const g0 = evalGain(t0);
-        const g1 = evalGain(t1);
+        const g0 = evalGainAtSample(gs0);
+        const g1 = evalGainAtSample(gs1);
         const inv = 1 / (end - 1 - s);
         for (let i = s; i < end; i += 1) {
           const g = g0 + (g1 - g0) * ((i - s) * inv);
@@ -165,26 +185,26 @@ async function writeAutomationEnvelopeFiles(task: AudioAutomationEnvelopeTask, s
 
   const dirBuf = new Float32Array(sampleCount * 2);
   const crsBuf = new Float32Array(sampleCount * 2);
-  const sampleMatrix = (t: number): readonly [number, number, number, number] => {
-    const g = evalGain(t);
-    const [m00, m01, m10, m11] = stereoPanMatrix(evalPan(t));
+  const sampleMatrixAt = (sampleIdx: number): readonly [number, number, number, number] => {
+    const g = evalGainAtSample(sampleIdx);
+    const [m00, m01, m10, m11] = stereoPanMatrix(evalPanAtSample(sampleIdx));
     return [g * m00, g * m01, g * m10, g * m11];
   };
   for (let s = 0; s < sampleCount; s += BLOCK) {
     const end = Math.min(sampleCount, s + BLOCK);
-    const t0 = s / rate;
-    const t1 = (end - 1) / rate;
-    if (end - s <= 2 || blockHasCritical(t0, t1)) {
+    const gs0 = startSample + s;
+    const gs1 = startSample + end - 1;
+    if (end - s <= 2 || blockHasCritical(gs0, gs1)) {
       for (let i = s; i < end; i += 1) {
-        const [a, b, c, d] = sampleMatrix(i / rate);
+        const [a, b, c, d] = sampleMatrixAt(startSample + i);
         dirBuf[i * 2] = a;
         dirBuf[i * 2 + 1] = d;
         crsBuf[i * 2] = b;
         crsBuf[i * 2 + 1] = c;
       }
     } else {
-      const m0 = sampleMatrix(t0);
-      const m1 = sampleMatrix(t1);
+      const m0 = sampleMatrixAt(gs0);
+      const m1 = sampleMatrixAt(gs1);
       const inv = 1 / (end - 1 - s);
       for (let i = s; i < end; i += 1) {
         const u = (i - s) * inv;
@@ -333,9 +353,13 @@ function audioGraph(program: AudioProgram, start: number, end: number, directory
       const first = pcmSampleIndex(addExactTemporalValues(node.targetStart, segment.target.start), rate);
       const last = pcmSampleIndex(addExactTemporalValues(node.targetStart, segment.target.end), rate);
       if (last <= first) return [];
+      const length = last - first;
       const sourceStart = pcmSampleIndex(segment.sourceAtStart, rate);
-      const sourceEnd = pcmSampleIndex(extrapolateTemporalAffineMapPiece(segment, segment.target.end), rate);
-      return [{ first, length: last - first, sourceStart, sourceEnd, tempo: segment.rate }];
+      // Unit-speed reads share exact 1:1 PCM length with the target window to prevent 1-sample phase drift.
+      const sourceEnd = segment.rate.numerator === segment.rate.denominator
+        ? sourceStart + length
+        : pcmSampleIndex(extrapolateTemporalAffineMapPiece(segment, segment.target.end), rate);
+      return [{ first, length, sourceStart, sourceEnd, tempo: segment.rate }];
     });
     if (segments.length === 0) return silence();
     const index = nextInput++;
@@ -402,17 +426,20 @@ function audioGraph(program: AudioProgram, start: number, end: number, directory
           `[${input}]pan=stereo|c0=${(gain * m00).toFixed(6)}*c0+${(gain * m01).toFixed(6)}*c1|c1=${(gain * m10).toFixed(6)}*c0+${(gain * m11).toFixed(6)}*c1,${format}[${output}]`,
         );
       } else {
-        const sampleCount = Math.max(1, Math.max(duration, end));
+        const envStart = fullInputs.has(id) ? 0 : start;
+        const envEnd = fullInputs.has(id) ? Math.max(duration, end) : end;
+        const sampleCount = Math.max(1, envEnd - envStart);
+        const envChain = [...delayed(envStart), format].join(",");
         if (!hasStereoPan) {
           const envIndex = nextInput++;
           const directPath = join(directory ?? ".", `auto-env-${envIndex}.f32`);
           if (directory !== undefined) {
-            envelopes.push({ rate, channels: program.channels, sampleCount, gain, pan: 0, directPath });
+            envelopes.push({ rate, channels: program.channels, startSample: envStart, sampleCount, gain, pan: 0, directPath });
           }
           inputArguments.push("-f", "f32le", "-ar", String(rate), "-ac", String(program.channels), "-i", directPath);
           const envLabel = label("env");
           output = label("auto");
-          filters.push(`[${envIndex}:a]${format}[${envLabel}]`);
+          filters.push(`[${envIndex}:a]${envChain}[${envLabel}]`);
           filters.push(`[${input}][${envLabel}]amultiply,${format}[${output}]`);
         } else {
           const dirIndex = nextInput++;
@@ -420,7 +447,7 @@ function audioGraph(program: AudioProgram, start: number, end: number, directory
           const directPath = join(directory ?? ".", `auto-dir-${dirIndex}.f32`);
           const crossPath = join(directory ?? ".", `auto-crs-${crsIndex}.f32`);
           if (directory !== undefined) {
-            envelopes.push({ rate, channels: 2, sampleCount, gain, pan, directPath, crossPath });
+            envelopes.push({ rate, channels: 2, startSample: envStart, sampleCount, gain, pan, directPath, crossPath });
           }
           inputArguments.push(
             "-f", "f32le", "-ar", String(rate), "-ac", "2", "-i", directPath,
@@ -435,8 +462,8 @@ function audioGraph(program: AudioProgram, start: number, end: number, directory
           const crsOut = label("auto_crs");
           output = label("auto");
           filters.push(`[${input}]asplit=2[${inA}][${inB}]`);
-          filters.push(`[${dirIndex}:a]${format}[${envDir}]`);
-          filters.push(`[${crsIndex}:a]${format}[${envCrs}]`);
+          filters.push(`[${dirIndex}:a]${envChain}[${envDir}]`);
+          filters.push(`[${crsIndex}:a]${envChain}[${envCrs}]`);
           filters.push(`[${inA}][${envDir}]amultiply[${dirOut}]`);
           filters.push(`[${inB}]pan=stereo|c0=c1|c1=c0,${format}[${swp}]`);
           filters.push(`[${swp}][${envCrs}]amultiply[${crsOut}]`);

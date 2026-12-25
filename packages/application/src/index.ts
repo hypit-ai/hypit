@@ -48,7 +48,6 @@ export type {
   ApplicationMediaRuntime,
 } from "./runtime.js";
 export type {
-  AdoptLibraryAssetOptions,
   AdoptLibraryAssetResult,
   AdoptLibraryComponentResult,
   ApplicationAssetLibraryProjection,

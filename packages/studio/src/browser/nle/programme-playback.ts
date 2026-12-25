@@ -1,4 +1,9 @@
-import { evaluateAudioAutomationTrack, type AudioAutomationTrack } from "@hypit/picture-program/audio";
+import {
+  audioTrackCriticalSamplesInRange,
+  evaluateAudioAutomationTrack,
+  type AudioAutomationTrack,
+} from "@hypit/picture-program/audio";
+import { rational, type Rational } from "@hypit/temporal/algebra";
 import { programmeAudioFrames } from "@hypit/nle/session/shared";
 import { nleT } from "./i18n.js";
 
@@ -29,18 +34,79 @@ type WebAudioCue = {
   readonly panTrack?: AudioAutomationTrack;
 };
 
-function sampleAutomationCurve(
-  startSec: number,
+function scheduleAutomationParam(
+  param: AudioParam,
+  sampleRate: number,
+  clipStartSec: number,
   durationSec: number,
-  sample: (t: number) => number,
-): Float32Array<ArrayBuffer> {
-  const count = Math.max(2, Math.min(2048, Math.ceil(durationSec * 60) + 1));
-  const curve = new Float32Array(new ArrayBuffer(count * 4));
-  const step = durationSec / (count - 1);
-  for (let i = 0; i < count; i += 1) {
-    curve[i] = sample(startSec + i * step);
+  when: number,
+  tracks: readonly AudioAutomationTrack[],
+  evaluateAt: (tRat: Rational) => number,
+): void {
+  const rate = Math.max(1, Math.round(sampleRate));
+  const rateBig = BigInt(rate);
+  const startSample = Math.max(0, Math.round(clipStartSec * rate));
+  const endSample = Math.max(startSample + 1, Math.round((clipStartSec + durationSec) * rate));
+  const splitSamples: number[] = [];
+  let dense = false;
+  for (const track of tracks) {
+    const crit = audioTrackCriticalSamplesInRange(track, startSample, endSample, rate);
+    if (crit.dense) {
+      dense = true;
+      break;
+    }
+    for (const s of crit.samples) {
+      if (s > startSample && s < endSample) splitSamples.push(s);
+    }
   }
-  return curve;
+  const evalSample = (s: number): number => evaluateAt(rational(BigInt(s), rateBig));
+  if (dense) {
+    const count = Math.max(2, Math.min(8192, endSample - startSample + 1));
+    const curve = new Float32Array(new ArrayBuffer(count * 4));
+    for (let i = 0; i < count; i += 1) {
+      const s = startSample + Math.round(((endSample - startSample) * i) / (count - 1));
+      curve[i] = evalSample(s);
+    }
+    param.setValueAtTime(curve[0]!, when);
+    param.setValueCurveAtTime(curve, when, durationSec);
+    return;
+  }
+  splitSamples.sort((a, b) => a - b);
+  const cuts: number[] = [startSample];
+  for (const s of splitSamples) {
+    if (s > cuts[cuts.length - 1]!) cuts.push(s);
+  }
+  if (cuts[cuts.length - 1]! < endSample) cuts.push(endSample);
+  param.setValueAtTime(evalSample(startSample), when);
+  let lastScheduledEnd = when;
+  for (let idx = 0; idx < cuts.length - 1; idx += 1) {
+    const s0 = cuts[idx]!;
+    const s1 = cuts[idx + 1]!;
+    const segStartTime = Math.max(lastScheduledEnd, when + (s0 - startSample) / rate);
+    // Stop 1 sample before the next discontinuity so a `hold` step snaps cleanly without curve smear.
+    const nextIsCut = idx + 1 < cuts.length - 1;
+    const sEnd = nextIsCut ? Math.max(s0, s1 - 1) : s1;
+    const segDur = (sEnd - s0) / rate;
+    if (segDur <= 1 / rate) {
+      param.setValueAtTime(evalSample(s0), segStartTime);
+      lastScheduledEnd = segStartTime;
+    } else {
+      const count = Math.max(2, Math.min(2048, Math.ceil(segDur * 60) + 1));
+      const curve = new Float32Array(new ArrayBuffer(count * 4));
+      for (let i = 0; i < count; i += 1) {
+        const s = s0 + Math.round(((sEnd - s0) * i) / (count - 1));
+        curve[i] = evalSample(s);
+      }
+      param.setValueAtTime(curve[0]!, segStartTime);
+      param.setValueCurveAtTime(curve, segStartTime, segDur);
+      lastScheduledEnd = segStartTime + segDur;
+    }
+    if (nextIsCut) {
+      const stepTime = Math.max(lastScheduledEnd, when + (s1 - startSample) / rate);
+      param.setValueAtTime(evalSample(s1), stepTime);
+      lastScheduledEnd = stepTime;
+    }
+  }
 }
 
 type AudioPlanResponse =
@@ -99,15 +165,13 @@ function scheduleWebAudioMixNodes(input: {
     const when = anchorTime + (clipStart - startSec);
     const actualTimelineDur = actualSourceDur / cue.playbackRate;
     if (cue.gainTracks !== undefined && cue.gainTracks.length > 0 && actualTimelineDur > 1e-4) {
-      const curve = sampleAutomationCurve(clipStart, actualTimelineDur, t => {
+      scheduleAutomationParam(gainNode.gain, context.sampleRate, clipStart, actualTimelineDur, when, cue.gainTracks, tRat => {
         let value = cue.gain;
         for (const track of cue.gainTracks!) {
-          value *= Math.max(0, evaluateAudioAutomationTrack(track, t));
+          value *= Math.max(0, evaluateAudioAutomationTrack(track, tRat));
         }
         return value;
       });
-      gainNode.gain.setValueAtTime(curve[0]!, when);
-      gainNode.gain.setValueCurveAtTime(curve, when, actualTimelineDur);
     } else {
       gainNode.gain.value = cue.gain;
     }
@@ -116,11 +180,9 @@ function scheduleWebAudioMixNodes(input: {
     if (cue.panTrack !== undefined || (cue.pan !== undefined && cue.pan !== 0)) {
       panNode = context.createStereoPanner();
       if (cue.panTrack !== undefined && actualTimelineDur > 1e-4) {
-        const panCurve = sampleAutomationCurve(clipStart, actualTimelineDur, t =>
-          Math.max(-1, Math.min(1, evaluateAudioAutomationTrack(cue.panTrack!, t))),
+        scheduleAutomationParam(panNode.pan, context.sampleRate, clipStart, actualTimelineDur, when, [cue.panTrack], tRat =>
+          Math.max(-1, Math.min(1, evaluateAudioAutomationTrack(cue.panTrack!, tRat))),
         );
-        panNode.pan.setValueAtTime(panCurve[0]!, when);
-        panNode.pan.setValueCurveAtTime(panCurve, when, actualTimelineDur);
       } else {
         panNode.pan.value = Math.max(-1, Math.min(1, cue.pan ?? 0));
       }
@@ -415,13 +477,14 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
     clearAudioNodes(sources, nodes);
   };
 
-  // Interpolate hardware AudioContext clock against `performance.now()` so rAF frame pacing
-  // is free of discrete 128/512-sample audio quantum stair-stepping, and track display vsync
-  // cadence so 30fps locks cleanly to 2:2 (60Hz) / 4:4 (120Hz) without 50ms/17ms judder.
+  // Track speaker-aligned AudioContext output timestamps (`getOutputTimestamp()`) interpolated
+  // against `performance.now()` so rAF video pacing matches physical speaker audio without
+  // render-quantum stair-stepping or output-latency A/V lead, and track display vsync cadence
+  // so 30fps locks cleanly to 2:2 (60Hz) / 4:4 (120Hz) without 50ms/17ms judder.
   const createClockPacer = () => {
     let lastRafMs = 0;
     let vsyncSec = 1 / 60;
-    let audioClockOffsetSec: number | undefined;
+    let estimatedLatencySec: number | undefined;
     return {
       updateVsync(rafNowMs: number): number {
         if (lastRafMs > 0) {
@@ -446,20 +509,25 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
             && Number.isFinite(ts.performanceTime)
             && ts.performanceTime > 0
           ) {
-            // `ts.contextTime` is at the speaker (behind `context.currentTime` by output latency);
-            // smooth the continuous offset once so `anchorTime` (scheduled in `context.currentTime`)
-            // stays aligned while eliminating discrete audio render-quantum stair-stepping.
+            // `ts.contextTime` is the audio contextTime exiting the speaker at `ts.performanceTime`
+            // (trailing `context.currentTime` by hardware output latency). Extrapolating with
+            // `perfNowMs` gives continuous speaker-aligned time for lip-synced video presentation.
             const speakerNow = ts.contextTime + (perfNowMs - ts.performanceTime) / 1000;
-            const measuredOffset = rawCurrent - speakerNow;
-            if (Number.isFinite(measuredOffset) && Math.abs(measuredOffset) < 0.25) {
-              audioClockOffsetSec = audioClockOffsetSec === undefined
-                ? measuredOffset
-                : audioClockOffsetSec * 0.95 + measuredOffset * 0.05;
-              return speakerNow + audioClockOffsetSec;
+            const measuredLatency = rawCurrent - speakerNow;
+            if (Number.isFinite(measuredLatency) && measuredLatency >= -0.02 && measuredLatency <= 0.5) {
+              estimatedLatencySec = estimatedLatencySec === undefined
+                ? Math.max(0, measuredLatency)
+                : estimatedLatencySec * 0.95 + Math.max(0, measuredLatency) * 0.05;
+              return speakerNow;
             }
           }
         }
-        return rawCurrent;
+        if (estimatedLatencySec === undefined) {
+          const base = typeof context.baseLatency === "number" && Number.isFinite(context.baseLatency) ? context.baseLatency : 0;
+          const out = typeof context.outputLatency === "number" && Number.isFinite(context.outputLatency) ? context.outputLatency : 0;
+          estimatedLatencySec = Math.max(0, Math.min(0.5, base + out));
+        }
+        return Math.max(0, rawCurrent - estimatedLatencySec);
       },
     };
   };
@@ -488,7 +556,6 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
 
   const runServerWavLoop = () => {
     let loading = false;
-    let silent = false;
     let available = start;
     let queuedThrough = 0;
     let anchor: { frame: number; time: number } | undefined;
@@ -515,6 +582,19 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
       available = Math.min(end, chunkStart + interval);
     };
 
+    const scheduleSilentChunk = (frame: number, chunkStart: number) => {
+      if (audio === undefined) return;
+      const now = audio.context.currentTime;
+      const chunkEnd = Math.min(end, chunkStart + interval);
+      const durationSec = Math.max(0, (chunkEnd - frame) / fps);
+      if (anchor === undefined || queuedThrough <= now) {
+        queuedThrough = now + 0.005;
+        anchor = { frame, time: queuedThrough };
+      }
+      queuedThrough += durationSec;
+      available = chunkEnd;
+    };
+
     const enqueue = async (frame: number) => {
       loading = true;
       try {
@@ -523,15 +603,13 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
         const chunkUrl = new URL(`audio/${chunkStart}.wav`, documentUrl);
         const result = await fetchAudioChunk(audio.context, chunkUrl, controller.signal);
         controller.signal.throwIfAborted();
-        if (result === "silent") {
-          silent = true;
-          available = end;
-          anchor = { frame: start, time: performance.now() / 1000 };
-          return;
-        }
         const { context } = audio;
         if (context.state !== "running") await context.resume();
         controller.signal.throwIfAborted();
+        if (result === "silent") {
+          scheduleSilentChunk(frame, chunkStart);
+          return;
+        }
         scheduleBuffer(frame, chunkStart, result);
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -547,9 +625,7 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
       const chunkUrl = new URL(`audio/${chunkStart}.wav`, documentUrl);
       const cached = readLru(audioChunkCache, chunkUrl.href);
       if (cached === "silent") {
-        silent = true;
-        available = end;
-        anchor = { frame: start, time: performance.now() / 1000 };
+        scheduleSilentChunk(available, chunkStart);
       } else if (cached !== undefined) {
         scheduleBuffer(available, chunkStart, cached);
       }
@@ -561,19 +637,16 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
       const perfNowMs = performance.now();
       const leadSec = pacer.updateVsync(rafNowMs);
       const rawAudioNow = audio?.context.currentTime ?? 0;
-      const now = silent
-        ? perfNowMs / 1000
-        : (audio === undefined ? 0 : pacer.sampleAudio(audio.context, perfNowMs));
-      if (!silent && !loading && available < end && queuedThrough - rawAudioNow <= interval / fps) void enqueue(available);
+      const now = audio === undefined ? 0 : pacer.sampleAudio(audio.context, perfNowMs);
+      if (!loading && available < end && queuedThrough - rawAudioNow <= interval / fps) void enqueue(available);
       if (anchor !== undefined && now >= anchor.time) {
-        const buffered = silent || rawAudioNow < queuedThrough;
         const frame = anchor.frame + Math.floor((now - anchor.time + leadSec) * fps);
-        if (available === end && (silent ? frame >= end : !buffered)) {
+        if (available === end && (frame >= end || now >= queuedThrough)) {
           stop();
           input.finish();
           return;
         }
-        if (buffered) {
+        if (now < queuedThrough) {
           const target = Math.max(lastFrame, Math.min(available - 1, frame));
           if (target !== lastFrame) {
             lastFrame = target;

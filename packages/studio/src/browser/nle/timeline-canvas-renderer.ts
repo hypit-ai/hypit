@@ -197,6 +197,43 @@ function drawTrimPill(
   ctx.restore();
 }
 
+function formatSpeedNumber(value: number): string {
+  const abs = Math.abs(value);
+  if (abs > 0 && abs < 0.01) return `${Number(value.toPrecision(2))}`;
+  const rounded2 = Number(value.toFixed(2));
+  if (Math.abs(value - 1) >= 1e-6 && rounded2 === 1) {
+    const rounded3 = Number(value.toFixed(3));
+    return `${rounded3 === 1 ? Number(value.toFixed(4)) : rounded3}`;
+  }
+  return `${rounded2}`;
+}
+
+function speedChipLabel(projection: NleStudioTimelineProjection, itemId: string): string | undefined {
+  const rate = projection.retimeRates[itemId];
+  if (rate !== undefined) {
+    if (rate.numerator === rate.denominator) return undefined;
+    return `${formatSpeedNumber(rate.numerator / rate.denominator)}×`;
+  }
+  const curve = projection.speedCurves[itemId];
+  if (curve === undefined || curve.points.length < 2) return undefined;
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  for (const point of curve.points) {
+    const value = point.rate.numerator / point.rate.denominator;
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return undefined;
+  if (Math.abs(min - 1) < 1e-6 && Math.abs(max - 1) < 1e-6) return undefined;
+  if (Math.abs(max - min) < 1e-6) return `${formatSpeedNumber(min)}×`;
+  const minLabel = formatSpeedNumber(min);
+  const maxLabel = formatSpeedNumber(max);
+  if (minLabel === maxLabel) {
+    return `${Number(min.toFixed(3))}–${Number(max.toFixed(3))}×`;
+  }
+  return `${minLabel}–${maxLabel}×`;
+}
+
 function drawLabels(
   ctx: CanvasRenderingContext2D,
   theme: TimelineCanvasTheme,
@@ -207,13 +244,16 @@ function drawLabels(
   duration: string,
   media: boolean,
   badges: readonly TimelineBadge[] = [],
+  speedLabel?: string,
 ): void {
   if (width <= 2) return;
   const font = `500 10px ${theme.fontFamily}`;
+  const speedW = speedLabel !== undefined && speedLabel.length > 0 ? Math.ceil(measureLabelText(ctx, font, speedLabel)) + chipPadX * 2 : 0;
   const titleW = title.length > 0 ? Math.ceil(measureLabelText(ctx, font, title)) + chipPadX * 2 : 0;
   const durationW = duration.length > 0 ? Math.ceil(measureLabelText(ctx, font, duration)) + chipPadX * 2 : 0;
   let totalW = 0;
   if (badges.length > 0) totalW += badges.length * 16 + (badges.length - 1) * chipGap;
+  if (speedW > 0) totalW += (totalW > 0 ? chipGap : 0) + speedW;
   if (titleW > 0) totalW += (totalW > 0 ? chipGap : 0) + titleW;
   if (durationW > 0) totalW += (totalW > 0 ? chipGap : 0) + durationW;
   if (totalW <= 0) return;
@@ -247,6 +287,13 @@ function drawLabels(
     textY = y + chipHeight / 2 + measureCapBaselineOffset(ctx, font, 10);
     fontReady = true;
   };
+  if (x < end && speedW > 0 && speedLabel !== undefined) {
+    chip(speedW);
+    ensureFont();
+    ctx.fillStyle = theme.chipInk;
+    ctx.fillText(speedLabel, x + chipPadX, textY);
+    x += speedW + chipGap;
+  }
   if (x < end && titleW > 0) {
     chip(titleW);
     ensureFont();
@@ -460,6 +507,7 @@ export function paintRow(
       timecode(clip.current.duration, paint.fps),
       header,
       clipBadges(item),
+      speedChipLabel(paint.projection, item.id),
     );
     ctx.restore();
   }
@@ -633,9 +681,9 @@ export function paintRuler(
   const { pixels, fps, endFrame } = paint;
   const rate = Math.max(1, Math.round(fps));
   const stepFrame = frameIntervals.find(step => step < rate && step * pixels >= 64);
-  const tickSeconds = 78 / (pixels * fps);
+  const tickSeconds = 78 / (pixels * rate);
   const seconds = secondIntervals.find(step => step >= tickSeconds) ?? Math.ceil(tickSeconds / 600) * 600;
-  const step = stepFrame ?? Math.max(1, Math.round(seconds * fps));
+  const step = stepFrame ?? Math.max(1, Math.round(seconds * rate));
   const first = Math.max(0, Math.floor(-view.origin / (step * pixels)) - 1);
   const last = Math.min(Math.floor(endFrame / step), Math.ceil((view.width - view.origin) / (step * pixels)));
   const midpoint = stepFrame === undefined ? step / 2 : Math.floor(step / 2);
@@ -820,6 +868,7 @@ export function paintFloatingClips(
       timecode(item.durationFrames, paint.fps),
       header,
       item.badges ?? [],
+      speedChipLabel(paint.projection, item.id),
     );
     ctx.restore();
 

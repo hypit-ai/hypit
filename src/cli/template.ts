@@ -4,7 +4,12 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promise
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveGlobalLibraryText, type GlobalLibraryLocalizedText } from "@hypit/application";
-import { openNodeApplicationLibrary, type BundledLibraryPackage } from "@hypit/application/node";
+import {
+  isProtectedCdnUrl,
+  openNodeApplicationLibrary,
+  type BundledLibraryPackage,
+  type LibraryContentGrantResolver,
+} from "@hypit/application/node";
 import { assertProjectRelativePath } from "@hypit/project";
 import {
   copyLibraryPackageIntoProject,
@@ -16,6 +21,7 @@ import {
   type CasBlobMap,
   type HydrateCasBlobsResult,
 } from "@hypit/project/node";
+import { createNodeLibraryContentGrantResolver, requestNodeContentGrant } from "../content-grant-node.js";
 import { nodeHypitCacheRoot, nodeHypitDataRoot } from "../node-data-root.js";
 import { hypitRelease } from "../release.js";
 import { CliUsageError, type CliResult } from "./io.js";
@@ -118,9 +124,9 @@ async function install(
   item: Template,
   root: string,
   blobCacheDir: string,
-  options: { readonly includeMedia: boolean; readonly signal?: AbortSignal },
+  options: { readonly includeMedia: boolean; readonly revision?: string; readonly signal?: AbortSignal },
 ): Promise<CliResult> {
-  const { includeMedia, signal } = options;
+  const { includeMedia, revision, signal } = options;
   signal?.throwIfAborted();
   const installKey = templateInstallKey(item, includeMedia);
   const directory = join(root, installKey);
@@ -134,7 +140,49 @@ async function install(
   let hydration: HydrateCasBlobsResult | undefined;
   const reused = existsSync(directory);
   if (!reused) {
-    const url = new URL(item.archiveUrl);
+    let archiveUrlStr = item.archiveUrl;
+    let blobsToHydrate = item.blobs;
+    const baseLibraryGrant = createNodeLibraryContentGrantResolver();
+    let libraryGrantResolver: LibraryContentGrantResolver = baseLibraryGrant;
+
+    const needsGrant = isProtectedCdnUrl(archiveUrlStr)
+      || (includeMedia && blobsToHydrate !== undefined && Object.values(blobsToHydrate).some(b => isProtectedCdnUrl(b.url)));
+    if (needsGrant) {
+      const grant = await requestNodeContentGrant({
+        kind: "template",
+        id: item.id,
+        ...(revision === undefined ? {} : { revision }),
+        includeExample: includeMedia,
+      });
+      if (grant.objects.archive === undefined) {
+        throw new Error(`Content grant for template "${item.id}" did not include a signed archive URL.`);
+      }
+      archiveUrlStr = grant.objects.archive.url;
+      if (includeMedia && blobsToHydrate !== undefined) {
+        const signedBlobs: Record<string, { readonly url: string; readonly sha256: string; readonly bytes: number }> = {};
+        for (const [relPath, entry] of Object.entries(blobsToHydrate)) {
+          const signed = grant.objects.blobs?.[relPath];
+          if (signed === undefined) {
+            throw new Error(`Content grant for template "${item.id}" omitted required blob "${relPath}".`);
+          }
+          signedBlobs[relPath] = { url: signed.url, sha256: entry.sha256, bytes: entry.bytes };
+        }
+        blobsToHydrate = signedBlobs;
+      }
+      const pregrantedPackages = grant.objects.packages;
+      if (pregrantedPackages !== undefined) {
+        libraryGrantResolver = {
+          async resolvePackage(req) {
+            const pre = pregrantedPackages[req.packageName];
+            if (pre !== undefined) return pre;
+            return await baseLibraryGrant.resolvePackage(req);
+          },
+          resolveAsset: req => baseLibraryGrant.resolveAsset(req),
+        };
+      }
+    }
+
+    const url = new URL(archiveUrlStr);
     const bytes = url.protocol === "file:"
       ? await readFile(url, signal === undefined ? undefined : { signal })
       : await download(url, signal);
@@ -153,9 +201,9 @@ async function install(
         await mkdir(dirname(path), { recursive: true });
         await writeFile(path, data, { flag: "wx" });
       }
-      if (includeMedia && item.blobs !== undefined) {
+      if (includeMedia && blobsToHydrate !== undefined) {
         hydration = await hydrateCasBlobs({
-          blobs: item.blobs,
+          blobs: blobsToHydrate,
           blobCacheDir,
           targetDir: stage,
           ...(signal === undefined ? {} : { signal }),
@@ -168,6 +216,7 @@ async function install(
           blobCacheDir,
           bundledPackages: resolveBundledLibraryPackages(),
           engineVersion: hypitRelease,
+          resolveGrant: libraryGrantResolver,
         });
         try {
           for (const packageName of item.packages) {
@@ -283,7 +332,7 @@ export async function templateCommand(
     loadBundled: async () => { throw new Error("Template catalog unavailable. Check the connection and try again."); },
   });
   try {
-    const { value: templates, source } = await syncer.load({
+    const { value: templates, source, revision } = await syncer.load({
       refresh: true,
       ...(signal === undefined ? {} : { signal }),
     });
@@ -307,6 +356,7 @@ export async function templateCommand(
     if (action === "inspect") return { value: item };
     return await install(item, root, blobCacheDir, {
       includeMedia,
+      revision,
       ...(signal === undefined ? {} : { signal }),
     });
   } finally {

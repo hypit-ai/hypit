@@ -13,32 +13,32 @@ import {
 
 const ASSET_KINDS = ["video", "image", "audio", "lut", "font", "lottie", "model-3d", "data"] as const;
 
-const mediaLibraryEditSchema = s.anyOf([
+const assetFolderEditSchema = s.anyOf([
   s.object({
     kind: s.literal("folder.create"),
-    expectedRevision: s.id("Current assets/library.json revision."),
-    parent: s.nullable(s.id("Parent folder ID, or null for root.")),
-    name: s.id("New virtual folder name."),
-  }, { required: ["kind", "expectedRevision", "parent", "name"] }),
+    expectedGeneration: s.integer({ minimum: 0, description: "Optional current asset catalog generation for optimistic concurrency." }),
+    parent: s.nullable(s.id("Parent folder path relative to assets/, or null for assets/ root.")),
+    name: s.id("New folder name."),
+  }, { required: ["kind", "parent", "name"] }),
   s.object({
     kind: s.literal("folder.rename"),
-    expectedRevision: s.id("Current assets/library.json revision."),
-    folder: s.id("Virtual folder ID."),
+    expectedGeneration: s.integer({ minimum: 0, description: "Optional current asset catalog generation for optimistic concurrency." }),
+    folder: s.id("Folder path relative to assets/ (e.g. shots/scene-1)."),
     name: s.id("Updated folder name."),
-  }, { required: ["kind", "expectedRevision", "folder", "name"] }),
+  }, { required: ["kind", "folder", "name"] }),
   s.object({
     kind: s.literal("folder.move"),
-    expectedRevision: s.id("Current assets/library.json revision."),
-    folder: s.id("Virtual folder ID."),
-    parent: s.nullable(s.id("Destination parent folder ID, or null for root.")),
-  }, { required: ["kind", "expectedRevision", "folder", "parent"] }),
+    expectedGeneration: s.integer({ minimum: 0, description: "Optional current asset catalog generation for optimistic concurrency." }),
+    folder: s.id("Folder path relative to assets/."),
+    parent: s.nullable(s.id("Destination parent folder path relative to assets/, or null for assets/ root.")),
+  }, { required: ["kind", "folder", "parent"] }),
   s.object({
     kind: s.literal("asset.move"),
-    expectedRevision: s.id("Current assets/library.json revision."),
-    asset: s.object({ path: s.id("Project-relative asset path.") }, { required: ["path"] }),
-    folder: s.nullable(s.id("Destination folder ID, or null for root.")),
-  }, { required: ["kind", "expectedRevision", "asset", "folder"] }),
-], "Closed non-destructive virtual folder edit payload for assets/library.json (use asset_remove_folder to delete folders).");
+    expectedGeneration: s.integer({ minimum: 0, description: "Optional current asset catalog generation for optimistic concurrency." }),
+    asset: s.object({ path: s.id("Project-relative asset path (e.g. assets/take-1.mp4).") }, { required: ["path"] }),
+    folder: s.nullable(s.id("Destination folder path relative to assets/, or null for assets/ root.")),
+  }, { required: ["kind", "asset", "folder"] }),
+], "Real directory organization edit under <project>/assets/ (automatically rewrites timeline.svml, canvas.json, and assets.json references).");
 
 export const assetActions: readonly ActionDefinition[] = [
   defineAction({
@@ -46,14 +46,14 @@ export const assetActions: readonly ActionDefinition[] = [
     mcpName: "asset_inspect",
     title: "List or Inspect Project Assets",
     description:
-      "List accepted project assets in assets/ (filtered by optional kind), or inspect a single asset path for exact resolution, averageFrameRate, colorimetry, alpha, audioStreams, and size.",
+      "List accepted bare project asset files and folders in assets/ (filtered by optional kind), or inspect a single asset path for exact resolution, averageFrameRate, colorimetry, alpha, audioStreams, and size.",
     domain: "asset",
     tier: "core",
     annotations: READ_LOCAL,
     cli: { group: "asset", action: "inspect", positional: "path" },
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
-      path: s.string({ minLength: 1, description: "Project-relative asset path (e.g. assets/take-1/take-1.media.json) to inspect in detail. Omit to list all assets." }),
+      path: s.string({ minLength: 1, description: "Project-relative asset path (e.g. assets/take-1.mp4) to inspect in detail. Omit to list all assets." }),
       kind: s.enum(ASSET_KINDS, "Optional asset kind filter when listing assets."),
     }),
     async execute(ctx, input) {
@@ -81,7 +81,7 @@ export const assetActions: readonly ActionDefinition[] = [
     mcpName: "asset_import",
     title: "Import Local Asset into Project",
     description:
-      "Import a local video, image, audio, .cube LUT, font, Lottie, 3D model, or data file into <project>/assets/, probing metadata and creating a .media.json manifest for audiovisual media.",
+      "Copy a local video, image, audio, .cube LUT, font, Lottie, 3D model, or data file into <project>/assets/ as a bare file and probe its audiovisual metadata into the probe cache.",
     domain: "asset",
     tier: "core",
     annotations: WRITE_LOCAL,
@@ -89,19 +89,15 @@ export const assetActions: readonly ActionDefinition[] = [
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
       sourceFile: s.id("Local filesystem path to import."),
-      to: s.string({ minLength: 1, description: "Optional target path under assets/ (directory prefix for AV media or exact file path for non-AV)." }),
-      name: s.string({ minLength: 1, description: "Optional human display name." }),
-      folder: s.string({ minLength: 1, description: "Optional virtual folder ID in assets/library.json." }),
-      link: s.boolean("Keep a large external AV media file by link instead of copying bytes into assets/. Default false."),
+      to: s.string({ minLength: 1, description: "Optional explicit destination file path under assets/ (e.g. assets/shots/hero.mp4)." }),
+      folder: s.string({ minLength: 1, description: "Optional destination subfolder path relative to assets/ (e.g. shots/scene-1)." }),
     }, { required: ["sourceFile"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       return await assetCommand(host, "import", String(input.sourceFile), {
         ...(typeof input.project === "string" ? { project: input.project } : {}),
         ...(typeof input.to === "string" ? { to: input.to } : {}),
-        ...(typeof input.name === "string" ? { name: input.name } : {}),
         ...(typeof input.folder === "string" ? { folder: input.folder } : {}),
-        ...(input.link === true ? { link: true } : {}),
       }, ctx.signal);
     },
   }),
@@ -111,7 +107,7 @@ export const assetActions: readonly ActionDefinition[] = [
     mcpName: "asset_adopt",
     title: "Adopt Execution Output as Project Asset",
     description:
-      "Stream completed AIGC/matting Execution invocation outputs into <project>/assets/ (zero scratch files, never overwrites). Full adoption irreversibly releases the ephemeral Delivery Spool once safely copied unless keep=true; confirm destination and release behavior with the user first.",
+      "Stream completed AIGC/matting Execution invocation outputs directly as bare files into <project>/assets/ (zero scratch files, never overwrites). Full adoption irreversibly releases the ephemeral Delivery Spool once safely copied unless keep=true; confirm destination and release behavior with the user first.",
     domain: "asset",
     tier: "destructive",
     annotations: DESTRUCTIVE_LOCAL,
@@ -123,9 +119,7 @@ export const assetActions: readonly ActionDefinition[] = [
       output: s.string({ minLength: 1, description: "Optional output port name filter." }),
       resource: s.string({ minLength: 1, description: "Optional specific resource name filter." }),
       to: s.string({ minLength: 1, description: "Optional destination path/prefix under assets/." }),
-      name: s.string({ minLength: 1, description: "Optional display name for the adopted asset." }),
-      folder: s.string({ minLength: 1, description: "Optional virtual folder ID." }),
-      folderName: s.string({ minLength: 1, description: "Optional virtual folder name (created if missing)." }),
+      folder: s.string({ minLength: 1, description: "Optional destination subfolder path relative to assets/." }),
       keep: s.boolean("Keep Execution Delivery Spool intact after adopting (defaults to false for full adoption, true when filtering by output/resource)."),
       environment: s.string({ minLength: 1, description: "Optional Execution environment ID." }),
     }, { required: ["invocation"] }),
@@ -139,9 +133,7 @@ export const assetActions: readonly ActionDefinition[] = [
         ...(typeof input.output === "string" ? { output: input.output } : {}),
         ...(typeof input.resource === "string" ? { resource: input.resource } : {}),
         ...(typeof input.to === "string" ? { to: input.to } : {}),
-        ...(typeof input.name === "string" ? { name: input.name } : {}),
         ...(typeof input.folder === "string" ? { folder: input.folder } : {}),
-        ...(typeof input.folderName === "string" ? { folderName: input.folderName } : {}),
         ...(keep ? { keep: true } : {}),
         ...(typeof input.environment === "string" ? { environment: input.environment } : {}),
       }, ctx.signal);
@@ -153,7 +145,7 @@ export const assetActions: readonly ActionDefinition[] = [
     mcpName: "asset_update",
     title: "Reinterpret, Rename, or Organize Project Asset",
     description:
-      "Non-destructively update project asset metadata: reinterpret colorimetry/alpha/rotation/SAR/audioStream (invalidating proxies & render caches), rename display name, or apply a virtual folder library edit.",
+      "Update project assets: reinterpret colorimetry/alpha/rotation/SAR/audioStream in <project>/assets.json (invalidating proxies & render caches), rename a file on disk (preserving extension and rewriting timeline.svml/canvas.json/assets.json), or create/rename/move folders and assets under <project>/assets/.",
     domain: "asset",
     tier: "core",
     annotations: WRITE_LOCAL_IDEMPOTENT,
@@ -161,7 +153,7 @@ export const assetActions: readonly ActionDefinition[] = [
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
       path: s.string({ minLength: 1, description: "Project-relative asset path (required for reinterpret or rename)." }),
-      name: s.string({ minLength: 1, description: "New display name for the asset." }),
+      name: s.string({ minLength: 1, description: "New filename or stem for the asset (original extension is preserved if omitted)." }),
       preset: s.string({ minLength: 1, description: "Color interpretation preset name." }),
       primaries: s.string({ minLength: 1, description: "Color primaries override (e.g. bt709, bt2020, display-p3)." }),
       transfer: s.string({ minLength: 1, description: "Transfer characteristics override (e.g. bt709, srgb, pq, hlg)." }),
@@ -171,7 +163,7 @@ export const assetActions: readonly ActionDefinition[] = [
       rotation: s.integer({ minimum: 0, maximum: 270, description: "Display rotation degrees (0, 90, 180, or 270)." }),
       sar: s.string({ pattern: "^[1-9]\\d*[:/][1-9]\\d*$", description: 'Sample aspect ratio as "num:den" or "num/den" (e.g. "4:3").' }),
       audioStream: s.integer({ minimum: 0, description: "Default container audio stream index." }),
-      libraryEdit: mediaLibraryEditSchema,
+      folderEdit: assetFolderEditSchema,
     }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
@@ -182,12 +174,12 @@ export const assetActions: readonly ActionDefinition[] = [
         input.alpha, input.rotation, input.sar, input.audioStream,
       ].some(v => v !== undefined);
       const hasRename = typeof input.name === "string" && input.name.length > 0;
-      const hasLibraryEdit = input.libraryEdit !== undefined;
-      if (!hasReinterpret && !hasRename && !hasLibraryEdit) {
+      const hasFolderEdit = input.folderEdit !== undefined;
+      if (!hasReinterpret && !hasRename && !hasFolderEdit) {
         throw new HypitError(
           "invalid-request",
           "empty-update",
-          "asset.update requires at least one of reinterpret fields, name, or libraryEdit.",
+          "asset.update requires at least one of reinterpret fields, name, or folderEdit.",
         );
       }
       if ((hasReinterpret || hasRename) && assetPath === undefined) {
@@ -216,24 +208,37 @@ export const assetActions: readonly ActionDefinition[] = [
 
       if (hasRename && assetPath !== undefined) {
         const project = await resolveRegisteredProject(host, projectOpt, ctx.signal);
-        const renamed = await host.request(`/api/projects/${encodeURIComponent(project.id)}/assets/rename`, {
-          method: "POST",
-          body: { path: assetPath, displayName: String(input.name).trim() },
-          signal: ctx.signal,
-        });
+        const renamed = await host.request<{ readonly entry?: { readonly reference: { readonly path: string } } }>(
+          `/api/projects/${encodeURIComponent(project.id)}/assets/rename`,
+          {
+            method: "POST",
+            body: { path: assetPath, name: String(input.name).trim() },
+            signal: ctx.signal,
+          },
+        );
         result.rename = renamed;
-        lines.push(`Renamed ${assetPath} -> "${String(input.name).trim()}"`);
+        const nextPath = renamed.entry?.reference.path ?? String(input.name).trim();
+        lines.push(`Renamed ${assetPath} -> ${nextPath}`);
       }
 
-      if (hasLibraryEdit) {
+      if (hasFolderEdit) {
         const project = await resolveRegisteredProject(host, projectOpt, ctx.signal);
-        const library = await host.request(`/api/projects/${encodeURIComponent(project.id)}/assets/library`, {
+        const edit = input.folderEdit as Record<string, unknown>;
+        let expectedGeneration = typeof edit.expectedGeneration === "number" ? edit.expectedGeneration : undefined;
+        if (expectedGeneration === undefined) {
+          const catalog = await host.request<{ readonly generation: number }>(
+            `/api/projects/${encodeURIComponent(project.id)}/assets?refresh=1`,
+            { signal: ctx.signal },
+          );
+          expectedGeneration = catalog.generation;
+        }
+        const edited = await host.request(`/api/projects/${encodeURIComponent(project.id)}/assets/asset`, {
           method: "POST",
-          body: input.libraryEdit,
+          body: { ...edit, expectedGeneration },
           signal: ctx.signal,
         });
-        result.library = library;
-        lines.push("Updated project asset folders.");
+        result.folderEdit = edited;
+        lines.push("Updated project asset folder organization.");
       }
 
       return { value: result, text: lines.join("\n") };
@@ -243,31 +248,39 @@ export const assetActions: readonly ActionDefinition[] = [
   defineAction({
     id: "asset.remove_folder",
     mcpName: "asset_remove_folder",
-    title: "Remove Asset Virtual Folder",
+    title: "Remove Asset Folder",
     description:
-      "Remove a virtual folder from assets/library.json without deleting underlying asset files. Confirm with the user before calling.",
+      "Permanently delete a directory under <project>/assets/ and all unreferenced files inside it. Refuses deletion if any file inside is strongly referenced by timeline.svml or canvas.json. Confirm with the user before calling.",
     domain: "asset",
     tier: "destructive",
     annotations: DESTRUCTIVE_LOCAL,
     cli: { group: "asset", action: "remove-folder", positional: "folder" },
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
-      folder: s.id("Virtual folder ID to remove from assets/library.json."),
-      expectedRevision: s.id("Current assets/library.json revision."),
-    }, { required: ["folder", "expectedRevision"] }),
+      folder: s.id("Folder path relative to assets/ to delete (e.g. shots/old)."),
+      expectedGeneration: s.integer({ minimum: 0, description: "Optional current asset catalog generation for optimistic concurrency." }),
+    }, { required: ["folder"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const project = await resolveRegisteredProject(host, typeof input.project === "string" ? input.project : undefined, ctx.signal);
-      const library = await host.request(`/api/projects/${encodeURIComponent(project.id)}/assets/library`, {
+      let expectedGeneration = typeof input.expectedGeneration === "number" ? input.expectedGeneration : undefined;
+      if (expectedGeneration === undefined) {
+        const catalog = await host.request<{ readonly generation: number }>(
+          `/api/projects/${encodeURIComponent(project.id)}/assets?refresh=1`,
+          { signal: ctx.signal },
+        );
+        expectedGeneration = catalog.generation;
+      }
+      const updated = await host.request(`/api/projects/${encodeURIComponent(project.id)}/assets/asset`, {
         method: "POST",
         body: {
           kind: "folder.remove",
-          expectedRevision: String(input.expectedRevision),
+          expectedGeneration,
           folder: String(input.folder),
         },
         signal: ctx.signal,
       });
-      return { value: library, text: `Removed virtual folder ${String(input.folder)} from assets/library.json.` };
+      return { value: updated, text: `Removed folder assets/${String(input.folder)}.` };
     },
   }),
 

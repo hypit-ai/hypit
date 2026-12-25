@@ -19,7 +19,10 @@ import {
   createNodeCatalogSource,
   defaultGlobalLibraryCatalogUrl,
   isEngineVersionSatisfied,
+  isProtectedCdnUrl,
   parseCatalogIndex,
+  type LibraryContentGrantResolver,
+  type LibraryGrantedObject,
   type ParseCatalogIndexOptions,
 } from "./catalog-source.js";
 import {
@@ -33,8 +36,11 @@ export {
   defaultGlobalLibraryCatalogUrl,
   extractTarGzSafely,
   isEngineVersionSatisfied,
+  isProtectedCdnUrl,
   parseCatalogIndex,
   type BundledLibraryPackage,
+  type LibraryContentGrantResolver,
+  type LibraryGrantedObject,
   type ParseCatalogIndexOptions,
 };
 
@@ -51,6 +57,8 @@ export type OpenNodeApplicationLibraryOptions = {
   readonly defaultSnapshot?: GlobalLibraryCatalogIndex;
   /** Optional shared ApplicationHost job tracker for reporting download activity and cancellation. */
   readonly jobs?: ApplicationJobTracker;
+  /** Optional authenticator/granter for resolving Cloud CDN Signed URLs on `/protected/*` payloads. */
+  readonly resolveGrant?: LibraryContentGrantResolver;
 };
 
 export interface NodeApplicationLibraryService extends ApplicationLibraryService {
@@ -89,6 +97,7 @@ export function openNodeApplicationLibrary(
     ...(options.bundledPackages === undefined ? {} : { bundledPackages: options.bundledPackages }),
     ...(options.engineVersion === undefined ? {} : { engineVersion: options.engineVersion }),
     ...(options.jobs === undefined ? {} : { jobs: options.jobs }),
+    ...(options.resolveGrant === undefined ? {} : { resolveGrant: options.resolveGrant }),
     onChanged: () => emit({ scope: "components" }),
   });
 
@@ -96,6 +105,7 @@ export function openNodeApplicationLibrary(
     assetsDir,
     catalog,
     ...(options.jobs === undefined ? {} : { jobs: options.jobs }),
+    ...(options.resolveGrant === undefined ? {} : { resolveGrant: options.resolveGrant }),
     onChanged: () => emit({ scope: "assets" }),
   });
 
@@ -168,12 +178,7 @@ export function openNodeApplicationLibrary(
           downloaded: ensured.downloaded,
         };
       }
-      const displayName = resolveGlobalLibraryText(card.title, input.locale) || undefined;
-      const adopted = await assets.adoptToProject(
-        card.asset,
-        input.project,
-        displayName === undefined ? undefined : { displayName },
-      );
+      const adopted = await assets.adoptToProject(card.asset, input.project);
       return {
         kind: "asset",
         cardId: card.id,
@@ -221,15 +226,7 @@ export function openNodeApplicationLibrary(
           continue;
         }
         if (knownGlobal) {
-          const matchingAssetCard = loaded.index.cards.find(entry => entry.kind === "asset" && entry.asset === assetRef);
-          const displayName = matchingAssetCard !== undefined
-            ? resolveGlobalLibraryText(matchingAssetCard.title, input.locale) || undefined
-            : resolveGlobalLibraryText(card.title, input.locale) || undefined;
-          const adopted = await assets.adoptToProject(
-            assetRef,
-            input.project,
-            displayName === undefined ? undefined : { displayName },
-          );
+          const adopted = await assets.adoptToProject(assetRef, input.project);
           resolvedAssets[slot] = adopted.adoptedPath;
           adoptedAssets.push(adopted);
         } else if (assetRef.startsWith("assets/")) {

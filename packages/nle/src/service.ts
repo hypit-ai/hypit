@@ -6,6 +6,7 @@ import {
 } from "./addresses.js";
 import { snapshotNleProject } from "./project-changes.js";
 import { assertNleProject, sealNleProject } from "./project.js";
+import { rewriteNleAssetPaths } from "./references.js";
 import { restoreNleAddresses } from "./restore.js";
 import { applyNleTransaction, type NleCommand } from "./transaction.js";
 import type { NleProject } from "./types.js";
@@ -225,6 +226,29 @@ export class NleProjectService {
     return await this.#serialize(async () => {
       await this.#load();
       return this.snapshot();
+    });
+  }
+
+  /** System path rewrite synchronized with an asset/folder move or rename in ProjectAssetService. */
+  async rewriteAssetPaths(
+    rewrites: ReadonlyMap<string, string>,
+  ): Promise<{ readonly revision: string; readonly changed: boolean }> {
+    if (rewrites.size === 0) return { revision: this.#current.revision, changed: false };
+    return await this.#serialize(async () => {
+      await this.#load();
+      const current = this.#current;
+      const rewritten = rewriteNleAssetPaths(current.project, rewrites);
+      if (!rewritten.changed) return { revision: current.revision, changed: false };
+      const sealed = sealNleProject(rewritten.project);
+      let saved: NleSnapshot;
+      try {
+        saved = await this.#store.write(current.revision, sealed);
+      } catch (error) {
+        if (error instanceof NleRevisionConflict) await this.#load().catch(() => undefined);
+        throw error;
+      }
+      this.#set({ revision: saved.revision, project: sealed }, "all", "external");
+      return { revision: saved.revision, changed: true };
     });
   }
 

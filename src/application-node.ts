@@ -45,10 +45,11 @@ import {
 } from "@hypit/render-local";
 import { type LocalPictureVideoTools } from "@hypit/render-local/video";
 
+import { createNodeLibraryContentGrantResolver } from "./content-grant-node.js";
 import { nodeHypitCacheRoot, nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
 import { loadNodeModelCatalog } from "./execution-node.js";
 import { hypitRelease } from "./release.js";
-import { assertProjectMediaUnused } from "./project-media.js";
+import { assertProjectMediaUnused, rewriteProjectAssetPaths } from "./project-media.js";
 import { createProjectCoverCoordinator } from "./project-cover.js";
 
 export * from "@hypit/application/node";
@@ -176,6 +177,7 @@ export function openNodeHypitApplication(
     engineVersion: hypitRelease,
     jobs,
     catalogUrl: () => state.settings().registryUrl,
+    resolveGrant: createNodeLibraryContentGrantResolver(),
   });
   const ownsRenderRuntime = options.renderRuntime === undefined;
   const renderRuntime = options.renderRuntime ?? openLocalRenderRuntime({
@@ -387,6 +389,7 @@ export function openNodeHypitApplicationServer(
     closeApplication: options.application === undefined,
     home,
     assertMediaUnused: assertProjectMediaUnused,
+    rewriteAssetPaths: rewriteProjectAssetPaths,
     offeringDetails: nleOfferingDetails,
     release: hypitRelease,
     products: [nleStudioNodeProductAdapter, canvasStudioNodeProductAdapter, ...(options.productAdapters ?? [])],

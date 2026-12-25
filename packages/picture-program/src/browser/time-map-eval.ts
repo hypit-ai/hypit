@@ -1,176 +1,99 @@
-import type { ExactTemporalValue } from "@hypit/temporal/algebra";
+import {
+  addRational,
+  compareRational,
+  decimalToRational,
+  divideRational,
+  exactTemporalRational,
+  moduloRational,
+  multiplyRational,
+  projectTemporalValue,
+  quantizePosterizeRational,
+  rational,
+  rationalToNumber,
+  subtractRational,
+  type ExactTemporalValue,
+  type Rational,
+} from "@hypit/temporal/algebra";
+import type { SampleInstant } from "../temporal-footprint.js";
 import type { PictureTimeMap } from "../time-map.js";
 
-/** Exact BigInt rational arithmetic and browser-side PictureTimeMap evaluation. */
+/** Browser-side exact Rational PictureTimeMap evaluation backed by `@hypit/temporal/algebra`. */
 
-export type BigRat = readonly [bigint, bigint];
+const ZERO_RATIONAL: Rational = rational(0n, 1n);
+const ONE_RATIONAL: Rational = rational(1n, 1n);
+const THREE_RATIONAL: Rational = rational(3n, 1n);
+const RAT_GRID_DENOMINATOR = 1_000_000_000_000;
 
-export function ratGcd(a: bigint, b: bigint): bigint {
-  let x = a < 0n ? -a : a;
-  let y = b < 0n ? -b : b;
-  while (y !== 0n) {
-    const t = x % y;
-    x = y;
-    y = t;
-  }
-  return x === 0n ? 1n : x;
-}
-
-export function ratNorm(n: bigint, d: bigint): BigRat {
-  let num = n;
-  let den = d;
-  if (den < 0n) {
-    num = -num;
-    den = -den;
-  }
-  if (num === 0n) return [0n, 1n];
-  const g = ratGcd(num, den);
-  return [num / g, den / g];
-}
-
-export function ratAdd(a: BigRat, b: BigRat): BigRat {
-  return ratNorm(a[0] * b[1] + b[0] * a[1], a[1] * b[1]);
-}
-
-export function ratSub(a: BigRat, b: BigRat): BigRat {
-  return ratNorm(a[0] * b[1] - b[0] * a[1], a[1] * b[1]);
-}
-
-export function ratMul(a: BigRat, b: BigRat): BigRat {
-  return ratNorm(a[0] * b[0], a[1] * b[1]);
-}
-
-export function ratDiv(a: BigRat, b: BigRat): BigRat {
-  return ratNorm(a[0] * b[1], a[1] * b[0]);
-}
-
-export function ratCmp(a: BigRat, b: BigRat): -1 | 0 | 1 {
-  const l = a[0] * b[1];
-  const r = b[0] * a[1];
-  return l < r ? -1 : l > r ? 1 : 0;
-}
-
-export function ratMod(val: BigRat, len: BigRat): BigRat {
-  const sn = val[0] * len[1];
-  const sd = val[1] * len[0];
-  let q = sn / sd;
-  if (sn < 0n && sn % sd !== 0n) q -= 1n;
-  return ratSub(val, ratMul(len, [q, 1n]));
-}
-
-export function exactToRat(v: ExactTemporalValue): BigRat {
-  return ratNorm(BigInt(v.ticks) * BigInt(v.timeBase.numerator), BigInt(v.timeBase.denominator));
-}
-
-export function decimalToRat(x: number): BigRat {
-  if (Number.isInteger(x)) return [BigInt(x), 1n];
-  const neg = x < 0;
-  const s = String(neg ? -x : x);
-  const parts = s.split("e");
-  const df = parts[0]!.split(".");
-  const exp = (parts.length > 1 ? Number(parts[1]) : 0) - (df[1] ? df[1].length : 0);
-  const digits = BigInt(df[0]! + (df[1] || ""));
-  const num = (neg ? -digits : digits) * (exp >= 0 ? 10n ** BigInt(exp) : 1n);
-  const den = exp < 0 ? 10n ** BigInt(-exp) : 1n;
-  return ratNorm(num, den);
-}
-
-export function ratToSec(r: BigRat): number {
-  if (r[0] === 0n) return 0;
-  const q = r[0] / r[1];
-  const rem = r[0] % r[1];
-  return Number(q) + Number((rem * 1000000000000n) / r[1]) / 1e12;
-}
-
-const RAT_MAX_DEN = BigInt(Number.MAX_SAFE_INTEGER);
-const RAT_GRID = 1000000000000n;
-
-export function ratToExact(r: BigRat): ExactTemporalValue {
-  let n = r[0];
-  let d = r[1];
-  if (d > RAT_MAX_DEN) {
-    const neg = n < 0n;
-    const mag = neg ? -n : n;
-    const ticks = (2n * mag * RAT_GRID + d) / (2n * d);
-    const proj = ratNorm(neg ? -ticks : ticks, RAT_GRID);
-    n = proj[0];
-    d = proj[1];
-  }
-  return Object.freeze({ ticks: n.toString(), timeBase: Object.freeze({ numerator: 1, denominator: Number(d) }) });
+export function projectRationalToExact(r: Rational): ExactTemporalValue {
+  const projected = projectTemporalValue(r, RAT_GRID_DENOMINATOR);
+  return Object.freeze({
+    ticks: projected.ticks,
+    timeBase: Object.freeze({ ...projected.timeBase }),
+  });
 }
 
 type CompiledAffinePiece = {
   readonly affine: true;
-  readonly tStart: BigRat;
-  readonly tEnd: BigRat;
-  readonly sStart: BigRat;
-  readonly rate: BigRat;
+  readonly tStart: Rational;
+  readonly tEnd: Rational;
+  readonly sStart: Rational;
+  readonly rate: Rational;
   readonly dir: -1 | 0 | 1;
   readonly holdSide: "before" | "after";
-  readonly wrap: readonly [BigRat, BigRat] | null;
-  readonly wrapLen: BigRat | null;
+  readonly wrap: readonly [Rational, Rational] | null;
+  readonly wrapLen: Rational | null;
 };
 
 type CompiledCubicPiece = {
   readonly affine: false;
-  readonly tStart: BigRat;
-  readonly tEnd: BigRat;
-  readonly tLen: BigRat;
-  readonly sStart: BigRat;
-  readonly c1: BigRat;
-  readonly c2: BigRat;
-  readonly sEnd: BigRat;
+  readonly tStart: Rational;
+  readonly tEnd: Rational;
+  readonly tLen: Rational;
+  readonly sStart: Rational;
+  readonly c1: Rational;
+  readonly c2: Rational;
+  readonly sEnd: Rational;
   readonly dir: -1 | 0 | 1;
 };
 
 type CompiledPiece = CompiledAffinePiece | CompiledCubicPiece;
 
 type CompiledStage = {
-  readonly shift: BigRat | null;
-  readonly posterize: BigRat | null;
+  readonly shift: Rational | null;
+  readonly posterize: Rational | null;
   readonly pieces: readonly CompiledPiece[];
 };
 
 type CompiledTimeMap =
-  | { readonly constant: BigRat; readonly constantExact: ExactTemporalValue }
+  | { readonly constant: Rational; readonly constantExact: ExactTemporalValue }
   | { readonly constant?: undefined; readonly stages: readonly CompiledStage[] };
 
 const compiledTimeMapCache = new WeakMap<PictureTimeMap, CompiledTimeMap>();
-
-function ratPosterize(val: BigRat, rateRat: BigRat, side: "before" | "after", minRat: BigRat, maxRat: BigRat): BigRat {
-  const s = ratMul(val, rateRat);
-  let q = s[0] / s[1];
-  const rem = s[0] % s[1];
-  if (rem < 0n) q -= 1n;
-  else if (rem === 0n && side === "before") q -= 1n;
-  let out = ratDiv([q, 1n], rateRat);
-  if (ratCmp(out, minRat) < 0) out = minRat;
-  if (ratCmp(out, maxRat) > 0) out = maxRat;
-  return out;
-}
 
 function getCompiledTimeMap(map: PictureTimeMap): CompiledTimeMap {
   let compiled = compiledTimeMapCache.get(map);
   if (compiled) return compiled;
   if ("constant" in map) {
     compiled = {
-      constant: exactToRat(map.constant),
+      constant: exactTemporalRational(map.constant),
       constantExact: Object.freeze({ ticks: map.constant.ticks, timeBase: Object.freeze({ ...map.constant.timeBase }) }),
     };
   } else {
     compiled = {
       stages: map.stages.map(stage => ({
-        shift: stage.shift !== undefined ? exactToRat(stage.shift) : null,
+        shift: stage.shift !== undefined ? exactTemporalRational(stage.shift) : null,
         posterize: stage.posterize !== undefined
-          ? ratNorm(BigInt(stage.posterize.numerator), BigInt(stage.posterize.denominator))
+          ? rational(BigInt(stage.posterize.numerator), BigInt(stage.posterize.denominator))
           : null,
         pieces: stage.pieces.map((p): CompiledPiece => {
-          const tStart = exactToRat(p.target.start);
-          const tEnd = exactToRat(p.target.end);
-          const sStart = exactToRat(p.sourceAtStart);
+          const tStart = exactTemporalRational(p.target.start);
+          const tEnd = exactTemporalRational(p.target.end);
+          const sStart = exactTemporalRational(p.sourceAtStart);
           if ("rate" in p) {
-            const rate = ratNorm(BigInt(p.rate.numerator), BigInt(p.rate.denominator));
-            const wrap: readonly [BigRat, BigRat] | null = p.wrap ? [exactToRat(p.wrap.start), exactToRat(p.wrap.end)] : null;
+            const rate = rational(BigInt(p.rate.numerator), BigInt(p.rate.denominator));
+            const wrap: readonly [Rational, Rational] | null = p.wrap
+              ? [exactTemporalRational(p.wrap.start), exactTemporalRational(p.wrap.end)]
+              : null;
             return {
               affine: true,
               tStart,
@@ -180,22 +103,23 @@ function getCompiledTimeMap(map: PictureTimeMap): CompiledTimeMap {
               dir: p.rate.numerator > 0 ? 1 : p.rate.numerator < 0 ? -1 : 0,
               holdSide: p.holdSide || "after",
               wrap,
-              wrapLen: wrap ? ratSub(wrap[1], wrap[0]) : null,
+              wrapLen: wrap ? subtractRational(wrap[1], wrap[0]) : null,
             };
           }
-          const c1 = exactToRat(p.sourceControl1);
-          const c2 = exactToRat(p.sourceControl2);
-          const sEnd = exactToRat(p.sourceAtEnd);
+          const c1 = exactTemporalRational(p.sourceControl1);
+          const c2 = exactTemporalRational(p.sourceControl2);
+          const sEnd = exactTemporalRational(p.sourceAtEnd);
+          const cmp = compareRational(sEnd, sStart);
           return {
             affine: false,
             tStart,
             tEnd,
-            tLen: ratSub(tEnd, tStart),
+            tLen: subtractRational(tEnd, tStart),
             sStart,
             c1,
             c2,
             sEnd,
-            dir: ratCmp(sEnd, sStart),
+            dir: cmp < 0 ? -1 : cmp > 0 ? 1 : 0,
           };
         }),
       })),
@@ -206,14 +130,14 @@ function getCompiledTimeMap(map: PictureTimeMap): CompiledTimeMap {
 }
 
 export type TimeMapEvalResult = {
-  readonly pos: BigRat;
+  readonly pos: Rational;
   readonly side: "before" | "after";
   readonly exact?: ExactTemporalValue;
 };
 
 export function evalCompiledTimeMap(
   map: PictureTimeMap,
-  targetRat: BigRat,
+  targetRat: Rational,
   side: "before" | "after" = "after",
 ): TimeMapEvalResult | null {
   const c = getCompiledTimeMap(map);
@@ -222,12 +146,12 @@ export function evalCompiledTimeMap(
   let curSide: "before" | "after" = side;
   for (let si = 0; si < c.stages.length; si++) {
     const stage = c.stages[si]!;
-    if (stage.shift !== null) cur = ratAdd(cur, stage.shift);
+    if (stage.shift !== null) cur = addRational(cur, stage.shift);
     const pieces = stage.pieces;
     let piece: CompiledPiece | null = null;
     for (let pi = 0; pi < pieces.length; pi++) {
       const cand = pieces[pi]!;
-      if (ratCmp(cur, cand.tStart) > 0 && ratCmp(cur, cand.tEnd) < 0) {
+      if (compareRational(cur, cand.tStart) > 0 && compareRational(cur, cand.tEnd) < 0) {
         piece = cand;
         break;
       }
@@ -235,14 +159,14 @@ export function evalCompiledTimeMap(
     if (piece === null) {
       if (curSide === "before") {
         for (let pi = pieces.length - 1; pi >= 0; pi--) {
-          if (ratCmp(cur, pieces[pi]!.tEnd) === 0) {
+          if (compareRational(cur, pieces[pi]!.tEnd) === 0) {
             piece = pieces[pi]!;
             break;
           }
         }
       } else {
         for (let pi = 0; pi < pieces.length; pi++) {
-          if (ratCmp(cur, pieces[pi]!.tStart) === 0) {
+          if (compareRational(cur, pieces[pi]!.tStart) === 0) {
             piece = pieces[pi]!;
             break;
           }
@@ -253,105 +177,228 @@ export function evalCompiledTimeMap(
     let evalAt = cur;
     let evalSide = curSide;
     if (stage.posterize !== null) {
-      evalAt = ratPosterize(cur, stage.posterize, curSide, piece.tStart, piece.tEnd);
+      evalAt = quantizePosterizeRational(cur, stage.posterize, curSide, piece.tStart, piece.tEnd);
       evalSide = "after";
     }
     if (piece.affine) {
       curSide = piece.dir === 0 ? piece.holdSide : piece.dir > 0 ? evalSide : (evalSide === "before" ? "after" : "before");
-      let pos = ratAdd(piece.sStart, ratMul(ratSub(evalAt, piece.tStart), piece.rate));
+      let pos = addRational(piece.sStart, multiplyRational(subtractRational(evalAt, piece.tStart), piece.rate));
       if (piece.wrap !== null && piece.wrapLen !== null) {
-        pos = ratAdd(piece.wrap[0], ratMod(ratSub(pos, piece.wrap[0]), piece.wrapLen));
-        if (curSide === "before" && ratCmp(pos, piece.wrap[0]) === 0) pos = piece.wrap[1];
+        pos = addRational(piece.wrap[0], moduloRational(subtractRational(pos, piece.wrap[0]), piece.wrapLen));
+        if (curSide === "before" && compareRational(pos, piece.wrap[0]) === 0) pos = piece.wrap[1];
       }
       cur = pos;
     } else {
       curSide = piece.dir === 0 ? "after" : piece.dir > 0 ? evalSide : (evalSide === "before" ? "after" : "before");
-      const u = ratDiv(ratSub(evalAt, piece.tStart), piece.tLen);
-      const om = ratSub([1n, 1n], u);
-      const u2 = ratMul(u, u);
-      const u3 = ratMul(u2, u);
-      const om2 = ratMul(om, om);
-      const om3 = ratMul(om2, om);
-      const three: BigRat = [3n, 1n];
-      cur = ratAdd(
-        ratAdd(ratMul(om3, piece.sStart), ratMul(ratMul(three, ratMul(om2, u)), piece.c1)),
-        ratAdd(ratMul(ratMul(three, ratMul(om, u2)), piece.c2), ratMul(u3, piece.sEnd)),
+      const u = divideRational(subtractRational(evalAt, piece.tStart), piece.tLen);
+      const om = subtractRational(ONE_RATIONAL, u);
+      const u2 = multiplyRational(u, u);
+      const u3 = multiplyRational(u2, u);
+      const om2 = multiplyRational(om, om);
+      const om3 = multiplyRational(om2, om);
+      cur = addRational(
+        addRational(
+          multiplyRational(om3, piece.sStart),
+          multiplyRational(multiplyRational(THREE_RATIONAL, multiplyRational(om2, u)), piece.c1),
+        ),
+        addRational(
+          multiplyRational(multiplyRational(THREE_RATIONAL, multiplyRational(om, u2)), piece.c2),
+          multiplyRational(u3, piece.sEnd),
+        ),
       );
     }
   }
   return { pos: cur, side: curSide };
 }
 
+/**
+ * Exact chain-rule instantaneous playback velocity `ds/dt` (source seconds per programme second)
+ * across linear, cubic Bezier, freeze (`0x`), posterized, and nested speed stages.
+ */
+export function evalCompiledTimeMapVelocity(
+  map: PictureTimeMap,
+  targetRat: Rational,
+  side: "before" | "after" = "after",
+): number {
+  const c = getCompiledTimeMap(map);
+  if (c.constant !== undefined) return 0;
+  let cur = targetRat;
+  let curSide: "before" | "after" = side;
+  let velocity = 1;
+  for (let si = 0; si < c.stages.length; si++) {
+    const stage = c.stages[si]!;
+    if (stage.shift !== null) cur = addRational(cur, stage.shift);
+    const pieces = stage.pieces;
+    let piece: CompiledPiece | null = null;
+    for (let pi = 0; pi < pieces.length; pi++) {
+      const cand = pieces[pi]!;
+      if (compareRational(cur, cand.tStart) > 0 && compareRational(cur, cand.tEnd) < 0) {
+        piece = cand;
+        break;
+      }
+    }
+    if (piece === null) {
+      if (curSide === "before") {
+        for (let pi = pieces.length - 1; pi >= 0; pi--) {
+          if (compareRational(cur, pieces[pi]!.tEnd) === 0) {
+            piece = pieces[pi]!;
+            break;
+          }
+        }
+      } else {
+        for (let pi = 0; pi < pieces.length; pi++) {
+          if (compareRational(cur, pieces[pi]!.tStart) === 0) {
+            piece = pieces[pi]!;
+            break;
+          }
+        }
+      }
+    }
+    if (piece === null) return 0;
+    if (stage.posterize !== null) return 0;
+    if (piece.affine) {
+      const rateNum = rationalToNumber(piece.rate);
+      velocity *= rateNum;
+      if (velocity === 0) return 0;
+      curSide = piece.dir === 0 ? piece.holdSide : piece.dir > 0 ? curSide : (curSide === "before" ? "after" : "before");
+      let pos = addRational(piece.sStart, multiplyRational(subtractRational(cur, piece.tStart), piece.rate));
+      if (piece.wrap !== null && piece.wrapLen !== null) {
+        pos = addRational(piece.wrap[0], moduloRational(subtractRational(pos, piece.wrap[0]), piece.wrapLen));
+        if (curSide === "before" && compareRational(pos, piece.wrap[0]) === 0) pos = piece.wrap[1];
+      }
+      cur = pos;
+    } else {
+      const lenSec = rationalToNumber(piece.tLen);
+      if (!(lenSec > 0)) return 0;
+      const uRat = divideRational(subtractRational(cur, piece.tStart), piece.tLen);
+      const u = rationalToNumber(uRat);
+      const om = 1 - u;
+      const p0 = rationalToNumber(piece.sStart);
+      const p1 = rationalToNumber(piece.c1);
+      const p2 = rationalToNumber(piece.c2);
+      const p3 = rationalToNumber(piece.sEnd);
+      const dBdu = 3 * om * om * (p1 - p0) + 6 * om * u * (p2 - p1) + 3 * u * u * (p3 - p2);
+      velocity *= dBdu / lenSec;
+      if (velocity === 0) return 0;
+      curSide = piece.dir === 0 ? "after" : piece.dir > 0 ? curSide : (curSide === "before" ? "after" : "before");
+      const omRat = subtractRational(ONE_RATIONAL, uRat);
+      const u2 = multiplyRational(uRat, uRat);
+      const u3 = multiplyRational(u2, uRat);
+      const om2 = multiplyRational(omRat, omRat);
+      const om3 = multiplyRational(om2, omRat);
+      cur = addRational(
+        addRational(
+          multiplyRational(om3, piece.sStart),
+          multiplyRational(multiplyRational(THREE_RATIONAL, multiplyRational(om2, uRat)), piece.c1),
+        ),
+        addRational(
+          multiplyRational(multiplyRational(THREE_RATIONAL, multiplyRational(omRat, u2)), piece.c2),
+          multiplyRational(u3, piece.sEnd),
+        ),
+      );
+    }
+  }
+  return Number.isFinite(velocity) ? velocity : 0;
+}
+
 export type TimeMapClockDeps = {
   readonly getFrameRate: () => { readonly numerator: number; readonly denominator: number };
-  readonly getOrigin: () => ExactTemporalValue | null | undefined;
   readonly getTimeMaps: () => readonly PictureTimeMap[];
 };
 
 export type TimeMapEvaluator = {
-  registerExactProgrammeFrame(pfFloat: number, pfRat: BigRat, hostFrame: number): void;
-  getExactProgrammeFrameRat(pfFloat: number): BigRat | undefined;
-  clearExactProgrammeFrames(): void;
-  programmeFrameToRat(frame: number): BigRat;
-  evalTimeMapAtProgrammeFrame(map: PictureTimeMap | undefined, frame: number, fallbackFrame?: number): TimeMapEvalResult | null;
-  controlPosition(controls: Readonly<Record<string, number>> | undefined, name: string, frame: number): ExactTemporalValue | undefined;
-  readControlTimeSec(controls: Readonly<Record<string, number>> | undefined, name: string, frame: number): number;
-  readSourceTimeExact(sourceTimeIndex: number | undefined, programmeFrame: number, fallbackFrame?: number): ExactTemporalValue | null;
-  readSourceTimeSec(sourceTimeIndex: number | undefined, programmeFrame: number, fallbackFrame?: number): number | null;
+  programmeFrameToRat(frame: number): Rational;
+  programmeFrameRatToTimeRat(pfRat: Rational): Rational;
+  evalTimeMapAtInstant(
+    map: PictureTimeMap | undefined,
+    instant: SampleInstant,
+    fallback?: SampleInstant,
+  ): TimeMapEvalResult | null;
+  evalTimeMapAtProgrammeFrameRat(
+    map: PictureTimeMap | undefined,
+    pfRat: Rational,
+    fallbackPfRat?: Rational,
+  ): TimeMapEvalResult | null;
+  controlPosition(
+    controls: Readonly<Record<string, number>> | undefined,
+    name: string,
+    instant: SampleInstant,
+  ): ExactTemporalValue | undefined;
+  readControlTimeRat(
+    controls: Readonly<Record<string, number>> | undefined,
+    name: string,
+    instant: SampleInstant,
+  ): Rational;
+  readControlTimeSec(
+    controls: Readonly<Record<string, number>> | undefined,
+    name: string,
+    instant: SampleInstant,
+  ): number;
+  readSourceTimeExact(
+    sourceTimeIndex: number | undefined,
+    instant: SampleInstant,
+    fallback?: SampleInstant,
+  ): ExactTemporalValue | null;
+  readSourceTimeSec(
+    sourceTimeIndex: number | undefined,
+    instant: SampleInstant,
+    fallback?: SampleInstant,
+  ): number | null;
+  evalTimeMapVelocityAtInstant(
+    map: PictureTimeMap | undefined,
+    instant: SampleInstant,
+  ): number | null;
+  readSourceTimeVelocity(
+    sourceTimeIndex: number | undefined,
+    instant: SampleInstant,
+  ): number | null;
 };
 
 export function createTimeMapEvaluator(deps: TimeMapClockDeps): TimeMapEvaluator {
-  const exactProgrammeFrames = new Map<number, { readonly rat: BigRat; readonly host: number }>();
-  let cachedOriginRef: ExactTemporalValue | null | undefined = undefined;
-  let cachedOriginRat: BigRat = [0n, 1n];
-
-  function registerExactProgrammeFrame(pfFloat: number, pfRat: BigRat, hostFrame: number): void {
-    exactProgrammeFrames.set(pfFloat, { rat: pfRat, host: hostFrame });
-  }
-
-  function getExactProgrammeFrameRat(pfFloat: number): BigRat | undefined {
-    return exactProgrammeFrames.get(pfFloat)?.rat;
-  }
-
-  function clearExactProgrammeFrames(): void {
-    exactProgrammeFrames.clear();
-  }
-
-  function programmeOriginRat(): BigRat {
-    const origin = deps.getOrigin();
-    if (origin !== cachedOriginRef) {
-      cachedOriginRef = origin;
-      cachedOriginRat = origin != null ? exactToRat(origin) : [0n, 1n];
-    }
-    return cachedOriginRat;
-  }
-
-  function programmeFrameToRat(frame: number): BigRat {
-    const registered = exactProgrammeFrames.get(frame);
-    const pfRat = registered !== undefined ? registered.rat : decimalToRat(frame);
+  function programmeFrameRatToTimeRat(pfRat: Rational): Rational {
     const frameRate = deps.getFrameRate();
-    const dtRat: BigRat = [BigInt(frameRate.denominator), BigInt(frameRate.numerator)];
-    const t = ratMul(pfRat, dtRat);
-    const origin = programmeOriginRat();
-    return origin[0] === 0n ? t : ratAdd(origin, t);
+    const dtRat = rational(BigInt(frameRate.denominator), BigInt(frameRate.numerator));
+    return multiplyRational(pfRat, dtRat);
   }
 
-  function evalTimeMapAtProgrammeFrame(
+  function programmeFrameToRat(frame: number): Rational {
+    const pfRat = Number.isInteger(frame) ? rational(BigInt(frame)) : decimalToRational(frame);
+    return programmeFrameRatToTimeRat(pfRat);
+  }
+
+  function evalTimeMapAtProgrammeFrameRat(
     map: PictureTimeMap | undefined,
-    frame: number,
-    fallbackFrame?: number,
+    pfRat: Rational,
+    fallbackPfRat?: Rational,
   ): TimeMapEvalResult | null {
     if (!map) return null;
-    const hit = evalCompiledTimeMap(map, programmeFrameToRat(frame), "after");
+    const hit = evalCompiledTimeMap(map, programmeFrameRatToTimeRat(pfRat), "after");
     if (hit !== null) return hit;
-    const registered = exactProgrammeFrames.get(frame);
-    const fb = fallbackFrame !== undefined
-      ? fallbackFrame
-      : registered !== undefined
-        ? registered.host
-        : (!Number.isInteger(frame) ? Math.round(frame) : undefined);
-    if (fb !== undefined && fb !== frame) {
-      return evalCompiledTimeMap(map, programmeFrameToRat(fb), "after");
+    if (fallbackPfRat !== undefined && compareRational(fallbackPfRat, pfRat) !== 0) {
+      return evalCompiledTimeMap(map, programmeFrameRatToTimeRat(fallbackPfRat), "after");
+    }
+    return null;
+  }
+
+  function evalTimeMapAtInstant(
+    map: PictureTimeMap | undefined,
+    instant: SampleInstant,
+    fallback?: SampleInstant,
+  ): TimeMapEvalResult | null {
+    if (!map) return null;
+    const primaryTimeRat = instant.timeRat;
+    const hit = evalCompiledTimeMap(map, primaryTimeRat, "after");
+    if (hit !== null) return hit;
+    let fallbackTimeRat: Rational | undefined;
+    if (fallback !== undefined) {
+      fallbackTimeRat = fallback.timeRat;
+    } else if (instant.shutterHost !== undefined) {
+      fallbackTimeRat = instant.shutterHost.timeRat;
+    } else if (instant.progFrameRat.denominator !== 1n) {
+      fallbackTimeRat = programmeFrameRatToTimeRat(rational(BigInt(Math.round(instant.progFrame))));
+    }
+    if (fallbackTimeRat !== undefined && compareRational(fallbackTimeRat, primaryTimeRat) !== 0) {
+      return evalCompiledTimeMap(map, fallbackTimeRat, "after");
     }
     return null;
   }
@@ -359,65 +406,93 @@ export function createTimeMapEvaluator(deps: TimeMapClockDeps): TimeMapEvaluator
   function controlPosition(
     controls: Readonly<Record<string, number>> | undefined,
     name: string,
-    frame: number,
+    instant: SampleInstant,
   ): ExactTemporalValue | undefined {
     const index = controls?.[name];
     if (index === undefined) throw new Error("Undeclared Control " + name);
     const map = deps.getTimeMaps()[index];
     if (!map) throw new Error("Undeclared Control " + name);
-    const res = evalTimeMapAtProgrammeFrame(map, frame);
+    const res = evalTimeMapAtInstant(map, instant);
     if (res === null) return undefined;
-    return res.exact !== undefined ? res.exact : ratToExact(res.pos);
+    return res.exact !== undefined ? res.exact : projectRationalToExact(res.pos);
+  }
+
+  function readControlTimeRat(
+    controls: Readonly<Record<string, number>> | undefined,
+    name: string,
+    instant: SampleInstant,
+  ): Rational {
+    const index = controls?.[name];
+    const map = index === undefined ? undefined : deps.getTimeMaps()[index];
+    if (map === undefined) {
+      return instant.timeRat;
+    }
+    const res = evalTimeMapAtInstant(map, instant);
+    return res === null ? ZERO_RATIONAL : res.pos;
   }
 
   function readControlTimeSec(
     controls: Readonly<Record<string, number>> | undefined,
     name: string,
-    frame: number,
+    instant: SampleInstant,
   ): number {
-    const index = controls?.[name];
-    const map = index === undefined ? undefined : deps.getTimeMaps()[index];
-    if (map === undefined) {
-      return ratToSec(programmeFrameToRat(frame));
-    }
-    const res = evalTimeMapAtProgrammeFrame(map, frame);
-    return res === null ? 0 : ratToSec(res.pos);
+    return rationalToNumber(readControlTimeRat(controls, name, instant));
   }
 
   function readSourceTimeExact(
     sourceTimeIndex: number | undefined,
-    programmeFrame: number,
-    fallbackFrame?: number,
+    instant: SampleInstant,
+    fallback?: SampleInstant,
   ): ExactTemporalValue | null {
     if (sourceTimeIndex === undefined) return null;
     const map = deps.getTimeMaps()[sourceTimeIndex];
     if (!map) return null;
-    const res = evalTimeMapAtProgrammeFrame(map, programmeFrame, fallbackFrame);
+    const res = evalTimeMapAtInstant(map, instant, fallback);
     if (res === null) return null;
-    return res.exact !== undefined ? res.exact : ratToExact(res.pos);
+    return res.exact !== undefined ? res.exact : projectRationalToExact(res.pos);
   }
 
   function readSourceTimeSec(
     sourceTimeIndex: number | undefined,
-    programmeFrame: number,
-    fallbackFrame?: number,
+    instant: SampleInstant,
+    fallback?: SampleInstant,
   ): number | null {
     if (sourceTimeIndex === undefined) return null;
     const map = deps.getTimeMaps()[sourceTimeIndex];
     if (!map) return null;
-    const res = evalTimeMapAtProgrammeFrame(map, programmeFrame, fallbackFrame);
-    return res === null ? null : ratToSec(res.pos);
+    const res = evalTimeMapAtInstant(map, instant, fallback);
+    return res === null ? null : rationalToNumber(res.pos);
+  }
+
+  function evalTimeMapVelocityAtInstant(
+    map: PictureTimeMap | undefined,
+    instant: SampleInstant,
+  ): number | null {
+    if (!map) return null;
+    return evalCompiledTimeMapVelocity(map, instant.timeRat, "after");
+  }
+
+  function readSourceTimeVelocity(
+    sourceTimeIndex: number | undefined,
+    instant: SampleInstant,
+  ): number | null {
+    if (sourceTimeIndex === undefined) return null;
+    const map = deps.getTimeMaps()[sourceTimeIndex];
+    if (!map) return null;
+    return evalCompiledTimeMapVelocity(map, instant.timeRat, "after");
   }
 
   return {
-    registerExactProgrammeFrame,
-    getExactProgrammeFrameRat,
-    clearExactProgrammeFrames,
     programmeFrameToRat,
-    evalTimeMapAtProgrammeFrame,
+    programmeFrameRatToTimeRat,
+    evalTimeMapAtInstant,
+    evalTimeMapAtProgrammeFrameRat,
     controlPosition,
+    readControlTimeRat,
     readControlTimeSec,
     readSourceTimeExact,
     readSourceTimeSec,
+    evalTimeMapVelocityAtInstant,
+    readSourceTimeVelocity,
   };
 }

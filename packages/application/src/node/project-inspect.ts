@@ -6,14 +6,14 @@ import {
   inferAudiovisualMediaType,
   isPicturePreviewRate,
   isWaveformPreviewResolution,
+  type MediaInterpretation,
   type PicturePreviewRate,
 } from "@hypit/media";
+import { readProjectMediaAssetReinterpretPatch } from "@hypit/media/asset";
 import {
   ProjectMediaPreviewVersionMismatchError,
-  readProjectMediaAssetReinterpretPatch,
   type ProjectMediaSourcePreviewQuery,
 } from "@hypit/media/asset/service";
-import { classifyProductionAssetFile } from "@hypit/media/asset/service/node";
 import { assertProjectRelativePath, HypitError, isLocalComponentPackage, type ProjectHost } from "@hypit/project";
 import type { NodeProjectHost } from "@hypit/project/node";
 
@@ -176,7 +176,7 @@ export async function inspectProjectAsset(
   requestedPath: string,
 ): Promise<{
   readonly entry: ProjectAssetCatalogEntry;
-  readonly document?: Readonly<Record<string, unknown>>;
+  readonly interpretation?: MediaInterpretation;
   readonly file?: { readonly path: string; readonly address: string; readonly size: number; readonly mediaType: string };
 }> {
   const normalized = requestedPath.replaceAll("\\", "/").replace(/^\.\//u, "");
@@ -190,28 +190,26 @@ export async function inspectProjectAsset(
     throw new Error(`Project asset ${requestedPath} was not found.`);
   }
   if (entry.state === "invalid") return { entry };
-  if (entry.reference.path.endsWith(".media.json")) {
-    const manifestBytes = host.files.read(entry.reference.path).bytes;
-    const document = JSON.parse(new TextDecoder().decode(manifestBytes)) as Readonly<Record<string, unknown>>;
-    const media = document.media as { readonly file?: { readonly path?: string } } | undefined;
-    const mediaFilePath = typeof media?.file?.path === "string" ? media.file.path : "";
+  if (entry.family !== undefined) {
+    let interpretation: MediaInterpretation | undefined;
     let file: { readonly path: string; readonly address: string; readonly size: number; readonly mediaType: string } | undefined;
     try {
       const resolved = await host.assets.resolveMedia(entry.reference);
-      const manifestDir = entry.reference.path.includes("/")
-        ? entry.reference.path.slice(0, entry.reference.path.lastIndexOf("/"))
-        : "";
-      const primaryRelative = manifestDir ? `${manifestDir}/${mediaFilePath}` : mediaFilePath;
+      interpretation = resolved.interpretation;
       file = {
-        path: primaryRelative,
+        path: entry.reference.path,
         address: resolved.resource.address,
         size: resolved.resource.size ?? 0,
         mediaType: resolved.resource.mediaType,
       };
     } catch {
-      // Missing primary file is already represented in entry.state === "missing".
+      interpretation = await host.assets.interpret(entry.reference).catch(() => undefined);
     }
-    return { entry, document, ...(file === undefined ? {} : { file }) };
+    return {
+      entry,
+      ...(interpretation === undefined ? {} : { interpretation }),
+      ...(file === undefined ? {} : { file }),
+    };
   }
   const resolved = await host.assets.resolveAsset(entry.reference).catch(() => undefined);
   return {
@@ -233,12 +231,12 @@ export async function reinterpretProjectAsset(
   rawPatch: unknown,
 ): Promise<{
   readonly entry: ProjectAssetCatalogEntry;
-  readonly document?: Readonly<Record<string, unknown>>;
+  readonly interpretation?: MediaInterpretation;
   readonly file?: { readonly path: string; readonly address: string; readonly size: number; readonly mediaType: string };
 }> {
   const inspected = await inspectProjectAsset(host, requestedPath);
-  if (inspected.entry.state === "invalid" || !inspected.entry.reference.path.endsWith(".media.json")) {
-    throw new Error(`Project asset ${requestedPath} is not a Media Asset (.media.json) that can be reinterpreted.`);
+  if (inspected.entry.state === "invalid" || inspected.entry.family === undefined) {
+    throw new Error(`Project asset ${requestedPath} is not an audiovisual Media Asset that can be reinterpreted.`);
   }
   const patch = readProjectMediaAssetReinterpretPatch(rawPatch);
   const catalog = await host.assets.observe();
@@ -249,7 +247,7 @@ export async function reinterpretProjectAsset(
       asset: { path: inspected.entry.reference.path },
       patch,
     },
-    async () => undefined,
+    { assertUnused: async () => undefined },
   );
   return await inspectProjectAsset(host, inspected.entry.reference.path);
 }
@@ -257,37 +255,51 @@ export async function reinterpretProjectAsset(
 export async function renameProjectAsset(
   host: ProjectHost,
   requestedPath: string,
-  displayName: string,
+  name: string,
+  rewritePaths?: (project: ProjectHost, rewrites: ReadonlyMap<string, string>) => Promise<void>,
 ): Promise<{
   readonly entry: ProjectAssetCatalogEntry;
-  readonly document?: Readonly<Record<string, unknown>>;
+  readonly interpretation?: MediaInterpretation;
   readonly file?: { readonly path: string; readonly address: string; readonly size: number; readonly mediaType: string };
+  readonly rewrites?: Readonly<Record<string, string>>;
 }> {
-  const trimmed = displayName.trim();
+  const trimmed = name.trim();
   if (trimmed.length === 0) {
-    throw new Error("Asset rename requires a non-empty displayName.");
+    throw new Error("Asset rename requires a non-empty name.");
   }
   const inspected = await inspectProjectAsset(host, requestedPath);
-  if (inspected.entry.state === "invalid" || !inspected.entry.reference.path.endsWith(".media.json")) {
-    throw new Error(`Project asset ${requestedPath} is not a Media Asset (.media.json) that can be renamed.`);
+  if (inspected.entry.state === "invalid") {
+    throw new Error(`Project asset ${requestedPath} cannot be renamed while invalid.`);
   }
+  const currentPath = inspected.entry.reference.path;
   const catalog = await host.assets.observe();
-  await host.assets.editAsset(
+  const result = await host.assets.editAsset(
     {
       kind: "asset.rename",
       expectedGeneration: catalog.generation,
-      asset: { path: inspected.entry.reference.path },
-      displayName: trimmed,
+      asset: { path: currentPath },
+      name: trimmed,
     },
-    async () => undefined,
+    {
+      assertUnused: async () => undefined,
+      ...(rewritePaths === undefined ? {} : {
+        rewritePaths: async rewrites => {
+          await rewritePaths(host, rewrites);
+        },
+      }),
+    },
   );
-  return await inspectProjectAsset(host, inspected.entry.reference.path);
+  const nextPath = result.rewrites?.[currentPath] ?? currentPath;
+  return {
+    ...await inspectProjectAsset(host, nextPath),
+    ...(result.rewrites === undefined ? {} : { rewrites: result.rewrites }),
+  };
 }
 
 export async function removeProjectAsset(
   host: ProjectHost,
   requestedPath: string,
-  assertUnused: (project: ProjectHost, asset: { readonly path: string }) => Promise<void>,
+  assertUnused: (project: ProjectHost, assets: readonly { readonly path: string }[]) => Promise<void>,
 ): Promise<{
   readonly removed: string;
   readonly generation: number;
@@ -301,11 +313,13 @@ export async function removeProjectAsset(
       expectedGeneration: catalog.generation,
       asset: { path },
     },
-    async asset => {
-      await assertUnused(host, asset);
+    {
+      assertUnused: async assets => {
+        await assertUnused(host, assets);
+      },
     },
   );
-  return { removed: path, generation: updated.generation };
+  return { removed: path, generation: updated.catalog.generation };
 }
 
 export async function importProjectAssetFile(
@@ -314,54 +328,22 @@ export async function importProjectAssetFile(
     readonly sourcePath: string;
     readonly sourceName?: string;
     readonly target?: string;
-    readonly displayName?: string;
     readonly folder?: string;
-    readonly link?: boolean;
   },
   options?: { readonly signal?: AbortSignal },
 ) {
   const sourcePath = resolve(request.sourcePath);
-  const filePolicy = request.link === true ? "link" as const : "copy" as const;
-  const nameForType = request.sourceName ?? sourcePath;
-  const audiovisualType = classifyProductionAssetFile(nameForType) === undefined
-    ? inferAudiovisualMediaType(nameForType)
-    : undefined;
-  if (audiovisualType !== undefined) {
-    let target: { readonly path: string } | undefined;
-    if (request.target !== undefined) {
-      const cleaned = request.target.replaceAll("\\", "/").replace(/^\.\//u, "").replace(/\/+$/u, "");
-      const prefixed = cleaned.startsWith("assets/") ? cleaned : `assets/${cleaned}`;
-      if (prefixed.endsWith(".media.json")) {
-        target = { path: prefixed };
-      } else {
-        const stem = prefixed.slice(prefixed.lastIndexOf("/") + 1).replace(/\.[^.]+$/u, "");
-        target = { path: `${prefixed}/${stem}.media.json` };
-      }
-    }
-    const adopted = await host.assets.adopt({
-      sourcePath,
-      ...(request.sourceName === undefined ? {} : { sourceName: request.sourceName }),
-      mediaType: audiovisualType,
-      filePolicy,
-      ...(target === undefined ? {} : { target }),
-      ...(request.displayName === undefined ? {} : { displayName: request.displayName }),
-      ...(request.folder === undefined ? {} : { folder: request.folder }),
-    }, options);
-    const entry = adopted.catalog.entries.find(item => item.reference.path === adopted.reference.path);
-    return { reference: adopted.reference, kind: entry?.state !== "invalid" ? entry?.kind : undefined, entry };
-  }
   let target: { readonly path: string } | undefined;
   if (request.target !== undefined) {
     const cleaned = request.target.replaceAll("\\", "/").replace(/^\.\//u, "").replace(/\/+$/u, "");
     target = { path: cleaned.startsWith("assets/") ? cleaned : `assets/${cleaned}` };
   }
-  const adopted = await host.assets.adoptAsset({
+  const adopted = await host.assets.adopt({
     sourcePath,
     ...(request.sourceName === undefined ? {} : { sourceName: request.sourceName }),
-    filePolicy,
     ...(target === undefined ? {} : { target }),
     ...(request.folder === undefined ? {} : { folder: request.folder }),
-  });
+  }, options);
   const entry = adopted.catalog.entries.find(item => item.reference.path === adopted.reference.path);
   return { reference: adopted.reference, kind: entry?.state !== "invalid" ? entry?.kind : undefined, entry };
 }

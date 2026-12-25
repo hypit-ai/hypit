@@ -11,6 +11,8 @@ import type {
 import type { PictureRect } from "../../picture-space.js";
 import type { PictureProgramState, PictureProgramVideoSourceState } from "../../program.js";
 import type { PictureLinearRgbTransfer, PictureDetail, PictureRgbCorrection } from "../../rgb-transfer.js";
+import type { PictureTimeMap } from "../../time-map.js";
+import type { SampleInstant } from "../../temporal-footprint.js";
 import type { PictureTemporalSemantics } from "../../types.js";
 import type { PictureCompositorHandle } from "../display-surface.js";
 import type { TimeMapEvaluator } from "../time-map-eval.js";
@@ -35,6 +37,35 @@ export type VideoSourceLike =
   | OffscreenCanvas
   | ImageBitmap;
 
+export type PlanarYuvFrame = {
+  readonly format:
+    | "I420P10" | "I420P12"
+    | "I422P10" | "I422P12"
+    | "I444P10" | "I444P12"
+    | "P010"
+    | "I420" | "I422" | "I444" | "NV12";
+  readonly bitDepth: 8 | 10 | 12;
+  readonly bitShift: 0 | 6;
+  readonly biplanar: boolean;
+  readonly width: number;
+  readonly height: number;
+  readonly chromaWidth: number;
+  readonly chromaHeight: number;
+  readonly bytesPerSample: 1 | 2;
+  readonly buffer: Uint8Array;
+  readonly planes: readonly { readonly offset: number; readonly stride: number }[];
+};
+
+export type DecodedImage16 = {
+  readonly width: number;
+  readonly height: number;
+  readonly data: Uint16Array;
+};
+
+export type LoadedImageSource =
+  | { readonly kind: "bitmap"; readonly bitmap: ImageBitmap; readonly url: string }
+  | { readonly kind: "rgba16"; readonly image16: DecodedImage16; readonly url: string };
+
 export type CachedVideoFrameHandle = {
   readonly key: string;
   readonly release: () => void;
@@ -43,7 +74,8 @@ export type CachedVideoFrameHandle = {
 export type BakeVideoFrameInput = {
   readonly key: string;
   readonly url: string;
-  readonly source: VideoSourceLike;
+  readonly source: VideoSourceLike | null;
+  readonly planarYuv?: PlanarYuvFrame | null;
   readonly origin: "coded" | "normalized";
   readonly interpretation: PictureProgramVideoSourceState["interpretation"] | undefined;
   readonly packedAlpha: VideoPackedAlpha | undefined;
@@ -53,15 +85,32 @@ export type BakeVideoFrameInput = {
 };
 
 export type VideoFrameSlot = {
+  readonly progFrameKey: string;
+  readonly shutterHostKey: string | null;
+  readonly outputLinear: boolean;
   readonly source: VideoSourceLike | null;
   readonly secondarySource?: VideoSourceLike | null;
+  readonly planarYuv?: PlanarYuvFrame | null;
+  readonly secondaryPlanarYuv?: PlanarYuvFrame | null;
   readonly gpuCacheKey?: string | null;
   readonly secondaryGpuCacheKey?: string | null;
   readonly blendAlpha?: number;
   readonly origin: "coded" | "normalized";
-  readonly interpretation?: PictureProgramVideoSourceState["interpretation"];
+  readonly interpretation: PictureProgramVideoSourceState["interpretation"];
   readonly packedAlpha?: VideoPackedAlpha | undefined;
+  readonly contentToken: string;
+  readonly primaryToken?: string;
+  readonly secondaryToken?: string;
 };
+
+/** Exact canonical slot key isolating ProgrammeFrame rational, linear working space, and shutter host context. */
+export function videoSlotKey(
+  progFrameKey: string,
+  outputLinear: boolean,
+  shutterHostKey: string | null = null,
+): string {
+  return `${progFrameKey}|${outputLinear ? 1 : 0}|${shutterHostKey ?? ""}`;
+}
 
 export type RuntimeVideoEntry = {
   readonly id: string;
@@ -70,19 +119,25 @@ export type RuntimeVideoEntry = {
   readonly streamIndex: number;
   readonly presentationStart: ExactTemporalValue;
   readonly interpretation: PictureProgramVideoSourceState["interpretation"];
-  readonly frames: PictureProgramVideoSourceState["frames"];
-  readonly reconstruction?: "sided" | "nearest" | "frame-blend";
+  readonly usage: PictureProgramVideoSourceState["usage"];
+  readonly sourceTime: PictureTimeMap;
+  readonly sourceFrameRate?: PictureProgramVideoSourceState["sourceFrameRate"];
+  readonly reconstruction?: "sided" | "nearest" | "frame-blend" | "optical-flow";
   readonly packedAlpha?: VideoPackedAlpha | undefined;
-  currentFrameSource: VideoSourceLike | null;
-  currentSecondarySource: VideoSourceLike | null;
-  currentGpuCacheKey: string | null;
-  currentSecondaryGpuCacheKey: string | null;
-  currentBlendAlpha: number;
-  currentFrameOrigin: "coded" | "normalized";
-  activeInterpretation: PictureProgramVideoSourceState["interpretation"] | undefined;
-  activePackedAlpha: VideoPackedAlpha | undefined;
-  frameSources: Map<number, VideoFrameSlot> | null;
+  currentFrameSubframeVarying: boolean;
+  resolvedSlots: Map<string, VideoFrameSlot> | null;
 };
+
+export function lookupVideoFrameSlot(
+  entry: RuntimeVideoEntry,
+  instant: SampleInstant,
+  outputLinear: boolean,
+): VideoFrameSlot | null {
+  const slots = entry.resolvedSlots;
+  if (!slots) return null;
+  const hostKey = instant.shutterHost?.key ?? null;
+  return slots.get(videoSlotKey(instant.key, outputLinear, hostKey)) ?? null;
+}
 
 export type SpriteTransformSpec = {
   readonly tx?: number;
@@ -135,8 +190,11 @@ export type RuntimeVisualEntry = {
   error?: unknown;
   readyPromise?: Promise<void>;
   currentFrame?: number;
+  activeInstant?: SampleInstant | undefined;
   currentInputs?: Map<string, CanvasImageSource> | null;
   lastTimeSec?: number;
+  lastProgFrame?: number;
+  lastFullHistoryValid?: boolean;
   atlas?: () => SpriteAtlasPlan | null;
   draw?: (time: ExactTemporalValue, ctx: CanvasLeafRenderContext) => SpriteDrawResult | null;
   render?: (time: ExactTemporalValue, density: number, ctx: CanvasLeafRenderContext) => boolean | void;
@@ -190,9 +248,12 @@ export type CompositorSurface = {
   readonly height: number;
   readonly mipLevelCount?: number;
   readonly format?: OffscreenSurfaceFormat;
+  readonly storage?: boolean;
   readonly bytes?: number;
   region: PictureRect;
   readonly pooled: boolean;
+  readonly immutable?: boolean;
+  contentToken: string;
   __consumeDag?: () => void;
 };
 
@@ -234,7 +295,13 @@ export type CompositorNodeOverride =
       readonly blur?: number;
       readonly outset?: PictureOutset;
     }
-  | { readonly node: string; readonly kind: "shader"; readonly uniforms?: Readonly<Record<string, PictureUniformValue>> };
+  | {
+      readonly node: string;
+      readonly kind: "shader";
+      readonly uniforms?: Readonly<Record<string, PictureUniformValue>>;
+      readonly outset?: PictureOutset | null;
+      readonly inputMargin?: PictureOutset | null;
+    };
 
 export type CompositorPolicy = {
   readonly motionBlurSamplesCap?: number;
@@ -244,6 +311,7 @@ export type CompositorPolicy = {
 
 export type PackOutputRequest = {
   readonly alpha: "opaque" | "straight";
+  readonly bitDepth: 8 | 16;
   readonly background?: string;
   readonly readbackSlot: 0 | 1;
 };
@@ -280,7 +348,6 @@ export type CompositorRenderStats = {
 };
 
 export type RuntimeCompositorNode = PictureCompositorNode & {
-  __currentFrame?: number;
   readonly opacity?: number;
   readonly stateOverride?: Partial<PictureSpatialEvaluation>;
   readonly transferOverride?: RgbTransferOverride;
@@ -289,17 +356,14 @@ export type RuntimeCompositorNode = PictureCompositorNode & {
 
 export type CompositorHostDeps = {
   readonly getState: () => PictureProgramState;
-  readonly getOutputFrames: () => readonly number[] | null;
   readonly getRgbTransfers: () => readonly RgbTransferEntry[];
   readonly getLutTables: () => LutTableEntry[];
   readonly getVideosById: () => Map<string, RuntimeVideoEntry>;
   readonly getRendersById: () => Map<string, RuntimeVisualEntry>;
-  readonly getImageBitmap: (nodeId: string, node: { readonly url: string; readonly picture?: PictureInterpretation }) => { readonly bitmap: ImageBitmap; readonly url: string } | null;
+  readonly getImageBitmap: (nodeId: string, node: { readonly url: string; readonly picture?: PictureInterpretation }) => LoadedImageSource | null;
   readonly getFontCatalogKey: () => string;
   readonly waitForFrame: <T>(promise: Promise<T>, signal?: AbortSignal) => Promise<T>;
-  readonly programmeFrameAt: (index: number) => number;
-  readonly nearestSlot: (programmeFrame: number) => number;
-  readonly grainFrameAt: (index: number) => number;
+  readonly grainFrameAt: (progFrame: number) => number;
   readonly timeEval: TimeMapEvaluator;
   readonly readTime: (value: ExactTemporalValue) => ExactTemporalValue;
   readonly seconds: (value: ExactTemporalValue) => number;
@@ -321,6 +385,20 @@ export type PictureCompositor = Omit<
   bakeVideoFrameToCache(input: BakeVideoFrameInput): CachedVideoFrameHandle | null;
   releaseCachedVideoFramesForUrl(url: string): void;
   clearVideoFrameCache(): void;
+  getFeedbackPrerollStart(
+    nodeId: string,
+    targetFrame: number,
+    prerollFrames: number,
+    clipOriginFrame: number,
+    policy?: CompositorPolicy | null,
+    outputDensity?: number,
+  ): number;
+  getCanvasLeafPrerollStart(
+    nodeId: string,
+    targetFrame: number,
+    prerollFrames: number,
+    clipOriginFrame: number,
+  ): number;
   clearSurfacePool(releaseCachedAssets?: boolean): void;
   renderFrame(
     frame: number,

@@ -144,7 +144,6 @@ export async function encodeWebCodecsH264Chunk(
       endFrameExclusive: input.endFrameExclusive,
       width: input.width,
       height: input.height,
-      fps,
       frameRate: input.frameRate,
       bitrate,
       gopFrames: input.gopFrames,

@@ -1,5 +1,5 @@
 import type { ExecutionClient, InvocationAddress, Publication } from "@hypit/execution";
-import { isAudiovisualMediaType, mediaFileExtension, normalizeMediaType } from "@hypit/media";
+import { mediaFileExtension, normalizeMediaType } from "@hypit/media";
 import type { ProjectAssetReference } from "@hypit/media/asset";
 import type { ProjectAssetCatalogEntry, ProjectAssetKind } from "@hypit/media/asset/service";
 import { HypitError, type ProjectHost } from "@hypit/project";
@@ -14,9 +14,8 @@ export type AdoptExecutionAssetRequest = {
   readonly resource?: string;
   /** Optional project-relative destination path (`assets/...`) for single-resource adoption, or directory prefix for multi-resource adoption. */
   readonly target?: string;
-  readonly displayName?: string;
+  /** Optional destination subfolder path relative to `assets/` (ignored when `target` is given). */
   readonly folder?: string;
-  readonly folderName?: string | null;
   /** Release the Execution Delivery Spool immediately once all selected resources are adopted (default: `true`). */
   readonly release?: boolean;
 };
@@ -233,22 +232,13 @@ export async function adoptExecutionToProject(
   const normalizedTarget = request.target !== undefined && request.target.trim().length > 0
     ? normalizeTargetPrefix(request.target)
     : undefined;
-  if (normalizedTarget !== undefined && selected.length > 1 && normalizedTarget.endsWith(".media.json")) {
-    throw new HypitError(
-      "invalid-request",
-      "invalid-target",
-      "Multi-resource adoption requires a directory prefix under assets/, not a single .media.json manifest.",
-    );
-  }
 
   const folder = request.folder?.trim() || undefined;
-  const folderName = request.folderName;
-  const baseDisplayName = request.displayName?.trim() || undefined;
 
   const usedStems = new Set<string>();
   const adopted: AdoptedExecutionAssetItem[] = [];
 
-  for (const [index, item] of selected.entries()) {
+  for (const item of selected) {
     signal?.throwIfAborted();
     const extension = mediaFileExtension(item.mediaType);
     if (extension === undefined) {
@@ -263,32 +253,17 @@ export async function adoptExecutionToProject(
     for (let suffix = 2; usedStems.has(stem); suffix += 1) stem = `${baseStem}-${suffix}`;
     usedStems.add(stem);
 
-    const isAv = isAudiovisualMediaType(item.mediaType);
     let target: ProjectAssetReference | undefined;
     if (normalizedTarget !== undefined) {
       if (selected.length === 1) {
-        if (isAv) {
-          if (normalizedTarget.endsWith(".media.json")) {
-            target = { path: normalizedTarget };
-          } else {
-            const leaf = normalizedTarget.slice(normalizedTarget.lastIndexOf("/") + 1).replace(/\.[^.]+$/u, "");
-            target = { path: `${normalizedTarget}/${leaf}.media.json` };
-          }
-        } else {
-          target = normalizedTarget.toLowerCase().endsWith(`.${extension}`)
-            ? { path: normalizedTarget }
-            : { path: `${normalizedTarget}.${extension}` };
-        }
+        target = normalizedTarget.toLowerCase().endsWith(`.${extension}`)
+          ? { path: normalizedTarget }
+          : { path: `${normalizedTarget}.${extension}` };
       } else {
-        target = isAv
-          ? { path: `${normalizedTarget}/${stem}/${stem}.media.json` }
-          : { path: `${normalizedTarget}/${stem}.${extension}` };
+        target = { path: `${normalizedTarget}/${stem}.${extension}` };
       }
     }
 
-    const displayName = baseDisplayName === undefined
-      ? undefined
-      : selected.length === 1 ? baseDisplayName : `${baseDisplayName} (${index + 1})`;
     const sourceName = `${stem}.${extension}`;
 
     const source = await execution.openResource(address, item.output, item.resource);
@@ -299,8 +274,6 @@ export async function adoptExecutionToProject(
         sourceName,
         ...(target === undefined ? {} : { target }),
         ...(folder === undefined ? {} : { folder }),
-        ...(folderName === undefined ? {} : { folderName }),
-        ...(displayName === undefined ? {} : { displayName }),
       }, signal === undefined ? {} : { signal });
       const entry = result.catalog.entries.find(candidate => candidate.reference.path === result.reference.path);
       adopted.push({

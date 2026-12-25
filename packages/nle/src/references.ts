@@ -16,6 +16,7 @@ import {
   flattenNlePictureTracks,
   isNlePictureSpace,
   isNlePictureStack,
+  type NleAssetReference,
   type NleAudioBus,
   type NleAudioBusProcess,
   type NleAudioItem,
@@ -26,6 +27,8 @@ import {
   type NleComposition,
   type NleEffectMask,
   type NleIsolatedPictureStack,
+  type NleMediaReference,
+  type NleParameterRecord,
   type NlePictureCameraItem,
   type NlePictureCameraTrack,
   type NlePictureInput,
@@ -1374,4 +1377,511 @@ export function forEachNlePointProjectionRef(
       });
     }
   });
+}
+
+function collectParameterAssetStrings(
+  value: unknown,
+  label: string,
+  into: { readonly path: string; readonly label: string }[],
+): void {
+  if (typeof value === "string") {
+    const normalized = value.startsWith("./") ? value.slice(2) : value;
+    if (normalized.startsWith("assets/") && normalized.length > "assets/".length) {
+      into.push({ path: normalized, label });
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectParameterAssetStrings(item, label, into);
+    return;
+  }
+  if (value !== null && typeof value === "object") {
+    for (const item of Object.values(value as Record<string, unknown>)) {
+      collectParameterAssetStrings(item, label, into);
+    }
+  }
+}
+
+/** Collect string asset paths (such as `./assets/...` font or `.cube` LUT values) stored inside NLE parameters and parameter records. */
+export function enumerateNleParameterAssetPaths(
+  project: NleProject,
+): readonly { readonly path: string; readonly label: string }[] {
+  const result: { readonly path: string; readonly label: string }[] = [];
+  for (const record of project.parameterRecords ?? []) {
+    collectParameterAssetStrings(record.parameters, `parameter-record:${record.id}`, result);
+  }
+  const visitPictureProcesses = (processes: readonly NlePictureProcess[] | undefined, owner: string): void => {
+    for (const process of processes ?? []) {
+      collectParameterAssetStrings(process.parameters, `${owner}/${process.id}`, result);
+    }
+  };
+  const visitPresentItem = (item: NlePicturePresentItem): void => {
+    if (item.source === "media" && item.reconstruction !== undefined) {
+      collectParameterAssetStrings(item.reconstruction.parameters, item.id, result);
+    } else if (item.source === "component") {
+      collectParameterAssetStrings(item.parameters, item.id, result);
+    }
+    visitPictureProcesses(item.picture.processes, item.id);
+  };
+  const walkLayers = (layers: readonly NlePictureLayer[]): void => {
+    for (const layer of layers) {
+      if (isNlePictureStack(layer)) {
+        if (layer.isolate) visitPictureProcesses(layer.processes, layer.id);
+        walkLayers(layer.tracks);
+        continue;
+      }
+      if (isNlePictureSpace(layer)) {
+        walkLayers(layer.tracks);
+        continue;
+      }
+      for (const item of layer.items) {
+        if (item.kind === "adjust") visitPictureProcesses(item.processes, item.id);
+        else visitPresentItem(item);
+      }
+    }
+  };
+  for (const composition of project.compositions) {
+    walkLayers(composition.picture.tracks);
+    for (const signal of composition.picture.signals ?? []) {
+      for (const item of signal.items) visitPresentItem(item);
+    }
+    for (const transition of composition.picture.transitions) {
+      collectParameterAssetStrings(transition.parameters, transition.id, result);
+    }
+    for (const track of composition.audio.tracks) {
+      for (const process of track.processes ?? []) {
+        collectParameterAssetStrings(process.parameters, `${track.id}/${process.id}`, result);
+      }
+      for (const item of track.items) {
+        for (const process of item.processes ?? []) {
+          collectParameterAssetStrings(process.parameters, `${item.id}/${process.id}`, result);
+        }
+      }
+    }
+    for (const bus of composition.audio.buses) {
+      for (const process of bus.processes ?? []) {
+        collectParameterAssetStrings(process.parameters, `${bus.id}/${process.id}`, result);
+      }
+    }
+  }
+  return result;
+}
+
+function rewriteAssetReference<T extends NleAssetReference | NleMediaReference>(
+  reference: T,
+  rewrites: ReadonlyMap<string, string>,
+): T {
+  const mapped = rewrites.get(reference.path);
+  return mapped === undefined || mapped === reference.path ? reference : { ...reference, path: mapped };
+}
+
+function rewriteAssetMap(
+  assets: Readonly<Record<string, NleAssetReference>> | undefined,
+  rewrites: ReadonlyMap<string, string>,
+): Readonly<Record<string, NleAssetReference>> | undefined {
+  if (assets === undefined) return undefined;
+  let changed = false;
+  const nextEntries = Object.entries(assets).map(([slot, ref]) => {
+    const next = rewriteAssetReference(ref, rewrites);
+    if (next !== ref) changed = true;
+    return [slot, next] as const;
+  });
+  return changed ? Object.fromEntries(nextEntries) : assets;
+}
+
+function rewriteParameterValueAssetStrings(
+  value: unknown,
+  rewrites: ReadonlyMap<string, string>,
+): unknown {
+  if (typeof value === "string") {
+    const direct = rewrites.get(value);
+    if (direct !== undefined) return direct;
+    if (value.startsWith("./")) {
+      const prefixed = rewrites.get(value.slice(2));
+      if (prefixed !== undefined) return `./${prefixed}`;
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    let changed = false;
+    const next = value.map(item => {
+      const rewritten = rewriteParameterValueAssetStrings(item, rewrites);
+      if (rewritten !== item) changed = true;
+      return rewritten;
+    });
+    return changed ? next : value;
+  }
+  if (value !== null && typeof value === "object") {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return value;
+    let changed = false;
+    const nextEntries = Object.entries(value as Record<string, unknown>).map(([key, item]) => {
+      const rewritten = rewriteParameterValueAssetStrings(item, rewrites);
+      if (rewritten !== item) changed = true;
+      return [key, rewritten] as const;
+    });
+    return changed ? Object.fromEntries(nextEntries) : value;
+  }
+  return value;
+}
+
+function rewriteParameterRecordObject(
+  parameters: Readonly<Record<string, unknown>>,
+  rewrites: ReadonlyMap<string, string>,
+): Readonly<Record<string, unknown>> {
+  return rewriteParameterValueAssetStrings(parameters, rewrites) as Readonly<Record<string, unknown>>;
+}
+
+function rewritePictureInputAssets(
+  input: NlePictureInput,
+  rewrites: ReadonlyMap<string, string>,
+): NlePictureInput {
+  if (input.source !== "media") return input;
+  const asset = rewriteAssetReference(input.asset, rewrites);
+  const reconstruction: NlePictureReconstruction | undefined = input.reconstruction === undefined
+    ? undefined
+    : (() => {
+        const parameters = rewriteParameterRecordObject(input.reconstruction.parameters, rewrites);
+        return parameters === input.reconstruction.parameters
+          ? input.reconstruction
+          : { ...input.reconstruction, parameters };
+      })();
+  if (asset === input.asset && reconstruction === input.reconstruction) return input;
+  return {
+    ...input,
+    asset,
+    ...(reconstruction === undefined ? {} : { reconstruction }),
+  };
+}
+
+function rewritePictureInputsAssets(
+  inputs: NlePictureInputs | undefined,
+  rewrites: ReadonlyMap<string, string>,
+): NlePictureInputs | undefined {
+  if (inputs === undefined) return undefined;
+  let changed = false;
+  const entries = Object.entries(inputs).map(([port, input]) => {
+    const next = rewritePictureInputAssets(input, rewrites);
+    if (next !== input) changed = true;
+    return [port, next] as const;
+  });
+  return changed ? Object.fromEntries(entries) : inputs;
+}
+
+function rewriteMaskAssets(
+  mask: NleEffectMask | undefined,
+  rewrites: ReadonlyMap<string, string>,
+): NleEffectMask | undefined {
+  if (mask === undefined || mask.kind !== "picture") return mask;
+  const input = rewritePictureInputAssets(mask.input, rewrites);
+  return input === mask.input ? mask : { ...mask, input };
+}
+
+function rewritePictureProcessAssets(
+  process: NlePictureProcess,
+  rewrites: ReadonlyMap<string, string>,
+): NlePictureProcess {
+  const parameters = rewriteParameterRecordObject(process.parameters, rewrites);
+  const assets = rewriteAssetMap(process.assets, rewrites);
+  const pictureInputs = rewritePictureInputsAssets(process.pictureInputs, rewrites);
+  const mask = rewriteMaskAssets(process.mask, rewrites);
+  if (parameters === process.parameters && assets === process.assets
+    && pictureInputs === process.pictureInputs && mask === process.mask) {
+    return process;
+  }
+  return {
+    ...process,
+    parameters,
+    ...(assets === undefined ? {} : { assets }),
+    ...(pictureInputs === undefined ? {} : { pictureInputs }),
+    ...(mask === undefined ? {} : { mask }),
+  };
+}
+
+function rewritePictureProcessList(
+  processes: readonly NlePictureProcess[] | undefined,
+  rewrites: ReadonlyMap<string, string>,
+): readonly NlePictureProcess[] | undefined {
+  if (processes === undefined) return undefined;
+  let changed = false;
+  const next = processes.map(process => {
+    const rewritten = rewritePictureProcessAssets(process, rewrites);
+    if (rewritten !== process) changed = true;
+    return rewritten;
+  });
+  return changed ? next : processes;
+}
+
+function rewriteAudioProcessList<T extends NleAudioItemProcess | NleAudioTrackProcess | NleAudioBusProcess>(
+  processes: readonly T[] | undefined,
+  rewrites: ReadonlyMap<string, string>,
+): readonly T[] | undefined {
+  if (processes === undefined) return undefined;
+  let changed = false;
+  const next = processes.map(process => {
+    const parameters = rewriteParameterRecordObject(process.parameters, rewrites);
+    const assets = rewriteAssetMap(process.assets, rewrites);
+    if (parameters === process.parameters && assets === process.assets) return process;
+    changed = true;
+    return {
+      ...process,
+      parameters,
+      ...(assets === undefined ? {} : { assets }),
+    };
+  });
+  return changed ? next : processes;
+}
+
+function rewritePictureItemAssets<T extends NlePictureItem>(
+  item: T,
+  rewrites: ReadonlyMap<string, string>,
+): T {
+  if (item.kind === "adjust") {
+    const processes = rewritePictureProcessList(item.processes, rewrites)!;
+    const mask = rewriteMaskAssets(item.mask, rewrites);
+    if (processes === item.processes && mask === item.mask) return item;
+    return {
+      ...item,
+      processes,
+      ...(mask === undefined ? {} : { mask }),
+    };
+  }
+  const processes = rewritePictureProcessList(item.picture.processes, rewrites);
+  const nextPicture = processes === item.picture.processes
+    ? item.picture
+    : { ...item.picture, ...(processes === undefined ? {} : { processes }) };
+  if (item.source === "media") {
+    const asset = rewriteAssetReference(item.asset, rewrites);
+    const reconstruction = item.reconstruction === undefined
+      ? undefined
+      : (() => {
+          const parameters = rewriteParameterRecordObject(item.reconstruction.parameters, rewrites);
+          return parameters === item.reconstruction.parameters
+            ? item.reconstruction
+            : { ...item.reconstruction, parameters };
+        })();
+    if (asset === item.asset && reconstruction === item.reconstruction && nextPicture === item.picture) return item;
+    return {
+      ...item,
+      asset,
+      ...(reconstruction === undefined ? {} : { reconstruction }),
+      picture: nextPicture,
+    };
+  }
+  if (item.source === "component") {
+    const parameters = rewriteParameterRecordObject(item.parameters, rewrites);
+    const assets = rewriteAssetMap(item.assets, rewrites);
+    const pictureInputs = rewritePictureInputsAssets(item.pictureInputs, rewrites);
+    if (parameters === item.parameters && assets === item.assets
+      && pictureInputs === item.pictureInputs && nextPicture === item.picture) {
+      return item;
+    }
+    return {
+      ...item,
+      parameters,
+      ...(assets === undefined ? {} : { assets }),
+      ...(pictureInputs === undefined ? {} : { pictureInputs }),
+      picture: nextPicture,
+    };
+  }
+  return nextPicture === item.picture ? item : { ...item, picture: nextPicture };
+}
+
+function rewritePictureLayerAssets(
+  layer: NlePictureLayer,
+  rewrites: ReadonlyMap<string, string>,
+): NlePictureLayer {
+  if (isNlePictureSpace(layer)) {
+    const mask = rewriteMaskAssets(layer.mask, rewrites);
+    let tracksChanged = false;
+    const tracks = layer.tracks.map(track => {
+      let itemsChanged = false;
+      const items = track.items.map(item => {
+        const next = rewritePictureItemAssets(item, rewrites);
+        if (next !== item) itemsChanged = true;
+        return next;
+      });
+      if (!itemsChanged) return track;
+      tracksChanged = true;
+      return { ...track, items };
+    });
+    if (mask === layer.mask && !tracksChanged) return layer;
+    return { ...layer, ...(mask === undefined ? {} : { mask }), tracks };
+  }
+  if (isNlePictureStack(layer)) {
+    let tracksChanged = false;
+    const tracks = layer.tracks.map(child => {
+      const next = rewritePictureLayerAssets(child, rewrites);
+      if (next !== child) tracksChanged = true;
+      return next;
+    });
+    if (!layer.isolate) {
+      return tracksChanged ? { ...layer, tracks } : layer;
+    }
+    const processes = rewritePictureProcessList(layer.processes, rewrites);
+    const mask = rewriteMaskAssets(layer.mask, rewrites);
+    if (!tracksChanged && processes === layer.processes && mask === layer.mask) return layer;
+    return {
+      ...layer,
+      ...(processes === undefined ? {} : { processes }),
+      ...(mask === undefined ? {} : { mask }),
+      tracks,
+    };
+  }
+  let itemsChanged = false;
+  const items = layer.items.map(item => {
+    const next = rewritePictureItemAssets(item, rewrites);
+    if (next !== item) itemsChanged = true;
+    return next;
+  });
+  return itemsChanged ? { ...layer, items } : layer;
+}
+
+/**
+ * Pure immutable rewrite of every Project Asset path (media clips, asset inputs, picture inputs,
+ * masks, and `./assets/...` font/LUT string parameters) across an entire `NleProject`.
+ */
+export function rewriteNleAssetPaths(
+  project: NleProject,
+  rewrites: ReadonlyMap<string, string>,
+): { readonly project: NleProject; readonly changed: boolean } {
+  if (rewrites.size === 0) return { project, changed: false };
+  let changed = false;
+
+  let parameterRecords = project.parameterRecords;
+  if (parameterRecords !== undefined) {
+    let recordsChanged = false;
+    const nextRecords: NleParameterRecord[] = parameterRecords.map(record => {
+      const parameters = rewriteParameterRecordObject(record.parameters, rewrites);
+      if (parameters === record.parameters) return record;
+      recordsChanged = true;
+      return { ...record, parameters };
+    });
+    if (recordsChanged) {
+      parameterRecords = nextRecords;
+      changed = true;
+    }
+  }
+
+  let compositionsChanged = false;
+  const compositions = project.compositions.map(composition => {
+    let compChanged = false;
+
+    let pictureTracksChanged = false;
+    const pictureTracks = composition.picture.tracks.map(layer => {
+      const next = rewritePictureLayerAssets(layer, rewrites);
+      if (next !== layer) pictureTracksChanged = true;
+      return next;
+    });
+
+    let signals = composition.picture.signals;
+    if (signals !== undefined) {
+      let signalsChanged = false;
+      const nextSignals = signals.map(signal => {
+        let itemsChanged = false;
+        const items = signal.items.map(item => {
+          const next = rewritePictureItemAssets(item, rewrites);
+          if (next !== item) itemsChanged = true;
+          return next;
+        });
+        if (!itemsChanged) return signal;
+        signalsChanged = true;
+        return { ...signal, items };
+      });
+      if (signalsChanged) signals = nextSignals;
+    }
+
+    let transitionsChanged = false;
+    const transitions = composition.picture.transitions.map(transition => {
+      const parameters = rewriteParameterRecordObject(transition.parameters, rewrites);
+      const assets = rewriteAssetMap(transition.assets, rewrites);
+      const pictureInputs = rewritePictureInputsAssets(transition.pictureInputs, rewrites);
+      if (parameters === transition.parameters && assets === transition.assets
+        && pictureInputs === transition.pictureInputs) {
+        return transition;
+      }
+      transitionsChanged = true;
+      return {
+        ...transition,
+        parameters,
+        ...(assets === undefined ? {} : { assets }),
+        ...(pictureInputs === undefined ? {} : { pictureInputs }),
+      };
+    });
+
+    let audioTracksChanged = false;
+    const audioTracks = composition.audio.tracks.map(track => {
+      const processes = rewriteAudioProcessList(track.processes, rewrites);
+      let itemsChanged = false;
+      const items = track.items.map(item => {
+        const itemProcesses = rewriteAudioProcessList(item.processes, rewrites);
+        if (item.source === "media") {
+          const asset = rewriteAssetReference(item.asset, rewrites);
+          if (asset === item.asset && itemProcesses === item.processes) return item;
+          itemsChanged = true;
+          return {
+            ...item,
+            asset,
+            ...(itemProcesses === undefined ? {} : { processes: itemProcesses }),
+          };
+        }
+        if (itemProcesses === item.processes) return item;
+        itemsChanged = true;
+        return {
+          ...item,
+          ...(itemProcesses === undefined ? {} : { processes: itemProcesses }),
+        };
+      });
+      if (processes === track.processes && !itemsChanged) return track;
+      audioTracksChanged = true;
+      return {
+        ...track,
+        ...(processes === undefined ? {} : { processes }),
+        items,
+      };
+    });
+
+    let audioBusesChanged = false;
+    const audioBuses = composition.audio.buses.map(bus => {
+      const processes = rewriteAudioProcessList(bus.processes, rewrites);
+      if (processes === bus.processes) return bus;
+      audioBusesChanged = true;
+      return {
+        ...bus,
+        ...(processes === undefined ? {} : { processes }),
+      };
+    });
+
+    if (pictureTracksChanged || signals !== composition.picture.signals || transitionsChanged
+      || audioTracksChanged || audioBusesChanged) {
+      compChanged = true;
+    }
+    if (!compChanged) return composition;
+    compositionsChanged = true;
+    return {
+      ...composition,
+      picture: {
+        ...composition.picture,
+        tracks: pictureTracks,
+        ...(signals === undefined ? {} : { signals }),
+        transitions,
+      },
+      audio: {
+        ...composition.audio,
+        tracks: audioTracks,
+        buses: audioBuses,
+      },
+    };
+  });
+
+  if (compositionsChanged) changed = true;
+  if (!changed) return { project, changed: false };
+  return {
+    project: {
+      ...project,
+      ...(parameterRecords === undefined ? {} : { parameterRecords }),
+      compositions,
+    },
+    changed: true,
+  };
 }

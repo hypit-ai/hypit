@@ -1,26 +1,39 @@
+import { decimalToRational, rational, rationalToNumber, type Rational } from "@hypit/temporal/algebra";
 import { isOpfsUrl, parseOpfsKey, readOpfsFileRange } from "./opfs-cache.js";
 
 export type WebCodecsVideoSample = {
   readonly decodeIndex: number;
   readonly offset: number;
   readonly size: number;
+  /** Exact 0-based stream-local container DTS ticks in `track.timescale`. */
+  readonly dtsTicks: bigint;
+  /** Exact 0-based stream-local container PTS ticks in `track.timescale`. */
+  readonly ptsTicks: bigint;
+  /** Exact container sample duration ticks in `track.timescale`. */
+  readonly durationTicks: bigint;
   readonly dtsUs: number;
   readonly ptsUs: number;
   readonly durationUs: number;
   readonly isKey: boolean;
   readonly keyIndex: number;
+  /** Zero-based `stsd` sample description entry index (0 for single-stsd or fMP4 tracks). */
+  readonly stsdIndex: number;
 };
 
 export type WebCodecsParsedTrack = {
   readonly url: string;
   readonly fileSize: number;
   readonly fullBuffer: Uint8Array | null;
+  /** Exact container video track timescale (ticks per second). */
+  readonly timescale: bigint;
   config: VideoDecoderConfig;
+  /** Per-`stsd`-entry decoder configs for multi-stsd spliced MP4 containers (length >= 1). */
+  stsdConfigs: VideoDecoderConfig[];
   hardwareAcceleration: HardwareAcceleration;
   /** True once this track has successfully emitted at least one decoded frame. */
   hasDecodedFrame: boolean;
   readonly samples: readonly WebCodecsVideoSample[];
-  /** Sample indices sorted by presentation timestamp (`ptsUs`) ascending. */
+  /** Sample indices sorted by exact presentation timestamp (`ptsTicks`) ascending. */
   readonly presentOrder: readonly number[];
   readonly hasBFrames: boolean;
   /** Exact maximum |presentIndex - decodeIndex| reorder lag derived from container timestamps. */
@@ -91,6 +104,7 @@ type DecoderStream = {
   readonly l1Frames: Map<number, DecodedL1Entry>;
   decoder: VideoDecoder | null;
   decoderGen: number;
+  configuredStsdIndex: number;
   lifecycle: DecoderLifecycle;
   streamStartIndex: number;
   lastFedDecodeIndex: number;
@@ -129,6 +143,12 @@ export type WebCodecsVideoPoolDeps = {
 export type WebCodecsResolvedSample = {
   readonly primaryDecodeIndex: number;
   readonly primaryPtsUs: number;
+  /** Exact 0-based stream-local presentation time in seconds (`ptsTicks / timescale`). */
+  readonly primaryPtsRat: Rational;
+  /** Exact presentation duration to the next sample in microseconds when available (supports VFR shutter centering). */
+  readonly frameDurationUs?: number;
+  /** Exact rational presentation duration to the next sample in seconds when available. */
+  readonly frameDurationRat?: Rational;
   readonly secondaryDecodeIndex?: number;
   readonly secondaryPtsUs?: number;
   readonly blendAlpha?: number;
@@ -136,12 +156,14 @@ export type WebCodecsResolvedSample = {
 
 export type WebCodecsAcquiredFrame = {
   readonly frame: VideoFrame;
-  /** Optional bracketing next VideoFrame for `frame-blend` reconstruction. */
+  /** Optional bracketing next VideoFrame for `frame-blend` / `optical-flow` reconstruction. */
   readonly secondaryFrame?: VideoFrame;
   /** Exact linear interpolation weight in `(0, 1)` from `frame` toward `secondaryFrame`. */
   readonly blendAlpha?: number;
   readonly release: () => void;
 };
+
+export type WebCodecsReconstructionMode = "sided" | "nearest" | "frame-blend" | "optical-flow";
 
 export type WebCodecsVideoPool = {
   readonly supported: boolean;
@@ -149,13 +171,17 @@ export type WebCodecsVideoPool = {
   probe(url: string, signal?: AbortSignal): Promise<boolean>;
   /** Synchronous coded track dimensions when the container has already been parsed. */
   getTrackDimensions(url: string): { readonly width: number; readonly height: number } | null;
+  /** Synchronous typical coded frame duration in seconds when the container has already been parsed. */
+  getTrackFrameDurationSec(url: string): number | null;
+  /** Synchronous exact rational typical coded frame duration in seconds when parsed. */
+  getTrackFrameDurationRat(url: string): Rational | null;
   prefetch(url: string): void;
-  /** Synchronous sample index lookup when the track container has already been parsed. */
+  /** Synchronous exact-rational sample index lookup when the track container has already been parsed. */
   resolveSampleAtTime(
     url: string,
-    targetSeconds: number,
+    targetTime: Rational | number,
     side: "before" | "after",
-    reconstruction: "sided" | "nearest" | "frame-blend",
+    reconstruction: WebCodecsReconstructionMode,
   ): WebCodecsResolvedSample | null;
   decodeAtDecodeIndex(
     url: string,
@@ -167,9 +193,9 @@ export type WebCodecsVideoPool = {
   ): Promise<WebCodecsAcquiredFrame | null>;
   decodeAtTime(
     url: string,
-    targetSeconds: number,
+    targetTime: Rational | number,
     side: "before" | "after",
-    reconstruction: "sided" | "nearest" | "frame-blend",
+    reconstruction: WebCodecsReconstructionMode,
     signal?: AbortSignal,
     streamKey?: string,
     mode?: WebCodecsDecodeMode,
@@ -250,8 +276,20 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     return view.getUint32(offset) * 4294967296 + view.getUint32(offset + 4);
   }
 
-  function readInt64(view: DataView, offset: number): number {
-    return view.getInt32(offset) * 4294967296 + view.getUint32(offset + 4);
+  function readBigUint64(view: DataView, offset: number): bigint {
+    return (BigInt(view.getUint32(offset)) << 32n) | BigInt(view.getUint32(offset + 4));
+  }
+
+  function readBigInt64(view: DataView, offset: number): bigint {
+    return (BigInt(view.getInt32(offset)) << 32n) | BigInt(view.getUint32(offset + 4));
+  }
+
+  function ticksToUs(ticks: bigint, timescale: bigint): number {
+    const scaled = ticks * 1_000_000n;
+    const rounded = scaled >= 0n
+      ? (scaled * 2n + timescale) / (timescale * 2n)
+      : -((-scaled * 2n + timescale) / (timescale * 2n));
+    return Number(rounded);
   }
 
   function iterBoxes(
@@ -325,18 +363,28 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     return `av01.${seqProfile}.${String(seqLevelIdx0).padStart(2, "0")}${tier}.${String(bitDepth).padStart(2, "0")}`;
   }
 
+  function splitTrackUrl(trackUrl: string): { readonly fetchUrl: string; readonly streamIndex?: number } {
+    const marker = "#hypit-stream=";
+    const idx = trackUrl.indexOf(marker);
+    if (idx < 0) return { fetchUrl: trackUrl };
+    const parsed = Number(trackUrl.slice(idx + marker.length));
+    const fetchUrl = trackUrl.slice(0, idx);
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? { fetchUrl, streamIndex: parsed } : { fetchUrl };
+  }
+
   async function fetchRange(
     url: string,
     start: number,
     endInclusive: number,
     signal?: AbortSignal,
   ): Promise<{ bytes: Uint8Array; totalSize: number; isFull: boolean }> {
-    if (isOpfsUrl(url)) {
+    const fetchUrl = splitTrackUrl(url).fetchUrl;
+    if (isOpfsUrl(fetchUrl)) {
       signal?.throwIfAborted();
-      const key = parseOpfsKey(url);
+      const key = parseOpfsKey(fetchUrl);
       const hit = await readOpfsFileRange(key, start, endInclusive + 1);
       if (hit === null) {
-        throw new Error(`OPFS cached media not found for ${url}.`);
+        throw new Error(`OPFS cached media not found for ${fetchUrl}.`);
       }
       signal?.throwIfAborted();
       return {
@@ -345,7 +393,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         isFull: start === 0 && hit.bytes.byteLength === hit.totalSize,
       };
     }
-    const res = await fetch(url, {
+    const res = await fetch(fetchUrl, {
       headers: { Range: `bytes=${start}-${endInclusive}` },
       ...(signal === undefined ? {} : { signal }),
     });
@@ -354,7 +402,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       return { bytes, totalSize: bytes.byteLength, isFull: true };
     }
     if (res.status !== 206) {
-      throw new Error(`Range fetch failed (${res.status}) for ${url}.`);
+      throw new Error(`Range fetch failed (${res.status}) for ${fetchUrl}.`);
     }
     const contentRange = res.headers.get("content-range") ?? "";
     const match = /\/(\d+)$/u.exec(contentRange);
@@ -437,9 +485,9 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
   type RawFragmentSample = {
     readonly offset: number;
     readonly size: number;
-    readonly rawDts: number;
-    readonly rawPts: number;
-    readonly dur: number;
+    readonly rawDts: bigint;
+    readonly rawPts: bigint;
+    readonly dur: bigint;
     readonly isKey: boolean;
   };
 
@@ -453,7 +501,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     readonly signal?: AbortSignal;
   }): Promise<RawFragmentSample[]> {
     const rawSamples: RawFragmentSample[] = [];
-    let dtsCursor = 0;
+    let dtsCursor = 0n;
 
     const parseMoof = (moofOffset: number, moofBytes: Uint8Array): void => {
       const view = new DataView(moofBytes.buffer, moofBytes.byteOffset, moofBytes.byteLength);
@@ -465,7 +513,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         let defaultSize = input.trex?.defaultSize ?? 0;
         let defaultFlags = input.trex?.defaultFlags ?? 0;
         let hasTfdt = false;
-        let tfdtTime = 0;
+        let tfdtTime = 0n;
         const truns: { readonly start: number; readonly end: number }[] = [];
 
         iterBoxes(view, a, b, (tt, ta, tb) => {
@@ -493,10 +541,10 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           } else if (tt === "tfdt" && ta + 8 <= tb) {
             const ver = view.getUint8(ta);
             if (ver === 1 && ta + 12 <= tb) {
-              tfdtTime = readUint64(view, ta + 4);
+              tfdtTime = readBigUint64(view, ta + 4);
               hasTfdt = true;
             } else {
-              tfdtTime = view.getUint32(ta + 4);
+              tfdtTime = BigInt(view.getUint32(ta + 4));
               hasTfdt = true;
             }
           } else if (tt === "trun" && ta + 8 <= tb) {
@@ -538,17 +586,18 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
             const nonSync = (sFlags >>> 16) & 1;
             const dependsOn = (sFlags >>> 24) & 3;
             const isKey = rawSamples.length === 0 || (nonSync === 0 && dependsOn !== 1);
+            const durTicks = BigInt(dur > 0 ? dur : 3000);
             if (size > 0 && sampleOffset >= 0 && sampleOffset + size <= input.fileSize) {
               rawSamples.push({
                 offset: sampleOffset,
                 size,
                 rawDts: dtsCursor,
-                rawPts: dtsCursor + cto,
-                dur: dur > 0 ? dur : 3000,
+                rawPts: dtsCursor + BigInt(cto),
+                dur: durTicks,
                 isKey,
               });
             }
-            dtsCursor += dur > 0 ? dur : 3000;
+            dtsCursor += durTicks;
             sampleOffset += size;
           }
           nextSampleOffset = sampleOffset;
@@ -625,13 +674,9 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
 
     const bytes = loaded.moovBytes;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    let movieTimescale = 1000;
     const trexByTrackId = new Map<number, TrexDefaults>();
     iterBoxes(view, 0, bytes.byteLength, (type, a, b) => {
-      if (type === "mvhd" && a + 16 <= b) {
-        const ver = view.getUint8(a);
-        movieTimescale = ver === 1 ? (a + 24 <= b ? view.getUint32(a + 20) : 1000) : view.getUint32(a + 12);
-      } else if (type === "mvex") {
+      if (type === "mvex") {
         iterBoxes(view, a, b, (mt, ma, mb) => {
           if (mt === "trex" && ma + 24 <= mb) {
             const trackId = view.getUint32(ma + 4);
@@ -646,7 +691,9 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     });
 
     type ParsedCandidate = {
+      readonly timescale: bigint;
       readonly config: VideoDecoderConfig;
+      readonly stsdConfigs: readonly VideoDecoderConfig[];
       readonly samples: WebCodecsVideoSample[];
       readonly presentOrder: number[];
       readonly hasBFrames: boolean;
@@ -662,8 +709,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       readonly codedWidth: number;
       readonly codedHeight: number;
       readonly colorSpace: VideoColorSpaceInit | null;
-      readonly elstMediaTime: number | null;
-      readonly elstEmptyShiftMovieTicks: number;
+      readonly elstMediaTime: bigint | null;
     };
 
     const parseColrBox = (ca: number, cb: number): VideoColorSpaceInit | null => {
@@ -707,26 +753,31 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       };
     };
 
-    let candidate: ParsedCandidate | null = null;
-    let fragmentedHeader: FragmentedTrackHeader | null = null;
+    const { streamIndex: preferredStreamIndex } = splitTrackUrl(url);
+    let firstCandidate: ParsedCandidate | null = null;
+    let matchedCandidate: ParsedCandidate | null = null;
+    let firstFragmentedHeader: FragmentedTrackHeader | null = null;
+    let matchedFragmentedHeader: FragmentedTrackHeader | null = null;
 
-    const parseTrak = (tStart: number, tEnd: number): void => {
+    const parseTrak = (tStart: number, tEnd: number, trakOrdinal: number): void => {
       let trackId = 0;
       let timescale = 90_000;
       let isVideo = false;
-      let codec: string | null = null;
-      let description: Uint8Array | null = null;
-      let codedWidth = 0;
-      let codedHeight = 0;
-      let colorSpace: VideoColorSpaceInit | null = null;
-      let elstMediaTime: number | null = null;
-      let elstEmptyShiftMovieTicks = 0;
+      type ParsedStsdEntry = {
+        readonly codec: string;
+        readonly description: Uint8Array | null;
+        readonly codedWidth: number;
+        readonly codedHeight: number;
+        readonly colorSpace: VideoColorSpaceInit | null;
+      };
+      const stsdEntries: ParsedStsdEntry[] = [];
+      let elstMediaTime: bigint | null = null;
 
       const stts: { count: number; delta: number }[] = [];
       const ctts: { count: number; offset: number }[] = [];
       let cttsVersion = 0;
       const stsz: number[] = [];
-      const stsc: { firstChunk: number; samplesPerChunk: number }[] = [];
+      const stsc: { firstChunk: number; samplesPerChunk: number; sampleDescriptionIndex: number }[] = [];
       const chunkOffsets: number[] = [];
       const syncSamples = new Set<number>();
       let uniformSize = 0;
@@ -739,69 +790,82 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
             const count = view.getUint32(a + 4);
             if (count >= 1) {
               iterBoxes(view, a + 8, b, (eType, ea, eb) => {
-                if (codec !== null) return;
+                let entryCodec: string | null = null;
+                let entryDesc: Uint8Array | null = null;
+                let entryW = 0;
+                let entryH = 0;
+                let entryColor: VideoColorSpaceInit | null = null;
                 if (eType === "avc1" || eType === "avc3") {
                   if (ea + 28 <= eb) {
-                    codedWidth = view.getUint16(ea + 24);
-                    codedHeight = view.getUint16(ea + 26);
+                    entryW = view.getUint16(ea + 24);
+                    entryH = view.getUint16(ea + 26);
                   }
                   if (ea + 78 < eb) {
                     iterBoxes(view, ea + 78, eb, (cType, ca, cb) => {
                       if (cType === "avcC" && ca + 4 <= cb) {
                         const desc = bytes.slice(ca, cb);
-                        description = desc;
-                        codec = `avc1.${hex2(desc[1] ?? 0)}${hex2(desc[2] ?? 0)}${hex2(desc[3] ?? 0)}`;
-                      } else if (cType === "colr" && colorSpace === null) {
-                        colorSpace = parseColrBox(ca, cb);
+                        entryDesc = desc;
+                        entryCodec = `avc1.${hex2(desc[1] ?? 0)}${hex2(desc[2] ?? 0)}${hex2(desc[3] ?? 0)}`;
+                      } else if (cType === "colr" && entryColor === null) {
+                        entryColor = parseColrBox(ca, cb);
                       }
                     });
                   }
                 } else if (eType === "hvc1" || eType === "hev1") {
                   if (ea + 28 <= eb) {
-                    codedWidth = view.getUint16(ea + 24);
-                    codedHeight = view.getUint16(ea + 26);
+                    entryW = view.getUint16(ea + 24);
+                    entryH = view.getUint16(ea + 26);
                   }
                   if (ea + 78 < eb) {
                     iterBoxes(view, ea + 78, eb, (cType, ca, cb) => {
                       if (cType === "hvcC" && ca + 13 <= cb) {
                         const desc = bytes.slice(ca, cb);
-                        description = desc;
-                        codec = parseHevcCodecString(eType, desc);
-                      } else if (cType === "colr" && colorSpace === null) {
-                        colorSpace = parseColrBox(ca, cb);
+                        entryDesc = desc;
+                        entryCodec = parseHevcCodecString(eType, desc);
+                      } else if (cType === "colr" && entryColor === null) {
+                        entryColor = parseColrBox(ca, cb);
                       }
                     });
                   }
                 } else if (eType === "vp09") {
                   if (ea + 28 <= eb) {
-                    codedWidth = view.getUint16(ea + 24);
-                    codedHeight = view.getUint16(ea + 26);
+                    entryW = view.getUint16(ea + 24);
+                    entryH = view.getUint16(ea + 26);
                   }
                   if (ea + 78 < eb) {
                     iterBoxes(view, ea + 78, eb, (cType, ca, cb) => {
                       if (cType === "vpcC" && ca + 8 <= cb) {
                         const desc = bytes.slice(ca, cb);
-                        codec = parseVp9CodecString(desc);
-                      } else if (cType === "colr" && colorSpace === null) {
-                        colorSpace = parseColrBox(ca, cb);
+                        entryCodec = parseVp9CodecString(desc);
+                      } else if (cType === "colr" && entryColor === null) {
+                        entryColor = parseColrBox(ca, cb);
                       }
                     });
                   }
                 } else if (eType === "av01") {
                   if (ea + 28 <= eb) {
-                    codedWidth = view.getUint16(ea + 24);
-                    codedHeight = view.getUint16(ea + 26);
+                    entryW = view.getUint16(ea + 24);
+                    entryH = view.getUint16(ea + 26);
                   }
                   if (ea + 78 < eb) {
                     iterBoxes(view, ea + 78, eb, (cType, ca, cb) => {
                       if (cType === "av1C" && ca + 4 <= cb) {
                         const desc = bytes.slice(ca, cb);
-                        codec = parseAv1CodecString(desc);
-                      } else if (cType === "colr" && colorSpace === null) {
-                        colorSpace = parseColrBox(ca, cb);
+                        entryCodec = parseAv1CodecString(desc);
+                      } else if (cType === "colr" && entryColor === null) {
+                        entryColor = parseColrBox(ca, cb);
                       }
                     });
                   }
+                }
+                if (entryCodec !== null) {
+                  stsdEntries.push({
+                    codec: entryCodec,
+                    description: entryDesc,
+                    codedWidth: entryW,
+                    codedHeight: entryH,
+                    colorSpace: entryColor,
+                  });
                 }
               });
             }
@@ -834,6 +898,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
               stsc.push({
                 firstChunk: view.getUint32(a + 8 + i * 12),
                 samplesPerChunk: view.getUint32(a + 12 + i * 12),
+                sampleDescriptionIndex: view.getUint32(a + 16 + i * 12),
               });
             }
           } else if (type === "stco" && a + 8 <= b) {
@@ -863,12 +928,14 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           const count = view.getUint32(a + 4);
           let pos = a + 8;
           for (let i = 0; i < count; i++) {
-            const segDur = ver === 1 ? (pos + 20 <= b ? readUint64(view, pos) : 0) : (pos + 12 <= b ? view.getUint32(pos) : 0);
-            const mediaTime = ver === 1 ? (pos + 20 <= b ? readInt64(view, pos + 8) : -1) : (pos + 12 <= b ? view.getInt32(pos + 4) : -1);
+            const mediaTime = ver === 1
+              ? (pos + 20 <= b ? readBigInt64(view, pos + 8) : -1n)
+              : (pos + 12 <= b ? BigInt(view.getInt32(pos + 4)) : -1n);
             pos += ver === 1 ? 20 : 12;
-            if (mediaTime < 0) {
-              if (elstMediaTime === null) elstEmptyShiftMovieTicks += segDur;
-            } else if (elstMediaTime === null) {
+            // Empty edits (`media_time === -1`) are already stripped by MediaInterpretation.picture.map
+            // into 0-based stream-local `sourceTime`; anchor stream-local ticks strictly at the first
+            // presented `media_time >= 0` so `sourceTime = 0` always hits the first presented frame.
+            if (mediaTime >= 0n && elstMediaTime === null) {
               elstMediaTime = mediaTime;
             }
           }
@@ -898,21 +965,25 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           parseEdts(a, b);
         }
       });
-      if (!isVideo || !codec) return;
+      if (!isVideo || stsdEntries.length === 0) return;
+      const firstStsd = stsdEntries[0]!;
 
       if (sampleCount <= 0 || chunkOffsets.length === 0) {
-        if (fragmentedHeader === null && trackId > 0) {
-          fragmentedHeader = {
+        if (trackId > 0) {
+          const hdr: FragmentedTrackHeader = {
             trackId,
             timescale,
-            codec,
-            description,
-            codedWidth,
-            codedHeight,
-            colorSpace,
+            codec: firstStsd.codec,
+            description: firstStsd.description,
+            codedWidth: firstStsd.codedWidth,
+            codedHeight: firstStsd.codedHeight,
+            colorSpace: firstStsd.colorSpace,
             elstMediaTime,
-            elstEmptyShiftMovieTicks,
           };
+          if (firstFragmentedHeader === null) firstFragmentedHeader = hdr;
+          if (preferredStreamIndex !== undefined && trakOrdinal === preferredStreamIndex) {
+            matchedFragmentedHeader = hdr;
+          }
         }
         return;
       }
@@ -928,56 +999,63 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         }
       }
 
-      const rawPts: number[] = new Array(sampleCount);
-      const rawDts: number[] = new Array(sampleCount);
-      let dtsCursor = 0;
-      let minRawPts = Infinity;
+      const rawPts: bigint[] = new Array(sampleCount);
+      const rawDts: bigint[] = new Array(sampleCount);
+      let dtsCursor = 0n;
+      let minRawPts: bigint | null = null;
       for (let i = 0; i < sampleCount; i++) {
-        const dur = durations[i] ?? (durations[durations.length - 1] ?? 3000);
-        const cto = compOffsets[i] ?? 0;
+        const dur = BigInt(durations[i] ?? (durations[durations.length - 1] ?? 3000));
+        const cto = BigInt(compOffsets[i] ?? 0);
         rawDts[i] = dtsCursor;
         const pts = dtsCursor + cto;
         rawPts[i] = pts;
-        if (pts < minRawPts) minRawPts = pts;
+        if (minRawPts === null || pts < minRawPts) minRawPts = pts;
         dtsCursor += dur;
       }
 
-      const safeTimescale = Math.max(1, timescale);
-      const elstShiftTicks = elstMediaTime !== null
-        ? elstMediaTime - Math.round((elstEmptyShiftMovieTicks * safeTimescale) / Math.max(1, movieTimescale))
-        : (Number.isFinite(minRawPts) ? minRawPts : 0);
+      const safeTimescale = BigInt(Math.max(1, timescale));
+      const basePtsTicks = elstMediaTime !== null ? elstMediaTime : (minRawPts ?? 0n);
 
       const samples: WebCodecsVideoSample[] = [];
       let sampleIdx = 0;
       let stscIdx = 0;
       let currentKeyIdx = 0;
       let hasBFrames = false;
-      let prevPtsUs = -Infinity;
+      let prevPtsTicks: bigint | null = null;
 
       for (let chunkIdx = 0; chunkIdx < chunkOffsets.length && sampleIdx < sampleCount; chunkIdx++) {
         const chunkNum = chunkIdx + 1;
         while (stscIdx + 1 < stsc.length && (stsc[stscIdx + 1]?.firstChunk ?? Infinity) <= chunkNum) stscIdx++;
-        const perChunk = stsc[stscIdx]?.samplesPerChunk ?? 1;
+        const stscEntry = stsc[stscIdx];
+        const perChunk = stscEntry?.samplesPerChunk ?? 1;
+        const rawStsdIdx = (stscEntry?.sampleDescriptionIndex ?? 1) - 1;
+        const stsdIndex = rawStsdIdx >= 0 && rawStsdIdx < stsdEntries.length ? rawStsdIdx : 0;
         let offset = chunkOffsets[chunkIdx] ?? 0;
         for (let j = 0; j < perChunk && sampleIdx < sampleCount; j++) {
           const size = uniformSize > 0 ? uniformSize : (stsz[sampleIdx] ?? 0);
-          const dur = durations[sampleIdx] ?? (durations[durations.length - 1] ?? 3000);
+          const durTicks = BigInt(durations[sampleIdx] ?? (durations[durations.length - 1] ?? 3000));
           const isKey = !hasStss || syncSamples.has(sampleIdx);
           if (isKey) currentKeyIdx = sampleIdx;
-          const dtsUs = Math.round(((rawDts[sampleIdx]! - elstShiftTicks) * 1e6) / safeTimescale);
-          const ptsUs = Math.round(((rawPts[sampleIdx]! - elstShiftTicks) * 1e6) / safeTimescale);
-          const durationUs = Math.max(1, Math.round((dur * 1e6) / safeTimescale));
-          if (ptsUs < prevPtsUs) hasBFrames = true;
-          prevPtsUs = ptsUs;
+          const dtsTicks = rawDts[sampleIdx]! - basePtsTicks;
+          const ptsTicks = rawPts[sampleIdx]! - basePtsTicks;
+          const dtsUs = ticksToUs(dtsTicks, safeTimescale);
+          const ptsUs = ticksToUs(ptsTicks, safeTimescale);
+          const durationUs = Math.max(1, ticksToUs(durTicks, safeTimescale));
+          if (prevPtsTicks !== null && ptsTicks < prevPtsTicks) hasBFrames = true;
+          prevPtsTicks = ptsTicks;
           samples.push({
             decodeIndex: sampleIdx,
             offset,
             size,
+            dtsTicks,
+            ptsTicks,
+            durationTicks: durTicks,
             dtsUs,
             ptsUs,
             durationUs,
             isKey,
             keyIndex: currentKeyIdx,
+            stsdIndex,
           });
           offset += size;
           sampleIdx++;
@@ -985,28 +1063,52 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       }
 
       if (samples.length === 0) return;
-      const presentOrder = samples.map((_, idx) => idx);
+      let presentOrder = samples.map((_, idx) => idx);
       if (hasBFrames) {
-        presentOrder.sort((a, b) => samples[a]!.ptsUs - samples[b]!.ptsUs || a - b);
+        presentOrder.sort((a, b) => {
+          const pa = samples[a]!.ptsTicks;
+          const pb = samples[b]!.ptsTicks;
+          return pa < pb ? -1 : pa > pb ? 1 : a - b;
+        });
       }
+      // Compute true bitstream reorder depth BEFORE stripping pre-roll frames via `elst`,
+      // otherwise `Math.abs(presentOrder[p] - p)` inflates by the stripped pre-roll count.
       const reorderDepth = hasBFrames ? computeReorderDepth(presentOrder) : 0;
+      if (elstMediaTime !== null) {
+        const presented = presentOrder.filter(idx => samples[idx]!.ptsTicks >= 0n);
+        if (presented.length > 0) presentOrder = presented;
+      }
       const firstPts = samples[presentOrder[0]!]!.ptsUs;
       const lastSample = samples[presentOrder[presentOrder.length - 1]!]!;
       const durationUs = Math.max(1, (lastSample.ptsUs - firstPts) + lastSample.durationUs);
-      const baseConfig: VideoDecoderConfig = {
-        codec,
-        ...(description !== null ? { description } : {}),
-        ...(codedWidth > 0 ? { codedWidth } : {}),
-        ...(codedHeight > 0 ? { codedHeight } : {}),
-        ...(colorSpace !== null ? { colorSpace } : {}),
+      const stsdConfigs: VideoDecoderConfig[] = stsdEntries.map(entry => ({
+        codec: entry.codec,
+        ...(entry.description !== null ? { description: entry.description } : {}),
+        ...(entry.codedWidth > 0 ? { codedWidth: entry.codedWidth } : {}),
+        ...(entry.codedHeight > 0 ? { codedHeight: entry.codedHeight } : {}),
+        ...(entry.colorSpace !== null ? { colorSpace: entry.colorSpace } : {}),
         optimizeForLatency: !hasBFrames,
-      };
-      candidate = { config: baseConfig, samples, presentOrder, hasBFrames, reorderDepth, durationUs };
+      }));
+      const baseConfig = stsdConfigs[0]!;
+      const parsed: ParsedCandidate = { timescale: safeTimescale, config: baseConfig, stsdConfigs, samples, presentOrder, hasBFrames, reorderDepth, durationUs };
+      if (firstCandidate === null) firstCandidate = parsed;
+      if (preferredStreamIndex !== undefined && trakOrdinal === preferredStreamIndex) {
+        matchedCandidate = parsed;
+      }
     };
 
+    let trakOrdinal = 0;
     iterBoxes(view, 0, bytes.byteLength, (type, a, b) => {
-      if (type === "trak" && candidate === null) parseTrak(a, b);
+      if (type === "trak") {
+        const idx = trakOrdinal++;
+        if (matchedCandidate !== null) return;
+        if (preferredStreamIndex === undefined && firstCandidate !== null) return;
+        parseTrak(a, b, idx);
+      }
     });
+
+    let candidate: ParsedCandidate | null = matchedCandidate ?? firstCandidate;
+    const fragmentedHeader: FragmentedTrackHeader | null = matchedFragmentedHeader ?? firstFragmentedHeader;
 
     // Native fragmented MP4 (fMP4 / DASH / MSE) fallback when `moov/stbl` carries 0 samples.
     if (candidate === null && fragmentedHeader !== null) {
@@ -1021,43 +1123,55 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         ...(signal === undefined ? {} : { signal }),
       });
       if (rawFrag.length > 0) {
-        let minRawPts = Infinity;
+        let minRawPts: bigint | null = null;
         for (const s of rawFrag) {
-          if (s.rawPts < minRawPts) minRawPts = s.rawPts;
+          if (minRawPts === null || s.rawPts < minRawPts) minRawPts = s.rawPts;
         }
-        const safeTimescale = Math.max(1, hdr.timescale);
-        const elstShiftTicks = hdr.elstMediaTime !== null
-          ? hdr.elstMediaTime - Math.round((hdr.elstEmptyShiftMovieTicks * safeTimescale) / Math.max(1, movieTimescale))
-          : (Number.isFinite(minRawPts) ? minRawPts : 0);
+        const safeTimescale = BigInt(Math.max(1, hdr.timescale));
+        const basePtsTicks = hdr.elstMediaTime !== null ? hdr.elstMediaTime : (minRawPts ?? 0n);
 
         const samples: WebCodecsVideoSample[] = [];
         let currentKeyIdx = 0;
         let hasBFrames = false;
-        let prevPtsUs = -Infinity;
+        let prevPtsTicks: bigint | null = null;
         for (let i = 0; i < rawFrag.length; i++) {
           const s = rawFrag[i]!;
           if (s.isKey) currentKeyIdx = i;
-          const dtsUs = Math.round(((s.rawDts - elstShiftTicks) * 1e6) / safeTimescale);
-          const ptsUs = Math.round(((s.rawPts - elstShiftTicks) * 1e6) / safeTimescale);
-          const durationUs = Math.max(1, Math.round((s.dur * 1e6) / safeTimescale));
-          if (ptsUs < prevPtsUs) hasBFrames = true;
-          prevPtsUs = ptsUs;
+          const dtsTicks = s.rawDts - basePtsTicks;
+          const ptsTicks = s.rawPts - basePtsTicks;
+          const dtsUs = ticksToUs(dtsTicks, safeTimescale);
+          const ptsUs = ticksToUs(ptsTicks, safeTimescale);
+          const durationUs = Math.max(1, ticksToUs(s.dur, safeTimescale));
+          if (prevPtsTicks !== null && ptsTicks < prevPtsTicks) hasBFrames = true;
+          prevPtsTicks = ptsTicks;
           samples.push({
             decodeIndex: i,
             offset: s.offset,
             size: s.size,
+            dtsTicks,
+            ptsTicks,
+            durationTicks: s.dur,
             dtsUs,
             ptsUs,
             durationUs,
             isKey: s.isKey,
             keyIndex: currentKeyIdx,
+            stsdIndex: 0,
           });
         }
-        const presentOrder = samples.map((_, idx) => idx);
+        let presentOrder = samples.map((_, idx) => idx);
         if (hasBFrames) {
-          presentOrder.sort((a, b) => samples[a]!.ptsUs - samples[b]!.ptsUs || a - b);
+          presentOrder.sort((a, b) => {
+            const pa = samples[a]!.ptsTicks;
+            const pb = samples[b]!.ptsTicks;
+            return pa < pb ? -1 : pa > pb ? 1 : a - b;
+          });
         }
         const reorderDepth = hasBFrames ? computeReorderDepth(presentOrder) : 0;
+        if (hdr.elstMediaTime !== null) {
+          const presented = presentOrder.filter(idx => samples[idx]!.ptsTicks >= 0n);
+          if (presented.length > 0) presentOrder = presented;
+        }
         const firstPts = samples[presentOrder[0]!]!.ptsUs;
         const lastSample = samples[presentOrder[presentOrder.length - 1]!]!;
         const durationUs = Math.max(1, (lastSample.ptsUs - firstPts) + lastSample.durationUs);
@@ -1069,14 +1183,25 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           ...(hdr.colorSpace !== null ? { colorSpace: hdr.colorSpace } : {}),
           optimizeForLatency: !hasBFrames,
         };
-        candidate = { config: baseConfig, samples, presentOrder, hasBFrames, reorderDepth, durationUs };
+        candidate = { timescale: safeTimescale, config: baseConfig, stsdConfigs: [baseConfig], samples, presentOrder, hasBFrames, reorderDepth, durationUs };
       }
     }
 
     if (candidate === null) return null;
 
     const chosen: ParsedCandidate = candidate;
-    const accelOrder: readonly HardwareAcceleration[] = deps.preferSoftware?.() === true
+    const isPlanarHighBitDepthCodec = (codec: string): boolean => {
+      if (codec.startsWith("vp09.") || codec.startsWith("av01.")) {
+        const parts = codec.split(".");
+        return Number(parts[3]) >= 10;
+      }
+      return false;
+    };
+    // 10/12-bit VP9 & AV1 must prefer Chromium's deterministic software decoder (`libvpx` / `dav1d`)
+    // so `VideoFrame.format` exposes exact planar `I420P10`/`I420P12` integer samples rather than
+    // opaque OS hardware surfaces (`format === null`) that destructively SDR-tonemap PQ/HLG.
+    const preferSoftware = deps.preferSoftware?.() === true || isPlanarHighBitDepthCodec(chosen.config.codec);
+    const accelOrder: readonly HardwareAcceleration[] = preferSoftware
       ? ["prefer-software", "no-preference", "prefer-hardware"]
       : ["prefer-hardware", "prefer-software", "no-preference"];
     let selectedAccel: HardwareAcceleration | null = null;
@@ -1097,7 +1222,9 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       url,
       fileSize: loaded.fileSize,
       fullBuffer: loaded.fullBuffer,
+      timescale: chosen.timescale,
       config: { ...chosen.config, hardwareAcceleration: selectedAccel },
+      stsdConfigs: chosen.stsdConfigs.map(cfg => ({ ...cfg, hardwareAcceleration: selectedAccel })),
       hardwareAcceleration: selectedAccel,
       hasDecodedFrame: false,
       samples: chosen.samples,
@@ -1222,7 +1349,18 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       const victim = victimStream.l1Frames.get(victimKey);
       victimStream.l1Frames.delete(victimKey);
       closeL1Entry(victim);
-      noteStreamEvictedPts(victimStream, victimKey);
+      // Only advance `minRetainedPtsUs` for monotone prefix evictions; evicting a future lookahead
+      // frame from an idle stream must not poison `minRetainedPtsUs` for earlier retained frames.
+      let hasEarlierRemaining = false;
+      for (const remPts of victimStream.l1Frames.keys()) {
+        if (remPts < victimKey) {
+          hasEarlierRemaining = true;
+          break;
+        }
+      }
+      if (!hasEarlierRemaining) {
+        noteStreamEvictedPts(victimStream, victimKey);
+      }
       total -= 1;
     }
   }
@@ -1354,6 +1492,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     pendingDecoderSlots.delete(stream);
     const dec = stream.decoder;
     stream.decoder = null;
+    stream.configuredStsdIndex = -1;
     stream.lifecycle = "closed";
     stream.flushPromise = null;
     if (dec) {
@@ -1447,9 +1586,20 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     return Math.min(20, Math.max(maxWindowFor(track) + 2, 16));
   }
 
+  function configForStsd(track: WebCodecsParsedTrack, stsdIndex: number): VideoDecoderConfig {
+    return track.stsdConfigs[stsdIndex] ?? track.config;
+  }
+
+  function sampleToleranceUs(durationUs: number): number {
+    const fortyPct = Math.floor(durationUs * 0.4);
+    if (fortyPct >= 10) return fortyPct;
+    return Math.max(1, Math.min(fortyPct, Math.floor(durationUs * 0.45)));
+  }
+
   async function ensureDecoderAsync(
     stream: DecoderStream,
     track: WebCodecsParsedTrack,
+    stsdIndex: number,
     signal?: AbortSignal,
   ): Promise<VideoDecoder> {
     if (stream.windowSize <= 0) {
@@ -1459,6 +1609,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       stream.decoder
       && stream.lifecycle === "configured"
       && stream.decoder.state === "configured"
+      && stream.configuredStsdIndex === stsdIndex
       && !stream.decoderError
     ) {
       activeDecoders.delete(stream);
@@ -1473,10 +1624,11 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     try {
       signal?.throwIfAborted();
       if (track.hardwareAcceleration === "prefer-hardware" && deps.preferSoftware?.() === true) {
-        const swConfig: VideoDecoderConfig = { ...track.config, hardwareAcceleration: "prefer-software" };
+        const swConfig: VideoDecoderConfig = { ...configForStsd(track, stsdIndex), hardwareAcceleration: "prefer-software" };
         try {
           if ((await VideoDecoder.isConfigSupported(swConfig)).supported === true) {
-            track.config = swConfig;
+            track.config = { ...track.config, hardwareAcceleration: "prefer-software" };
+            track.stsdConfigs = track.stsdConfigs.map(cfg => ({ ...cfg, hardwareAcceleration: "prefer-software" }));
             track.hardwareAcceleration = "prefer-software";
           }
         } catch {
@@ -1485,10 +1637,10 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         signal?.throwIfAborted();
       }
       const perStreamCap = l1CapForTrack(track);
-      const myGen = ++stream.decoderGen;
+      stream.decoderGen += 1;
       const dec = new VideoDecoder({
         output(frame) {
-          if (stream.decoderGen !== myGen || stream.decoder !== dec) {
+          if (stream.decoder !== dec) {
             try { frame.close(); } catch { /* ignore */ }
             return;
           }
@@ -1524,7 +1676,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           notifyProgress(stream);
         },
         error(err) {
-          if (stream.decoderGen !== myGen || stream.decoder !== dec) return;
+          if (stream.decoder !== dec) return;
           stream.decoderError = err;
           stream.lifecycle = "closed";
           for (const waiter of stream.waiters) waiter.reject(err);
@@ -1533,16 +1685,17 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         },
       });
       dec.ondequeue = () => {
-        if (stream.decoderGen !== myGen || stream.decoder !== dec) return;
+        if (stream.decoder !== dec) return;
         notifyProgress(stream);
       };
       try {
-        dec.configure(track.config);
+        dec.configure(configForStsd(track, stsdIndex));
       } catch (err) {
         try { dec.close(); } catch { /* ignore */ }
         throw err;
       }
       stream.decoder = dec;
+      stream.configuredStsdIndex = stsdIndex;
       stream.lifecycle = "configured";
       stream.streamStartIndex = -1;
       stream.lastFedDecodeIndex = -1;
@@ -1766,7 +1919,18 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     const room = Math.min(queueRoom, aheadRoom);
     if (room <= 0) return;
     const nextStart = stream.lastFedDecodeIndex + 1;
-    const nextEnd = Math.min(track.samples.length - 1, nextStart + room - 1);
+    let nextEnd = Math.min(track.samples.length - 1, nextStart + room - 1);
+    // Stop top-up before crossing an `stsd` sample-description boundary (multi-stsd spliced MP4).
+    for (let i = nextStart; i <= nextEnd; i++) {
+      if (track.samples[i]!.stsdIndex !== stream.configuredStsdIndex) {
+        nextEnd = i - 1;
+        break;
+      }
+    }
+    if (nextEnd < nextStart) {
+      void startStreamFlush(stream, dec);
+      return;
+    }
     const chunks = tryReadSampleBytesSync(stream, track, nextStart, nextEnd);
     if (chunks === null) {
       warmRangeCacheAsync(stream, track, nextStart);
@@ -1795,20 +1959,28 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     }
   }
 
+  function normalizeTargetTime(targetTime: Rational | number): Rational {
+    return typeof targetTime === "number" ? decimalToRational(targetTime) : targetTime;
+  }
+
   function findPresentIndexForTime(
     track: WebCodecsParsedTrack,
-    targetSeconds: number,
+    targetTime: Rational | number,
     side: "before" | "after",
     reconstruction: "sided" | "nearest",
   ): number {
     const order = track.presentOrder;
-    const targetUs = Math.round(targetSeconds * 1e6);
+    const target = normalizeTargetTime(targetTime);
+    const tNum = target.numerator;
+    const tDen = target.denominator;
+    const ts = track.timescale;
+    const cmpAt = (idx: number): bigint => track.samples[order[idx]!]!.ptsTicks * tDen - tNum * ts;
     let low = 0;
     let high = order.length;
     while (low < high) {
       const mid = (low + high) >>> 1;
-      const pts = track.samples[order[mid]!]!.ptsUs;
-      if (pts < targetUs || (pts === targetUs && side === "after" && reconstruction === "sided")) {
+      const cmp = cmpAt(mid);
+      if (cmp < 0n || (cmp === 0n && side === "after" && reconstruction === "sided")) {
         low = mid + 1;
       } else {
         high = mid;
@@ -1817,8 +1989,10 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     const lower = Math.max(0, low - 1);
     if (reconstruction === "nearest") {
       const upper = Math.min(order.length - 1, low);
-      const dLow = Math.abs(track.samples[order[lower]!]!.ptsUs - targetUs);
-      const dHigh = Math.abs(track.samples[order[upper]!]!.ptsUs - targetUs);
+      const rawLow = cmpAt(lower);
+      const rawHigh = cmpAt(upper);
+      const dLow = rawLow < 0n ? -rawLow : rawLow;
+      const dHigh = rawHigh < 0n ? -rawHigh : rawHigh;
       return dLow <= dHigh ? lower : upper;
     }
     return lower;
@@ -1826,19 +2000,22 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
 
   function findPresentPairForTime(
     track: WebCodecsParsedTrack,
-    targetSeconds: number,
+    targetTime: Rational | number,
   ): { readonly primaryIndex: number; readonly secondaryIndex?: number; readonly alpha: number; readonly spanUs: number } {
     const order = track.presentOrder;
-    const targetUs = targetSeconds * 1e6;
+    const target = normalizeTargetTime(targetTime);
+    const tNum = target.numerator;
+    const tDen = target.denominator;
+    const ts = track.timescale;
+    const cmpAt = (idx: number): bigint => track.samples[order[idx]!]!.ptsTicks * tDen - tNum * ts;
     let low = 0;
     let high = order.length;
     while (low < high) {
       const mid = (low + high) >>> 1;
-      const pts = track.samples[order[mid]!]!.ptsUs;
-      if (pts < targetUs) low = mid + 1;
+      if (cmpAt(mid) < 0n) low = mid + 1;
       else high = mid;
     }
-    if (low < order.length && Math.abs(track.samples[order[low]!]!.ptsUs - targetUs) <= 100) {
+    if (low < order.length && cmpAt(low) === 0n) {
       return { primaryIndex: low, alpha: 0, spanUs: 0 };
     }
     const lower = Math.max(0, low - 1);
@@ -1846,16 +2023,19 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     if (lower === upper) {
       return { primaryIndex: lower, alpha: 0, spanUs: 0 };
     }
-    const ptsA = track.samples[order[lower]!]!.ptsUs;
-    const ptsB = track.samples[order[upper]!]!.ptsUs;
-    const spanUs = ptsB - ptsA;
-    if (spanUs <= 0) {
+    const sampleA = track.samples[order[lower]!]!;
+    const sampleB = track.samples[order[upper]!]!;
+    const spanTicks = sampleB.ptsTicks - sampleA.ptsTicks;
+    if (spanTicks <= 0n) {
       return { primaryIndex: lower, alpha: 0, spanUs: 0 };
     }
-    const alpha = Math.max(0, Math.min(1, (targetUs - ptsA) / spanUs));
+    const alphaNum = tNum * ts - sampleA.ptsTicks * tDen;
+    const alphaDen = spanTicks * tDen;
+    const alpha = Math.max(0, Math.min(1, rationalToNumber(rational(alphaNum, alphaDen))));
+    // Symmetric boundary snap at both bracket endpoints.
     if (alpha <= 1e-4) return { primaryIndex: lower, alpha: 0, spanUs: 0 };
     if (alpha >= 1 - 1e-4) return { primaryIndex: upper, alpha: 0, spanUs: 0 };
-    return { primaryIndex: lower, secondaryIndex: upper, alpha, spanUs };
+    return { primaryIndex: lower, secondaryIndex: upper, alpha, spanUs: Math.max(0, sampleB.ptsUs - sampleA.ptsUs) };
   }
 
   function canStreamContinue(
@@ -1866,6 +2046,12 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     if (!stream.decoder || stream.decoder.state !== "configured" || stream.decoderError !== null) return false;
     if (stream.needsKey || stream.streamStartIndex < 0 || targetDecodeIndex < stream.streamStartIndex) return false;
     const target = track.samples[targetDecodeIndex]!;
+    if (target.stsdIndex !== stream.configuredStsdIndex) return false;
+    if (targetDecodeIndex > stream.lastFedDecodeIndex && track.stsdConfigs.length > 1) {
+      for (let i = stream.lastFedDecodeIndex + 1; i <= targetDecodeIndex; i++) {
+        if (track.samples[i]!.stsdIndex !== stream.configuredStsdIndex) return false;
+      }
+    }
     const isFlushing = stream.lifecycle === "flushing" || stream.flushPromise !== null;
     if (isFlushing) {
       // A flushing decoder can ONLY drain frames already fed into its reorder pipeline — never accept new chunks.
@@ -1900,7 +2086,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     signal?.throwIfAborted();
     stream.lastUsedSeq = ++l1AccessSeq;
     const target = track.samples[targetDecodeIndex]!;
-    const toleranceUs = Math.max(1000, Math.floor(target.durationUs * 0.4));
+    const targetStsdIndex = target.stsdIndex;
+    const toleranceUs = sampleToleranceUs(target.durationUs);
     const effectiveRetainUs = Math.max(0, retainBehindUs);
     const keepCutoff = target.ptsUs - toleranceUs - effectiveRetainUs;
     const minWin = minWindowFor(track);
@@ -1940,14 +2127,16 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         && stream.decoder.state === "configured";
       if (canSafeReset && stream.lastFedDecodeIndex >= 0) {
         try {
+          stream.decoderGen += 1;
           stream.decoder!.reset();
-          stream.decoder!.configure(track.config);
+          stream.decoder!.configure(configForStsd(track, targetStsdIndex));
+          stream.configuredStsdIndex = targetStsdIndex;
           stream.lifecycle = "configured";
           noteTrackAccel(track);
         } catch {
           closeStreamDecoder(stream);
         }
-      } else if (stream.decoder !== null && (stream.lastFedDecodeIndex >= 0 || stream.lifecycle !== "configured" || stream.flushPromise !== null || stream.decoderError !== null)) {
+      } else if (stream.decoder !== null && (stream.lastFedDecodeIndex >= 0 || stream.lifecycle !== "configured" || stream.flushPromise !== null || stream.decoderError !== null || stream.configuredStsdIndex !== targetStsdIndex)) {
         // Never call reset()/configure() on a flushing or errored decoder: close cleanly and re-instantiate.
         closeStreamDecoder(stream);
       }
@@ -1956,10 +2145,14 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         // so hardware DPB surfaces are freed and lookahead starts unpoisoned.
         pruneStreamL1Outside(stream, keepCutoff, target.ptsUs + toleranceUs);
       }
-      await ensureDecoderAsync(stream, track, signal);
+      await ensureDecoderAsync(stream, track, targetStsdIndex, signal);
       noteTrackAccel(track);
-      stream.streamStartIndex = target.keyIndex;
-      stream.lastFedDecodeIndex = target.keyIndex - 1;
+      let startKey = target.keyIndex;
+      while (startKey < targetDecodeIndex && track.samples[startKey]!.stsdIndex !== targetStsdIndex) {
+        startKey += 1;
+      }
+      stream.streamStartIndex = startKey;
+      stream.lastFedDecodeIndex = startKey - 1;
       stream.needsKey = false;
       stream.minRetainedPtsUs = -Infinity;
       stream.maxEmittedPtsUs = -Infinity;
@@ -1970,7 +2163,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
 
     const activeDec = stream.lifecycle === "flushing"
       ? stream.decoder!
-      : await ensureDecoderAsync(stream, track, signal);
+      : await ensureDecoderAsync(stream, track, targetStsdIndex, signal);
     signal?.throwIfAborted();
     if (stream.decoderError) throw stream.decoderError;
     const activeGen = stream.decoderGen;
@@ -2195,7 +2388,19 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
               }
             }
             if (maxFeedThisStep <= 0) break;
-            const nextEnd = Math.min(track.samples.length - 1, nextStart + maxFeedThisStep - 1);
+            let nextEnd = Math.min(track.samples.length - 1, nextStart + maxFeedThisStep - 1);
+            if (track.stsdConfigs.length > 1) {
+              for (let i = nextStart; i <= nextEnd; i++) {
+                if (track.samples[i]!.stsdIndex !== stream.configuredStsdIndex) {
+                  nextEnd = i - 1;
+                  break;
+                }
+              }
+              if (nextEnd < nextStart) {
+                requestFlush();
+                return;
+              }
+            }
             const chunks = await readSampleBytes(stream, track, nextStart, nextEnd, signal);
             if (done || cancelled || flushed || signal?.aborted || !isStillMyDecoder() || stream.lifecycle !== "configured") return;
             feedRange(nextStart, nextEnd, chunks);
@@ -2298,6 +2503,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       l1Frames: new Map(),
       decoder: null,
       decoderGen: 0,
+      configuredStsdIndex: -1,
       lifecycle: "closed",
       streamStartIndex: -1,
       lastFedDecodeIndex: -1,
@@ -2419,6 +2625,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         }
         if (swSupported) {
           track.config = swConfig;
+          track.stsdConfigs = track.stsdConfigs.map(cfg => ({ ...cfg, hardwareAcceleration: "prefer-software" }));
           track.hardwareAcceleration = "prefer-software";
         }
       } else if (error instanceof Error && error.name === "WebCodecsDecoderStallError" && stream.windowSize > minWin) {
@@ -2459,7 +2666,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
 
     const decodeIdx = Math.max(0, Math.min(track.samples.length - 1, getDecodeIndex(track)));
     const target = track.samples[decodeIdx]!;
-    const toleranceUs = Math.max(1000, Math.floor(target.durationUs * 0.4));
+    const toleranceUs = sampleToleranceUs(target.durationUs);
 
     // 1. Lock-free L1 read-only cache hit (checks own stream first, then sibling streams on same URL).
     const ownKey = streamKey ? `${streamKey}\u0000${url}` : url;
@@ -2486,8 +2693,9 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       return wrapOwnedFrame(fastHit.frame);
     }
 
-    // 2. Single-flight coalescing per exact `(url, decodeIdx)` across concurrent clips/signals/masks.
-    const flightKey = String(decodeIdx);
+    // 2. Single-flight coalescing per `(streamKey, decodeIdx)` so concurrent readers on the same
+    //    stream coalesce without colliding across independent sequential clip streams.
+    const flightKey = `${ownKey}\u0000${decodeIdx}`;
     const existingFlight = tc.inFlightDecodes.get(flightKey);
     let flight = existingFlight && !existingFlight.controller.signal.aborted ? existingFlight : undefined;
     const isInitiator = flight === undefined;
@@ -2587,6 +2795,27 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       const h = track?.config.codedHeight;
       return w && h ? { width: w, height: h } : null;
     },
+    getTrackFrameDurationRat(url) {
+      const track = tracks.get(url)?.track;
+      if (!track || track.presentOrder.length < 2) return null;
+      const order = track.presentOrder;
+      const limit = Math.min(order.length - 1, 16);
+      let sumTicks = 0n;
+      let count = 0n;
+      for (let i = 0; i < limit; i++) {
+        const a = track.samples[order[i]!]!.ptsTicks;
+        const b = track.samples[order[i + 1]!]!.ptsTicks;
+        if (b > a) { sumTicks += b - a; count += 1n; }
+      }
+      if (count > 0n) return rational(sumTicks, track.timescale * count);
+      const first = track.samples[order[0]!]!.ptsTicks;
+      const last = track.samples[order[order.length - 1]!]!.ptsTicks;
+      return last > first ? rational(last - first, track.timescale * BigInt(order.length - 1)) : null;
+    },
+    getTrackFrameDurationSec(url) {
+      const r = this.getTrackFrameDurationRat(url);
+      return r === null ? null : rationalToNumber(r);
+    },
     prefetch(url) {
       if (!supported || !url) return;
       const tc = getOrCreateTrack(url);
@@ -2602,33 +2831,48 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         .then((acquired) => { acquired?.release(); })
         .catch(() => undefined);
     },
-    resolveSampleAtTime(url, targetSeconds, side, reconstruction) {
+    resolveSampleAtTime(url, targetTime, side, reconstruction) {
       if (!supported || !url) return null;
       const tc = tracks.get(url);
       const track = tc?.track;
       if (!track || track.presentOrder.length === 0) return null;
-      if (reconstruction === "frame-blend") {
-        const pair = findPresentPairForTime(track, targetSeconds);
+      if (reconstruction === "frame-blend" || reconstruction === "optical-flow") {
+        const pair = findPresentPairForTime(track, targetTime);
         const primaryDecodeIndex = track.presentOrder[pair.primaryIndex]!;
-        const primaryPtsUs = track.samples[primaryDecodeIndex]!.ptsUs;
+        const primarySample = track.samples[primaryDecodeIndex]!;
+        const primaryPtsRat = rational(primarySample.ptsTicks, track.timescale);
         if (pair.secondaryIndex === undefined || pair.alpha <= 1e-4) {
-          return { primaryDecodeIndex, primaryPtsUs };
+          return { primaryDecodeIndex, primaryPtsUs: primarySample.ptsUs, primaryPtsRat };
         }
         const secondaryDecodeIndex = track.presentOrder[pair.secondaryIndex]!;
         const secondaryPtsUs = track.samples[secondaryDecodeIndex]!.ptsUs;
         return {
           primaryDecodeIndex,
-          primaryPtsUs,
+          primaryPtsUs: primarySample.ptsUs,
+          primaryPtsRat,
           secondaryDecodeIndex,
           secondaryPtsUs,
           blendAlpha: pair.alpha,
         };
       }
-      const presentIdx = findPresentIndexForTime(track, targetSeconds, side, reconstruction);
+      const presentIdx = findPresentIndexForTime(track, targetTime, side, reconstruction);
       const primaryDecodeIndex = track.presentOrder[presentIdx]!;
+      const primarySample = track.samples[primaryDecodeIndex]!;
+      const primaryPtsUs = primarySample.ptsUs;
+      const primaryPtsRat = rational(primarySample.ptsTicks, track.timescale);
+      const nextPresentIdx = presentIdx + 1 < track.presentOrder.length ? presentIdx + 1 : -1;
+      const nextSample = nextPresentIdx >= 0 ? track.samples[track.presentOrder[nextPresentIdx]!] : undefined;
+      const nextPtsUs = nextSample?.ptsUs;
+      const frameDurationUs = nextPtsUs !== undefined && nextPtsUs > primaryPtsUs ? nextPtsUs - primaryPtsUs : undefined;
+      const frameDurationRat = nextSample !== undefined && nextSample.ptsTicks > primarySample.ptsTicks
+        ? rational(nextSample.ptsTicks - primarySample.ptsTicks, track.timescale)
+        : undefined;
       return {
         primaryDecodeIndex,
-        primaryPtsUs: track.samples[primaryDecodeIndex]!.ptsUs,
+        primaryPtsUs,
+        primaryPtsRat,
+        ...(frameDurationUs === undefined ? {} : { frameDurationUs }),
+        ...(frameDurationRat === undefined ? {} : { frameDurationRat }),
       };
     },
     decodeAtDecodeIndex(url, decodeIndex, signal, streamKey, mode = "scrub", retainBehindUs = 0) {
@@ -2641,15 +2885,15 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         retainBehindUs,
       );
     },
-    async decodeAtTime(url, targetSeconds, side, reconstruction, signal, streamKey, mode = "scrub", retainBehindUs = 0) {
-      if (reconstruction === "frame-blend") {
+    async decodeAtTime(url, targetTime, side, reconstruction, signal, streamKey, mode = "scrub", retainBehindUs = 0) {
+      if (reconstruction === "frame-blend" || reconstruction === "optical-flow") {
         if (!supported || !url) return null;
         const tc = getOrCreateTrack(url);
         if (tc.unsupported) return null;
         const track = await deps.waitForFrame(tc.trackPromise, signal);
         signal?.throwIfAborted();
         if (!track) return null;
-        const pair = findPresentPairForTime(track, targetSeconds);
+        const pair = findPresentPairForTime(track, targetTime);
         const primaryDecodeIdx = track.presentOrder[pair.primaryIndex]!;
         if (pair.secondaryIndex === undefined || pair.alpha <= 1e-4) {
           return acquireFromDecodeIndex(url, () => primaryDecodeIdx, signal, streamKey, mode, retainBehindUs);
@@ -2685,7 +2929,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       return acquireFromDecodeIndex(
         url,
         (track) => {
-          const presentIdx = findPresentIndexForTime(track, targetSeconds, side, reconstruction);
+          const presentIdx = findPresentIndexForTime(track, targetTime, side, reconstruction);
           return track.presentOrder[presentIdx]!;
         },
         signal,
@@ -2760,24 +3004,26 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       }
     },
     releaseUrl(url) {
-      const urlStreams = streamsByUrl.get(url);
-      if (urlStreams) {
+      const base = splitTrackUrl(url).fetchUrl;
+      const matches = (candidateUrl: string): boolean => candidateUrl === url || splitTrackUrl(candidateUrl).fetchUrl === base;
+      for (const [candidateUrl, urlStreams] of [...streamsByUrl.entries()]) {
+        if (!matches(candidateUrl)) continue;
         for (const stream of [...urlStreams]) {
           closeStreamDecoder(stream);
           clearStreamL1(stream);
           streams.delete(stream.key);
         }
-        streamsByUrl.delete(url);
+        streamsByUrl.delete(candidateUrl);
       }
-      const tc = tracks.get(url);
-      if (tc) {
+      for (const [candidateUrl, tc] of [...tracks.entries()]) {
+        if (!matches(candidateUrl)) continue;
         for (const flight of tc.inFlightDecodes.values()) {
           flight.controller.abort(new DOMException("Video track released.", "AbortError"));
         }
         tc.inFlightDecodes.clear();
         tc.rangeCache.length = 0;
         tc.rangeCacheBytes = 0;
-        tracks.delete(url);
+        tracks.delete(candidateUrl);
       }
     },
     clear() {

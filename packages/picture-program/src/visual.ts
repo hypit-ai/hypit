@@ -118,19 +118,19 @@ export function assertPictureCanvasVisual(value: PictureCanvasVisual): void {
   assertDependencies(value.dependencies);
 }
 
-export function assertPictureShaderVisual(value: PictureShaderVisual): void {
+export function assertPictureShaderVisual(value: PictureShaderVisual, availableInputs?: Iterable<string>): void {
   record(value, "Shader visual");
   if (value.kind !== "shader") throw new Error("Shader visual kind must be 'shader'.");
-  assertPictureShaderProgram(value.shader);
+  assertPictureShaderProgram(value.shader, availableInputs);
   if (value.shader.data !== undefined) closed(value.shader.data, "Shader visual data", new Set());
   if (value.temporal !== undefined) assertPictureTemporalSemantics(value.temporal, "Shader visual temporal semantics");
   assertDependencies(value.dependencies);
 }
 
-export function assertPictureContentVisual(value: PictureContentVisual): void {
+export function assertPictureContentVisual(value: PictureContentVisual, availableInputs?: Iterable<string>): void {
   record(value, "Picture visual");
   if (isPictureCanvasVisual(value)) { assertPictureCanvasVisual(value); return; }
-  if (isPictureShaderVisual(value)) { assertPictureShaderVisual(value); return; }
+  if (isPictureShaderVisual(value)) { assertPictureShaderVisual(value, availableInputs); return; }
   throw new Error("Picture visual must be a canvas or shader visual.");
 }
 

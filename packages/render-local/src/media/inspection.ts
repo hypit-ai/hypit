@@ -119,8 +119,11 @@ export async function inspectMediaFileForAdoption(
   const constantPicture = mediaType.startsWith("image/");
   const inspection = await inspectMediaFileFromContainerIndex(path, { ...options, constantPicture });
   const primary = mediaType.startsWith("audio/") ? "audio" : "picture";
-  if (constantPicture || inspection.streams.some(stream =>
-    stream.kind === primary && !stream.disposition.attachedPicture && stream.startPts !== undefined && stream.endPts !== undefined)) {
+  const hasTimedPrimary = inspection.streams.some(stream =>
+    stream.kind === primary && !stream.disposition.attachedPicture && stream.startPts !== undefined && stream.endPts !== undefined);
+  const audioStreamsComplete = inspection.streams.every(stream =>
+    stream.kind !== "audio" || (stream.startPts !== undefined && stream.endPts !== undefined));
+  if (constantPicture || (hasTimedPrimary && audioStreamsComplete)) {
     return inspection;
   }
   return await inspectMediaFileByDecodedUnits(path, options);

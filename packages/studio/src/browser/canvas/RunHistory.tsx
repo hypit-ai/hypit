@@ -53,7 +53,7 @@ function deriveNodeFiles(
     const state = entry === undefined ? "missing" as const : entry.state;
     const name = entry !== undefined && entry.state !== "invalid"
       ? entry.displayName
-      : (output.media.path.split("/").at(-1) ?? output.media.path).replace(/\.media\.json$/u, "");
+      : (output.media.path.split("/").at(-1) ?? output.media.path);
     const mediaType = entry !== undefined && entry.state !== "invalid" ? entry.mediaType : undefined;
     const publishedAt = output.createdAt ?? (entry !== undefined && entry.state !== "invalid" ? entry.adoptedAt : undefined);
     return {

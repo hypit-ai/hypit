@@ -17,6 +17,75 @@ export const pictureRgbCurveNames = [
 export type PictureRgbCurveName = typeof pictureRgbCurveNames[number];
 export const pictureRgbCurveSamples = 1025;
 
+function curveSmoothstep(low: number, high: number, value: number): number {
+  const t = Math.min(1, Math.max(0, (value - low) / (high - low)));
+  return t * t * (3 - 2 * t);
+}
+
+/** Shared tone-region curve sampler (`shadows`, `highlights`, `blacks`, `whites`) for `@hypit/color-fine` & builtin evaluator. */
+export function sampleToneCurveRow(
+  highlights: number,
+  shadows: number,
+  whites: number,
+  blacks: number,
+): readonly number[] | undefined {
+  if (!highlights && !shadows && !whites && !blacks) return undefined;
+  const row = new Array<number>(pictureRgbCurveSamples);
+  let nonZero = false;
+  for (let i = 0; i < pictureRgbCurveSamples; i += 1) {
+    const l = i / (pictureRgbCurveSamples - 1);
+    const v = Math.fround(
+      0.19 * shadows * curveSmoothstep(0, 0.25, l) * (1 - curveSmoothstep(0.25, 0.58, l))
+      + 0.19 * highlights * curveSmoothstep(0.40, 0.75, l) * (1 - curveSmoothstep(0.75, 1, l))
+      + 0.14 * blacks * (1 - curveSmoothstep(0, 0.25, l))
+      + 0.14 * whites * curveSmoothstep(0.75, 1, l),
+    );
+    if (v !== 0) nonZero = true;
+    row[i] = v;
+  }
+  return nonZero ? row : undefined;
+}
+
+/** Shared luma + black-fade offset row sampler (`baseLumaOffsets[i] = mapped(x) - x`). */
+export function sampleFadeLumaRow(
+  fade: number,
+  baseLumaOffsets?: readonly number[],
+): readonly number[] | undefined {
+  if (!(fade > 0)) return baseLumaOffsets;
+  const row = new Array<number>(pictureRgbCurveSamples);
+  let nonZero = false;
+  for (let i = 0; i < pictureRgbCurveSamples; i += 1) {
+    const x = i / (pictureRgbCurveSamples - 1);
+    const mapped = x + (baseLumaOffsets?.[i] ?? 0);
+    const v = Math.fround(mapped + 0.28 * fade * (1 - mapped) ** 2 - x);
+    if (v !== 0) nonZero = true;
+    row[i] = v;
+  }
+  return nonZero ? row : undefined;
+}
+
+/** Shared OkLab color-wheel axis curve sampler (`global`, `shadows`, `midtones`, `highlights` scaled by `amount`). */
+export function sampleWheelCurveRow(
+  amount: number,
+  global: number,
+  shadows: number,
+  midtones: number,
+  highlights: number,
+): readonly number[] | undefined {
+  if (!(amount > 0) || (!global && !shadows && !midtones && !highlights)) return undefined;
+  const row = new Array<number>(pictureRgbCurveSamples);
+  let nonZero = false;
+  for (let i = 0; i < pictureRgbCurveSamples; i += 1) {
+    const l = i / (pictureRgbCurveSamples - 1);
+    const s = curveSmoothstep(0.2, 0.55, l);
+    const h = curveSmoothstep(0.55, 0.88, l);
+    const v = Math.fround(amount * (global + (1 - s) * shadows + (s - h) * midtones + h * highlights));
+    if (v !== 0) nonZero = true;
+    row[i] = v;
+  }
+  return nonZero ? row : undefined;
+}
+
 /** Sampled offsets in the RGB transfer's fixed processing order. Missing rows contribute zero. */
 export type PictureRgbCorrection = {
   readonly curves: Readonly<Partial<Record<PictureRgbCurveName, readonly number[]>>>;

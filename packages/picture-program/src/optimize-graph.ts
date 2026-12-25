@@ -11,10 +11,15 @@ import {
   hashLutTable,
   isDestructiveStencilBlend,
 } from "./compositor-graph.js";
-import type { PictureCompositorDocument, PictureCompositorNode } from "./gpu-compositor.js";
+import {
+  temporalOperatorFrameRadius,
+  type PictureCompositorDocument,
+  type PictureCompositorNode,
+} from "./gpu-compositor.js";
 import type { PictureDocument } from "./picture-program.js";
 import { pictureArtifactUrl } from "./program.js";
 import { isIdentityMat4, mat4Multiply, rectContains } from "./space-math.js";
+import { pictureTimeMapSpeedBounds } from "./time-map.js";
 import type { PictureArtifact, PictureFrameSpan, PictureVideoSource } from "./types.js";
 
 /** True iff every frame covered by `inner` is also covered by `outer`. */
@@ -114,7 +119,7 @@ export type OptimizePictureGraphInput = {
   /** Output canvas dimensions enabling compile-time bidirectional DOD/ROI culling. */
   readonly canvas?: { readonly width: number; readonly height: number } | undefined;
   /** Output programme frame rate enabling Stage 2 per-source temporal ring sizing. */
-  readonly frameRate?: { readonly numerator: number; readonly denominator: number } | undefined;
+  readonly frameRate: { readonly numerator: number; readonly denominator: number };
   readonly compositor: PictureCompositorDocument;
   readonly spans: Readonly<Record<string, readonly PictureFrameSpan[]>>;
   readonly transfers?: readonly PictureDocument["transfers"][number][];
@@ -178,38 +183,64 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
     return found;
   };
 
-  // Memoized check: is a subgraph provably invariant across fractional subframes of a physical shutter (shutter <= 1)?
+  const videoBySourceId = new Map((input.videoSources ?? []).map(src => [src.id, src] as const));
+  const outputFps = input.frameRate.numerator / input.frameRate.denominator;
+  const videoSourceCanVaryAcrossShutter = (
+    src: PictureVideoSource | undefined,
+    shutterReachFactor = 1,
+  ): boolean => {
+    if (src === undefined) return false;
+    const speed = pictureTimeMapSpeedBounds(src.sourceTime);
+    if (speed.max <= 1e-6 && !speed.hasCubic && !speed.hasPieceBoundaryJump) return false;
+    if (src.reconstruction?.kind === "frame-blend" || src.reconstruction?.kind === "optical-flow") return true;
+    if (speed.hasCubic || speed.hasWrap || speed.hasPosterize || speed.hasPieceBoundaryJump) return true;
+    // Detect >1 unique coded source frame across the shutter window: covers >1x speed,
+    // high-fps footage (e.g. 120/240fps @ 1x in 30fps), and >180deg leading/trailing shutters.
+    const effSpeed = speed.max * Math.max(1, shutterReachFactor);
+    if (src.sourceFrameRate !== undefined && src.sourceFrameRate.denominator > 0) {
+      const sourceFps = src.sourceFrameRate.numerator / src.sourceFrameRate.denominator;
+      if (effSpeed * sourceFps > outputFps * 1.001) return true;
+      return false;
+    }
+    return effSpeed > 1.001;
+  };
+
+  // Memoized check: is a subgraph provably invariant across fractional subframes of a physical shutter?
   const subframeInvCache = new Map<string, boolean>();
   const subframeInvVisiting = new Set<string>();
-  const isShutterSubframeInvariant = (id: string): boolean => {
-    const cached = subframeInvCache.get(id);
+  const isShutterSubframeInvariant = (id: string, shutterReachFactor = 1): boolean => {
+    const cacheKey = shutterReachFactor <= 1 ? id : `${id}@${shutterReachFactor.toFixed(4)}`;
+    const cached = subframeInvCache.get(cacheKey);
     if (cached !== undefined) return cached;
-    if (subframeInvVisiting.has(id)) return false;
+    if (subframeInvVisiting.has(cacheKey)) return false;
     const node = working[id];
     if (node === undefined) return true;
-    subframeInvVisiting.add(id);
+    subframeInvVisiting.add(cacheKey);
     let invariant = false;
     switch (node.kind) {
       case "image":
-      case "video":
         invariant = true;
+        break;
+      case "video":
+        invariant = node.contract.temporal === "static"
+          || !videoSourceCanVaryAcrossShutter(videoBySourceId.get(node.sourceId), shutterReachFactor);
         break;
       case "canvas-leaf":
         invariant = (node.contract.temporal === "static" || node.temporal?.mode === "sequential")
-          && (node.inputs === undefined || Object.values(node.inputs).every(isShutterSubframeInvariant));
+          && (node.inputs === undefined || Object.values(node.inputs).every(cid => isShutterSubframeInvariant(cid, shutterReachFactor)));
         break;
       case "path-mask":
         invariant = node.contract.temporal === "static";
         break;
       case "box":
-        invariant = node.children.every(isShutterSubframeInvariant);
+        invariant = node.children.every(cid => isShutterSubframeInvariant(cid, shutterReachFactor));
         break;
       case "crop":
       case "remap":
-        invariant = isShutterSubframeInvariant(node.input);
+        invariant = isShutterSubframeInvariant(node.input, shutterReachFactor);
         break;
       case "temporal":
-        invariant = node.semantics === "shutter" && isShutterSubframeInvariant(node.input);
+        invariant = node.semantics === "shutter" && isShutterSubframeInvariant(node.input, shutterReachFactor);
         break;
       case "spatial":
       case "rgb-transfer":
@@ -217,27 +248,30 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
       case "blur":
       case "border":
       case "shadow":
-        invariant = node.contract.temporal === "static" && isShutterSubframeInvariant(node.input);
+        invariant = node.contract.temporal === "static" && isShutterSubframeInvariant(node.input, shutterReachFactor);
         break;
       case "dissolve":
         invariant = node.contract.temporal === "static"
-          && isShutterSubframeInvariant(node.outgoing)
-          && isShutterSubframeInvariant(node.incoming);
+          && isShutterSubframeInvariant(node.outgoing, shutterReachFactor)
+          && isShutterSubframeInvariant(node.incoming, shutterReachFactor);
         break;
       case "alpha-mix":
         invariant = node.contract.temporal === "static"
-          && (node.content === undefined || isShutterSubframeInvariant(node.content))
-          && isShutterSubframeInvariant(node.effect)
-          && isShutterSubframeInvariant(node.matte);
+          && (node.content === undefined || isShutterSubframeInvariant(node.content, shutterReachFactor))
+          && isShutterSubframeInvariant(node.effect, shutterReachFactor)
+          && isShutterSubframeInvariant(node.matte, shutterReachFactor);
         break;
       case "shader":
+        invariant = (node.contract.temporal === "static" || node.feedback !== undefined)
+          && Object.values(node.inputs).every(cid => isShutterSubframeInvariant(cid, shutterReachFactor));
+        break;
       case "space-3d":
         invariant = node.contract.temporal === "static"
-          && Object.values(node.inputs).every(isShutterSubframeInvariant);
+          && Object.values(node.inputs).every(cid => isShutterSubframeInvariant(cid, shutterReachFactor));
         break;
     }
-    subframeInvVisiting.delete(id);
-    subframeInvCache.set(id, invariant);
+    subframeInvVisiting.delete(cacheKey);
+    subframeInvCache.set(cacheKey, invariant);
     return invariant;
   };
 
@@ -324,11 +358,14 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
       }
       case "temporal": {
         const nextInput = simplify(raw.input);
+        const radius = temporalOperatorFrameRadius(raw, input.frameRate);
+        const maxOffsetFrames = Math.max(radius.back, radius.fwd);
+        const shutterReachFactor = Math.max(1, maxOffsetFrames * 2);
         if (
           !retained
           && raw.semantics === "shutter"
           && spansCover(spans[id], spans[nextInput])
-          && isShutterSubframeInvariant(nextInput)
+          && isShutterSubframeInvariant(nextInput, shutterReachFactor)
         ) {
           visiting.delete(id);
           resolved.set(id, nextInput);
@@ -338,7 +375,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
           next = { ...raw, input: nextInput };
           working[id] = next;
         }
-        subframeInvCache.delete(id);
+        subframeInvCache.clear();
         break;
       }
       case "rgb-transfer":
@@ -448,8 +485,10 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
       source.streamIndex,
       source.presentationStart,
       source.interpretation,
+      source.sourceFrameRate,
       source.reconstruction,
-      source.sourceFrames,
+      source.usage,
+      source.sourceTime,
     ])),
   ] as const));
   const entryById = new Map((input.entries ?? []).map(entry => [entry.id, entry] as const));
@@ -498,8 +537,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
         const src = videoById.get(vNode.sourceId);
         return [
           src?.assetPath ?? src?.resource.address, src?.streamIndex, src?.presentationStart,
-          src?.interpretation, src?.reconstruction,
-          src === undefined ? null : [src.sourceFrames.length, src.sourceFrames[0], src.sourceFrames[src.sourceFrames.length >> 1], src.sourceFrames.at(-1)],
+          src?.interpretation, src?.sourceFrameRate, src?.reconstruction, src?.usage, src?.sourceTime,
         ];
       },
       childRef,

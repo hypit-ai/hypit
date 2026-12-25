@@ -69,16 +69,6 @@ export function pictureTransferNeedsToneMap(transfer: PictureColorTransfer): boo
   return transfer !== "bt709" && transfer !== "srgb";
 }
 
-/** True when a video stream must decode via host FFmpeg rather than raw 8-bit browser WebCodecs. */
-export function pictureRequiresHostDecode(
-  picture: Pick<PictureInterpretation, "alphaMode" | "bitDepth" | "colorTransfer">,
-): boolean {
-  return picture.alphaMode !== "opaque"
-    || picture.bitDepth > 8
-    || picture.colorTransfer === "arib-std-b67"
-    || picture.colorTransfer === "smpte2084";
-}
-
 /** Stable identifier for caching generated `.cube` CST tables on disk. */
 export function pictureColorTransformKey(
   primaries: PictureColorPrimaries,
@@ -365,7 +355,7 @@ fn cstDecodeCLog3(v: f32) -> f32 {
   }
   return max(0.0, lin);
 }
-fn cstApply(rgb: vec3<f32>, transferId: i32, gamutMat: mat3x3<f32>) -> vec3<f32> {
+fn cstDecodeToLinear(rgb: vec3<f32>, transferId: i32, gamutMat: mat3x3<f32>) -> vec3<f32> {
   var lin: vec3<f32>;
   if (transferId == 0) {
     lin = vec3<f32>(cstDecodeSrgb(rgb.r), cstDecodeSrgb(rgb.g), cstDecodeSrgb(rgb.b));
@@ -387,6 +377,16 @@ fn cstApply(rgb: vec3<f32>, transferId: i32, gamutMat: mat3x3<f32>) -> vec3<f32>
     lin = vec3<f32>(cstDecodeCLog3(rgb.r), cstDecodeCLog3(rgb.g), cstDecodeCLog3(rgb.b));
   }
   var b = gamutMat * lin;
+  let y = max(0.0, dot(b, vec3<f32>(0.2126, 0.7152, 0.0722)));
+  let minC = min(b.r, min(b.g, b.b));
+  if (minC < 0.0 && y > 1e-6) {
+    let s = y / (y - minC);
+    b = vec3<f32>(y) + (b - vec3<f32>(y)) * s;
+  }
+  return max(b, vec3<f32>(0.0));
+}
+fn cstApply(rgb: vec3<f32>, transferId: i32, gamutMat: mat3x3<f32>) -> vec3<f32> {
+  var b = cstDecodeToLinear(rgb, transferId, gamutMat);
   let y = max(0.0, dot(b, vec3<f32>(0.2126, 0.7152, 0.0722)));
   if (transferId >= 2 && y > 0.75) {
     let t = (y - 0.75) / 0.25;

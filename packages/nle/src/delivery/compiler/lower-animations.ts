@@ -1,4 +1,4 @@
-import { mediaPictureExtent } from "@hypit/media";
+import { inferAudiovisualMediaType, mediaPictureExtent } from "@hypit/media";
 import type { NlePictureSelection } from "./picture-demand.js";
 import { invertSpatialMap, sealLocalSpatialDomain, sealSpatialMap, type LocalSpatialDomain, type SpatialMap } from "./spatial.js";
 import type {
@@ -24,12 +24,16 @@ import {
   addExactTemporalValues,
   compareExactTemporalValues,
   composeTemporalMaps,
+  exactTemporalRational,
   exactTemporalZero,
+  formatExactRationalWire,
   preimageTemporalMapRegions,
+  rationalToNumber,
   sealTemporalMap,
   sliceTemporalMapPieces,
   subtractExactTemporalValues,
   temporalRangeRegionSet,
+  type ExactRationalWire,
   type ExactTemporalValue,
   type LocalTemporalDomain,
   type TemporalMap,
@@ -116,14 +120,14 @@ export function assert(condition: unknown, message: string): asserts condition {
 }
 
 export const exactSeconds = (value: ExactTemporalValue): number =>
-  (Number(BigInt(value.ticks)) * value.timeBase.numerator) / value.timeBase.denominator;
+  rationalToNumber(exactTemporalRational(value));
 
 
 export function compileAnimationMap(
   animations: NleAnimationMap | undefined,
   scopeDuration: ExactTemporalValue,
   animContext?: NleAnimationCompileContext,
-  options?: { readonly audioScopeStartSeconds?: number },
+  options?: { readonly audioScopeStart?: ExactTemporalValue },
 ): Readonly<Record<string, CompiledNleAnimatedTrack>> | undefined {
   if (animations === undefined) return undefined;
   const entries = Object.entries(animations).filter((entry): entry is [string, NleAnimatedTrack] => entry[1] !== undefined);
@@ -131,8 +135,9 @@ export function compileAnimationMap(
   const result: Record<string, CompiledNleAnimatedTrack> = {};
   for (const [path, track] of entries) {
     const compiled = compileNleAnimatedTrack(track, scopeDuration, 0, animContext);
-    if (options?.audioScopeStartSeconds !== undefined && compiled.type === "number" && compiled.control === "comp") {
-      result[path] = bakeCompiledNleNumberTrack(compiled as CompiledNleAnimatedTrack<number>, -options.audioScopeStartSeconds);
+    if (options?.audioScopeStart !== undefined && compiled.type === "number" && compiled.control === "comp") {
+      const negStart = subtractExactTemporalValues(exactTemporalZero(), options.audioScopeStart);
+      result[path] = bakeCompiledNleNumberTrack(compiled as CompiledNleAnimatedTrack<number>, negStart);
     } else {
       result[path] = compiled;
     }
@@ -193,8 +198,8 @@ export function bindScopeAnimatedControls(
 }
 
 export type CompiledRigItemData = {
-  readonly start: number;
-  readonly end: number;
+  readonly start: ExactRationalWire;
+  readonly end: ExactRationalWire;
   readonly prefix: string;
   readonly hasPosition: boolean;
   readonly hasScale: boolean;
@@ -242,22 +247,22 @@ export function compileRigChain(
     for (let i = 0; i < ordered.length; i++) {
       const xf = ordered[i]!;
       const t = normalizeNleRigTransform(xf.transform);
-      const startSec = exactSeconds(xf.start);
-      const endSec = exactSeconds(nleItemEnd(xf));
+      const startWire = formatExactRationalWire(exactTemporalRational(xf.start));
+      const endWire = formatExactRationalWire(exactTemporalRational(nleItemEnd(xf)));
       const prefix = `r_${rigIndex}_${i}_`;
       const anims = xf.animations;
       if (anims !== undefined) {
         for (const [prop, animTrack] of Object.entries(anims)) {
           if (animTrack === undefined) continue;
           animatedParams[`${prefix}${prop}`] = {
-            ...compileNleAnimatedTrack(animTrack, xf.duration, startSec, animContext),
+            ...compileNleAnimatedTrack(animTrack, xf.duration, xf.start, animContext),
             control: "comp",
           };
         }
       }
       compiledItems.push({
-        start: startSec,
-        end: endSec,
+        start: startWire,
+        end: endWire,
         prefix,
         hasPosition: anims?.position !== undefined,
         hasScale: anims?.scale !== undefined,
@@ -410,15 +415,15 @@ export function createCompositionAnimationContext(
         for (let i = 0; i < orderedShots.length; i++) {
           const shot = orderedShots[i]!;
           const c = normalizeNleCameraTransform(shot.camera);
-          const startSec = exactSeconds(shot.start);
-          const endSec = exactSeconds(nleItemEnd(shot));
+          const startWire = formatExactRationalWire(exactTemporalRational(shot.start));
+          const endWire = formatExactRationalWire(exactTemporalRational(nleItemEnd(shot)));
           const prefix = `cam_${i}_`;
           const anims = shot.animations;
           if (anims !== undefined) {
             for (const [prop, animTrack] of Object.entries(anims)) {
               if (animTrack === undefined) continue;
               projAnimParams[`${prefix}${prop}`] = {
-                ...compileNleAnimatedTrack(animTrack, shot.duration, startSec, ctx),
+                ...compileNleAnimatedTrack(animTrack, shot.duration, shot.start, ctx),
                 control: "comp",
               };
             }
@@ -428,8 +433,8 @@ export function createCompositionAnimationContext(
             || anims?.target !== undefined || anims?.targetX !== undefined || anims?.targetY !== undefined || anims?.targetZ !== undefined;
           cameraShots.push({
             prefix,
-            start: startSec,
-            end: endSec,
+            start: startWire,
+            end: endWire,
             hasPosition: anims?.position !== undefined,
             hasTarget: anims?.target !== undefined,
             hasLookAt,
@@ -470,14 +475,13 @@ export function createCompositionAnimationContext(
           `Unknown 3D projection target "${track.projectTarget}" inside Space "${track.projectSpace}".`);
         const frame = normalizeNlePictureFrame(foundItem.picture.frame);
         const transform = normalizeNlePictureTransform(foundItem.picture.transform);
-        const startSec = exactSeconds(foundItem.start);
         const prefix = "tgt_";
         const anims = foundItem.picture.animations;
         if (anims !== undefined) {
           for (const [prop, animTrack] of Object.entries(anims)) {
             if (animTrack === undefined) continue;
             projAnimParams[`${prefix}${prop}`] = {
-              ...compileNleAnimatedTrack(animTrack, foundItem.duration, startSec, ctx),
+              ...compileNleAnimatedTrack(animTrack, foundItem.duration, foundItem.start, ctx),
               control: "comp",
             };
           }
@@ -526,7 +530,7 @@ export function createCompositionAnimationContext(
         canvasH: composition.picture.canvas.height,
         canvasCx: composition.picture.canvas.width * 0.5,
         canvasCy: composition.picture.canvas.height * 0.5,
-        compDuration: exactSeconds(compDuration),
+        compDuration: formatExactRationalWire(exactTemporalRational(compDuration)),
         defaultPersp: DEFAULT_NLE_PERSPECTIVE,
         defaultFov,
         defaultNear: DEFAULT_NLE_CAMERA_NEAR,
@@ -622,7 +626,7 @@ export function resolveAssetResources(
   const entries = Object.entries(references);
   const assets = Object.fromEntries(entries.map(([slot, ref]) => [slot, host.resolveAsset(ref)]));
   const media = Object.fromEntries(entries
-    .filter(([, ref]) => ref.path.endsWith(".media.json"))
+    .filter(([, ref]) => inferAudiovisualMediaType(ref.path) !== undefined)
     .map(([slot, ref]) => [slot, host.resolveMedia(ref)]));
   return { media, assets };
 }
@@ -766,7 +770,7 @@ export function processContext<T extends NlePictureProcess | NleAudioProcess>(
     resolved.animations,
     effectiveScope.duration,
     animContext,
-    isAudio ? { audioScopeStartSeconds: exactSeconds(effectiveScope.start) } : undefined,
+    isAudio ? { audioScopeStart: effectiveScope.start } : undefined,
   );
   return {
     resolved,

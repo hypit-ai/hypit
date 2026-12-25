@@ -6,7 +6,7 @@ import {
   exactTemporalZero,
   subtractExactTemporalValues,
 } from "./exact.js";
-import { add, compare, divide, multiply, rational, subtract } from "./rational.js";
+import { add, ceilRational, compare, divide, floorRational, modulo, multiply, rational, subtract } from "./rational.js";
 import type { Rational } from "./rational.js";
 import { assertLocalTemporalDomain } from "./domain.js";
 import type {
@@ -22,15 +22,6 @@ import type {
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
-}
-
-function modulo(value: Rational, length: Rational): Rational {
-  assert(length.numerator > 0n, "Temporal wrap range must be non-empty.");
-  const scaledNumerator = value.numerator * length.denominator;
-  const scaledDenominator = value.denominator * length.numerator;
-  let quotient = scaledNumerator / scaledDenominator;
-  if (scaledNumerator < 0n && scaledNumerator % scaledDenominator !== 0n) quotient -= 1n;
-  return subtract(value, multiply(length, rational(quotient)));
 }
 
 export type TemporalMapSide = "before" | "after";
@@ -452,14 +443,17 @@ function assertTemporalPosterize(rate: TemporalRate, label = "Temporal Map poste
   assert(Number.isSafeInteger(rate.denominator) && rate.denominator > 0, `${label}.denominator must be a positive integer.`);
 }
 
-function quantizePosterize(
+/** Quantize a rational timestamp to a positive rational step rate (Hz) clamped to `[minBound, maxBound]`. */
+export function quantizePosterizeRational(
   value: Rational,
-  rate: TemporalRate,
+  rate: TemporalRate | Rational,
   side: TemporalMapSide,
   minBound: Rational,
   maxBound: Rational,
 ): Rational {
-  const rateRat = rational(BigInt(rate.numerator), BigInt(rate.denominator));
+  const rateRat = typeof rate.numerator === "bigint"
+    ? rate as Rational
+    : rational(BigInt(rate.numerator), BigInt(rate.denominator));
   const scaled = multiply(value, rateRat);
   let q = scaled.numerator / scaled.denominator;
   const rem = scaled.numerator % scaled.denominator;
@@ -470,6 +464,8 @@ function quantizePosterize(
   if (compare(quantized, maxBound) > 0) quantized = maxBound;
   return quantized;
 }
+
+const quantizePosterize = quantizePosterizeRational;
 
 /** Validate one self-contained target-to-source relation. */
 export function assertTemporalMap(value: TemporalMap): void {
@@ -699,16 +695,6 @@ export function intersectTemporalMapRegionSets(
     domain: structuredClone(left.domain),
     regions: structuredClone(normalizeMapRegions(regions)),
   };
-}
-
-function floorRational(value: Rational): bigint {
-  let quotient = value.numerator / value.denominator;
-  if (value.numerator < 0n && value.numerator % value.denominator !== 0n) quotient -= 1n;
-  return quotient;
-}
-
-function ceilRational(value: Rational): bigint {
-  return -floorRational(rational(-value.numerator, value.denominator));
 }
 
 type AffineBranch = {

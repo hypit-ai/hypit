@@ -5,6 +5,8 @@ import {
   PictureProgramMaterializer,
   pictureElementId,
   diffPictureProgramState,
+  shutterAngleToExactWire,
+  temporalOperatorFrameRadius,
   type PictureProgramState,
   type PictureProgram,
   type PictureNodeOverride,
@@ -48,7 +50,9 @@ import { ProjectFileReads, type ProjectHost } from "@hypit/project";
 import {
   compareExactTemporalValues,
   exactTemporalFrameCount,
+  exactTemporalRational,
   exactTemporalZero,
+  rationalToNumber,
   type ExactTemporalValue,
   type TemporalRate,
 } from "@hypit/temporal/algebra";
@@ -112,7 +116,7 @@ export type ProgrammeAudioPlan =
 const SIMPLE_VOLUME_FILTER = /^\{\{input:signal\}\}volume=([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\{\{output\}\}$/u;
 
 function exactSeconds(value: ExactTemporalValue): number {
-  return Number(value.ticks) * value.timeBase.numerator / value.timeBase.denominator;
+  return rationalToNumber(exactTemporalRational(value));
 }
 
 const WEBAUDIO_DIRECT_FILE_MAX_BYTES = 32 * 1024 * 1024;
@@ -601,7 +605,7 @@ function effectToNodeOverride(
       }
       const anim = installedNode.builtinEvaluator === "color-grade"
         ? (installedNode.data as {
-            readonly animated?: { readonly linear?: boolean; readonly detail?: boolean; readonly lutAmount?: boolean };
+            readonly animated?: { readonly linear?: boolean; readonly correction?: boolean; readonly detail?: boolean; readonly lutAmount?: boolean };
           } | undefined)?.animated
         : undefined;
       const patch: {
@@ -615,6 +619,7 @@ function effectToNodeOverride(
         patch.linear = afterT.linear ?? null;
       }
       if (JSON.stringify(afterT.correction ?? null) !== JSON.stringify(beforeT.correction ?? null)) {
+        if (anim?.correction) return undefined;
         patch.correction = afterT.correction ?? null;
       }
       if (JSON.stringify(afterT.detail ?? null) !== JSON.stringify(beforeT.detail ?? null)) {
@@ -705,18 +710,54 @@ function effectToNodeOverride(
     const afterS = afterEffect.shader;
     if (afterS.uniforms === undefined) return undefined;
     if (beforeS.evaluate !== afterS.evaluate || JSON.stringify(beforeS.data ?? null) !== JSON.stringify(afterS.data ?? null)) return undefined;
+    if (beforeS.precision !== afterS.precision) return undefined;
+    const stripOutset = (sp: typeof beforeS.spatial) => {
+      if (sp === undefined || sp === "render") return sp;
+      const { outset: _o, ...rest } = sp;
+      return Object.keys(rest).length > 0 ? rest : undefined;
+    };
+    const outsetOf = (sp: typeof beforeS.spatial) =>
+      (sp && sp !== "render" ? sp.outset ?? null : null);
+    if (JSON.stringify(stripOutset(beforeS.spatial) ?? null) !== JSON.stringify(stripOutset(afterS.spatial) ?? null)) {
+      return undefined;
+    }
+    const beforeOutset = outsetOf(beforeS.spatial);
+    const afterOutset = outsetOf(afterS.spatial);
+    const outsetChanged = JSON.stringify(beforeOutset) !== JSON.stringify(afterOutset);
+    const marginChanged = JSON.stringify(beforeS.inputMargin ?? null) !== JSON.stringify(afterS.inputMargin ?? null);
+    if ((outsetChanged || marginChanged) && installedNode.animatedParams !== undefined && Object.keys(installedNode.animatedParams).length > 0) {
+      return undefined;
+    }
+    if (JSON.stringify(beforeS.temporalInputs ?? null) !== JSON.stringify(afterS.temporalInputs ?? null)) return undefined;
+    if (JSON.stringify(beforeS.aovInputs ?? null) !== JSON.stringify(afterS.aovInputs ?? null)) return undefined;
+    if (JSON.stringify(beforeS.feedback ?? null) !== JSON.stringify(afterS.feedback ?? null)) return undefined;
     if (JSON.stringify(beforeEffect.mediaInputs ?? null) !== JSON.stringify(afterEffect.mediaInputs ?? null)) return undefined;
     if (installedNode.passes.length !== afterS.passes.length) return undefined;
     const shaders = program.document.compositor.shaders;
     for (let i = 0; i < afterS.passes.length; i += 1) {
       const installedPass = installedNode.passes[i]!;
       const nextPass = afterS.passes[i]!;
-      if (shaders[installedPass.shader] !== nextPass.fragment) return undefined;
+      const nextKind = nextPass.kind ?? "fragment";
+      if ((installedPass.kind ?? "fragment") !== nextKind) return undefined;
+      if (shaders[installedPass.shader] !== (nextKind === "compute" ? nextPass.compute : nextPass.fragment)) return undefined;
+      if (
+        nextKind === "compute"
+        && nextPass.workgroupSize !== undefined
+        && JSON.stringify(installedPass.workgroupSize ?? null) !== JSON.stringify(nextPass.workgroupSize)
+      ) {
+        return undefined;
+      }
       if (JSON.stringify(installedPass.inputs) !== JSON.stringify(nextPass.inputs)) return undefined;
+      if (JSON.stringify(installedPass.samplers ?? null) !== JSON.stringify(nextPass.samplers ?? null)) return undefined;
       if ((installedPass.scale ?? 1) !== (nextPass.scale ?? 1)) return undefined;
       if (installedPass.precision !== nextPass.precision) return undefined;
+      if ((installedPass.mipmapped ?? false) !== (nextPass.mipmapped ?? false)) return undefined;
       if (JSON.stringify(installedPass.outset ?? null) !== JSON.stringify(nextPass.outset ?? null)) return undefined;
     }
+    const spatialPatch = {
+      ...(outsetChanged ? { outset: afterOutset } : {}),
+      ...(marginChanged ? { inputMargin: afterS.inputMargin ?? null } : {}),
+    };
     if (installedNode.evaluate !== undefined || installedNode.uniformBindings !== undefined || installedNode.animatedParams !== undefined) {
       const changed: Record<string, (typeof afterS.uniforms)[string]> = {};
       for (const [key, val] of Object.entries(afterS.uniforms)) {
@@ -725,9 +766,9 @@ function effectToNodeOverride(
           changed[key] = val;
         }
       }
-      return { node: nodeId, kind: "shader", uniforms: changed };
+      return { node: nodeId, kind: "shader", uniforms: changed, ...spatialPatch };
     }
-    return { node: nodeId, kind: "shader", uniforms: afterS.uniforms };
+    return { node: nodeId, kind: "shader", uniforms: afterS.uniforms, ...spatialPatch };
   }
   return undefined;
 }
@@ -747,6 +788,7 @@ export class NleStudioProgramme {
   #revision = 0;
   readonly #viewportId = randomUUID();
   readonly #compilationCache: NleCompilationCache;
+  readonly #observedTemporalDemand = new Map<string, { readonly beforeFrames: number; readonly afterFrames: number }>();
   readonly segments: ProjectPrerenderCoordinator;
   readonly #onRefreshDocument: (() => void) | undefined;
   #materializer = new PictureProgramMaterializer();
@@ -964,6 +1006,7 @@ export class NleStudioProgramme {
         viewportId: this.#viewportId,
         documentPath: this.documentPath,
         composition,
+        projectRevision: revision,
         snapshot,
         rate,
         canvas: { width: canvas.width, height: canvas.height },
@@ -987,7 +1030,12 @@ export class NleStudioProgramme {
     };
     if (this.#current?.key === key && !this.#current.inputsChanged) {
       if (this.#current.files.isCurrent()) {
-        return refreshMetadata(this.#current, false);
+        const revisionChanged = this.#current.projection.revision !== revision;
+        const projection = refreshMetadata(this.#current, false);
+        if (revisionChanged && draft === undefined) {
+          this.segments.updateProjectRevision(this.documentPath, composition, revision);
+        }
+        return projection;
       }
       this.#current.inputsChanged = true;
       this.onInputsChanged?.();
@@ -1126,7 +1174,7 @@ export class NleStudioProgramme {
       .map(transition =>
         Math.max(0, Math.floor(studioFramePosition(items.get(transition.incoming)!.item.start, value.rate)))))].sort((a,b) => a-b);
     const pending = prepareNleCompilation({
-      host: this.host, document: this.documentPath, snapshot, composition, signal, fileReads: files, pictureOnly: true, cache: this.#compilationCache,
+      host: this.host, document: this.documentPath, snapshot, composition, signal, fileReads: files, pictureOnly: true, includeWarnings: false, cache: this.#compilationCache,
       pictureDemand: { frameRate: value.rate, frames },
     }).catch(error => {
       if (value.compilation === pending) delete value.compilation;
@@ -1181,6 +1229,76 @@ export class NleStudioProgramme {
     }
   }
 
+  #estimateTemporalDemandWindow(
+    snapshot: NleProject,
+    compositionId: string,
+    rate: { readonly numerator: number; readonly denominator: number },
+  ): { readonly beforeFrames: number; readonly afterFrames: number } | undefined {
+    let beforeFrames = 0;
+    let afterFrames = 0;
+    const visited = new Set<string>();
+    const bump = (b: number, a: number): void => {
+      if (b > beforeFrames) beforeFrames = b;
+      if (a > afterFrames) afterFrames = a;
+    };
+    const observed = this.#observedTemporalDemand.get(`${compositionId}@${rate.numerator}/${rate.denominator}`);
+    if (observed !== undefined) {
+      bump(observed.beforeFrames, observed.afterFrames);
+    }
+    const bumpMotionBlur = (motionBlur: { readonly shutterAngle?: number } | undefined): void => {
+      if (motionBlur === undefined) return;
+      const angle = typeof motionBlur.shutterAngle === "number" && Number.isFinite(motionBlur.shutterAngle) && motionBlur.shutterAngle > 0
+        ? motionBlur.shutterAngle
+        : 180;
+      const rad = temporalOperatorFrameRadius({
+        kind: "temporal",
+        semantics: "shutter",
+        samples: 2,
+        span: { kind: "frame", frames: shutterAngleToExactWire(angle) },
+      }, rate);
+      bump(Math.ceil(rad.back), Math.ceil(rad.fwd));
+    };
+    const walkLayers = (layers: readonly NlePictureLayer[]): void => {
+      for (const layer of layers) {
+        if (!layer.enabled) continue;
+        if (isNlePictureStack(layer)) {
+          if (layer.isolate) {
+            bumpMotionBlur(layer.motionBlur);
+          }
+          walkLayers(layer.tracks);
+        } else if (isNlePictureSpace(layer)) {
+          bumpMotionBlur(layer.motionBlur);
+          walkLayers(layer.tracks);
+        } else {
+          for (const item of layer.items) {
+            if (!item.enabled || item.kind === "adjust") continue;
+            bumpMotionBlur(item.picture.motionBlur);
+            if (item.source === "composition") walkComposition(item.composition);
+          }
+        }
+      }
+    };
+    const walkComposition = (id: string): void => {
+      if (visited.has(id)) return;
+      visited.add(id);
+      const comp = snapshot.compositions.find(entry => entry.id === id);
+      if (comp === undefined) return;
+      walkLayers(comp.picture.tracks);
+      for (const sig of comp.picture.signals ?? []) {
+        if (!sig.enabled) continue;
+        for (const item of sig.items) {
+          if (!item.enabled) continue;
+          bumpMotionBlur(item.picture.motionBlur);
+          if (item.source === "composition") walkComposition(item.composition);
+        }
+      }
+    };
+    walkComposition(compositionId);
+    beforeFrames = Math.min(600, beforeFrames);
+    afterFrames = Math.min(600, afterFrames);
+    return beforeFrames > 0 || afterFrames > 0 ? { beforeFrames, afterFrames } : undefined;
+  }
+
   #prepare(value: Programme, window: PictureWindow): Promise<PictureProgram> {
     if (window.program !== undefined) return window.program;
     const { snapshot, rate, projection: { composition } } = value;
@@ -1188,17 +1306,50 @@ export class NleStudioProgramme {
     // The endpoint sample closes playback velocity at the last presented frame. It is
     // preparation lookahead, not an additional frame in the window's visible coverage.
     const sampleEnd = Math.min(window.frameCount, window.end + 1);
-    const frames = Array.from({ length: sampleEnd - window.start }, (_, index) => window.start + index);
+    const baseFrames = Array.from({ length: sampleEnd - window.start }, (_, index) => window.start + index);
+    const demandWindow = this.#estimateTemporalDemandWindow(snapshot, composition, rate);
+    const demandedMin = Math.max(0, window.start - (demandWindow?.beforeFrames ?? 0));
+    const demandedMax = Math.min(window.frameCount - 1, (sampleEnd - 1) + (demandWindow?.afterFrames ?? 0));
+    const demandCacheKey = `${composition}@${rate.numerator}/${rate.denominator}`;
     // Always compile against full Composition logical extent; preview tier scales sampling density at runtime.
     const canvas = previewCanvas(snapshot.compositions.find(entry => entry.id === composition)!.picture.canvas, "full");
     const pending = prepareNleCompilation({
       host: this.host, document: this.documentPath, snapshot, composition, signal, fileReads: value.files,
-      pictureOnly: true, pictureDemand: { frameRate: rate, frames }, cache: this.#compilationCache,
-    }).then(async compilation => {
+      pictureOnly: true, includeWarnings: false,
+      pictureDemand: { frameRate: rate, frames: baseFrames, ...(demandWindow === undefined ? {} : { window: demandWindow }) },
+      cache: this.#compilationCache,
+    }).then(async initialCompilation => {
       signal.throwIfAborted();
+      let compilation = initialCompilation;
+      const discovered = compilation.temporalSupportRadius(rate);
+      if (discovered.back > 0 || discovered.fwd > 0) {
+        this.#observedTemporalDemand.set(demandCacheKey, {
+          beforeFrames: Math.min(600, discovered.back),
+          afterFrames: Math.min(600, discovered.fwd),
+        });
+      }
+      const supportFrames = compilation.expandTemporalFrames(rate, baseFrames);
+      const needsWiderDemand = supportFrames.length > 0
+        && (supportFrames[0]! < demandedMin || supportFrames[supportFrames.length - 1]! > demandedMax);
+      if (needsWiderDemand) {
+        compilation = await prepareNleCompilation({
+          host: this.host, document: this.documentPath, snapshot, composition, signal, fileReads: value.files,
+          pictureOnly: true, includeWarnings: false,
+          pictureDemand: { frameRate: rate, frames: supportFrames },
+          cache: this.#compilationCache,
+        });
+        signal.throwIfAborted();
+        const refined = compilation.temporalSupportRadius(rate);
+        if (refined.back > 0 || refined.fwd > 0) {
+          this.#observedTemporalDemand.set(demandCacheKey, {
+            beforeFrames: Math.min(600, refined.back),
+            afterFrames: Math.min(600, refined.fwd),
+          });
+        }
+      }
       window.prepared = compilation;
       window.placementElements.clear();
-      const compiled = compilation.compilePicture({ frameRate: rate, frames, canvas, onItemPlacement(part, element) {
+      const compiled = compilation.compilePicture({ frameRate: rate, frames: supportFrames, canvas, onItemPlacement(part, element) {
         const elements = window.placementElements.get(part.item) ?? [];
         elements.push({ ...part, element }); window.placementElements.set(part.item, elements);
       } });

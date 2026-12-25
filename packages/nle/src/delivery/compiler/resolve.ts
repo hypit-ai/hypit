@@ -180,8 +180,8 @@ export function createNleRenderResolver(
       return effect;
     }
     if ("shader" in effect) {
-      assertPictureShaderProgram(effect.shader);
       assertMediaInputs(effect.mediaInputs, label);
+      assertPictureShaderProgram(effect.shader, ["signal", ...Object.keys(effect.mediaInputs ?? {})]);
       return effect;
     }
     if ("canvas" in effect) {
@@ -278,9 +278,13 @@ export function createNleRenderResolver(
           assertMediaInputs(layer.content.mediaInputs, label);
           assertLayerInputs(layer.content.layerInputs, layer.content.mediaInputs, layer.content.pictureInputs, label);
         } else if (layer.content.kind === "shader") {
-          assertPictureShaderVisual(layer.content.visual);
           assertMediaInputs(layer.content.mediaInputs, label);
           assertLayerInputs(layer.content.layerInputs, layer.content.mediaInputs, layer.content.pictureInputs, label);
+          assertPictureShaderVisual(layer.content.visual, [
+            ...Object.keys(layer.content.mediaInputs ?? {}),
+            ...Object.keys(layer.content.layerInputs ?? {}),
+            ...Object.keys(layer.content.pictureInputs ?? {}),
+          ]);
         } else if (layer.content.kind === "media") {
           assertMediaInputs({ media: layer.content.input }, label);
         } else if (layer.content.kind === "picture-input") {
@@ -443,7 +447,13 @@ export function createNleRenderResolver(
         rendered.set(item.id, resolvedPicture);
         return resolvedPicture;
       }
-      assertPictureContentVisual(picture.visual);
+      const boundPictureInputs = Object.entries(context.pictureInputs ?? {})
+        .filter(([, info]) => info.bound)
+        .map(([name]) => name);
+      assertPictureContentVisual(picture.visual, [
+        ...Object.keys(picture.mediaInputs ?? {}),
+        ...boundPictureInputs,
+      ]);
       rendered.set(item.id, picture);
       return picture;
     },
@@ -488,8 +498,12 @@ export function createNleRenderResolver(
             return rendered;
           }
           if ("shader" in rendered) {
-            assertPictureShaderProgram(rendered.shader);
             assertMediaInputs(rendered.mediaInputs, `Process ${process.id}`);
+            assertPictureShaderProgram(rendered.shader, [
+              "signal",
+              ...Object.keys(rendered.mediaInputs ?? {}),
+              ...Object.entries(context.pictureInputs ?? {}).filter(([, info]) => info.bound).map(([name]) => name),
+            ]);
             return rendered;
           }
           if ("canvas" in rendered) {
@@ -597,8 +611,13 @@ export function createNleRenderResolver(
           }),
         });
         if ("shader" in effect) {
-          assertPictureShaderProgram(effect.shader);
           assertMediaInputs(effect.mediaInputs, `Transition ${value.id}`);
+          assertPictureShaderProgram(effect.shader, [
+            "outgoing",
+            "incoming",
+            ...Object.keys(effect.mediaInputs ?? {}),
+            ...Object.entries(context.pictureInputs ?? {}).filter(([, info]) => info.bound).map(([name]) => name),
+          ]);
           return effect;
         }
         if ("canvas" in effect) {

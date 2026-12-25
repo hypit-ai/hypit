@@ -1327,10 +1327,10 @@ export class CanvasOperations {
   }
 
   /**
-   * Materialize all usable outputs of one completed pending run into `assets/canvas/<invocationId>/`
-   * (placed in virtual folder `"Canvas"`), atomically commit project-relative references to `canvas.json`,
-   * and immediately release the Execution Delivery Spool. Terminal failures settle out of `pending[]`
-   * into a self-contained `lastFailure` record so steady-state `canvas.json` holds zero Execution pointers.
+   * Materialize all usable outputs of one completed pending run as bare files directly under `assets/canvas/`,
+   * atomically commit project-relative references to `canvas.json`, and immediately release the Execution Delivery Spool.
+   * Terminal failures settle out of `pending[]` into a self-contained `lastFailure` record so steady-state `canvas.json`
+   * holds zero Execution pointers.
    */
   async reconcileNode(
     service: CanvasService,
@@ -1408,31 +1408,32 @@ export class CanvasOperations {
       catalog.entries.filter(entry => entry.state === "available").map(entry => entry.reference.path),
     );
 
-    const invSegment = safePathSegment(address.invocation);
-    const usedSegments = new Set<string>();
+    const shortInv = safePathSegment(address.invocation).slice(0, 8);
+    const labelStem = safeLabelSegment(baseLabel);
+    const usedNames = new Set<string>();
     const outputs: CanvasOutputRecord[] = [];
     try {
       for (const [index, file] of state.files.entries()) {
         if (signal?.aborted) return "retry";
         const extension = mediaFileExtension(file.mediaType);
         if (extension === undefined) continue;
-        const baseSegment = safeResourceStem(file.name, extension);
-        let safeName = baseSegment;
-        for (let suffix = 2; usedSegments.has(safeName); suffix += 1) safeName = `${baseSegment}-${suffix}`;
-        usedSegments.add(safeName);
-        const targetPath = `assets/canvas/${invSegment}/${safeName}/${safeName}.media.json`;
+        const stemBase = labelStem.length > 0 ? labelStem : safeResourceStem(file.name, extension);
+        const numbered = state.files.length === 1 ? `${stemBase}-${shortInv}` : `${stemBase}-${shortInv}-${index + 1}`;
+        let fileName = `${numbered}.${extension}`;
+        for (let suffix = 2; usedNames.has(fileName.toLowerCase()); suffix += 1) {
+          fileName = `${numbered}-${suffix}.${extension}`;
+        }
+        usedNames.add(fileName.toLowerCase());
+        const targetPath = `assets/canvas/${fileName}`;
 
         if (!availablePaths.has(targetPath)) {
           const source = await execution.openResource(address, file.output, file.name);
           try {
-            const displayName = state.files.length === 1 ? baseLabel : `${baseLabel} (${index + 1})`;
             await media.adoptStream({
               bytes: source.bytes,
-              sourceName: `${safeName}.${extension}`,
+              sourceName: fileName,
               mediaType: file.mediaType,
               target: { path: targetPath },
-              folderName: "Canvas",
-              displayName,
               reuseIfPresent: true,
             }, signal === undefined ? {} : { signal });
           } finally {
@@ -1526,7 +1527,7 @@ export class CanvasOperations {
       const state = entry === undefined ? "missing" as const : entry.state;
       const name = entry !== undefined && entry.state !== "invalid"
         ? entry.displayName
-        : (output.media.path.split("/").at(-1) ?? output.media.path).replace(/\.media\.json$/u, "");
+        : (output.media.path.split("/").at(-1) ?? output.media.path);
       const mediaType = entry !== undefined && entry.state !== "invalid" ? entry.mediaType : undefined;
       const publishedAt = output.createdAt ?? (entry !== undefined && entry.state !== "invalid" ? entry.adoptedAt : undefined);
       return {
@@ -1560,6 +1561,16 @@ export class CanvasOperations {
 }
 
 const addressKey = (address: InvocationAddress) => `${address.environment}\u0000${address.invocation}`;
+
+function safeLabelSegment(value: string): string {
+  const cleaned = value
+    .trim()
+    .replace(/[<>:"/\\|?*\u0000-\u001f]+/gu, "-")
+    .replace(/^\.+|\.+$/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+  return cleaned.slice(0, 64).trim();
+}
 
 function safePathSegment(value: string): string {
   const cleaned = value.trim().replace(/[^A-Za-z0-9._-]+/gu, "-").replace(/^[._-]+|[._-]+$/gu, "");

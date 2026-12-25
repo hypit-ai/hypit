@@ -1010,10 +1010,15 @@ export type NleEditGroup = {
 export type NlePictureColorSpace = "srgb" | "linear-srgb";
 export const nlePictureColorSpaces: readonly NlePictureColorSpace[] = ["srgb", "linear-srgb"];
 
+export type NlePictureDisplayTransform = "standard" | "filmic" | "agx";
+export const nlePictureDisplayTransforms: readonly NlePictureDisplayTransform[] = ["standard", "filmic", "agx"];
+
 export type NlePictureComposition = {
   readonly canvas: NleCanvas;
   /** Optional explicit working color space. Defaults to `"srgb"` (`uint8`); `"linear-srgb"` composites in linear-light `float16`. */
   readonly colorSpace?: NlePictureColorSpace;
+  /** Optional root display view transform applied at output when compositing in `"linear-srgb"`. Defaults to `"standard"`. */
+  readonly displayTransform?: NlePictureDisplayTransform;
   /** Picture Tracks and coaxial Stack containers ordered back-to-front (Z-order). */
   readonly tracks: readonly NlePictureLayer[];
   /** Optional Composition-local offscreen Picture Signal Tracks forming an acyclic DAG. */

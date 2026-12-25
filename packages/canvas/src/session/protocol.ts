@@ -6,11 +6,9 @@ import type {
 import type {
   CanvasInvokeRequest, CanvasModel, CanvasObservation, CanvasQuoteRequest, NodeCanvas,
 } from "../node.js";
-import type { ProjectMediaLibrarySnapshot } from "@hypit/media/asset/service";
 
 export type {
   CanvasInvokeRequest, CanvasModel, CanvasObservation, CanvasQuoteRequest, CanvasTransaction,
-  ProjectMediaLibrarySnapshot,
 };
 
 export const canvasStudioProduct = "hypit.canvas-studio";
@@ -26,18 +24,11 @@ export type CanvasObservationRequest =
 
 export type CanvasMediaVariant = "poster" | "original";
 
-export type CanvasMediaLibraryProjection =
-  | ({ readonly state: "available" } & ProjectMediaLibrarySnapshot)
-  | { readonly state: "invalid"; readonly diagnostic: string };
-
 export type CanvasStudioCatalog = Extract<CanvasObservation, { readonly kind: "catalog" }> & {
-  readonly mediaLibrary: CanvasMediaLibraryProjection;
   readonly derivedViews: boolean;
 };
 
-export type CanvasStudioMediaObservation = Extract<CanvasObservation, { readonly kind: "media" }> & {
-  readonly mediaLibrary: CanvasMediaLibraryProjection;
-};
+export type CanvasStudioMediaObservation = Extract<CanvasObservation, { readonly kind: "media" }>;
 
 export type CanvasStudioObservation =
   | Exclude<CanvasObservation, { readonly kind: "catalog" | "media" }>
@@ -161,5 +152,4 @@ export type CanvasInvokeReceipt = Awaited<ReturnType<NodeCanvas["invoke"]>>;
 export type CanvasCancelReceipt = Awaited<ReturnType<NodeCanvas["cancel"]>>;
 export type CanvasStudioEvent =
   | ({ readonly kind: "canvas" } & CanvasChange)
-  | { readonly kind: "media" }
-  | { readonly kind: "media-library" };
+  | { readonly kind: "media" };

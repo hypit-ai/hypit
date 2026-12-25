@@ -180,7 +180,7 @@ hypit library install @hypit/color-fine
 hypit library install @hypit/audio-fine
 
 hypit nle place --input - <<'EOF'
-[{ "kind": "media.materialize", "id": "shot-1", "media": "assets/takes/take-1.media.json", "at": 0 }]
+[{ "kind": "media.materialize", "id": "shot-1", "media": "assets/takes/take-1.mp4", "at": 0 }]
 EOF
 
 hypit nle mix-and-shared --input - <<'EOF'

@@ -68,15 +68,13 @@ export function ColorWheels({ value, onEdit, onPreview, ...view }: InspectorGest
   readonly onEdit: (edit: NleInspectorColorWheelEdit) => Promise<string | undefined>;
 }) {
   const t = useNleT();
-  const [amountPreview, setAmountPreview] = useState<number>();
   const { pending, submit, editable } = useInspectorGestureSubmissions(
     { ...view, disabled: view.disabled || value.editable !== true }, onEdit,
   );
   const display = pending.reduce(applyWheelEdit, value);
   return <div className="nle-color-wheels">
-    <RangeField label={t("inspector.wheel.amount")} value={amountPreview ?? display.amount * 100} range={{ minimum: 0, maximum: 100 }}
-      unit="%" disabled={!editable} onPreview={amount => { setAmountPreview(amount); onPreview(amount === undefined ? undefined : { kind: "amount", value: amount / 100 }); }} onCommit={amount => {
-        setAmountPreview(undefined);
+    <RangeField label={t("inspector.wheel.amount")} value={display.amount * 100} range={{ minimum: 0, maximum: 100 }}
+      unit="%" disabled={!editable} onPreview={amount => onPreview(amount === undefined ? undefined : { kind: "amount", value: amount / 100 })} onCommit={amount => {
         if (amount / 100 !== display.amount) submit({ kind: "amount", value: amount / 100 });
         else onPreview(undefined);
       }}/>

@@ -7,7 +7,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { connect as netConnect, type AddressInfo } from "node:net";
 import { dirname, join, resolve, sep, win32 } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { readProjectMediaAssetEdit, readProjectMediaLibraryEdit } from "@hypit/media/asset/service";
+import { readProjectAssetEdit, type ProjectAssetMutationHooks } from "@hypit/media/asset/service";
 import {
   applicationProtocolVersion,
   isValidExecutionConcurrency,
@@ -148,9 +148,11 @@ export type OpenNodeApplicationServerOptions = {
   readonly release: string;
   /** Optional idle grace timeout in milliseconds before triggering graceful shutdown. */
   readonly idleTimeoutMs?: number;
-  /** Cross-document media reference check invoked before `POST /api/projects/:id/assets/remove`. */
+  /** Cross-document media reference check invoked before removing assets or folders. */
   readonly offeringDetails?: import("./project-inspect.js").OfferingDetails;
-  readonly assertMediaUnused?: (project: ProjectHost, asset: { readonly path: string }) => Promise<void>;
+  readonly assertMediaUnused?: (project: ProjectHost, assets: readonly { readonly path: string }[]) => Promise<void>;
+  /** Cross-document path synchronization invoked when moving or renaming assets or folders. */
+  readonly rewriteAssetPaths?: (project: ProjectHost, rewrites: ReadonlyMap<string, string>) => Promise<void>;
   /** Invoked when a graceful handover, stop request or idle timeout initiates shutdown. */
   readonly onShutdownRequested?: (reason: "handover" | "stop" | "idle") => void;
 };
@@ -373,7 +375,8 @@ export class NodeApplicationServer {
   readonly #renderStageAdapter: NodeApplicationRenderStageAdapter | undefined;
   readonly #renderWorkerAdapter: NodeApplicationRenderWorkerAdapter | undefined;
   readonly #offeringDetails: OpenNodeApplicationServerOptions["offeringDetails"];
-  readonly #assertMediaUnused: ((project: ProjectHost, asset: { readonly path: string }) => Promise<void>) | undefined;
+  readonly #assertMediaUnused: ((project: ProjectHost, assets: readonly { readonly path: string }[]) => Promise<void>) | undefined;
+  readonly #rewriteAssetPaths: ((project: ProjectHost, rewrites: ReadonlyMap<string, string>) => Promise<void>) | undefined;
   readonly #server: Server;
   readonly #socketServer: Server | undefined;
   readonly #shutdown = new AbortController();
@@ -412,6 +415,7 @@ export class NodeApplicationServer {
     this.#renderWorkerAdapter = options.renderWorkerAdapter;
     this.#offeringDetails = options.offeringDetails;
     this.#assertMediaUnused = options.assertMediaUnused;
+    this.#rewriteAssetPaths = options.rewriteAssetPaths;
     if (this.token.length < 32) throw new Error("Application server token is too short.");
     for (const product of options.products) {
       if (this.#products.has(product.product)) {
@@ -1364,6 +1368,7 @@ export class NodeApplicationServer {
           root: lease.host.boundary.root,
           generation: catalog.generation,
           entries,
+          folders: catalog.root,
         });
       } finally {
         await lease.close().catch(() => undefined);
@@ -1512,9 +1517,7 @@ export class NodeApplicationServer {
           const imported = await importProjectAssetFile(nodeHost, {
             sourcePath: body.sourcePath.trim(),
             ...(typeof body.target === "string" && body.target.trim().length > 0 ? { target: body.target.trim() } : {}),
-            ...(typeof body.displayName === "string" && body.displayName.trim().length > 0 ? { displayName: body.displayName.trim() } : {}),
             ...(typeof body.folder === "string" && body.folder.trim().length > 0 ? { folder: body.folder.trim() } : {}),
-            ...(body.link === true ? { link: true } : {}),
           });
           sendJson(response, 201, { id: projectId, root: lease.host.boundary.root, ...imported });
         } finally {
@@ -1580,11 +1583,7 @@ export class NodeApplicationServer {
           ...(typeof body.output === "string" && body.output.trim().length > 0 ? { output: body.output.trim() } : {}),
           ...(typeof body.resource === "string" && body.resource.trim().length > 0 ? { resource: body.resource.trim() } : {}),
           ...(typeof body.target === "string" && body.target.trim().length > 0 ? { target: body.target.trim() } : {}),
-          ...(typeof body.displayName === "string" && body.displayName.trim().length > 0 ? { displayName: body.displayName.trim() } : {}),
           ...(typeof body.folder === "string" && body.folder.trim().length > 0 ? { folder: body.folder.trim() } : {}),
-          ...(body.folderName === null || (typeof body.folderName === "string" && body.folderName.trim().length > 0)
-            ? { folderName: body.folderName }
-            : {}),
           ...(typeof body.release === "boolean" ? { release: body.release } : {}),
         }, { signal: controller.signal });
         sendJson(response, 201, {
@@ -1599,36 +1598,28 @@ export class NodeApplicationServer {
       return true;
     }
 
-    if (namespace === "assets" && rest === "/library" && request.method === "POST") {
-      if (!this.#authorized(request, trustedSocket)) {
-        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
-        return true;
-      }
-      const edit = readProjectMediaLibraryEdit(await jsonBody(request));
-      const lease = await this.application.openProject({ id: projectId });
-      try {
-        const snapshot = await lease.host.assets.editLibrary(edit);
-        sendJson(response, 200, { state: "available" as const, ...snapshot });
-      } finally {
-        await lease.close().catch(() => undefined);
-      }
-      return true;
-    }
-
     if (namespace === "assets" && rest === "/asset" && request.method === "POST") {
       if (!this.#authorized(request, trustedSocket)) {
         fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
         return true;
       }
-      const edit = readProjectMediaAssetEdit(await jsonBody(request));
+      const edit = readProjectAssetEdit(await jsonBody(request));
       const lease = await this.application.openProject({ id: projectId });
       try {
-        const result = await lease.host.assets.editAsset(edit, async asset => {
-          if (this.#assertMediaUnused === undefined) {
-            throw new Error("Removing Media requires a Project reference check.");
-          }
-          await this.#assertMediaUnused(lease.host, asset);
-        });
+        const hooks: ProjectAssetMutationHooks = {
+          assertUnused: async assets => {
+            if (this.#assertMediaUnused === undefined) {
+              throw new Error("Removing Media requires a Project reference check.");
+            }
+            await this.#assertMediaUnused(lease.host, assets);
+          },
+          ...(this.#rewriteAssetPaths === undefined ? {} : {
+            rewritePaths: async rewrites => {
+              await this.#rewriteAssetPaths!(lease.host, rewrites);
+            },
+          }),
+        };
+        const result = await lease.host.assets.editAsset(edit, hooks);
         sendJson(response, 200, result);
       } finally {
         await lease.close().catch(() => undefined);
@@ -1645,12 +1636,12 @@ export class NodeApplicationServer {
       if (typeof body.path !== "string" || body.path.trim().length === 0) {
         throw new Error("Asset rename requires path.");
       }
-      if (typeof body.displayName !== "string" || body.displayName.trim().length === 0) {
-        throw new Error("Asset rename requires displayName.");
+      if (typeof body.name !== "string" || body.name.trim().length === 0) {
+        throw new Error("Asset rename requires name.");
       }
       const lease = await this.application.openProject({ id: projectId });
       try {
-        const updated = await renameProjectAsset(lease.host, body.path.trim(), body.displayName.trim());
+        const updated = await renameProjectAsset(lease.host, body.path.trim(), body.name.trim(), this.#rewriteAssetPaths);
         sendJson(response, 200, { id: projectId, root: lease.host.boundary.root, ...updated });
       } finally {
         await lease.close().catch(() => undefined);
@@ -2014,17 +2005,10 @@ export class NodeApplicationServer {
       const projectId = typeof body.projectId === "string" && body.projectId.trim().length > 0 ? body.projectId.trim() : undefined;
       if (typeof body.assetId === "string" && body.assetId.trim().length > 0) {
         const assetId = body.assetId.trim();
-        const displayName = typeof body.displayName === "string" && body.displayName.trim().length > 0
-          ? body.displayName.trim()
-          : undefined;
         if (projectId !== undefined) {
           const lease = await this.application.openProject({ id: projectId });
           try {
-            const adopted = await library.assets.adoptToProject(
-              assetId,
-              lease.host,
-              displayName === undefined ? undefined : { displayName },
-            );
+            const adopted = await library.assets.adoptToProject(assetId, lease.host);
             sendJson(response, 200, adopted);
           } finally {
             await lease.close().catch(() => undefined);

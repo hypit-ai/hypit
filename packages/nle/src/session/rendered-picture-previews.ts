@@ -37,7 +37,6 @@ type PreparedPicture = {
 type SampleGrid = { readonly samplesPerSecond: bigint; readonly count: number; readonly firstFrame: number; sample(slot: number): Sample };
 type PicturePage = {
   readonly program: ReturnType<PreparedPicture["compilePicture"]>;
-  readonly ordinals: ReadonlyMap<number, number>;
   capture?: PictureFrameCapture | undefined;
   idle?: ReturnType<typeof setTimeout> | undefined;
   closing?: Promise<void> | undefined;
@@ -99,7 +98,7 @@ export class RenderedPicturePreviews {
   readonly #compiled = new Map<string, PreparedPicture>();
   readonly #preparing = new Map<string, Promise<PreparedPicture>>();
   readonly #pages = new Map<string, PicturePage>();
-  readonly #compiledPages = new Map<string, { readonly program: PicturePage["program"]; readonly ordinals: PicturePage["ordinals"] }>();
+  readonly #compiledPages = new Map<string, { readonly program: PicturePage["program"] }>();
   readonly #cache = new Map<string, Uint8Array>();
   readonly #inFlightFrames = new Map<string, Promise<Uint8Array>>();
   readonly #lifetime = new AbortController();
@@ -115,9 +114,9 @@ export class RenderedPicturePreviews {
     private readonly onDiskCacheWrite?: () => void,
   ) {}
 
-  #persistentFramePath(key: string, ordinal: number): string | undefined {
+  #persistentFramePath(key: string, frame: number): string | undefined {
     if (this.persistentCacheDir === undefined) return undefined;
-    return join(this.persistentCacheDir, key.slice(0, 2), `${key}-${ordinal}.png`);
+    return join(this.persistentCacheDir, key.slice(0, 2), `${key}-${frame}.png`);
   }
 
   #rememberFrame(frameKey: string, bytes: Uint8Array): void {
@@ -179,7 +178,6 @@ export class RenderedPicturePreviews {
       const canvas = { ...previewCanvasExtent(compilation.region, 320), background: "transparent" };
       compiled = {
         program: compilation.compilePicture({ frameRate: project.editRate, canvas, frames: compiledFrames }),
-        ordinals: new Map(compiledFrames.map((frame, index) => [frame, index])),
       };
     }
     this.#compiledPages.delete(requestKey);
@@ -189,9 +187,7 @@ export class RenderedPicturePreviews {
     const key = await this.#pageFingerprint(compiled.program);
     signal.throwIfAborted();
     const targetFrame = compilation.constant ? grid.firstFrame : sample.frame;
-    const ordinal = compiled.ordinals.get(targetFrame);
-    if (ordinal === undefined) throw new Error(`Compiled picture preview is missing frame ${targetFrame}.`);
-    const bytes = await this.#loadFrame(key, compiled, ordinal, signal);
+    const bytes = await this.#loadFrame(key, compiled, targetFrame, signal);
     await validate();
     signal.throwIfAborted();
 
@@ -242,7 +238,7 @@ export class RenderedPicturePreviews {
       ...(this.compilationCache === undefined ? {} : { cache: this.compilationCache }),
     };
     if (item === undefined) {
-      const { compilePicture, expandTemporalFrames } = await prepareNleCompilation({ ...input, pictureOnly: true });
+      const { compilePicture, expandTemporalFrames } = await prepareNleCompilation({ ...input, pictureOnly: true, includeWarnings: false });
       return { compilePicture, expandTemporalFrames, region: composition.picture.canvas };
     }
     return await prepareNleComponentPicture({ ...input, item: item.id });
@@ -273,17 +269,17 @@ export class RenderedPicturePreviews {
 
   async #loadFrame(
     key: string,
-    compiled: Pick<PicturePage, "program" | "ordinals">,
-    ordinal: number,
+    compiled: Pick<PicturePage, "program">,
+    frame: number,
     signal: AbortSignal,
   ): Promise<Uint8Array> {
-    const frameKey = `${key}:${ordinal}`;
+    const frameKey = `${key}:${frame}`;
     const ramHit = this.#cache.get(frameKey);
     if (ramHit !== undefined) {
       this.#rememberFrame(frameKey, ramHit);
       return ramHit;
     }
-    const diskPath = this.#persistentFramePath(key, ordinal);
+    const diskPath = this.#persistentFramePath(key, frame);
     if (diskPath !== undefined) {
       const bytes = await readFile(diskPath).catch(() => undefined);
       if (bytes !== undefined && bytes.byteLength > 0) {
@@ -298,7 +294,7 @@ export class RenderedPicturePreviews {
       const run = async (): Promise<Uint8Array> => {
         const recheck = this.#cache.get(frameKey);
         if (recheck !== undefined) return recheck;
-        const images = await this.#capturePage(key, compiled, [ordinal], this.#lifetime.signal);
+        const images = await this.#capturePage(key, compiled, [frame], this.#lifetime.signal);
         if (await this.#pageFingerprint(compiled.program) !== key) {
           throw new Error("A Picture resource changed during sampling.");
         }
@@ -332,7 +328,7 @@ export class RenderedPicturePreviews {
 
   async #capturePage(
     key: string,
-    compiled: Pick<PicturePage, "program" | "ordinals">,
+    compiled: Pick<PicturePage, "program">,
     missing: readonly number[],
     signal: AbortSignal,
   ): Promise<readonly Uint8Array[]> {

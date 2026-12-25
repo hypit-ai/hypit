@@ -20,6 +20,7 @@ export type ProjectMediaRemuxRequest = {
 export type ProjectMediaRemuxResult = {
   readonly resource: MediaResource;
   readonly origin: "remux" | "transcode";
+  readonly presentationStart?: ExactTemporalValue;
   readonly interpretation?: VideoPictureInterpretation;
   readonly packedAlpha?: VideoPackedAlpha;
 };

@@ -1,28 +1,31 @@
 import { createHash } from "node:crypto";
-import { link, lstat, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, join, posix, relative, resolve, sep } from "node:path";
+import { lstat, mkdir, readdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import {
+  inferAudiovisualMediaType,
   mediaPictureExtent,
-  picturePresetColorSpace,
-  resolveMediaAudioStream,
-  verifyMediaInterpretation,
+  resolveMedia,
   type MediaInterpretation,
   type ResolvedMedia,
 } from "../../../index.js";
-import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
-  type MediaAssetDocument,
-  type MediaAssetReference,
-  type ProjectAssetReference,
-  parseMediaAssetDocument,
-  resolveMediaAssetMedia,
-  serializeMediaAssetDocument,
+  applyMediaInterpretationOverride,
+  mergeMediaReinterpretPatch,
+  normalizeAssetEntryName,
+  normalizeAssetFolderPath,
   verifyMediaAssetReference,
   verifyProjectAssetReference,
+  type MediaAssetReference,
+  type ProjectAssetReference,
+  type ProjectMediaAssetReinterpretPatch,
 } from "../../index.js";
 import type {
   ProjectAssetCatalogEntry,
   ProjectAssetCollectionAdapter,
+  ProjectAssetFolder,
+  ProjectAssetFolderTree,
+  ProjectAssetMutationHooks,
+  ProjectAssetScanResult,
   ProjectMediaFiles,
   ResolvedProjectAsset,
 } from "../index.js";
@@ -33,10 +36,12 @@ import {
   parseLottieAssetMetadata,
   parseLutAssetMetadata,
   parseModel3dAssetMetadata,
+  splitAssetExtension,
 } from "./asset-parsers.js";
-import { nodeMediaLibraryFile } from "./library-file.js";
+import { ProjectAssetOverridesStore } from "./overrides-file.js";
+import { ProjectMediaProbeCache, type ProjectMediaInspector } from "./probe-cache.js";
 
-/** A Media Asset whose manifest names a file the Project Boundary no longer holds. */
+/** A Project Asset file that no longer exists inside the Project Boundary. */
 export class ProjectMediaFileMissing extends Error {
   readonly code = "media-file-missing";
   readonly category = "precondition";
@@ -66,175 +71,82 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function scanDirectoryFiles(directory: string): Promise<{ readonly manifests: string[]; readonly candidates: string[] }> {
-  const manifests: string[] = [];
-  const candidates: string[] = [];
-  const visit = async (current: string): Promise<void> => {
+function isSupportedAssetFile(filePath: string): {
+  readonly category: "audiovisual";
+  readonly mediaType: string;
+} | {
+  readonly category: "production";
+  readonly info: NonNullable<ReturnType<typeof classifyProductionAssetFile>>;
+} | undefined {
+  const prod = classifyProductionAssetFile(filePath);
+  if (prod !== undefined) return { category: "production", info: prod };
+  const av = inferAudiovisualMediaType(filePath);
+  if (av !== undefined) return { category: "audiovisual", mediaType: av };
+  return undefined;
+}
+
+function mediaVersionToken(fileVersion: string, override: ProjectMediaAssetReinterpretPatch | undefined): string {
+  return createHash("sha256")
+    .update(JSON.stringify([fileVersion, override ?? null]))
+    .digest("hex")
+    .slice(0, 32);
+}
+
+async function sameFileNode(leftPath: string, rightPath: string): Promise<boolean> {
+  try {
+    const [left, right] = await Promise.all([stat(leftPath, { bigint: true }), stat(rightPath, { bigint: true })]);
+    return left.dev === right.dev && left.ino === right.ino;
+  } catch {
+    return false;
+  }
+}
+
+async function pathExists(target: string): Promise<boolean> {
+  return await lstat(target).then(() => true, (error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
+    throw error;
+  });
+}
+
+async function collectSupportedFilesUnder(root: string, dirAbs: string): Promise<string[]> {
+  const collected: string[] = [];
+  const walk = async (current: string): Promise<void> => {
     const entries = await readdir(current, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT" && current === directory) return [];
+      if (error.code === "ENOENT") return [];
       throw error;
     });
     for (const entry of entries) {
       if (entry.name.startsWith(".")) continue;
-      const path = resolve(current, entry.name);
-      if (entry.isDirectory()) await visit(path);
-      else if (entry.isFile()) {
-        if (entry.name.endsWith(".media.json")) manifests.push(path);
-        else if (classifyProductionAssetFile(path) !== undefined) candidates.push(path);
+      const full = resolve(current, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile() && isSupportedAssetFile(full) !== undefined) {
+        collected.push(portable(relative(root, full)));
       }
     }
   };
-  await visit(directory);
-  manifests.sort((left, right) => left.localeCompare(right));
-  candidates.sort((left, right) => left.localeCompare(right));
-  return { manifests, candidates };
-}
-
-function duration(document: MediaAssetDocument): ExactTemporalValue | undefined {
-  return document.media.interpretation.domain?.duration;
-}
-
-function readDocument(files: ProjectMediaFiles, path: string) {
-  const file = files.read(path);
-  return { path: file.path, version: file.version, document: parseMediaAssetDocument(new TextDecoder().decode(file.bytes)) };
-}
-
-function primaryPath(manifest: string, document: MediaAssetDocument): string {
-  return posix.join(posix.dirname(manifest), document.media.file.path);
-}
-
-function claimedMediaAssetFiles(manifest: string, document: MediaAssetDocument): string[] {
-  return [primaryPath(manifest, document)];
-}
-
-async function mediaCatalogEntry(
-  root: string,
-  manifest: string,
-  files: ProjectMediaFiles,
-  claimed: Set<string>,
-): Promise<ProjectAssetCatalogEntry> {
-  const reference = { path: portable(relative(root, manifest)) } satisfies MediaAssetReference;
-  try {
-    const { document, path, version: manifestVersion } = readDocument(files, reference.path);
-    for (const rel of claimedMediaAssetFiles(path, document)) claimed.add(rel);
-    const primary = primaryPath(path, document);
-    let source: string | undefined;
-    try { source = files.resolve(primary).version; }
-    catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
-    }
-    const available = source !== undefined;
-    const picture = document.media.interpretation.picture;
-    const audio = document.media.interpretation.audio;
-    const version = source === undefined
-      ? undefined
-      : createHash("sha256").update(JSON.stringify([manifestVersion, source])).digest("hex").slice(0, 32);
-    const family = picture === undefined ? "audio" as const : picture.kind === "constant" ? "image" as const : "video" as const;
-    const extent = picture === undefined ? undefined : mediaPictureExtent(picture);
-    const fileExtension = extname(document.media.file.path);
-    return {
-      state: available ? "available" : "missing",
-      reference,
-      kind: family,
-      mediaType: document.media.file.mediaType,
-      adoptedAt: document.media.adoptedAt,
-      displayName: document.media.displayName ?? posix.basename(document.media.file.path),
-      family,
-      ...(fileExtension.length > 1 ? { fileExtension } : {}),
-      ...(duration(document) === undefined ? {} : { duration: structuredClone(duration(document)!) }),
-      ...(picture === undefined || extent === undefined ? {} : {
-        picture: {
-          kind: picture.kind,
-          displayAspectRatio: extent.widthPx / extent.heightPx,
-          ...(version === undefined ? {} : { version }),
-          codedWidth: picture.interpretation.codedWidth,
-          codedHeight: picture.interpretation.codedHeight,
-          rotationDegrees: picture.interpretation.rotationDegrees,
-          ...(picture.kind === "signal" && picture.averageFrameRate !== undefined
-            ? { averageFrameRate: structuredClone(picture.averageFrameRate) }
-            : {}),
-          picture: structuredClone(picture.interpretation.picture),
-        },
-      }),
-      audio: audio !== undefined,
-      ...(version === undefined || audio === undefined ? {} : { audioVersion: version }),
-      ...(document.media.interpretation.audioStreams === undefined ? {} : {
-        audioStreams: document.media.interpretation.audioStreams.map(stream => ({
-          streamIndex: stream.streamIndex,
-          ...(stream.channels === undefined ? {} : { channels: stream.channels }),
-          ...(stream.sampleRate === undefined ? {} : { sampleRate: stream.sampleRate }),
-          ...(stream.language === undefined ? {} : { language: stream.language }),
-          ...(stream.title === undefined ? {} : { title: stream.title }),
-          ...(audio !== undefined && stream.streamIndex === audio.streamIndex ? { selected: true } : {}),
-        })),
-      }),
-      ...(available ? {} : { diagnostic: `Primary media file ${document.media.file.path} is missing.` }),
-    };
-  } catch (error) {
-    return { state: "invalid", reference, diagnostic: errorMessage(error) };
-  }
-}
-
-async function productionCatalogEntry(
-  root: string,
-  filePath: string,
-  files: ProjectMediaFiles,
-): Promise<ProjectAssetCatalogEntry> {
-  const reference = { path: portable(relative(root, filePath)) } satisfies ProjectAssetReference;
-  const classified = classifyProductionAssetFile(filePath);
-  if (classified === undefined) {
-    return { state: "invalid", reference, diagnostic: `Unsupported asset file ${reference.path}.` };
-  }
-  try {
-    const resolved = files.resolve(reference.path);
-    const info = await stat(filePath);
-    const adoptedAt = info.birthtimeMs > 0 ? new Date(info.birthtimeMs).toISOString() : info.mtime.toISOString();
-    const baseName = basename(filePath);
-    let displayName = baseName;
-    const extra: Record<string, unknown> = {};
-    if (classified.kind === "lut") {
-      const lut = parseLutAssetMetadata(files.read(reference.path).bytes);
-      extra.lut = lut;
-      if (lut.title !== undefined) displayName = lut.title;
-    } else if (classified.kind === "font") {
-      const font = parseFontAssetMetadata(classified.extension, files.read(reference.path).bytes);
-      extra.font = font;
-      if (font.family !== undefined) displayName = font.family;
-    } else if (classified.kind === "lottie") {
-      extra.lottie = parseLottieAssetMetadata(files.read(reference.path).bytes);
-    } else if (classified.kind === "model-3d") {
-      extra.model3d = parseModel3dAssetMetadata(classified.extension);
-    } else if (classified.kind === "data") {
-      extra.data = parseDataAssetMetadata(classified.extension);
-    }
-    return {
-      state: "available",
-      reference,
-      kind: classified.kind,
-      mediaType: classified.mediaType,
-      adoptedAt,
-      displayName,
-      fileExtension: classified.extension,
-      size: resolved.size,
-      version: resolved.version,
-      audio: false,
-      ...extra,
-    } as ProjectAssetCatalogEntry;
-  } catch (error) {
-    return { state: "invalid", reference, diagnostic: errorMessage(error) };
-  }
+  await walk(dirAbs);
+  collected.sort((a, b) => a.localeCompare(b));
+  return collected;
 }
 
 export type NodeProjectAssetCollectionOptions = {
   readonly root: string;
   readonly directory?: string;
   readonly files: ProjectMediaFiles;
+  readonly inspect?: ProjectMediaInspector;
+  readonly probeCache?: ProjectMediaProbeCache;
+  readonly overrides?: ProjectAssetOverridesStore;
+};
+
+export type NodeProjectAssetCollection = ProjectAssetCollectionAdapter & {
+  readonly probeCache: ProjectMediaProbeCache;
+  readonly overrides: ProjectAssetOverridesStore;
 };
 
 export function createNodeProjectAssetCollection(
   options: NodeProjectAssetCollectionOptions,
-): ProjectAssetCollectionAdapter {
+): NodeProjectAssetCollection {
   const root = resolve(options.root);
   const directoryName = options.directory ?? defaultProjectAssetsDirectory;
   if (directoryName.length === 0 || directoryName.includes("\\") || directoryName.startsWith("/")
@@ -242,6 +154,10 @@ export function createNodeProjectAssetCollection(
     throw new Error("Project Asset collection directory must be a portable project-relative path.");
   }
   const directory = inside(root, resolve(root, directoryName), "Project Asset collection");
+  const probeCache = options.probeCache ?? new ProjectMediaProbeCache(root, options.inspect);
+  const overridesStore = options.overrides ?? new ProjectAssetOverridesStore(root);
+  const productionEntryCache = new Map<string, { readonly fileVersion: string; readonly entry: ProjectAssetCatalogEntry }>();
+
   const assetInCollection = (reference: ProjectAssetReference): string => {
     verifyProjectAssetReference(reference);
     const target = inside(root, resolve(root, reference.path), `Project Asset ${reference.path}`);
@@ -251,260 +167,491 @@ export function createNodeProjectAssetCollection(
     }
     return target;
   };
-  const manifest = (reference: MediaAssetReference): string => {
-    verifyMediaAssetReference(reference);
-    return assetInCollection(reference);
+
+  const folderInCollection = (folderPath: string): string => {
+    const normalized = normalizeAssetFolderPath(folderPath, "Asset folder");
+    const target = inside(directory, resolve(directory, normalized), `Asset folder ${normalized}`);
+    return target;
   };
+
   const editableFile = async (reference: ProjectAssetReference): Promise<string | undefined> => {
     const target = assetInCollection(reference);
-    const information = await lstat(target).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return undefined;
+    const info = await lstat(target).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
       throw error;
     });
-    if (information === undefined) return undefined;
-    if (!information.isFile() || await realpath(target) !== target) {
+    if (info === undefined) return undefined;
+    if (!info.isFile() || await realpath(target) !== target) {
       throw new Error(`Project Asset ${reference.path} must be a regular file in the Project Asset collection.`);
     }
     return target;
   };
-  return {
-    ...nodeMediaLibraryFile(directory),
-    async scan() {
-      const { manifests, candidates } = await scanDirectoryFiles(directory);
-      const claimed = new Set<string>();
-      const mediaEntries = await Promise.all(manifests.map(path => mediaCatalogEntry(root, path, options.files, claimed)));
-      const productionFiles = candidates.filter(path => !claimed.has(portable(relative(root, path))));
-      const productionEntries = await Promise.all(productionFiles.map(path => productionCatalogEntry(root, path, options.files)));
-      return [...mediaEntries, ...productionEntries].sort((a, b) => a.reference.path.localeCompare(b.reference.path));
-    },
-    async open(reference) {
-      const target = manifest(reference);
-      return readDocument(options.files, portable(relative(root, target))).document;
-    },
-    async renameAsset(reference, displayName) {
-      const target = await editableFile(reference);
-      if (target === undefined) throw new Error(`Project Asset ${reference.path} does not exist.`);
-      if (!reference.path.endsWith(".media.json")) {
-        // Standalone production assets derive their name from their file path; rename requires moving references.
-        throw new Error(`Standalone production asset ${reference.path} cannot be renamed in place.`);
-      }
-      const contents = await readFile(target, "utf8");
-      const document = parseMediaAssetDocument(contents);
-      if (document.media.displayName === displayName) return false;
-      const staging = await mkdtemp(join(dirname(target), ".hypit-media-rename-"));
-      const staged = join(staging, "manifest");
-      try {
-        await writeFile(staged, serializeMediaAssetDocument({ ...document, media: { ...document.media, displayName } }), { flag: "wx" });
-        if (await editableFile(reference) !== target || await readFile(target, "utf8") !== contents) {
-          throw new Error(`Media Asset ${reference.path} changed during rename.`);
-        }
-        await rename(staged, target);
-      } finally { await rm(staging, { recursive: true, force: true }); }
-      return true;
-    },
-    async reinterpretAsset(reference, patch) {
-      const target = await editableFile(reference);
-      if (target === undefined) throw new Error(`Media Asset ${reference.path} does not exist.`);
-      const contents = await readFile(target, "utf8");
-      const document = parseMediaAssetDocument(contents);
-      const current = document.media.interpretation;
-      const hasPicturePatch = patch.colorPreset !== undefined
-        || patch.colorPrimaries !== undefined
-        || patch.colorTransfer !== undefined
-        || patch.colorMatrix !== undefined
-        || patch.colorRange !== undefined
-        || patch.alphaMode !== undefined
-        || patch.rotationDegrees !== undefined
-        || patch.sampleAspectRatio !== undefined;
-      let nextPicture = current.picture;
-      if (hasPicturePatch) {
-        if (current.picture === undefined) {
-          throw new Error(`Media Asset ${reference.path} has no Picture stream to reinterpret.`);
-        }
-        const presetColor = patch.colorPreset === undefined ? undefined : picturePresetColorSpace(patch.colorPreset);
-        const curPic = current.picture.interpretation.picture;
-        const nextMatrix = patch.colorMatrix ?? curPic.colorMatrix;
-        const nextRange = patch.colorRange ?? (nextMatrix === "rgb" ? "full" : curPic.colorRange);
-        nextPicture = {
-          ...current.picture,
-          interpretation: {
-            ...current.picture.interpretation,
-            ...(patch.rotationDegrees === undefined ? {} : { rotationDegrees: patch.rotationDegrees }),
-            ...(patch.sampleAspectRatio === undefined ? {} : { sampleAspectRatio: structuredClone(patch.sampleAspectRatio) }),
-            picture: {
-              ...curPic,
-              colorPrimaries: patch.colorPrimaries ?? presetColor?.colorPrimaries ?? curPic.colorPrimaries,
-              colorTransfer: patch.colorTransfer ?? presetColor?.colorTransfer ?? curPic.colorTransfer,
-              colorMatrix: nextMatrix,
-              colorRange: nextRange,
-              alphaMode: patch.alphaMode ?? curPic.alphaMode,
-            },
+
+  const editableDirectory = async (folderPath: string): Promise<string> => {
+    const target = folderInCollection(folderPath);
+    const info = await lstat(target).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
+      throw error;
+    });
+    if (info === undefined) {
+      throw new Error(`Asset folder ${folderPath} does not exist.`);
+    }
+    if (!info.isDirectory() || await realpath(target) !== target) {
+      throw new Error(`Asset folder ${folderPath} must be a directory inside the Project Asset collection.`);
+    }
+    return target;
+  };
+
+  async function buildMediaEntry(
+    filePath: string,
+    mediaType: string,
+    files: ProjectMediaFiles,
+    override: ProjectMediaAssetReinterpretPatch | undefined,
+  ): Promise<ProjectAssetCatalogEntry> {
+    const rel = portable(relative(root, filePath));
+    const reference: ProjectAssetReference = { path: rel };
+    try {
+      const resolved = files.resolve(rel);
+      const fileInfo = await stat(filePath);
+      const adoptedAt = fileInfo.birthtimeMs > 0 ? new Date(fileInfo.birthtimeMs).toISOString() : fileInfo.mtime.toISOString();
+      const baseInterpretation = await probeCache.probe(rel, resolved.address, mediaType, resolved.version);
+      const effective = applyMediaInterpretationOverride(baseInterpretation, override, rel);
+      const picture = effective.picture;
+      const audio = effective.audio;
+      const family = picture === undefined ? "audio" as const : picture.kind === "constant" ? "image" as const : "video" as const;
+      const extent = picture === undefined ? undefined : mediaPictureExtent(picture);
+      const version = mediaVersionToken(resolved.version, override);
+      const fileExtension = extname(filePath);
+      return {
+        state: "available",
+        reference,
+        kind: family,
+        mediaType,
+        adoptedAt,
+        displayName: basename(filePath),
+        family,
+        ...(fileExtension.length > 1 ? { fileExtension } : {}),
+        size: resolved.size,
+        ...(effective.domain?.duration === undefined ? {} : { duration: structuredClone(effective.domain.duration) }),
+        ...(picture === undefined || extent === undefined ? {} : {
+          picture: {
+            kind: picture.kind,
+            displayAspectRatio: extent.widthPx / extent.heightPx,
+            version,
+            codedWidth: picture.interpretation.codedWidth,
+            codedHeight: picture.interpretation.codedHeight,
+            rotationDegrees: picture.interpretation.rotationDegrees,
+            ...(picture.kind === "signal" && picture.averageFrameRate !== undefined
+              ? { averageFrameRate: structuredClone(picture.averageFrameRate) }
+              : {}),
+            picture: structuredClone(picture.interpretation.picture),
           },
-        };
-      }
-      let nextAudio = current.audio;
-      if (patch.audioStreamIndex !== undefined) {
-        const selected = resolveMediaAudioStream(current, patch.audioStreamIndex);
-        if (selected === undefined) {
-          const available = (current.audioStreams ?? (current.audio ? [current.audio] : []))
-            .map(s => s.streamIndex).join(", ");
-          throw new Error(`Media Asset ${reference.path} has no audio stream ${patch.audioStreamIndex}${available ? ` (available: ${available})` : ""}.`);
-        }
-        nextAudio = structuredClone(selected);
-      }
-      const nextInterpretation: MediaInterpretation = {
-        ...(current.domain === undefined ? {} : { domain: current.domain }),
-        ...(nextPicture === undefined ? {} : { picture: nextPicture }),
-        ...(nextAudio === undefined ? {} : { audio: nextAudio }),
-        ...(current.audioStreams === undefined ? {} : { audioStreams: current.audioStreams }),
+        }),
+        audio: audio !== undefined,
+        ...(audio === undefined ? {} : { audioVersion: version }),
+        ...(effective.audioStreams === undefined ? {} : {
+          audioStreams: effective.audioStreams.map(stream => ({
+            streamIndex: stream.streamIndex,
+            ...(stream.channels === undefined ? {} : { channels: stream.channels }),
+            ...(stream.sampleRate === undefined ? {} : { sampleRate: stream.sampleRate }),
+            ...(stream.language === undefined ? {} : { language: stream.language }),
+            ...(stream.title === undefined ? {} : { title: stream.title }),
+            ...(audio !== undefined && stream.streamIndex === audio.streamIndex ? { selected: true } : {}),
+          })),
+        }),
       };
-      verifyMediaInterpretation(nextInterpretation);
-      const nextSerialized = serializeMediaAssetDocument({
-        ...document,
-        media: { ...document.media, interpretation: nextInterpretation },
-      });
-      if (nextSerialized === contents) return false;
-      const staging = await mkdtemp(join(dirname(target), ".hypit-media-reinterpret-"));
-      const staged = join(staging, "manifest");
-      try {
-        await writeFile(staged, nextSerialized, { flag: "wx" });
-        if (await editableFile(reference) !== target || await readFile(target, "utf8") !== contents) {
-          throw new Error(`Media Asset ${reference.path} changed during reinterpret.`);
-        }
-        await rename(staged, target);
-      } finally { await rm(staging, { recursive: true, force: true }); }
-      return true;
-    },
-    async stageAssetRemoval(reference) {
-      const target = await editableFile(reference);
-      if (target === undefined) return undefined;
-      let companion: string | undefined;
-      if (reference.path.endsWith(".media.json")) {
-        try {
-          const document = parseMediaAssetDocument(await readFile(target, "utf8"));
-          const candidate = resolve(dirname(target), document.media.file.path);
-          const candidateInfo = await lstat(candidate).catch(() => undefined);
-          if (candidateInfo?.isFile() === true && await realpath(candidate) === candidate) {
-            const relFromDir = relative(directory, candidate);
-            if (relFromDir !== "" && relFromDir !== ".." && !relFromDir.startsWith(`..${sep}`)) {
-              const { manifests } = await scanDirectoryFiles(directory);
-              let shared = false;
-              for (const other of manifests) {
-                if (other === target) continue;
-                try {
-                  const otherDoc = parseMediaAssetDocument(await readFile(other, "utf8"));
-                  if (resolve(dirname(other), otherDoc.media.file.path) === candidate) {
-                    shared = true;
-                    break;
-                  }
-                } catch {
-                  // Ignore unreadable sibling manifests when checking primary file sharing.
-                }
-              }
-              if (!shared) companion = candidate;
+    } catch (error) {
+      return { state: "invalid", reference, diagnostic: errorMessage(error) };
+    }
+  }
+
+  async function buildProductionEntry(
+    filePath: string,
+    classified: NonNullable<ReturnType<typeof classifyProductionAssetFile>>,
+    files: ProjectMediaFiles,
+  ): Promise<ProjectAssetCatalogEntry> {
+    const rel = portable(relative(root, filePath));
+    const reference: ProjectAssetReference = { path: rel };
+    try {
+      const resolved = files.resolve(rel);
+      const cached = productionEntryCache.get(rel);
+      if (cached !== undefined && cached.fileVersion === resolved.version) {
+        return structuredClone(cached.entry);
+      }
+      const info = await stat(filePath);
+      const adoptedAt = info.birthtimeMs > 0 ? new Date(info.birthtimeMs).toISOString() : info.mtime.toISOString();
+      const baseName = basename(filePath);
+      let displayName = baseName;
+      const extra: Record<string, unknown> = {};
+      if (classified.kind === "lut") {
+        const lut = parseLutAssetMetadata(files.read(rel).bytes);
+        extra.lut = lut;
+        if (lut.title !== undefined) displayName = lut.title;
+      } else if (classified.kind === "font") {
+        const font = parseFontAssetMetadata(classified.extension, files.read(rel).bytes);
+        extra.font = font;
+        if (font.family !== undefined) displayName = font.family;
+      } else if (classified.kind === "lottie") {
+        extra.lottie = parseLottieAssetMetadata(files.read(rel).bytes);
+      } else if (classified.kind === "model-3d") {
+        extra.model3d = parseModel3dAssetMetadata(classified.extension);
+      } else if (classified.kind === "data") {
+        extra.data = parseDataAssetMetadata(classified.extension);
+      }
+      const entry = {
+        state: "available",
+        reference,
+        kind: classified.kind,
+        mediaType: classified.mediaType,
+        adoptedAt,
+        displayName,
+        fileExtension: classified.extension,
+        size: resolved.size,
+        version: resolved.version,
+        audio: false,
+        ...extra,
+      } as ProjectAssetCatalogEntry;
+      productionEntryCache.set(rel, { fileVersion: resolved.version, entry: structuredClone(entry) });
+      return entry;
+    } catch (error) {
+      productionEntryCache.delete(rel);
+      return { state: "invalid", reference, diagnostic: errorMessage(error) };
+    }
+  }
+
+  async function interpretWith(
+    reference: MediaAssetReference,
+    files: ProjectMediaFiles,
+  ): Promise<{
+    readonly rel: string;
+    readonly resolved: ReturnType<ProjectMediaFiles["resolve"]>;
+    readonly mediaType: string;
+    readonly base: MediaInterpretation;
+    readonly effective: MediaInterpretation;
+    readonly override: ProjectMediaAssetReinterpretPatch | undefined;
+  }> {
+    verifyMediaAssetReference(reference);
+    const target = assetInCollection(reference);
+    const rel = portable(relative(root, target));
+    const mediaType = inferAudiovisualMediaType(rel);
+    if (mediaType === undefined) {
+      throw new Error(`Project Asset ${reference.path} is not a supported audiovisual media file.`);
+    }
+    let resolved: ReturnType<ProjectMediaFiles["resolve"]>;
+    try {
+      resolved = files.resolve(rel);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+        throw new ProjectMediaFileMissing(reference, rel);
+      }
+      throw error;
+    }
+    const overridesDoc = await overridesStore.read(files);
+    const override = overridesDoc.overrides[rel];
+    const base = await probeCache.probe(rel, resolved.address, mediaType, resolved.version);
+    const effective = applyMediaInterpretationOverride(base, override, rel);
+    return { rel, resolved, mediaType, base, effective, override };
+  }
+
+  async function commitRenameWithRollback(
+    oldAbs: string,
+    newAbs: string,
+    rewrites: ReadonlyMap<string, string>,
+    hooks: ProjectAssetMutationHooks,
+  ): Promise<void> {
+    const overridesSnapshot = await overridesStore.captureSnapshot();
+    await mkdir(dirname(newAbs), { recursive: true });
+    await rename(oldAbs, newAbs);
+    try {
+      await overridesStore.rewritePaths(rewrites);
+      await hooks.rewritePaths?.(rewrites);
+      await probeCache.rewritePaths(rewrites);
+      await probeCache.flush();
+    } catch (error) {
+      await rename(newAbs, oldAbs).catch(() => undefined);
+      await overridesStore.restoreSnapshot(overridesSnapshot).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  return {
+    probeCache,
+    overrides: overridesStore,
+
+    async scan(): Promise<ProjectAssetScanResult> {
+      const overridesDoc = await overridesStore.read().catch(() => ({
+        format: "hypit.assets.v1" as const,
+        overrides: {} as Readonly<Record<string, ProjectMediaAssetReinterpretPatch>>,
+      }));
+      const avFiles: Array<{ readonly filePath: string; readonly mediaType: string }> = [];
+      const productionFiles: Array<{
+        readonly filePath: string;
+        readonly info: NonNullable<ReturnType<typeof classifyProductionAssetFile>>;
+      }> = [];
+
+      const scanDir = async (currentAbs: string): Promise<ProjectAssetFolderTree> => {
+        const dirEntries = await readdir(currentAbs, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT" && currentAbs === directory) return [];
+          throw error;
+        });
+        dirEntries.sort((a, b) => a.name.localeCompare(b.name));
+        const folders: ProjectAssetFolder[] = [];
+        const assets: ProjectAssetReference[] = [];
+        for (const entry of dirEntries) {
+          if (entry.name.startsWith(".")) continue;
+          const full = resolve(currentAbs, entry.name);
+          if (entry.isDirectory()) {
+            const dirStat = await stat(full).catch(() => undefined);
+            if (dirStat === undefined) continue;
+            const child = await scanDir(full);
+            const relFromAssets = portable(relative(directory, full));
+            const createdAt = dirStat.birthtimeMs > 0 ? new Date(dirStat.birthtimeMs).toISOString() : dirStat.mtime.toISOString();
+            folders.push({
+              id: relFromAssets,
+              name: entry.name,
+              createdAt,
+              folders: child.folders,
+              assets: child.assets,
+            });
+          } else if (entry.isFile()) {
+            const classified = isSupportedAssetFile(full);
+            if (classified === undefined) continue;
+            const rel = portable(relative(root, full));
+            assets.push({ path: rel });
+            if (classified.category === "audiovisual") {
+              avFiles.push({ filePath: full, mediaType: classified.mediaType });
+            } else {
+              productionFiles.push({ filePath: full, info: classified.info });
             }
           }
-        } catch {
-          // If the manifest is malformed, still allow removing the manifest file itself.
         }
+        return { folders, assets };
+      };
+
+      const rootTree = await scanDir(directory);
+      const [mediaEntries, productionEntries] = await Promise.all([
+        Promise.all(avFiles.map(({ filePath, mediaType }) => {
+          const rel = portable(relative(root, filePath));
+          return buildMediaEntry(filePath, mediaType, options.files, overridesDoc.overrides[rel]);
+        })),
+        Promise.all(productionFiles.map(({ filePath, info }) => buildProductionEntry(filePath, info, options.files))),
+      ]);
+
+      const activeAvPaths = new Set(avFiles.map(({ filePath }) => portable(relative(root, filePath))));
+      const activeProdPaths = new Set(productionFiles.map(({ filePath }) => portable(relative(root, filePath))));
+      for (const key of [...productionEntryCache.keys()]) {
+        if (!activeProdPaths.has(key)) productionEntryCache.delete(key);
       }
-      const staging = await mkdtemp(join(dirname(target), ".hypit-asset-remove-"));
-      const staged = join(staging, "asset");
-      const stagedCompanion = companion === undefined ? undefined : join(staging, "media");
-      let movedCompanion = false;
-      try {
-        await rename(target, staged);
-        if (companion !== undefined && stagedCompanion !== undefined) {
-          await rename(companion, stagedCompanion);
-          movedCompanion = true;
-        }
-      } catch (error) {
-        if (movedCompanion && companion !== undefined && stagedCompanion !== undefined) {
-          await link(stagedCompanion, companion).catch(() => undefined);
-        }
-        await link(staged, target).catch(() => undefined);
-        await rm(staging, { recursive: true, force: true });
-        throw error;
-      }
-      const pruneEmptyParents = async (startDir: string) => {
-        let current = startDir;
-        while (current !== directory && current.startsWith(directory + sep)) {
-          const remaining = await readdir(current).catch(() => undefined);
-          if (remaining === undefined || remaining.length > 0) break;
-          try { await rmdir(current); } catch { break; }
-          current = dirname(current);
-        }
-      };
-      const discard = async () => {
-        await rm(staging, { recursive: true, force: true });
-        await pruneEmptyParents(dirname(target));
-      };
-      return {
-        async restore() {
-          if (movedCompanion && companion !== undefined && stagedCompanion !== undefined) {
-            await link(stagedCompanion, companion);
-          }
-          await link(staged, target);
-          await rm(staging, { recursive: true, force: true });
-        },
-        discard,
-      };
+      await probeCache.prune(activeAvPaths);
+      await probeCache.flush();
+
+      const entries = [...mediaEntries, ...productionEntries]
+        .sort((a, b) => a.reference.path.localeCompare(b.reference.path));
+      return { entries, root: rootTree };
     },
+
+    async interpret(reference, files = options.files): Promise<MediaInterpretation> {
+      const { effective } = await interpretWith(reference, files);
+      await probeCache.flush();
+      return effective;
+    },
+
     async resolveMedia(reference, files = options.files): Promise<ResolvedMedia> {
-      const target = manifest(reference);
-      const { document, path } = readDocument(files, portable(relative(root, target)));
-      return await resolveMediaAssetMedia(document, ({ mediaType }) => {
-        let resolved: ReturnType<ProjectMediaFiles["resolve"]>;
-        try { resolved = files.resolve(primaryPath(path, document)); }
-        catch (error) {
-          if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") throw new ProjectMediaFileMissing(reference, document.media.file.path);
-          throw error;
-        }
-        const { address, size } = resolved;
-        return { address, size, mediaType };
-      });
+      const { resolved, mediaType, effective } = await interpretWith(reference, files);
+      await probeCache.flush();
+      return resolveMedia({
+        address: resolved.address,
+        size: resolved.size,
+        mediaType,
+      }, effective);
     },
+
     async resolveAsset(reference, files = options.files): Promise<ResolvedProjectAsset> {
       const target = assetInCollection(reference);
       const rel = portable(relative(root, target));
-      if (rel.endsWith(".media.json")) {
-        const { document, path, version: manifestVersion } = readDocument(files, rel);
-        const primary = primaryPath(path, document);
+      const prod = classifyProductionAssetFile(target);
+      if (prod !== undefined) {
         let resolved: ReturnType<ProjectMediaFiles["resolve"]>;
-        try { resolved = files.resolve(primary); }
-        catch (error) {
-          if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") throw new ProjectMediaFileMissing(reference, document.media.file.path);
+        try {
+          resolved = files.resolve(rel);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+            throw new ProjectMediaFileMissing(reference, rel);
+          }
           throw error;
         }
-        const picture = document.media.interpretation.picture;
-        const kind = picture === undefined ? "audio" : picture.kind === "constant" ? "image" : "video";
         return {
-          kind,
+          kind: prod.kind,
           reference: { path: rel },
           address: resolved.address,
-          mediaType: document.media.file.mediaType,
+          mediaType: prod.mediaType,
           size: resolved.size,
-          version: JSON.stringify([manifestVersion, resolved.version]),
+          version: resolved.version,
         };
       }
-      const classified = classifyProductionAssetFile(target);
-      if (classified === undefined) {
+      const avMediaType = inferAudiovisualMediaType(rel);
+      if (avMediaType === undefined) {
         throw new Error(`Project Asset ${reference.path} is not a supported asset file.`);
       }
-      let resolved: ReturnType<ProjectMediaFiles["resolve"]>;
-      try { resolved = files.resolve(rel); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") throw new ProjectMediaFileMissing(reference, rel);
-        throw error;
-      }
+      const { resolved, effective, override } = await interpretWith({ path: rel }, files);
+      await probeCache.flush();
+      const picture = effective.picture;
+      const kind = picture === undefined ? "audio" : picture.kind === "constant" ? "image" : "video";
       return {
-        kind: classified.kind,
+        kind,
         reference: { path: rel },
         address: resolved.address,
-        mediaType: classified.mediaType,
+        mediaType: avMediaType,
         size: resolved.size,
-        version: resolved.version,
+        version: mediaVersionToken(resolved.version, override),
       };
+    },
+
+    async reinterpretAsset(reference, patch): Promise<boolean> {
+      verifyMediaAssetReference(reference);
+      const target = await editableFile(reference);
+      if (target === undefined) throw new Error(`Project Asset ${reference.path} does not exist.`);
+      const rel = portable(relative(root, target));
+      const mediaType = inferAudiovisualMediaType(rel);
+      if (mediaType === undefined) {
+        throw new Error(`Project Asset ${reference.path} is not an audiovisual media file that can be reinterpreted.`);
+      }
+      const resolved = options.files.resolve(rel);
+      const base = await probeCache.probe(rel, resolved.address, mediaType, resolved.version);
+      const currentOverrides = await overridesStore.read();
+      const mergedPatch = mergeMediaReinterpretPatch(currentOverrides.overrides[rel], patch);
+      // Validate the merged override against the probed streams (e.g. rejects nonexistent audioStreamIndex).
+      applyMediaInterpretationOverride(base, mergedPatch, rel);
+      const changed = await overridesStore.setOverride(rel, mergedPatch);
+      await probeCache.flush();
+      return changed;
+    },
+
+    async renameAsset(reference, requestedName, hooks): Promise<ReadonlyMap<string, string> | undefined> {
+      const oldAbs = await editableFile(reference);
+      if (oldAbs === undefined) throw new Error(`Project Asset ${reference.path} does not exist.`);
+      const oldRel = portable(relative(root, oldAbs));
+      const oldBase = basename(oldAbs);
+      const { extension } = splitAssetExtension(oldBase);
+      const normalizedRequested = normalizeAssetEntryName(requestedName, "Asset filename");
+      const finalName = extension.length > 0 && !normalizedRequested.toLowerCase().endsWith(extension.toLowerCase())
+        ? `${normalizedRequested}${extension}`
+        : normalizedRequested;
+      if (splitAssetExtension(finalName).stem.trim().length === 0) {
+        throw new Error(`Asset filename "${finalName}" requires a non-empty name before its extension.`);
+      }
+      if (finalName === oldBase) return undefined;
+      const newAbs = inside(directory, resolve(dirname(oldAbs), finalName), `Renamed asset ${finalName}`);
+      const newRel = portable(relative(root, newAbs));
+      if (await pathExists(newAbs) && !await sameFileNode(oldAbs, newAbs)) {
+        throw new Error(`Project Asset ${newRel} already exists.`);
+      }
+      const rewrites = new Map<string, string>([[oldRel, newRel]]);
+      await commitRenameWithRollback(oldAbs, newAbs, rewrites, hooks);
+      productionEntryCache.delete(oldRel);
+      return rewrites;
+    },
+
+    async moveAsset(reference, destinationFolder, hooks): Promise<ReadonlyMap<string, string> | undefined> {
+      const oldAbs = await editableFile(reference);
+      if (oldAbs === undefined) throw new Error(`Project Asset ${reference.path} does not exist.`);
+      const oldRel = portable(relative(root, oldAbs));
+      const destDirAbs = destinationFolder === null
+        ? directory
+        : await editableDirectory(destinationFolder);
+      const newAbs = inside(directory, resolve(destDirAbs, basename(oldAbs)), `Moved asset ${basename(oldAbs)}`);
+      if (newAbs === oldAbs) return undefined;
+      const newRel = portable(relative(root, newAbs));
+      if (await pathExists(newAbs)) {
+        throw new Error(`Project Asset ${newRel} already exists.`);
+      }
+      const rewrites = new Map<string, string>([[oldRel, newRel]]);
+      await commitRenameWithRollback(oldAbs, newAbs, rewrites, hooks);
+      productionEntryCache.delete(oldRel);
+      return rewrites;
+    },
+
+    async removeAsset(reference, hooks): Promise<boolean> {
+      const target = await editableFile(reference);
+      if (target === undefined) throw new Error(`Project Asset ${reference.path} is absent.`);
+      const rel = portable(relative(root, target));
+      await hooks.assertUnused([{ path: rel }]);
+      await rm(target, { force: true });
+      productionEntryCache.delete(rel);
+      await overridesStore.deletePaths(new Set([rel]));
+      await probeCache.deletePaths([rel]);
+      await probeCache.flush();
+      return true;
+    },
+
+    async createFolder(parent, name): Promise<string> {
+      const cleanName = normalizeAssetEntryName(name, "Asset folder name");
+      const parentAbs = parent === null ? directory : await editableDirectory(parent);
+      const targetAbs = inside(directory, resolve(parentAbs, cleanName), `Asset folder ${cleanName}`);
+      if (await pathExists(targetAbs)) {
+        const rel = portable(relative(directory, targetAbs));
+        throw new Error(`Asset folder ${rel} already exists.`);
+      }
+      await mkdir(targetAbs, { recursive: true });
+      return portable(relative(directory, targetAbs));
+    },
+
+    async renameFolder(folder, name, hooks): Promise<ReadonlyMap<string, string> | undefined> {
+      const oldAbs = await editableDirectory(folder);
+      const cleanName = normalizeAssetEntryName(name, "Asset folder name");
+      const oldBase = basename(oldAbs);
+      if (cleanName === oldBase) return undefined;
+      const newAbs = inside(directory, resolve(dirname(oldAbs), cleanName), `Renamed folder ${cleanName}`);
+      if (await pathExists(newAbs) && !await sameFileNode(oldAbs, newAbs)) {
+        const newFolderRel = portable(relative(directory, newAbs));
+        throw new Error(`Asset folder ${newFolderRel} already exists.`);
+      }
+      const oldPrefix = `${portable(relative(root, oldAbs))}/`;
+      const newPrefix = `${portable(relative(root, newAbs))}/`;
+      const contained = await collectSupportedFilesUnder(root, oldAbs);
+      const rewrites = new Map<string, string>(
+        contained.map(oldPath => [oldPath, `${newPrefix}${oldPath.slice(oldPrefix.length)}`]),
+      );
+      await commitRenameWithRollback(oldAbs, newAbs, rewrites, hooks);
+      for (const oldPath of contained) productionEntryCache.delete(oldPath);
+      return rewrites;
+    },
+
+    async moveFolder(folder, parent, hooks): Promise<ReadonlyMap<string, string> | undefined> {
+      const oldAbs = await editableDirectory(folder);
+      const destParentAbs = parent === null ? directory : await editableDirectory(parent);
+      if (destParentAbs === oldAbs || destParentAbs.startsWith(`${oldAbs}${sep}`)) {
+        throw new Error("An asset folder cannot be moved into itself or one of its children.");
+      }
+      const newAbs = inside(directory, resolve(destParentAbs, basename(oldAbs)), `Moved folder ${basename(oldAbs)}`);
+      if (newAbs === oldAbs) return undefined;
+      if (await pathExists(newAbs)) {
+        const newFolderRel = portable(relative(directory, newAbs));
+        throw new Error(`Asset folder ${newFolderRel} already exists.`);
+      }
+      const oldPrefix = `${portable(relative(root, oldAbs))}/`;
+      const newPrefix = `${portable(relative(root, newAbs))}/`;
+      const contained = await collectSupportedFilesUnder(root, oldAbs);
+      const rewrites = new Map<string, string>(
+        contained.map(oldPath => [oldPath, `${newPrefix}${oldPath.slice(oldPrefix.length)}`]),
+      );
+      await commitRenameWithRollback(oldAbs, newAbs, rewrites, hooks);
+      for (const oldPath of contained) productionEntryCache.delete(oldPath);
+      return rewrites;
+    },
+
+    async removeFolder(folder, hooks): Promise<boolean> {
+      const targetAbs = await editableDirectory(folder);
+      const contained = await collectSupportedFilesUnder(root, targetAbs);
+      if (contained.length > 0) {
+        await hooks.assertUnused(contained.map(path => ({ path })));
+      }
+      await rm(targetAbs, { recursive: true, force: true });
+      for (const rel of contained) productionEntryCache.delete(rel);
+      await overridesStore.deletePaths(new Set(contained));
+      await probeCache.deletePaths(contained);
+      await probeCache.flush();
+      return true;
     },
   };
 }

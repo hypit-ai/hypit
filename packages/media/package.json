@@ -16,11 +16,6 @@
       "types": "./dist/asset/index.d.ts",
       "import": "./dist/asset/index.js"
     },
-    "./asset/node": {
-      "hypit-source": "./src/asset/node/index.ts",
-      "types": "./dist/asset/node/index.d.ts",
-      "import": "./dist/asset/node/index.js"
-    },
     "./asset/service": {
       "hypit-source": "./src/asset/service/index.ts",
       "types": "./dist/asset/service/index.d.ts",

@@ -9,10 +9,7 @@ type AssetOptions = {
   readonly projectId?: string;
   readonly kind?: string;
   readonly to?: string;
-  readonly name?: string;
   readonly folder?: string;
-  readonly folderName?: string;
-  readonly link?: boolean;
   readonly wait?: boolean;
   readonly keep?: boolean;
   readonly output?: string;
@@ -218,7 +215,7 @@ export async function assetCommand(
       readonly id: string;
       readonly root: string;
       readonly entry: AssetCatalogEntry;
-      readonly document?: Readonly<Record<string, unknown>>;
+      readonly interpretation?: Readonly<Record<string, unknown>>;
       readonly file?: { readonly path: string; readonly address: string; readonly size: number; readonly mediaType: string };
     }>(`/api/projects/${encodedId}/assets/inspect?${params.toString()}`, { signal });
     return { value: response, text: formatInspectLines(response) };
@@ -230,7 +227,7 @@ export async function assetCommand(
       readonly id: string;
       readonly root: string;
       readonly entry: AssetCatalogEntry;
-      readonly document?: Readonly<Record<string, unknown>>;
+      readonly interpretation?: Readonly<Record<string, unknown>>;
       readonly file?: { readonly path: string; readonly address: string; readonly size: number; readonly mediaType: string };
     }>(`/api/projects/${encodedId}/assets/reinterpret`, {
       method: "POST",
@@ -280,9 +277,7 @@ export async function assetCommand(
         ...(options.output === undefined ? {} : { output: options.output }),
         ...(options.resource === undefined ? {} : { resource: options.resource }),
         ...(options.to === undefined ? {} : { target: options.to }),
-        ...(options.name === undefined ? {} : { displayName: options.name }),
         ...(options.folder === undefined ? {} : { folder: options.folder }),
-        ...(options.folderName === undefined ? {} : { folderName: options.folderName }),
         release: options.keep !== true,
       },
       signal,
@@ -306,9 +301,7 @@ export async function assetCommand(
     body: {
       sourcePath,
       ...(options.to === undefined ? {} : { target: options.to }),
-      ...(options.name === undefined ? {} : { displayName: options.name }),
       ...(options.folder === undefined ? {} : { folder: options.folder }),
-      ...(options.link === true ? { link: true } : {}),
     },
     signal,
   });

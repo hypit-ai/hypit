@@ -6,9 +6,9 @@ The HTTP event stream sends keepalive comments during idle periods. Reconnecting
 current state on the ready event. A closed session can be attached again using the same tab identity.
 Project-scoped HTTP endpoints serve immutable content-addressed previews (`GET /api/projects/:id/assets/preview`
 owned by `@hypit/media`, `GET /api/projects/:id/nle/preview` owned by `@hypit/nle`), unified project media writes
-(`POST /api/projects/:id/assets/{import,adopt-execution,library,asset}` supporting CLI JSON `sourcePath`, browser
+(`POST /api/projects/:id/assets/{import,adopt-execution,asset,rename,reinterpret,remove}` supporting CLI JSON `sourcePath`, browser
 binary upload streaming, cross-owner streaming Execution adoption via `adoptExecutionToProject` with automatic
-Delivery Spool release, virtual folders, renames, and cross-document strong-reference deletion protection), standalone
+Delivery Spool release, real directory operations, atomic path-rewriting renames/moves, and cross-document strong-reference deletion protection), standalone
 project feedback (`GET/POST /api/projects/:id/comments`, forwarding `ProjectHost` `feedback.changed` as
 `project.feedback.changed` over `WS /api/application/ws`), and capability-gated local file-manager reveal
 (`POST /api/projects/:id/reveal`, enforcing `capabilities.localFilesystem` and Project Boundary path validation).

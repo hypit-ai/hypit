@@ -2,6 +2,7 @@ import {
   add,
   ceilBoundary,
   compare,
+  modulo,
   multiply,
   rational,
   subtract,
@@ -14,6 +15,31 @@ import type {
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
+}
+
+/** Canonical wire representation of an exact rational `[numerator, denominator]` (base-10 BigInt strings, denominator > 0). */
+export type ExactRationalWire = readonly [string, string];
+
+export function assertExactRationalWire(value: unknown, label = "ExactRationalWire"): asserts value is ExactRationalWire {
+  assert(
+    Array.isArray(value)
+    && value.length === 2
+    && typeof value[0] === "string"
+    && typeof value[1] === "string"
+    && /^(?:0|-?[1-9][0-9]*)$/u.test(value[0])
+    && /^[1-9][0-9]*$/u.test(value[1]),
+    `${label} must be an exact rational [numerator, positiveDenominator] string tuple.`,
+  );
+}
+
+export function parseExactRationalWire(value: ExactRationalWire, label = "ExactRationalWire"): Rational {
+  assertExactRationalWire(value, label);
+  return rational(BigInt(value[0]), BigInt(value[1]));
+}
+
+export function formatExactRationalWire(value: Rational): ExactRationalWire {
+  const reduced = rational(value.numerator, value.denominator);
+  return [reduced.numerator.toString(), reduced.denominator.toString()];
 }
 
 export function assertExactTemporalValue(value: ExactTemporalValue, label = "ExactTemporalValue"): void {
@@ -93,11 +119,7 @@ export function moduloExactTemporalValue(value: ExactTemporalValue, modulus: Exa
   const dividend = exactTemporalRational(value);
   const divisor = exactTemporalRational(modulus);
   assert(divisor.numerator > 0n, "Exact temporal modulus must be positive.");
-  const quotientNumerator = dividend.numerator * divisor.denominator;
-  const quotientDenominator = dividend.denominator * divisor.numerator;
-  let quotient = quotientNumerator / quotientDenominator;
-  if (quotientNumerator % quotientDenominator < 0n) quotient -= 1n;
-  return exactTemporalValue(subtract(dividend, multiply(divisor, rational(quotient))));
+  return exactTemporalValue(modulo(dividend, divisor));
 }
 
 export function scaleExactTemporalValue(value: ExactTemporalValue, rate: TemporalRate): ExactTemporalValue {

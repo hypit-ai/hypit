@@ -1,16 +1,25 @@
-import { readFile, readdir, realpath } from "node:fs/promises";
-import { relative, resolve, sep } from "node:path";
-import { bindingValues, decodeCanvas, type CanvasDocument } from "@hypit/canvas";
+import { randomUUID } from "node:crypto";
+import { readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { bindingValues, decodeCanvas, encodeCanvas, rewriteCanvasAssetPaths, type CanvasDocument } from "@hypit/canvas";
 import { canvasOwnerProvider } from "@hypit/canvas/node";
-import type { MediaAssetReference } from "@hypit/media/asset";
-import { indexNleProject, readNleProject, type NleProject } from "@hypit/nle";
+import type { ProjectAssetReference } from "@hypit/media/asset";
+import {
+  enumerateNleParameterAssetPaths,
+  indexNleProject,
+  readNleProject,
+  rewriteNleAssetPaths,
+  sealNleProject,
+  serializeNleProject,
+  type NleProject,
+} from "@hypit/nle";
 import { nleProjectOwnerProvider } from "@hypit/nle/node";
 import { projectCanvasFile, type ProjectHost } from "@hypit/project";
 
 async function* storedDocuments(directory: string): AsyncGenerator<string> {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const path = resolve(directory, entry.name);
-    if (entry.isDirectory() && ![".git", ".hypit", "node_modules"].includes(entry.name)) {
+    if (entry.isDirectory() && ![".git", ".hypit", "node_modules", "assets"].includes(entry.name)) {
       yield* storedDocuments(path);
     } else if (entry.isFile() && (entry.name.endsWith(".svml") || entry.name === projectCanvasFile)) {
       yield path;
@@ -18,13 +27,28 @@ async function* storedDocuments(directory: string): AsyncGenerator<string> {
   }
 }
 
-export async function assertProjectMediaUnused(project: ProjectHost, asset: MediaAssetReference): Promise<void> {
+async function writeAtomicText(filePath: string, text: string): Promise<void> {
+  const tempPath = join(dirname(filePath), `.hypit-rewrite-${randomUUID()}.tmp`);
+  try {
+    await writeFile(tempPath, text, "utf8");
+    await rename(tempPath, filePath);
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+export async function assertProjectMediaUnused(
+  project: ProjectHost,
+  assets: readonly ProjectAssetReference[],
+): Promise<void> {
+  if (assets.length === 0) return;
   const root = project.boundary.root;
-  const target = resolve(root, asset.path);
+  const targets = new Set(assets.map(asset => resolve(root, asset.path)));
   const uses = new Set<string>();
   const addresses = new Map<string, Promise<string | undefined>>();
   const matches = async (address: string) => {
-    if (address === target) return true;
+    if (targets.has(address)) return true;
     if (!address.startsWith(root + sep)) return false;
     let canonical = addresses.get(address);
     if (canonical === undefined) {
@@ -34,7 +58,8 @@ export async function assertProjectMediaUnused(project: ProjectHost, asset: Medi
       });
       addresses.set(address, canonical);
     }
-    return await canonical === target;
+    const resolved = await canonical;
+    return resolved !== undefined && targets.has(resolved);
   };
   const inspectNle = async (document: NleProject, path: string) => {
     const index = indexNleProject(document);
@@ -54,6 +79,11 @@ export async function assertProjectMediaUnused(project: ProjectHost, asset: Medi
                     : user.transition.id;
           uses.add(`${path} · ${label}`);
         }
+      }
+    }
+    for (const entry of enumerateNleParameterAssetPaths(document)) {
+      if (await matches(resolve(root, entry.path))) {
+        uses.add(`${path} · ${entry.label}`);
       }
     }
   };
@@ -96,5 +126,53 @@ export async function assertProjectMediaUnused(project: ProjectHost, asset: Medi
     const locations = [...uses].slice(0, 5).join("、");
     const extra = uses.size > 5 ? `等 ${uses.size} 处` : "";
     throw new Error(`素材仍被引用：${locations}${extra}。请先移除这些引用。`);
+  }
+}
+
+/**
+ * Atomically synchronize Project Asset path rewrites across every open and persisted
+ * NLE (`.svml`) and Canvas (`canvas.json`) document inside `project`.
+ */
+export async function rewriteProjectAssetPaths(
+  project: ProjectHost,
+  rewrites: ReadonlyMap<string, string>,
+): Promise<void> {
+  if (rewrites.size === 0) return;
+  const root = project.boundary.root;
+  const handled = new Set<string>();
+
+  for (const { owner, path } of project.documents.observe()) {
+    if (owner === nleProjectOwnerProvider.owner) {
+      const service = project.documents.current(nleProjectOwnerProvider, path);
+      if (service !== undefined) {
+        await service.rewriteAssetPaths(rewrites);
+        handled.add(path);
+      }
+    } else if (owner === canvasOwnerProvider.owner) {
+      const canvas = project.documents.current(canvasOwnerProvider, path);
+      if (canvas !== undefined) {
+        await canvas.service.rewriteAssetPaths(rewrites);
+        handled.add(path);
+      }
+    }
+  }
+
+  for await (const file of storedDocuments(root)) {
+    const rel = relative(root, file).split(sep).join("/");
+    if (handled.has(rel)) continue;
+    const contents = await readFile(file, "utf8");
+    if (rel.endsWith(".svml")) {
+      const parsed = readNleProject(contents);
+      const rewritten = rewriteNleAssetPaths(parsed, rewrites);
+      if (!rewritten.changed) continue;
+      await writeAtomicText(file, serializeNleProject(sealNleProject(rewritten.project)));
+      project.notifyDocumentSaved?.(nleProjectOwnerProvider.owner, rel);
+    } else {
+      const parsed = decodeCanvas(contents);
+      const rewritten = rewriteCanvasAssetPaths(parsed, rewrites);
+      if (!rewritten.changed) continue;
+      await writeAtomicText(file, encodeCanvas(rewritten.document));
+      project.notifyDocumentSaved?.(canvasOwnerProvider.owner, rel);
+    }
   }
 }

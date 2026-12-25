@@ -201,7 +201,7 @@ const es: CanvasMessages = {
   "library.renameMedia": "Renombrar medio",
   "library.deleteFolder": "Eliminar carpeta",
   "library.deleteMedia": "Eliminar medio",
-  "library.deleteFolderConfirm": "Al eliminar \"{name}\", sus medios y subcarpetas se moverán un nivel arriba.",
+  "library.deleteFolderConfirm": "Al eliminar \"{name}\" se eliminarán permanentemente esta carpeta y todos los archivos sin referencias en su interior.",
   "library.deleteMediaConfirm": "¿Quitar \"{name}\" de Medios del proyecto? Solo se eliminarán los medios sin referencias.",
 
   // Media player & lightbox controls

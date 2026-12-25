@@ -309,3 +309,107 @@ export function decodeCanvas(contents: string): CanvasDocument {
 export function encodeCanvas(document: CanvasDocument): string {
   return JSON.stringify(readCanvas(document), null, 2) + "\n";
 }
+
+function rewriteCanvasMediaReference(
+  reference: MediaReference,
+  rewrites: ReadonlyMap<string, string>,
+): MediaReference {
+  const mapped = rewrites.get(reference.path);
+  return mapped === undefined || mapped === reference.path ? reference : { path: mapped };
+}
+
+function rewriteCanvasValue(
+  value: CanvasValue,
+  rewrites: ReadonlyMap<string, string>,
+): CanvasValue {
+  if (!("media" in value)) return value;
+  const media = rewriteCanvasMediaReference(value.media, rewrites);
+  return media === value.media ? value : { media };
+}
+
+function rewriteCanvasBinding(
+  binding: CanvasBinding,
+  rewrites: ReadonlyMap<string, string>,
+): CanvasBinding {
+  if (!("items" in binding)) return rewriteCanvasValue(binding, rewrites);
+  let changed = false;
+  const items = binding.items.map(item => {
+    const next = rewriteCanvasValue(item, rewrites);
+    if (next !== item) changed = true;
+    return next;
+  });
+  return changed ? { items } : binding;
+}
+
+/**
+ * Pure immutable rewrite of every Project Media path referenced in a `CanvasDocument`
+ * (media nodes, recipe input media bindings, recorded outputs, and current output selection).
+ */
+export function rewriteCanvasAssetPaths(
+  document: CanvasDocument,
+  rewrites: ReadonlyMap<string, string>,
+): { readonly document: CanvasDocument; readonly changed: boolean } {
+  if (rewrites.size === 0) return { document, changed: false };
+  let nodesChanged = false;
+  const nodes: CanvasNode[] = document.nodes.map(node => {
+    if (!("recipe" in node)) {
+      const media = rewriteCanvasMediaReference(node.media, rewrites);
+      if (media === node.media) return node;
+      nodesChanged = true;
+      return { ...node, media };
+    }
+    let inputsChanged = false;
+    const nextInputs = Object.entries(node.recipe.inputs).map(([key, binding]) => {
+      const next = rewriteCanvasBinding(binding, rewrites);
+      if (next !== binding) inputsChanged = true;
+      return [key, next] as const;
+    });
+    if (!inputsChanged) return node;
+    nodesChanged = true;
+    return {
+      ...node,
+      recipe: {
+        ...node.recipe,
+        inputs: Object.fromEntries(nextInputs),
+      },
+    };
+  });
+
+  let resultsChanged = false;
+  const nextResultsEntries = Object.entries(document.results).map(([nodeId, result]) => {
+    let outputsChanged = false;
+    const outputs = result.outputs?.map(output => {
+      const media = rewriteCanvasMediaReference(output.media, rewrites);
+      if (media === output.media) return output;
+      outputsChanged = true;
+      return { ...output, media };
+    });
+    let current = result.current;
+    if (current?.kind === "media") {
+      const media = rewriteCanvasMediaReference(current.media, rewrites);
+      if (media !== current.media) {
+        current = { kind: "media", media };
+      }
+    }
+    if (!outputsChanged && current === result.current) return [nodeId, result] as const;
+    resultsChanged = true;
+    return [
+      nodeId,
+      {
+        ...result,
+        ...(outputs === undefined ? {} : { outputs }),
+        ...(current === undefined ? {} : { current }),
+      },
+    ] as const;
+  });
+
+  if (!nodesChanged && !resultsChanged) return { document, changed: false };
+  return {
+    document: {
+      ...document,
+      nodes,
+      results: Object.fromEntries(nextResultsEntries),
+    },
+    changed: true,
+  };
+}

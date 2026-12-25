@@ -128,9 +128,28 @@ function pullback(
 ): readonly TemporalAffineMapPiece[] {
   const { rate, target, sourceAtStart } = segment;
   if (rate.numerator === 0) {
-    const piece = pieces.find(({ target }) => compareExactTemporalValues(sourceAtStart, target.start) >= 0
-      && compareExactTemporalValues(sourceAtStart, target.end) < 0);
-    return piece === undefined ? [] : [{ ...segment, sourceAtStart: extrapolateTemporalAffineMapPiece(piece, sourceAtStart) }];
+    const useBefore = segment.holdSide === "before";
+    const piece = pieces.find(({ target }) => useBefore
+      ? compareExactTemporalValues(sourceAtStart, target.start) > 0 && compareExactTemporalValues(sourceAtStart, target.end) <= 0
+      : compareExactTemporalValues(sourceAtStart, target.start) >= 0 && compareExactTemporalValues(sourceAtStart, target.end) < 0);
+    if (piece === undefined) return [];
+    let mapped = extrapolateTemporalAffineMapPiece(piece, sourceAtStart);
+    if (piece.wrap !== undefined) {
+      const w0 = exactTemporalRational(piece.wrap.start);
+      const w1 = exactTemporalRational(piece.wrap.end);
+      const wrapLength = subtractRational(w1, w0);
+      if (wrapLength.numerator <= 0n) throw new Error("has an empty wrap range.");
+      const raw = exactTemporalRational(mapped);
+      const k = floorDiv(divideRational(subtractRational(raw, w0), wrapLength));
+      mapped = exactTemporalValue(subtractRational(raw, multiplyRational(wrapLength, rational(k))));
+    }
+    const nextHoldSide = piece.rate.numerator === 0 ? piece.holdSide : (piece.rate.numerator < 0 ? (useBefore ? "after" : "before") : segment.holdSide);
+    return [{
+      target,
+      sourceAtStart: mapped,
+      rate,
+      ...(nextHoldSide === undefined ? {} : { holdSide: nextHoldSide }),
+    }];
   }
 
   const reversed = rate.numerator < 0;
@@ -163,6 +182,9 @@ export function audioTimeSegments(map: TemporalMap, target: TemporalRange, subje
     assertTemporalMap(map);
     let segments: readonly TemporalAffineMapPiece[] = [{ target, sourceAtStart: target.start, rate: unit }];
     for (const stage of map.stages) {
+      if (stage.posterize !== undefined) {
+        throw new Error("does not support posterized time maps.");
+      }
       const pieces = stage.pieces.map(piece => {
         if (!isAffineTemporalMapPiece(piece)) {
           throw new Error("requires affine time pieces.");

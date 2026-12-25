@@ -1,5 +1,22 @@
-import { addExactTemporalValues, assertExactTemporalValue, assertTemporalMap, compareExactTemporalValues, exactTemporalZero,
-  isAffineTemporalMapPiece } from "@hypit/temporal/algebra";
+import {
+  addExactTemporalValues,
+  addRational,
+  assertExactTemporalValue,
+  assertTemporalMap,
+  compareExactTemporalValues,
+  compareRational,
+  divideRational,
+  exactTemporalZero,
+  floorDivideRational,
+  floorRational,
+  isAffineTemporalMapPiece,
+  multiplyRational,
+  parseExactRationalWire,
+  rational,
+  rationalToNumber,
+  subtractRational,
+  type Rational,
+} from "@hypit/temporal/algebra";
 import type { AudioAutomationEasing, AudioAutomationTrack, AudioProgram, AudioProgramNode } from "./types.js";
 
 const audioEasingPresets: Readonly<Record<"ease" | "ease-in" | "ease-out" | "ease-in-out", readonly [number, number, number, number]>> = {
@@ -64,57 +81,169 @@ function audioEasingEndSlope(easing: AudioAutomationEasing | undefined): number 
   return (1 - solveBezier(x1, y1, x2, y2, 1 - 1e-4)) / 1e-4;
 }
 
-function evalAudioKeyframes(kfs: AudioAutomationTrack["keyframes"], t: number): number {
+const audioKfRatCache = new WeakMap<AudioAutomationTrack, readonly Rational[]>();
+
+function getAudioKfRats(track: AudioAutomationTrack): readonly Rational[] {
+  let rats = audioKfRatCache.get(track);
+  if (rats) return rats;
+  rats = track.keyframes.map(kf => parseExactRationalWire(kf.time, "Audio automation keyframe time"));
+  audioKfRatCache.set(track, rats);
+  return rats;
+}
+
+function evalAudioKeyframesRat(
+  kfs: AudioAutomationTrack["keyframes"],
+  rats: readonly Rational[],
+  tRat: Rational,
+): number {
   const first = kfs[0]!;
-  if (t <= first.time) return first.value;
-  const last = kfs[kfs.length - 1]!;
-  if (t >= last.time) return last.value;
-  for (let i = 0; i < kfs.length - 1; i += 1) {
+  if (compareRational(tRat, rats[0]!) <= 0) return first.value;
+  const lastIdx = kfs.length - 1;
+  const last = kfs[lastIdx]!;
+  if (compareRational(tRat, rats[lastIdx]!) >= 0) return last.value;
+  for (let i = 0; i < lastIdx; i += 1) {
     const left = kfs[i]!;
     const right = kfs[i + 1]!;
-    if (t < right.time) {
-      const span = right.time - left.time;
-      if (span <= 0) return right.value;
+    const leftR = rats[i]!;
+    const rightR = rats[i + 1]!;
+    if (compareRational(tRat, rightR) < 0) {
+      const spanR = subtractRational(rightR, leftR);
+      if (spanR.numerator <= 0n) return right.value;
       if (left.easing === "hold") return left.value;
-      return left.value + (right.value - left.value) * evalAudioEasing(left.easing, (t - left.time) / span);
+      const u = Math.max(0, Math.min(1, rationalToNumber(divideRational(subtractRational(tRat, leftR), spanR))));
+      return left.value + (right.value - left.value) * evalAudioEasing(left.easing, u);
     }
   }
   return last.value;
 }
 
-export function evaluateAudioAutomationTrack(track: AudioAutomationTrack, timeSeconds: number): number {
+export function evaluateAudioAutomationTrack(
+  track: AudioAutomationTrack,
+  tRat: Rational,
+): number {
   const kfs = track.keyframes;
   const first = kfs[0]!;
-  if (kfs.length === 1 || timeSeconds <= first.time) return first.value;
-  const last = kfs[kfs.length - 1]!;
-  if (timeSeconds < last.time || track.loop === undefined) return evalAudioKeyframes(kfs, timeSeconds);
-  const span = last.time - first.time;
-  if (span <= 0) return last.value;
-  const elapsed = timeSeconds - first.time;
+  if (kfs.length === 1) return first.value;
+  const rats = getAudioKfRats(track);
+  const firstR = rats[0]!;
+  if (compareRational(tRat, firstR) <= 0) return first.value;
+  const lastIdx = kfs.length - 1;
+  const last = kfs[lastIdx]!;
+  const lastR = rats[lastIdx]!;
+  if (compareRational(tRat, lastR) < 0 || track.loop === undefined) return evalAudioKeyframesRat(kfs, rats, tRat);
+  const spanR = subtractRational(lastR, firstR);
+  if (spanR.numerator <= 0n) return last.value;
+  const elapsedR = subtractRational(tRat, firstR);
   if (track.loop === "cycle") {
-    const local = ((elapsed % span) + span) % span;
-    return evalAudioKeyframes(kfs, first.time + local);
+    const cycle = floorDivideRational(elapsedR, spanR);
+    const remR = subtractRational(elapsedR, multiplyRational(spanR, rational(cycle)));
+    return evalAudioKeyframesRat(kfs, rats, addRational(firstR, remR));
   }
   if (track.loop === "pingpong") {
-    const cycle = Math.floor(elapsed / span);
-    const rem = elapsed - cycle * span;
-    return evalAudioKeyframes(kfs, cycle % 2 === 1 ? last.time - rem : first.time + rem);
+    const cycle = floorDivideRational(elapsedR, spanR);
+    const remR = subtractRational(elapsedR, multiplyRational(spanR, rational(cycle)));
+    const localR = (cycle & 1n) === 1n ? subtractRational(lastR, remR) : addRational(firstR, remR);
+    return evalAudioKeyframesRat(kfs, rats, localR);
   }
   if (track.loop === "offset") {
-    const cycle = Math.floor(elapsed / span);
-    const rem = elapsed - cycle * span;
-    return evalAudioKeyframes(kfs, first.time + rem) + (last.value - first.value) * cycle;
+    const cycle = floorDivideRational(elapsedR, spanR);
+    const remR = subtractRational(elapsedR, multiplyRational(spanR, rational(cycle)));
+    return evalAudioKeyframesRat(kfs, rats, addRational(firstR, remR)) + (last.value - first.value) * Number(cycle);
   }
   for (let i = kfs.length - 2; i >= 0; i -= 1) {
     const left = kfs[i]!;
-    const segSpan = last.time - left.time;
-    if (segSpan > 0) {
+    const segSpanR = subtractRational(lastR, rats[i]!);
+    if (segSpanR.numerator > 0n) {
       const slope = audioEasingEndSlope(left.easing);
       if (slope === 0) return last.value;
-      return last.value + (last.value - left.value) * slope * ((timeSeconds - last.time) / segSpan);
+      const factor = rationalToNumber(divideRational(subtractRational(tRat, lastR), segSpanR));
+      return last.value + (last.value - left.value) * slope * factor;
     }
   }
   return last.value;
+}
+
+export type AudioTrackCriticalSamples =
+  | { readonly dense: true }
+  | { readonly dense: false; readonly samples: readonly number[] };
+
+/**
+ * Compute exact sample indices of all keyframe & loop discontinuities overlapping
+ * `[startSample, endSampleExclusive)` at `sampleRate`, using exact Rational arithmetic.
+ * Returns `{ dense: true }` when a high-frequency loop repeats densely across the range.
+ */
+export function audioTrackCriticalSamplesInRange(
+  track: AudioAutomationTrack,
+  startSample: number,
+  endSampleExclusive: number,
+  sampleRate: number,
+): AudioTrackCriticalSamples {
+  const kfs = track.keyframes;
+  if (kfs.length === 0 || endSampleExclusive <= startSample) {
+    return { dense: false, samples: [] };
+  }
+  const rateBig = BigInt(sampleRate);
+  const rateRat = rational(rateBig);
+  const minSample = BigInt(startSample - 1);
+  const maxSample = BigInt(endSampleExclusive);
+  const rats = getAudioKfRats(track);
+  const collected: number[] = [];
+
+  const recordTime = (time: Rational): void => {
+    const s = floorRational(multiplyRational(time, rateRat));
+    if (s >= minSample && s <= maxSample) {
+      collected.push(Number(s));
+    }
+  };
+
+  for (let i = 0; i < rats.length; i += 1) {
+    recordTime(rats[i]!);
+  }
+
+  if (
+    (track.loop === "cycle" || track.loop === "pingpong" || track.loop === "offset")
+    && rats.length >= 2
+  ) {
+    const firstR = rats[0]!;
+    const lastR = rats[rats.length - 1]!;
+    const spanR = subtractRational(lastR, firstR);
+    if (spanR.numerator > 0n) {
+      const winStartR = rational(minSample, rateBig);
+      const winEndR = rational(maxSample, rateBig);
+      if (compareRational(winEndR, lastR) >= 0) {
+        const rawMinCycle = floorDivideRational(subtractRational(winStartR, firstR), spanR);
+        const cMin = rawMinCycle < 1n ? 1n : rawMinCycle;
+        const cMax = floorDivideRational(subtractRational(winEndR, firstR), spanR);
+        if (cMax >= cMin) {
+          const spanSamplesTimes2 = spanR.numerator * rateBig;
+          const totalProjected = (cMax - cMin + 1n) * BigInt(rats.length);
+          if (spanSamplesTimes2 <= 128n * spanR.denominator || totalProjected > 65536n) {
+            return { dense: true };
+          }
+          for (let c = cMin; c <= cMax; c += 1n) {
+            const cycleStartR = addRational(firstR, multiplyRational(spanR, rational(c)));
+            const reverse = track.loop === "pingpong" && (c & 1n) === 1n;
+            for (let i = 0; i < rats.length; i += 1) {
+              const offsetR = reverse
+                ? subtractRational(lastR, rats[i]!)
+                : subtractRational(rats[i]!, firstR);
+              recordTime(addRational(cycleStartR, offsetR));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  collected.sort((a, b) => a - b);
+  const unique: number[] = [];
+  for (let i = 0; i < collected.length; i += 1) {
+    const s = collected[i]!;
+    if (unique.length === 0 || unique[unique.length - 1] !== s) {
+      unique.push(s);
+    }
+  }
+  return { dense: false, samples: unique };
 }
 
 /** Equal-power stereo pan matrix `[m00, m01, m10, m11]` matching WebAudio StereoPannerNode (pan in [-1, 1]). */
@@ -138,14 +267,17 @@ function assertAutomationTrack(track: AudioAutomationTrack, label: string, min?:
   if (!Array.isArray(track.keyframes) || track.keyframes.length === 0) {
     throw new Error(`${label}.keyframes must be non-empty.`);
   }
-  let previous = Number.NEGATIVE_INFINITY;
+  let previousRat: Rational | undefined;
   for (const kf of track.keyframes) {
-    if (kf === null || typeof kf !== "object" || typeof kf.time !== "number" || !Number.isFinite(kf.time)
+    if (kf === null || typeof kf !== "object"
       || typeof kf.value !== "number" || !Number.isFinite(kf.value)) {
       throw new Error(`${label} keyframe is invalid.`);
     }
-    if (kf.time < previous) throw new Error(`${label} keyframes must be ordered in time.`);
-    previous = kf.time;
+    const kfRat = parseExactRationalWire(kf.time, `${label} keyframe time`);
+    if (previousRat !== undefined && compareRational(kfRat, previousRat) < 0) {
+      throw new Error(`${label} keyframes must be ordered in time.`);
+    }
+    previousRat = kfRat;
     if (min !== undefined && kf.value < min) throw new Error(`${label} keyframe value must be >= ${min}.`);
     if (max !== undefined && kf.value > max) throw new Error(`${label} keyframe value must be <= ${max}.`);
     if (kf.easing !== undefined) {

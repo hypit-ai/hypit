@@ -51,7 +51,7 @@ export const replacementOperations = family("replace-and-paste",
     ...item, media: id, fit: opt(T.Enum(["trim", "stretch", "error"] as const)),
     sourceStart: opt(T.Enum(["zero", "preserve"] as const)), includeGroup: opt(T.Boolean()),
   }, object({ count, item: id }), "Replace a media source while retaining the item's timeline placement.",
-  { ...example, media: "assets/plate/plate.media.json", fit: "stretch", includeGroup: true }),
+  { ...example, media: "assets/plate.mp4", fit: "stretch", includeGroup: true }),
   operation("attributes.paste", {
     source: id, targets: ids, fields: T.Array(T.Enum([
       "frame", "transform", "motionBlur", "opacity", "blendMode", "pictureProcesses", "audioProcesses", "retime",

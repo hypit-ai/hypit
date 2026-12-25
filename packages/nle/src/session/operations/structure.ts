@@ -6,6 +6,7 @@ import { mask, motionBlur } from "./picture.js";
 
 const fov = T.Number({ exclusiveMinimum: 0, exclusiveMaximum: 180 });
 const colorSpace = T.Enum(["srgb", "linear-srgb"] as const);
+const displayTransform = T.Enum(["standard", "filmic", "agx"] as const);
 const trackFields = { id: opt(id), before: opt(id), name: opt(name) };
 const size = { width: opt(integer(2)), height: opt(integer(2)) };
 const composition = object({ composition: id });
@@ -110,11 +111,11 @@ export const structureOperations = family("structure",
   { item: "xf-1", rotationZ: 15, parent: null }),
   operation("composition.select", { target: id }, composition,
     "Set the target for subsequent batch steps. The document and Studio navigation stay unchanged.", { target: "main" }),
-  operation("composition.create", { id: opt(id), name, ...size, colorSpace: opt(colorSpace), before: opt(id) }, composition,
+  operation("composition.create", { id: opt(id), name, ...size, colorSpace: opt(colorSpace), displayTransform: opt(displayTransform), before: opt(id) }, composition,
     "Create a composition, optionally before a sibling.", { id: "intro", name: "Intro", width: 1920, height: 1080 }),
-  operation("composition.update", { target: opt(id), name: opt(name), ...size, colorSpace: opt(colorSpace) }, composition,
-    "Rename, resize, or change the working color space of the target composition. Omit target to edit the active composition.", { target: "main", width: 1080, height: 1920 },
-    { anyOf: ["name", "width", "height", "colorSpace"].map(field => ({ required: [field] })) }),
+  operation("composition.update", { target: opt(id), name: opt(name), ...size, colorSpace: opt(colorSpace), displayTransform: opt(displayTransform) }, composition,
+    "Rename, resize, or change the working color space / display transform of the target composition. Omit target to edit the active composition.", { target: "main", width: 1080, height: 1920 },
+    { anyOf: ["name", "width", "height", "colorSpace", "displayTransform"].map(field => ({ required: [field] })) }),
   operation("composition.move", { target: id, before: opt(id) }, composition,
     "Move a composition before a sibling or to the end.", { target: "intro", before: "main" }),
   operation("composition.remove", { target: id }, composition,

@@ -37,12 +37,14 @@ export async function generateLocalMediaProxy(
   const tempAddress = `${generation.address}.tmp-${process.pid}-${Date.now()}.mp4`;
 
   const encodeWith = async (encoder: typeof probed.encoder) => {
+    const rate = picture.averageFrameRate;
     const built = buildLocalH264EncoderArgs({
       encoder,
       quality: "standard",
       width: extent.width,
       height: extent.height,
-      fps: 30,
+      fps: rate === undefined ? 30 : rate.numerator / rate.denominator,
+      ...(rate === undefined ? {} : { frameRate: rate }),
       gopFrames: 15,
       vfPrefix,
     });

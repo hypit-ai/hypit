@@ -2,7 +2,7 @@ import {
   decodePreviewBlocks, filmstripSamplesPerBlock, mediaPreviewSampleRate, waveformPeaksPerBlock,
   type MediaAudioPeaks, type MediaSourcePreviewBlock, type MediaSourcePreviewRequest, type PreviewWireBlock,
 } from "@hypit/media";
-import type { ExactTemporalValue } from "@hypit/temporal/algebra";
+import { exactTemporalRational, rationalToNumber, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import { useCallback, useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import type { NleStudioRenderedPictureTarget } from "@hypit/nle/session/protocol";
 import { registerGpuCacheInvalidator } from "./gpu-context-recovery.js";
@@ -17,10 +17,12 @@ function resolveNlePreviewUrl(projectId: string, params: URLSearchParams): strin
   return `/api/projects/${encodeURIComponent(projectId)}/nle/preview?${params.toString()}`;
 }
 
-export const mediaSeconds = (time: ExactTemporalValue): number => Number(time.ticks) * time.timeBase.numerator / time.timeBase.denominator;
+const SAMPLE_TIME_DENOMINATOR = 60_000_000;
+
+export const mediaSeconds = (time: ExactTemporalValue): number => rationalToNumber(exactTemporalRational(time));
 export const sampleTime = (seconds: number): ExactTemporalValue => ({
-  ticks: String(Math.round(seconds * 1_000_000)),
-  timeBase: { numerator: 1, denominator: 1_000_000 },
+  ticks: String(Math.round(seconds * SAMPLE_TIME_DENOMINATOR)),
+  timeBase: { numerator: 1, denominator: SAMPLE_TIME_DENOMINATOR },
 });
 
 export type PreviewImage = ImageBitmap | HTMLImageElement;

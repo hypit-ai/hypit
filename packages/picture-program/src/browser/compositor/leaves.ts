@@ -1,18 +1,34 @@
-import type { ExactTemporalValue } from "@hypit/temporal/algebra";
+import {
+  rational,
+  type ExactTemporalValue,
+} from "@hypit/temporal/algebra";
 import {
   PICTURE_GAUSSIAN_BLUR,
+  canvasSequentialPrerollFrames,
   type PicturePath,
   type PictureCompositorNode,
 } from "../../gpu-compositor.js";
 import type { PictureRect } from "../../picture-space.js";
 import {
+  activeDiscreteFrameForInstant,
+  makeSampleInstant,
+  resolveSpanOriginProgFrame,
+  type SampleClock,
+  type SampleInstant,
+} from "../../temporal-footprint.js";
+import {
   evalAnimatedParamOn,
   evalAnimatedParamTangentOn,
 } from "../animation-eval.js";
 import { mat4Identity, mat4Multiply } from "../../space-math.js";
-import { ratToExact } from "../time-map-eval.js";
+import { projectRationalToExact } from "../time-map-eval.js";
 import { GPU_TEXTURE_USAGE, type GpuTexture, type GpuTextureView } from "../webgpu-types.js";
 import { surfTarget, type GpuContext, type TextureLedgerHandle } from "./gpu-context.js";
+import {
+  computeSequentialFloorPf,
+  findBestCheckpointInRange,
+  shouldSaveSequentialCheckpoint,
+} from "./sequential-history.js";
 import {
   OFFSCREEN_FORMAT,
   type CanvasLeafRenderContext,
@@ -64,7 +80,7 @@ type TrackedUploadTextureEntry = UploadTextureEntry & {
 };
 
 type CheckpointEntry = {
-  readonly frame: number;
+  readonly progFrame: number;
   readonly timeSec: number;
   readonly snapshot: unknown;
 };
@@ -82,39 +98,36 @@ export type EvaluatedPathMaskState = {
 };
 
 export type LeafRenderer = {
+  planPrerollStart(
+    nodeId: string,
+    targetPf: number,
+    prerollFrames: number,
+    clipOriginPf: number,
+  ): number;
   renderCanvasLeaf(
     nodeId: string,
     node: CanvasLeafNode,
-    frame: number,
+    instant: SampleInstant,
     density: number,
     signal: AbortSignal | undefined,
     resolvedInputs: Map<string, CanvasImageSource> | null,
-    pFrameFn?: ((f: number) => number) | null,
-    hostFrame?: number | null,
-  ): CompositorSurface | null;
-  evalPathMaskState(node: PathMaskNode, f: number): EvaluatedPathMaskState;
+    resolveInputsForInstant?: (stepInstant: SampleInstant) => Promise<Map<string, CanvasImageSource> | null>,
+  ): Promise<CompositorSurface | null>;
+  evalPathMaskState(node: PathMaskNode, instant: SampleInstant): EvaluatedPathMaskState;
   rasterizePathMask(
     nodeId: string,
     node: PathMaskNode,
     q: { readonly region: PictureRect; readonly width: number; readonly height: number },
     density: number,
-    pf: number,
+    instant: SampleInstant,
   ): CompositorSurface | null;
   saveCanvasCheckpoint(nodeId: string, leaf: RuntimeVisualEntry | null | undefined): void;
-  invalidateNode(nodeId: string): void;
+  invalidateNode(nodeId: string, preserveCheckpoints?: boolean): void;
   invalidateAll(): void;
   clearCachedTextures(): void;
   pruneLive(liveNodeIds: ReadonlySet<string>): void;
   dispose(): void;
 };
-
-function exactTimeFromSeconds(sec: number): ExactTemporalValue {
-  const base = 1000000;
-  return Object.freeze({
-    ticks: String(Math.round(Math.max(0, sec) * base)),
-    timeBase: Object.freeze({ numerator: 1, denominator: base }),
-  });
-}
 
 function quantizeStaticDensity(density: number): number {
   if (!Number.isFinite(density) || density <= 1.05) return 1.0;
@@ -183,18 +196,33 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     try { return structuredClone(value); } catch { return value; }
   }
 
-  function findNearestCheckpoint(cpKey: string, targetSec: number): CheckpointEntry | null {
+  function findNearestCheckpoint(cpKey: string, targetProgFrame: number): CheckpointEntry | null {
     const list = canvasCheckpoints.get(cpKey);
     if (!list || list.length === 0) return null;
-    let best: CheckpointEntry | null = null;
-    for (let i = 0; i < list.length; i++) {
-      const item = list[i]!;
-      if (item.timeSec <= targetSec + 1e-6 && (!best || item.timeSec > best.timeSec)) best = item;
-    }
-    return best;
+    return findBestCheckpointInRange(list, 0, targetProgFrame, true);
   }
 
-  function saveCheckpoint(cpKey: string, frameIdx: number, timeSec: number, snapshot: unknown): void {
+  function planPrerollStart(
+    nodeId: string,
+    targetPf: number,
+    prerollFrames: number,
+    clipOriginPf: number,
+  ): number {
+    const leaf = host.getRendersById().get(nodeId);
+    if (leaf?.lastProgFrame === targetPf || (leaf?.lastProgFrame !== undefined && targetPf === leaf.lastProgFrame + 1)) {
+      return targetPf;
+    }
+    const canCheckpoint = typeof leaf?.captureState === "function" && typeof leaf?.restoreState === "function";
+    if (canCheckpoint) {
+      const restored = findNearestCheckpoint(nodeId, targetPf);
+      if (restored !== null && restored.progFrame >= clipOriginPf && targetPf - restored.progFrame <= 600) {
+        return restored.progFrame;
+      }
+    }
+    return computeSequentialFloorPf(targetPf, prerollFrames, clipOriginPf);
+  }
+
+  function saveCheckpoint(cpKey: string, progFrame: number, timeSec: number, snapshot: unknown): void {
     if (snapshot === undefined) return;
     let list = canvasCheckpoints.get(cpKey);
     if (!list) {
@@ -202,19 +230,27 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
       canvasCheckpoints.set(cpKey, list);
     }
     const cloned = cloneCheckpointSnapshot(snapshot);
-    const existing = list.findIndex(item => item.frame === frameIdx);
+    const existing = list.findIndex(item => item.progFrame === progFrame);
     if (existing >= 0) {
-      list[existing] = { frame: frameIdx, timeSec, snapshot: cloned };
+      list[existing] = { progFrame, timeSec, snapshot: cloned };
       return;
     }
-    list.push({ frame: frameIdx, timeSec, snapshot: cloned });
+    list.push({ progFrame, timeSec, snapshot: cloned });
     if (list.length > maxCheckpointsPerNode) {
-      list.sort((a, b) => a.frame - b.frame);
+      list.sort((a, b) => a.progFrame - b.progFrame);
       while (list.length > maxCheckpointsPerNode) {
         const dropIdx = list.length > 2 ? 1 : 0;
         list.splice(dropIdx, 1);
       }
     }
+  }
+
+  function resolveLeafExactTime(leaf: RuntimeVisualEntry, instant: SampleInstant): ExactTemporalValue {
+    const rawTime = leaf.sourceTime !== undefined
+      ? host.timeEval.readSourceTimeExact(leaf.sourceTime, instant)
+      : null;
+    if (rawTime !== null) return rawTime;
+    return projectRationalToExact(instant.timeRat);
   }
 
   function deleteSpriteAtlas(nodeId: string): void {
@@ -243,6 +279,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     const existing = spriteAtlasCache.get(nodeId);
     if (existing && existing.key === atlasKey) {
       existing.ledger.touch();
+      gpu.textureLedger.pinForFrame(existing.ledger);
       return existing;
     }
 
@@ -345,6 +382,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     });
     const built: SpriteAtlasBuilt = { key: atlasKey, pages: builtPages, items: itemsMap, ledger };
     spriteAtlasCache.set(nodeId, built);
+    gpu.textureLedger.pinForFrame(ledger);
     gpu.textureLedger.enforceBudget(ledger);
     return built;
   }
@@ -437,16 +475,15 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     }
   }
 
-  function renderCanvasLeaf(
+  async function renderCanvasLeaf(
     nodeId: string,
     node: CanvasLeafNode,
-    frame: number,
+    instant: SampleInstant,
     density: number,
     signal: AbortSignal | undefined,
     resolvedInputs: Map<string, CanvasImageSource> | null,
-    pFrameFn: ((f: number) => number) | null = null,
-    hostFrame: number | null = null,
-  ): CompositorSurface | null {
+    resolveInputsForInstant?: (stepInstant: SampleInstant) => Promise<Map<string, CanvasImageSource> | null>,
+  ): Promise<CompositorSurface | null> {
     const leaf = host.getRendersById().get(nodeId);
     const cached = canvasTextures.get(nodeId);
     if (leaf && leaf.state === "failed") {
@@ -469,40 +506,40 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
       gpu.currentFrameProvisional = true;
       if (cached) {
         cached.ledger.touch();
-        return { tex: cached.tex, view: cached.view, width: cached.width, height: cached.height, region, pooled: false };
+        gpu.textureLedger.pinForFrame(cached.ledger);
+        return { tex: cached.tex, view: cached.view, width: cached.width, height: cached.height, region, pooled: false, contentToken: "leaf-prov:" + nodeId + ":" + (cached.key ?? "0") };
       }
       return null;
     }
     const state = host.getState();
+    const clock: SampleClock = { frameRate: state.frameRate };
     const dt = state.frameRate.denominator / state.frameRate.numerator;
-    const pf = pFrameFn ? pFrameFn(frame) : host.programmeFrameAt(host.nearestSlot(frame));
-    const hostPf = hostFrame !== null
-      ? (pFrameFn ? pFrameFn(hostFrame) : host.programmeFrameAt(host.nearestSlot(hostFrame)))
-      : host.programmeFrameAt(host.nearestSlot(pf));
-    const df = host.nearestSlot(pf);
-    let rawTime = leaf.sourceTime !== undefined
-      ? host.timeEval.readSourceTimeExact(leaf.sourceTime, pf, hostPf)
-      : null;
-    if (rawTime === null) {
-      rawTime = ratToExact(host.timeEval.programmeFrameToRat(pf));
-    }
+    const maxProgFrame = Math.max(0, state.frameCount - 1);
+    const pf = instant.progFrame;
+    const targetPf = activeDiscreteFrameForInstant(instant, maxProgFrame);
+    const rawTime = resolveLeafExactTime(leaf, instant);
     const frozenTime = host.readTime({ ticks: rawTime.ticks, timeBase: { ...rawTime.timeBase } });
-    const makeRenderCtx = (d: number): CanvasLeafRenderContext => ({
-      frame: pf,
+    const makeRenderCtx = (
+      d: number,
+      ctxInstant: SampleInstant,
+      ctxInputs: Map<string, CanvasImageSource> | null = resolvedInputs,
+    ): CanvasLeafRenderContext => ({
+      frame: ctxInstant.progFrame,
       density: d,
       outset: outsetObj,
-      input: name => resolvedInputs?.get(name) ?? null,
-      param: <T = unknown>(name: string, fallback?: T): T => evalAnimatedParamOn(host.timeEval, leaf, name, pf, fallback),
-      paramTangent: name => evalAnimatedParamTangentOn(host.timeEval, leaf, name, pf),
+      input: name => ctxInputs?.get(name) ?? null,
+      param: <T = unknown>(name: string, fallback?: T): T => evalAnimatedParamOn(host.timeEval, leaf, name, ctxInstant, fallback),
+      paramTangent: name => evalAnimatedParamTangentOn(host.timeEval, leaf, name, ctxInstant),
     });
 
     // Fast path: Worker OffscreenCanvas GPU Sprite Atlas (supports fractional shutter subframes with zero re-rasterization).
     if (typeof leaf.atlas === "function" && typeof leaf.draw === "function") {
       leaf.currentInputs = resolvedInputs ?? null;
       leaf.currentFrame = pf;
+      leaf.activeInstant = instant;
       let spriteResult: SpriteDrawResult | null = null;
       try {
-        spriteResult = leaf.draw(frozenTime, makeRenderCtx(density));
+        spriteResult = leaf.draw(frozenTime, makeRenderCtx(density, instant));
       } catch (err) {
         throw host.formatComponentError(leaf, "render", err, pf);
       } finally {
@@ -510,7 +547,10 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
       }
       if (spriteResult !== null) {
         const spriteSurf = renderCanvasSpriteLeaf(nodeId, node, leaf, spriteResult, density, signal);
-        if (spriteSurf !== null) return spriteSurf;
+        if (spriteSurf !== null) {
+          spriteSurf.contentToken = "sprite:" + nodeId + ":" + rawTime.ticks + "/" + rawTime.timeBase.numerator + "/" + rawTime.timeBase.denominator + "|pf=" + instant.key + "|" + spriteSurf.width + "x" + spriteSurf.height;
+          return spriteSurf;
+        }
       }
     }
 
@@ -533,24 +573,26 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
       ph = Math.max(1, Math.floor(ph * k));
     }
     const effectiveDensity = pw / totalW;
-    const renderCtx = makeRenderCtx(effectiveDensity);
+    const renderCtx = makeRenderCtx(effectiveDensity, instant);
     const fontKey = host.getFontCatalogKey();
     const cacheKey = isStatic && !hasLiveInputs && !hasAnimParams
       ? ("static|" + pw + "x" + ph + "|" + fontKey)
-      : ((hasAnimParams ? ("pf=" + pf.toFixed(4) + "|") : "") + timeKey + "|" + pw + "x" + ph + "|" + fontKey);
+      : ((hasAnimParams ? ("pf=" + instant.key + "|") : "") + timeKey + "|" + pw + "x" + ph + "|" + fontKey);
     if (!hasLiveInputs && cached && cached.key === cacheKey && (
       isStatic
       || temporal.mode === "pure"
-      || (temporal.mode === "sequential" && leaf.lastTimeSec !== undefined && Math.abs(tSec - leaf.lastTimeSec) <= 1e-6)
+      || (temporal.mode === "sequential" && leaf.lastProgFrame === targetPf)
     )) {
       cached.ledger.touch();
-      return { tex: cached.tex, view: cached.view, width: pw, height: ph, region, pooled: false };
+      gpu.textureLedger.pinForFrame(cached.ledger);
+      return { tex: cached.tex, view: cached.view, width: pw, height: ph, region, pooled: false, contentToken: "leaf:" + nodeId + ":" + cacheKey };
     }
     const c = leaf.canvas;
     if (c.width !== pw) c.width = pw;
     if (c.height !== ph) c.height = ph;
     leaf.currentInputs = resolvedInputs ?? null;
     leaf.currentFrame = pf;
+    leaf.activeInstant = instant;
     const canCheckpoint = typeof leaf.captureState === "function" && typeof leaf.restoreState === "function";
     const cpKey = nodeId;
     const cpInterval = Math.max(1, Math.round((state.frameRate.numerator / state.frameRate.denominator) / 2));
@@ -562,48 +604,71 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
         }
         renderResult = leaf.render(frozenTime, effectiveDensity, renderCtx);
       } else if (temporal.mode === "sequential") {
-        const needsPreroll = leaf.lastTimeSec === undefined || tSec < leaf.lastTimeSec - 1e-6 || tSec - leaf.lastTimeSec > dt * 1.5;
-        let fullHistoryValid = !needsPreroll || (leaf.lastTimeSec === undefined && tSec <= 1e-6);
+        const clipOriginPf = resolveSpanOriginProgFrame(state.document.spans[nodeId], targetPf);
+        const isSequentialAdvance = leaf.lastProgFrame !== undefined && targetPf === leaf.lastProgFrame + 1;
+        const needsPreroll = !isSequentialAdvance;
+        let fullHistoryValid = !needsPreroll ? (leaf.lastFullHistoryValid === true) : false;
+        const runPrerollStep = async (stepPf: number, saveCp: boolean): Promise<void> => {
+          signal?.throwIfAborted();
+          const stepInstant = makeSampleInstant(rational(BigInt(stepPf)), clock);
+          const stepInputs = resolveInputsForInstant ? await resolveInputsForInstant(stepInstant) : resolvedInputs;
+          signal?.throwIfAborted();
+          const stepRawTime = resolveLeafExactTime(leaf, stepInstant);
+          const stepFrozenTime = host.readTime({ ticks: stepRawTime.ticks, timeBase: { ...stepRawTime.timeBase } });
+          const stepSec = host.seconds(stepRawTime);
+          leaf.currentInputs = stepInputs ?? null;
+          leaf.currentFrame = stepInstant.progFrame;
+          leaf.activeInstant = stepInstant;
+          if (saveCp) {
+            saveCheckpoint(cpKey, stepPf, stepSec, leaf.captureState!());
+          }
+          leaf.render!(stepFrozenTime, effectiveDensity, makeRenderCtx(effectiveDensity, stepInstant, stepInputs));
+        };
         if (needsPreroll) {
-          const restored = canCheckpoint ? findNearestCheckpoint(cpKey, tSec) : null;
-          if (restored !== null) {
+          const restored = canCheckpoint ? findNearestCheckpoint(cpKey, targetPf) : null;
+          if (restored !== null && restored.progFrame >= clipOriginPf && targetPf - restored.progFrame <= 600) {
             fullHistoryValid = true;
             leaf.restoreState!(cloneCheckpointSnapshot(restored.snapshot));
-            const steps = dt > 0 ? Math.min(600, Math.max(0, Math.round((tSec - restored.timeSec) / dt))) : 0;
-            for (let i = 0; i < steps; i++) {
-              signal?.throwIfAborted();
-              const stepFrame = restored.frame + i;
-              const stepSec = restored.timeSec + i * dt;
-              if (i > 0 && stepFrame % cpInterval === 0) {
-                saveCheckpoint(cpKey, stepFrame, stepSec, leaf.captureState!());
-              }
-              leaf.render(exactTimeFromSeconds(stepSec), effectiveDensity, renderCtx);
+            for (let stepPf = restored.progFrame; stepPf < targetPf; stepPf++) {
+              const shouldSave = stepPf > restored.progFrame
+                && shouldSaveSequentialCheckpoint(stepPf, clipOriginPf, cpInterval, fullHistoryValid);
+              await runPrerollStep(stepPf, shouldSave);
             }
           } else {
-            const prerollSec = Math.max(0, host.seconds(temporal.preroll));
-            const startSec = Math.max(0, tSec - prerollSec);
-            fullHistoryValid = startSec <= 1e-6;
-            leaf.seek?.(exactTimeFromSeconds(startSec));
-            const steps = dt > 0 ? Math.min(600, Math.floor((tSec - startSec) / dt)) : 0;
-            for (let i = 0; i < steps; i++) {
-              signal?.throwIfAborted();
-              const stepSec = startSec + i * dt;
-              if (canCheckpoint && fullHistoryValid && (i === 0 || i % cpInterval === 0)) {
-                saveCheckpoint(cpKey, i, stepSec, leaf.captureState!());
-              }
-              leaf.render(exactTimeFromSeconds(stepSec), effectiveDensity, renderCtx);
+            const prerollFrames = canvasSequentialPrerollFrames(temporal, state.frameRate);
+            const startPf = computeSequentialFloorPf(targetPf, prerollFrames, clipOriginPf);
+            fullHistoryValid = startPf === clipOriginPf;
+            const startInstant = makeSampleInstant(rational(BigInt(startPf)), clock);
+            const startRawTime = resolveLeafExactTime(leaf, startInstant);
+            const startFrozenTime = host.readTime({ ticks: startRawTime.ticks, timeBase: { ...startRawTime.timeBase } });
+            leaf.currentFrame = startInstant.progFrame;
+            leaf.activeInstant = startInstant;
+            leaf.seek?.(startFrozenTime);
+            for (let stepPf = startPf; stepPf < targetPf; stepPf++) {
+              const shouldSave = canCheckpoint
+                && shouldSaveSequentialCheckpoint(stepPf, clipOriginPf, cpInterval, fullHistoryValid);
+              await runPrerollStep(stepPf, shouldSave);
             }
           }
         }
-        if (canCheckpoint && fullHistoryValid && (df === 0 || df % cpInterval === 0)) {
-          saveCheckpoint(cpKey, df, tSec, leaf.captureState!());
+        leaf.currentInputs = resolvedInputs ?? null;
+        leaf.currentFrame = pf;
+        leaf.activeInstant = instant;
+        if (canCheckpoint && shouldSaveSequentialCheckpoint(targetPf, clipOriginPf, cpInterval, fullHistoryValid)) {
+          saveCheckpoint(cpKey, targetPf, tSec, leaf.captureState!());
         }
         signal?.throwIfAborted();
         renderResult = leaf.render(frozenTime, effectiveDensity, renderCtx);
+        leaf.lastProgFrame = targetPf;
+        leaf.lastFullHistoryValid = fullHistoryValid;
       } else {
         renderResult = leaf.render(frozenTime, effectiveDensity, renderCtx);
       }
     } catch (err) {
+      if (temporal.mode === "sequential") {
+        delete leaf.lastProgFrame;
+        leaf.lastFullHistoryValid = false;
+      }
       throw host.formatComponentError(leaf, "render", err, pf);
     } finally {
       leaf.currentInputs = null;
@@ -612,7 +677,8 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     if (renderResult === false && cached && cached.width === pw && cached.height === ph) {
       cached.key = cacheKey;
       cached.ledger.touch();
-      return { tex: cached.tex, view: cached.view, width: pw, height: ph, region, pooled: false };
+      gpu.textureLedger.pinForFrame(cached.ledger);
+      return { tex: cached.tex, view: cached.view, width: pw, height: ph, region, pooled: false, contentToken: "leaf:" + nodeId + ":" + cacheKey };
     }
     let entry = cached;
     if (!entry || entry.width !== pw || entry.height !== ph) {
@@ -630,15 +696,17 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     gpu.stats.leafRasterizations += 1;
     entry.key = cacheKey;
     canvasTextures.set(nodeId, entry);
+    gpu.textureLedger.pinForFrame(entry.ledger);
     gpu.textureLedger.enforceBudget(entry.ledger);
-    return { tex: entry.tex, view: entry.view, width: pw, height: ph, region, pooled: false };
+    const leafToken = hasLiveInputs ? ("leaf:" + nodeId + ":" + cacheKey + "|in@" + instant.key) : ("leaf:" + nodeId + ":" + cacheKey);
+    return { tex: entry.tex, view: entry.view, width: pw, height: ph, region, pooled: false, contentToken: leafToken };
   }
 
-  function evalPathMaskState(node: PathMaskNode, f: number): EvaluatedPathMaskState {
+  function evalPathMaskState(node: PathMaskNode, instant: SampleInstant): EvaluatedPathMaskState {
     const shapes = node.shapes.map(sh => {
-      const path = sh.pathParam ? (evalAnimatedParamOn<PicturePath>(host.timeEval, node, sh.pathParam, f, sh.path) || sh.path) : sh.path;
+      const path = sh.pathParam ? (evalAnimatedParamOn<PicturePath>(host.timeEval, node, sh.pathParam, instant, sh.path) || sh.path) : sh.path;
       const rawOp = sh.opacityParam
-        ? evalAnimatedParamOn<number>(host.timeEval, node, sh.opacityParam, f, sh.opacity ?? 1) * (sh.opacityScale ?? 1)
+        ? evalAnimatedParamOn<number>(host.timeEval, node, sh.opacityParam, instant, sh.opacity ?? 1) * (sh.opacityScale ?? 1)
         : (sh.opacity ?? 1);
       return {
         path,
@@ -648,13 +716,13 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
       };
     });
     const expansion = node.expansionParam
-      ? evalAnimatedParamOn<number>(host.timeEval, node, node.expansionParam, f, node.expansion ?? 0)
+      ? evalAnimatedParamOn<number>(host.timeEval, node, node.expansionParam, instant, node.expansion ?? 0)
       : (node.expansion ?? 0);
     const feather = Math.max(0, node.featherParam
-      ? evalAnimatedParamOn<number>(host.timeEval, node, node.featherParam, f, node.feather ?? 0)
+      ? evalAnimatedParamOn<number>(host.timeEval, node, node.featherParam, instant, node.feather ?? 0)
       : (node.feather ?? 0));
     const rawOpacity = node.opacityParam
-      ? evalAnimatedParamOn<number>(host.timeEval, node, node.opacityParam, f, node.opacity ?? 1) * (node.opacityScale ?? 1)
+      ? evalAnimatedParamOn<number>(host.timeEval, node, node.opacityParam, instant, node.opacity ?? 1) * (node.opacityScale ?? 1)
       : (node.opacity ?? 1);
     return {
       shapes,
@@ -702,9 +770,9 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     node: PathMaskNode,
     q: { readonly region: PictureRect; readonly width: number; readonly height: number },
     density: number,
-    pf: number,
+    instant: SampleInstant,
   ): CompositorSurface | null {
-    const st = evalPathMaskState(node, pf);
+    const st = evalPathMaskState(node, instant);
     if (st.opacity <= 0 || st.shapes.length === 0) return null;
     const pw = q.width;
     const ph = q.height;
@@ -737,6 +805,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
       const cachedFinal = pathMaskFinalTextures.get(nodeId);
       if (cachedFinal && cachedFinal.key === finalKey) {
         cachedFinal.ledger.touch();
+        gpu.textureLedger.pinForFrame(cachedFinal.ledger);
         return {
           tex: cachedFinal.tex,
           view: cachedFinal.view,
@@ -745,6 +814,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
           height: cachedFinal.height,
           region: q.region,
           pooled: false,
+          contentToken: "pm:" + nodeId + ":" + finalKey,
         };
       }
     }
@@ -754,6 +824,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     let rawEntry: TrackedUploadTextureEntry | undefined;
     if (isStatic && cached && cached.key === staticKey) {
       cached.ledger.touch();
+      gpu.textureLedger.pinForFrame(cached.ledger);
       rawEntry = cached;
     } else {
       if (!pathMaskCanvasA) pathMaskCanvasA = new OffscreenCanvas(pw, ph);
@@ -844,11 +915,13 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
       gpu.uploadTexture(rawEntry, pathMaskCanvasA, { opaque: false, premultiplied: false });
       rawEntry.key = staticKey;
       pathMaskTextures.set(nodeId, rawEntry);
+      gpu.textureLedger.pinForFrame(rawEntry.ledger);
       gpu.textureLedger.enforceBudget(rawEntry.ledger);
     }
 
+    const pmToken = "pm:" + nodeId + ":" + (finalKey ?? staticKey ?? ("pf=" + instant.key + "|" + pw + "x" + ph));
     if (!needsFeather && !needsOpacity) {
-      return { tex: rawEntry.tex, view: rawEntry.view, format: OFFSCREEN_FORMAT, width: pw, height: ph, region: q.region, pooled: false };
+      return { tex: rawEntry.tex, view: rawEntry.view, format: OFFSCREEN_FORMAT, width: pw, height: ph, region: q.region, pooled: false, contentToken: pmToken };
     }
 
     const acquirePersistentFinal = (fw: number, fh: number): TrackedUploadTextureEntry => {
@@ -866,9 +939,11 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
         });
         entry = { tex, view: tex.createView(), width: fw, height: fh, format: OFFSCREEN_FORMAT, key: null, ledger };
         pathMaskFinalTextures.set(nodeId, entry);
+        gpu.textureLedger.pinForFrame(ledger);
         gpu.textureLedger.enforceBudget(ledger);
       } else {
         entry.ledger.touch();
+        gpu.textureLedger.pinForFrame(entry.ledger);
       }
       return entry;
     };
@@ -876,13 +951,14 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     if (!needsFeather) {
       if (finalKey !== null) {
         const entry = acquirePersistentFinal(pw, ph);
-        const surf: CompositorSurface = { tex: entry.tex, view: entry.view, format: OFFSCREEN_FORMAT, width: pw, height: ph, region: q.region, pooled: false };
+        const surf: CompositorSurface = { tex: entry.tex, view: entry.view, format: OFFSCREEN_FORMAT, width: pw, height: ph, region: q.region, pooled: false, contentToken: pmToken };
         gpu.runGaussianBlurPass(surf, rawEntry.view, 1, 0, q.region.width, q.region.height, 0, density, st.opacity, 1);
         entry.key = finalKey;
         return surf;
       }
       const out = gpu.acquireSurface(pw, ph, q.region);
       gpu.runGaussianBlurPass(out, rawEntry.view, 1, 0, q.region.width, q.region.height, 0, density, st.opacity, 1);
+      out.contentToken = pmToken;
       return out;
     }
 
@@ -891,7 +967,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     const blurX = gpu.acquireSurface(bw, bh, q.region);
     if (finalKey !== null) {
       const entry = acquirePersistentFinal(bw, bh);
-      const surf: CompositorSurface = { tex: entry.tex, view: entry.view, format: OFFSCREEN_FORMAT, width: bw, height: bh, region: q.region, pooled: false };
+      const surf: CompositorSurface = { tex: entry.tex, view: entry.view, format: OFFSCREEN_FORMAT, width: bw, height: bh, region: q.region, pooled: false, contentToken: pmToken };
       try {
         gpu.runGaussianBlurPass(blurX, rawEntry.view, 1, 0, q.region.width, q.region.height, st.feather, density * blurScale, 1, 1);
         gpu.runGaussianBlurPass(surf, blurX.view!, 0, 1, q.region.width, q.region.height, st.feather, density * blurScale, st.opacity, 1);
@@ -905,6 +981,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     try {
       gpu.runGaussianBlurPass(blurX, rawEntry.view, 1, 0, q.region.width, q.region.height, st.feather, density * blurScale, 1, 1);
       gpu.runGaussianBlurPass(out, blurX.view!, 0, 1, q.region.width, q.region.height, st.feather, density * blurScale, st.opacity, 1);
+      out.contentToken = pmToken;
       return out;
     } finally {
       gpu.releaseSurface(blurX);
@@ -912,26 +989,27 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
   }
 
   function saveCanvasCheckpoint(nodeId: string, leaf: RuntimeVisualEntry | null | undefined): void {
-    if (!leaf || typeof leaf.captureState !== "function" || leaf.lastTimeSec === undefined) return;
+    if (!leaf || typeof leaf.captureState !== "function" || leaf.lastFullHistoryValid !== true || leaf.lastProgFrame === undefined) return;
     try {
       const state = host.getState();
       const dt = state.frameRate.denominator / state.frameRate.numerator;
-      const frameIdx = typeof leaf.currentFrame === "number" ? Math.round(leaf.currentFrame) : 0;
-      saveCheckpoint(nodeId, frameIdx + 1, leaf.lastTimeSec + dt, leaf.captureState());
+      const nextProgFrame = leaf.lastProgFrame + 1;
+      saveCheckpoint(nodeId, nextProgFrame, (leaf.lastTimeSec ?? 0) + dt, leaf.captureState());
     } catch {}
   }
 
   return {
+    planPrerollStart,
     renderCanvasLeaf,
     evalPathMaskState,
     rasterizePathMask,
     saveCanvasCheckpoint,
-    invalidateNode(nodeId: string): void {
+    invalidateNode(nodeId: string, preserveCheckpoints = false): void {
       deleteSpriteAtlas(nodeId);
       deleteCanvasTexture(nodeId);
       deletePathMaskTexture(nodeId);
       deletePathMaskFinalTexture(nodeId);
-      canvasCheckpoints.delete(nodeId);
+      if (!preserveCheckpoints) canvasCheckpoints.delete(nodeId);
     },
     clearCachedTextures(): void {
       for (const id of [...spriteAtlasCache.keys()]) deleteSpriteAtlas(id);

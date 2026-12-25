@@ -201,7 +201,7 @@ const de: CanvasMessages = {
   "library.renameMedia": "Medium umbenennen",
   "library.deleteFolder": "Ordner löschen",
   "library.deleteMedia": "Medium löschen",
-  "library.deleteFolderConfirm": "Beim Löschen von „{name}“ werden Medien und Unterordner eine Ebene nach oben verschoben.",
+  "library.deleteFolderConfirm": "Beim Löschen von „{name}“ werden dieser Ordner und alle darin enthaltenen ungenutzten Dateien dauerhaft entfernt.",
   "library.deleteMediaConfirm": "„{name}“ aus den Projektmedien entfernen? Es werden nur nicht referenzierte Medien entfernt.",
 
   // Media player & lightbox controls

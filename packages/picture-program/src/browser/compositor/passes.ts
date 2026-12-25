@@ -1,9 +1,20 @@
+import {
+  decimalToRational,
+  rational,
+} from "@hypit/temporal/algebra";
 import type {
+  PictureSamplerSpec,
   PictureUniformValue,
 } from "../../gpu-compositor.js";
 import type { PictureRect } from "../../picture-space.js";
-import { wgslCustomShaderHeader } from "../../webgpu-shaders.js";
-import type { WgslParamsLayout } from "../../wgsl-params.js";
+import { makeSampleInstant, type SampleInstant } from "../../temporal-footprint.js";
+import { wgslComputeShaderHeader, wgslCustomShaderHeader } from "../../webgpu-shaders.js";
+import {
+  createFatalGpuRenderError,
+  validateWgslComputePass,
+  wgslShaderUsesSpatialVelocity,
+  type WgslParamsLayout,
+} from "../../wgsl-params.js";
 import {
   evalAnimatedParamOn,
   evalAnimatedParamTangentOn,
@@ -18,12 +29,17 @@ import {
   type GpuBindGroupLayout,
   type GpuBindGroupLayoutEntry,
   type GpuBufferBinding,
+  type GpuCompilationMessage,
+  type GpuComputePipeline,
+  type GpuComputePipelineDescriptor,
+  type GpuError,
   type GpuRenderPipeline,
   type GpuRenderPipelineDescriptor,
+  type GpuShaderModule,
   type GpuTexture,
   type GpuTextureView,
 } from "../webgpu-types.js";
-import { surfTarget, surfView, type GpuContext } from "./gpu-context.js";
+import { surfTarget, surfView, type GpuContext, type TextureLedgerHandle } from "./gpu-context.js";
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
@@ -37,28 +53,75 @@ import {
 
 /** Custom WGSL shader pipelines, dynamic evaluator cache, and RGB color grading. */
 
+export type CustomPipelineMeta = {
+  readonly nodeId?: string;
+  readonly passId?: string;
+};
+
 export type CustomPipelineEntry = {
   readonly pipeline: GpuRenderPipeline;
   readonly bgl0: GpuBindGroupLayout;
   readonly sortedNames: readonly string[];
+  readonly sortedSamplerNames: readonly string[];
+  readonly samplerSpecs: readonly PictureSamplerSpec[];
+  readonly usesSpatialVelocity: boolean;
   readonly layout: WgslParamsLayout | null;
   readonly scratchBuf: ArrayBuffer | null;
+  validatedDraw: boolean;
+};
+
+export type CustomComputePipelineEntry = {
+  readonly pipeline: GpuComputePipeline;
+  readonly bgl0: GpuBindGroupLayout;
+  readonly sortedNames: readonly string[];
+  readonly sortedSamplerNames: readonly string[];
+  readonly samplerSpecs: readonly PictureSamplerSpec[];
+  readonly workgroupSize: readonly [number, number];
+  readonly usesSpatialVelocity: boolean;
+  readonly layout: WgslParamsLayout | null;
+  readonly scratchBuf: ArrayBuffer | null;
+  validatedDispatch: boolean;
+};
+
+type EvaluatorAnimHost = {
+  readonly animatedParams?: unknown;
+  readonly controls?: unknown;
 };
 
 type EvaluatorCacheEntry = {
   readonly key: string;
+  readonly frameRateKey: string;
   readonly data: unknown;
+  readonly resources: unknown;
   readonly controls: unknown;
   readonly animatedParams: unknown;
   readonly reference: PictureRect;
-  readonly fn: (...args: unknown[]) => unknown;
+  readonly hostRef: { current: EvaluatorAnimHost };
+  readonly fn: (inst: SampleInstant, ...scriptArgs: unknown[]) => unknown;
 };
 
 export type ShaderAndGradePasses = {
-  getCustomPipeline(shaderIndex: number, passInputs: Readonly<Record<string, string>>, format?: OffscreenSurfaceFormat): CustomPipelineEntry;
-  packCustomParams(entry: CustomPipelineEntry, uniforms: Readonly<Record<string, PictureUniformValue>> | undefined): GpuBufferBinding;
-  precompileShaders(): void;
-  getEvaluator(nodeId: string, node: RuntimeCompositorNode): ((...args: unknown[]) => unknown) | null;
+  ensureCustomPipeline(
+    shaderIndex: number,
+    passInputs: Readonly<Record<string, string>>,
+    format?: OffscreenSurfaceFormat,
+    meta?: CustomPipelineMeta,
+    passSamplers?: Readonly<Record<string, PictureSamplerSpec>>,
+  ): Promise<CustomPipelineEntry>;
+  ensureCustomComputePipeline(
+    shaderIndex: number,
+    passInputs: Readonly<Record<string, string>>,
+    format?: OffscreenSurfaceFormat,
+    meta?: CustomPipelineMeta,
+    passSamplers?: Readonly<Record<string, PictureSamplerSpec>>,
+    workgroupSize?: readonly [number, number],
+  ): Promise<CustomComputePipelineEntry>;
+  packCustomParams(
+    entry: { readonly layout: WgslParamsLayout | null; readonly scratchBuf: ArrayBuffer | null },
+    uniforms: Readonly<Record<string, PictureUniformValue>> | undefined,
+  ): GpuBufferBinding;
+  precompileShaders(): Promise<void>;
+  getEvaluator(nodeId: string, node: RuntimeCompositorNode): ((inst: SampleInstant, ...scriptArgs: unknown[]) => unknown) | null;
   runRgbTransfer(
     inputSurf: CompositorSurface,
     transferIndex: number,
@@ -76,14 +139,51 @@ export type ShaderAndGradePasses = {
 };
 
 export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHostDeps): ShaderAndGradePasses {
-  const lutTexCache = new Map<LutTableEntry, { readonly tex: GpuTexture; readonly view: GpuTextureView }>();
+  const lutTexCache = new Map<LutTableEntry, { readonly tex: GpuTexture; readonly view: GpuTextureView; readonly ledger: TextureLedgerHandle }>();
+  function deleteLutTexture(table: LutTableEntry): void {
+    const entry = lutTexCache.get(table);
+    if (!entry) return;
+    lutTexCache.delete(table);
+    entry.ledger.remove();
+    gpu.destroyResource(entry.tex);
+  }
   const evaluatorCache = new Map<string, EvaluatorCacheEntry>();
   const customPipelineCache = new Map<string, CustomPipelineEntry>();
-  const customPipelinePending = new Set<string>();
-  const customGroup0BglCache = new Map<number, GpuBindGroupLayout>();
+  const customPipelinePromises = new Map<string, Promise<CustomPipelineEntry>>();
+  const customPipelineErrors = new Map<string, Error>();
+  const customComputePipelineCache = new Map<string, CustomComputePipelineEntry>();
+  const customComputePipelinePromises = new Map<string, Promise<CustomComputePipelineEntry>>();
+  const customComputePipelineErrors = new Map<string, Error>();
+  const customGroup0BglCache = new Map<string, GpuBindGroupLayout>();
 
-  function getCustomGroup0Layout(texCount: number): GpuBindGroupLayout {
-    let bgl = customGroup0BglCache.get(texCount);
+  function formatCustomPipelineLabel(shaderIndex: number, meta?: CustomPipelineMeta): string {
+    if (meta?.nodeId && meta?.passId) return `Shader "${meta.nodeId}" pass "${meta.passId}"`;
+    if (meta?.passId) return `Shader pass "${meta.passId}"`;
+    if (meta?.nodeId) return `Shader "${meta.nodeId}"`;
+    return `Shader #${shaderIndex}`;
+  }
+
+  function formatWgslCompilationMessages(
+    messages: readonly GpuCompilationMessage[],
+    headerLineCount: number,
+    label: string,
+  ): string {
+    const lines = messages.map(msg => {
+      if (msg.lineNum > headerLineCount) {
+        const userLine = msg.lineNum - headerLineCount;
+        return `  line ${userLine}:${msg.linePos}: ${msg.message}`;
+      }
+      if (msg.lineNum > 0) {
+        return `  header line ${msg.lineNum}:${msg.linePos}: ${msg.message}`;
+      }
+      return `  ${msg.message}`;
+    });
+    return `${label} WGSL shader compilation failed:\n${lines.join("\n")}`;
+  }
+
+  function getCustomGroup0Layout(texCount: number, extraSamplerCount: number): GpuBindGroupLayout {
+    const cacheKey = `${texCount}:${extraSamplerCount}`;
+    let bgl = customGroup0BglCache.get(cacheKey);
     if (!bgl) {
       const entries: GpuBindGroupLayoutEntry[] = [
         { binding: 0, visibility: GPU_SHADER_STAGE.FRAGMENT, buffer: { type: "uniform" } },
@@ -92,68 +192,335 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
       for (let i = 0; i < texCount; i++) {
         entries.push({ binding: 2 + i, visibility: GPU_SHADER_STAGE.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d" } });
       }
+      for (let s = 0; s < extraSamplerCount; s++) {
+        entries.push({ binding: 2 + texCount + s, visibility: GPU_SHADER_STAGE.FRAGMENT, sampler: { type: "filtering" } });
+      }
       bgl = gpu.device.createBindGroupLayout({ entries });
-      customGroup0BglCache.set(texCount, bgl);
+      customGroup0BglCache.set(cacheKey, bgl);
     }
     return bgl;
+  }
+
+  function getCustomComputeGroup0Layout(
+    texCount: number,
+    extraSamplerCount: number,
+    storageFormat: OffscreenSurfaceFormat,
+  ): GpuBindGroupLayout {
+    const cacheKey = `compute:${storageFormat}:${texCount}:${extraSamplerCount}`;
+    let bgl = customGroup0BglCache.get(cacheKey);
+    if (!bgl) {
+      const entries: GpuBindGroupLayoutEntry[] = [
+        { binding: 0, visibility: GPU_SHADER_STAGE.COMPUTE, buffer: { type: "uniform" } },
+        { binding: 1, visibility: GPU_SHADER_STAGE.COMPUTE, sampler: { type: "filtering" } },
+        {
+          binding: 2,
+          visibility: GPU_SHADER_STAGE.COMPUTE,
+          storageTexture: { access: "write-only", format: storageFormat, viewDimension: "2d" },
+        },
+      ];
+      for (let i = 0; i < texCount; i++) {
+        entries.push({ binding: 3 + i, visibility: GPU_SHADER_STAGE.COMPUTE, texture: { sampleType: "float", viewDimension: "2d" } });
+      }
+      for (let s = 0; s < extraSamplerCount; s++) {
+        entries.push({ binding: 3 + texCount + s, visibility: GPU_SHADER_STAGE.COMPUTE, sampler: { type: "filtering" } });
+      }
+      bgl = gpu.device.createBindGroupLayout({ entries });
+      customGroup0BglCache.set(cacheKey, bgl);
+    }
+    return bgl;
+  }
+
+  function prepareCustomComputePipelineDesc(
+    shaderIndex: number,
+    passInputs: Readonly<Record<string, string>>,
+    format: OffscreenSurfaceFormat = OFFSCREEN_FORMAT,
+    passSamplers?: Readonly<Record<string, PictureSamplerSpec>>,
+    declaredWorkgroupSize?: readonly [number, number],
+  ) {
+    const comp = host.getState().document.compositor;
+    const src = comp.shaders[shaderIndex]!;
+    const layout = comp.shaderLayouts?.[shaderIndex] ?? null;
+    const sortedNames = Object.keys(passInputs).sort();
+    const sortedSamplerNames = passSamplers ? Object.keys(passSamplers).sort() : [];
+    const samplerSpecs = sortedSamplerNames.map(name => passSamplers![name]!);
+    const samplerSig = sortedSamplerNames.map((name, i) => {
+      const s = samplerSpecs[i]!;
+      const u = s.addressModeU ?? s.addressMode ?? "clamp-to-edge";
+      const v = s.addressModeV ?? s.addressMode ?? "clamp-to-edge";
+      const f = s.filter ?? "linear";
+      return `${name}:${u}:${v}:${f}`;
+    }).join(",");
+    const fmt: OffscreenSurfaceFormat = format === FLOAT16_FORMAT ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+    const workgroupSize = declaredWorkgroupSize
+      ?? validateWgslComputePass(src, passInputs, undefined, `Shader #${shaderIndex}`, passSamplers).workgroupSize;
+    const key = "compute\0" + src + "\0" + sortedNames.join(",") + "\0" + samplerSig + "\0" + (layout ? "1" : "0") + "\0" + fmt + "\0" + workgroupSize[0] + "x" + workgroupSize[1];
+    const texDecls = sortedNames.map((name, idx) => "@group(0) @binding(" + (3 + idx) + ") var " + name + ": texture_2d<f32>;").join("\n");
+    const samplerDecls = sortedSamplerNames.map((name, sIdx) => {
+      const s = samplerSpecs[sIdx]!;
+      const u = s.addressModeU ?? s.addressMode ?? "clamp-to-edge";
+      const v = s.addressModeV ?? s.addressMode ?? "clamp-to-edge";
+      const bindingIdx = 3 + sortedNames.length + sIdx;
+      const decl = `@group(0) @binding(${bindingIdx}) var samp_${name}: sampler;`;
+      const conds: string[] = [];
+      if (u === "transparent-border") conds.push("uv.x >= 0.0 && uv.x <= 1.0");
+      if (v === "transparent-border") conds.push("uv.y >= 0.0 && uv.y <= 1.0");
+      const helper = conds.length > 0
+        ? `fn sample_${name}(uv: vec2<f32>, lod: f32) -> vec4<f32> { let c = textureSampleLevel(${name}, samp_${name}, uv, lod); return select(vec4<f32>(0.0), c, ${conds.join(" && ")}); }`
+        : `fn sample_${name}(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLevel(${name}, samp_${name}, uv, lod); }`;
+      return `${decl}\n${helper}`;
+    }).join("\n");
+    const paramsDecl = layout ? "\n@group(1) @binding(0) var<uniform> u: Params;\n" : "\n";
+    const header = wgslComputeShaderHeader(fmt) + texDecls + (samplerDecls.length > 0 ? "\n" + samplerDecls : "") + paramsDecl;
+    const headerLineCount = header.split("\n").length - 1;
+    const code = header + src;
+    const bgl0 = getCustomComputeGroup0Layout(sortedNames.length, sortedSamplerNames.length, fmt);
+    const bgls = layout ? [bgl0, gpu.customGroup1Bgl] : [bgl0];
+    const usesSpatialVelocity = wgslShaderUsesSpatialVelocity(src);
+    return { key, code, headerLineCount, bgl0, bgls, sortedNames, sortedSamplerNames, samplerSpecs, workgroupSize, usesSpatialVelocity, layout, format: fmt };
+  }
+
+  function ensureCustomComputePipeline(
+    shaderIndex: number,
+    passInputs: Readonly<Record<string, string>>,
+    format: OffscreenSurfaceFormat = OFFSCREEN_FORMAT,
+    meta?: CustomPipelineMeta,
+    passSamplers?: Readonly<Record<string, PictureSamplerSpec>>,
+    workgroupSize?: readonly [number, number],
+  ): Promise<CustomComputePipelineEntry> {
+    const prep = prepareCustomComputePipelineDesc(shaderIndex, passInputs, format, passSamplers, workgroupSize);
+    const cached = customComputePipelineCache.get(prep.key);
+    if (cached !== undefined) return Promise.resolve(cached);
+    const cachedError = customComputePipelineErrors.get(prep.key);
+    if (cachedError !== undefined) return Promise.reject(cachedError);
+    const inflight = customComputePipelinePromises.get(prep.key);
+    if (inflight !== undefined) return inflight;
+
+    const label = formatCustomPipelineLabel(shaderIndex, meta);
+    const compilePromise = (async (): Promise<CustomComputePipelineEntry> => {
+      gpu.assertAlive(`compile-compute-shader:${label}`);
+      const hasScopes = typeof gpu.device.pushErrorScope === "function" && typeof gpu.device.popErrorScope === "function";
+
+      let module!: GpuShaderModule;
+      let moduleScopePromise: Promise<GpuError | null> = Promise.resolve(null);
+      if (hasScopes) gpu.device.pushErrorScope!("validation");
+      try {
+        module = gpu.device.createShaderModule({ label: "custom-compute-" + shaderIndex, code: prep.code });
+      } finally {
+        if (hasScopes) moduleScopePromise = gpu.device.popErrorScope!();
+      }
+      const [moduleScopeError, compInfo] = await Promise.all([
+        moduleScopePromise,
+        typeof module.getCompilationInfo === "function" ? module.getCompilationInfo() : Promise.resolve(null),
+      ]);
+      const compErrors = compInfo?.messages.filter(m => m.type === "error") ?? [];
+      if (compErrors.length > 0) {
+        throw createFatalGpuRenderError(formatWgslCompilationMessages(compErrors, prep.headerLineCount, label));
+      }
+      if (moduleScopeError !== null) {
+        throw createFatalGpuRenderError(`${label} WebGPU compute shader validation failed: ${moduleScopeError.message}`);
+      }
+
+      let pipePromise!: Promise<GpuComputePipeline>;
+      let pipeScopePromise: Promise<GpuError | null> = Promise.resolve(null);
+      if (hasScopes) gpu.device.pushErrorScope!("validation");
+      try {
+        const desc: GpuComputePipelineDescriptor = {
+          label: "custom-compute-pipe-" + shaderIndex + ":" + prep.format,
+          layout: gpu.device.createPipelineLayout({ bindGroupLayouts: prep.bgls }),
+          compute: { module, entryPoint: "main" },
+        };
+        pipePromise = gpu.createComputePipeAsync(desc);
+      } finally {
+        if (hasScopes) pipeScopePromise = gpu.device.popErrorScope!();
+      }
+      const [pipeSettled, pipeScopeSettled] = await Promise.allSettled([pipePromise, pipeScopePromise]);
+      if (pipeSettled.status === "rejected") {
+        const reason = pipeSettled.reason;
+        if (reason && typeof reason === "object" && (reason as { readonly code?: unknown }).code === "GPU_DEVICE_LOST") {
+          throw reason;
+        }
+        const msg = reason instanceof Error ? reason.message : String(reason);
+        throw createFatalGpuRenderError(`${label} WebGPU compute pipeline creation failed: ${msg}`, { cause: reason });
+      }
+      if (pipeScopeSettled.status === "fulfilled" && pipeScopeSettled.value !== null) {
+        throw createFatalGpuRenderError(`${label} WebGPU compute pipeline validation failed: ${pipeScopeSettled.value.message}`);
+      }
+      gpu.assertAlive(`compile-compute-shader-complete:${label}`);
+      const entry: CustomComputePipelineEntry = {
+        pipeline: pipeSettled.value,
+        bgl0: prep.bgl0,
+        sortedNames: prep.sortedNames,
+        sortedSamplerNames: prep.sortedSamplerNames,
+        samplerSpecs: prep.samplerSpecs,
+        workgroupSize: prep.workgroupSize,
+        usesSpatialVelocity: prep.usesSpatialVelocity,
+        layout: prep.layout,
+        scratchBuf: prep.layout ? new ArrayBuffer(prep.layout.byteLength) : null,
+        validatedDispatch: false,
+      };
+      customComputePipelineCache.set(prep.key, entry);
+      return entry;
+    })().catch((err: unknown) => {
+      const error = err instanceof Error ? err : new Error(String(err));
+      if (gpu.isAlive()) {
+        if (customComputePipelineErrors.size >= 64) customComputePipelineErrors.clear();
+        customComputePipelineErrors.set(prep.key, error);
+      }
+      throw error;
+    }).finally(() => {
+      customComputePipelinePromises.delete(prep.key);
+    });
+
+    customComputePipelinePromises.set(prep.key, compilePromise);
+    return compilePromise;
   }
 
   function prepareCustomPipelineDesc(
     shaderIndex: number,
     passInputs: Readonly<Record<string, string>>,
     format: OffscreenSurfaceFormat = OFFSCREEN_FORMAT,
+    passSamplers?: Readonly<Record<string, PictureSamplerSpec>>,
   ) {
     const comp = host.getState().document.compositor;
     const src = comp.shaders[shaderIndex]!;
     const layout = comp.shaderLayouts?.[shaderIndex] ?? null;
     const sortedNames = Object.keys(passInputs).sort();
+    const sortedSamplerNames = passSamplers ? Object.keys(passSamplers).sort() : [];
+    const samplerSpecs = sortedSamplerNames.map(name => passSamplers![name]!);
+    const samplerSig = sortedSamplerNames.map((name, i) => {
+      const s = samplerSpecs[i]!;
+      const u = s.addressModeU ?? s.addressMode ?? "clamp-to-edge";
+      const v = s.addressModeV ?? s.addressMode ?? "clamp-to-edge";
+      const f = s.filter ?? "linear";
+      return `${name}:${u}:${v}:${f}`;
+    }).join(",");
     const fmt: OffscreenSurfaceFormat = format === FLOAT16_FORMAT ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-    const key = src + "\0" + sortedNames.join(",") + "\0" + (layout ? "1" : "0") + "\0" + fmt;
+    const key = src + "\0" + sortedNames.join(",") + "\0" + samplerSig + "\0" + (layout ? "1" : "0") + "\0" + fmt;
     const texDecls = sortedNames.map((name, idx) => "@group(0) @binding(" + (2 + idx) + ") var " + name + ": texture_2d<f32>;").join("\n");
+    const samplerDecls = sortedSamplerNames.map((name, sIdx) => {
+      const s = samplerSpecs[sIdx]!;
+      const u = s.addressModeU ?? s.addressMode ?? "clamp-to-edge";
+      const v = s.addressModeV ?? s.addressMode ?? "clamp-to-edge";
+      const bindingIdx = 2 + sortedNames.length + sIdx;
+      const decl = `@group(0) @binding(${bindingIdx}) var samp_${name}: sampler;`;
+      const conds: string[] = [];
+      if (u === "transparent-border") conds.push("uv.x >= 0.0 && uv.x <= 1.0");
+      if (v === "transparent-border") conds.push("uv.y >= 0.0 && uv.y <= 1.0");
+      const helper = conds.length > 0
+        ? `fn sample_${name}(uv: vec2<f32>, lod: f32) -> vec4<f32> { let c = textureSampleLevel(${name}, samp_${name}, uv, lod); return select(vec4<f32>(0.0), c, ${conds.join(" && ")}); }`
+        : `fn sample_${name}(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLevel(${name}, samp_${name}, uv, lod); }`;
+      return `${decl}\n${helper}`;
+    }).join("\n");
     const paramsDecl = layout ? "\n@group(1) @binding(0) var<uniform> u: Params;\n" : "\n";
-    const code = wgslCustomShaderHeader + texDecls + paramsDecl + src;
-    const bgl0 = getCustomGroup0Layout(sortedNames.length);
+    const header = wgslCustomShaderHeader + texDecls + (samplerDecls.length > 0 ? "\n" + samplerDecls : "") + paramsDecl;
+    const headerLineCount = header.split("\n").length - 1;
+    const code = header + src;
+    const bgl0 = getCustomGroup0Layout(sortedNames.length, sortedSamplerNames.length);
     const bgls = layout ? [bgl0, gpu.customGroup1Bgl] : [bgl0];
-    return { key, code, bgl0, bgls, sortedNames, layout, format: fmt };
+    const usesSpatialVelocity = wgslShaderUsesSpatialVelocity(src);
+    return { key, code, headerLineCount, bgl0, bgls, sortedNames, sortedSamplerNames, samplerSpecs, usesSpatialVelocity, layout, format: fmt };
   }
 
-  function getCustomPipeline(
+  function ensureCustomPipeline(
     shaderIndex: number,
     passInputs: Readonly<Record<string, string>>,
     format: OffscreenSurfaceFormat = OFFSCREEN_FORMAT,
-  ): CustomPipelineEntry {
-    const comp = host.getState().document.compositor;
-    const src = comp.shaders[shaderIndex]!;
-    const layout = comp.shaderLayouts?.[shaderIndex] ?? null;
-    const sortedNames = Object.keys(passInputs).sort();
-    const fmt: OffscreenSurfaceFormat = format === FLOAT16_FORMAT ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-    const key = src + "\0" + sortedNames.join(",") + "\0" + (layout ? "1" : "0") + "\0" + fmt;
-    let entry = customPipelineCache.get(key);
-    if (!entry) {
-      const prep = prepareCustomPipelineDesc(shaderIndex, passInputs, fmt);
-      const module = gpu.device.createShaderModule({ label: "custom-shader-" + shaderIndex, code: prep.code });
-      const pipeline = gpu.device.createRenderPipeline({
-        label: "custom-pipe-" + shaderIndex + ":" + fmt,
-        layout: gpu.device.createPipelineLayout({ bindGroupLayouts: prep.bgls }),
-        vertex: { module, entryPoint: "vs_full" },
-        fragment: { module, entryPoint: "main", targets: [{ format: fmt }] },
-        primitive: { topology: "triangle-list", cullMode: "none" },
-      });
-      entry = {
-        pipeline,
+    meta?: CustomPipelineMeta,
+    passSamplers?: Readonly<Record<string, PictureSamplerSpec>>,
+  ): Promise<CustomPipelineEntry> {
+    const prep = prepareCustomPipelineDesc(shaderIndex, passInputs, format, passSamplers);
+    const cached = customPipelineCache.get(prep.key);
+    if (cached !== undefined) return Promise.resolve(cached);
+    const cachedError = customPipelineErrors.get(prep.key);
+    if (cachedError !== undefined) return Promise.reject(cachedError);
+    const inflight = customPipelinePromises.get(prep.key);
+    if (inflight !== undefined) return inflight;
+
+    const label = formatCustomPipelineLabel(shaderIndex, meta);
+    const compilePromise = (async (): Promise<CustomPipelineEntry> => {
+      gpu.assertAlive(`compile-shader:${label}`);
+      const hasScopes = typeof gpu.device.pushErrorScope === "function" && typeof gpu.device.popErrorScope === "function";
+
+      // Push/pop error scope synchronously around createShaderModule so concurrent compilations never interleave scopes.
+      let module!: GpuShaderModule;
+      let moduleScopePromise: Promise<GpuError | null> = Promise.resolve(null);
+      if (hasScopes) gpu.device.pushErrorScope!("validation");
+      try {
+        module = gpu.device.createShaderModule({ label: "custom-shader-" + shaderIndex, code: prep.code });
+      } finally {
+        if (hasScopes) moduleScopePromise = gpu.device.popErrorScope!();
+      }
+      const [moduleScopeError, compInfo] = await Promise.all([
+        moduleScopePromise,
+        typeof module.getCompilationInfo === "function" ? module.getCompilationInfo() : Promise.resolve(null),
+      ]);
+      const compErrors = compInfo?.messages.filter(m => m.type === "error") ?? [];
+      if (compErrors.length > 0) {
+        throw createFatalGpuRenderError(formatWgslCompilationMessages(compErrors, prep.headerLineCount, label));
+      }
+      if (moduleScopeError !== null) {
+        throw createFatalGpuRenderError(`${label} WebGPU shader validation failed: ${moduleScopeError.message}`);
+      }
+
+      // Push/pop error scope synchronously around layout + pipeline creation dispatch.
+      let pipePromise!: Promise<GpuRenderPipeline>;
+      let pipeScopePromise: Promise<GpuError | null> = Promise.resolve(null);
+      if (hasScopes) gpu.device.pushErrorScope!("validation");
+      try {
+        const desc: GpuRenderPipelineDescriptor = {
+          label: "custom-pipe-" + shaderIndex + ":" + prep.format,
+          layout: gpu.device.createPipelineLayout({ bindGroupLayouts: prep.bgls }),
+          vertex: { module, entryPoint: "vs_full" },
+          fragment: { module, entryPoint: "main", targets: [{ format: prep.format }] },
+          primitive: { topology: "triangle-list", cullMode: "none" },
+        };
+        pipePromise = gpu.createPipeAsync(desc);
+      } finally {
+        if (hasScopes) pipeScopePromise = gpu.device.popErrorScope!();
+      }
+      const [pipeSettled, pipeScopeSettled] = await Promise.allSettled([pipePromise, pipeScopePromise]);
+      if (pipeSettled.status === "rejected") {
+        const reason = pipeSettled.reason;
+        if (reason && typeof reason === "object" && (reason as { readonly code?: unknown }).code === "GPU_DEVICE_LOST") {
+          throw reason;
+        }
+        const msg = reason instanceof Error ? reason.message : String(reason);
+        throw createFatalGpuRenderError(`${label} WebGPU render pipeline creation failed: ${msg}`, { cause: reason });
+      }
+      if (pipeScopeSettled.status === "fulfilled" && pipeScopeSettled.value !== null) {
+        throw createFatalGpuRenderError(`${label} WebGPU render pipeline validation failed: ${pipeScopeSettled.value.message}`);
+      }
+      gpu.assertAlive(`compile-shader-complete:${label}`);
+      const entry: CustomPipelineEntry = {
+        pipeline: pipeSettled.value,
         bgl0: prep.bgl0,
         sortedNames: prep.sortedNames,
+        sortedSamplerNames: prep.sortedSamplerNames,
+        samplerSpecs: prep.samplerSpecs,
+        usesSpatialVelocity: prep.usesSpatialVelocity,
         layout: prep.layout,
         scratchBuf: prep.layout ? new ArrayBuffer(prep.layout.byteLength) : null,
+        validatedDraw: false,
       };
-      customPipelineCache.set(key, entry);
-      customPipelinePending.delete(key);
-    }
-    return entry;
+      customPipelineCache.set(prep.key, entry);
+      return entry;
+    })().catch((err: unknown) => {
+      const error = err instanceof Error ? err : new Error(String(err));
+      if (gpu.isAlive()) {
+        if (customPipelineErrors.size >= 64) customPipelineErrors.clear();
+        customPipelineErrors.set(prep.key, error);
+      }
+      throw error;
+    }).finally(() => {
+      customPipelinePromises.delete(prep.key);
+    });
+
+    customPipelinePromises.set(prep.key, compilePromise);
+    return compilePromise;
   }
 
   function packCustomParams(
-    entry: CustomPipelineEntry,
+    entry: { readonly layout: WgslParamsLayout | null; readonly scratchBuf: ArrayBuffer | null },
     uniforms: Readonly<Record<string, PictureUniformValue>> | undefined,
   ): GpuBufferBinding {
     const layout = entry.layout!;
@@ -203,54 +570,47 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     return gpu.writeUniformBytes(u8);
   }
 
-  function precompileShaders(): void {
+  async function precompileShaders(): Promise<void> {
     if (!gpu.isAlive()) return;
     const comp = host.getState().document.compositor;
     if (!comp || !comp.nodes) return;
     const precomputedFormats = comp.nodeSurfaceFormats;
+    const tasks: Promise<unknown>[] = [];
     for (const [nodeId, node] of Object.entries(comp.nodes)) {
       if (node.kind === "shader") {
         const nodeFmt: OffscreenSurfaceFormat = precomputedFormats?.[nodeId] === "rgba16f" ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+        const feedbackSourcePrec = new Map<string, OffscreenSurfaceFormat>();
+        if (node.feedback !== undefined) {
+          for (const spec of Object.values(node.feedback.buffers)) {
+            const want = spec.precision === "rgba8" ? OFFSCREEN_FORMAT : FLOAT16_FORMAT;
+            if (feedbackSourcePrec.get(spec.source) !== FLOAT16_FORMAT) {
+              feedbackSourcePrec.set(spec.source, want);
+            }
+          }
+        }
         const lastIdx = node.passes.length - 1;
         for (let i = 0; i < node.passes.length; i++) {
           const pass = node.passes[i]!;
+          const fbFmt = feedbackSourcePrec.get(pass.id);
           const passFmt: OffscreenSurfaceFormat = pass.precision === "rgba16f"
             ? FLOAT16_FORMAT
             : pass.precision === "rgba8"
               ? OFFSCREEN_FORMAT
-              : (node.precision === "rgba16f" || (i === lastIdx && nodeFmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT);
-          try {
-            const prep = prepareCustomPipelineDesc(pass.shader, pass.inputs, passFmt);
-            if (customPipelineCache.has(prep.key) || customPipelinePending.has(prep.key)) continue;
-            customPipelinePending.add(prep.key);
-            const module = gpu.device.createShaderModule({ label: "custom-shader-" + pass.shader, code: prep.code });
-            const desc: GpuRenderPipelineDescriptor = {
-              label: "custom-pipe-" + pass.shader + ":" + prep.format,
-              layout: gpu.device.createPipelineLayout({ bindGroupLayouts: prep.bgls }),
-              vertex: { module, entryPoint: "vs_full" },
-              fragment: { module, entryPoint: "main", targets: [{ format: prep.format }] },
-              primitive: { topology: "triangle-list", cullMode: "none" },
-            };
-            void gpu.createPipeAsync(desc).then(pipeline => {
-              customPipelinePending.delete(prep.key);
-              if (!gpu.isAlive() || customPipelineCache.has(prep.key)) return;
-              customPipelineCache.set(prep.key, {
-                pipeline,
-                bgl0: prep.bgl0,
-                sortedNames: prep.sortedNames,
-                layout: prep.layout,
-                scratchBuf: prep.layout ? new ArrayBuffer(prep.layout.byteLength) : null,
-              });
-            }, () => {
-              customPipelinePending.delete(prep.key);
-            });
-          } catch {}
+              : fbFmt !== undefined
+                ? fbFmt
+                : (node.precision === "rgba16f" || (i === lastIdx && nodeFmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT);
+          if (pass.kind === "compute") {
+            tasks.push(ensureCustomComputePipeline(pass.shader, pass.inputs, passFmt, { nodeId, passId: pass.id }, pass.samplers, pass.workgroupSize));
+          } else {
+            tasks.push(ensureCustomPipeline(pass.shader, pass.inputs, passFmt, { nodeId, passId: pass.id }, pass.samplers));
+          }
         }
       }
     }
+    if (tasks.length > 0) await Promise.all(tasks);
   }
 
-  function getEvaluator(nodeId: string, node: RuntimeCompositorNode): ((...args: unknown[]) => unknown) | null {
+  function getEvaluator(nodeId: string, node: RuntimeCompositorNode): ((inst: SampleInstant, ...scriptArgs: unknown[]) => unknown) | null {
     const builtinId = "builtinEvaluator" in node ? node.builtinEvaluator : undefined;
     const evalIdx = "evaluate" in node ? node.evaluate : undefined;
     if (builtinId === undefined && evalIdx === undefined) return null;
@@ -258,62 +618,102 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     const cacheKey = builtinId !== undefined
       ? `builtin:${builtinId}`
       : `script:${state.document.compositor.evaluators[evalIdx!]!}`;
+    const frameRateKey = `${state.frameRate.numerator}/${state.frameRate.denominator}`;
     const nodeControls = "controls" in node ? node.controls : undefined;
     const nodeAnimParams = "animatedParams" in node ? node.animatedParams : undefined;
     const nodeData = "data" in node ? node.data : undefined;
     const nodeResources = "resources" in node ? node.resources : undefined;
+    const animHost = node as EvaluatorAnimHost;
     const cached = evaluatorCache.get(nodeId);
     if (
-      cached && cached.key === cacheKey && cached.data === nodeData
+      cached && cached.key === cacheKey && cached.frameRateKey === frameRateKey && cached.data === nodeData
+      && cached.resources === nodeResources
       && cached.controls === nodeControls && cached.animatedParams === nodeAnimParams
       && cached.reference === node.reference
     ) {
+      cached.hostRef.current = animHost;
       return cached.fn;
     }
-    const animHost = node as {
-      readonly animatedParams?: typeof nodeAnimParams;
-      readonly controls?: typeof nodeControls;
-      __currentFrame?: number;
-    };
-    const context = Object.freeze({
-      reference: Object.freeze({ ...node.reference }),
-      frameRate: state.frameRate.numerator / state.frameRate.denominator,
-      resource(id: string) {
-        return nodeResources?.[id];
-      },
-      param<T = unknown>(name: string, frame?: number, fallback?: T): T {
-        return evalAnimatedParamOn(host.timeEval, animHost, name, frame, fallback) as T;
-      },
-      paramTangent(name: string, frame?: number) {
-        return evalAnimatedParamTangentOn(host.timeEval, animHost, name, frame);
-      },
-      paramVisible(name: string, frame?: number) {
-        return evalAnimatedParamVisibleOn(host.timeEval, animHost, name, frame);
-      },
-      controlPosition(name: string, frame: number) {
-        return host.timeEval.controlPosition(nodeControls, name, frame);
-      },
-    });
-    let typedFn: (...args: unknown[]) => unknown;
+    const hostRef: { current: EvaluatorAnimHost } = { current: animHost };
+    let typedFn: (inst: SampleInstant, ...scriptArgs: unknown[]) => unknown;
     if (builtinId !== undefined) {
-      const nativeFn = createBuiltinEvaluator(builtinId, nodeData, context);
-      typedFn = (frame: unknown) => {
+      const builtinContext = Object.freeze({
+        reference: Object.freeze({ ...node.reference }),
+        frameRate: state.frameRate.numerator / state.frameRate.denominator,
+        resource(id: string) {
+          return nodeResources?.[id];
+        },
+        param<T = unknown>(name: string, inst: SampleInstant, fallback?: T): T {
+          return evalAnimatedParamOn(host.timeEval, hostRef.current as Parameters<typeof evalAnimatedParamOn>[1], name, inst, fallback) as T;
+        },
+        paramTangent(name: string, inst: SampleInstant) {
+          return evalAnimatedParamTangentOn(host.timeEval, hostRef.current as Parameters<typeof evalAnimatedParamTangentOn>[1], name, inst);
+        },
+        paramVisible(name: string, inst: SampleInstant) {
+          return evalAnimatedParamVisibleOn(host.timeEval, hostRef.current as Parameters<typeof evalAnimatedParamVisibleOn>[1], name, inst);
+        },
+        controlTimeRat(name: string, inst: SampleInstant) {
+          return host.timeEval.readControlTimeRat(nodeControls, name, inst);
+        },
+      });
+      const nativeFn = createBuiltinEvaluator(builtinId, nodeData, builtinContext);
+      typedFn = (inst: SampleInstant) => {
         gpu.stats.builtinEvaluatorCalls += 1;
-        return nativeFn(frame as number);
+        return nativeFn(inst);
       };
     } else {
+      let activeInstant: SampleInstant | undefined;
+      const resolveScriptInstant = (frame?: number): SampleInstant => {
+        if (activeInstant !== undefined && (frame === undefined || frame === activeInstant.progFrame)) {
+          return activeInstant;
+        }
+        const curState = host.getState();
+        const pfRat = frame === undefined ? rational(0n) : (Number.isInteger(frame) ? rational(BigInt(frame)) : decimalToRational(frame));
+        return makeSampleInstant(pfRat, { frameRate: curState.frameRate });
+      };
+      const scriptContext = Object.freeze({
+        reference: Object.freeze({ ...node.reference }),
+        frameRate: state.frameRate.numerator / state.frameRate.denominator,
+        resource(id: string) {
+          return nodeResources?.[id];
+        },
+        param<T = unknown>(name: string, frame?: number, fallback?: T): T {
+          return evalAnimatedParamOn(host.timeEval, hostRef.current as Parameters<typeof evalAnimatedParamOn>[1], name, resolveScriptInstant(frame), fallback) as T;
+        },
+        paramTangent(name: string, frame?: number) {
+          return evalAnimatedParamTangentOn(host.timeEval, hostRef.current as Parameters<typeof evalAnimatedParamTangentOn>[1], name, resolveScriptInstant(frame));
+        },
+        paramVisible(name: string, frame?: number) {
+          return evalAnimatedParamVisibleOn(host.timeEval, hostRef.current as Parameters<typeof evalAnimatedParamVisibleOn>[1], name, resolveScriptInstant(frame));
+        },
+        controlPosition(name: string, frame?: number) {
+          return host.timeEval.controlPosition(nodeControls, name, resolveScriptInstant(frame));
+        },
+      });
       const script = state.document.compositor.evaluators[evalIdx!]!;
       const factory = new Function("data", "context", script) as (data: unknown, ctx: unknown) => unknown;
-      const fn = factory(structuredClone(nodeData), context);
+      const fn = factory(structuredClone(nodeData), scriptContext);
       if (typeof fn !== "function") throw new Error("Picture compositor evaluator must return a function.");
-      typedFn = fn as (...args: unknown[]) => unknown;
+      const scriptFn = fn as (...args: unknown[]) => unknown;
+      typedFn = (inst: SampleInstant, ...scriptArgs: unknown[]) => {
+        const prev = activeInstant;
+        activeInstant = inst;
+        try {
+          return scriptArgs.length > 0 ? scriptFn(...scriptArgs) : scriptFn(inst.progFrame);
+        } finally {
+          activeInstant = prev;
+        }
+      };
     }
     evaluatorCache.set(nodeId, {
       key: cacheKey,
+      frameRateKey,
       data: nodeData,
+      resources: nodeResources,
       controls: nodeControls,
       animatedParams: nodeAnimParams,
       reference: node.reference,
+      hostRef,
       fn: typedFn,
     });
     return typedFn;
@@ -374,9 +774,17 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
           { bytesPerRow: table.size * 8, rowsPerImage: table.size },
           [table.size, table.size, table.size],
         );
-        lutEntry = { tex, view: tex.createView({ dimension: "3d" }) };
+        const ledger = gpu.textureLedger.register({
+          bytes: table.size * table.size * table.size * 8,
+          evict: () => deleteLutTexture(table),
+        });
+        lutEntry = { tex, view: tex.createView({ dimension: "3d" }), ledger };
         lutTexCache.set(table, lutEntry);
+        gpu.textureLedger.enforceBudget(ledger);
+      } else {
+        lutEntry.ledger.touch();
       }
+      gpu.textureLedger.pinForFrame(lutEntry.ledger);
       lutView = lutEntry.view;
     }
 
@@ -446,7 +854,9 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     pass.draw(3);
     pass.end();
 
+    const tokenParts = `rgb:${inputSurf.contentToken}|t=${transferIndex}|${outFmt}|${isLinearSpace ? 1 : 0}|${inputLinearSpace ? 1 : 0}${override ? `|ov=${JSON.stringify(override)}` : ""}${grain !== 0 ? `|g=${host.grainFrameAt(frame)}` : ""}`;
     if (sharpen === 0 && clarity === 0) {
+      graded.contentToken = tokenParts;
       gpu.releaseSurface(inputSurf);
       return graded;
     }
@@ -523,7 +933,7 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     detailF32[4] = (16 / 255) * grain;
     detailF32[5] = 1080 / Math.min(reference.width, reference.height);
     detailU32[6] = Math.imul((grain ? host.grainFrameAt(frame) : 0) + 1, 0x9e3779b1) >>> 0;
-    detailU32[7] = (gradedFmt === FLOAT16_FORMAT ? 1 : 0) | (outFmt === FLOAT16_FORMAT ? 2 : 0);
+    detailU32[7] = (gradedFmt === FLOAT16_FORMAT ? 1 : 0) | (outFmt === FLOAT16_FORMAT ? 2 : 0) | (isLinearSpace ? 4 : 0);
     detailF32[8] = region.x; detailF32[9] = region.y; detailF32[10] = region.width; detailF32[11] = region.height;
     detailF32[12] = reference.x; detailF32[13] = reference.y; detailF32[14] = reference.width; detailF32[15] = reference.height;
     const uDetail = gpu.writeUniformBytes(new Uint8Array(detailBuf));
@@ -551,11 +961,13 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     gpu.releaseSurface(graded);
     if (fineSurf) gpu.releaseSurface(fineSurf);
     if (coarseSurf) gpu.releaseSurface(coarseSurf);
+    out.contentToken = tokenParts;
     return out;
   }
 
   return {
-    getCustomPipeline,
+    ensureCustomPipeline,
+    ensureCustomComputePipeline,
     packCustomParams,
     precompileShaders,
     getEvaluator,
@@ -564,18 +976,21 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
       evaluatorCache.delete(nodeId);
     },
     clearTables(): void {
-      for (const entry of lutTexCache.values()) gpu.destroyResource(entry.tex);
-      lutTexCache.clear();
+      for (const table of [...lutTexCache.keys()]) deleteLutTexture(table);
       gpu.resolveCorrection.clear();
     },
     pruneLive(liveNodeIds: ReadonlySet<string>): void {
       for (const id of [...evaluatorCache.keys()]) if (!liveNodeIds.has(id)) evaluatorCache.delete(id);
     },
     dispose(): void {
-      for (const entry of lutTexCache.values()) { try { entry.tex.destroy(); } catch {} }
+      for (const entry of lutTexCache.values()) { entry.ledger.remove(); try { entry.tex.destroy(); } catch {} }
       lutTexCache.clear();
       customPipelineCache.clear();
-      customPipelinePending.clear();
+      customPipelinePromises.clear();
+      customPipelineErrors.clear();
+      customComputePipelineCache.clear();
+      customComputePipelinePromises.clear();
+      customComputePipelineErrors.clear();
       customGroup0BglCache.clear();
       evaluatorCache.clear();
     },

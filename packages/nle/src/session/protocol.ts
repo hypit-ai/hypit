@@ -21,7 +21,7 @@ import type {
   NleComponentTimelineAppearance,
   NleProcessScope,
 } from "../index.js";
-import type { ProjectMediaLibrarySnapshot } from "@hypit/media/asset/service";
+import type { ProjectAssetFolderTree } from "@hypit/media/asset/service";
 import type { ExactTemporalValue, TemporalMap, TemporalRange, TemporalRate } from "@hypit/temporal/algebra";
 import type { NleStudioPreviewTier } from "./programme-transport.js";
 
@@ -50,11 +50,8 @@ export type NleStudioMediaProjection = {
   readonly derivedViews: boolean;
   readonly removeAssets: boolean;
   readonly entries: readonly NleStudioMediaEntry[];
+  readonly root: ProjectAssetFolderTree;
 };
-
-export type NleStudioMediaLibraryProjection =
-  | ({ readonly state: "available" } & ProjectMediaLibrarySnapshot)
-  | { readonly state: "invalid"; readonly diagnostic: string };
 
 export type NleStudioOfferingReference = Pick<DefinedOperation<"component.materialize">, "package" | "offering">;
 
@@ -125,6 +122,7 @@ export type NleStudioRenderSegmentEntry = {
 
 export type NleStudioRenderSegmentsProjection = {
   readonly composition: string;
+  readonly projectRevision?: string;
   readonly totalFrames: number;
   readonly revision: number;
   /** Authoritative prerender tier (`full` / `half` / `quarter`) for these segment signatures. */
@@ -390,6 +388,7 @@ export type NleStudioTimelineProjection = {
     readonly name: string;
     readonly canvas: NleCanvas;
     readonly colorSpace: import("../types.js").NlePictureColorSpace;
+    readonly displayTransform: import("../types.js").NlePictureDisplayTransform;
     readonly referenced: boolean;
     readonly canInsert: boolean;
   }[];
@@ -470,7 +469,6 @@ export type NleStudioOpenProjection = {
   readonly timeline: NleStudioTimelineProjection;
   readonly canvas: NleCanvasScene;
   readonly media: NleStudioMediaProjection;
-  readonly mediaLibrary: NleStudioMediaLibraryProjection;
   readonly catalog: NleStudioCatalogProjection;
   readonly preview: NleStudioPreviewProjection;
   readonly delivery: NleStudioDeliveryProjection;
@@ -492,7 +490,6 @@ export type NleStudioSingleObservationRequest =
   | { readonly kind: "timeline-drop"; readonly drop: NleStudioTimelineDrop }
   | { readonly kind: "media-drop"; readonly drop: NleStudioMediaDrop }
   | { readonly kind: "timeline-cuts"; readonly cut: NleStudioTimelineCut }
-  | { readonly kind: "timeline-speed"; readonly edit: NleStudioSpeedEdit }
   | { readonly kind: "composition-actions"; readonly selection: NleStudioCompositionSelection }
   | { readonly kind: "canvas" }
   | { readonly kind: "inspector"; readonly item: string }
@@ -501,7 +498,6 @@ export type NleStudioSingleObservationRequest =
   | { readonly kind: "audio-mix-inspector" }
   | { readonly kind: "media" }
   | { readonly kind: "media.playable"; readonly media: string }
-  | { readonly kind: "media-library" }
   | { readonly kind: "catalog" }
   | { readonly kind: "preview"; readonly tier?: NleStudioPreviewTier }
   | { readonly kind: "delivery" }
@@ -520,7 +516,6 @@ export type NleStudioSingleObservation =
   | { readonly kind: "timeline-drop"; readonly value: NleStudioDropDestination }
   | { readonly kind: "media-drop"; readonly value: NleStudioMediaDropPreview }
   | { readonly kind: "timeline-cuts"; readonly value: NleStudioTimelineCutsProjection }
-  | { readonly kind: "timeline-speed"; readonly value: NleStudioSpeedAvailability }
   | { readonly kind: "composition-actions"; readonly value: NleStudioCompositionActionsProjection }
   | { readonly kind: "canvas"; readonly value: NleCanvasScene }
   | { readonly kind: "inspector"; readonly value: NleInspectorScene }
@@ -529,7 +524,6 @@ export type NleStudioSingleObservation =
   | { readonly kind: "audio-mix-inspector"; readonly value: NleAudioMixInspectorScene }
   | { readonly kind: "media"; readonly value: NleStudioMediaProjection }
   | { readonly kind: "media.playable"; readonly value: NleStudioPlayableMediaProjection }
-  | { readonly kind: "media-library"; readonly value: NleStudioMediaLibraryProjection }
   | { readonly kind: "catalog"; readonly value: NleStudioCatalogProjection }
   | { readonly kind: "preview"; readonly value: NleStudioPreviewProjection }
   | { readonly kind: "delivery"; readonly value: NleStudioDeliveryProjection }
@@ -550,7 +544,6 @@ export type NleStudioInvalidation =
   | "canvas"
   | "inspector"
   | "media"
-  | "media-library"
   | "catalog"
   | "preview"
   | "delivery"
@@ -647,9 +640,6 @@ export type NleStudioTimelineEdit = NleStudioCompositionOperation & DefinedOpera
 >;
 
 export type NleStudioSpeedEdit = Extract<NleStudioTimelineEdit, { kind: "timeline.retime" | "timeline.speed-curve" }>;
-export type NleStudioSpeedAvailability =
-  | { readonly available: true; readonly duration: ExactTemporalValue }
-  | { readonly available: false; readonly diagnostic: string };
 
 export type NleStudioAnimateTarget = DefinedOperation<"animate.set">["target"];
 export type NleStudioAttributeField = DefinedOperation<"attributes.paste">["fields"][number];
@@ -793,6 +783,7 @@ export type NleStudioDeliveryActionObservation = { readonly handle: string; read
       readonly size: number;
     }[];
     readonly outputs?: readonly NleStudioDeliveryOutputEntry[];
+    readonly warnings?: readonly import("./fidelity-diagnostics.js").NleRenderFidelityWarning[];
   } }
   | { readonly state: "failed"; readonly diagnostic: string }
   | { readonly state: "cancelled" }

@@ -201,7 +201,7 @@ const ja: CanvasMessages = {
   "library.renameMedia": "メディア名を変更",
   "library.deleteFolder": "フォルダを削除",
   "library.deleteMedia": "メディアを削除",
-  "library.deleteFolderConfirm": "「{name}」を削除すると、中のメディアとサブフォルダは1つ上の階層に移動します。",
+  "library.deleteFolderConfirm": "「{name}」を削除すると、このフォルダと中の未使用ファイルがすべて完全に削除されます。",
   "library.deleteMediaConfirm": "「{name}」をプロジェクトメディアから削除しますか？参照されていないメディアのみ削除されます。",
 
   // Media player & lightbox controls

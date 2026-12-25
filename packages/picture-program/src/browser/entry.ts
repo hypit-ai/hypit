@@ -1,10 +1,29 @@
-import type { VideoPackedAlpha } from "@hypit/media";
+import { pictureNeedsColorSpaceTransform, type PictureInterpretation, type VideoPackedAlpha } from "@hypit/media";
 import { isOpfsUrl } from "./opfs-cache.js";
-import type { ExactTemporalValue } from "@hypit/temporal/algebra";
-import { compositorChildIds } from "../compositor-graph.js";
+import {
+  addRational,
+  compareRational,
+  decimalToRational,
+  exactTemporalRational,
+  multiplyRational,
+  rational,
+  rationalToNumber,
+  subtractRational,
+  type ExactTemporalValue,
+  type Rational,
+} from "@hypit/temporal/algebra";
 import { PICTURE_MOTION_BLUR_SAMPLES } from "../gpu-compositor.js";
 import type { PictureDocument } from "../picture-program.js";
 import type { PictureProgramState, PictureProgramUpdate, PictureProgramVideoSourceOverride, PictureProgramVideoSourceState } from "../program.js";
+import {
+  collectFrameTemporalFootprint,
+  makeSampleInstant,
+  type FrameTemporalFootprint,
+  type SampleClock,
+  type ShutterHost,
+  type VideoTemporalQuery,
+} from "../temporal-footprint.js";
+import { isFrameInUsage, nextFrameInUsage } from "../time-map.js";
 import type { PictureFrameSpan } from "../types.js";
 import type {
   PictureWorkerDeviceStateEvent,
@@ -35,6 +54,13 @@ import {
 import { createDisplaySurface, type DisplaySurfaceMode } from "./display-surface.js";
 import { createTimeMapEvaluator } from "./time-map-eval.js";
 import { createBrowserVisualExporter } from "./visual-exporter.js";
+import {
+  videoSlotKey,
+  type DecodedImage16,
+  type LoadedImageSource,
+  type PlanarYuvFrame,
+  type VideoFrameSlot,
+} from "./compositor/types.js";
 import { createWebCodecsVideoPool, type WebCodecsDecodeMode, type WebCodecsVideoPool } from "./webcodecs-video-pool.js";
 
 /** Pure Dedicated Web Worker Stage 3 Picture Runtime (zero DOM globals). */
@@ -52,42 +78,232 @@ type WorkerVisualRuntime = RuntimeVisualEntry & {
   controls?: Readonly<Record<string, number>>;
 };
 
-type TemporalVideoSpec = {
-  readonly samples: number;
-  readonly shutter: number;
-  readonly anchor: "centered" | "trailing" | "leading";
-};
-
-type WorkerVideoEntry = RuntimeVideoEntry & {
-  temporalSpecs: TemporalVideoSpec[][] | null;
-  outputColorMode: "srgb" | "linear" | "mixed";
-};
+type WorkerVideoEntry = RuntimeVideoEntry;
 
 type AcquiredVideoSample = {
   readonly entry: WorkerVideoEntry;
-  readonly sampleFrame: number;
-  readonly source: VideoSourceLike | null;
-  readonly secondarySource: VideoSourceLike | null;
-  readonly gpuCacheKey: string | null;
-  readonly secondaryGpuCacheKey: string | null;
-  readonly blendAlpha: number;
-  readonly origin: "coded" | "normalized";
-  readonly interpretation: PictureProgramVideoSourceState["interpretation"];
-  readonly packedAlpha?: VideoPackedAlpha | undefined;
-  readonly renditionUrl?: string;
+  readonly slot: VideoFrameSlot;
+  readonly renditionUrl: string;
   readonly primaryDecodeIndex?: number;
   readonly secondaryDecodeIndex?: number;
-  readonly release?: () => void;
+  readonly subframeVarying: boolean;
+  readonly needsL2: boolean;
+  readonly release: () => void;
 };
 
 type ImageNodeRecord = {
   readonly url: string;
+  readonly needsCst: boolean;
   spans: FrameSpanPair[];
   started: boolean;
   disposed: boolean;
   bitmap: ImageBitmap | null;
-  promise: Promise<ImageBitmap> | null;
+  image16: DecodedImage16 | null;
+  promise: Promise<void> | null;
 };
+
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+
+function paethPredictor(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+/** Decode standard non-interlaced 16-bit PNGs into exact RGBA16 straight samples using built-in `DecompressionStream`. */
+async function tryDecode16BitPng(bytes: Uint8Array): Promise<DecodedImage16 | null> {
+  if (bytes.byteLength < 33) return null;
+  for (let i = 0; i < 8; i++) {
+    if (bytes[i] !== PNG_MAGIC[i]) return null;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(8) !== 13 || view.getUint32(12) !== 0x49484452) return null; // "IHDR"
+  const width = view.getUint32(16);
+  const height = view.getUint32(20);
+  const bitDepth = bytes[24]!;
+  const colorType = bytes[25]!;
+  const compression = bytes[26]!;
+  const filterMethod = bytes[27]!;
+  const interlace = bytes[28]!;
+  if (
+    bitDepth !== 16
+    || compression !== 0
+    || filterMethod !== 0
+    || interlace !== 0
+    || width <= 0
+    || height <= 0
+    || width > 16384
+    || height > 16384
+    || (colorType !== 0 && colorType !== 2 && colorType !== 4 && colorType !== 6)
+  ) {
+    return null;
+  }
+  if (typeof DecompressionStream !== "function") return null;
+
+  const idatChunks: Uint8Array[] = [];
+  let pos = 8;
+  while (pos + 12 <= bytes.byteLength) {
+    const len = view.getUint32(pos);
+    const type = view.getUint32(pos + 4);
+    const dataStart = pos + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd + 4 > bytes.byteLength) break;
+    if (type === 0x49444154) { // "IDAT"
+      idatChunks.push(bytes.subarray(dataStart, dataEnd));
+    } else if (type === 0x49454e44) { // "IEND"
+      break;
+    }
+    pos = dataEnd + 4;
+  }
+  if (idatChunks.length === 0) return null;
+
+  const totalIdat = idatChunks.reduce((sum, c) => sum + c.byteLength, 0);
+  const compressed = new Uint8Array(totalIdat);
+  let writeOff = 0;
+  for (const chunk of idatChunks) {
+    compressed.set(chunk, writeOff);
+    writeOff += chunk.byteLength;
+  }
+
+  let inflated: Uint8Array;
+  try {
+    const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate"));
+    inflated = new Uint8Array(await new Response(stream).arrayBuffer());
+  } catch {
+    return null;
+  }
+
+  const channels = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 4 ? 2 : 4;
+  const bpp = channels * 2;
+  const rowBytes = width * bpp;
+  if (inflated.byteLength < height * (rowBytes + 1)) return null;
+
+  const recon = new Uint8Array(height * rowBytes);
+  for (let y = 0; y < height; y++) {
+    const srcRow = y * (rowBytes + 1);
+    const filter = inflated[srcRow]!;
+    const dstRow = y * rowBytes;
+    const prevRow = (y - 1) * rowBytes;
+    for (let x = 0; x < rowBytes; x++) {
+      const raw = inflated[srcRow + 1 + x]!;
+      const a = x >= bpp ? recon[dstRow + x - bpp]! : 0;
+      const b = y > 0 ? recon[prevRow + x]! : 0;
+      const c = (x >= bpp && y > 0) ? recon[prevRow + x - bpp]! : 0;
+      let val = raw;
+      if (filter === 1) val = (raw + a) & 0xff;
+      else if (filter === 2) val = (raw + b) & 0xff;
+      else if (filter === 3) val = (raw + ((a + b) >> 1)) & 0xff;
+      else if (filter === 4) val = (raw + paethPredictor(a, b, c)) & 0xff;
+      recon[dstRow + x] = val;
+    }
+  }
+
+  const out = new Uint16Array(width * height * 4);
+  const readBe16 = (off: number): number => (recon[off]! << 8) | recon[off + 1]!;
+  let dst = 0;
+  for (let y = 0; y < height; y++) {
+    let src = y * rowBytes;
+    for (let x = 0; x < width; x++) {
+      if (colorType === 6) {
+        out[dst++] = readBe16(src);
+        out[dst++] = readBe16(src + 2);
+        out[dst++] = readBe16(src + 4);
+        out[dst++] = readBe16(src + 6);
+        src += 8;
+      } else if (colorType === 2) {
+        out[dst++] = readBe16(src);
+        out[dst++] = readBe16(src + 2);
+        out[dst++] = readBe16(src + 4);
+        out[dst++] = 65535;
+        src += 6;
+      } else if (colorType === 4) {
+        const g = readBe16(src);
+        out[dst++] = g;
+        out[dst++] = g;
+        out[dst++] = g;
+        out[dst++] = readBe16(src + 2);
+        src += 4;
+      } else {
+        const g = readBe16(src);
+        out[dst++] = g;
+        out[dst++] = g;
+        out[dst++] = g;
+        out[dst++] = 65535;
+        src += 2;
+      }
+    }
+  }
+  return { width, height, data: out };
+}
+
+type PlanarYuvFormatSpec = {
+  readonly format: PlanarYuvFrame["format"];
+  readonly bitDepth: 8 | 10 | 12;
+  readonly bitShift: 0 | 6;
+  readonly biplanar: boolean;
+  readonly subX: 1 | 2;
+  readonly subY: 1 | 2;
+  readonly bytesPerSample: 1 | 2;
+  readonly highBitDepth: boolean;
+};
+
+const PLANAR_YUV_FORMAT_SPECS: Readonly<Record<string, PlanarYuvFormatSpec>> = {
+  I420P10: { format: "I420P10", bitDepth: 10, bitShift: 0, biplanar: false, subX: 2, subY: 2, bytesPerSample: 2, highBitDepth: true },
+  I420P12: { format: "I420P12", bitDepth: 12, bitShift: 0, biplanar: false, subX: 2, subY: 2, bytesPerSample: 2, highBitDepth: true },
+  I422P10: { format: "I422P10", bitDepth: 10, bitShift: 0, biplanar: false, subX: 2, subY: 1, bytesPerSample: 2, highBitDepth: true },
+  I422P12: { format: "I422P12", bitDepth: 12, bitShift: 0, biplanar: false, subX: 2, subY: 1, bytesPerSample: 2, highBitDepth: true },
+  I444P10: { format: "I444P10", bitDepth: 10, bitShift: 0, biplanar: false, subX: 1, subY: 1, bytesPerSample: 2, highBitDepth: true },
+  I444P12: { format: "I444P12", bitDepth: 12, bitShift: 0, biplanar: false, subX: 1, subY: 1, bytesPerSample: 2, highBitDepth: true },
+  P010: { format: "P010", bitDepth: 10, bitShift: 6, biplanar: true, subX: 2, subY: 2, bytesPerSample: 2, highBitDepth: true },
+  I420: { format: "I420", bitDepth: 8, bitShift: 0, biplanar: false, subX: 2, subY: 2, bytesPerSample: 1, highBitDepth: false },
+  I422: { format: "I422", bitDepth: 8, bitShift: 0, biplanar: false, subX: 2, subY: 1, bytesPerSample: 1, highBitDepth: false },
+  I444: { format: "I444", bitDepth: 8, bitShift: 0, biplanar: false, subX: 1, subY: 1, bytesPerSample: 1, highBitDepth: false },
+  NV12: { format: "NV12", bitDepth: 8, bitShift: 0, biplanar: true, subX: 2, subY: 2, bytesPerSample: 1, highBitDepth: false },
+};
+
+async function maybeExtractPlanarYuvFrame(
+  frame: VideoFrame,
+  interpretation: PictureProgramVideoSourceState["interpretation"] | undefined,
+): Promise<PlanarYuvFrame | null> {
+  const fmt = frame.format;
+  if (typeof fmt !== "string") return null;
+  const spec = PLANAR_YUV_FORMAT_SPECS[fmt];
+  if (!spec) return null;
+  const pic = interpretation?.picture;
+  const isHdrTransfer = pic?.colorTransfer === "smpte2084" || pic?.colorTransfer === "arib-std-b67";
+  // Keep 8-bit SDR/Log on zero-copy `importExternalTexture`; extract raw planes for all 10/12-bit YUV and HDR transfers.
+  if (!spec.highBitDepth && !isHdrTransfer) return null;
+  const vis = frame.visibleRect;
+  const width = vis ? vis.width : frame.codedWidth;
+  const height = vis ? vis.height : frame.codedHeight;
+  if (width <= 0 || height <= 0) return null;
+  try {
+    const alloc = frame.allocationSize();
+    if (alloc <= 0) return null;
+    const buffer = new Uint8Array(alloc);
+    const layouts = await frame.copyTo(buffer);
+    if (!layouts || layouts.length < (spec.biplanar ? 2 : 3)) return null;
+    return {
+      format: spec.format,
+      bitDepth: spec.bitDepth,
+      bitShift: spec.bitShift,
+      biplanar: spec.biplanar,
+      width,
+      height,
+      chromaWidth: Math.max(1, Math.ceil(width / spec.subX)),
+      chromaHeight: Math.max(1, Math.ceil(height / spec.subY)),
+      bytesPerSample: spec.bytesPerSample,
+      buffer,
+      planes: layouts.map(l => ({ offset: l.offset, stride: l.stride })),
+    };
+  } catch {
+    return null;
+  }
+}
 
 type MutableFontFaceSet = FontFaceSet & {
   add?(font: FontFace): unknown;
@@ -119,29 +335,8 @@ function createPictureRuntime(input: {
   const setupFactories = new Map<string, (...args: unknown[]) => unknown>();
   const prepareFactories = new Map<string, (...args: unknown[]) => Promise<unknown>>();
   let timeMaps = state.document.timeMaps;
-  let outputFrames = state.document.outputFrames;
-  let sampleIndices: Map<number, number> | null = outputFrames === null
-    ? null
-    : new Map(outputFrames.map((frame, index) => [frame, index]));
-  const programmeFrameAt = (index: number): number => (outputFrames === null ? index : outputFrames[index]!);
-  function nearestSlot(pf: number): number {
-    if (outputFrames === null) {
-      return Math.max(0, Math.min(state.frameCount - 1, Math.round(pf)));
-    }
-    const rounded = Math.round(pf);
-    const exact = sampleIndices!.get(rounded);
-    if (exact !== undefined) return exact;
-    let lo = 0;
-    let hi = outputFrames.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (outputFrames[mid]! < pf) lo = mid + 1;
-      else hi = mid;
-    }
-    if (lo > 0 && Math.abs(outputFrames[lo - 1]! - pf) <= Math.abs(outputFrames[lo]! - pf)) return lo - 1;
-    return lo;
-  }
-  const grainFrameAt = (index: number): number => Number(BigInt(programmeFrameAt(index)) & 0xffffffffn);
+  const sampleClock = (): SampleClock => ({ frameRate: state.frameRate });
+  const grainFrameAt = (progFrame: number): number => Number(BigInt(Math.round(progFrame)) & 0xffffffffn);
   let sourcePlans = state.sources;
   const failures: unknown[] = [];
   let rgbTransfers = state.document.transfers;
@@ -149,12 +344,11 @@ function createPictureRuntime(input: {
 
   const timeEval = createTimeMapEvaluator({
     getFrameRate: () => state.frameRate,
-    getOrigin: () => state.document.origin,
     getTimeMaps: () => timeMaps,
   });
 
   const seconds = (value: ExactTemporalValue): number =>
-    (Number(value.ticks) * value.timeBase.numerator) / value.timeBase.denominator;
+    rationalToNumber(exactTemporalRational(value));
 
   const spansById = (id: string | undefined | null): FrameSpanPair[] =>
     ((id && state.document.spans[id]) || []).map(span => ({ start: span.startFrame, end: span.endFrameExclusive }));
@@ -243,7 +437,7 @@ function createPictureRuntime(input: {
     }
     try { entry.dispose(); } catch {}
     rendersById.delete(id);
-    gpuDevice.getCurrentCompositor()?.invalidateLeaf(id);
+    gpuDevice.getCurrentCompositor()?.invalidateLeaf(id, true);
   }
 
   function canvasEvictionPriority(entry: WorkerVisualRuntime): number {
@@ -404,14 +598,30 @@ function createPictureRuntime(input: {
         outset: normalizedOutset,
         frameRate: state.frameRate.numerator / state.frameRate.denominator,
         input: (name: string) => runtime.currentInputs?.get(name) ?? null,
-        param: (name: string, frame?: number, fallback?: unknown) =>
-          evalAnimatedParamOn(timeEval, runtime, name, frame === undefined ? (runtime.currentFrame ?? 0) : frame, fallback),
-        paramTangent: (name: string, frame?: number) =>
-          evalAnimatedParamTangentOn(timeEval, runtime, name, frame === undefined ? (runtime.currentFrame ?? 0) : frame),
-        paramVisible: (name: string, frame?: number) =>
-          evalAnimatedParamVisibleOn(timeEval, runtime, name, frame === undefined ? (runtime.currentFrame ?? 0) : frame),
-        controlPosition: (name: string, frame?: number) =>
-          timeEval.controlPosition(runtime.controls, name, frame ?? runtime.currentFrame ?? 0),
+        param: (name: string, frame?: number, fallback?: unknown) => {
+          const inst = frame === undefined || (runtime.activeInstant !== undefined && frame === runtime.activeInstant.progFrame)
+            ? (runtime.activeInstant ?? makeSampleInstant(rational(0n), sampleClock()))
+            : makeSampleInstant(Number.isInteger(frame) ? rational(BigInt(frame)) : decimalToRational(frame), sampleClock());
+          return evalAnimatedParamOn(timeEval, runtime, name, inst, fallback);
+        },
+        paramTangent: (name: string, frame?: number) => {
+          const inst = frame === undefined || (runtime.activeInstant !== undefined && frame === runtime.activeInstant.progFrame)
+            ? (runtime.activeInstant ?? makeSampleInstant(rational(0n), sampleClock()))
+            : makeSampleInstant(Number.isInteger(frame) ? rational(BigInt(frame)) : decimalToRational(frame), sampleClock());
+          return evalAnimatedParamTangentOn(timeEval, runtime, name, inst);
+        },
+        paramVisible: (name: string, frame?: number) => {
+          const inst = frame === undefined || (runtime.activeInstant !== undefined && frame === runtime.activeInstant.progFrame)
+            ? (runtime.activeInstant ?? makeSampleInstant(rational(0n), sampleClock()))
+            : makeSampleInstant(Number.isInteger(frame) ? rational(BigInt(frame)) : decimalToRational(frame), sampleClock());
+          return evalAnimatedParamVisibleOn(timeEval, runtime, name, inst);
+        },
+        controlPosition: (name: string, frame?: number) => {
+          const inst = frame === undefined || (runtime.activeInstant !== undefined && frame === runtime.activeInstant.progFrame)
+            ? (runtime.activeInstant ?? makeSampleInstant(rational(0n), sampleClock()))
+            : makeSampleInstant(Number.isInteger(frame) ? rational(BigInt(frame)) : decimalToRational(frame), sampleClock());
+          return timeEval.controlPosition(runtime.controls, name, inst);
+        },
       };
       const installCanvas = (prepared: unknown): void => {
         const setupSrc = setups[entry.setup]!;
@@ -511,70 +721,22 @@ function createPictureRuntime(input: {
   function createVideo(plan: PictureProgramVideoSourceState): WorkerVideoEntry {
     return {
       ...plan,
-      currentFrameSource: null,
-      currentSecondarySource: null,
-      currentGpuCacheKey: null,
-      currentSecondaryGpuCacheKey: null,
-      currentBlendAlpha: 0,
-      currentFrameOrigin: "coded",
-      activeInterpretation: plan.interpretation,
-      activePackedAlpha: plan.packedAlpha,
-      temporalSpecs: null,
-      outputColorMode: "srgb",
-      frameSources: null,
+      currentFrameSubframeVarying: false,
+      resolvedSlots: null,
     };
   }
 
   let videos: WorkerVideoEntry[] = sourcePlans.map(createVideo);
   let videosById = new Map<string, WorkerVideoEntry>(videos.map(entry => [entry.id, entry]));
 
-  function refreshVideoTemporalSpecs(): void {
-    const comp = state.document?.compositor;
-    const bySource = new Map<string, TemporalVideoSpec[][]>();
-    const colorModeBySource = new Map<string, "srgb" | "linear" | "mixed">();
-    const rootIsLinear = (state.document?.workingSpace?.colorSpace ?? comp?.workingSpace?.colorSpace) === "linear-srgb";
-    if (comp && comp.nodes && comp.root) {
-      const visited = new Set<string>();
-      const walk = (nodeId: string, stack: TemporalVideoSpec[], stackKey: string): void => {
-        const visitKey = nodeId + "|" + stackKey;
-        if (visited.has(visitKey)) return;
-        visited.add(visitKey);
-        const node = comp.nodes[nodeId];
-        if (!node) return;
-        if (node.kind === "video") {
-          const isLinear = (comp.nodeColorSpaces?.[nodeId] ?? (rootIsLinear ? "linear-srgb" : "srgb")) === "linear-srgb";
-          const nextMode: "srgb" | "linear" = isLinear ? "linear" : "srgb";
-          const prevMode = colorModeBySource.get(node.sourceId);
-          colorModeBySource.set(
-            node.sourceId,
-            prevMode === undefined ? nextMode : (prevMode === nextMode ? prevMode : "mixed"),
-          );
-          if (stack.length > 0) {
-            let list = bySource.get(node.sourceId);
-            if (!list) { list = []; bySource.set(node.sourceId, list); }
-            list.push(stack);
-          }
-          return;
-        }
-        let nextStack = stack;
-        let nextKey = stackKey;
-        if (node.kind === "temporal" && node.semantics !== "shutter" && node.samples > 1) {
-          const spec: TemporalVideoSpec = {
-            samples: node.samples,
-            shutter: node.shutterRatio ? (node.shutterRatio.numerator / node.shutterRatio.denominator) : node.shutter,
-            anchor: node.anchor ?? "centered",
-          };
-          nextStack = [...stack, spec];
-          nextKey = stackKey + ">" + spec.samples + ":" + spec.shutter + ":" + spec.anchor;
-        }
-        for (const cid of compositorChildIds(node)) walk(cid, nextStack, nextKey);
-      };
-      walk(comp.root, [], "");
-    }
-    for (const entry of videos) {
-      entry.temporalSpecs = bySource.get(entry.id) ?? null;
-      entry.outputColorMode = colorModeBySource.get(entry.id) ?? (rootIsLinear ? "linear" : "srgb");
-    }
+  function evalVideoAtDiscreteFrame(
+    entry: WorkerVideoEntry,
+    frame: number,
+  ): { readonly pos: Rational; readonly sec: number; readonly side: "before" | "after" } | null {
+    if (frame < 0 || frame >= state.frameCount || !isFrameInUsage(entry.usage, frame)) return null;
+    const res = timeEval.evalTimeMapAtProgrammeFrameRat(entry.sourceTime, rational(BigInt(frame)));
+    if (res === null) return null;
+    return { pos: res.pos, sec: rationalToNumber(res.pos), side: res.side };
   }
 
   function findAdjacentDistinctFrame(
@@ -583,12 +745,13 @@ function createPictureRuntime(input: {
     step: -1 | 1,
     originSec: number,
   ): { readonly frame: number; readonly sec: number } | null {
-    for (let f = startFrame + step; f >= 0 && f < entry.frames.length; f += step) {
-      const s = entry.frames[f];
-      if (s == null) break;
-      const sec = seconds(s.position);
-      if (Math.abs(sec - originSec) > 1e-6) {
-        return { frame: f, sec };
+    const maxScan = 128;
+    for (let i = 1; i <= maxScan; i++) {
+      const f = startFrame + step * i;
+      const sample = evalVideoAtDiscreteFrame(entry, f);
+      if (sample === null) break;
+      if (Math.abs(sample.sec - originSec) > 1e-6) {
+        return { frame: f, sec: sample.sec };
       }
     }
     return null;
@@ -608,11 +771,11 @@ function createPictureRuntime(input: {
     fromFrame: number,
     toFrame: number,
   ): boolean {
-    const fromSample = entry.frames[fromFrame];
-    const toSample = entry.frames[toFrame];
-    if (fromSample == null || toSample == null) return false;
-    const fromSec = seconds(fromSample.position);
-    const toSec = seconds(toSample.position);
+    const fromSample = evalVideoAtDiscreteFrame(entry, fromFrame);
+    const toSample = evalVideoAtDiscreteFrame(entry, toFrame);
+    if (fromSample === null || toSample === null) return false;
+    const fromSec = fromSample.sec;
+    const toSec = toSample.sec;
     const stepDir = toSec > fromSec + 1e-6 ? 1 : toSec < fromSec - 1e-6 ? -1 : 0;
     if (stepDir === 0) return false;
     const after = findAdjacentDistinctFrame(entry, toFrame, 1, toSec);
@@ -628,69 +791,55 @@ function createPictureRuntime(input: {
     return false;
   }
 
-  function videoTemporalSamplesFor(entry: WorkerVideoEntry, frame: number): { readonly frames: number[]; readonly retainBehindUs: number } | null {
-    if (!entry.temporalSpecs || entry.temporalSpecs.length === 0) return null;
-    const maxProgFrame = Math.max(0, (state.document.outputFrameCount ?? state.frameCount) - 1);
-    const frameSet = new Set<number>();
-    if (entry.frames[frame] != null) frameSet.add(frame);
-    const rootPf = programmeFrameAt(frame);
-    for (const stack of entry.temporalSpecs) {
-      let frontier = [rootPf];
-      for (const spec of stack) {
-        const next: number[] = [];
-        const count = spec.samples;
-        const shutter = spec.shutter;
-        const anchor = spec.anchor;
-        for (const centerPf of frontier) {
-          for (let i = 0; i < count; i++) {
-            let off: number;
-            if (anchor === "trailing") off = -((count - 1 - i) / (count - 1)) * shutter;
-            else if (anchor === "leading") off = (i / (count - 1)) * shutter;
-            else off = ((2 * i - (count - 1)) / (2 * (count - 1))) * shutter;
-            const clampedPf = Math.max(0, Math.min(maxProgFrame, Math.round(centerPf + off)));
-            next.push(clampedPf);
-          }
-        }
-        frontier = [...new Set(next)];
-      }
-      for (const pf of frontier) {
-        const slot = nearestSlot(pf);
-        if (entry.frames[slot] != null) frameSet.add(slot);
-      }
-    }
-    if (frameSet.size === 0) return { frames: [], retainBehindUs: 0 };
-    let list = [...frameSet];
-    if (list.length > 64) {
-      list.sort((a, b) => Math.abs(a - frame) - Math.abs(b - frame));
-      list = list.slice(0, 64);
-    }
-    list.sort((a, b) => a - b);
-    // Partition the timeline-ordered sample window at any loop-wrap discontinuity so each
-    // contiguous segment decodes monotonically in ascending source-time order (pre-wrap tail
-    // first while still hot in L1/L2, post-wrap head second with one clean wrap reset), and
-    // compute `dynamicRetainUs` per contiguous segment rather than across the wrap gap.
-    const ordered: number[] = [];
-    let maxSegmentSpanSec = 0;
-    let segStart = 0;
-    for (let i = 1; i <= list.length; i++) {
-      const isWrap = i < list.length && isTrajectoryDiscontinuity(entry, list[i - 1]!, list[i]!);
-      if (i === list.length || isWrap) {
-        const seg = list.slice(segStart, i)
-          .sort((a, b) => seconds(entry.frames[a]!.position) - seconds(entry.frames[b]!.position));
-        const segSpan = seconds(entry.frames[seg[seg.length - 1]!]!.position) - seconds(entry.frames[seg[0]!]!.position);
-        if (segSpan > maxSegmentSpanSec) maxSegmentSpanSec = segSpan;
-        for (const idx of seg) ordered.push(idx);
-        segStart = i;
-      }
-    }
-    list = ordered;
-    const planned = state.document.compositor?.videoTemporalBudgets?.[entry.id];
-    const dynamicRetainUs = Math.min(8_000_000, Math.max(0, Math.ceil(maxSegmentSpanSec * 1e6) + 300_000));
-    const retainBehindUs = Math.max(dynamicRetainUs, planned?.maxRetainBehindUs ?? 0);
-    return { frames: list, retainBehindUs };
+  function computeMotionBlurSamplesCap(options?: PictureWorkerPresentOptions): number | undefined {
+    const density = gpuDevice.getEffectiveDensity(options?.density ?? 1);
+    const isDraftCap = Boolean(
+      options?.nodeOverrides?.length
+      || options?.draft
+      || (options?.policyMode === "realtime" && density < 1),
+    );
+    return isDraftCap ? PICTURE_MOTION_BLUR_SAMPLES.draft : undefined;
   }
 
-  refreshVideoTemporalSpecs();
+  const EMPTY_FOOTPRINT: FrameTemporalFootprint = {
+    videosBySource: new Map(),
+    activeImageIds: new Set(),
+    activeCanvasIds: new Set(),
+    dagUseCounts: new Map(),
+  };
+
+  function collectFrameFootprint(
+    frame: number,
+    options?: PictureWorkerPresentOptions,
+  ): FrameTemporalFootprint {
+    const comp = state.document?.compositor;
+    if (!comp || !comp.nodes || !comp.root) return EMPTY_FOOTPRINT;
+    const cap = computeMotionBlurSamplesCap(options);
+    const liveComp = getCurrentCompositor();
+    const policy = options?.nodeOverrides?.length
+      ? { nodeOverrides: options.nodeOverrides as readonly CompositorNodeOverride[] }
+      : null;
+    const density = gpuDevice.getEffectiveDensity(options?.density ?? 1);
+    return collectFrameTemporalFootprint({
+      compositor: comp,
+      spans: state.document.spans,
+      ...(state.document.workingSpace?.colorSpace === undefined
+        ? {}
+        : { workingSpace: state.document.workingSpace.colorSpace }),
+      frame,
+      frameCount: state.frameCount,
+      clock: sampleClock(),
+      ...(cap === undefined ? {} : { motionBlurSamplesCap: cap }),
+      ...(liveComp
+        ? {
+            getFeedbackPrerollStart: (nodeId, targetPf, prerollFrames, clipOriginPf) =>
+              liveComp.getFeedbackPrerollStart(nodeId, targetPf, prerollFrames, clipOriginPf, policy, density),
+            getCanvasLeafPrerollStart: (nodeId, targetPf, prerollFrames, clipOriginPf) =>
+              liveComp.getCanvasLeafPrerollStart(nodeId, targetPf, prerollFrames, clipOriginPf),
+          }
+        : {}),
+    });
+  }
 
   const spansOverlap = (values: readonly FrameSpanPair[], selection: readonly PictureFrameSpan[] | undefined): boolean =>
     selection === undefined || values.some(left => selection.some(right => left.start < right.endFrameExclusive && right.startFrame < left.end));
@@ -703,24 +852,37 @@ function createPictureRuntime(input: {
       try { rec.bitmap.close(); } catch {}
       rec.bitmap = null;
     }
+    rec.image16 = null;
     rec.promise = null;
   }
 
-  function startImageLoad(rec: ImageNodeRecord): Promise<ImageBitmap> {
+  function startImageLoad(rec: ImageNodeRecord): Promise<void> {
     if (rec.promise) return rec.promise;
     rec.started = true;
     const url = resolveRuntimeUrl(rec.url);
-    const load = (async (): Promise<ImageBitmap> => {
+    const load = (async (): Promise<void> => {
       const response = await fetch(url);
       if (!response.ok) throw new Error("Cannot load image " + url + " (" + response.status + ").");
-      const blob = await response.blob();
-      const bitmap = await createImageBitmap(blob);
+      const rawBuf = await response.arrayBuffer();
+      const rawBytes = new Uint8Array(rawBuf);
+      const decoded16 = await tryDecode16BitPng(rawBytes);
+      if (rec.disposed) {
+        throw new DOMException("Image load cancelled.", "AbortError");
+      }
+      if (decoded16 !== null) {
+        rec.image16 = decoded16;
+        return;
+      }
+      const mime = response.headers.get("content-type") || undefined;
+      const blob = mime ? new Blob([rawBytes], { type: mime }) : new Blob([rawBytes]);
+      const bitmap = rec.needsCst
+        ? await createImageBitmap(blob, { colorSpaceConversion: "none" })
+        : await createImageBitmap(blob);
       if (rec.disposed) {
         try { bitmap.close(); } catch {}
         throw new DOMException("Image load cancelled.", "AbortError");
       }
       rec.bitmap = bitmap;
-      return bitmap;
     })();
     load.catch(() => {
       if (rec.promise === load) {
@@ -740,11 +902,21 @@ function createPictureRuntime(input: {
       liveIds.add(id);
       const prev = imageNodes.get(id);
       const nodeSpans = spansById(id);
-      if (prev && prev.url === node.url) {
+      const needsCst = node.picture !== undefined && pictureNeedsColorSpaceTransform(node.picture);
+      if (prev && prev.url === node.url && prev.needsCst === needsCst) {
         prev.spans = nodeSpans;
       } else {
         if (prev) disposeImageRecord(prev);
-        imageNodes.set(id, { url: node.url, spans: nodeSpans, started: false, disposed: false, bitmap: null, promise: null });
+        imageNodes.set(id, {
+          url: node.url,
+          needsCst,
+          spans: nodeSpans,
+          started: false,
+          disposed: false,
+          bitmap: null,
+          image16: null,
+          promise: null,
+        });
       }
     }
     for (const [id, rec] of [...imageNodes]) {
@@ -755,15 +927,30 @@ function createPictureRuntime(input: {
     }
   }
 
-  function getImageBitmap(nodeId: string, node: { readonly url: string }): { readonly bitmap: ImageBitmap; readonly url: string } | null {
+  function getImageBitmap(
+    nodeId: string,
+    node: { readonly url: string; readonly picture?: PictureInterpretation },
+  ): LoadedImageSource | null {
+    const needsCst = node.picture !== undefined && pictureNeedsColorSpaceTransform(node.picture);
     let rec = imageNodes.get(nodeId);
-    if (!rec || rec.url !== node.url) {
+    if (!rec || rec.url !== node.url || rec.needsCst !== needsCst) {
       if (rec) disposeImageRecord(rec);
-      rec = { url: node.url, spans: spansById(nodeId), started: false, disposed: false, bitmap: null, promise: null };
+      rec = {
+        url: node.url,
+        needsCst,
+        spans: spansById(nodeId),
+        started: false,
+        disposed: false,
+        bitmap: null,
+        image16: null,
+        promise: null,
+      };
       imageNodes.set(nodeId, rec);
     }
     if (!rec.started) void startImageLoad(rec);
-    return rec.bitmap ? { bitmap: rec.bitmap, url: rec.url } : null;
+    if (rec.image16) return { kind: "rgba16", image16: rec.image16, url: rec.url };
+    if (rec.bitmap) return { kind: "bitmap", bitmap: rec.bitmap, url: rec.url };
+    return null;
   }
 
   syncImageNodes();
@@ -850,8 +1037,10 @@ function createPictureRuntime(input: {
   function effectiveVideoRendition(entry: WorkerVideoEntry, options?: PictureWorkerPresentOptions) {
     const override: PictureProgramVideoSourceOverride | undefined = options?.sourceRenditions?.[entry.id];
     const rawUrl = override?.url || entry.url;
+    const baseResolved = rawUrl ? resolveRuntimeUrl(rawUrl) : "";
+    const streamIndex = override !== undefined ? 0 : entry.streamIndex;
     return {
-      url: rawUrl ? resolveRuntimeUrl(rawUrl) : "",
+      url: baseResolved && streamIndex > 0 ? `${baseResolved}#hypit-stream=${streamIndex}` : baseResolved,
       interpretation: override?.interpretation || entry.interpretation,
       packedAlpha: override !== undefined ? override.packedAlpha : entry.packedAlpha,
     };
@@ -870,13 +1059,21 @@ function createPictureRuntime(input: {
     const interp = rendition.interpretation;
     const pic = interp?.picture;
     const sar = interp?.sampleAspectRatio;
-    return `${url}\u0000${decodeIndex}\u0000${origin}\u0000${outputLinear ? "1" : "0"}\u0000${rendition.packedAlpha ?? ""}\u0000${interp?.rotationDegrees ?? 0}\u0000${sar ? `${sar.numerator}/${sar.denominator}` : "1/1"}\u0000${pic ? `${pic.colorPrimaries}:${pic.colorTransfer}:${pic.colorMatrix}:${pic.colorRange}:${pic.alphaMode}` : ""}`;
+    return `${url}\u0000${decodeIndex}\u0000${origin}\u0000${outputLinear ? "1" : "0"}\u0000${rendition.packedAlpha ?? ""}\u0000${interp?.rotationDegrees ?? 0}\u0000${sar ? `${sar.numerator}/${sar.denominator}` : "1/1"}\u0000${pic ? `${pic.colorPrimaries}:${pic.colorTransfer}:${pic.colorMatrix}:${pic.colorRange}:${pic.bitDepth}:${pic.alphaMode}` : ""}`;
+  }
+
+  function isHighPrecisionOrHdrRendition(rendition: {
+    readonly interpretation: PictureProgramVideoSourceState["interpretation"];
+  }): boolean {
+    const pic = rendition.interpretation?.picture;
+    if (!pic) return false;
+    return pic.bitDepth > 8 || pic.colorTransfer === "smpte2084" || pic.colorTransfer === "arib-std-b67";
   }
 
   function isReverseVideoFrame(entry: WorkerVideoEntry, frame: number): boolean {
-    const cur = entry.frames[frame];
-    if (cur == null) return false;
-    const curSec = seconds(cur.position);
+    const cur = evalVideoAtDiscreteFrame(entry, frame);
+    if (cur === null) return false;
+    const curSec = cur.sec;
     const next = findAdjacentDistinctFrame(entry, frame, 1, curSec);
     if (next !== null) {
       if (next.sec > curSec + 1e-6) return false;
@@ -889,324 +1086,37 @@ function createPictureRuntime(input: {
     return false;
   }
 
-  function shouldUseL2VideoCache(
-    entry: WorkerVideoEntry,
-    rendition: { readonly packedAlpha: VideoPackedAlpha | undefined },
-    _mode: WebCodecsDecodeMode,
-    isInteractiveOverride: boolean,
-    sharedUrlCount: number,
-    isReverse = false,
-  ): boolean {
-    if (entry.outputColorMode === "mixed") return false;
-    // Keep Preview and Export on identical GPU sampling paths:
-    // - Plain single-use forward videos (both sRGB and linear-sRGB) render directly or via pooled
-    //   per-frame surfaces without flooding the shared L2 video texture cache or forcing extra submits.
-    // - Temporal echo/motion-blur, frame-blend, vertical-stack alpha, shared-URL fan-out, reverse clips,
-    //   and Tier-0 interactive overrides bake into L2 `GPUTexture` and close raw `VideoFrame`s immediately to free DPB.
-    return (
-      isInteractiveOverride
-      || isReverse
-      || entry.temporalSpecs !== null
-      || entry.reconstruction === "frame-blend"
-      || rendition.packedAlpha === "vertical-stack"
-      || sharedUrlCount > 1
-    );
-  }
-
-  type SingleDecodedPart = {
+  type DecodedPart = {
     readonly source: VideoSourceLike | null;
+    readonly planarYuv?: PlanarYuvFrame | null;
     readonly gpuCacheKey: string | null;
-    readonly decodeIndex?: number;
+    readonly decodeIndex: number;
     readonly release: () => void;
   };
 
-  async function readVideoFrame(
+  type PlannedVideoQuery = {
+    readonly progFrameKey: string;
+    readonly progFrame: number;
+    readonly shutterHostKey: string | null;
+    readonly outputLinear: boolean;
+    readonly insideShutter: boolean;
+    readonly primaryDecodeIndex: number;
+    readonly primaryPtsUs: number;
+    readonly secondaryDecodeIndex?: number;
+    readonly secondaryPtsUs?: number;
+    readonly blendAlpha: number;
+  };
+
+  /**
+   * NF-1 single-track flat VideoFrameDepot: resolves every active `(instant, outputLinear)`
+   * query for `entry` from `collectFrameTemporalFootprint`, applies exact Voronoi shutter centering
+   * isolated by `shutterHostKey`, deduplicates `(decodeIndex, outputLinear)`, performs ascending-PTS /
+   * reverse block-window L2 decoding, and returns ref-counted `AcquiredVideoSample` slots with
+   * deterministic `contentToken`s.
+   */
+  async function prepareVideoSourceForQueries(
     entry: WorkerVideoEntry,
-    frame: number,
-    mode: WebCodecsDecodeMode,
-    options: PictureWorkerPresentOptions | undefined,
-    signal: AbortSignal,
-    retainBehindUs = 0,
-    l2Options: {
-      readonly allowL2Read: boolean;
-      readonly allowL2Bake: boolean;
-      readonly isInteractiveOverride: boolean;
-      readonly sharedUrlCount: number;
-    } = { allowL2Read: false, allowL2Bake: false, isInteractiveOverride: false, sharedUrlCount: 1 },
-  ): Promise<AcquiredVideoSample | undefined> {
-    signal.throwIfAborted();
-    const sample = entry.frames[frame];
-    if (sample == null) return undefined;
-    const rendition = effectiveVideoRendition(entry, options);
-    if (!videoPool.supported || !rendition.url) {
-      throw new Error("WebCodecs VideoDecoder is unavailable for video source " + entry.id + ".");
-    }
-    const budget = state.document.compositor?.videoTemporalBudgets?.[entry.id];
-    const effectiveRetainUs = Math.max(retainBehindUs, budget?.maxRetainBehindUs ?? 0);
-    const reconstruction = entry.reconstruction ?? "sided";
-    const targetSec = seconds(sample.position);
-    const outputLinear = entry.outputColorMode === "linear";
-    const isReverse = isReverseVideoFrame(entry, frame);
-    const useL2 = shouldUseL2VideoCache(entry, rendition, mode, l2Options.isInteractiveOverride, l2Options.sharedUrlCount, isReverse);
-    const comp = useL2 && (l2Options.allowL2Read || l2Options.allowL2Bake) ? getCurrentCompositor() : null;
-    const canReadL2 = Boolean(useL2 && l2Options.allowL2Read && comp && comp.isAlive());
-    const canBakeL2 = Boolean(useL2 && l2Options.allowL2Bake && comp && comp.isAlive());
-
-    // Block-window reverse L2 prefill: decode up to B upcoming reverse source frames in ascending
-    // PTS order (1 GOP seek, 0 B-frame/sequential resets) into existing L2 GPUTextures so reverse
-    // playback drops from O(G^2) to O(G^2/B).
-    const prefillReverseBlockToL2 = async (targetDecodeIndex: number, targetPtsUs: number): Promise<SingleDecodedPart | null> => {
-      const dims = videoPool.getTrackDimensions(rendition.url);
-      const srcPixels = dims ? dims.width * dims.height : (state.canvas.width * state.canvas.height);
-      const maxBlock = srcPixels > 2560 * 1440 ? (outputLinear ? 3 : 6) : (outputLinear ? 8 : 16);
-      const blockByDecodeIndex = new Map<number, { ptsUs: number; maxDelta: number }>([
-        [targetDecodeIndex, { ptsUs: targetPtsUs, maxDelta: 0 }],
-      ]);
-      let prevFrame = frame;
-      let prevSec = targetSec;
-      for (let f = frame + 1; f < entry.frames.length; f++) {
-        const s = entry.frames[f];
-        if (s == null) break;
-        const sSec = seconds(s.position);
-        if (sSec > prevSec + 1e-6 || isTrajectoryDiscontinuity(entry, prevFrame, f)) break;
-        prevFrame = f;
-        prevSec = sSec;
-        const res = videoPool.resolveSampleAtTime(rendition.url, sSec, s.side, reconstruction);
-        if (res === null) break;
-        const delta = f - frame;
-        const existingPrimary = blockByDecodeIndex.get(res.primaryDecodeIndex);
-        if (existingPrimary !== undefined) {
-          existingPrimary.maxDelta = delta;
-        } else if (blockByDecodeIndex.size < maxBlock) {
-          blockByDecodeIndex.set(res.primaryDecodeIndex, { ptsUs: res.primaryPtsUs, maxDelta: delta });
-        } else {
-          break;
-        }
-        if (res.secondaryDecodeIndex !== undefined && res.secondaryPtsUs !== undefined) {
-          const existingSec = blockByDecodeIndex.get(res.secondaryDecodeIndex);
-          if (existingSec !== undefined) {
-            existingSec.maxDelta = delta;
-          } else if (blockByDecodeIndex.size < maxBlock) {
-            blockByDecodeIndex.set(res.secondaryDecodeIndex, { ptsUs: res.secondaryPtsUs, maxDelta: delta });
-          }
-        }
-      }
-      if (blockByDecodeIndex.size <= 1) return null;
-      // Sort strictly by presentation timestamp (`ptsUs`) ascending so B-frame streams never step
-      // backwards in PTS order and cause sequential L1 pruning / decoder resets.
-      const sorted = [...blockByDecodeIndex.entries()]
-        .sort((a, b) => a[1].ptsUs - b[1].ptsUs);
-      let targetPart: SingleDecodedPart | null = null;
-      try {
-        for (const [idx, info] of sorted) {
-          signal.throwIfAborted();
-          const idxKey = videoL2CacheKey(rendition.url, idx, "coded", rendition, outputLinear);
-          if (idx !== targetDecodeIndex) {
-            const existing = comp!.acquireCachedVideoFrame(idxKey);
-            if (existing !== null) { existing.release(); continue; }
-          }
-          const acq = await videoPool.decodeAtDecodeIndex(rendition.url, idx, signal, entry.id, "sequential", 0);
-          if (acq === null) continue;
-          try {
-            const baked = comp!.isAlive()
-              ? comp!.bakeVideoFrameToCache({
-                  key: idxKey,
-                  url: rendition.url,
-                  source: acq.frame,
-                  origin: "coded",
-                  interpretation: rendition.interpretation,
-                  packedAlpha: rendition.packedAlpha,
-                  outputLinear,
-                  ...(idx === targetDecodeIndex ? {} : { retainFrames: info.maxDelta + 1 }),
-                })
-              : null;
-            if (baked !== null) {
-              acq.release();
-              if (idx === targetDecodeIndex) {
-                targetPart = { source: null, gpuCacheKey: baked.key, decodeIndex: idx, release: baked.release };
-              } else {
-                baked.release();
-              }
-            } else if (idx === targetDecodeIndex) {
-              targetPart = { source: acq.frame, gpuCacheKey: null, decodeIndex: idx, release: acq.release };
-            } else {
-              acq.release();
-            }
-          } catch (bakeErr) {
-            acq.release();
-            throw bakeErr;
-          }
-        }
-        return targetPart;
-      } catch (err) {
-        targetPart?.release();
-        if (err && typeof err === "object" && (err as { code?: string }).code === "GPU_DEVICE_LOST") throw err;
-        if (signal.aborted) throw err;
-        return null;
-      }
-    };
-
-    const acquireSinglePart = async (
-      decodeIndex: number | null,
-      decodePtsUs?: number,
-      extraRetainUs = 0,
-    ): Promise<SingleDecodedPart> => {
-      const partRetainUs = Math.max(effectiveRetainUs, extraRetainUs);
-      if (canReadL2 && decodeIndex !== null) {
-        const key = videoL2CacheKey(rendition.url, decodeIndex, "coded", rendition, outputLinear);
-        const hit = comp!.acquireCachedVideoFrame(key);
-        if (hit !== null) {
-          return { source: null, gpuCacheKey: hit.key, decodeIndex, release: hit.release };
-        }
-      }
-      if (isReverse && canBakeL2 && decodeIndex !== null && decodePtsUs !== undefined) {
-        const prefilled = await prefillReverseBlockToL2(decodeIndex, decodePtsUs);
-        if (prefilled !== null) return prefilled;
-      }
-      const acquired = decodeIndex !== null
-        ? await videoPool.decodeAtDecodeIndex(rendition.url, decodeIndex, signal, entry.id, mode, partRetainUs)
-        : await videoPool.decodeAtTime(
-            rendition.url,
-            targetSec,
-            sample.side,
-            reconstruction === "frame-blend" ? "sided" : reconstruction,
-            signal,
-            entry.id,
-            mode,
-            partRetainUs,
-          );
-      if (acquired === null) {
-        throw new Error("WebCodecs decoder cannot decode video source " + entry.id + " (" + rendition.url + ").");
-      }
-      const resolvedIdx = decodeIndex ?? videoPool.resolveSampleAtTime(
-        rendition.url,
-        targetSec,
-        sample.side,
-        reconstruction === "frame-blend" ? "sided" : reconstruction,
-      )?.primaryDecodeIndex ?? null;
-      if (canBakeL2 && resolvedIdx !== null && comp!.isAlive()) {
-        const key = videoL2CacheKey(rendition.url, resolvedIdx, "coded", rendition, outputLinear);
-        try {
-          const baked = comp!.bakeVideoFrameToCache({
-            key,
-            url: rendition.url,
-            source: acquired.frame,
-            origin: "coded",
-            interpretation: rendition.interpretation,
-            packedAlpha: rendition.packedAlpha,
-            outputLinear,
-          });
-          if (baked !== null) {
-            // Hardware DPB surface is already submitted into L2 GPUTexture — release VideoFrame immediately.
-            acquired.release();
-            return { source: null, gpuCacheKey: baked.key, decodeIndex: resolvedIdx, release: baked.release };
-          }
-        } catch (bakeErr) {
-          if (bakeErr && typeof bakeErr === "object" && (bakeErr as { code?: string }).code === "GPU_DEVICE_LOST") {
-            acquired.release();
-            throw bakeErr;
-          }
-          // Fall back cleanly to keeping the owned VideoFrame for this render.
-        }
-      }
-      return {
-        source: acquired.frame,
-        gpuCacheKey: null,
-        ...(resolvedIdx === null ? {} : { decodeIndex: resolvedIdx }),
-        release: acquired.release,
-      };
-    };
-
-    if (reconstruction === "frame-blend") {
-      let resolved = videoPool.resolveSampleAtTime(rendition.url, targetSec, sample.side, "frame-blend");
-      if (resolved === null) {
-        const ok = await videoPool.probe(rendition.url, signal);
-        signal.throwIfAborted();
-        if (!ok) {
-          throw new Error("WebCodecs decoder cannot decode video source " + entry.id + " (" + rendition.url + ").");
-        }
-        resolved = videoPool.resolveSampleAtTime(rendition.url, targetSec, sample.side, "frame-blend");
-      }
-      if (resolved !== null) {
-        const pairRetainUs = resolved.secondaryPtsUs !== undefined
-          ? Math.max(0, Math.ceil(Math.abs(resolved.secondaryPtsUs - resolved.primaryPtsUs)))
-          : 0;
-        const partA = await acquireSinglePart(resolved.primaryDecodeIndex, resolved.primaryPtsUs, pairRetainUs);
-        if (resolved.secondaryDecodeIndex === undefined || !(resolved.blendAlpha !== undefined && resolved.blendAlpha > 1e-4)) {
-          return {
-            entry,
-            sampleFrame: frame,
-            source: partA.source,
-            secondarySource: null,
-            gpuCacheKey: partA.gpuCacheKey,
-            secondaryGpuCacheKey: null,
-            blendAlpha: 0,
-            origin: "coded",
-            interpretation: rendition.interpretation,
-            ...(rendition.packedAlpha === undefined ? {} : { packedAlpha: rendition.packedAlpha }),
-            renditionUrl: rendition.url,
-            ...(partA.decodeIndex === undefined ? {} : { primaryDecodeIndex: partA.decodeIndex }),
-            release: partA.release,
-          };
-        }
-        let partB: SingleDecodedPart;
-        try {
-          partB = await acquireSinglePart(resolved.secondaryDecodeIndex, resolved.secondaryPtsUs, pairRetainUs);
-        } catch (err) {
-          partA.release();
-          throw err;
-        }
-        let released = false;
-        return {
-          entry,
-          sampleFrame: frame,
-          source: partA.source,
-          secondarySource: partB.source,
-          gpuCacheKey: partA.gpuCacheKey,
-          secondaryGpuCacheKey: partB.gpuCacheKey,
-          blendAlpha: resolved.blendAlpha,
-          origin: "coded",
-          interpretation: rendition.interpretation,
-          ...(rendition.packedAlpha === undefined ? {} : { packedAlpha: rendition.packedAlpha }),
-          renditionUrl: rendition.url,
-          ...(partA.decodeIndex === undefined ? {} : { primaryDecodeIndex: partA.decodeIndex }),
-          ...(partB.decodeIndex === undefined ? {} : { secondaryDecodeIndex: partB.decodeIndex }),
-          release() {
-            if (released) return;
-            released = true;
-            partA.release();
-            partB.release();
-          },
-        };
-      }
-    }
-
-    let resolved = videoPool.resolveSampleAtTime(rendition.url, targetSec, sample.side, reconstruction);
-    if (resolved === null && isReverse) {
-      const ok = await videoPool.probe(rendition.url, signal);
-      signal.throwIfAborted();
-      if (ok) resolved = videoPool.resolveSampleAtTime(rendition.url, targetSec, sample.side, reconstruction);
-    }
-    const part = await acquireSinglePart(resolved?.primaryDecodeIndex ?? null, resolved?.primaryPtsUs);
-    return {
-      entry,
-      sampleFrame: frame,
-      source: part.source,
-      secondarySource: null,
-      gpuCacheKey: part.gpuCacheKey,
-      secondaryGpuCacheKey: null,
-      blendAlpha: 0,
-      origin: "coded",
-      interpretation: rendition.interpretation,
-      ...(rendition.packedAlpha === undefined ? {} : { packedAlpha: rendition.packedAlpha }),
-      renditionUrl: rendition.url,
-      ...(part.decodeIndex === undefined ? {} : { primaryDecodeIndex: part.decodeIndex }),
-      release: part.release,
-    };
-  }
-
-  async function readVideoEntryForFrame(
-    entry: WorkerVideoEntry,
+    queries: readonly VideoTemporalQuery[],
     frame: number,
     mode: WebCodecsDecodeMode,
     options: PictureWorkerPresentOptions | undefined,
@@ -1218,30 +1128,611 @@ function createPictureRuntime(input: {
       readonly sharedUrlCount: number;
     },
   ): Promise<AcquiredVideoSample[]> {
-    const temporal = videoTemporalSamplesFor(entry, frame);
-    if (temporal === null) {
-      const single = await readVideoFrame(entry, frame, mode, options, signal, 0, l2Options);
-      return single ? [single] : [];
+    signal.throwIfAborted();
+    if (queries.length === 0) return [];
+    const rendition = effectiveVideoRendition(entry, options);
+    if (!videoPool.supported || !rendition.url) {
+      throw new Error("WebCodecs VideoDecoder is unavailable for video source " + entry.id + ".");
     }
-    if (temporal.frames.length === 0) return [];
-    const list: AcquiredVideoSample[] = [];
-    try {
-      for (const df of temporal.frames) {
-        signal.throwIfAborted();
-        const val = await readVideoFrame(entry, df, mode, options, signal, temporal.retainBehindUs, l2Options);
-        if (val) list.push(val);
+    if (videoPool.getTrackFrameDurationRat(rendition.url) === null) {
+      const ok = await videoPool.probe(rendition.url, signal);
+      signal.throwIfAborted();
+      if (!ok) {
+        throw new Error("WebCodecs decoder cannot decode video source " + entry.id + " (" + rendition.url + ").");
       }
-      return list;
+    }
+
+    const reconstruction = entry.reconstruction ?? "sided";
+    const isPairedRecon = reconstruction === "frame-blend" || reconstruction === "optical-flow";
+    const ZERO_RAT = rational(0n, 1n);
+    const HALF_RAT = rational(1n, 2n);
+    const clampNonNegRat = (r: Rational): Rational => (compareRational(r, ZERO_RAT) < 0 ? ZERO_RAT : r);
+    const defaultFrameDurRat = videoPool.getTrackFrameDurationRat(rendition.url)
+      ?? (entry.sourceFrameRate
+        ? rational(BigInt(entry.sourceFrameRate.denominator), BigInt(Math.max(1, entry.sourceFrameRate.numerator)))
+        : rational(BigInt(state.frameRate.denominator), BigInt(Math.max(1, state.frameRate.numerator))));
+
+    type HostResolution = {
+      readonly baseRat: Rational;
+      readonly resolved: NonNullable<ReturnType<WebCodecsVideoPool["resolveSampleAtTime"]>>;
+      readonly centerRat: Rational;
+    };
+    const hostCache = new Map<string, HostResolution | null>();
+
+    const resolveHost = (shutterHost: ShutterHost): HostResolution | null => {
+      const key = shutterHost.key;
+      if (hostCache.has(key)) return hostCache.get(key)!;
+      const hostRes = timeEval.evalTimeMapAtProgrammeFrameRat(entry.sourceTime, shutterHost.progFrameRat);
+      if (hostRes === null) {
+        hostCache.set(key, null);
+        return null;
+      }
+      const baseRat = hostRes.pos;
+      const resolved = videoPool.resolveSampleAtTime(rendition.url, clampNonNegRat(baseRat), hostRes.side, reconstruction);
+      if (resolved === null) {
+        hostCache.set(key, null);
+        return null;
+      }
+      const frameDurRat = resolved.frameDurationRat ?? defaultFrameDurRat;
+      const centerRat = reconstruction === "nearest"
+        ? resolved.primaryPtsRat
+        : addRational(resolved.primaryPtsRat, multiplyRational(HALF_RAT, frameDurRat));
+      const val: HostResolution = { baseRat, resolved, centerRat };
+      hostCache.set(key, val);
+      return val;
+    };
+
+    const resolveQuery = (q: VideoTemporalQuery): {
+      readonly planned: PlannedVideoQuery;
+      readonly variesFromHost: boolean;
+    } | null => {
+      let targetRat: Rational;
+      let side: "before" | "after";
+      let hostInfo: HostResolution | null = null;
+      const shutterHost = q.instant.shutterHost;
+      if (shutterHost !== undefined) {
+        hostInfo = resolveHost(shutterHost);
+        if (hostInfo === null) return null;
+        const subRes = timeEval.evalTimeMapAtProgrammeFrameRat(
+          entry.sourceTime,
+          q.instant.progFrameRat,
+          shutterHost.progFrameRat,
+        );
+        if (subRes === null) return null;
+        side = subRes.side;
+        // Continuous reconstructions evaluate exact trajectory; discrete reconstructions center the
+        // shutter on the host coded frame's exact rational Voronoi midpoint so 1x playback (including
+        // 24->30fps, reverse, and freeze frames) never ghosts across adjacent frames.
+        targetRat = isPairedRecon
+          ? clampNonNegRat(subRes.pos)
+          : clampNonNegRat(addRational(hostInfo.centerRat, subtractRational(subRes.pos, hostInfo.baseRat)));
+      } else {
+        const subRes = timeEval.evalTimeMapAtProgrammeFrameRat(entry.sourceTime, q.instant.progFrameRat);
+        if (subRes === null) return null;
+        targetRat = clampNonNegRat(subRes.pos);
+        side = subRes.side;
+      }
+      const resolved = videoPool.resolveSampleAtTime(rendition.url, targetRat, side, reconstruction);
+      if (resolved === null) return null;
+      const blendAlpha = resolved.blendAlpha ?? 0;
+      let variesFromHost = false;
+      if (shutterHost !== undefined && hostInfo !== null) {
+        const hostAlpha = hostInfo.resolved.blendAlpha ?? 0;
+        if (
+          resolved.primaryDecodeIndex !== hostInfo.resolved.primaryDecodeIndex
+          || resolved.secondaryDecodeIndex !== hostInfo.resolved.secondaryDecodeIndex
+          || Math.abs(blendAlpha - hostAlpha) > 1e-3
+        ) {
+          variesFromHost = true;
+        }
+      }
+      return {
+        planned: {
+          progFrameKey: q.instant.key,
+          progFrame: q.instant.progFrame,
+          shutterHostKey: shutterHost?.key ?? null,
+          outputLinear: q.outputLinear,
+          insideShutter: shutterHost !== undefined,
+          primaryDecodeIndex: resolved.primaryDecodeIndex,
+          primaryPtsUs: resolved.primaryPtsUs,
+          ...(resolved.secondaryDecodeIndex === undefined ? {} : {
+            secondaryDecodeIndex: resolved.secondaryDecodeIndex,
+            secondaryPtsUs: resolved.secondaryPtsUs,
+          }),
+          blendAlpha,
+        },
+        variesFromHost,
+      };
+    };
+
+    const plannedBySlot = new Map<string, PlannedVideoQuery>();
+    let anyShutterVariation = false;
+    let hasNonShutterTemporal = false;
+    let hasShutterQueries = false;
+    const rootFrameKey = `${frame}/1`;
+    for (const q of queries) {
+      if (q.instant.shutterHost !== undefined) hasShutterQueries = true;
+      else if (q.instant.key !== rootFrameKey) hasNonShutterTemporal = true;
+      const out = resolveQuery(q);
+      if (out === null) continue;
+      if (out.variesFromHost) anyShutterVariation = true;
+      const slotK = videoSlotKey(out.planned.progFrameKey, out.planned.outputLinear, out.planned.shutterHostKey);
+      plannedBySlot.set(slotK, out.planned);
+    }
+    const planned = [...plannedBySlot.values()];
+    if (planned.length === 0) return [];
+
+    // Collect every unique `(decodeIndex, outputLinear)` requirement and unique `decodeIndex`.
+    type DecodeRequirement = {
+      readonly decodeIndex: number;
+      readonly ptsUs: number;
+      readonly colorSpaces: Set<boolean>;
+    };
+    const reqByDecodeIndex = new Map<number, DecodeRequirement>();
+    const colorSpacesUsed = new Set<boolean>();
+    const addReq = (idx: number, ptsUs: number, outputLinear: boolean): void => {
+      colorSpacesUsed.add(outputLinear);
+      let req = reqByDecodeIndex.get(idx);
+      if (!req) {
+        req = { decodeIndex: idx, ptsUs, colorSpaces: new Set<boolean>() };
+        reqByDecodeIndex.set(idx, req);
+      }
+      req.colorSpaces.add(outputLinear);
+    };
+    for (const p of planned) {
+      addReq(p.primaryDecodeIndex, p.primaryPtsUs, p.outputLinear);
+      if (p.secondaryDecodeIndex !== undefined && p.secondaryPtsUs !== undefined && p.blendAlpha > 1e-4) {
+        addReq(p.secondaryDecodeIndex, p.secondaryPtsUs, p.outputLinear);
+      }
+    }
+
+    const isReverse = isReverseVideoFrame(entry, frame);
+    let uniqueColorPairs = 0;
+    for (const req of reqByDecodeIndex.values()) uniqueColorPairs += req.colorSpaces.size;
+    const needsL2 = (
+      l2Options.isInteractiveOverride
+      || isReverse
+      || uniqueColorPairs > 1
+      || hasNonShutterTemporal
+      || isPairedRecon
+      || rendition.packedAlpha === "vertical-stack"
+      || l2Options.sharedUrlCount > 1
+      || isHighPrecisionOrHdrRendition(rendition)
+    );
+    const comp = needsL2 && (l2Options.allowL2Read || l2Options.allowL2Bake) ? getCurrentCompositor() : null;
+    const canReadL2 = Boolean(needsL2 && l2Options.allowL2Read && comp && comp.isAlive());
+    const canBakeL2 = Boolean(needsL2 && l2Options.allowL2Bake && comp && comp.isAlive());
+
+    const partKey = (decodeIndex: number, outputLinear: boolean): string => `${decodeIndex}|${outputLinear ? 1 : 0}`;
+    const resolvedParts = new Map<string, { readonly part: DecodedPart; refs: number }>();
+
+    const cleanupParts = (): void => {
+      const seenReleases = new Set<() => void>();
+      for (const rec of resolvedParts.values()) {
+        if (!seenReleases.has(rec.part.release)) {
+          seenReleases.add(rec.part.release);
+          try { rec.part.release(); } catch {}
+        }
+      }
+      resolvedParts.clear();
+    };
+
+    try {
+      // Phase 1: Check L2 cache for every required `(decodeIndex, outputLinear)`.
+      const uncachedByDecodeIndex = new Map<number, { readonly ptsUs: number; readonly colorSpaces: Set<boolean> }>();
+      for (const req of reqByDecodeIndex.values()) {
+        for (const outputLinear of req.colorSpaces) {
+          if (canReadL2) {
+            const key = videoL2CacheKey(rendition.url, req.decodeIndex, "coded", rendition, outputLinear);
+            const hit = comp!.acquireCachedVideoFrame(key);
+            if (hit !== null) {
+              resolvedParts.set(partKey(req.decodeIndex, outputLinear), {
+                part: { source: null, gpuCacheKey: hit.key, decodeIndex: req.decodeIndex, release: hit.release },
+                refs: 0,
+              });
+              continue;
+            }
+          }
+          let miss = uncachedByDecodeIndex.get(req.decodeIndex);
+          if (!miss) {
+            miss = { ptsUs: req.ptsUs, colorSpaces: new Set<boolean>() };
+            uncachedByDecodeIndex.set(req.decodeIndex, miss);
+          }
+          miss.colorSpaces.add(outputLinear);
+        }
+      }
+
+      // Phase 2: Decode remaining uncached frames (reverse block-window L2 prefill or contiguous ascending-PTS decode).
+      if (uncachedByDecodeIndex.size > 0) {
+        const budget = state.document.compositor?.videoTemporalBudgets?.[entry.id];
+        let didReversePrefill = false;
+
+        if (isReverse && canBakeL2) {
+          const dims = videoPool.getTrackDimensions(rendition.url);
+          const srcPixels = dims ? dims.width * dims.height : (state.canvas.width * state.canvas.height);
+          const anyLinear = colorSpacesUsed.has(true);
+          const maxBlock = srcPixels > 2560 * 1440 ? (anyLinear ? 3 : 6) : (anyLinear ? 8 : 16);
+          const blockByDecodeIndex = new Map<number, { ptsUs: number; maxDelta: number; colorSpaces: Set<boolean> }>();
+          for (const [idx, miss] of uncachedByDecodeIndex) {
+            blockByDecodeIndex.set(idx, { ptsUs: miss.ptsUs, maxDelta: 0, colorSpaces: new Set(miss.colorSpaces) });
+          }
+          let prevF = frame;
+          const curDiscrete = evalVideoAtDiscreteFrame(entry, frame);
+          let prevSec = curDiscrete ? curDiscrete.sec : 0;
+          const expandFutureTemporal = hasShutterQueries || hasNonShutterTemporal;
+          for (let f = frame + 1; f < state.frameCount && blockByDecodeIndex.size < maxBlock; f++) {
+            const s = evalVideoAtDiscreteFrame(entry, f);
+            if (s === null) break;
+            if (s.sec > prevSec + 1e-6 || isTrajectoryDiscontinuity(entry, prevF, f)) break;
+            prevF = f;
+            prevSec = s.sec;
+            const delta = f - frame;
+            const addFutureIndex = (idx: number, ptsUs: number, linear: boolean): boolean => {
+              const existing = blockByDecodeIndex.get(idx);
+              if (existing !== undefined) {
+                if (delta > existing.maxDelta) existing.maxDelta = delta;
+                existing.colorSpaces.add(linear);
+                return true;
+              }
+              if (blockByDecodeIndex.size >= maxBlock) return false;
+              blockByDecodeIndex.set(idx, { ptsUs, maxDelta: delta, colorSpaces: new Set([linear]) });
+              return true;
+            };
+            if (expandFutureTemporal) {
+              const futureQueries = collectFrameFootprint(f, options).videosBySource.get(entry.id);
+              if (futureQueries && futureQueries.length > 0) {
+                let full = false;
+                for (const fq of futureQueries) {
+                  const res = resolveQuery(fq);
+                  if (res === null) continue;
+                  if (!addFutureIndex(res.planned.primaryDecodeIndex, res.planned.primaryPtsUs, fq.outputLinear)) {
+                    full = true;
+                    break;
+                  }
+                  if (res.planned.secondaryDecodeIndex !== undefined && res.planned.secondaryPtsUs !== undefined && res.planned.blendAlpha > 1e-4) {
+                    if (!addFutureIndex(res.planned.secondaryDecodeIndex, res.planned.secondaryPtsUs, fq.outputLinear)) {
+                      full = true;
+                      break;
+                    }
+                  }
+                }
+                if (full) break;
+                continue;
+              }
+            }
+            const res = videoPool.resolveSampleAtTime(rendition.url, clampNonNegRat(s.pos), s.side, reconstruction);
+            if (res === null) break;
+            let full = false;
+            for (const linear of colorSpacesUsed) {
+              if (!addFutureIndex(res.primaryDecodeIndex, res.primaryPtsUs, linear)) {
+                full = true;
+                break;
+              }
+              if (res.secondaryDecodeIndex !== undefined && res.secondaryPtsUs !== undefined) {
+                addFutureIndex(res.secondaryDecodeIndex, res.secondaryPtsUs, linear);
+              }
+            }
+            if (full) break;
+          }
+
+          if (blockByDecodeIndex.size > uncachedByDecodeIndex.size || blockByDecodeIndex.size > 1) {
+            const sortedBlock = [...blockByDecodeIndex.entries()].sort((a, b) => a[1].ptsUs - b[1].ptsUs);
+            try {
+              for (const [idx, info] of sortedBlock) {
+                signal.throwIfAborted();
+                const neededNow = uncachedByDecodeIndex.get(idx);
+                const toBake: boolean[] = [];
+                for (const linear of info.colorSpaces) {
+                  const k = videoL2CacheKey(rendition.url, idx, "coded", rendition, linear);
+                  const existing = comp!.acquireCachedVideoFrame(k);
+                  if (existing !== null) {
+                    if (neededNow?.colorSpaces.has(linear)) {
+                      resolvedParts.set(partKey(idx, linear), {
+                        part: { source: null, gpuCacheKey: existing.key, decodeIndex: idx, release: existing.release },
+                        refs: 0,
+                      });
+                    } else {
+                      existing.release();
+                    }
+                  } else {
+                    toBake.push(linear);
+                  }
+                }
+                if (toBake.length === 0) continue;
+                const acq = await videoPool.decodeAtDecodeIndex(rendition.url, idx, signal, entry.id, "sequential", 0);
+                if (acq === null) continue;
+                const planarYuv = await maybeExtractPlanarYuvFrame(acq.frame, rendition.interpretation);
+                let rawRefCount = 0;
+                const retainRaw = (): (() => void) => {
+                  rawRefCount += 1;
+                  let released = false;
+                  return () => {
+                    if (released) return;
+                    released = true;
+                    rawRefCount -= 1;
+                    if (rawRefCount <= 0) acq.release();
+                  };
+                };
+                try {
+                  for (const linear of toBake) {
+                    const k = videoL2CacheKey(rendition.url, idx, "coded", rendition, linear);
+                    const isCurrentNeed = Boolean(neededNow?.colorSpaces.has(linear));
+                    const baked = comp!.isAlive()
+                      ? comp!.bakeVideoFrameToCache({
+                          key: k,
+                          url: rendition.url,
+                          source: planarYuv ? null : acq.frame,
+                          ...(planarYuv ? { planarYuv } : {}),
+                          origin: "coded",
+                          interpretation: rendition.interpretation,
+                          packedAlpha: rendition.packedAlpha,
+                          outputLinear: linear,
+                          ...(info.maxDelta > 0 ? { retainFrames: info.maxDelta + 1 } : {}),
+                        })
+                      : null;
+                    if (baked !== null) {
+                      if (isCurrentNeed) {
+                        resolvedParts.set(partKey(idx, linear), {
+                          part: { source: null, gpuCacheKey: baked.key, decodeIndex: idx, release: baked.release },
+                          refs: 0,
+                        });
+                      } else {
+                        baked.release();
+                      }
+                    } else if (isCurrentNeed) {
+                      resolvedParts.set(partKey(idx, linear), {
+                        part: planarYuv
+                          ? { source: null, planarYuv, gpuCacheKey: null, decodeIndex: idx, release: () => {} }
+                          : { source: acq.frame, gpuCacheKey: null, decodeIndex: idx, release: retainRaw() },
+                        refs: 0,
+                      });
+                    }
+                  }
+                } finally {
+                  if (rawRefCount === 0) acq.release();
+                }
+              }
+              didReversePrefill = true;
+            } catch (err) {
+              if (err && typeof err === "object" && (err as { code?: string }).code === "GPU_DEVICE_LOST") throw err;
+              if (signal.aborted) throw err;
+              didReversePrefill = false;
+            }
+          }
+        }
+
+        if (!didReversePrefill) {
+          // Partition timeline-ordered samples at any loop-wrap discontinuity so each contiguous
+          // segment decodes in ascending PTS order (pre-wrap tail first while hot in L1/L2, then
+          // post-wrap head with one clean reset), and size `retainBehindUs` per contiguous segment.
+          const timelinePlanned = [...planned].sort((a, b) => a.progFrame - b.progFrame);
+          const orderedDecodeIndices: number[] = [];
+          const addedOrder = new Set<number>();
+          let maxSegmentSpanUs = 0;
+          let segStart = 0;
+          for (let i = 1; i <= timelinePlanned.length; i++) {
+            let isWrap = false;
+            if (i < timelinePlanned.length) {
+              const prevP = timelinePlanned[i - 1]!;
+              const currP = timelinePlanned[i]!;
+              const stepDir = currP.primaryPtsUs > prevP.primaryPtsUs + 1 ? 1 : currP.primaryPtsUs < prevP.primaryPtsUs - 1 ? -1 : 0;
+              if (stepDir !== 0) {
+                const nextP = timelinePlanned[i + 1];
+                const beforeP = timelinePlanned[i - 2];
+                if (nextP) {
+                  const afterDir = nextP.primaryPtsUs > currP.primaryPtsUs + 1 ? 1 : nextP.primaryPtsUs < currP.primaryPtsUs - 1 ? -1 : 0;
+                  if (afterDir !== 0 && afterDir === -stepDir) isWrap = true;
+                } else if (beforeP) {
+                  const beforeDir = prevP.primaryPtsUs > beforeP.primaryPtsUs + 1 ? 1 : prevP.primaryPtsUs < beforeP.primaryPtsUs - 1 ? -1 : 0;
+                  if (beforeDir !== 0 && beforeDir === -stepDir) isWrap = true;
+                }
+              }
+            }
+            if (i === timelinePlanned.length || isWrap) {
+              const segIndices = new Map<number, number>();
+              let segMinPts = Number.POSITIVE_INFINITY;
+              let segMaxPts = Number.NEGATIVE_INFINITY;
+              for (let j = segStart; j < i; j++) {
+                const p = timelinePlanned[j]!;
+                segIndices.set(p.primaryDecodeIndex, p.primaryPtsUs);
+                if (p.primaryPtsUs < segMinPts) segMinPts = p.primaryPtsUs;
+                if (p.primaryPtsUs > segMaxPts) segMaxPts = p.primaryPtsUs;
+                if (p.secondaryDecodeIndex !== undefined && p.secondaryPtsUs !== undefined && p.blendAlpha > 1e-4) {
+                  segIndices.set(p.secondaryDecodeIndex, p.secondaryPtsUs);
+                  if (p.secondaryPtsUs < segMinPts) segMinPts = p.secondaryPtsUs;
+                  if (p.secondaryPtsUs > segMaxPts) segMaxPts = p.secondaryPtsUs;
+                }
+              }
+              if (Number.isFinite(segMaxPts - segMinPts) && segMaxPts - segMinPts > maxSegmentSpanUs) {
+                maxSegmentSpanUs = segMaxPts - segMinPts;
+              }
+              const sortedSeg = [...segIndices.entries()].sort((a, b) => a[1] - b[1]);
+              for (const [idx] of sortedSeg) {
+                if (uncachedByDecodeIndex.has(idx) && !addedOrder.has(idx)) {
+                  addedOrder.add(idx);
+                  orderedDecodeIndices.push(idx);
+                }
+              }
+              segStart = i;
+            }
+          }
+          for (const idx of uncachedByDecodeIndex.keys()) {
+            if (!addedOrder.has(idx)) orderedDecodeIndices.push(idx);
+          }
+
+          const dynamicRetainUs = orderedDecodeIndices.length > 1 || hasNonShutterTemporal
+            ? Math.min(8_000_000, Math.max(0, Math.ceil(maxSegmentSpanUs) + 300_000))
+            : Math.ceil(maxSegmentSpanUs);
+          const spanRetainUs = Math.max(dynamicRetainUs, budget?.maxRetainBehindUs ?? 0);
+
+          for (const decodeIndex of orderedDecodeIndices) {
+            signal.throwIfAborted();
+            const miss = uncachedByDecodeIndex.get(decodeIndex)!;
+            const remainingLinear: boolean[] = [];
+            for (const linear of miss.colorSpaces) {
+              if (!resolvedParts.has(partKey(decodeIndex, linear))) remainingLinear.push(linear);
+            }
+            if (remainingLinear.length === 0) continue;
+
+            const acquired = await videoPool.decodeAtDecodeIndex(
+              rendition.url,
+              decodeIndex,
+              signal,
+              entry.id,
+              mode,
+              spanRetainUs,
+            );
+            if (acquired === null) {
+              throw new Error("WebCodecs decoder cannot decode video source " + entry.id + " (" + rendition.url + ").");
+            }
+            const planarYuv = await maybeExtractPlanarYuvFrame(acquired.frame, rendition.interpretation);
+            const unbakedLinear: boolean[] = [];
+            try {
+              for (const linear of remainingLinear) {
+                if (canBakeL2 && comp!.isAlive()) {
+                  const key = videoL2CacheKey(rendition.url, decodeIndex, "coded", rendition, linear);
+                  try {
+                    const baked = comp!.bakeVideoFrameToCache({
+                      key,
+                      url: rendition.url,
+                      source: planarYuv ? null : acquired.frame,
+                      ...(planarYuv ? { planarYuv } : {}),
+                      origin: "coded",
+                      interpretation: rendition.interpretation,
+                      packedAlpha: rendition.packedAlpha,
+                      outputLinear: linear,
+                    });
+                    if (baked !== null) {
+                      resolvedParts.set(partKey(decodeIndex, linear), {
+                        part: { source: null, gpuCacheKey: baked.key, decodeIndex, release: baked.release },
+                        refs: 0,
+                      });
+                      continue;
+                    }
+                  } catch (bakeErr) {
+                    if (bakeErr && typeof bakeErr === "object" && (bakeErr as { code?: string }).code === "GPU_DEVICE_LOST") {
+                      throw bakeErr;
+                    }
+                  }
+                }
+                unbakedLinear.push(linear);
+              }
+            } catch (err) {
+              acquired.release();
+              throw err;
+            }
+            if (unbakedLinear.length === 0 || planarYuv !== null) {
+              // All needed color spaces were baked into L2 GPUTextures (or raw YUV planes were copied into CPU buffer)
+              // — release hardware/software DPB VideoFrame immediately.
+              acquired.release();
+              if (planarYuv !== null) {
+                for (const linear of unbakedLinear) {
+                  resolvedParts.set(partKey(decodeIndex, linear), {
+                    part: { source: null, planarYuv, gpuCacheKey: null, decodeIndex, release: () => {} },
+                    refs: 0,
+                  });
+                }
+              }
+            } else {
+              // Share one raw VideoFrame across any unbaked color-space slots via ref-counted release.
+              let rawRefs = unbakedLinear.length;
+              const releaseRaw = (): void => {
+                rawRefs -= 1;
+                if (rawRefs <= 0) acquired.release();
+              };
+              for (const linear of unbakedLinear) {
+                resolvedParts.set(partKey(decodeIndex, linear), {
+                  part: { source: acquired.frame, gpuCacheKey: null, decodeIndex, release: releaseRaw },
+                  refs: 0,
+                });
+              }
+            }
+          }
+        }
+      }
+
+      // Phase 3: Assemble ref-counted AcquiredVideoSample slots with deterministic contentTokens.
+      const out: AcquiredVideoSample[] = [];
+      for (const p of planned) {
+        const refA = resolvedParts.get(partKey(p.primaryDecodeIndex, p.outputLinear));
+        if (!refA) {
+          throw new Error("WebCodecs decoder missing frame " + p.primaryDecodeIndex + " for video source " + entry.id + ".");
+        }
+        refA.refs += 1;
+        const hasSecondary = p.secondaryDecodeIndex !== undefined && p.blendAlpha > 1e-4;
+        const refB = hasSecondary ? (resolvedParts.get(partKey(p.secondaryDecodeIndex!, p.outputLinear)) ?? null) : null;
+        if (refB !== null) refB.refs += 1;
+
+        const primaryToken = videoL2CacheKey(rendition.url, p.primaryDecodeIndex, "coded", rendition, p.outputLinear);
+        const secondaryToken = refB !== null && p.secondaryDecodeIndex !== undefined
+          ? videoL2CacheKey(rendition.url, p.secondaryDecodeIndex, "coded", rendition, p.outputLinear)
+          : undefined;
+        const contentToken = secondaryToken !== undefined
+          ? `${reconstruction}:${primaryToken}\u0000${secondaryToken}@${Math.round(p.blendAlpha * 1_000_000)}`
+          : primaryToken;
+
+        const slot: VideoFrameSlot = {
+          progFrameKey: p.progFrameKey,
+          shutterHostKey: p.shutterHostKey,
+          outputLinear: p.outputLinear,
+          source: refA.part.source,
+          secondarySource: refB ? refB.part.source : null,
+          ...(refA.part.planarYuv ? { planarYuv: refA.part.planarYuv } : {}),
+          ...(refB?.part.planarYuv ? { secondaryPlanarYuv: refB.part.planarYuv } : {}),
+          gpuCacheKey: refA.part.gpuCacheKey,
+          secondaryGpuCacheKey: refB ? refB.part.gpuCacheKey : null,
+          blendAlpha: refB ? p.blendAlpha : 0,
+          origin: "coded",
+          interpretation: rendition.interpretation,
+          ...(rendition.packedAlpha === undefined ? {} : { packedAlpha: rendition.packedAlpha }),
+          contentToken,
+          primaryToken,
+          ...(secondaryToken === undefined ? {} : { secondaryToken }),
+        };
+
+        let released = false;
+        out.push({
+          entry,
+          slot,
+          renditionUrl: rendition.url,
+          primaryDecodeIndex: p.primaryDecodeIndex,
+          ...(refB !== null && p.secondaryDecodeIndex !== undefined ? { secondaryDecodeIndex: p.secondaryDecodeIndex } : {}),
+          subframeVarying: anyShutterVariation,
+          needsL2,
+          release() {
+            if (released) return;
+            released = true;
+            refA.refs -= 1;
+            if (refA.refs <= 0) refA.part.release();
+            if (refB !== null) {
+              refB.refs -= 1;
+              if (refB.refs <= 0) refB.part.release();
+            }
+          },
+        });
+      }
+      // Release any unused prefetched parts (should be zero, defensive).
+      for (const rec of resolvedParts.values()) {
+        if (rec.refs === 0) {
+          try { rec.part.release(); } catch {}
+        }
+      }
+      return out;
     } catch (err) {
-      releaseVideoBatch({ values: list });
+      cleanupParts();
       throw err;
     }
   }
 
-  function countActiveVideoUrls(frame: number, options?: PictureWorkerPresentOptions): Map<string, number> {
+  function countActiveVideoUrls(
+    queriesBySource: ReadonlyMap<string, readonly VideoTemporalQuery[]>,
+    options?: PictureWorkerPresentOptions,
+  ): Map<string, number> {
     const counts = new Map<string, number>();
-    for (const entry of videos) {
-      if (!entry.temporalSpecs && entry.frames[frame] == null) continue;
+    for (const [sourceId, qList] of queriesBySource) {
+      if (qList.length === 0) continue;
+      const entry = videosById.get(sourceId);
+      if (!entry) continue;
       const rendition = effectiveVideoRendition(entry, options);
       if (!rendition.url) continue;
       counts.set(rendition.url, (counts.get(rendition.url) ?? 0) + 1);
@@ -1253,67 +1744,69 @@ function createPictureRuntime(input: {
    * Promotes any eligible raw-VideoFrame items from a background-prefetched capture batch into L2 GPUTextures
    * once the GPU command encoder is idle, immediately closing raw VideoFrames to free hardware DPB surfaces.
    */
-  function promoteBatchToL2(
-    values: AcquiredVideoSample[],
-    mode: WebCodecsDecodeMode,
-    urlCounts: ReadonlyMap<string, number>,
-  ): void {
+  function promoteBatchToL2(values: AcquiredVideoSample[]): void {
     const comp = getCurrentCompositor();
     if (!comp || !comp.isAlive()) return;
     for (let i = 0; i < values.length; i++) {
       const val = values[i]!;
-      if (!val.renditionUrl || (val.source === null && val.secondarySource === null)) continue;
-      const sharedUrlCount = urlCounts.get(val.renditionUrl) ?? 1;
-      const isReverse = isReverseVideoFrame(val.entry, val.sampleFrame);
-      if (!shouldUseL2VideoCache(val.entry, { packedAlpha: val.packedAlpha }, mode, false, sharedUrlCount, isReverse)) continue;
-      const outputLinear = val.entry.outputColorMode === "linear";
-      let nextSource = val.source;
-      let nextSecondarySource = val.secondarySource;
-      let nextKey = val.gpuCacheKey;
-      let nextSecondaryKey = val.secondaryGpuCacheKey;
+      const slot = val.slot;
+      const hasPrimaryRaw = slot.source !== null || (slot.planarYuv ?? null) !== null;
+      const hasSecondaryRaw = (slot.secondarySource ?? null) !== null || (slot.secondaryPlanarYuv ?? null) !== null;
+      if (!val.needsL2 || !val.renditionUrl || (!hasPrimaryRaw && !hasSecondaryRaw)) continue;
+      const outputLinear = slot.outputLinear;
+      let nextSource = slot.source;
+      let nextSecondarySource = slot.secondarySource ?? null;
+      let nextPlanarYuv = slot.planarYuv ?? null;
+      let nextSecondaryPlanarYuv = slot.secondaryPlanarYuv ?? null;
+      let nextKey = slot.gpuCacheKey ?? null;
+      let nextSecondaryKey = slot.secondaryGpuCacheKey ?? null;
       const cleanups: (() => void)[] = [];
       let bakedAny = false;
 
-      if (val.source !== null && val.primaryDecodeIndex !== undefined) {
-        const key = videoL2CacheKey(val.renditionUrl, val.primaryDecodeIndex, val.origin, {
-          interpretation: val.interpretation,
-          packedAlpha: val.packedAlpha,
+      if (hasPrimaryRaw && val.primaryDecodeIndex !== undefined) {
+        const key = videoL2CacheKey(val.renditionUrl, val.primaryDecodeIndex, slot.origin, {
+          interpretation: slot.interpretation,
+          packedAlpha: slot.packedAlpha,
         }, outputLinear);
         try {
           const baked = comp.bakeVideoFrameToCache({
             key,
             url: val.renditionUrl,
-            source: val.source,
-            origin: val.origin,
-            interpretation: val.interpretation,
-            packedAlpha: val.packedAlpha,
+            source: nextPlanarYuv ? null : slot.source,
+            ...(nextPlanarYuv ? { planarYuv: nextPlanarYuv } : {}),
+            origin: slot.origin,
+            interpretation: slot.interpretation,
+            packedAlpha: slot.packedAlpha,
             outputLinear,
           });
           if (baked !== null) {
             nextSource = null;
+            nextPlanarYuv = null;
             nextKey = baked.key;
             cleanups.push(baked.release);
             bakedAny = true;
           }
         } catch { /* leave original source intact */ }
       }
-      if (val.secondarySource !== null && val.secondaryDecodeIndex !== undefined) {
-        const key = videoL2CacheKey(val.renditionUrl, val.secondaryDecodeIndex, val.origin, {
-          interpretation: val.interpretation,
-          packedAlpha: val.packedAlpha,
+      if (hasSecondaryRaw && val.secondaryDecodeIndex !== undefined) {
+        const key = videoL2CacheKey(val.renditionUrl, val.secondaryDecodeIndex, slot.origin, {
+          interpretation: slot.interpretation,
+          packedAlpha: slot.packedAlpha,
         }, outputLinear);
         try {
           const baked = comp.bakeVideoFrameToCache({
             key,
             url: val.renditionUrl,
-            source: val.secondarySource,
-            origin: val.origin,
-            interpretation: val.interpretation,
-            packedAlpha: val.packedAlpha,
+            source: nextSecondaryPlanarYuv ? null : nextSecondarySource,
+            ...(nextSecondaryPlanarYuv ? { planarYuv: nextSecondaryPlanarYuv } : {}),
+            origin: slot.origin,
+            interpretation: slot.interpretation,
+            packedAlpha: slot.packedAlpha,
             outputLinear,
           });
           if (baked !== null) {
             nextSecondarySource = null;
+            nextSecondaryPlanarYuv = null;
             nextSecondaryKey = baked.key;
             cleanups.push(baked.release);
             bakedAny = true;
@@ -1321,15 +1814,21 @@ function createPictureRuntime(input: {
         } catch { /* leave original secondarySource intact */ }
       }
       if (!bakedAny) continue;
-      if (nextSource === null && nextSecondarySource === null) {
-        try { val.release?.(); } catch {}
+      const nextSlot: VideoFrameSlot = {
+        ...slot,
+        source: nextSource,
+        secondarySource: nextSecondarySource,
+        planarYuv: nextPlanarYuv,
+        secondaryPlanarYuv: nextSecondaryPlanarYuv,
+        gpuCacheKey: nextKey,
+        secondaryGpuCacheKey: nextSecondaryKey,
+      };
+      if (nextSource === null && nextSecondarySource === null && nextPlanarYuv === null && nextSecondaryPlanarYuv === null) {
+        try { val.release(); } catch {}
         let released = false;
         values[i] = {
           ...val,
-          source: null,
-          secondarySource: null,
-          gpuCacheKey: nextKey,
-          secondaryGpuCacheKey: nextSecondaryKey,
+          slot: nextSlot,
           release() {
             if (released) return;
             released = true;
@@ -1341,29 +1840,22 @@ function createPictureRuntime(input: {
         let released = false;
         values[i] = {
           ...val,
-          source: nextSource,
-          secondarySource: nextSecondarySource,
-          gpuCacheKey: nextKey,
-          secondaryGpuCacheKey: nextSecondaryKey,
+          slot: nextSlot,
           release() {
             if (released) return;
             released = true;
             for (const fn of cleanups) fn();
-            origRelease?.();
+            origRelease();
           },
         };
       }
     }
   }
 
-  function applyVideoBatch(values: readonly AcquiredVideoSample[], frame: number): void {
+  function applyVideoBatch(values: readonly AcquiredVideoSample[]): void {
     for (const entry of videos) {
-      entry.currentFrameSource = null;
-      entry.currentSecondarySource = null;
-      entry.currentGpuCacheKey = null;
-      entry.currentSecondaryGpuCacheKey = null;
-      entry.currentBlendAlpha = 0;
-      entry.frameSources = null;
+      entry.currentFrameSubframeVarying = false;
+      entry.resolvedSlots = null;
     }
     const byEntry = new Map<WorkerVideoEntry, AcquiredVideoSample[]>();
     for (const val of values) {
@@ -1372,32 +1864,12 @@ function createPictureRuntime(input: {
       arr.push(val);
     }
     for (const [entry, arr] of byEntry) {
-      if (entry.temporalSpecs && entry.temporalSpecs.length > 0) {
-        const map = new Map<number, AcquiredVideoSample>();
-        for (const val of arr) map.set(val.sampleFrame, val);
-        entry.frameSources = map;
-        const center = map.get(frame) ?? arr[arr.length - 1];
-        if (center) {
-          entry.currentFrameSource = center.source;
-          entry.currentSecondarySource = center.secondarySource ?? null;
-          entry.currentGpuCacheKey = center.gpuCacheKey ?? null;
-          entry.currentSecondaryGpuCacheKey = center.secondaryGpuCacheKey ?? null;
-          entry.currentBlendAlpha = center.blendAlpha ?? 0;
-          entry.currentFrameOrigin = center.origin;
-          entry.activeInterpretation = center.interpretation;
-          entry.activePackedAlpha = center.packedAlpha;
-        }
-      } else if (arr.length > 0) {
-        const val = arr[0]!;
-        entry.currentFrameSource = val.source;
-        entry.currentSecondarySource = val.secondarySource ?? null;
-        entry.currentGpuCacheKey = val.gpuCacheKey ?? null;
-        entry.currentSecondaryGpuCacheKey = val.secondaryGpuCacheKey ?? null;
-        entry.currentBlendAlpha = val.blendAlpha ?? 0;
-        entry.currentFrameOrigin = val.origin;
-        entry.activeInterpretation = val.interpretation;
-        entry.activePackedAlpha = val.packedAlpha;
+      entry.currentFrameSubframeVarying = arr.some(v => v.subframeVarying);
+      const map = new Map<string, VideoFrameSlot>();
+      for (const val of arr) {
+        map.set(videoSlotKey(val.slot.progFrameKey, val.slot.outputLinear, val.slot.shutterHostKey), val.slot);
       }
+      entry.resolvedSlots = map;
     }
   }
 
@@ -1444,16 +1916,30 @@ function createPictureRuntime(input: {
   }
 
   type RenderEntrySpan = { readonly entry: VisualDocEntry; readonly spans: FrameSpanPair[] };
+  let entriesById = new Map<string, VisualDocEntry>(entries.map(entry => [entry.id, entry]));
   let renderEntries: RenderEntrySpan[] = entries.map(entry => ({ entry, spans: spansById(entry.id) }));
   let renderAt = indexFrameWork(renderEntries);
 
-  function activeRenders(frame: number): WorkerVisualRuntime[] {
+  function activeRenders(frame: number, extraCanvasIds?: ReadonlySet<string>): WorkerVisualRuntime[] {
     const active: WorkerVisualRuntime[] = [];
     const frameEntries = renderAt(frame);
     const activeCanvasIds = new Set<string>();
-    for (const { entry } of frameEntries) activeCanvasIds.add(entry.id);
-    lastActiveCanvasIds = activeCanvasIds;
+    const neededEntries: VisualDocEntry[] = [];
     for (const { entry } of frameEntries) {
+      activeCanvasIds.add(entry.id);
+      neededEntries.push(entry);
+    }
+    if (extraCanvasIds) {
+      for (const id of extraCanvasIds) {
+        if (activeCanvasIds.has(id)) continue;
+        const entry = entriesById.get(id);
+        if (!entry) continue;
+        activeCanvasIds.add(id);
+        neededEntries.push(entry);
+      }
+    }
+    lastActiveCanvasIds = activeCanvasIds;
+    for (const entry of neededEntries) {
       if (!rendersById.has(entry.id)) rendersById.set(entry.id, prepareRender(entry));
       const render = rendersById.get(entry.id);
       if (render) {
@@ -1467,12 +1953,16 @@ function createPictureRuntime(input: {
     return active;
   }
 
-  function decodeImages(frame: number, signal: AbortSignal): Promise<unknown> | null {
+  function decodeImages(
+    frame: number,
+    signal: AbortSignal,
+    extraImageIds?: ReadonlySet<string>,
+  ): Promise<unknown> | null {
     if (imageNodes.size === 0) return null;
-    const pending: Promise<ImageBitmap>[] = [];
-    for (const rec of imageNodes.values()) {
-      if (!inFrame(rec.spans, frame)) continue;
-      if (rec.bitmap && rec.bitmap.width > 0) continue;
+    const pending: Promise<void>[] = [];
+    for (const [id, rec] of imageNodes) {
+      if (!inFrame(rec.spans, frame) && !extraImageIds?.has(id)) continue;
+      if ((rec.bitmap && rec.bitmap.width > 0) || (rec.image16 && rec.image16.width > 0)) continue;
       pending.push(waitForFrame(startImageLoad(rec), signal));
     }
     return pending.length ? Promise.all(pending) : null;
@@ -1491,15 +1981,12 @@ function createPictureRuntime(input: {
   function warmDecoder(frame: number, options?: PictureWorkerPresentOptions): void {
     const horizon = Math.max(options?.lookAhead || 0, 60);
     warmUpcomingImages(frame, Math.max(horizon, 90));
-    const limit = frame + horizon + 1;
+    const limit = Math.min(state.frameCount, frame + horizon + 1);
     const upcoming: { readonly entry: WorkerVideoEntry; readonly nextFrame: number }[] = [];
     for (const entry of videos) {
-      if (entry.frames[frame] !== null) continue;
-      for (let future = frame + 1; future < Math.min(limit, entry.frames.length); future++) {
-        if (entry.frames[future] == null) continue;
-        upcoming.push({ entry, nextFrame: future });
-        break;
-      }
+      if (isFrameInUsage(entry.usage, frame)) continue;
+      const next = nextFrameInUsage(entry.usage, frame, limit);
+      if (next !== null) upcoming.push({ entry, nextFrame: next });
     }
     upcoming.sort((a, b) => a.nextFrame - b.nextFrame);
     for (const item of upcoming.slice(0, 3)) {
@@ -1534,7 +2021,6 @@ function createPictureRuntime(input: {
 
   const compositorHostDeps: CompositorHostDeps = {
     getState: () => state,
-    getOutputFrames: () => outputFrames,
     getRgbTransfers: () => rgbTransfers,
     getLutTables: () => lutTables,
     getVideosById: () => videosById,
@@ -1542,8 +2028,6 @@ function createPictureRuntime(input: {
     getImageBitmap,
     getFontCatalogKey,
     waitForFrame,
-    programmeFrameAt,
-    nearestSlot,
     grainFrameAt,
     timeEval,
     readTime,
@@ -1611,18 +2095,26 @@ function createPictureRuntime(input: {
 
   async function prepare(selection?: readonly PictureFrameSpan[], signal?: AbortSignal): Promise<void> {
     const firstFrame = selection?.[0]?.startFrame ?? 0;
+    const hasFrames = selection === undefined || selection.length > 0;
+    const firstFootprint = hasFrames && firstFrame >= 0 && firstFrame < state.frameCount
+      ? collectFrameFootprint(firstFrame, undefined)
+      : EMPTY_FOOTPRINT;
     activate(selection);
+    for (const id of firstFootprint.activeImageIds) {
+      const rec = imageNodes.get(id);
+      if (rec && !rec.started) void startImageLoad(rec);
+    }
     const pendingImages = [...imageNodes.values()]
       .filter(rec => rec.started && rec.bitmap === null && rec.promise !== null)
       .map(rec => waitForFrame(rec.promise!, signal));
     if (pendingImages.length > 0) await Promise.all(pendingImages);
     await ensureFontsReady(signal);
-    if (selection === undefined || selection.length > 0) {
-      const active = activeRenders(firstFrame);
+    if (hasFrames) {
+      const active = activeRenders(firstFrame, firstFootprint.activeCanvasIds);
       await waitForFrame(Promise.all(active.filter(entry => !entry.ready).map(entry => entry.readyPromise)), signal);
       checkActiveEntries(active);
     }
-    try { getCompositor().precompileShaders?.(); } catch {}
+    await getCurrentCompositor()?.precompileShaders?.();
     checkVisual();
   }
 
@@ -1635,7 +2127,8 @@ function createPictureRuntime(input: {
     assertFrame(frame);
     if (fontsDirty) await ensureFontsReady(signal);
     signal.throwIfAborted();
-    const activeEntries = activeRenders(frame);
+    const footprint = collectFrameFootprint(frame, options);
+    const activeEntries = activeRenders(frame, footprint.activeCanvasIds);
     checkActiveEntries(activeEntries);
     const pendingCanvas = activeEntries.filter(entry => !entry.ready);
     if (playing && pendingCanvas.length > 0) {
@@ -1652,35 +2145,31 @@ function createPictureRuntime(input: {
         ? { motionBlurSamplesCap: PICTURE_MOTION_BLUR_SAMPLES.draft, ...(playing ? { holdOnProvisional: true } : {}) }
         : playing ? { holdOnProvisional: true } : null;
     try {
-      if (nodeOverrides && interactiveFrame?.frame === frame && interactiveFrame.comp === comp) {
+      if (nodeOverrides?.length && interactiveFrame?.frame === frame && interactiveFrame.comp === comp) {
         signal.throwIfAborted();
-        const result = await comp.renderFrame(frame, signal, density, framePolicy, true);
-        if (!nodeOverrides.length) releaseInteractiveFrame();
-        return result;
+        return await comp.renderFrame(frame, signal, density, framePolicy, true);
       }
       releaseInteractiveFrame();
       const prepared: AcquiredVideoSample[] = [];
       try {
-        const imgWait = decodeImages(frame, signal);
+        const imgWait = decodeImages(frame, signal, footprint.activeImageIds);
         const tasks: Promise<unknown>[] = [];
         if (imgWait) tasks.push(imgWait);
-        const urlCounts = countActiveVideoUrls(frame, options);
+        const queriesBySource = footprint.videosBySource;
+        const urlCounts = countActiveVideoUrls(queriesBySource, options);
         const decodeMode: WebCodecsDecodeMode = playing ? "sequential" : "scrub";
         const isInteractiveOverride = Boolean(nodeOverrides?.length);
         for (const entry of videos) {
-          if (!entry.temporalSpecs && entry.frames[frame] == null) {
-            entry.currentFrameSource = null;
-            entry.currentSecondarySource = null;
-            entry.currentGpuCacheKey = null;
-            entry.currentSecondaryGpuCacheKey = null;
-            entry.currentBlendAlpha = 0;
-            entry.frameSources = null;
+          const qList = queriesBySource.get(entry.id);
+          if (!qList || qList.length === 0) {
+            entry.currentFrameSubframeVarying = false;
+            entry.resolvedSlots = null;
             continue;
           }
           const rendition = effectiveVideoRendition(entry, options);
           const sharedUrlCount = rendition.url ? (urlCounts.get(rendition.url) ?? 1) : 1;
           tasks.push((async () => {
-            const list = await readVideoEntryForFrame(entry, frame, decodeMode, options, signal, {
+            const list = await prepareVideoSourceForQueries(entry, qList, frame, decodeMode, options, signal, {
               allowL2Read: true,
               allowL2Bake: true,
               isInteractiveOverride,
@@ -1695,7 +2184,7 @@ function createPictureRuntime(input: {
           const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
           if (failed) throw failed.reason;
         }
-        applyVideoBatch(prepared, frame);
+        applyVideoBatch(prepared);
         if (!playing && pendingCanvas.length > 0) {
           await waitForFrame(Promise.all(pendingCanvas.map(entry => entry.readyPromise)), signal);
           signal.throwIfAborted();
@@ -1731,7 +2220,7 @@ function createPictureRuntime(input: {
   let installedRevision = 0;
   let activeCaptureCount = 0;
 
-  function applyProgramUpdate(update: PictureProgramUpdate, nextBaseUrl?: string): { readonly revision: number } {
+  function applyProgramUpdate(update: PictureProgramUpdate, nextBaseUrl?: string): number {
     if (update.baseRevision !== installedRevision || !Number.isSafeInteger(update.revision) || update.revision <= installedRevision) {
       throw new Error("Picture Program update base does not match installed revision " + installedRevision + ".");
     }
@@ -1756,6 +2245,8 @@ function createPictureRuntime(input: {
     const typedTransfers = transfers as unknown as PictureProgramState["document"]["transfers"];
     const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
     const fontsChanged = update.document.fonts !== undefined && !same(state.document.fonts, update.document.fonts);
+    const transfersChanged = update.transfers.changes.length > 0
+      || update.transfers.length !== state.document.transfers.length;
 
     if (
       Object.keys(update.state).length === 0
@@ -1766,14 +2257,20 @@ function createPictureRuntime(input: {
     ) {
       state = { ...state, document: { ...state.document, ...update.document, spans: nodeSpans, transfers: typedTransfers } };
       rgbTransfers = state.document.transfers;
-      if (update.document.lutTables !== undefined) {
+      if (update.document.lutTables !== undefined || transfersChanged) {
         gpuDevice.getCurrentCompositor()?.clearTables();
+      }
+      if (update.document.lutTables !== undefined) {
         lutTables = structuredClone(state.document.lutTables) as LutTableEntry[];
       }
-      if (update.document.compositor !== undefined) refreshVideoTemporalSpecs();
       syncImageNodes();
-      installedRevision = update.revision;
-      return { revision: installedRevision };
+      if (update.document.compositor !== undefined) {
+        gpuDevice.getCurrentCompositor()?.pruneLive(
+          new Set(Object.keys(state.document.compositor.nodes)),
+          new Set(videos.map(entry => entry.id)),
+        );
+      }
+      return update.revision;
     }
 
     const next: PictureProgramState = {
@@ -1822,33 +2319,37 @@ function createPictureRuntime(input: {
     const liveSetups = new Set(setups);
     for (const script of [...setupFactories.keys()]) if (!liveSetups.has(script)) setupFactories.delete(script);
     for (const script of [...prepareFactories.keys()]) if (!liveSetups.has(script)) prepareFactories.delete(script);
-    outputFrames = state.document.outputFrames;
-    sampleIndices = outputFrames === null
-      ? null
-      : new Map(outputFrames.map((frame, index) => [frame, index]));
     sourcePlans = state.sources;
     rgbTransfers = state.document.transfers;
-    if (update.document.lutTables !== undefined) {
+    if (update.document.lutTables !== undefined || transfersChanged) {
       gpuDevice.getCurrentCompositor()?.clearTables();
+    }
+    if (update.document.lutTables !== undefined) {
       lutTables = structuredClone(state.document.lutTables) as LutTableEntry[];
     }
+    const replacedUrls: string[] = [];
     videos = sourcePlans.map(plan => {
       const old = oldVideos.get(plan.id);
       if (old) {
         oldVideos.delete(plan.id);
-        return Object.assign(old, plan, {
-          activeInterpretation: plan.interpretation,
-          activePackedAlpha: plan.packedAlpha,
-        });
+        if (old.url !== plan.url || old.streamIndex !== plan.streamIndex) {
+          videoPool.releaseStream(old.id);
+          if (old.url && old.url !== plan.url) replacedUrls.push(resolveRuntimeUrl(old.url));
+        }
       }
       return createVideo(plan);
     });
     videosById = new Map(videos.map(entry => [entry.id, entry]));
-    refreshVideoTemporalSpecs();
     const liveVideoUrls = new Set(videos.map(entry => entry.url ? resolveRuntimeUrl(entry.url) : "").filter(Boolean));
     for (const entry of oldVideos.values()) {
       videoPool.releaseStream(entry.id);
       const resolved = entry.url ? resolveRuntimeUrl(entry.url) : "";
+      if (resolved && !liveVideoUrls.has(resolved)) {
+        videoPool.releaseUrl(resolved);
+        getCurrentCompositor()?.releaseCachedVideoFramesForUrl(resolved);
+      }
+    }
+    for (const resolved of replacedUrls) {
       if (resolved && !liveVideoUrls.has(resolved)) {
         videoPool.releaseUrl(resolved);
         getCurrentCompositor()?.releaseCachedVideoFramesForUrl(resolved);
@@ -1860,33 +2361,59 @@ function createPictureRuntime(input: {
     }
     const didFontsChange = syncFonts() || fontsChanged;
     syncImageNodes();
+    entriesById = new Map(entries.map(entry => [entry.id, entry]));
     renderEntries = entries.map(entry => ({ entry, spans: spansById(entry.id) }));
     renderAt = indexFrameWork(renderEntries);
     if (didFontsChange) gpuDevice.getCurrentCompositor()?.invalidateAllLeaves();
     else for (const id of resetEntries) gpuDevice.getCurrentCompositor()?.invalidateLeaf(id);
     gpuDevice.getCurrentCompositor()?.pruneLive(liveCompIds, new Set(videos.map(entry => entry.id)));
     if (canvasResized) gpuDevice.getCurrentCompositor()?.clearSurfacePool?.();
-    gpuDevice.getCurrentCompositor()?.precompileShaders?.();
-    installedRevision = update.revision;
-    return { revision: installedRevision };
+    return update.revision;
+  }
+
+  async function updateProgram(update: PictureProgramUpdate, nextBaseUrl?: string): Promise<{ readonly revision: number }> {
+    const prevState = state;
+    const prevBaseUrl = baseUrl;
+    const prevRevision = installedRevision;
+    const prevLutTables = lutTables;
+    const nextRevision = applyProgramUpdate(update, nextBaseUrl);
+    try {
+      await (gpuDevice.getCurrentCompositor()?.precompileShaders?.() ?? Promise.resolve());
+      installedRevision = nextRevision;
+      return { revision: installedRevision };
+    } catch (error) {
+      state = prevState;
+      baseUrl = prevBaseUrl;
+      installedRevision = prevRevision;
+      entries = state.document.entries;
+      setups = state.document.setups;
+      timeMaps = state.document.timeMaps;
+      sourcePlans = state.sources;
+      rgbTransfers = state.document.transfers;
+      lutTables = prevLutTables;
+      videos = sourcePlans.map(plan => createVideo(plan));
+      videosById = new Map(videos.map(entry => [entry.id, entry]));
+      syncFonts();
+      syncImageNodes();
+      entriesById = new Map(entries.map(entry => [entry.id, entry]));
+      renderEntries = entries.map(entry => ({ entry, spans: spansById(entry.id) }));
+      renderAt = indexFrameWork(renderEntries);
+      gpuDevice.getCurrentCompositor()?.clearTables();
+      gpuDevice.getCurrentCompositor()?.pruneLive(
+        new Set(Object.keys(state.document.compositor.nodes)),
+        new Set(videos.map(entry => entry.id)),
+      );
+      throw error;
+    }
   }
 
   function releaseVideoBatch(batch: { readonly values: readonly AcquiredVideoSample[] } | undefined): void {
     if (!batch) return;
     for (const value of batch.values) {
-      if (value && value.release) {
-        if (
-          (value.source !== null && value.entry.currentFrameSource === value.source)
-          || (value.gpuCacheKey !== null && value.entry.currentGpuCacheKey === value.gpuCacheKey)
-        ) {
-          value.entry.currentFrameSource = null;
-          value.entry.currentSecondarySource = null;
-          value.entry.currentGpuCacheKey = null;
-          value.entry.currentSecondaryGpuCacheKey = null;
-          value.entry.currentBlendAlpha = 0;
-        }
-        if (value.entry.frameSources && value.entry.frameSources.get(value.sampleFrame) === value) {
-          value.entry.frameSources.delete(value.sampleFrame);
+      if (value) {
+        const subKey = videoSlotKey(value.slot.progFrameKey, value.slot.outputLinear, value.slot.shutterHostKey);
+        if (value.entry.resolvedSlots && value.entry.resolvedSlots.get(subKey) === value.slot) {
+          value.entry.resolvedSlots.delete(subKey);
         }
         try { value.release(); } catch {}
       }
@@ -1905,14 +2432,22 @@ function createPictureRuntime(input: {
     frame: number,
     signal: AbortSignal,
     allowL2Bake: boolean,
+    precomputedQueriesBySource?: ReadonlyMap<string, readonly VideoTemporalQuery[]>,
   ): Promise<{ readonly values: AcquiredVideoSample[] }> {
     if (videos.length === 0) return Promise.resolve({ values: [] });
     const mode: WebCodecsDecodeMode = captureSequentialMode ? "sequential" : "scrub";
-    const urlCounts = countActiveVideoUrls(frame, undefined);
-    return Promise.allSettled(videos.map(entry => {
+    const queriesBySource = precomputedQueriesBySource ?? collectFrameFootprint(frame, undefined).videosBySource;
+    const urlCounts = countActiveVideoUrls(queriesBySource, undefined);
+    const activeSources: { readonly entry: WorkerVideoEntry; readonly queries: readonly VideoTemporalQuery[] }[] = [];
+    for (const entry of videos) {
+      const qList = queriesBySource.get(entry.id);
+      if (qList && qList.length > 0) activeSources.push({ entry, queries: qList });
+    }
+    if (activeSources.length === 0) return Promise.resolve({ values: [] });
+    return Promise.allSettled(activeSources.map(({ entry, queries }) => {
       const rendition = effectiveVideoRendition(entry, undefined);
       const sharedUrlCount = rendition.url ? (urlCounts.get(rendition.url) ?? 1) : 1;
-      return readVideoEntryForFrame(entry, frame, mode, undefined, signal, {
+      return prepareVideoSourceForQueries(entry, queries, frame, mode, undefined, signal, {
         allowL2Read: true,
         allowL2Bake,
         isInteractiveOverride: false,
@@ -1960,11 +2495,12 @@ function createPictureRuntime(input: {
 
   async function prepareFrameForCapture(frame: number, signal: AbortSignal): Promise<{ readonly release: () => void }> {
     signal.throwIfAborted();
-    const preImg = decodeImages(frame, signal);
+    const footprint = collectFrameFootprint(frame, undefined);
+    const preImg = decodeImages(frame, signal, footprint.activeImageIds);
     if (preImg) await waitForFrame(preImg, signal);
     if (fontsDirty) await ensureFontsReady(signal);
     signal.throwIfAborted();
-    const activeEntries = activeRenders(frame);
+    const activeEntries = activeRenders(frame, footprint.activeCanvasIds);
     checkActiveEntries(activeEntries);
     const pendingCanvas = activeEntries.filter(entry => !entry.ready);
     if (pendingCanvas.length > 0) await waitForFrame(Promise.all(pendingCanvas.map(entry => entry.readyPromise)), signal);
@@ -1979,17 +2515,16 @@ function createPictureRuntime(input: {
       videoPromise = waitForFrame(hit.promise, signal);
     } else {
       if (prefetchedCapture) clearCapturePrefetch();
-      videoPromise = decodeVideosBatch(frame, signal, true);
+      videoPromise = decodeVideosBatch(frame, signal, true, footprint.videosBySource);
     }
     const batch = await videoPromise;
     const releaseAll = (): void => releaseVideoBatch(batch);
     try {
       signal.throwIfAborted();
       if (fromPrefetch && batch.values.length > 0) {
-        const mode: WebCodecsDecodeMode = captureSequentialMode ? "sequential" : "scrub";
-        promoteBatchToL2(batch.values, mode, countActiveVideoUrls(frame, undefined));
+        promoteBatchToL2(batch.values);
       }
-      applyVideoBatch(batch.values, frame);
+      applyVideoBatch(batch.values);
       if (fontsDirty) await ensureFontsReady(signal);
       signal.throwIfAborted();
       checkVisual();
@@ -2005,7 +2540,7 @@ function createPictureRuntime(input: {
     signal: AbortSignal,
     density: number,
     presentToScreen: boolean | undefined,
-    packOutput: { readonly alpha: "opaque" | "straight"; readonly background?: string; readonly readbackSlot: 0 | 1 } | null = null,
+    packOutput: { readonly alpha: "opaque" | "straight"; readonly bitDepth: 8 | 16; readonly background?: string; readonly readbackSlot: 0 | 1 } | null = null,
     allowRecover = true,
   ): Promise<void> {
     gpuDevice.setMode("headless");
@@ -2046,7 +2581,7 @@ function createPictureRuntime(input: {
         prepared.release();
       }
     },
-    async renderFrameToPackSlot(frame, slot, alpha, background, allowRecover, signal, nextPrefetchFrame) {
+    async renderFrameToPackSlot(frame, slot, alpha, bitDepth, background, allowRecover, signal, nextPrefetchFrame) {
       const decodeStart = performance.now();
       const prepared = await prepareFrameForCapture(frame, signal);
       const decodeMs = performance.now() - decodeStart;
@@ -2060,6 +2595,7 @@ function createPictureRuntime(input: {
           false,
           {
             alpha,
+            bitDepth,
             ...(background !== undefined ? { background } : {}),
             readbackSlot: slot,
           },
@@ -2088,6 +2624,7 @@ function createPictureRuntime(input: {
       return waitIfBackgroundPaused(signal);
     },
     preferSoftware: isSoftwareGpu,
+    getFrameRate: () => state.frameRate,
     getStaticSignature(frame) {
       try { return getCompositor().staticSignatureAt(frame); } catch { return null; }
     },
@@ -2127,7 +2664,7 @@ function createPictureRuntime(input: {
         signal,
         1,
         false,
-        { alpha, ...(background !== undefined ? { background } : {}), readbackSlot: 0 },
+        { alpha, bitDepth: 8, ...(background !== undefined ? { background } : {}), readbackSlot: 0 },
         true,
       );
       const { width, height } = state.canvas;
@@ -2136,6 +2673,7 @@ function createPictureRuntime(input: {
         captureRgbaScratch = new Uint8Array(needed);
       }
       await getCompositor().readPackedSlot(0, captureRgbaScratch, signal);
+      await getCompositor().waitSubmittedWorkDone?.();
       signal.throwIfAborted();
       const blob = await visualExporter.encodeRgbaBufferToBlob(captureRgbaScratch, width, height, format, quality);
       signal.throwIfAborted();
@@ -2251,7 +2789,8 @@ function createPictureRuntime(input: {
     get revision() { return installedRevision; },
     get supportsSegmentDecode() { return videoPool.supported; },
     prepare,
-    update: applyProgramUpdate,
+    update: updateProgram,
+    precompileShaders: () => gpuDevice.getCurrentCompositor()?.precompileShaders?.() ?? Promise.resolve(),
     getGpuInfo: () => gpuDevice.getCurrentCompositor()?.getGpuInfo() ?? null,
     async ensureGpuReady(signal?: AbortSignal) {
       gpuDevice.setMode("headless");
@@ -2365,11 +2904,20 @@ function postWorkerMessage(message: PictureWorkerRpcMessage, transfer?: Transfer
 
 function serializeError(error: unknown): { readonly message: string; readonly name?: string; readonly code?: string } {
   if (error instanceof Error) {
-    const code = (error as { readonly code?: unknown }).code;
+    let resolvedCode: string | undefined;
+    let current: unknown = error;
+    for (let depth = 0; depth < 8 && current !== null && typeof current === "object"; depth += 1) {
+      const candidate = (current as { readonly code?: unknown }).code;
+      if (typeof candidate === "string" && candidate.length > 0) {
+        resolvedCode = candidate;
+        break;
+      }
+      current = (current as { readonly cause?: unknown }).cause;
+    }
     return {
       message: error.message || String(error),
       ...(error.name ? { name: error.name } : {}),
-      ...(typeof code === "string" ? { code } : {}),
+      ...(resolvedCode !== undefined ? { code: resolvedCode } : {}),
     };
   }
   return { message: String(error) };
@@ -2454,7 +3002,7 @@ workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcReq
           postWorkerMessage({ kind: "result", id: req.id, value: true });
           return;
         case "update": {
-          const updated = runtime.update(req.update, req.baseUrl);
+          const updated = await runtime.update(req.update, req.baseUrl);
           postWorkerMessage({
             kind: "result",
             id: req.id,

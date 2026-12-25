@@ -1,4 +1,4 @@
-import type { NleCanvas, NlePictureColorSpace } from "@hypit/nle";
+import type { NleCanvas, NlePictureColorSpace, NlePictureDisplayTransform } from "@hypit/nle";
 import type { TemporalRate } from "@hypit/temporal/algebra";
 import { ArrowLeftRight, Link2, Unlink2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -215,16 +215,18 @@ export function CanvasSizeFields({
   </>;
 }
 
-export function TimelineSettings({ name, canvas, colorSpace, endFrame, editRate, disabled, onName, onCanvas, onColorSpace, onEditRate }: {
+export function TimelineSettings({ name, canvas, colorSpace, displayTransform, endFrame, editRate, disabled, onName, onCanvas, onColorSpace, onDisplayTransform, onEditRate }: {
   readonly name: string;
   readonly canvas: NleCanvas;
   readonly colorSpace: NlePictureColorSpace;
+  readonly displayTransform: NlePictureDisplayTransform;
   readonly disabled: boolean;
   readonly endFrame: number;
   readonly editRate: TemporalRate;
   readonly onName: (name: string) => void;
   readonly onCanvas: (canvas: NleCanvas) => Promise<void> | undefined;
   readonly onColorSpace: (colorSpace: NlePictureColorSpace) => void;
+  readonly onDisplayTransform: (displayTransform: NlePictureDisplayTransform) => void;
   readonly onEditRate: (rate: TemporalRate) => void;
 }) {
   const t = useNleT();
@@ -249,6 +251,25 @@ export function TimelineSettings({ name, canvas, colorSpace, endFrame, editRate,
           }}
         />
       </Row>
+      {colorSpace === "linear-srgb" && (
+        <Row label={t("settings.displayTransform")}>
+          <SelectField
+            label={t("settings.displayTransform")}
+            value={displayTransform}
+            disabled={disabled}
+            options={[
+              { value: "standard", label: t("settings.displayTransform.standard") },
+              { value: "filmic", label: t("settings.displayTransform.filmic") },
+              { value: "agx", label: t("settings.displayTransform.agx") },
+            ]}
+            onChange={value => {
+              if ((value === "standard" || value === "filmic" || value === "agx") && value !== displayTransform) {
+                onDisplayTransform(value);
+              }
+            }}
+          />
+        </Row>
+      )}
       <Row label={t("settings.duration")}><output>{timecode(endFrame, fps)}</output></Row>
     </Section>
     <Section title={t("settings.document")}>

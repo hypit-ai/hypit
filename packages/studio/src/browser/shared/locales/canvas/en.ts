@@ -199,7 +199,7 @@ export const canvasEn = {
   "library.renameMedia": "Rename media",
   "library.deleteFolder": "Delete folder",
   "library.deleteMedia": "Delete media",
-  "library.deleteFolderConfirm": "Deleting \"{name}\" moves its media and subfolders up one level.",
+  "library.deleteFolderConfirm": "Deleting \"{name}\" permanently removes this folder and all unreferenced files inside it.",
   "library.deleteMediaConfirm": "Remove \"{name}\" from Project Media? Media files and attachments remain intact.",
 
   // Media player & lightbox controls

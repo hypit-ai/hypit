@@ -20,6 +20,9 @@ import {
   exactTemporalRational,
   exactTemporalZero,
   isAffineTemporalMapPiece,
+  multiplyRational,
+  rational,
+  rationalToNumber,
   subtractExactTemporalValues,
   type ExactTemporalValue,
   type TemporalRate,
@@ -283,7 +286,7 @@ const inspectorMessages = {
     "motionBlur": "运动模糊", "motionBlur.shutterAngle": "快门角度", "motionBlur.anchor": "快门对齐",
     "motionBlur.anchor.centered": "居中", "motionBlur.anchor.trailing": "拖尾", "motionBlur.anchor.leading": "前导",
     "audio": "声音", "audio.gain": "音量", "audio.pan": "声像", "audio.stream": "音轨流", "audio.stream.default": "默认", "audio.stream.track": "音轨",
-    "timing": "时间", "timing.posterize": "抽帧率", "timing.posterize.off": "关闭", "timing.reconstruction": "帧重建", "timing.reconstruction.default": "默认", "timing.reconstruction.frameBlend": "帧混合",
+    "timing": "时间", "timing.posterize": "抽帧率", "timing.posterize.off": "关闭", "timing.reconstruction": "帧重建", "timing.reconstruction.default": "默认", "timing.reconstruction.frameBlend": "帧混合", "timing.reconstruction.opticalFlow": "光流补帧",
     "scaleZ": "缩放 Z", "position": "位置", "scale": "缩放", "rotationXY": "3D 旋转", "anchor": "锚点", "camera": "镜头参数", "camera.targeting": "朝向模式", "camera.targeting.free": "自由朝向", "camera.targeting.lookAt": "目标注视",
     "camera.target": "目标", "camera.targetX": "目标 X", "camera.targetY": "目标 Y", "camera.targetZ": "目标 Z", "camera.roll": "滚转", "camera.fov": "视场角", "camera.near": "近裁面", "camera.far": "远裁面",
     "rig": "变换节点",
@@ -303,7 +306,7 @@ const inspectorMessages = {
     "motionBlur": "動態模糊", "motionBlur.shutterAngle": "快門角度", "motionBlur.anchor": "快門對齊",
     "motionBlur.anchor.centered": "置中", "motionBlur.anchor.trailing": "拖尾", "motionBlur.anchor.leading": "前導",
     "audio": "聲音", "audio.gain": "音量", "audio.pan": "聲像", "audio.stream": "音訊流", "audio.stream.default": "預設", "audio.stream.track": "音軌",
-    "timing": "時間", "timing.posterize": "抽幀率", "timing.posterize.off": "關閉", "timing.reconstruction": "幀重建", "timing.reconstruction.default": "預設", "timing.reconstruction.frameBlend": "幀混合",
+    "timing": "時間", "timing.posterize": "抽幀率", "timing.posterize.off": "關閉", "timing.reconstruction": "幀重建", "timing.reconstruction.default": "預設", "timing.reconstruction.frameBlend": "幀混合", "timing.reconstruction.opticalFlow": "光流補幀",
     "scaleZ": "縮放 Z", "position": "位置", "scale": "縮放", "rotationXY": "3D 旋轉", "anchor": "錨點", "camera": "鏡頭參數", "camera.targeting": "朝向模式", "camera.targeting.free": "自由朝向", "camera.targeting.lookAt": "目標注視",
     "camera.target": "目標", "camera.targetX": "目標 X", "camera.targetY": "目標 Y", "camera.targetZ": "目標 Z", "camera.roll": "滾轉", "camera.fov": "視場角", "camera.near": "近裁面", "camera.far": "遠裁面",
     "rig": "變換節點",
@@ -324,7 +327,7 @@ const inspectorMessages = {
     "motionBlur": "Motion blur", "motionBlur.shutterAngle": "Shutter angle", "motionBlur.anchor": "Shutter alignment",
     "motionBlur.anchor.centered": "Centered", "motionBlur.anchor.trailing": "Trailing", "motionBlur.anchor.leading": "Leading",
     "audio": "Sound", "audio.gain": "Volume", "audio.pan": "Pan", "audio.stream": "Audio stream", "audio.stream.default": "Default", "audio.stream.track": "Track",
-    "timing": "Timing", "timing.posterize": "Posterize rate", "timing.posterize.off": "Off", "timing.reconstruction": "Frame blending", "timing.reconstruction.default": "Default", "timing.reconstruction.frameBlend": "Frame blend",
+    "timing": "Timing", "timing.posterize": "Posterize rate", "timing.posterize.off": "Off", "timing.reconstruction": "Frame blending", "timing.reconstruction.default": "Default", "timing.reconstruction.frameBlend": "Frame blend", "timing.reconstruction.opticalFlow": "Optical flow",
     "scaleZ": "Scale Z", "position": "Position", "scale": "Scale", "rotationXY": "3D rotation", "anchor": "Anchor", "camera": "Camera shot", "camera.targeting": "Targeting", "camera.targeting.free": "Free rotation", "camera.targeting.lookAt": "Look at target",
     "camera.target": "Target", "camera.targetX": "Target X", "camera.targetY": "Target Y", "camera.targetZ": "Target Z", "camera.roll": "Roll", "camera.fov": "Field of view", "camera.near": "Near clip", "camera.far": "Far clip",
     "rig": "Rig transform",
@@ -345,7 +348,7 @@ const inspectorMessages = {
     "motionBlur": "モーションブラー", "motionBlur.shutterAngle": "シャッター角度", "motionBlur.anchor": "シャッター基準",
     "motionBlur.anchor.centered": "中央", "motionBlur.anchor.trailing": "後方", "motionBlur.anchor.leading": "前方",
     "audio": "サウンド", "audio.gain": "音量", "audio.pan": "パン", "audio.stream": "音声ストリーム", "audio.stream.default": "デフォルト", "audio.stream.track": "トラック",
-    "timing": "タイミング", "timing.posterize": "ポスタライズ", "timing.posterize.off": "オフ", "timing.reconstruction": "フレーム補間", "timing.reconstruction.default": "デフォルト", "timing.reconstruction.frameBlend": "フレームブレンド",
+    "timing": "タイミング", "timing.posterize": "ポスタライズ", "timing.posterize.off": "オフ", "timing.reconstruction": "フレーム補間", "timing.reconstruction.default": "デフォルト", "timing.reconstruction.frameBlend": "フレームブレンド", "timing.reconstruction.opticalFlow": "オプティカルフロー",
     "scaleZ": "スケール Z", "position": "位置", "scale": "スケール", "rotationXY": "3D 回転", "anchor": "アンカー", "camera": "カメラショット", "camera.targeting": "向きモード", "camera.targeting.free": "自由回転", "camera.targeting.lookAt": "ターゲット注視",
     "camera.target": "ターゲット", "camera.targetX": "ターゲット X", "camera.targetY": "ターゲット Y", "camera.targetZ": "ターゲット Z", "camera.roll": "ロール", "camera.fov": "視野角", "camera.near": "ニアクリップ", "camera.far": "ファークリップ",
     "rig": "リグ変形",
@@ -366,7 +369,7 @@ const inspectorMessages = {
     "motionBlur": "모션 블러", "motionBlur.shutterAngle": "셔터 각도", "motionBlur.anchor": "셔터 기준",
     "motionBlur.anchor.centered": "중앙", "motionBlur.anchor.trailing": "뒤쪽", "motionBlur.anchor.leading": "앞쪽",
     "audio": "사운드", "audio.gain": "볼륨", "audio.pan": "팬", "audio.stream": "오디오 스트림", "audio.stream.default": "기본값", "audio.stream.track": "트랙",
-    "timing": "타이밍", "timing.posterize": "포스터라이즈", "timing.posterize.off": "끄기", "timing.reconstruction": "프레임 보간", "timing.reconstruction.default": "기본값", "timing.reconstruction.frameBlend": "프레임 블렌드",
+    "timing": "타이밍", "timing.posterize": "포스터라이즈", "timing.posterize.off": "끄기", "timing.reconstruction": "프레임 보간", "timing.reconstruction.default": "기본값", "timing.reconstruction.frameBlend": "프레임 블렌드", "timing.reconstruction.opticalFlow": "옵티컬 플로우",
     "scaleZ": "크기 Z", "position": "위치", "scale": "크기", "rotationXY": "3D 회전", "anchor": "앵커", "camera": "카메라 샷", "camera.targeting": "조준 모드", "camera.targeting.free": "자유 회전", "camera.targeting.lookAt": "대상 주시",
     "camera.target": "대상", "camera.targetX": "대상 X", "camera.targetY": "대상 Y", "camera.targetZ": "대상 Z", "camera.roll": "롤", "camera.fov": "시야각", "camera.near": "근거리 클립", "camera.far": "원거리 클립",
     "rig": "리그 변환",
@@ -387,7 +390,7 @@ const inspectorMessages = {
     "motionBlur": "Desenfoque de movimiento", "motionBlur.shutterAngle": "Ángulo de obturación", "motionBlur.anchor": "Alineación del obturador",
     "motionBlur.anchor.centered": "Centrado", "motionBlur.anchor.trailing": "Estela", "motionBlur.anchor.leading": "Adelanto",
     "audio": "Sonido", "audio.gain": "Volumen", "audio.pan": "Balance", "audio.stream": "Pista de audio", "audio.stream.default": "Predeterminado", "audio.stream.track": "Pista",
-    "timing": "Tiempo", "timing.posterize": "Posterizar", "timing.posterize.off": "Desactivado", "timing.reconstruction": "Mezcla de fotogramas", "timing.reconstruction.default": "Predeterminado", "timing.reconstruction.frameBlend": "Mezcla de fotogramas",
+    "timing": "Tiempo", "timing.posterize": "Posterizar", "timing.posterize.off": "Desactivado", "timing.reconstruction": "Mezcla de fotogramas", "timing.reconstruction.default": "Predeterminado", "timing.reconstruction.frameBlend": "Mezcla de fotogramas", "timing.reconstruction.opticalFlow": "Flujo óptico",
     "scaleZ": "Escala Z", "position": "Posición", "scale": "Escala", "rotationXY": "Rotación 3D", "anchor": "Ancla", "camera": "Toma de cámara", "camera.targeting": "Enfoque", "camera.targeting.free": "Rotación libre", "camera.targeting.lookAt": "Mirar al objetivo",
     "camera.target": "Objetivo", "camera.targetX": "Objetivo X", "camera.targetY": "Objetivo Y", "camera.targetZ": "Objetivo Z", "camera.roll": "Alabeo", "camera.fov": "Campo de visión", "camera.near": "Plano cercano", "camera.far": "Plano lejano",
     "rig": "Transformación de rig",
@@ -408,7 +411,7 @@ const inspectorMessages = {
     "motionBlur": "Flou de mouvement", "motionBlur.shutterAngle": "Angle d’obturateur", "motionBlur.anchor": "Alignement d’obturateur",
     "motionBlur.anchor.centered": "Centré", "motionBlur.anchor.trailing": "Traînée", "motionBlur.anchor.leading": "Avant",
     "audio": "Son", "audio.gain": "Volume", "audio.pan": "Panoramique", "audio.stream": "Flux audio", "audio.stream.default": "Par défaut", "audio.stream.track": "Piste",
-    "timing": "Temps", "timing.posterize": "Postériser", "timing.posterize.off": "Désactivé", "timing.reconstruction": "Fusion d’images", "timing.reconstruction.default": "Par défaut", "timing.reconstruction.frameBlend": "Fusion d’images",
+    "timing": "Temps", "timing.posterize": "Postériser", "timing.posterize.off": "Désactivé", "timing.reconstruction": "Fusion d’images", "timing.reconstruction.default": "Par défaut", "timing.reconstruction.frameBlend": "Fusion d’images", "timing.reconstruction.opticalFlow": "Flux optique",
     "scaleZ": "Échelle Z", "position": "Position", "scale": "Échelle", "rotationXY": "Rotation 3D", "anchor": "Ancrage", "camera": "Plan caméra", "camera.targeting": "Ciblage", "camera.targeting.free": "Rotation libre", "camera.targeting.lookAt": "Viser la cible",
     "camera.target": "Cible", "camera.targetX": "Cible X", "camera.targetY": "Cible Y", "camera.targetZ": "Cible Z", "camera.roll": "Roulis", "camera.fov": "Champ de vision", "camera.near": "Plan proche", "camera.far": "Plan lointain",
     "rig": "Transformation du rig",
@@ -429,7 +432,7 @@ const inspectorMessages = {
     "motionBlur": "Bewegungsunschärfe", "motionBlur.shutterAngle": "Verschlusswinkel", "motionBlur.anchor": "Verschlussausrichtung",
     "motionBlur.anchor.centered": "Zentriert", "motionBlur.anchor.trailing": "Nachlauf", "motionBlur.anchor.leading": "Vorlauf",
     "audio": "Ton", "audio.gain": "Lautstärke", "audio.pan": "Panorama", "audio.stream": "Audiostream", "audio.stream.default": "Standard", "audio.stream.track": "Spur",
-    "timing": "Timing", "timing.posterize": "Posterisieren", "timing.posterize.off": "Aus", "timing.reconstruction": "Frame-Blending", "timing.reconstruction.default": "Standard", "timing.reconstruction.frameBlend": "Frame-Blending",
+    "timing": "Timing", "timing.posterize": "Posterisieren", "timing.posterize.off": "Aus", "timing.reconstruction": "Frame-Blending", "timing.reconstruction.default": "Standard", "timing.reconstruction.frameBlend": "Frame-Blending", "timing.reconstruction.opticalFlow": "Optischer Fluss",
     "scaleZ": "Skalierung Z", "position": "Position", "scale": "Skalierung", "rotationXY": "3D-Drehung", "anchor": "Anker", "camera": "Kamera-Shot", "camera.targeting": "Ausrichtung", "camera.targeting.free": "Freie Drehung", "camera.targeting.lookAt": "Ziel verfolgen",
     "camera.target": "Ziel", "camera.targetX": "Ziel X", "camera.targetY": "Ziel Y", "camera.targetZ": "Ziel Z", "camera.roll": "Rollen", "camera.fov": "Sichtfeld", "camera.near": "Nah-Clip", "camera.far": "Fern-Clip",
     "rig": "Rig-Transformation",
@@ -450,7 +453,7 @@ const inspectorMessages = {
     "motionBlur": "Desfoque de movimento", "motionBlur.shutterAngle": "Ângulo do obturador", "motionBlur.anchor": "Alinhamento do obturador",
     "motionBlur.anchor.centered": "Centralizado", "motionBlur.anchor.trailing": "Rastro", "motionBlur.anchor.leading": "Adiantado",
     "audio": "Som", "audio.gain": "Volume", "audio.pan": "Balanço", "audio.stream": "Faixa de áudio", "audio.stream.default": "Padrão", "audio.stream.track": "Faixa",
-    "timing": "Tempo", "timing.posterize": "Posterizar", "timing.posterize.off": "Desativado", "timing.reconstruction": "Mesclagem de quadros", "timing.reconstruction.default": "Padrão", "timing.reconstruction.frameBlend": "Mesclagem de quadros",
+    "timing": "Tempo", "timing.posterize": "Posterizar", "timing.posterize.off": "Desativado", "timing.reconstruction": "Mesclagem de quadros", "timing.reconstruction.default": "Padrão", "timing.reconstruction.frameBlend": "Mesclagem de quadros", "timing.reconstruction.opticalFlow": "Fluxo óptico",
     "scaleZ": "Escala Z", "position": "Posição", "scale": "Escala", "rotationXY": "Rotação 3D", "anchor": "Âncora", "camera": "Plano de câmera", "camera.targeting": "Alvo", "camera.targeting.free": "Rotação livre", "camera.targeting.lookAt": "Mirar alvo",
     "camera.target": "Alvo", "camera.targetX": "Alvo X", "camera.targetY": "Alvo Y", "camera.targetZ": "Alvo Z", "camera.roll": "Inclinação", "camera.fov": "Campo de visão", "camera.near": "Plano próximo", "camera.far": "Plano distante",
     "rig": "Transformação do rig",
@@ -956,8 +959,7 @@ export function createNleInspectorPresentationContribution(value: {
 
 function frames(value: NleItem["start"], project: NleProject): number {
   const exact = exactTemporalRational(value);
-  return Number(exact.numerator) / Number(exact.denominator)
-    * project.editRate.numerator / project.editRate.denominator;
+  return rationalToNumber(multiplyRational(exact, rational(BigInt(project.editRate.numerator), BigInt(project.editRate.denominator))));
 }
 
 function isLockedTrack(composition: NleComposition, editing: NleEditingContext, trackId: string): boolean {
@@ -1031,8 +1033,7 @@ function isRigParentAcyclic(
 }
 
 function exactSeconds(value: ExactTemporalValue): number {
-  const exact = exactTemporalRational(value);
-  return Number(exact.numerator) / Number(exact.denominator);
+  return rationalToNumber(exactTemporalRational(value));
 }
 
 function compositionValues(composition: NleComposition): { readonly values?: readonly NleValueChannel[] } {
@@ -3780,7 +3781,7 @@ export function createNleInspectorPresentationHost(
           const { numerator, denominator } = exactTemporalRational(frozenPiece.sourceAtStart);
           const time = denominator === 1n ? String(numerator) : `${numerator}/${denominator}`;
           const assetDisplay = observedTitle
-            ?? located.item.asset.path.split("/").at(-1)!.replace(/\.media\.json$/u, "");
+            ?? located.item.asset.path.split("/").at(-1)!;
           sections.push({
             id: "nle-source-frame", label: t("frame"), domain: "when", owner: { kind: "nle" },
             fields: [
@@ -3965,9 +3966,11 @@ export function createNleInspectorPresentationHost(
           const recon = located.item.reconstruction?.using;
           const reconKey = recon === undefined ? "" : packageSymbolKey(recon);
           const frameBlendKey = "@hypit/motion-fine#frame-blend";
+          const opticalFlowKey = "@hypit/motion-fine#optical-flow";
           const reconOptions: { readonly value: string; readonly label: string }[] = [
             { value: "", label: t("timing.reconstruction.default") },
             { value: frameBlendKey, label: t("timing.reconstruction.frameBlend") },
+            { value: opticalFlowKey, label: t("timing.reconstruction.opticalFlow") },
           ];
           if (reconKey !== "" && !reconOptions.some(option => option.value === reconKey)) {
             reconOptions.push({ value: reconKey, label: recon!.symbol });
@@ -4291,14 +4294,15 @@ export function createNleInspectorPresentationHost(
           if (value === "") {
             return { commands: [{ kind: "picture-item.replace", item: rest }] };
           }
-          if (value === "@hypit/motion-fine#frame-blend") {
+          if (value === "@hypit/motion-fine#frame-blend" || value === "@hypit/motion-fine#optical-flow") {
+            const symbol = value === "@hypit/motion-fine#optical-flow" ? "optical-flow" : "frame-blend";
             return {
               commands: [{
                 kind: "picture-item.replace",
                 item: {
                   ...rest,
                   reconstruction: {
-                    using: { package: "@hypit/motion-fine", symbol: "frame-blend" },
+                    using: { package: "@hypit/motion-fine", symbol },
                     parameters: {},
                   },
                 },

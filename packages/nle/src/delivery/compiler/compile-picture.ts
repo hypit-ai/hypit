@@ -1,19 +1,26 @@
 import { NlePictureSamplingCache, type CachedPictureSubgraph } from "./picture-sampling-cache.js";
 import { compilationGraphChanges } from "./graph-changes.js";
 import { occurrenceParentRange } from "./occurrence.js";
-import { pictureFramePositions } from "./output.js";
+import { pictureFramePositions, pictureRangeFrameSpan } from "./output.js";
 import { pictureNodeSpatialDomains } from "./picture.js";
 import { invertSpatialMap, type SpatialMap } from "./spatial.js";
 import type { CompilationGraph, LoweredPictureTemporalProgram, NlePicturePlacementPart, PictureOccurrence } from "./types.js";
 import {
+  ZERO_TEMPORAL_SUPPORT,
+  canvasSequentialPrerollFrames,
   compilePictureProgram,
+  composeTemporalSupport,
+  joinTemporalSupport,
   pictureElementId,
   pictureGraphNodeChildren,
   PictureCompilation,
   isPictureCanvasVisual,
   isPictureShaderVisual,
   motionBlurSamplesForQuality,
-  shutterAngleToRatio,
+  shaderNodeTemporalSupport,
+  shutterAngleToExactWire,
+  temporalOperatorFrameRadius,
+  totalTemporalBackFrames,
   type PictureCanvas,
   type PictureFrameRate,
   type PictureFrameSpan,
@@ -25,10 +32,11 @@ import {
   type PictureRasterRequest,
   type PictureTimeMap,
   type PictureTimeMapStage,
+  type TemporalSupportSpec,
 } from "@hypit/picture-program";
 import {
-  addRational, compareExactTemporalValues, compareRational, createRationalTemporalMapEvaluator,
-  exactTemporalRational, exactTemporalZero, exactTemporalFrameCount, projectTemporalMapSample, subtractRational, subtractExactTemporalValues,
+  addRational, ceilRational, compareExactTemporalValues, compareRational, createRationalTemporalMapEvaluator,
+  exactTemporalRational, exactTemporalZero, exactTemporalFrameCount, multiplyRational, projectTemporalMapSample, rational, subtractExactTemporalValues, subtractRational,
   type ExactTemporalValue, type RationalTemporalMapEvaluation, type TemporalMap, type TemporalRange,
 } from "@hypit/temporal/algebra";
 import type { ResolvedMedia } from "@hypit/media";
@@ -85,8 +93,7 @@ function bindTemporalProgram(
   const { shutterAngle, ...program } = temporal;
   return {
     ...program,
-    shutter: shutterAngle / 360,
-    shutterRatio: shutterAngleToRatio(shutterAngle),
+    span: { kind: "frame", frames: shutterAngleToExactWire(shutterAngle) },
     samples: motionBlurSamplesForQuality(quality),
   };
 }
@@ -147,6 +154,58 @@ function indexTemplate(graph: CompilationGraph, input: PictureProgramInput, bind
   return { compilation: new PictureCompilation(input), sampling, graph, input, bindings, placements, dependencies };
 }
 
+function shaderShape(s: {
+  evaluate?: string;
+  passes: readonly {
+    id: string;
+    kind?: string;
+    fragment?: string;
+    compute?: string;
+    workgroupSize?: unknown;
+    inputs?: unknown;
+    samplers?: unknown;
+    scale?: unknown;
+    outset?: unknown;
+    precision?: string;
+    mipmapped?: boolean;
+  }[];
+  temporalInputs?: unknown;
+  aovInputs?: unknown;
+  feedback?: unknown;
+  inputMargin?: unknown;
+  resources?: unknown;
+  spatial?: unknown;
+  animatedParams?: unknown;
+  uniformBindings?: unknown;
+  precision?: string;
+}) {
+  return {
+    evaluate: s.evaluate,
+    passes: s.passes.map(p => [
+      p.id,
+      p.kind ?? "fragment",
+      p.fragment,
+      p.compute,
+      p.workgroupSize,
+      p.inputs,
+      p.samplers,
+      p.scale,
+      p.outset,
+      p.precision,
+      p.mipmapped,
+    ]),
+    temporalInputs: s.temporalInputs,
+    aovInputs: s.aovInputs,
+    feedback: s.feedback,
+    inputMargin: s.inputMargin,
+    resources: s.resources,
+    spatial: s.spatial,
+    animatedParams: s.animatedParams,
+    uniformBindings: s.uniformBindings,
+    precision: s.precision,
+  };
+}
+
 function shape(value: unknown): string | undefined {
   return JSON.stringify(value, (key, value: unknown) => {
     if (key === "visual") {
@@ -154,22 +213,9 @@ function shape(value: unknown): string | undefined {
         const kind = (value as { kind?: string }).kind;
         if (kind === "canvas") return { kind: "canvas", temporal: (value as { temporal?: unknown }).temporal };
         if (kind === "shader" && "shader" in value) {
-          const s = (value as {
-            shader: {
-              evaluate?: string;
-              passes: readonly { id: string; fragment: string; precision?: string }[];
-              animatedParams?: unknown;
-              uniformBindings?: unknown;
-              precision?: string;
-            };
-          }).shader;
           return {
             kind: "shader",
-            evaluate: s.evaluate,
-            passes: s.passes.map(p => [p.id, p.fragment, p.precision]),
-            animatedParams: s.animatedParams,
-            uniformBindings: s.uniformBindings,
-            precision: s.precision,
+            ...shaderShape((value as { shader: Parameters<typeof shaderShape>[0] }).shader),
           };
         }
       }
@@ -192,22 +238,7 @@ function shape(value: unknown): string | undefined {
       return { kind: "dissolve", animatedParams: (value as { animatedParams?: unknown }).animatedParams };
     }
     if (key === "shader" && value !== null && typeof value === "object" && "passes" in value) {
-      const s = value as {
-        evaluate?: string;
-        passes: readonly { id: string; fragment: string; precision?: string }[];
-        spatial?: unknown;
-        animatedParams?: unknown;
-        uniformBindings?: unknown;
-        precision?: string;
-      };
-      return {
-        evaluate: s.evaluate,
-        passes: s.passes.map(p => [p.id, p.fragment, p.precision]),
-        spatial: s.spatial,
-        animatedParams: s.animatedParams,
-        uniformBindings: s.uniformBindings,
-        precision: s.precision,
-      };
+      return shaderShape(value as Parameters<typeof shaderShape>[0]);
     }
     if (key === "transfer" || key === "child") return undefined;
     if (value !== null && typeof value === "object" && "kind" in value && value.kind === "remap") {
@@ -295,73 +326,80 @@ function refreshPicture(
   return { ...template, graph, input };
 }
 
-/** Compute the minimal sorted frame set needed to evaluate temporal (shutter / echo / trail) neighborhoods for `frames`. */
-export function expandTemporalSupportFrames(
+/** Compute the maximum backward/forward temporal support (in output frames) across a CompilationGraph. */
+export function temporalSupportFrameRadius(
   program: CompilationGraph,
   frameRate: PictureFrameRate,
-  frames: readonly number[],
-  range?: TemporalRange,
-): readonly number[] {
-  if (frames.length === 0 || program.picture === undefined) return frames;
-  const totalFrames = exactTemporalFrameCount(
-    range === undefined ? program.domain.duration : subtractExactTemporalValues(range.end, range.start),
-    frameRate,
-  );
-  if (!Number.isSafeInteger(totalFrames) || totalFrames <= 0) return frames;
-
-  const visitGraph = (graphProgram: CompilationGraph): { readonly back: number; readonly fwd: number } => {
+): { readonly back: number; readonly fwd: number } {
+  if (program.picture === undefined) return { back: 0, fwd: 0 };
+  const visitGraph = (graphProgram: CompilationGraph): TemporalSupportSpec => {
     const graph = graphProgram.picture;
-    if (graph === undefined) return { back: 0, fwd: 0 };
-    const memo = new Map<string, { readonly back: number; readonly fwd: number }>();
-    const visitNode = (nodeId: string): { readonly back: number; readonly fwd: number } => {
+    if (graph === undefined) return ZERO_TEMPORAL_SUPPORT;
+    const memo = new Map<string, TemporalSupportSpec>();
+    const visitNode = (nodeId: string): TemporalSupportSpec => {
       const cached = memo.get(nodeId);
       if (cached !== undefined) return cached;
       // Cycle guard in case of malformed graph.
-      memo.set(nodeId, { back: 0, fwd: 0 });
+      memo.set(nodeId, ZERO_TEMPORAL_SUPPORT);
       const node = graph.nodes[nodeId];
-      if (node === undefined) return { back: 0, fwd: 0 };
-      let back = 0;
-      let fwd = 0;
-      const merge = (child: { readonly back: number; readonly fwd: number }) => {
-        if (child.back > back) back = child.back;
-        if (child.fwd > fwd) fwd = child.fwd;
-      };
+      if (node === undefined) return ZERO_TEMPORAL_SUPPORT;
+      let support: TemporalSupportSpec = ZERO_TEMPORAL_SUPPORT;
       switch (node.kind) {
-        case "temporal": {
-          const inner = visitNode(node.input);
-          const shutter = "samples" in node.temporal
-            ? Math.max(0, node.temporal.shutter)
-            : Math.max(0, node.temporal.shutterAngle / 360);
-          const anchor = node.temporal.anchor ?? "centered";
-          const addBack = anchor === "trailing" ? shutter : anchor === "leading" ? 0 : shutter / 2;
-          const addFwd = anchor === "leading" ? shutter : anchor === "trailing" ? 0 : shutter / 2;
-          back = inner.back + addBack;
-          fwd = inner.fwd + addFwd;
+        case "temporal":
+          support = composeTemporalSupport(
+            temporalOperatorFrameRadius({ kind: "temporal", ...node.temporal }, frameRate),
+            visitNode(node.input),
+          );
+          break;
+        case "composition":
+          // Child temporal operators are lowered directly onto the parent's output ProgrammeFrame clock.
+          support = visitGraph(node.child);
+          break;
+        case "use": {
+          const content = graph.occurrences[node.occurrence]?.content;
+          if (content?.kind === "visual") {
+            if (isPictureCanvasVisual(content.visual)) {
+              const prerollBack = canvasSequentialPrerollFrames(content.visual.temporal, frameRate);
+              if (prerollBack > 0) support = { back: 0, fwd: 0, prerollBack };
+            } else if (isPictureShaderVisual(content.visual)) {
+              support = shaderNodeTemporalSupport(content.visual.shader, frameRate).self;
+            }
+          }
           break;
         }
-        case "composition":
-          merge(visitGraph(node.child));
-          break;
-        case "use":
         case "transparent":
         case "path-mask":
           break;
         case "over":
-          for (const input of node.inputs) merge(visitNode(input));
+          for (const input of node.inputs) support = joinTemporalSupport(support, visitNode(input));
           break;
         case "alpha-mix":
-          if (node.input !== undefined) merge(visitNode(node.input));
-          merge(visitNode(node.effect));
-          merge(visitNode(node.matte));
+          if (node.input !== undefined) support = joinTemporalSupport(support, visitNode(node.input));
+          support = joinTemporalSupport(support, visitNode(node.effect));
+          support = joinTemporalSupport(support, visitNode(node.matte));
           break;
         case "dissolve":
-          merge(visitNode(node.outgoing));
-          merge(visitNode(node.incoming));
+          support = joinTemporalSupport(visitNode(node.outgoing), visitNode(node.incoming));
           break;
-        case "shader":
-        case "canvas":
+        case "shader": {
+          const shSupport = shaderNodeTemporalSupport(node.shader, frameRate);
+          support = shSupport.self;
+          for (const [inputName, inputId] of Object.entries(node.inputs)) {
+            support = joinTemporalSupport(support, composeTemporalSupport(shSupport.forInput(inputName), visitNode(inputId)));
+          }
+          break;
+        }
+        case "canvas": {
+          const prerollBack = canvasSequentialPrerollFrames(node.visual.temporal, frameRate);
+          const selfSpec: TemporalSupportSpec = prerollBack > 0 ? { back: 0, fwd: 0, prerollBack } : ZERO_TEMPORAL_SUPPORT;
+          support = selfSpec;
+          for (const input of Object.values(node.inputs)) {
+            support = joinTemporalSupport(support, composeTemporalSupport(selfSpec, visitNode(input)));
+          }
+          break;
+        }
         case "space-3d":
-          for (const input of Object.values(node.inputs)) merge(visitNode(input));
+          for (const input of Object.values(node.inputs)) support = joinTemporalSupport(support, visitNode(input));
           break;
         case "restrict":
         case "composite":
@@ -373,21 +411,33 @@ export function expandTemporalSupportFrames(
         case "rgb-transfer":
         case "spatial":
         case "color-space-convert":
-          merge(visitNode(node.input));
+          support = visitNode(node.input);
           break;
         default: {
           const _exhaustive: never = node;
           return _exhaustive;
         }
       }
-      const result = { back, fwd };
-      memo.set(nodeId, result);
-      return result;
+      memo.set(nodeId, support);
+      return support;
     };
     return visitNode(graph.root);
   };
+  const resolved = visitGraph(program);
+  return { back: totalTemporalBackFrames(resolved), fwd: resolved.fwd };
+}
 
-  const radius = visitGraph(program);
+/** Compute the minimal sorted global ProgrammeFrame set needed to evaluate temporal neighborhoods for `frames`. */
+export function expandTemporalSupportFrames(
+  program: CompilationGraph,
+  frameRate: PictureFrameRate,
+  frames: readonly number[],
+): readonly number[] {
+  if (frames.length === 0 || program.picture === undefined) return frames;
+  const totalFrames = exactTemporalFrameCount(program.domain.duration, frameRate);
+  if (!Number.isSafeInteger(totalFrames) || totalFrames <= 0) return frames;
+
+  const radius = temporalSupportFrameRadius(program, frameRate);
   const padBack = Math.ceil(radius.back);
   const padFwd = Math.ceil(radius.fwd);
   if (padBack === 0 && padFwd === 0) return frames;
@@ -413,7 +463,13 @@ export function compilePicture(
     throw new Error("Picture compilation requires Picture output.");
   }
   const { onItemPlacement: _callback, ...profile } = output;
-  const key = JSON.stringify([program.id, profile, output.onItemPlacement !== undefined]);
+  const key = JSON.stringify([
+    program.id,
+    program.picture.colorSpace ?? "srgb",
+    program.picture.colorSpace === "linear-srgb" ? (program.picture.displayTransform ?? "standard") : "standard",
+    profile,
+    output.onItemPlacement !== undefined,
+  ]);
   const previous = cache?.templates.get(key);
   const refreshed = previous === undefined ? undefined : refreshPicture(previous, program, output.quality);
   if (refreshed !== undefined) {
@@ -429,19 +485,41 @@ export function compilePicture(
   for (const entry of previous?.placements ?? []) {
     const values = placementRecords.get(entry.element) ?? []; values.push(entry); placementRecords.set(entry.element, values);
   }
-  const outputPositions = pictureFramePositions(program, output.frameRate, output.range, output.frames);
-  const frameCount = outputPositions.length;
-  if (!Number.isSafeInteger(frameCount) || frameCount <= 0) throw new Error("Picture output frame count is invalid.");
+  const totalFrameCount = exactTemporalFrameCount(program.domain.duration, output.frameRate);
+  if (!Number.isSafeInteger(totalFrameCount) || totalFrameCount <= 0) {
+    throw new Error("Picture output frame count is invalid.");
+  }
+  let compileSpan: PictureFrameSpan | undefined;
+  if (output.frames === undefined) {
+    const requestedSpan = output.range === undefined
+      ? { startFrame: 0, endFrameExclusive: totalFrameCount }
+      : pictureRangeFrameSpan(program, output.frameRate, output.range);
+    if (requestedSpan.startFrame > 0 || requestedSpan.endFrameExclusive < totalFrameCount) {
+      const radius = temporalSupportFrameRadius(program, output.frameRate);
+      compileSpan = {
+        startFrame: Math.max(0, requestedSpan.startFrame - Math.ceil(radius.back)),
+        endFrameExclusive: Math.min(totalFrameCount, requestedSpan.endFrameExclusive + Math.ceil(radius.fwd)),
+      };
+    } else {
+      compileSpan = requestedSpan;
+    }
+  }
+  const outputPositions = pictureFramePositions(program, output.frameRate, compileSpan, output.frames);
+  if (outputPositions.length <= 0) {
+    throw new Error("Picture output frame count is invalid.");
+  }
+  const rootPositions: readonly SampledFrame[] = outputPositions.map((position, index) => ({
+    frame: output.frames === undefined ? compileSpan!.startFrame + index : output.frames[index]!,
+    position: exactTemporalRational(position),
+    sourceSide: "after",
+  }));
   const { width, height } = program.pictureDomain.region;
   const scale = Math.min(output.canvas.width / width, output.canvas.height / height);
-  const whole: readonly PictureFrameSpan[] = [{ startFrame: 0, endFrameExclusive: frameCount }];
+  const whole: readonly PictureFrameSpan[] = output.frames === undefined
+    ? [compileSpan!]
+    : activeSpans(rootPositions);
   const spatialDomains = new Map<CompilationGraph, ReturnType<typeof pictureNodeSpatialDomains>>();
   const outputNodes: Record<string, PictureGraphNode> = Object.create(null);
-  const outputGrid = <T>(samples: readonly SampledFrame[], read: (sample: SampledFrame) => T | null): (T | null)[] => {
-    const frames = Array<T | null>(frameCount).fill(null);
-    for (const sample of samples) frames[sample.frame] = read(sample);
-    return frames;
-  };
   const isSubgraphConsistent = (sub: CachedPictureSubgraph): boolean => {
     if (sub.nodes[sub.root] === undefined && outputNodes[sub.root] === undefined) return false;
     for (const [id, node] of Object.entries(sub.nodes)) {
@@ -483,7 +561,7 @@ export function compilePicture(
     } : undefined;
     const firstFrameAt = (time: ExactTemporalValue): number => {
       let low = 0;
-      let high = frameCount;
+      let high = outputPositions.length;
       while (low < high) {
         const middle = Math.floor((low + high) / 2);
         if (compareExactTemporalValues(outputPositions[middle]!, time) < 0) low = middle + 1;
@@ -503,9 +581,14 @@ export function compilePicture(
     };
     const spansForRange = (range: TemporalRange): readonly PictureFrameSpan[] => {
       if (!rootScope) return activeSpans(framesForRange(range));
-      const startFrame = firstFrameAt(range.start);
-      const endFrameExclusive = firstFrameAt(range.end);
-      return startFrame === endFrameExclusive ? [] : [{ startFrame, endFrameExclusive }];
+      const startIndex = firstFrameAt(range.start);
+      const endIndex = firstFrameAt(range.end);
+      if (output.frames === undefined) {
+        return startIndex === endIndex
+          ? []
+          : [{ startFrame: compileSpan!.startFrame + startIndex, endFrameExclusive: compileSpan!.startFrame + endIndex }];
+      }
+      return activeSpans(positions.slice(startIndex, endIndex));
     };
     type PictureFrames = {
       readonly spans: readonly PictureFrameSpan[];
@@ -541,6 +624,7 @@ export function compilePicture(
       reference: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
       read: ReturnType<typeof readPicture>,
       reconstruction: PictureReconstruction | undefined,
+      sourceTime?: PictureTimeMap,
     ): PictureGraphNode => {
       const picture = media.interpretation.picture;
       if (picture === undefined) throw new Error(`Media Picture ${elementId} has no selected stream.`);
@@ -553,22 +637,21 @@ export function compilePicture(
         picture: picture.interpretation.picture,
       };
       const evaluateMedia = createRationalTemporalMapEvaluator(picture.map);
+      const validFrames = (read.samples ?? []).filter(source => evaluateMedia(source.position, source.sourceSide) !== undefined);
+      const mediaSpans = activeSpans(validFrames);
+      const resolvedSourceTime: PictureTimeMap = sourceTime ?? { constant: exactTemporalZero() };
       return {
         kind: "video",
         ...(assetPath === undefined ? {} : { assetPath }),
-        spans,
+        spans: mediaSpans,
         reference,
         resource: media.resource,
         streamIndex: picture.streamIndex,
         presentationStart: structuredClone(picture.presentationStart),
         interpretation: structuredClone(picture.interpretation),
+        ...(picture.averageFrameRate === undefined ? {} : { sourceFrameRate: structuredClone(picture.averageFrameRate) }),
         ...(reconstruction === undefined ? {} : { reconstruction: structuredClone(reconstruction) }),
-        sourceFrames: outputGrid(read.samples!, source => {
-          const sample = evaluateMedia(source.position, source.sourceSide);
-          if (sample === undefined) return null;
-          const frame = projectTemporalMapSample(sample, picture.presentationStart.timeBase);
-          return { position: frame.position, side: frame.sourceSide };
-        }),
+        sourceTime: resolvedSourceTime,
       };
     };
     const clockKey = JSON.stringify([positions, stages],
@@ -711,9 +794,33 @@ export function compilePicture(
         const { content, picture } = occurrence;
         const read = visiblePicture(occurrence);
         if (content.kind === "media") {
+          const mediaPicture = content.media.interpretation.picture;
+          let videoSourceTime: PictureTimeMap | undefined;
+          if (mediaPicture?.kind === "signal") {
+            const base = sourceTimeFor(occurrence);
+            if ("stages" in base) {
+              videoSourceTime = {
+                stages: [
+                  ...base.stages,
+                  ...mediaPicture.map.stages.map(stage => ({
+                    pieces: stage.pieces,
+                    ...(stage.posterize === undefined ? {} : { posterize: structuredClone(stage.posterize) }),
+                  })),
+                ],
+              };
+            } else {
+              const evalMedia = createRationalTemporalMapEvaluator(mediaPicture.map);
+              const resolved = evalMedia(exactTemporalRational(base.constant), "after");
+              videoSourceTime = {
+                constant: resolved === undefined
+                  ? exactTemporalZero()
+                  : projectTemporalMapSample(resolved, mediaPicture.presentationStart.timeBase).position,
+              };
+            }
+          }
           return {
             root: emit(elementId, mediaNode(content.media, content.assetPath, elementId, reference, read,
-              picture.kind === "signal" ? picture.reconstruction : undefined)),
+              picture.kind === "signal" ? picture.reconstruction : undefined, videoSourceTime)),
             nodes: localNodes,
           };
         }
@@ -1018,9 +1125,7 @@ export function compilePicture(
     };
     return (density: number) => build(graph.root, density);
   };
-  const rootSub = sampledClock(program, outputPositions.map((position, frame) => ({
-    frame, position: exactTemporalRational(position), sourceSide: "after",
-  })))(scale);
+  const rootSub = sampledClock(program, rootPositions)(scale);
   const left = (output.canvas.width - width * scale) / 2;
   const top = (output.canvas.height - height * scale) / 2;
   let rootId = rootSub.root;
@@ -1044,15 +1149,17 @@ export function compilePicture(
     }),
     id: program.id,
     frameRate: output.frameRate,
-    frameCount,
-    ...(output.range !== undefined && compareExactTemporalValues(output.range.start, exactTemporalZero()) !== 0
-      ? { origin: output.range.start } : {}),
-    ...(output.frames === undefined ? {} : { outputFrames: output.frames,
-      outputFrameCount: exactTemporalFrameCount(output.range === undefined ? program.domain.duration
-        : subtractExactTemporalValues(output.range.end, output.range.start), output.frameRate) }),
+    frameCount: totalFrameCount,
     canvas: output.canvas,
+    ...(output.quality === undefined ? {} : { quality: output.quality }),
     ...(program.picture.colorSpace === "linear-srgb"
-      ? { workingSpace: { colorSpace: "linear-srgb" as const, precision: "float16" as const } }
+      ? {
+          workingSpace: {
+            colorSpace: "linear-srgb" as const,
+            precision: "float16" as const,
+            displayTransform: program.picture.displayTransform ?? "standard",
+          },
+        }
       : {}),
     root: rootId,
     nodes: outputNodes,

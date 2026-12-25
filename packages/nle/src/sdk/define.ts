@@ -31,7 +31,11 @@ const sdkFallbackInfoLabels = {
     es: "Transición", fr: "Transition", de: "Übergang", pt: "Transição",
   },
 } as const satisfies Record<string, Record<SupportedLocale, string>>;
-import type { ExactTemporalValue } from "@hypit/temporal/algebra";
+import {
+  parseExactRationalWire,
+  rationalToNumber,
+  type ExactTemporalValue,
+} from "@hypit/temporal/algebra";
 import {
   bakeCompiledNleNumberTrack,
   compileNleAnimatedTrack,
@@ -154,8 +158,11 @@ function compileNumberTrackToAudioExpression(
 ): string {
   const kfs = compiled.keyframes;
   if (kfs.length === 1) return formatFfmpegNum(kfs[0]!.v);
+  const times = kfs.map(kf => rationalToNumber(parseExactRationalWire(kf.t)));
   const first = kfs[0]!;
   const last = kfs[kfs.length - 1]!;
+  const firstT = times[0]!;
+  const lastT = times[times.length - 1]!;
   const tVar = compiled.loop === undefined || compiled.loop === "continue" ? "ld(7)" : "ld(8)";
   const comma = target === "sendcmd" ? "\\\\," : "\\,";
   const controlRef = target === "sendcmd" ? `{{sendcmd:${controlName}}}` : `{{control:${controlName}}}`;
@@ -165,7 +172,9 @@ function compileNumberTrackToAudioExpression(
     for (let i = kfs.length - 2; i >= 0; i -= 1) {
       const left = kfs[i]!;
       const right = kfs[i + 1]!;
-      const span = right.t - left.t;
+      const leftT = times[i]!;
+      const rightT = times[i + 1]!;
+      const span = rightT - leftT;
       if (span <= 0) continue;
       let segExpr: string;
       if (left.e === "hold") {
@@ -174,7 +183,7 @@ function compileNumberTrackToAudioExpression(
         const dv = right.v - left.v;
         segExpr = dv === 0
           ? formatFfmpegNum(left.v)
-          : `(${formatFfmpegNum(left.v)}+(${formatFfmpegNum(dv)})*((${tVar}-${formatFfmpegNum(left.t)})/${formatFfmpegNum(span)}))`;
+          : `(${formatFfmpegNum(left.v)}+(${formatFfmpegNum(dv)})*((${tVar}-${formatFfmpegNum(leftT)})/${formatFfmpegNum(span)}))`;
       } else {
         // Approximate cubic-bezier segment with 12 piecewise-linear subsegments (max error < 0.001).
         const steps = 12;
@@ -182,8 +191,8 @@ function compileNumberTrackToAudioExpression(
         for (let s = steps - 1; s >= 0; s -= 1) {
           const u0 = s / steps;
           const u1 = (s + 1) / steps;
-          const t0 = left.t + span * u0;
-          const t1 = left.t + span * u1;
+          const t0 = leftT + span * u0;
+          const t1 = leftT + span * u1;
           const v0 = left.v + (right.v - left.v) * evaluateNleEasing(left.e, u0);
           const v1 = left.v + (right.v - left.v) * evaluateNleEasing(left.e, u1);
           const dv = v1 - v0;
@@ -195,40 +204,40 @@ function compileNumberTrackToAudioExpression(
         }
         segExpr = sub;
       }
-      expr = `if(lt(${tVar}${comma}${formatFfmpegNum(right.t)})${comma}${segExpr}${comma}${expr})`;
+      expr = `if(lt(${tVar}${comma}${formatFfmpegNum(rightT)})${comma}${segExpr}${comma}${expr})`;
     }
-    return `if(lte(${tVar}${comma}${formatFfmpegNum(first.t)})${comma}${formatFfmpegNum(first.v)}${comma}${expr})`;
+    return `if(lte(${tVar}${comma}${formatFfmpegNum(firstT)})${comma}${formatFfmpegNum(first.v)}${comma}${expr})`;
   };
 
-  const span = last.t - first.t;
+  const span = lastT - firstT;
   const piecewise = buildPiecewise();
   const storeRaw = `st(7${comma}${controlRef})`;
   if (compiled.loop === undefined || span <= 0) {
     return `(${storeRaw}*0+(${piecewise}))`;
   }
   if (compiled.loop === "cycle") {
-    const wrapped = `st(8${comma}if(lte(ld(7)${comma}${formatFfmpegNum(last.t)})${comma}ld(7)${comma}${formatFfmpegNum(first.t)}+mod(ld(7)-${formatFfmpegNum(first.t)}${comma}${formatFfmpegNum(span)})))`;
+    const wrapped = `st(8${comma}if(lte(ld(7)${comma}${formatFfmpegNum(lastT)})${comma}ld(7)${comma}${formatFfmpegNum(firstT)}+mod(ld(7)-${formatFfmpegNum(firstT)}${comma}${formatFfmpegNum(span)})))`;
     return `(${storeRaw}*0+${wrapped}*0+(${piecewise}))`;
   }
   if (compiled.loop === "pingpong") {
-    const phase = `st(9${comma}mod(ld(7)-${formatFfmpegNum(first.t)}${comma}${formatFfmpegNum(2 * span)}))`;
-    const wrapped = `st(8${comma}if(lte(ld(7)${comma}${formatFfmpegNum(last.t)})${comma}ld(7)${comma}if(lte(ld(9)${comma}${formatFfmpegNum(span)})${comma}${formatFfmpegNum(first.t)}+ld(9)${comma}${formatFfmpegNum(last.t)}-(ld(9)-${formatFfmpegNum(span)}))))`;
+    const phase = `st(9${comma}mod(ld(7)-${formatFfmpegNum(firstT)}${comma}${formatFfmpegNum(2 * span)}))`;
+    const wrapped = `st(8${comma}if(lte(ld(7)${comma}${formatFfmpegNum(lastT)})${comma}ld(7)${comma}if(lte(ld(9)${comma}${formatFfmpegNum(span)})${comma}${formatFfmpegNum(firstT)}+ld(9)${comma}${formatFfmpegNum(lastT)}-(ld(9)-${formatFfmpegNum(span)}))))`;
     return `(${storeRaw}*0+${phase}*0+${wrapped}*0+(${piecewise}))`;
   }
   if (compiled.loop === "offset") {
-    const wrapped = `st(8${comma}if(lte(ld(7)${comma}${formatFfmpegNum(last.t)})${comma}ld(7)${comma}${formatFfmpegNum(first.t)}+mod(ld(7)-${formatFfmpegNum(first.t)}${comma}${formatFfmpegNum(span)})))`;
+    const wrapped = `st(8${comma}if(lte(ld(7)${comma}${formatFfmpegNum(lastT)})${comma}ld(7)${comma}${formatFfmpegNum(firstT)}+mod(ld(7)-${formatFfmpegNum(firstT)}${comma}${formatFfmpegNum(span)})))`;
     const delta = last.v - first.v;
     const offsetTerm = delta === 0
       ? "0"
-      : `if(gt(ld(7)${comma}${formatFfmpegNum(last.t)})${comma}floor((ld(7)-${formatFfmpegNum(first.t)})/${formatFfmpegNum(span)})*(${formatFfmpegNum(delta)})${comma}0)`;
+      : `if(gt(ld(7)${comma}${formatFfmpegNum(lastT)})${comma}floor((ld(7)-${formatFfmpegNum(firstT)})/${formatFfmpegNum(span)})*(${formatFfmpegNum(delta)})${comma}0)`;
     return `(${storeRaw}*0+${wrapped}*0+(${piecewise})+(${offsetTerm}))`;
   }
   // continue
-  const slope = evaluateCompiledNleAnimatedTrack(compiled, last.t + 1) - last.v;
+  const slope = evaluateCompiledNleAnimatedTrack(compiled, lastT + 1) - last.v;
   const contExpr = slope === 0
     ? formatFfmpegNum(last.v)
-    : `(${formatFfmpegNum(last.v)}+(${formatFfmpegNum(slope)})*(ld(7)-${formatFfmpegNum(last.t)}))`;
-  return `(${storeRaw}*0+if(gt(ld(7)${comma}${formatFfmpegNum(last.t)})${comma}${contExpr}${comma}${piecewise}))`;
+    : `(${formatFfmpegNum(last.v)}+(${formatFfmpegNum(slope)})*(ld(7)-${formatFfmpegNum(lastT)}))`;
+  return `(${storeRaw}*0+if(gt(ld(7)${comma}${formatFfmpegNum(lastT)})${comma}${contExpr}${comma}${piecewise}))`;
 }
 
 function createSdkAnimatedContextFromCompiled(

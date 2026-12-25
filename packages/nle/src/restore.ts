@@ -395,6 +395,7 @@ function mergeComposition(
     picture: {
       canvas: structuredClone(metaSource.picture.canvas),
       ...(metaSource.picture.colorSpace === undefined ? {} : { colorSpace: metaSource.picture.colorSpace }),
+      ...(metaSource.picture.displayTransform === undefined ? {} : { displayTransform: metaSource.picture.displayTransform }),
       tracks: pictureTracks,
       ...(signals.length === 0 ? {} : { signals }),
       ...(rigs.length === 0 ? {} : { rigs }),

@@ -19,7 +19,9 @@ import { isNleComponentScene } from "../render-contribution.js";
 import {
   addExactTemporalValues,
   compareExactTemporalValues,
+  exactTemporalRational,
   exactTemporalZero,
+  formatExactRationalWire,
   sealLocalTemporalDomain,
   sealTemporalMap,
   subtractExactTemporalValues,
@@ -621,8 +623,8 @@ function lowerPictureComposition(
             if (!pictureOrderSet.has(item.id) || item.kind !== "present") continue;
             const frame = normalizeNlePictureFrame(item.picture.frame);
             const transform = normalizeNlePictureTransform(item.picture.transform);
-            const startSec = exactSeconds(item.start);
-            const endSec = exactSeconds(nleItemEnd(item));
+            const startWire = formatExactRationalWire(exactTemporalRational(item.start));
+            const endWire = formatExactRationalWire(exactTemporalRational(nleItemEnd(item)));
             const prefix = `sf_${surfIdx}_`;
             surfIdx += 1;
             const anims = item.picture.animations;
@@ -630,7 +632,7 @@ function lowerPictureComposition(
               for (const [prop, animTrack] of Object.entries(anims)) {
                 if (animTrack === undefined) continue;
                 spaceAnimatedParams[`${prefix}${prop}`] = {
-                  ...compileNleAnimatedTrack(animTrack, item.duration, startSec, animContext),
+                  ...compileNleAnimatedTrack(animTrack, item.duration, item.start, animContext),
                   control: "comp",
                 };
               }
@@ -644,8 +646,8 @@ function lowerPictureComposition(
             });
             surfaceSpecs.push({
               prefix,
-              start: startSec,
-              end: endSec,
+              start: startWire,
+              end: endWire,
               hasPosition: anims?.position !== undefined,
               hasSize: anims?.size !== undefined,
               hasAnchor: anims?.anchor !== undefined,
@@ -682,15 +684,15 @@ function lowerPictureComposition(
           for (let i = 0; i < orderedShots.length; i++) {
             const shot = orderedShots[i]!;
             const c = normalizeNleCameraTransform(shot.camera);
-            const startSec = exactSeconds(shot.start);
-            const endSec = exactSeconds(nleItemEnd(shot));
+            const startWire = formatExactRationalWire(exactTemporalRational(shot.start));
+            const endWire = formatExactRationalWire(exactTemporalRational(nleItemEnd(shot)));
             const prefix = `cam_${i}_`;
             const anims = shot.animations;
             if (anims !== undefined) {
               for (const [prop, animTrack] of Object.entries(anims)) {
                 if (animTrack === undefined) continue;
                 spaceAnimatedParams[`${prefix}${prop}`] = {
-                  ...compileNleAnimatedTrack(animTrack, shot.duration, startSec, animContext),
+                  ...compileNleAnimatedTrack(animTrack, shot.duration, shot.start, animContext),
                   control: "comp",
                 };
               }
@@ -700,8 +702,8 @@ function lowerPictureComposition(
               || anims?.target !== undefined || anims?.targetX !== undefined || anims?.targetY !== undefined || anims?.targetZ !== undefined;
             cameraShots.push({
               prefix,
-              start: startSec,
-              end: endSec,
+              start: startWire,
+              end: endWire,
               hasPosition: anims?.position !== undefined,
               hasTarget: anims?.target !== undefined,
               hasLookAt,
@@ -741,7 +743,7 @@ function lowerPictureComposition(
               canvasH: composition.picture.canvas.height,
               canvasCx: composition.picture.canvas.width * 0.5,
               canvasCy: composition.picture.canvas.height * 0.5,
-              compDuration: exactSeconds(duration),
+              compDuration: formatExactRationalWire(exactTemporalRational(duration)),
               defaultPersp: DEFAULT_NLE_PERSPECTIVE,
               defaultFov,
               defaultNear: DEFAULT_NLE_CAMERA_NEAR,
@@ -774,6 +776,7 @@ function lowerPictureComposition(
               ...(Object.keys(animatedParams).length > 0 ? { animatedParams } : {}),
               data: {
                 stacks: stackBundle.stacks,
+                compDuration: formatExactRationalWire(exactTemporalRational(duration)),
                 canvasCx: composition.picture.canvas.width * 0.5,
                 canvasCy: composition.picture.canvas.height * 0.5,
                 ...(outerRigBundle !== undefined ? { rigs: outerRigBundle.rigs } : {}),
@@ -998,6 +1001,7 @@ function lowerPictureComposition(
             ...(Object.keys(animatedParams).length > 0 ? { animatedParams } : {}),
             data: {
               stacks: stackBundle.stacks,
+              compDuration: formatExactRationalWire(exactTemporalRational(duration)),
               canvasCx: composition.picture.canvas.width * 0.5,
               canvasCy: composition.picture.canvas.height * 0.5,
               ...(rigBundle !== undefined ? { rigs: rigBundle.rigs } : {}),
@@ -1127,6 +1131,7 @@ function lowerPictureComposition(
       occurrences,
       placements: Object.fromEntries(placements),
       ...(composition.picture.colorSpace === undefined ? {} : { colorSpace: composition.picture.colorSpace }),
+      ...(composition.picture.displayTransform === undefined ? {} : { displayTransform: composition.picture.displayTransform }),
     },
     transitionPictureRoom: Object.fromEntries(allActiveTransitions.flatMap(value => {
       const outgoing = movingRoom.get(value.outgoing)?.end;

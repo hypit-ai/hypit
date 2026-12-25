@@ -90,13 +90,6 @@ function singleObservationRequest(value: unknown): import("./protocol.js").NleSt
     const { composition, expectedRevision, items, at } = operation;
     return { kind: "timeline-cuts", cut: { composition, expectedRevision, items, at } };
   }
-  if (request.kind === "timeline-speed") {
-    const edit = operationRequest(request.edit);
-    if (keys.length !== 2 || (edit.kind !== "timeline.retime" && edit.kind !== "timeline.speed-curve")) {
-      throw new Error("NLE Studio Timeline speed observation requires a speed edit.");
-    }
-    return { kind: "timeline-speed", edit };
-  }
   if (request.kind === "composition-actions") {
     const input = record(request.selection, "NLE Studio Composition selection");
     const operation = operationRequest({ ...input, kind: "composition.compound", name: "Compound clip" });
@@ -145,13 +138,13 @@ function singleObservationRequest(value: unknown): import("./protocol.js").NleSt
     }
     return { kind: "preview", ...(tier === undefined ? {} : { tier }) };
   }
-  const kinds = new Set(["open", "project", "status", "timeline", "canvas", "media", "media-library", "catalog", "delivery", "clipboard"]);
+  const kinds = new Set(["open", "project", "status", "timeline", "canvas", "media", "catalog", "delivery", "clipboard"]);
   if (keys.length !== 1 || typeof request.kind !== "string" || !kinds.has(request.kind)) {
     throw new Error("NLE Studio observation kind is invalid.");
   }
   return { kind: request.kind as Exclude<import("./protocol.js").NleStudioSingleObservationRequest["kind"],
     "inspector" | "action" | "timeline-drop" | "media-drop" | "timeline-cuts" | "media.playable"
-    | "timeline-speed" | "composition-actions" | "transition-inspector" | "track-inspector" | "audio-mix-inspector"> };
+    | "composition-actions" | "transition-inspector" | "track-inspector" | "audio-mix-inspector"> };
 }
 
 function observationRequest(value: unknown): NleStudioObservationRequest {

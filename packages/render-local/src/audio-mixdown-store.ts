@@ -560,9 +560,9 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
 
         controller.signal.throwIfAborted();
 
-        // Validate exact byte length; tolerate tiny tail rounding by zero-padding, reject major truncation.
+        // Validate exact byte length; tolerate tiny tail filter rounding (<= 16 samples) by zero-padding, reject real truncation.
         const deficit = expectedBytes - stream.writtenBytes;
-        const maxToleratedDeficit = Math.max(4096, program.channels * 4 * 1024);
+        const maxToleratedDeficit = program.channels * 4 * 16;
         if (deficit < 0 || deficit > maxToleratedDeficit) {
           throw new Error(
             `Audio mixdown produced unexpected length (${stream.writtenBytes} vs expected ${expectedBytes} bytes).`,

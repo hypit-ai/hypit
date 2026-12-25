@@ -22,7 +22,41 @@ export const defaultGlobalLibraryCatalogUrl = `${defaultOfficialCdnOrigin}/libra
 export type LoadedCatalogIndex = {
   readonly index: GlobalLibraryCatalogIndex;
   readonly source: "snapshot" | "cache" | "remote";
+  readonly revision?: string;
 };
+
+export type LibraryGrantedObject = {
+  readonly url: string;
+  readonly sha256: string;
+  readonly bytes: number;
+};
+
+export type LibraryContentGrantResolver = {
+  resolvePackage(input: {
+    readonly packageName: string;
+    readonly revision?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<{
+    readonly tarball: LibraryGrantedObject;
+    readonly blobs?: Readonly<Record<string, LibraryGrantedObject>>;
+  }>;
+  resolveAsset(input: {
+    readonly assetId: string;
+    readonly revision?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<LibraryGrantedObject>;
+};
+
+export function isProtectedCdnUrl(urlString: string | undefined): boolean {
+  if (urlString === undefined) return false;
+  try {
+    const parsed = new URL(urlString);
+    return (parsed.protocol === "https:" || parsed.protocol === "http:")
+      && parsed.pathname.startsWith("/protected/");
+  } catch {
+    return false;
+  }
+}
 
 export type NodeCatalogSource = {
   load(refresh?: boolean): Promise<LoadedCatalogIndex>;
@@ -99,6 +133,7 @@ export function createNodeCatalogSource(options: {
       return {
         index: loaded.value,
         source: loaded.source === "bundled" ? "snapshot" : loaded.source,
+        revision: loaded.revision,
       };
     },
     close() {

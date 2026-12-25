@@ -1,15 +1,28 @@
 import { createHash } from "node:crypto";
-import { isPictureCanvasVisual, shaderUsesTimeUniforms, type PictureCanvas, type PictureRasterRequest } from "@hypit/picture-program";
+import {
+  canvasSequentialPrerollFrames,
+  isPictureCanvasVisual,
+  shaderNodeTemporalSupport,
+  shaderUsesTimeUniforms,
+  temporalOperatorFrameRadius,
+  totalTemporalBackFrames,
+  type PictureCanvas,
+  type PictureRasterRequest,
+  type TemporalSupportSpec,
+} from "@hypit/picture-program";
 import { computeH264TargetBitrate } from "@hypit/picture-program/video";
 import {
   addExactTemporalValues,
   addRational,
+  ceilRational,
   compareRational,
   exactTemporalFrameCount,
   exactTemporalRational,
   multiplyRational,
+  parseExactRationalWire,
   rational,
   subtractRational,
+  type ExactRationalWire,
   type ExactTemporalValue,
   type Rational,
   type TemporalMap,
@@ -45,6 +58,7 @@ export type NleRenderSegmentPlan = {
   readonly codec: "h264";
   readonly bitrate: number;
   readonly colorSpace: "srgb" | "linear-srgb";
+  readonly displayTransform: "standard" | "filmic" | "agx";
   readonly totalFrames: number;
   readonly segments: readonly NleRenderSegmentDescriptor[];
 };
@@ -67,6 +81,47 @@ function frameRational(frame: number, rate: TemporalRate): Rational {
     numerator: BigInt(frame) * BigInt(rate.denominator),
     denominator: BigInt(rate.numerator),
   };
+}
+
+function expandTemporalWindow(
+  activeStart: Rational | undefined,
+  activeEnd: Rational | undefined,
+  endSlackFrames: number,
+  radius: TemporalSupportSpec,
+  rate: TemporalRate,
+): { readonly start: Rational | undefined; readonly end: Rational | undefined; readonly endSlack: number } {
+  let childStart = activeStart;
+  let childEnd = activeEnd;
+  let childEndSlack = endSlackFrames;
+  if (activeStart !== undefined && activeEnd !== undefined) {
+    const totalBack = totalTemporalBackFrames(radius);
+    if (totalBack > 0) {
+      const backDuration: Rational = {
+        numerator: BigInt(Math.ceil(totalBack * 1_000_000)) * BigInt(rate.denominator),
+        denominator: 1_000_000n * BigInt(rate.numerator),
+      };
+      childStart = subtractRational(activeStart, backDuration);
+    }
+    if (radius.fwd > 0) {
+      // `activeEnd` is an exclusive upper bound sitting `endSlackFrames` frames past the
+      // latest evaluated sample (1 frame at segment level because the last integer frame
+      // is `endFrameExclusive - 1`). For physical `shutter` semantics (`strictFwd`), midpoint
+      // offsets stay strictly `< radius.fwd`; inclusive temporal taps reach `radius.fwd`.
+      const strict = radius.strictFwd === true;
+      if (strict ? radius.fwd <= endSlackFrames : radius.fwd < endSlackFrames) {
+        childEndSlack = Math.max(0, endSlackFrames - radius.fwd);
+      } else {
+        const excess = Math.max(radius.fwd - endSlackFrames, strict ? 0 : 1e-6);
+        const fwdDuration: Rational = {
+          numerator: BigInt(Math.ceil(excess * 1_000_000)) * BigInt(rate.denominator),
+          denominator: 1_000_000n * BigInt(rate.numerator),
+        };
+        childEnd = addRational(activeEnd, fwdDuration);
+        childEndSlack = 0;
+      }
+    }
+  }
+  return { start: childStart, end: childEnd, endSlack: childEndSlack };
 }
 
 function rationalKey(r: Rational): string {
@@ -93,14 +148,10 @@ function digestNormalized(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
 }
 
-function rationalToFrame(r: Rational, rate: TemporalRate): number {
-  const num = r.numerator * BigInt(rate.numerator);
-  const den = r.denominator * BigInt(rate.denominator);
-  if (den === 0n) return 0;
-  const sign = (num < 0n) !== (den < 0n) ? -1n : 1n;
-  const absNum = num < 0n ? -num : num;
-  const absDen = den < 0n ? -den : den;
-  return Number(sign * ((absNum * 2n + absDen) / (absDen * 2n)));
+/** Canonical half-open T1 -> T2 frame boundary (`ceil(time * N / D)`), matching `compilePicture`'s `firstFrameAt`. */
+function firstFrameAtRational(r: Rational, rate: TemporalRate): number {
+  if (rate.denominator <= 0) return 0;
+  return Number(ceilRational(multiplyRational(r, rational(BigInt(rate.numerator), BigInt(rate.denominator)))));
 }
 
 function collectBoundaryFrames(
@@ -110,7 +161,7 @@ function collectBoundaryFrames(
 ): readonly number[] {
   const boundaries = new Set<number>([0, totalFrames]);
   const addTime = (value: ExactTemporalValue) => {
-    const frame = Math.max(0, Math.min(totalFrames, rationalToFrame(exactTemporalRational(value), rate)));
+    const frame = Math.max(0, Math.min(totalFrames, firstFrameAtRational(exactTemporalRational(value), rate)));
     boundaries.add(frame);
   };
   const picture = graph.picture;
@@ -351,6 +402,15 @@ function normalizeControlMappings(
  * window) and filters out-of-window shots/surfaces/rigs so appending or editing content elsewhere
  * on the timeline preserves 100% of unaffected segment signatures.
  */
+function isExactRationalWireValue(value: unknown): value is ExactRationalWire {
+  return Array.isArray(value)
+    && value.length === 2
+    && typeof value[0] === "string"
+    && typeof value[1] === "string"
+    && /^(?:0|-?[1-9][0-9]*)$/u.test(value[0])
+    && /^[1-9][0-9]*$/u.test(value[1]);
+}
+
 function normalize3dDomainData(
   data: unknown,
   activeStart: Rational | undefined,
@@ -361,14 +421,14 @@ function normalize3dDomainData(
     return data;
   }
   const rec = data as Record<string, unknown>;
-  if (typeof rec.compDuration !== "number") return data;
-  const compDur = rec.compDuration;
-  const winStartSec = Number(activeStart.numerator) / Number(activeStart.denominator);
-  const winEndSec = Number(activeEnd.numerator) / Number(activeEnd.denominator);
-  const eps = 1e-9;
+  if (!isExactRationalWireValue(rec.compDuration)) return data;
+  const ZERO_RAT = rational(0n);
+  const compDur = parseExactRationalWire(rec.compDuration);
 
-  const overlapsWindow = (start: number, end: number): boolean =>
-    start < winEndSec + eps && (end > winStartSec - eps || (end >= compDur - eps && winStartSec <= end + eps));
+  const overlapsWindow = (start: Rational, end: Rational): boolean =>
+    compareRational(start, activeEnd) < 0
+    && (compareRational(end, activeStart) > 0
+      || (compareRational(end, compDur) >= 0 && compareRational(activeStart, end) <= 0));
 
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(rec)) {
@@ -377,10 +437,10 @@ function normalize3dDomainData(
       out[key] = value.flatMap((raw) => {
         if (raw === null || typeof raw !== "object") return [raw];
         const sh = raw as Record<string, unknown>;
-        const start = typeof sh.start === "number" ? sh.start : 0;
-        const end = typeof sh.end === "number" ? sh.end : compDur;
+        const start = isExactRationalWireValue(sh.start) ? parseExactRationalWire(sh.start) : ZERO_RAT;
+        const end = isExactRationalWireValue(sh.end) ? parseExactRationalWire(sh.end) : compDur;
         if (!overlapsWindow(start, end)) return [];
-        const atCompEnd = end >= compDur - eps && winEndSec > end + eps;
+        const atCompEnd = compareRational(end, compDur) >= 0 && compareRational(activeEnd, end) > 0;
         return [atCompEnd ? { ...sh, atCompEnd: true } : sh];
       });
       continue;
@@ -390,10 +450,10 @@ function normalize3dDomainData(
         if (activeSurfaceIndices !== undefined && !activeSurfaceIndices.has(idx)) return [];
         if (raw === null || typeof raw !== "object") return [raw];
         const s = raw as Record<string, unknown>;
-        const start = typeof s.start === "number" ? s.start : 0;
-        const end = typeof s.end === "number" ? s.end : compDur;
+        const start = isExactRationalWireValue(s.start) ? parseExactRationalWire(s.start) : ZERO_RAT;
+        const end = isExactRationalWireValue(s.end) ? parseExactRationalWire(s.end) : compDur;
         if (!overlapsWindow(start, end)) return [];
-        const atCompEnd = end >= compDur - eps && winEndSec > end + eps;
+        const atCompEnd = compareRational(end, compDur) >= 0 && compareRational(activeEnd, end) > 0;
         return [atCompEnd ? { ...s, atCompEnd: true } : s];
       });
       continue;
@@ -408,10 +468,10 @@ function normalize3dDomainData(
         normalizedRigs[rigId] = items.flatMap((raw) => {
           if (raw === null || typeof raw !== "object") return [raw];
           const it = raw as Record<string, unknown>;
-          const start = typeof it.start === "number" ? it.start : 0;
-          const end = typeof it.end === "number" ? it.end : compDur;
+          const start = isExactRationalWireValue(it.start) ? parseExactRationalWire(it.start) : ZERO_RAT;
+          const end = isExactRationalWireValue(it.end) ? parseExactRationalWire(it.end) : compDur;
           if (!overlapsWindow(start, end)) return [];
-          const atCompEnd = typeof it.end === "number" && it.end >= compDur - eps && winEndSec > it.end + eps;
+          const atCompEnd = isExactRationalWireValue(it.end) && compareRational(end, compDur) >= 0 && compareRational(activeEnd, end) > 0;
           return [atCompEnd ? { ...it, atCompEnd: true } : it];
         });
       }
@@ -505,7 +565,12 @@ function normalizeSegmentFromGraph(
     if (occ.content.kind === "media") {
       const media = occ.content.media;
       const isSignal = occ.picture?.kind === "signal";
-      if (isSignal) videoOccurrences.add(`${graphId}\0${occurrenceId}`);
+      if (isSignal) {
+        videoOccurrences.add(`${graphId}\0${occurrenceId}`);
+        if (occ.picture.reconstruction?.kind === "optical-flow") {
+          hasHeavyDynamic = true;
+        }
+      }
       const fp = trackResource(media.resource.address);
       return {
         kind: "media",
@@ -515,6 +580,9 @@ function normalizeSegmentFromGraph(
         mediaType: media.resource.mediaType,
         fingerprint: fp,
         interpretation: media.interpretation.picture?.interpretation,
+        ...(media.interpretation.picture?.kind === "signal"
+          ? { streamIndex: media.interpretation.picture.streamIndex }
+          : {}),
         picture: occ.picture === undefined ? undefined : (
           occ.picture.kind === "constant"
             ? { kind: "constant", spatialDomain: occ.picture.spatialDomain }
@@ -559,13 +627,19 @@ function normalizeSegmentFromGraph(
     }
 
     const shader = visual.shader;
-    if (shader.evaluate !== undefined
+    if (shader.feedback !== undefined) {
+      hasDynamicVisual = true;
+      hasSequential = true;
+      hasHeavyDynamic = true;
+    } else if (shader.evaluate !== undefined
       || (shader.uniformBindings !== undefined && Object.keys(shader.uniformBindings).length > 0)
       || (shader.animatedParams !== undefined && Object.keys(shader.animatedParams).length > 0)
       || shaderUsesTimeUniforms(shader.passes)) {
       hasDynamicVisual = true;
     }
-    if (shader.passes.length >= 3) hasHeavyDynamic = true;
+    if (shader.passes.length >= 3 || (shader.aovInputs !== undefined && Object.keys(shader.aovInputs).length > 0)) {
+      hasHeavyDynamic = true;
+    }
     return {
       kind: "shader-visual",
       relStart,
@@ -789,7 +863,7 @@ function normalizeSegmentFromGraph(
         hasAnimatedNode = true;
         result = digestNormalized({
           kind: "dissolve",
-          dissolve: node.dissolve,
+          dissolve: normalizeSpecAnimatedParams(node.dissolve, activeStart, activeEnd),
           controls: normalizeControlMappings(node.controlMappings, origin, activeStart, activeEnd),
           outgoing,
           incoming,
@@ -843,44 +917,14 @@ function normalizeSegmentFromGraph(
         break;
       }
       case "temporal": {
-        let childStart = activeStart;
-        let childEnd = activeEnd;
-        let childEndSlack = endSlackFrames;
-        if (activeStart !== undefined && activeEnd !== undefined) {
-          const shutter = "samples" in node.temporal
-            ? Math.max(0, node.temporal.shutter)
-            : Math.max(0, node.temporal.shutterAngle / 360);
-          const anchor = node.temporal.anchor ?? "centered";
-          const addBack = anchor === "trailing" ? shutter : anchor === "leading" ? 0 : shutter / 2;
-          const addFwd = anchor === "leading" ? shutter : anchor === "trailing" ? 0 : shutter / 2;
-          if (addBack > 0) {
-            const backDuration: Rational = {
-              numerator: BigInt(Math.ceil(addBack * 1_000_000)) * BigInt(rate.denominator),
-              denominator: 1_000_000n * BigInt(rate.numerator),
-            };
-            childStart = subtractRational(activeStart, backDuration);
-          }
-          if (addFwd > 0) {
-            // `activeEnd` is an exclusive upper bound sitting `endSlackFrames` frames past the
-            // latest evaluated sample (1 frame at segment level because the last integer frame
-            // is `endFrameExclusive - 1`). For physical `shutter` semantics, midpoint offsets are
-            // strictly `< addFwd`, so `addFwd <= endSlackFrames` stays strictly inside `activeEnd`;
-            // for non-shutter temporal sampling (`echo`), offsets reach `addFwd` inclusively.
-            const isShutter = node.temporal.semantics === "shutter";
-            if (isShutter ? addFwd <= endSlackFrames : addFwd < endSlackFrames) {
-              childEndSlack = Math.max(0, endSlackFrames - addFwd);
-            } else {
-              const excess = Math.max(addFwd - endSlackFrames, isShutter ? 0 : 1e-6);
-              const fwdDuration: Rational = {
-                numerator: BigInt(Math.ceil(excess * 1_000_000)) * BigInt(rate.denominator),
-                denominator: 1_000_000n * BigInt(rate.numerator),
-              };
-              childEnd = addRational(activeEnd, fwdDuration);
-              childEndSlack = 0;
-            }
-          }
-        }
-        const child = normalizeNode(currentGraph, node.input, origin, childStart, childEnd, childEndSlack);
+        const expanded = expandTemporalWindow(
+          activeStart,
+          activeEnd,
+          endSlackFrames,
+          temporalOperatorFrameRadius({ kind: "temporal", ...node.temporal }, rate),
+          rate,
+        );
+        const child = normalizeNode(currentGraph, node.input, origin, expanded.start, expanded.end, expanded.endSlack);
         const childDynamic = hasAnimatedNode;
         if (child === null) { result = null; break; }
         if (node.temporal.semantics === "shutter") {
@@ -908,22 +952,50 @@ function normalizeSegmentFromGraph(
         break;
       }
       case "shader": {
+        let sourceOccurrenceTiming: unknown;
         if (node.sourceOccurrence !== undefined) {
           const occ = picture.occurrences[node.sourceOccurrence];
-          if (occ !== undefined && activeStart !== undefined && activeEnd !== undefined) {
-            const parentRange = occurrenceParentRange(occ);
-            const oStart = exactTemporalRational(parentRange.start);
-            const oEnd = exactTemporalRational(parentRange.end);
-            if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) { result = null; break; }
+          if (occ !== undefined) {
+            if (activeStart !== undefined && activeEnd !== undefined) {
+              const parentRange = occurrenceParentRange(occ);
+              const oStart = exactTemporalRational(parentRange.start);
+              const oEnd = exactTemporalRational(parentRange.end);
+              if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) { result = null; break; }
+            }
+            sourceOccurrenceTiming = {
+              relStart: origin === undefined
+                ? rationalKey(exactTemporalRational(occ.placement.start))
+                : relRationalKey(occ.placement.start, origin),
+              active: {
+                start: rationalKey(exactTemporalRational(occ.placement.active.start)),
+                end: rationalKey(exactTemporalRational(occ.placement.active.end)),
+              },
+              picture: occ.picture?.kind === "signal"
+                ? { kind: "signal", mapping: normalizeTemporalMap(occ.picture.mapping) }
+                : { kind: "constant" },
+            };
           }
         }
-        const entries = Object.keys(node.inputs).sort().map(k => [
-          k,
-          normalizeNode(currentGraph, node.inputs[k]!, origin, activeStart, activeEnd, endSlackFrames),
-        ]);
+        const shSupport = shaderNodeTemporalSupport(node.shader, rate);
+        const hasFeedback = node.shader.feedback !== undefined;
+        const hasAov = node.shader.aovInputs !== undefined && Object.keys(node.shader.aovInputs).length > 0;
+        const hasTemporalWindow = totalTemporalBackFrames(shSupport.self) > 0 || shSupport.self.fwd > 0;
+        const entries = Object.keys(node.inputs).sort().map(k => {
+          const inputSpec = shSupport.forInput(k);
+          const expanded = totalTemporalBackFrames(inputSpec) > 0 || inputSpec.fwd > 0
+            ? expandTemporalWindow(activeStart, activeEnd, endSlackFrames, inputSpec, rate)
+            : { start: activeStart, end: activeEnd, endSlack: endSlackFrames };
+          return [
+            k,
+            normalizeNode(currentGraph, node.inputs[k]!, origin, expanded.start, expanded.end, expanded.endSlack),
+          ];
+        });
         if (entries.length > 0 && entries.every(([, v]) => v === null)) { result = null; break; }
-        if (node.shader.passes.length >= 3) hasHeavyDynamic = true;
-        if (node.shader.evaluate !== undefined
+        if (hasFeedback) hasSequential = true;
+        if (node.shader.passes.length >= 3 || hasTemporalWindow || hasFeedback || hasAov) hasHeavyDynamic = true;
+        if (hasFeedback
+          || node.shader.evaluate !== undefined
+          || hasTemporalWindow
           || (node.shader.uniformBindings !== undefined && Object.keys(node.shader.uniformBindings).length > 0)
           || (node.shader.animatedParams !== undefined && Object.keys(node.shader.animatedParams).length > 0)
           || shaderUsesTimeUniforms(node.shader.passes)) {
@@ -938,6 +1010,7 @@ function normalizeSegmentFromGraph(
         }));
         result = digestNormalized({
           kind: "shader",
+          ...(sourceOccurrenceTiming === undefined ? {} : { sourceOccurrence: sourceOccurrenceTiming }),
           shader: normalizeSpecAnimatedParams(node.shader, activeStart, activeEnd),
           controls: normalizeControlMappings(node.controlMappings, origin, activeStart, activeEnd),
           deps,
@@ -946,18 +1019,37 @@ function normalizeSegmentFromGraph(
         break;
       }
       case "canvas": {
+        let sourceOccurrenceTiming: unknown;
         if (node.sourceOccurrence !== undefined) {
           const occ = picture.occurrences[node.sourceOccurrence];
-          if (occ !== undefined && activeStart !== undefined && activeEnd !== undefined) {
-            const parentRange = occurrenceParentRange(occ);
-            const oStart = exactTemporalRational(parentRange.start);
-            const oEnd = exactTemporalRational(parentRange.end);
-            if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) { result = null; break; }
+          if (occ !== undefined) {
+            if (activeStart !== undefined && activeEnd !== undefined) {
+              const parentRange = occurrenceParentRange(occ);
+              const oStart = exactTemporalRational(parentRange.start);
+              const oEnd = exactTemporalRational(parentRange.end);
+              if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) { result = null; break; }
+            }
+            sourceOccurrenceTiming = {
+              relStart: origin === undefined
+                ? rationalKey(exactTemporalRational(occ.placement.start))
+                : relRationalKey(occ.placement.start, origin),
+              active: {
+                start: rationalKey(exactTemporalRational(occ.placement.active.start)),
+                end: rationalKey(exactTemporalRational(occ.placement.active.end)),
+              },
+              picture: occ.picture?.kind === "signal"
+                ? { kind: "signal", mapping: normalizeTemporalMap(occ.picture.mapping) }
+                : { kind: "constant" },
+            };
           }
         }
+        const seqPreroll = canvasSequentialPrerollFrames(node.visual.temporal, rate);
+        const expanded = seqPreroll > 0
+          ? expandTemporalWindow(activeStart, activeEnd, endSlackFrames, { back: 0, fwd: 0, prerollBack: seqPreroll }, rate)
+          : { start: activeStart, end: activeEnd, endSlack: endSlackFrames };
         const entries = Object.keys(node.inputs).sort().map(k => [
           k,
-          normalizeNode(currentGraph, node.inputs[k]!, origin, activeStart, activeEnd, endSlackFrames),
+          normalizeNode(currentGraph, node.inputs[k]!, origin, expanded.start, expanded.end, expanded.endSlack),
         ]);
         if (entries.length > 0 && entries.every(([, v]) => v === null)) { result = null; break; }
         hasDynamicVisual = true;
@@ -973,6 +1065,7 @@ function normalizeSegmentFromGraph(
         }));
         result = digestNormalized({
           kind: "canvas",
+          ...(sourceOccurrenceTiming === undefined ? {} : { sourceOccurrence: sourceOccurrenceTiming }),
           visual: { setup: node.visual.setup, prepare: node.visual.prepare, data: node.visual.data, outset: node.visual.outset, temporal: node.visual.temporal, deps },
           ...(node.animatedParams === undefined ? {} : { animatedParams: normalizeAnimatedParams(node.animatedParams, activeStart, activeEnd) }),
           controls: normalizeControlMappings(node.controlMappings, origin, activeStart, activeEnd),
@@ -1060,6 +1153,9 @@ function normalizeSegmentFromGraph(
     codec,
     bitrate,
     colorSpace: graph.picture?.colorSpace ?? "srgb",
+    displayTransform: graph.picture?.colorSpace === "linear-srgb"
+      ? (graph.picture.displayTransform ?? "standard")
+      : "standard",
     tree,
   };
   const signature = createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 32);
@@ -1096,6 +1192,9 @@ export function planNleRenderSegments(
   const codec = options.codec ?? "h264";
   const bitrate = options.bitrate ?? computeH264TargetBitrate(options.quality, canvas.width, canvas.height, fps);
   const colorSpace: "srgb" | "linear-srgb" = graph.picture?.colorSpace ?? "srgb";
+  const displayTransform: "standard" | "filmic" | "agx" = colorSpace === "linear-srgb"
+    ? (graph.picture?.displayTransform ?? "standard")
+    : "standard";
   if (totalFrames <= 0) {
     return {
       composition: options.composition,
@@ -1105,6 +1204,7 @@ export function planNleRenderSegments(
       codec,
       bitrate,
       colorSpace,
+      displayTransform,
       totalFrames: 0,
       segments: [],
     };
@@ -1177,6 +1277,7 @@ export function planNleRenderSegments(
     codec,
     bitrate,
     colorSpace,
+    displayTransform,
     totalFrames,
     segments,
   };

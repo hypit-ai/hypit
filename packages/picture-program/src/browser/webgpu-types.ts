@@ -33,8 +33,28 @@ export interface GpuSampler {
   readonly label?: string;
 }
 
+export interface GpuCompilationMessage {
+  readonly message: string;
+  readonly type: "error" | "warning" | "info";
+  readonly lineNum: number;
+  readonly linePos: number;
+  readonly offset: number;
+  readonly length: number;
+}
+
+export interface GpuCompilationInfo {
+  readonly messages: readonly GpuCompilationMessage[];
+}
+
+export interface GpuError {
+  readonly message: string;
+}
+
+export type GpuErrorFilter = "validation" | "out-of-memory" | "internal";
+
 export interface GpuShaderModule {
   readonly label?: string;
+  getCompilationInfo?(): Promise<GpuCompilationInfo>;
 }
 
 export interface GpuBindGroupLayout {
@@ -46,6 +66,10 @@ export interface GpuPipelineLayout {
 }
 
 export interface GpuRenderPipeline {
+  readonly label?: string;
+}
+
+export interface GpuComputePipeline {
   readonly label?: string;
 }
 
@@ -99,16 +123,30 @@ export interface GpuRenderPipelineDescriptor {
   };
 }
 
+export interface GpuComputePipelineDescriptor {
+  readonly label?: string;
+  readonly layout: GpuPipelineLayout;
+  readonly compute: {
+    readonly module: GpuShaderModule;
+    readonly entryPoint: string;
+  };
+}
+
 export interface GpuBindGroupLayoutEntry {
   readonly binding: number;
   readonly visibility: number;
   readonly buffer?: {
-    readonly type: string;
+    readonly type: "uniform" | "storage" | "read-only-storage" | string;
     readonly hasDynamicOffset?: boolean;
     readonly minBindingSize?: number;
   };
   readonly sampler?: { readonly type: string };
   readonly texture?: { readonly sampleType: string; readonly viewDimension: string };
+  readonly storageTexture?: {
+    readonly access?: "write-only";
+    readonly format: GpuTextureFormat;
+    readonly viewDimension?: "2d";
+  };
   readonly externalTexture?: Record<string, never>;
 }
 
@@ -139,8 +177,16 @@ export interface GpuRenderPassEncoder {
   end(): void;
 }
 
+export interface GpuComputePassEncoder {
+  setPipeline(pipeline: GpuComputePipeline): void;
+  setBindGroup(index: number, bindGroup: GpuBindGroup, dynamicOffsets?: readonly number[]): void;
+  dispatchWorkgroups(workgroupCountX: number, workgroupCountY?: number, workgroupCountZ?: number): void;
+  end(): void;
+}
+
 export interface GpuCommandEncoder {
   beginRenderPass(descriptor: { readonly colorAttachments: readonly GpuRenderPassColorAttachment[] }): GpuRenderPassEncoder;
+  beginComputePass(descriptor?: { readonly label?: string }): GpuComputePassEncoder;
   copyTextureToBuffer(
     source: { readonly texture: GpuTexture },
     destination: { readonly buffer: GpuBuffer; readonly offset?: number; readonly bytesPerRow: number; readonly rowsPerImage: number },
@@ -151,6 +197,13 @@ export interface GpuCommandEncoder {
     destination: { readonly texture: GpuTexture },
     copySize: readonly [number, number, number],
   ): void;
+  copyBufferToBuffer(
+    source: GpuBuffer,
+    sourceOffset: number,
+    destination: GpuBuffer,
+    destinationOffset: number,
+    size: number,
+  ): void;
   finish(): GpuCommandBuffer;
 }
 
@@ -160,7 +213,7 @@ export interface GpuQueue {
   writeTexture(
     destination: { readonly texture: GpuTexture },
     data: ArrayBufferView | ArrayBuffer,
-    dataLayout: { readonly bytesPerRow: number; readonly rowsPerImage: number },
+    dataLayout: { readonly offset?: number; readonly bytesPerRow: number; readonly rowsPerImage: number },
     size: readonly [number, number, number],
   ): void;
   copyExternalImageToTexture(
@@ -199,6 +252,8 @@ export interface GpuDevice extends GpuDestroyable {
   readonly limits?: GpuLimits;
   readonly lost: Promise<GpuDeviceLostInfo>;
   addEventListener?(type: "uncapturederror", listener: (event: GpuUncapturedErrorEvent) => void): void;
+  pushErrorScope?(filter: GpuErrorFilter): void;
+  popErrorScope?(): Promise<GpuError | null>;
   createBuffer(descriptor: { readonly size: number; readonly usage: number }): GpuBuffer;
   createTexture(descriptor: {
     readonly size: readonly [number, number, number];
@@ -221,6 +276,8 @@ export interface GpuDevice extends GpuDestroyable {
   createPipelineLayout(descriptor: { readonly bindGroupLayouts: readonly GpuBindGroupLayout[] }): GpuPipelineLayout;
   createRenderPipeline(descriptor: GpuRenderPipelineDescriptor): GpuRenderPipeline;
   createRenderPipelineAsync?(descriptor: GpuRenderPipelineDescriptor): Promise<GpuRenderPipeline>;
+  createComputePipeline(descriptor: GpuComputePipelineDescriptor): GpuComputePipeline;
+  createComputePipelineAsync?(descriptor: GpuComputePipelineDescriptor): Promise<GpuComputePipeline>;
   createBindGroup(descriptor: { readonly layout: GpuBindGroupLayout; readonly entries: readonly GpuBindGroupEntry[] }): GpuBindGroup;
   createCommandEncoder(): GpuCommandEncoder;
   importExternalTexture(descriptor: { readonly source: VideoFrame }): GpuExternalTexture;
@@ -252,21 +309,25 @@ export interface GpuCanvasContext {
 /** Standard WebGPU bitmask constants (identical to WebGPU spec enums). */
 export const GPU_BUFFER_USAGE = {
   MAP_READ: 0x0001,
+  COPY_SRC: 0x0004,
   COPY_DST: 0x0008,
   VERTEX: 0x0020,
   UNIFORM: 0x0040,
+  STORAGE: 0x0080,
 } as const;
 
 export const GPU_TEXTURE_USAGE = {
   COPY_SRC: 0x0001,
   COPY_DST: 0x0002,
   TEXTURE_BINDING: 0x0004,
+  STORAGE_BINDING: 0x0008,
   RENDER_ATTACHMENT: 0x0010,
 } as const;
 
 export const GPU_SHADER_STAGE = {
   VERTEX: 0x1,
   FRAGMENT: 0x2,
+  COMPUTE: 0x4,
 } as const;
 
 export const GPU_MAP_MODE = {

@@ -94,16 +94,32 @@ const ready = (async () => {
   return await callWorker("init", { state, baseUrl, mode: "headless" }, false);
 })();
 
+function wrapWorkerEnvelope(promise) {
+  return promise.then(
+    (value) => ({ __hypitWorkerOk: true, value }),
+    (err) => ({
+      __hypitWorkerError: true,
+      message: err instanceof Error ? err.message : String(err),
+      name: err instanceof Error && err.name ? err.name : undefined,
+      code: err && typeof err === "object" && typeof err.code === "string" ? err.code : undefined,
+    }),
+  );
+}
+
 window.__hypitWorkerHost = {
-  ready,
-  async call(kind, payload) {
-    await ready;
-    return await callWorker(kind, payload || {}, true);
+  ready: wrapWorkerEnvelope(ready),
+  call(kind, payload) {
+    return wrapWorkerEnvelope((async () => {
+      await ready;
+      return await callWorker(kind, payload || {}, true);
+    })());
   },
-  async captureBase64(frame, transparent, format = "png", quality = 0.92) {
-    await ready;
-    const buffer = await callWorker("captureFrame", { frame, transparent, format, quality }, true);
-    return arrayBufferToBase64(buffer);
+  captureBase64(frame, transparent, format = "png", quality = 0.92) {
+    return wrapWorkerEnvelope((async () => {
+      await ready;
+      const buffer = await callWorker("captureFrame", { frame, transparent, format, quality }, true);
+      return arrayBufferToBase64(buffer);
+    })());
   },
   async cancel() {
     const targetId = lastActiveId;

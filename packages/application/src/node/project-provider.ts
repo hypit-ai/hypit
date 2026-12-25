@@ -228,7 +228,7 @@ export type NodeApplicationProjectMediaRuntime = {
 export type NodeApplicationProjectProviderOptions =
   Pick<
     OpenNodeProjectHostOptions,
-    "componentModuleBridge" | "watchComponents"
+    "componentModuleBridge" | "watchComponents" | "watchAssets"
   >
   & {
     /** Shared host audiovisual runtime providing media probing, preview views, and proxy generation/caching. */

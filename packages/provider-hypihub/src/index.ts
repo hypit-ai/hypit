@@ -12,6 +12,7 @@ export type { HypiHubAccountBalance, HypiHubAccountProfile, HypiHubOptions } fro
 export { HypiHubClient, parseHypiHubBalance, parseHypiHubProfile } from "./client.js";
 export type { HypiHubAuthentication, HypiHubCredentialSource } from "./authentication.js";
 export { fetchWithHypiHubCredential, hypiHubBaseUrl } from "./authentication.js";
+export * from "./content-grant.js";
 export * from "./oauth.js";
 
 const hypiHubProtocols: ReadonlySet<string> = new Set([

@@ -201,7 +201,7 @@ const zhCN: CanvasMessages = {
   "library.renameMedia": "重命名素材",
   "library.deleteFolder": "删除文件夹",
   "library.deleteMedia": "删除素材",
-  "library.deleteFolderConfirm": "删除「{name}」后，里面的素材和子文件夹会移到上一级。",
+  "library.deleteFolderConfirm": "删除「{name}」将永久移除该文件夹及其内部未被使用的所有素材文件。",
   "library.deleteMediaConfirm": "从项目素材库删除「{name}」？仅移除未被任何画布或剪辑引用的素材。",
 
   // Media player & lightbox controls

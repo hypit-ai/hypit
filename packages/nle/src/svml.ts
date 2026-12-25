@@ -1720,11 +1720,20 @@ function readPictureLayer(value: XmlElement): NlePictureLayer {
 }
 
 function readPictureDomain(value: XmlElement): NlePictureComposition {
-  attributes(value, ["width", "height"], ["color-space"]);
+  attributes(value, ["width", "height"], ["color-space", "display-transform"]);
   assertChildren(value, ["rig", "signal", "track", "stack", "space", "transition"]);
   const colorSpaceAttr = optionalAttr(value, "color-space");
   if (colorSpaceAttr !== undefined && colorSpaceAttr !== "srgb" && colorSpaceAttr !== "linear-srgb") {
     fail(`<picture> color-space must be srgb or linear-srgb.`);
+  }
+  const displayTransformAttr = optionalAttr(value, "display-transform");
+  if (
+    displayTransformAttr !== undefined
+    && displayTransformAttr !== "standard"
+    && displayTransformAttr !== "filmic"
+    && displayTransformAttr !== "agx"
+  ) {
+    fail(`<picture> display-transform must be standard, filmic, or agx.`);
   }
   const rigs = value.children.filter(child => child.name === "rig").map(readPictureRigTrack);
   const signals = value.children.filter(child => child.name === "signal").map(readPictureSignalTrack);
@@ -1732,6 +1741,7 @@ function readPictureDomain(value: XmlElement): NlePictureComposition {
   return {
     canvas: { width: numberAttr(value, "width"), height: numberAttr(value, "height") },
     ...(colorSpaceAttr === undefined || colorSpaceAttr === "srgb" ? {} : { colorSpace: colorSpaceAttr }),
+    ...(displayTransformAttr === undefined || displayTransformAttr === "standard" ? {} : { displayTransform: displayTransformAttr }),
     tracks: layers,
     ...(signals.length === 0 ? {} : { signals }),
     ...(rigs.length === 0 ? {} : { rigs }),
@@ -2465,10 +2475,13 @@ function printPictureDomain(value: NlePictureComposition, depth: number): string
   const rigs = value.rigs ?? [];
   const signals = value.signals ?? [];
   const csAttr = value.colorSpace === "linear-srgb" ? a("color-space", value.colorSpace) : "";
+  const dtAttr = value.displayTransform !== undefined && value.displayTransform !== "standard"
+    ? a("display-transform", value.displayTransform)
+    : "";
   if (rigs.length === 0 && signals.length === 0 && value.tracks.length === 0 && value.transitions.length === 0) {
-    return `${indent}<picture${a("width", value.canvas.width)}${a("height", value.canvas.height)}${csAttr} />\n`;
+    return `${indent}<picture${a("width", value.canvas.width)}${a("height", value.canvas.height)}${csAttr}${dtAttr} />\n`;
   }
-  let result = `${indent}<picture${a("width", value.canvas.width)}${a("height", value.canvas.height)}${csAttr}>\n`;
+  let result = `${indent}<picture${a("width", value.canvas.width)}${a("height", value.canvas.height)}${csAttr}${dtAttr}>\n`;
   for (const rigTrack of rigs) result += printPictureRigTrack(rigTrack, depth + 1);
   for (const signalTrack of signals) result += printPictureSignalTrack(signalTrack, depth + 1);
   for (const valueTrack of value.tracks) result += printPictureLayer(valueTrack, depth + 1);

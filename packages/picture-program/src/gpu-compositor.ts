@@ -1,12 +1,29 @@
 import {
+  assertExactRationalWire,
+  assertExactTemporalValue,
+  ceilRational,
+  exactTemporalRational,
+  multiplyRational,
+  parseExactRationalWire,
+  rational,
+  rationalToNumber,
+  type ExactRationalWire,
+  type ExactTemporalValue,
+} from "@hypit/temporal/algebra";
+import {
   assertPictureSpatialState,
   type PictureRect,
   type PictureSpatialEffect,
   type PictureSpatialState,
 } from "./picture-space.js";
-import type { PictureTemporalSemantics, PictureWorkingSpace } from "./types.js";
+import type { PictureFrameRate, PictureTemporalSemantics, PictureWorkingSpace } from "./types.js";
 import type { PictureLinearRgbTransfer, PictureDetail, PictureRgbCorrection } from "./rgb-transfer.js";
-import { parseWgslParamsLayout, wgslShaderUsesTimeUniforms, type WgslParamsLayout } from "./wgsl-params.js";
+import {
+  validateWgslComputePass,
+  validateWgslFragmentPass,
+  wgslShaderUsesTimeUniforms,
+  type WgslParamsLayout,
+} from "./wgsl-params.js";
 
 /** Authoritative execution-time classification for any Picture compositor node or segment. */
 export type PictureNodeTemporalMode = "static" | "pure" | "sequential";
@@ -38,8 +55,10 @@ export function joinPictureTemporalMode(
   return TEMPORAL_RANK[left] >= TEMPORAL_RANK[right] ? left : right;
 }
 
-/** True when any WGSL pass references a time-varying built-in uniform (`b.u_time`, `b.u_frame`, or `b.u_source_time`). */
-export function shaderUsesTimeUniforms(passes: readonly { readonly fragment: string }[]): boolean {
+/** True when any WGSL pass references a time-varying built-in uniform (`b.u_time`, `b.u_frame`, `b.u_source_time`, `b.u_source_velocity`, or `b.u_spatial_velocity`). */
+export function shaderUsesTimeUniforms(
+  passes: readonly { readonly fragment?: string; readonly compute?: string }[],
+): boolean {
   return wgslShaderUsesTimeUniforms(passes);
 }
 
@@ -169,7 +188,8 @@ export type PictureAnimatedValue =
   | PicturePath;
 
 export type PictureAnimatedKeyframe = {
-  readonly t: number;
+  /** Exact rational timestamp `[numerator, denominator]` (base-10 BigInt strings). */
+  readonly t: ExactRationalWire;
   readonly v: PictureAnimatedValue;
   readonly e?: PictureAnimatedEasing;
   /** Optional incoming spatial cubic Bezier handle offset relative to `v` (for vec2/vec3). */
@@ -185,7 +205,8 @@ export type PicturePointProjection3d = {
   readonly canvasH: number;
   readonly canvasCx: number;
   readonly canvasCy: number;
-  readonly compDuration: number;
+  /** Exact rational composition duration in seconds. */
+  readonly compDuration: ExactRationalWire;
   readonly defaultPersp: number;
   readonly defaultFov: number;
   readonly defaultNear: number;
@@ -274,22 +295,164 @@ export type PictureSpatialProgram = {
 
 export type PictureSurfacePrecision = "rgba8" | "rgba16f";
 
+export const PICTURE_SAMPLER_ADDRESS_MODES = [
+  "clamp-to-edge",
+  "mirror-repeat",
+  "repeat",
+  "transparent-border",
+] as const;
+
+export type PictureSamplerAddressMode = (typeof PICTURE_SAMPLER_ADDRESS_MODES)[number];
+
+export const PICTURE_SAMPLER_FILTER_MODES = [
+  "linear",
+  "nearest",
+  "mipmap-linear",
+] as const;
+
+export type PictureSamplerFilterMode = (typeof PICTURE_SAMPLER_FILTER_MODES)[number];
+
+export type PictureSamplerSpec = {
+  readonly addressMode?: PictureSamplerAddressMode;
+  readonly addressModeU?: PictureSamplerAddressMode;
+  readonly addressModeV?: PictureSamplerAddressMode;
+  readonly filter?: PictureSamplerFilterMode;
+};
+
+export type PictureShaderTemporalInput = {
+  /** Upstream input key declared on the enclosing shader node's `inputs` (e.g. `"signal"`, `"outgoing"`, `"incoming"`). */
+  readonly input: string;
+  /** Orthogonal offset in output frames (`kind: "frame"`) or physical rational seconds (`kind: "time"`). */
+  readonly offset: PictureTemporalOffset;
+  /** Boundary behavior when the offset falls outside `[0, frameCount - 1]` (defaults to `"clamp"`). */
+  readonly boundary?: "clamp" | "transparent";
+};
+
+/** Maximum passes permitted in a single `PictureShaderProgram` (Windows WDDM 2s TDR guardrail). */
+export const PICTURE_SHADER_MAX_PASSES = 16;
+
+export type PictureShaderPassKind = "fragment" | "compute";
+
+export type PictureShaderFeedbackBuffer = {
+  /** Pass ID whose rendered output updates this persistent feedback buffer for the next frame. */
+  readonly source: string;
+  /** Offscreen precision for the persistent feedback texture (defaults to `"rgba16f"`). */
+  readonly precision?: PictureSurfacePrecision;
+};
+
+export type PictureShaderFeedback = {
+  /** 1..4 named persistent GPU state buffers exposed as readable texture inputs (previous frame's state). */
+  readonly buffers: Readonly<Record<string, PictureShaderFeedbackBuffer>>;
+  /** Maximum deterministic preroll duration on random/backward seek (defaults to 2s; max 10s). */
+  readonly preroll?: ExactTemporalValue;
+};
+
+export type PictureShaderMotionDirection = "forward" | "backward" | "centered";
+
+/** Single authoritative default direction when a `motion` AOV omits `direction`. */
+export const DEFAULT_MOTION_AOV_DIRECTION: PictureShaderMotionDirection = "forward";
+
+/**
+ * Declarative on-demand Auxiliary Output Variable (AOV) requested by a `shader` node.
+ * Allocated and computed strictly when declared (zero unused overhead).
+ */
+export type PictureShaderAovInput =
+  | {
+      readonly kind: "motion";
+      /** Upstream input key declared on the shader node (`inputs`) whose adjacent frame(s) drive optical flow. */
+      readonly input: string;
+      /**
+       * - `"forward"` (default): `curr -> next` bidirectional UV flow `(fwdU, fwdV, bwdU, bwdV)`.
+       * - `"backward"`: `prev -> curr` bidirectional UV flow `(fwdU, fwdV, bwdU, bwdV)`.
+       * - `"centered"`: symmetric 1-frame velocity `(velU, velV, speedFlowPx, valid)` combining prev/next with cut guard.
+       */
+      readonly direction?: PictureShaderMotionDirection;
+      /** Optional companion 1x1 scene-cut metric input name (`(cutFlag, mWarp, mRaw, mFb)`). */
+      readonly cut?: string;
+      /**
+       * Optional McGuire dilated tile-max velocity AOV input name (`direction: "centered"` only).
+       * Computed inside the same single GPUComputePassEncoder as the centered velocity field.
+       */
+      readonly neighborMax?: string;
+      /**
+       * Optional shader uniform names whose product (times `velocityScaleMultiplier`) scales the
+       * centered velocity field in `cs_vel_combine`. When `<= 1e-4`, optical flow is skipped.
+       */
+      readonly velocityScaleUniforms?: readonly string[];
+      /** Optional constant multiplier combined with `velocityScaleUniforms` (defaults to `1`). */
+      readonly velocityScaleMultiplier?: number;
+      /**
+       * Optional shader uniform name clamping logical-pixel velocity magnitude and sizing
+       * `neighborMax` tile dilation. When `<= 0.1`, optical flow is skipped.
+       */
+      readonly maxRadiusUniform?: string;
+    }
+  | {
+      readonly kind: "motion-pair";
+      /** First upstream input key declared on the shader node (e.g. `"outgoing"`). */
+      readonly from: string;
+      /** Second upstream input key declared on the shader node (e.g. `"incoming"`). */
+      readonly to: string;
+      /** Optional companion 1x1 scene-cut metric input name (`(cutFlag, mWarp, mRaw, mFb)`). */
+      readonly cut?: string;
+      /**
+       * Optional McGuire dilated tile-max velocity AOV input name (`direction: "centered"` only).
+       * Computed inside the same single GPUComputePassEncoder as the centered velocity field.
+       */
+      readonly neighborMax?: string;
+      /**
+       * Optional shader uniform names whose product (times `velocityScaleMultiplier`) scales the
+       * centered velocity field in `cs_vel_combine`. When `<= 1e-4`, optical flow is skipped.
+       */
+      readonly velocityScaleUniforms?: readonly string[];
+      /** Optional constant multiplier combined with `velocityScaleUniforms` (defaults to `1`). */
+      readonly velocityScaleMultiplier?: number;
+      /**
+       * Optional shader uniform name clamping logical-pixel velocity magnitude and sizing
+       * `neighborMax` tile dilation. When `<= 0.1`, optical flow is skipped.
+       */
+      readonly maxRadiusUniform?: string;
+    }
+  | {
+      readonly kind: "depth";
+      /** Upstream input key from which to pull the analytical 3D depth AOV (`(viewZ, normDepth, valid, 1)` in `rgba16f`). */
+      readonly input: string;
+    };
+
 export type PictureShaderPass = {
   readonly id: string;
-  /** WGSL fragment shader source defining `@fragment fn main(in: FullOut) -> @location(0) vec4<f32>` (and optional `struct Params`). */
-  readonly fragment: string;
-  /** Maps WGSL `texture_2d<f32>` binding names to upstream input names ("signal", "outgoing", "incoming", or prior pass id). */
+  /** Pass execution stage: `"fragment"` (default full-screen render pass) or `"compute"` (WebGPU compute pass). */
+  readonly kind?: PictureShaderPassKind;
+  /** WGSL fragment shader source defining `@fragment fn main(in: FullOut) -> @location(0) vec4<f32>` (required when `kind` is `"fragment"` or omitted). */
+  readonly fragment?: string;
+  /** WGSL compute shader source defining `@compute @workgroup_size(wx, wy, 1) fn main(...)` writing `u_out` (required when `kind === "compute"`). */
+  readonly compute?: string;
+  /** Optional explicit `[wx, wy]` workgroup dimensions for compute passes (must match WGSL `@workgroup_size`; `wx, wy in [1, 256]`, `wx * wy <= 256`). */
+  readonly workgroupSize?: readonly [number, number];
+  /** Maps WGSL `texture_2d<f32>` binding names to upstream input names ("signal", "outgoing", "incoming", temporal tap name, feedback buffer name, or prior pass id). */
   readonly inputs: Readonly<Record<string, string>>;
+  /** Optional per-binding sampler specifications keyed by WGSL texture binding name in `inputs` (exposes `samp_<name>` and `sample_<name>(uv, lod)`). */
+  readonly samplers?: Readonly<Record<string, PictureSamplerSpec>>;
   /** Optional resolution scale factor relative to upstream density (e.g. 0.5 for downsampled blur). */
   readonly scale?: number;
   /** Optional support expansion in local signal coordinates. */
   readonly outset?: PictureOutset;
-  /** Optional offscreen surface precision for this pass (`"rgba16f"` preserves unclamped float16 intermediate precision). */
+  /** Optional offscreen surface precision for this pass (`"rgba8"` or `"rgba16f"`). */
   readonly precision?: PictureSurfacePrecision;
+  /** When true, generates a full GPU mipmap pyramid on this pass's output texture for downstream `mipmap-linear` / `textureSampleLevel` sampling. */
+  readonly mipmapped?: boolean;
 };
 
 export type PictureShaderProgram = {
   readonly passes: readonly PictureShaderPass[];
+  /** Optional declarative temporal taps sampling upstream inputs at orthogonal frame or physical-time offsets. */
+  readonly temporalInputs?: Readonly<Record<string, PictureShaderTemporalInput>>;
+  /** Optional declarative on-demand AOV inputs (`motion`, `motion-pair`, `depth`). */
+  readonly aovInputs?: Readonly<Record<string, PictureShaderAovInput>>;
+  /** Optional GPU-native persistent feedback state buffers (turns node `sequential`, `checkpointable: true`). */
+  readonly feedback?: PictureShaderFeedback;
+  /** Optional NF-5 upstream sampling margin in local pixels (propagated to input acquisition & temporal neighbors). */
+  readonly inputMargin?: PictureOutset;
   readonly uniforms?: Readonly<Record<string, PictureUniformValue>>;
   /** Declarative uniform bindings driven directly by `animatedParams` without custom JS evaluator strings. */
   readonly uniformBindings?: Readonly<Record<string, PictureUniformBinding>>;
@@ -350,7 +513,8 @@ export type PictureDissolveEasing = "linear" | "ease-in" | "ease-out" | "ease-in
 
 export type PictureDissolveProgram = {
   readonly easing?: PictureDissolveEasing;
-  readonly durationSeconds?: number;
+  /** Exact transition duration used when computing normalized progress from `progressControl`. */
+  readonly duration?: ExactTemporalValue;
   readonly progressControl?: string;
   /** Optional constant mix weight in [0, 1] (used instead of time-based progress when provided). */
   readonly progress?: number;
@@ -375,6 +539,67 @@ export type PictureSpace3dProgram = {
 
 export type PictureTemporalFilterSemantics = "shutter" | "echo";
 
+/** Orthogonal signed temporal offset in discrete output frames or physical rational seconds. */
+export type PictureTemporalOffset =
+  | {
+      readonly kind: "frame";
+      readonly offset: ExactRationalWire;
+    }
+  | {
+      readonly kind: "time";
+      readonly offset: ExactTemporalValue;
+    };
+
+/** Orthogonal positive temporal span in output frames or physical rational seconds. */
+export type PictureTemporalSpan =
+  | {
+      readonly kind: "frame";
+      readonly frames: ExactRationalWire;
+    }
+  | {
+      readonly kind: "time";
+      readonly duration: ExactTemporalValue;
+    };
+
+export function assertPictureTemporalOffset(value: unknown, label = "Picture temporal offset"): asserts value is PictureTemporalOffset {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label} must be an object.`);
+  }
+  const offset = value as Record<string, unknown>;
+  if (offset.kind === "frame") {
+    assertExactRationalWire(offset.offset, `${label}.offset`);
+    return;
+  }
+  if (offset.kind === "time") {
+    assertExactTemporalValue(offset.offset as ExactTemporalValue, `${label}.offset`);
+    return;
+  }
+  throw new Error(`${label}.kind must be 'frame' or 'time'.`);
+}
+
+export function assertPictureTemporalSpan(value: unknown, label = "Picture temporal span"): asserts value is PictureTemporalSpan {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label} must be an object.`);
+  }
+  const span = value as Record<string, unknown>;
+  if (span.kind === "frame") {
+    const framesRat = parseExactRationalWire(span.frames as ExactRationalWire, `${label}.frames`);
+    if (framesRat.numerator <= 0n || framesRat.numerator > framesRat.denominator * 60n) {
+      throw new Error(`${label}.frames must be in (0, 60] frames.`);
+    }
+    return;
+  }
+  if (span.kind === "time") {
+    assertExactTemporalValue(span.duration as ExactTemporalValue, `${label}.duration`);
+    const durRat = exactTemporalRational(span.duration as ExactTemporalValue);
+    if (durRat.numerator <= 0n || durRat.numerator > durRat.denominator * 60n) {
+      throw new Error(`${label}.duration must be in (0, 60] seconds.`);
+    }
+    return;
+  }
+  throw new Error(`${label}.kind must be 'frame' or 'time'.`);
+}
+
 /** Deterministic physical shutter sample counts keyed strictly by delivery/preview quality tier. */
 export const PICTURE_MOTION_BLUR_SAMPLES = {
   draft: 5,
@@ -391,13 +616,248 @@ export function shutterMidpoint(index: number, count: number, anchor: "centered"
   return 2 * index + 1 - (anchor === "leading" ? 0 : anchor === "trailing" ? 2 * count : count);
 }
 
+export type TemporalSupportSpec = {
+  /** Backward stateless frame support radius per output frame (non-negative). */
+  readonly back: number;
+  /** Forward stateless frame support radius per output frame (non-negative). */
+  readonly fwd: number;
+  /** Sequential preroll history depth in frames (cold-start / random-access / cache boundary). */
+  readonly prerollBack?: number;
+  /** True when the forward bound is strictly exclusive (physical shutter midpoints stay `< fwd`). */
+  readonly strictFwd?: boolean;
+};
+
+export const ZERO_TEMPORAL_SUPPORT: TemporalSupportSpec = Object.freeze({ back: 0, fwd: 0 });
+
+/** Total backward frame reach including both per-frame stateless support and sequential preroll. */
+export function totalTemporalBackFrames(spec: TemporalSupportSpec): number {
+  return spec.back + (spec.prerollBack ?? 0);
+}
+
+/** Least upper bound (union) of two parallel temporal support demands. */
+export function joinTemporalSupport(a: TemporalSupportSpec, b: TemporalSupportSpec): TemporalSupportSpec {
+  const back = Math.max(a.back, b.back);
+  const fwd = Math.max(a.fwd, b.fwd);
+  const prerollBack = Math.max(a.prerollBack ?? 0, b.prerollBack ?? 0);
+  const strictFwd = fwd > 0 && (
+    a.fwd > b.fwd
+      ? a.strictFwd === true
+      : b.fwd > a.fwd
+        ? b.strictFwd === true
+        : a.strictFwd === true && b.strictFwd === true
+  );
+  return {
+    back,
+    fwd,
+    ...(prerollBack > 0 ? { prerollBack } : {}),
+    ...(strictFwd ? { strictFwd: true as const } : {}),
+  };
+}
+
+/** Sequential composition (`outer` reading `inner`): adds stateless radii and preroll depths. */
+export function composeTemporalSupport(outer: TemporalSupportSpec, inner: TemporalSupportSpec): TemporalSupportSpec {
+  const back = outer.back + inner.back;
+  const fwd = outer.fwd + inner.fwd;
+  const prerollBack = (outer.prerollBack ?? 0) + (inner.prerollBack ?? 0);
+  const strictFwd = fwd > 0 && (outer.strictFwd === true || inner.strictFwd === true);
+  return {
+    back,
+    fwd,
+    ...(prerollBack > 0 ? { prerollBack } : {}),
+    ...(strictFwd ? { strictFwd: true as const } : {}),
+  };
+}
+
+export type TemporalRadiusDescriptor = {
+  readonly kind: "temporal";
+  readonly semantics?: PictureTemporalFilterSemantics;
+  readonly samples?: number;
+  readonly shutterAngle?: number;
+  readonly span?: PictureTemporalSpan;
+  readonly anchor?: "centered" | "trailing" | "leading";
+};
+
+/**
+ * Single source of truth for the frame-space temporal support `{ back, fwd, strictFwd }` of a temporal operator.
+ * Shared across `compositor-graph.ts`, `compile-picture.ts`, `optimize-graph.ts`, `temporal-footprint.ts`, `segment-plan.ts`, and `programme.ts`.
+ */
+export function temporalOperatorFrameRadius(
+  spec: TemporalRadiusDescriptor,
+  frameRate: PictureFrameRate,
+): TemporalSupportSpec {
+  if (spec.samples !== undefined && spec.samples <= 1) {
+    return ZERO_TEMPORAL_SUPPORT;
+  }
+  const fpsRat = rational(BigInt(frameRate.numerator), BigInt(frameRate.denominator));
+  let rawShutter: number;
+  if (spec.span !== undefined) {
+    if (spec.span.kind === "time") {
+      rawShutter = rationalToNumber(multiplyRational(exactTemporalRational(spec.span.duration), fpsRat));
+    } else {
+      rawShutter = rationalToNumber(parseExactRationalWire(spec.span.frames));
+    }
+  } else {
+    rawShutter = spec.shutterAngle !== undefined ? spec.shutterAngle / 360 : 0;
+  }
+  const shutter = Number.isFinite(rawShutter) ? Math.max(0, rawShutter) : 0;
+  if (shutter === 0) return ZERO_TEMPORAL_SUPPORT;
+  const anchor = spec.anchor ?? "centered";
+  const back = anchor === "trailing" ? shutter : anchor === "leading" ? 0 : shutter / 2;
+  const fwd = anchor === "leading" ? shutter : anchor === "trailing" ? 0 : shutter / 2;
+  return { back, fwd, ...(spec.semantics === "shutter" ? { strictFwd: true as const } : {}) };
+}
+
+/**
+ * Single source of truth for the integer preroll frame budget of a sequential `canvas-leaf`.
+ * Shared across `compile-picture.ts`, `temporal-footprint.ts`, `segment-plan.ts`, and `leaves.ts`.
+ */
+export function canvasSequentialPrerollFrames(
+  temporal: PictureTemporalSemantics | undefined,
+  frameRate: PictureFrameRate,
+): number {
+  if (temporal?.mode !== "sequential") return 0;
+  const prerollRat = exactTemporalRational(temporal.preroll);
+  if (prerollRat.numerator <= 0n) return 0;
+  const frames = ceilRational(multiplyRational(
+    prerollRat,
+    rational(BigInt(frameRate.numerator), BigInt(frameRate.denominator)),
+  ));
+  return frames >= 600n ? 600 : Math.max(0, Number(frames));
+}
+
+/**
+ * Single source of truth for the frame-space temporal support `{ back, fwd }` required by
+ * declarative `temporalInputs` on a `shader` node.
+ */
+export function shaderTemporalFrameRadius(
+  temporalInputs: Readonly<Record<string, PictureShaderTemporalInput>> | undefined,
+  frameRate: PictureFrameRate,
+): TemporalSupportSpec {
+  if (temporalInputs === undefined) return ZERO_TEMPORAL_SUPPORT;
+  const fpsRat = rational(BigInt(frameRate.numerator), BigInt(frameRate.denominator));
+  let back = 0;
+  let fwd = 0;
+  for (const tap of Object.values(temporalInputs)) {
+    const rawOffset = tap.offset.kind === "time"
+      ? rationalToNumber(multiplyRational(exactTemporalRational(tap.offset.offset), fpsRat))
+      : rationalToNumber(parseExactRationalWire(tap.offset.offset));
+    if (!Number.isFinite(rawOffset)) continue;
+    if (rawOffset < 0) back = Math.max(back, -rawOffset);
+    else if (rawOffset > 0) fwd = Math.max(fwd, rawOffset);
+  }
+  return { back, fwd };
+}
+
+/** Default deterministic preroll window (in seconds) when `PictureShaderFeedback.preroll` is omitted. */
+export const PICTURE_SHADER_FEEDBACK_DEFAULT_PREROLL_SEC = 2;
+
+/**
+ * Single source of truth for the integer preroll frame budget of a `shader` node's `feedback` state.
+ * Shared across `compile-picture.ts`, `temporal-footprint.ts`, `segment-plan.ts`, and `render-frame.ts`.
+ */
+export function shaderFeedbackPrerollFrames(
+  feedback: PictureShaderFeedback | undefined,
+  frameRate: PictureFrameRate,
+): number {
+  if (feedback === undefined) return 0;
+  const prerollRat = feedback.preroll !== undefined
+    ? exactTemporalRational(feedback.preroll)
+    : rational(BigInt(PICTURE_SHADER_FEEDBACK_DEFAULT_PREROLL_SEC));
+  if (prerollRat.numerator <= 0n) return 0;
+  const framesRat = multiplyRational(
+    prerollRat,
+    rational(BigInt(frameRate.numerator), BigInt(frameRate.denominator)),
+  );
+  const frames = ceilRational(framesRat);
+  return frames >= 600n ? 600 : Math.max(0, Number(frames));
+}
+
+/**
+ * Single source of truth for the frame-space temporal support `{ back, fwd }` required by
+ * declarative `aovInputs` (`kind: "motion"`).
+ */
+export function shaderAovFrameRadius(
+  aovInputs: Readonly<Record<string, PictureShaderAovInput>> | undefined,
+): TemporalSupportSpec {
+  if (aovInputs === undefined) return ZERO_TEMPORAL_SUPPORT;
+  let back = 0;
+  let fwd = 0;
+  for (const aov of Object.values(aovInputs)) {
+    if (aov.kind !== "motion") continue;
+    const dir = aov.direction ?? DEFAULT_MOTION_AOV_DIRECTION;
+    if (dir === "backward" || dir === "centered") back = Math.max(back, 1);
+    if (dir === "forward" || dir === "centered") fwd = Math.max(fwd, 1);
+  }
+  return { back, fwd };
+}
+
+export type ShaderNodeTemporalSupport = {
+  /** Aggregate support of the shader itself (combining `feedback`, `temporalInputs`, and `aovInputs`). */
+  readonly self: TemporalSupportSpec;
+  /** Aggregate per-frame stateless support (combining `temporalInputs` and `aovInputs`, excluding sequential preroll). */
+  readonly stateless: TemporalSupportSpec;
+  /** Exact composed support required on a specific named input (including feedback preroll). */
+  forInput(inputName: string): TemporalSupportSpec;
+  /** Exact per-frame stateless support required on a specific named input (excluding feedback preroll). */
+  statelessForInput(inputName: string): TemporalSupportSpec;
+};
+
+/**
+ * Unified temporal support algebra for any `shader` node (`feedback`, `temporalInputs`, `aovInputs`).
+ * Single authority shared across compiler, DAG budget analysis, segment caching, and runtime staging.
+ */
+export function shaderNodeTemporalSupport(
+  shader: {
+    readonly temporalInputs?: Readonly<Record<string, PictureShaderTemporalInput>> | undefined;
+    readonly aovInputs?: Readonly<Record<string, PictureShaderAovInput>> | undefined;
+    readonly feedback?: PictureShaderFeedback | undefined;
+  },
+  frameRate: PictureFrameRate,
+): ShaderNodeTemporalSupport {
+  const feedbackPreroll = shaderFeedbackPrerollFrames(shader.feedback, frameRate);
+  const feedbackSpec: TemporalSupportSpec = feedbackPreroll > 0
+    ? { back: 0, fwd: 0, prerollBack: feedbackPreroll }
+    : ZERO_TEMPORAL_SUPPORT;
+  const perInputStateless = new Map<string, TemporalSupportSpec>();
+  const addInputSpec = (name: string, spec: TemporalSupportSpec): void => {
+    const prev = perInputStateless.get(name);
+    perInputStateless.set(name, prev === undefined ? spec : joinTemporalSupport(prev, spec));
+  };
+  let stateless = ZERO_TEMPORAL_SUPPORT;
+  if (shader.temporalInputs !== undefined) {
+    for (const tap of Object.values(shader.temporalInputs)) {
+      const tapSpec = shaderTemporalFrameRadius({ _: tap }, frameRate);
+      stateless = joinTemporalSupport(stateless, tapSpec);
+      addInputSpec(tap.input, tapSpec);
+    }
+  }
+  if (shader.aovInputs !== undefined) {
+    for (const aov of Object.values(shader.aovInputs)) {
+      if (aov.kind !== "motion") continue;
+      const aovSpec = shaderAovFrameRadius({ _: aov });
+      stateless = joinTemporalSupport(stateless, aovSpec);
+      addInputSpec(aov.input, aovSpec);
+    }
+  }
+  const self = composeTemporalSupport(feedbackSpec, stateless);
+  return {
+    self,
+    stateless,
+    forInput(inputName: string): TemporalSupportSpec {
+      const inner = perInputStateless.get(inputName);
+      return inner === undefined ? feedbackSpec : composeTemporalSupport(feedbackSpec, inner);
+    },
+    statelessForInput(inputName: string): TemporalSupportSpec {
+      return perInputStateless.get(inputName) ?? ZERO_TEMPORAL_SUPPORT;
+    },
+  };
+}
+
 export type PictureTemporalProgram = {
   /** Number of temporal samples to accumulate per output frame (2..32). */
   readonly samples: number;
-  /** Shutter span in output frames (e.g. 0.5 = 180-degree shutter, >1 for multi-frame echo/trails). */
-  readonly shutter: number;
-  /** Optional exact rational shutter span in output frames (preserves non-binary fractions like 120° = 1/3). */
-  readonly shutterRatio?: { readonly numerator: number; readonly denominator: number };
+  /** Orthogonal temporal span in output frames (`kind: "frame"`) or physical rational seconds (`kind: "time"`). */
+  readonly span: PictureTemporalSpan;
   /** Semantic execution mode: "shutter" (physical rotary shutter in (0, 1] frames) or "echo" (creative multi-frame trails). */
   readonly semantics?: PictureTemporalFilterSemantics;
   /** How the temporal window is anchored around the current frame: "centered" (default), "trailing", or "leading". */
@@ -509,7 +969,7 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly outgoing: string;
       readonly incoming: string;
       readonly easing?: PictureDissolveEasing;
-      readonly durationSeconds?: number;
+      readonly duration?: ExactTemporalValue;
       readonly progressControl?: string;
       readonly progress?: number;
       readonly progressParam?: string;
@@ -543,13 +1003,21 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
   | {
       readonly kind: "shader";
       readonly inputs: Readonly<Record<string, string>>;
+      readonly temporalInputs?: Readonly<Record<string, PictureShaderTemporalInput>>;
+      readonly aovInputs?: Readonly<Record<string, PictureShaderAovInput>>;
+      readonly feedback?: PictureShaderFeedback;
+      readonly inputMargin?: PictureOutset;
       readonly passes: readonly {
         readonly id: string;
+        readonly kind?: PictureShaderPassKind;
         readonly shader: number;
+        readonly workgroupSize?: readonly [number, number];
         readonly inputs: Readonly<Record<string, string>>;
+        readonly samplers?: Readonly<Record<string, PictureSamplerSpec>>;
         readonly scale?: number;
         readonly outset?: PictureOutset;
         readonly precision?: PictureSurfacePrecision;
+        readonly mipmapped?: boolean;
       }[];
       readonly uniforms?: Readonly<Record<string, PictureUniformValue>>;
       readonly uniformBindings?: Readonly<Record<string, PictureUniformBinding>>;
@@ -581,8 +1049,7 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly kind: "temporal";
       readonly input: string;
       readonly samples: number;
-      readonly shutter: number;
-      readonly shutterRatio?: { readonly numerator: number; readonly denominator: number };
+      readonly span: PictureTemporalSpan;
       readonly semantics?: PictureTemporalFilterSemantics;
       readonly anchor?: "centered" | "trailing" | "leading";
       readonly weights?: readonly number[];
@@ -607,6 +1074,8 @@ export type PictureCompositorDocument = {
   readonly evaluators: readonly string[];
   /** Highest temporal execution dependency across the compiled compositor DAG. */
   readonly temporal: PictureNodeTemporalMode;
+  /** Optional explicit delivery/preview quality tier driving shader Builtins `u_quality` (`draft`=0, `standard`=1, `high`=2). */
+  readonly quality?: "draft" | "standard" | "high";
   /** Optional explicit working color space & surface precision (defaults to sRGB uint8). */
   readonly workingSpace?: PictureWorkingSpace;
   /** True when any reachable node requires reading the destination backdrop (non-normal blendMode). */
@@ -812,6 +1281,7 @@ export function assertPictureAnimatedParams(
         || !Array.isArray(p.cameraShots)) {
         throw new Error(`${label}.${name}.project3d is invalid.`);
       }
+      assertExactRationalWire(p.compDuration, `${label}.${name}.project3d.compDuration`);
       if (track.type !== "vec2" && track.type !== "number") {
         throw new Error(`${label}.${name}.project3d requires type vec2 or number.`);
       }
@@ -823,9 +1293,10 @@ export function assertPictureAnimatedParams(
       throw new Error(`${label}.${name}.keyframes must be non-empty.`);
     }
     for (const kf of track.keyframes) {
-      if (kf === null || typeof kf !== "object" || typeof kf.t !== "number" || !Number.isFinite(kf.t)) {
-        throw new Error(`${label}.${name} keyframe time must be finite.`);
+      if (kf === null || typeof kf !== "object") {
+        throw new Error(`${label}.${name} keyframe must be an object.`);
       }
+      assertExactRationalWire(kf.t, `${label}.${name} keyframe time`);
       if (kfType === "number") {
         if (typeof kf.v !== "number" || !Number.isFinite(kf.v)) throw new Error(`${label}.${name} keyframe value must be finite.`);
       } else if (kfType === "vec2" || kfType === "vec3") {
@@ -916,31 +1387,306 @@ export function assertPictureSpatialProgram(value: PictureSpatialProgram): void 
   }
 }
 
-export function assertPictureShaderProgram(value: PictureShaderProgram): void {
+function assertPictureSamplerSpec(value: unknown, label: string): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label} must be an object.`);
+  }
+  const spec = value as Record<string, unknown>;
+  for (const key of ["addressMode", "addressModeU", "addressModeV"] as const) {
+    if (spec[key] !== undefined
+      && (typeof spec[key] !== "string" || !(PICTURE_SAMPLER_ADDRESS_MODES as readonly string[]).includes(spec[key] as string))) {
+      throw new Error(`${label}.${key} must be one of ${PICTURE_SAMPLER_ADDRESS_MODES.join(", ")}.`);
+    }
+  }
+  if (spec.filter !== undefined
+    && (typeof spec.filter !== "string" || !(PICTURE_SAMPLER_FILTER_MODES as readonly string[]).includes(spec.filter))) {
+    throw new Error(`${label}.filter must be one of ${PICTURE_SAMPLER_FILTER_MODES.join(", ")}.`);
+  }
+}
+
+export function assertPictureShaderProgram(
+  value: PictureShaderProgram,
+  availableInputs?: Iterable<string>,
+): void {
   if (value === null || typeof value !== "object" || Array.isArray(value)
     || !Array.isArray(value.passes) || value.passes.length === 0) {
     throw new Error("Picture shader program requires at least one pass.");
+  }
+  if (value.passes.length > PICTURE_SHADER_MAX_PASSES) {
+    throw new Error(`Picture shader program cannot declare more than ${PICTURE_SHADER_MAX_PASSES} passes.`);
+  }
+  if (value.inputMargin !== undefined) {
+    assertPictureOutset(value.inputMargin, "Picture shader inputMargin");
+  }
+  const baseAvailable = availableInputs !== undefined ? new Set(availableInputs) : undefined;
+  const available = baseAvailable !== undefined ? new Set(baseAvailable) : undefined;
+  const temporalNames = new Set<string>();
+  if (value.temporalInputs !== undefined) {
+    if (value.temporalInputs === null || typeof value.temporalInputs !== "object" || Array.isArray(value.temporalInputs)) {
+      throw new Error("Picture shader temporalInputs must be an object.");
+    }
+    const entries = Object.entries(value.temporalInputs);
+    if (entries.length > 16) {
+      throw new Error("Picture shader temporalInputs cannot declare more than 16 temporal taps.");
+    }
+    for (const [tapName, tap] of entries) {
+      if (tapName.length === 0) {
+        throw new Error("Picture shader temporalInputs key cannot be empty.");
+      }
+      if (baseAvailable !== undefined && baseAvailable.has(tapName)) {
+        throw new Error(`Picture shader temporal input "${tapName}" collides with an existing input name.`);
+      }
+      if (tap === null || typeof tap !== "object" || Array.isArray(tap)
+        || typeof tap.input !== "string" || tap.input.length === 0) {
+        throw new Error(`Picture shader temporal input "${tapName}" requires a non-empty input name.`);
+      }
+      if (baseAvailable !== undefined && !baseAvailable.has(tap.input)) {
+        throw new Error(`Picture shader temporal input "${tapName}" references unknown input "${tap.input}".`);
+      }
+      assertPictureTemporalOffset(tap.offset, `Picture shader temporal input "${tapName}".offset`);
+      if (tap.offset.kind === "frame") {
+        const offRat = parseExactRationalWire(tap.offset.offset, `Picture shader temporal input "${tapName}".offset`);
+        const absNum = offRat.numerator < 0n ? -offRat.numerator : offRat.numerator;
+        if (absNum > offRat.denominator * 60n) {
+          throw new Error(`Picture shader temporal input "${tapName}" frame offset must be within [-60, 60].`);
+        }
+      } else {
+        const offRat = exactTemporalRational(tap.offset.offset);
+        const absNum = offRat.numerator < 0n ? -offRat.numerator : offRat.numerator;
+        if (absNum > offRat.denominator * 10n) {
+          throw new Error(`Picture shader temporal input "${tapName}" physical-time offset must be within [-10, 10] seconds.`);
+        }
+      }
+      if (tap.boundary !== undefined && tap.boundary !== "clamp" && tap.boundary !== "transparent") {
+        throw new Error(`Picture shader temporal input "${tapName}".boundary must be 'clamp' or 'transparent'.`);
+      }
+      temporalNames.add(tapName);
+      if (available !== undefined) available.add(tapName);
+    }
+  }
+  const feedbackNames = new Set<string>();
+  if (value.feedback !== undefined) {
+    if (value.feedback === null || typeof value.feedback !== "object" || Array.isArray(value.feedback)) {
+      throw new Error("Picture shader feedback must be an object.");
+    }
+    const { buffers, preroll } = value.feedback;
+    if (buffers === null || typeof buffers !== "object" || Array.isArray(buffers)) {
+      throw new Error("Picture shader feedback.buffers must be an object.");
+    }
+    const bufEntries = Object.entries(buffers);
+    if (bufEntries.length < 1 || bufEntries.length > 4) {
+      throw new Error("Picture shader feedback.buffers must declare between 1 and 4 buffers.");
+    }
+    for (const [bufName, spec] of bufEntries) {
+      if (bufName.length === 0) {
+        throw new Error("Picture shader feedback buffer name cannot be empty.");
+      }
+      if ((baseAvailable !== undefined && baseAvailable.has(bufName)) || temporalNames.has(bufName)) {
+        throw new Error(`Picture shader feedback buffer "${bufName}" collides with an existing input name.`);
+      }
+      if (spec === null || typeof spec !== "object" || Array.isArray(spec)
+        || typeof spec.source !== "string" || spec.source.length === 0) {
+        throw new Error(`Picture shader feedback buffer "${bufName}" requires a non-empty source pass id.`);
+      }
+      if (spec.precision !== undefined && spec.precision !== "rgba8" && spec.precision !== "rgba16f") {
+        throw new Error(`Picture shader feedback buffer "${bufName}" precision must be 'rgba8' or 'rgba16f'.`);
+      }
+      feedbackNames.add(bufName);
+      if (available !== undefined) available.add(bufName);
+    }
+    if (preroll !== undefined) {
+      assertExactTemporalValue(preroll, "Picture shader feedback.preroll");
+      const prerollRat = exactTemporalRational(preroll);
+      if (prerollRat.numerator < 0n || prerollRat.numerator > prerollRat.denominator * 10n) {
+        throw new Error("Picture shader feedback.preroll must be in [0, 10] seconds.");
+      }
+    }
+  }
+  const aovNames = new Set<string>();
+  if (value.aovInputs !== undefined) {
+    if (value.aovInputs === null || typeof value.aovInputs !== "object" || Array.isArray(value.aovInputs)) {
+      throw new Error("Picture shader aovInputs must be an object.");
+    }
+    const aovEntries = Object.entries(value.aovInputs);
+    if (aovEntries.length > 8) {
+      throw new Error("Picture shader aovInputs cannot declare more than 8 AOV inputs.");
+    }
+    const checkAovKey = (name: string, label: string): void => {
+      if (name.length === 0) throw new Error(`${label} name cannot be empty.`);
+      if ((baseAvailable !== undefined && baseAvailable.has(name))
+        || temporalNames.has(name)
+        || feedbackNames.has(name)
+        || aovNames.has(name)) {
+        throw new Error(`${label} "${name}" collides with an existing input name.`);
+      }
+      aovNames.add(name);
+      if (available !== undefined) available.add(name);
+    };
+    for (const [aovName, aov] of aovEntries) {
+      if (aov === null || typeof aov !== "object" || Array.isArray(aov)) {
+        throw new Error(`Picture shader AOV input "${aovName}" must be an object.`);
+      }
+      checkAovKey(aovName, "Picture shader AOV input");
+      if (aov.kind === "motion") {
+        if (typeof aov.input !== "string" || aov.input.length === 0) {
+          throw new Error(`Picture shader motion AOV "${aovName}" requires a non-empty input name.`);
+        }
+        if (baseAvailable !== undefined && !baseAvailable.has(aov.input)) {
+          throw new Error(`Picture shader motion AOV "${aovName}" references unknown input "${aov.input}".`);
+        }
+        if (aov.direction !== undefined && aov.direction !== "forward" && aov.direction !== "backward" && aov.direction !== "centered") {
+          throw new Error(`Picture shader motion AOV "${aovName}".direction must be 'forward', 'backward', or 'centered'.`);
+        }
+        if (aov.cut !== undefined) {
+          if (typeof aov.cut !== "string") {
+            throw new Error(`Picture shader motion AOV "${aovName}".cut must be a non-empty string.`);
+          }
+          checkAovKey(aov.cut, `Picture shader motion AOV "${aovName}".cut`);
+        }
+        const effectiveDir = aov.direction ?? DEFAULT_MOTION_AOV_DIRECTION;
+        if (aov.neighborMax !== undefined) {
+          if (effectiveDir !== "centered") {
+            throw new Error(`Picture shader motion AOV "${aovName}".neighborMax requires direction "centered".`);
+          }
+          if (typeof aov.neighborMax !== "string") {
+            throw new Error(`Picture shader motion AOV "${aovName}".neighborMax must be a non-empty string.`);
+          }
+          checkAovKey(aov.neighborMax, `Picture shader motion AOV "${aovName}".neighborMax`);
+        }
+        if (aov.velocityScaleUniforms !== undefined) {
+          if (effectiveDir !== "centered") {
+            throw new Error(`Picture shader motion AOV "${aovName}".velocityScaleUniforms requires direction "centered".`);
+          }
+          if (!Array.isArray(aov.velocityScaleUniforms) || aov.velocityScaleUniforms.length === 0
+            || !aov.velocityScaleUniforms.every(u => typeof u === "string" && u.length > 0)) {
+            throw new Error(`Picture shader motion AOV "${aovName}".velocityScaleUniforms must be a non-empty list of uniform names.`);
+          }
+        }
+        if (aov.velocityScaleMultiplier !== undefined) {
+          if (effectiveDir !== "centered") {
+            throw new Error(`Picture shader motion AOV "${aovName}".velocityScaleMultiplier requires direction "centered".`);
+          }
+          if (typeof aov.velocityScaleMultiplier !== "number" || !Number.isFinite(aov.velocityScaleMultiplier) || aov.velocityScaleMultiplier < 0) {
+            throw new Error(`Picture shader motion AOV "${aovName}".velocityScaleMultiplier must be a finite non-negative number.`);
+          }
+        }
+        if (aov.maxRadiusUniform !== undefined) {
+          if (effectiveDir !== "centered") {
+            throw new Error(`Picture shader motion AOV "${aovName}".maxRadiusUniform requires direction "centered".`);
+          }
+          if (typeof aov.maxRadiusUniform !== "string" || aov.maxRadiusUniform.length === 0) {
+            throw new Error(`Picture shader motion AOV "${aovName}".maxRadiusUniform must be a non-empty string.`);
+          }
+        }
+      } else if (aov.kind === "motion-pair") {
+        if (typeof aov.from !== "string" || aov.from.length === 0 || typeof aov.to !== "string" || aov.to.length === 0) {
+          throw new Error(`Picture shader motion-pair AOV "${aovName}" requires non-empty from and to input names.`);
+        }
+        if (aov.from === aov.to) {
+          throw new Error(`Picture shader motion-pair AOV "${aovName}" from and to inputs must be distinct.`);
+        }
+        if (baseAvailable !== undefined && (!baseAvailable.has(aov.from) || !baseAvailable.has(aov.to))) {
+          throw new Error(`Picture shader motion-pair AOV "${aovName}" references unknown input "${!baseAvailable.has(aov.from) ? aov.from : aov.to}".`);
+        }
+        if (aov.cut !== undefined) {
+          if (typeof aov.cut !== "string") {
+            throw new Error(`Picture shader motion-pair AOV "${aovName}".cut must be a non-empty string.`);
+          }
+          checkAovKey(aov.cut, `Picture shader motion-pair AOV "${aovName}".cut`);
+        }
+      } else if (aov.kind === "depth") {
+        if (typeof aov.input !== "string" || aov.input.length === 0) {
+          throw new Error(`Picture shader depth AOV "${aovName}" requires a non-empty input name.`);
+        }
+        if (baseAvailable !== undefined && !baseAvailable.has(aov.input)) {
+          throw new Error(`Picture shader depth AOV "${aovName}" references unknown input "${aov.input}".`);
+        }
+      } else {
+        throw new Error(`Picture shader AOV input "${aovName}".kind must be 'motion', 'motion-pair', or 'depth'.`);
+      }
+    }
   }
   const seen = new Set<string>();
   for (const pass of value.passes) {
     if (pass === null || typeof pass !== "object" || typeof pass.id !== "string" || pass.id.length === 0 || seen.has(pass.id)) {
       throw new Error("Picture shader pass requires a unique non-empty id.");
     }
-    seen.add(pass.id);
-    if (typeof pass.fragment !== "string" || pass.fragment.trim().length === 0) {
-      throw new Error(`Picture shader pass ${pass.id} requires WGSL fragment source.`);
+    if (feedbackNames.has(pass.id) || aovNames.has(pass.id)) {
+      throw new Error(`Picture shader pass "${pass.id}" collides with a feedback or AOV input name.`);
     }
-    parseWgslParamsLayout(pass.fragment, `Picture shader pass ${pass.id}`);
+    seen.add(pass.id);
+    const kind = pass.kind ?? "fragment";
+    if (kind !== "fragment" && kind !== "compute") {
+      throw new Error(`Picture shader pass ${pass.id} kind must be 'fragment' or 'compute'.`);
+    }
     if (pass.inputs === null || typeof pass.inputs !== "object" || Array.isArray(pass.inputs)
       || Object.values(pass.inputs).some(v => typeof v !== "string" || v.length === 0)) {
       throw new Error(`Picture shader pass ${pass.id} inputs are invalid.`);
     }
+    if (pass.samplers !== undefined) {
+      if (pass.samplers === null || typeof pass.samplers !== "object" || Array.isArray(pass.samplers)) {
+        throw new Error(`Picture shader pass ${pass.id} samplers must be an object.`);
+      }
+      for (const [bindingName, samplerSpec] of Object.entries(pass.samplers)) {
+        if (!Object.prototype.hasOwnProperty.call(pass.inputs, bindingName)) {
+          throw new Error(`Picture shader pass ${pass.id} sampler "${bindingName}" does not match any input binding.`);
+        }
+        assertPictureSamplerSpec(samplerSpec, `Picture shader pass ${pass.id}.samplers.${bindingName}`);
+      }
+    }
+    if (pass.mipmapped !== undefined && typeof pass.mipmapped !== "boolean") {
+      throw new Error(`Picture shader pass ${pass.id} mipmapped must be boolean.`);
+    }
+    if (kind === "compute") {
+      if (pass.fragment !== undefined) {
+        throw new Error(`Picture shader compute pass ${pass.id} cannot specify fragment source.`);
+      }
+      if (typeof pass.compute !== "string" || pass.compute.trim().length === 0) {
+        throw new Error(`Picture shader compute pass ${pass.id} requires WGSL compute source.`);
+      }
+      if (pass.workgroupSize !== undefined) {
+        if (!Array.isArray(pass.workgroupSize) || pass.workgroupSize.length !== 2
+          || !Number.isSafeInteger(pass.workgroupSize[0]) || !Number.isSafeInteger(pass.workgroupSize[1])
+          || pass.workgroupSize[0] < 1 || pass.workgroupSize[0] > 256
+          || pass.workgroupSize[1] < 1 || pass.workgroupSize[1] > 256
+          || pass.workgroupSize[0] * pass.workgroupSize[1] > 256) {
+          throw new Error(`Picture shader compute pass ${pass.id} workgroupSize must be [wx, wy] with wx, wy in [1, 256] and wx * wy <= 256.`);
+        }
+      }
+      validateWgslComputePass(
+        pass.compute,
+        pass.inputs,
+        available,
+        `Picture shader compute pass ${pass.id}`,
+        pass.samplers,
+        pass.workgroupSize,
+      );
+    } else {
+      if (pass.compute !== undefined) {
+        throw new Error(`Picture shader fragment pass ${pass.id} cannot specify compute source.`);
+      }
+      if (pass.workgroupSize !== undefined) {
+        throw new Error(`Picture shader fragment pass ${pass.id} cannot specify workgroupSize.`);
+      }
+      if (typeof pass.fragment !== "string" || pass.fragment.trim().length === 0) {
+        throw new Error(`Picture shader pass ${pass.id} requires WGSL fragment source.`);
+      }
+      validateWgslFragmentPass(pass.fragment, pass.inputs, available, `Picture shader pass ${pass.id}`, pass.samplers);
+    }
+    if (available !== undefined) available.add(pass.id);
     if (pass.scale !== undefined && (typeof pass.scale !== "number" || !Number.isFinite(pass.scale) || pass.scale <= 0 || pass.scale > 4)) {
       throw new Error(`Picture shader pass ${pass.id} scale must be in (0, 4].`);
     }
     if (pass.outset !== undefined) assertPictureOutset(pass.outset, "Picture shader outset");
     if (pass.precision !== undefined && pass.precision !== "rgba8" && pass.precision !== "rgba16f") {
       throw new Error(`Picture shader pass ${pass.id} precision must be 'rgba8' or 'rgba16f'.`);
+    }
+  }
+  if (value.feedback !== undefined) {
+    for (const [bufName, spec] of Object.entries(value.feedback.buffers)) {
+      if (!seen.has(spec.source)) {
+        throw new Error(`Picture shader feedback buffer "${bufName}" source references unknown pass "${spec.source}".`);
+      }
     }
   }
   if (value.precision !== undefined && value.precision !== "rgba8" && value.precision !== "rgba16f") {
@@ -967,20 +1713,19 @@ export function assertPictureTemporalProgram(value: PictureTemporalProgram): voi
   if (!Number.isSafeInteger(value.samples) || value.samples < 2 || value.samples > 32) {
     throw new Error("Picture temporal samples must be an integer between 2 and 32.");
   }
-  if (typeof value.shutter !== "number" || !Number.isFinite(value.shutter) || value.shutter <= 0 || value.shutter > 60) {
-    throw new Error("Picture temporal shutter must be a finite number in (0, 60].");
-  }
-  if (value.shutterRatio !== undefined) {
-    if (!Number.isSafeInteger(value.shutterRatio.numerator) || value.shutterRatio.numerator <= 0
-      || !Number.isSafeInteger(value.shutterRatio.denominator) || value.shutterRatio.denominator <= 0) {
-      throw new Error("Picture temporal shutterRatio must be a positive rational.");
-    }
-  }
   if (value.semantics !== undefined && value.semantics !== "shutter" && value.semantics !== "echo") {
     throw new Error("Picture temporal semantics must be 'shutter' or 'echo'.");
   }
-  if (value.semantics === "shutter" && value.shutter > 1) {
-    throw new Error("Physical shutter temporal program requires shutter in (0, 1].");
+  assertPictureTemporalSpan(value.span, "Picture temporal span");
+  if (value.span.kind === "time") {
+    if (value.semantics === "shutter") {
+      throw new Error("Physical shutter temporal program cannot use physical-time span.");
+    }
+  } else {
+    const framesRat = parseExactRationalWire(value.span.frames, "Picture temporal span.frames");
+    if (value.semantics === "shutter" && framesRat.numerator > framesRat.denominator) {
+      throw new Error("Physical shutter temporal program requires frame span in (0, 1].");
+    }
   }
   if (value.anchor !== undefined && !["centered", "trailing", "leading"].includes(value.anchor)) {
     throw new Error("Picture temporal anchor must be 'centered', 'trailing', or 'leading'.");
@@ -1105,12 +1850,13 @@ export function assertPictureDissolveProgram(value: PictureDissolveProgram, labe
     throw new Error(`${label}.easing is invalid.`);
   }
   const hasExplicitProgress = value.progress !== undefined || value.progressParam !== undefined;
-  if (value.durationSeconds !== undefined) {
-    if (typeof value.durationSeconds !== "number" || !Number.isFinite(value.durationSeconds) || value.durationSeconds <= 0) {
-      throw new Error(`${label}.durationSeconds must be finite and positive.`);
+  if (value.duration !== undefined) {
+    assertExactTemporalValue(value.duration, `${label}.duration`);
+    if (exactTemporalRational(value.duration).numerator <= 0n) {
+      throw new Error(`${label}.duration must be positive.`);
     }
   } else if (!hasExplicitProgress) {
-    throw new Error(`${label} requires durationSeconds, progress, or progressParam.`);
+    throw new Error(`${label} requires duration, progress, or progressParam.`);
   }
   if (value.progress !== undefined && (typeof value.progress !== "number" || !Number.isFinite(value.progress) || value.progress < 0 || value.progress > 1)) {
     throw new Error(`${label}.progress must be finite in [0, 1].`);
@@ -1226,4 +1972,6 @@ export type PictureNodeOverride =
     readonly node: string;
     readonly kind: "shader";
     readonly uniforms?: Readonly<Record<string, PictureUniformValue>>;
+    readonly outset?: PictureOutset | null;
+    readonly inputMargin?: PictureOutset | null;
   };

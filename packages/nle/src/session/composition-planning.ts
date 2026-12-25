@@ -35,6 +35,7 @@ export function projectCompositionTabs(project: NleProject, active: string) {
     name: composition.name,
     canvas: composition.picture.canvas,
     colorSpace: composition.picture.colorSpace ?? "srgb",
+    displayTransform: composition.picture.displayTransform ?? "standard",
     referenced: parents.has(composition.id),
     canInsert: !blocked.has(composition.id)
       && compareExactTemporalValues(nleCompositionDuration(project, composition), exactTemporalZero()) > 0,
@@ -123,6 +124,7 @@ function copyDefinition(
     picture: {
       canvas: structuredClone(source.picture.canvas),
       ...(source.picture.colorSpace === undefined ? {} : { colorSpace: source.picture.colorSpace }),
+      ...(source.picture.displayTransform === undefined ? {} : { displayTransform: source.picture.displayTransform }),
       tracks: source.picture.tracks.map(copyLayer),
       ...(copySignals === undefined ? {} : { signals: copySignals }),
       ...(copyRigs === undefined ? {} : { rigs: copyRigs }),
@@ -603,6 +605,7 @@ export function planCompound(
     picture: {
       canvas: structuredClone(parent.picture.canvas),
       ...(parent.picture.colorSpace === undefined ? {} : { colorSpace: parent.picture.colorSpace }),
+      ...(parent.picture.displayTransform === undefined ? {} : { displayTransform: parent.picture.displayTransform }),
       tracks: pictureTracks.map(track => ({
         ...structuredClone(track), id: `track-${randomUUID()}`, items: track.items.map(item => ({
           ...structuredClone(item), start: subtractExactTemporalValues(item.start, start),

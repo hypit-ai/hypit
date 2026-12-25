@@ -5,7 +5,9 @@ import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  computeCanonicalVideoTiming,
   computeContactSheetGeometry,
+  isFatalGpuRenderError,
   programTemporalMode,
   type PictureFrameSpan,
   type PictureFrameRequest,
@@ -406,7 +408,8 @@ export async function runRawRgbaExportChunk(input: {
   if (frameCount <= 0) throw new Error("Raw RGBA export frame range is empty.");
   const { width, height, background } = input.request.program.canvas;
   const fps = input.request.program.frameRate.numerator / input.request.program.frameRate.denominator;
-  const frameBytes = width * height * 4;
+  const packBitDepth: 8 | 16 = videoDeliveryFormatSpec(input.format).rawPackBitDepth;
+  const frameBytes = width * height * (packBitDepth === 16 ? 8 : 4);
 
   const nonMp4Args = input.format === "mp4"
     ? undefined
@@ -429,9 +432,11 @@ export async function runRawRgbaExportChunk(input: {
     width,
     height,
     fps,
+    frameRate: input.request.program.frameRate,
     ...(input.gopFrames === undefined ? {} : { gopFrames: input.gopFrames }),
     ...(input.faststart === undefined ? {} : { faststart: input.faststart }),
     ...(input.threads === undefined ? {} : { threads: input.threads }),
+    ...(input.videoTrackTimescale === undefined ? {} : { videoTrackTimescale: input.videoTrackTimescale }),
   });
   const mediaType = nonMp4Args?.mediaType ?? "video/mp4";
   const resolvedEncoder = nonMp4Args?.encoder ?? input.encoder;
@@ -440,7 +445,7 @@ export async function runRawRgbaExportChunk(input: {
     "-hide_banner", "-loglevel", "error", "-y",
     ...encoderArgs.inputArgs,
     "-f", "rawvideo",
-    "-pixel_format", "rgba",
+    "-pixel_format", packBitDepth === 16 ? "rgba64le" : "rgba",
     "-video_size", `${width}x${height}`,
     "-framerate", `${input.request.program.frameRate.numerator}/${input.request.program.frameRate.denominator}`,
     "-i", "pipe:0",
@@ -473,8 +478,9 @@ export async function runRawRgbaExportChunk(input: {
       endFrameExclusive: range.endFrameExclusive,
       width,
       height,
-      fps,
+      frameRate: input.request.program.frameRate,
       alpha: input.request.picture.alpha,
+      bitDepth: packBitDepth,
       background,
       uploadChunkUrl: stream.uploadChunkUrl,
       progressUrl: stream.progressUrl,
@@ -775,9 +781,9 @@ async function executeDeliveryPlan(input: {
               encoder: sink.encoder,
               hardwareEncoder: sink.hardwareEncoder,
               faststart: directSingleOutput,
-              ...(directSingleOutput || (sink.format !== "mov-prores4444" && sink.format !== "mov-prores422hq")
-                ? {}
-                : { videoTrackTimescale: request.program.frameRate.numerator }),
+              ...(sink.format === "mov-prores4444" || sink.format === "mov-prores422hq" || sink.format === "mp4-hevc"
+                ? { videoTrackTimescale: computeCanonicalVideoTiming(request.program.frameRate).timescale }
+                : {}),
               ...(sink.fallbackReason === undefined ? {} : { fallbackReason: sink.fallbackReason }),
               options: taskOptions,
               signal,
@@ -1006,8 +1012,9 @@ export async function renderPictureStillDeliveryLocally(input: {
   readonly sheet?: PictureVideoContactSheetSpec;
   readonly options?: LocalPictureRenderOptions;
 }): Promise<readonly RenderedStillOutput[]> {
+  const exportFrames = input.request.frames;
   const range = input.request.range ?? { startFrame: 0, endFrameExclusive: input.request.program.frameCount };
-  const totalFrames = range.endFrameExclusive - range.startFrame;
+  const totalFrames = exportFrames !== undefined ? exportFrames.length : range.endFrameExclusive - range.startFrame;
   if (totalFrames <= 0) throw new Error("Still-image delivery frame range is empty.");
   const baseOptions: LocalPictureRenderOptions = { ...input.options };
   const controller = new AbortController();
@@ -1051,6 +1058,7 @@ export async function renderPictureStillDeliveryLocally(input: {
         quality,
         startFrame: range.startFrame,
         endFrameExclusive: range.endFrameExclusive,
+        ...(exportFrames === undefined ? {} : { frames: exportFrames }),
         width,
         height,
         alpha: effectiveRequest.picture.alpha,
@@ -1100,7 +1108,10 @@ export async function renderPictureStillDeliveryLocally(input: {
       await runOnWorker(worker, stage);
     });
   } else {
-    await staged(effectiveRequest.program, [range], baseOptions, async (files) => {
+    const stillSelection = exportFrames !== undefined
+      ? exportFrames.map(frame => ({ startFrame: frame, endFrameExclusive: frame + 1 }))
+      : [range];
+    await staged(effectiveRequest.program, stillSelection, baseOptions, async (files) => {
       const worker = await input.backend.createWorker({ ...effectiveRequest, range }, files, { ...baseOptions, signal });
       try {
         await runOnWorker(worker, files);
@@ -1238,7 +1249,7 @@ export async function renderPictureVisualLocally(input: {
         webcodecsFallbackReason = outcome.reason;
       }
     } catch (error) {
-      if (signal.aborted) throw error;
+      if (signal.aborted || isFatalGpuRenderError(error)) throw error;
       await rm(input.destination, { force: true }).catch(() => undefined);
       webcodecsFallbackReason = error instanceof Error ? error.message : String(error);
     }
@@ -1287,7 +1298,7 @@ export async function renderPictureVisualLocally(input: {
         if (outcome.status === "ok") return outcome.rendered;
         throw new Error(`Delivery plan failed for ${format}.`);
       } catch (error) {
-        if (!probedHevc.hardware || signal.aborted) throw error;
+        if (!probedHevc.hardware || signal.aborted || isFatalGpuRenderError(error)) throw error;
         const hasSoftwareHevc = await probeLocalFfmpegEncoderAvailable(ffmpegPath, "libx265");
         if (!hasSoftwareHevc) throw error;
         const reason = error instanceof Error ? error.message : String(error);
@@ -1368,7 +1379,7 @@ export async function renderPictureVisualLocally(input: {
     if (outcome.status === "ok") return outcome.rendered;
     throw new Error(`FFmpeg raw-rgba delivery failed for ${probed.encoder}.`);
   } catch (error) {
-    if (!probed.hardware || signal.aborted) throw error;
+    if (!probed.hardware || signal.aborted || isFatalGpuRenderError(error)) throw error;
     const reason = error instanceof Error ? error.message : String(error);
     await rm(input.destination, { force: true }).catch(() => undefined);
     const combinedReason = [webcodecsFallbackReason, `${probed.encoder} failed, fell back to libx264: ${reason}`]

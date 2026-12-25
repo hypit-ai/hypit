@@ -135,15 +135,9 @@ export const nleEn = {
   "inspector.speed.curve": "Curve",
   "inspector.speed.currentDuration": "Current clip duration",
   "inspector.speed.proposedDuration": "Adjusted duration",
-  "inspector.speed.apply": "Apply speed",
-  "inspector.speed.cancel": "Discard speed draft",
-  "inspector.speed.addAtPlayhead": "Add point at playhead",
   "inspector.speed.reset1x": "Reset to 1×",
   "inspector.speed.graphAria": "Source time and speed rate",
-  "inspector.speed.pointAria": "Control point {index}, source {source} s, {rate}×",
   "inspector.speed.sourceTime": "Source time",
-  "inspector.speed.point": "Point",
-  "inspector.speed.pointRate": "Point rate",
 
   // Parameter source picker
   "inspector.paramSource.copySuffix": "{name} copy",
@@ -256,6 +250,10 @@ export const nleEn = {
   "settings.colorSpace": "Color space",
   "settings.colorSpace.srgb": "sRGB",
   "settings.colorSpace.linearSrgb": "Linear sRGB",
+  "settings.displayTransform": "Display transform",
+  "settings.displayTransform.standard": "Standard",
+  "settings.displayTransform.filmic": "Filmic",
+  "settings.displayTransform.agx": "AgX",
   "settings.duration": "Duration",
   "settings.document": "Document",
   "settings.editFrameRate": "Editing frame rate",
@@ -364,7 +362,7 @@ export const nleEn = {
   "bin.media.renameMedia": "Rename media",
   "bin.media.deleteFolderTitle": "Delete folder",
   "bin.media.deleteMediaTitle": "Delete media",
-  "bin.media.deleteFolderBody": "Deleting “{name}” moves its media and subfolders up one level.",
+  "bin.media.deleteFolderBody": "Deleting “{name}” permanently removes this folder and all unreferenced files inside it.",
   "bin.media.deleteMediaBody": "Remove “{name}” from the project library? Media files on disk are kept.",
 
   // Context menus

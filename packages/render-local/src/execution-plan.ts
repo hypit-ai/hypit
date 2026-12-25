@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import {
   computeCanonicalVideoTiming,
+  evaluateVideoSourceAtFrame,
   isIdentityMat4,
   readMp4VideoTimescale,
   rectContains,
@@ -26,6 +27,10 @@ import {
   type PictureVideoDeliveryCacheHint,
   type PictureVideoFormat,
 } from "@hypit/picture-program/video";
+import {
+  rational,
+  rationalToNumber,
+} from "@hypit/temporal/algebra";
 import { localVideoFrameOrdinal } from "./media/index.js";
 import type { PictureSourceFrameIndexReader } from "./types.js";
 
@@ -184,8 +189,9 @@ function findSoleUnmodifiedVideoSource(
     ) {
       return undefined;
     }
+    const clock = { frameRate: program.frameRate };
     for (let f = startFrame; f < endFrameExclusive; f += 1) {
-      if (src.sourceFrames[f] === null || src.sourceFrames[f] === undefined) return undefined;
+      if (evaluateVideoSourceAtFrame(src, f, clock) === undefined) return undefined;
     }
     return src;
   }
@@ -222,7 +228,7 @@ async function probeH264PassthroughSource(
       "-v", "error",
       "-select_streams", String(streamIndex),
       "-show_data_hash", "sha256",
-      "-show_entries", "stream=index,codec_name,profile,level,pix_fmt,width,height,time_base,avg_frame_rate,start_time,extradata_hash:packet=pts,flags",
+      "-show_entries", "stream=index,codec_name,profile,level,pix_fmt,width,height,time_base,avg_frame_rate,start_pts,start_time,extradata_hash,color_primaries,color_transfer,color_space,color_range:packet=pts,dts,flags",
       "-of", "compact=print_section=1:nokey=0",
       address,
     ], {
@@ -241,10 +247,17 @@ async function probeH264PassthroughSource(
     let timeBase: { readonly numerator: bigint; readonly denominator: bigint } | undefined;
     let avgFrameRate: { readonly numerator: bigint; readonly denominator: bigint } | undefined;
     let timeBaseKey = "";
+    let startPts: bigint | undefined;
     let startTime = 0;
     let extradataHash = "";
-    const packets: { readonly pts: bigint; readonly key: boolean }[] = [];
+    let colorPrimaries = "";
+    let colorTransfer = "";
+    let colorSpace = "";
+    let colorRange = "";
+    const packets: { readonly pts: bigint; readonly key: boolean; openGop: boolean }[] = [];
     let needsSort = false;
+    let lastKeyIndex = -1;
+    let lastKeyPts: bigint | undefined;
 
     for (const line of stdout.split(/\r?\n/u)) {
       if (line.length === 0) continue;
@@ -261,9 +274,18 @@ async function probeH264PassthroughSource(
         }
         if (ptsStr === undefined || !/^-?\d+$/u.test(ptsStr)) return undefined;
         const pts = BigInt(ptsStr);
+        const isKey = flagsStr.includes("K");
         const prev = packets.at(-1);
         if (prev !== undefined && pts < prev.pts) needsSort = true;
-        packets.push({ pts, key: flagsStr.includes("K") });
+        if (isKey) {
+          lastKeyIndex = packets.length;
+          lastKeyPts = pts;
+        } else if (lastKeyPts !== undefined && pts < lastKeyPts && lastKeyIndex >= 0) {
+          // Open-GOP leading RASL B-frame whose presentation precedes its anchor keyframe:
+          // stream-copying from this keyframe would drop preceding reference pictures.
+          packets[lastKeyIndex]!.openGop = true;
+        }
+        packets.push({ pts, key: isKey, openGop: false });
         continue;
       }
       if (line.startsWith("stream|")) {
@@ -279,8 +301,14 @@ async function probeH264PassthroughSource(
         pixFmt = fields.get("pix_fmt") ?? "";
         width = Number(fields.get("width") ?? 0);
         height = Number(fields.get("height") ?? 0);
+        const startPtsStr = fields.get("start_pts");
+        if (startPtsStr !== undefined && /^-?\d+$/u.test(startPtsStr)) startPts = BigInt(startPtsStr);
         startTime = Number(fields.get("start_time") ?? 0);
         extradataHash = fields.get("extradata_hash") ?? "";
+        colorPrimaries = (fields.get("color_primaries") ?? "").toLowerCase();
+        colorTransfer = (fields.get("color_transfer") ?? "").toLowerCase();
+        colorSpace = (fields.get("color_space") ?? "").toLowerCase();
+        colorRange = (fields.get("color_range") ?? "").toLowerCase();
         const tbRaw = fields.get("time_base") ?? "";
         const base = /^([1-9]\d*)\/([1-9]\d*)$/u.exec(tbRaw);
         if (base !== null) {
@@ -307,7 +335,16 @@ async function probeH264PassthroughSource(
     ) {
       return undefined;
     }
-    if (!Number.isFinite(startTime) || Math.abs(startTime) > 0.002) return undefined;
+    if ((startPts !== undefined && startPts !== 0n) || !Number.isFinite(startTime) || Math.abs(startTime) > 1e-6) {
+      return undefined;
+    }
+    // Reject bitstreams whose actual container colorimetry contradicts SDR BT.709 limited delivery
+    // (prevents `asset.reinterpret` overrides on BT.601/PQ/HLG/full-range footage from bypassing GPU CST).
+    const isUnknownOrEmpty = (v: string): boolean => v.length === 0 || v === "unknown" || v === "reserved" || v === "unspecified";
+    if (!isUnknownOrEmpty(colorPrimaries) && colorPrimaries !== "bt709") return undefined;
+    if (!isUnknownOrEmpty(colorTransfer) && colorTransfer !== "bt709" && colorTransfer !== "iec61966-2-1") return undefined;
+    if (!isUnknownOrEmpty(colorSpace) && colorSpace !== "bt709") return undefined;
+    if (!isUnknownOrEmpty(colorRange) && colorRange !== "tv") return undefined;
 
     if (needsSort) {
       packets.sort((a, b) => (a.pts < b.pts ? -1 : a.pts > b.pts ? 1 : 0));
@@ -317,7 +354,7 @@ async function probeH264PassthroughSource(
     for (let i = 0; i < packets.length; i += 1) {
       const pkt = packets[i]!;
       if (i > 0 && pkt.pts <= timestamps[i - 1]!) return undefined;
-      if (pkt.key) keyframes.push(i);
+      if (pkt.key && !pkt.openGop) keyframes.push(i);
       timestamps.push(pkt.pts);
     }
     if (keyframes.length === 0) return undefined;
@@ -332,7 +369,7 @@ async function probeH264PassthroughSource(
         timeBase,
         ...(avgFrameRate === undefined ? {} : { avgFrameRate }),
       },
-      profileKey: `${codec}:${profile}:${level}:${pixFmt}:${width}x${height}:${extradataHash}`,
+      profileKey: `${codec}:${profile}:${level}:${pixFmt}:${width}x${height}:${extradataHash}:${colorPrimaries || "unknown"}:${colorTransfer || "unknown"}:${colorSpace || "unknown"}:${colorRange || "unknown"}`,
       timeBaseKey,
     };
   } catch {
@@ -418,16 +455,18 @@ async function tryPlanFullPassthrough(input: {
     ) {
       return undefined;
     }
-    if (source.reconstruction?.kind === "frame-blend") {
-      return undefined; // Frame-blend interpolation always executes on the GPU compositor.
+    if (source.reconstruction?.kind === "frame-blend" || source.reconstruction?.kind === "optical-flow") {
+      return undefined; // Frame-blend and optical-flow interpolation always execute on the GPU compositor.
     }
+    const clock = { frameRate: program.frameRate };
     const ordinals: number[] = [];
     for (let f = startFrame; f < endFrameExclusive; f += 1) {
-      const sample = source.sourceFrames[f]!;
+      const sample = evaluateVideoSourceAtFrame(source, f, clock);
+      if (sample === undefined) return undefined;
       const ord = localVideoFrameOrdinal(
         index,
         sample.position,
-        sample.side,
+        sample.sourceSide,
         source.reconstruction?.kind,
         source.presentationStart,
       );
@@ -461,8 +500,7 @@ async function tryPlanFullPassthrough(input: {
       return undefined;
     }
 
-    const tbScale = Number(tbNum) / Number(tbDen);
-    const sourceStartSec = Math.max(0, Number(index.timestamps[ordStart]!) * tbScale);
+    const sourceStartSec = Math.max(0, rationalToNumber(rational(index.timestamps[ordStart]! * tbNum, tbDen)));
     segments.push({
       kind: "passthrough-copy",
       startFrame,
@@ -794,7 +832,7 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
 
     const targetFps = program.frameRate.numerator / program.frameRate.denominator;
     const targetBitrate = computeH264TargetBitrate(quality, program.canvas.width, program.canvas.height, targetFps);
-    const targetColorSpace: "srgb" | "linear-srgb" = program.document.compositor.workingSpace?.colorSpace === "linear-srgb" ? "linear-srgb" : "srgb";
+    const targetColorSpace: "srgb" | "linear-srgb" = (program.document.workingSpace?.colorSpace ?? program.document.compositor.workingSpace?.colorSpace) === "linear-srgb" ? "linear-srgb" : "srgb";
     let cursor = range.startFrame;
     for (const candidate of candidates) {
       signal?.throwIfAborted();
@@ -809,7 +847,7 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
         && artifact.frameRate.denominator === program.frameRate.denominator
         && artifact.quality === quality
         && (artifact.bitrate === undefined || artifact.bitrate === targetBitrate)
-        && (artifact.colorSpace === undefined || artifact.colorSpace === targetColorSpace)
+        && (artifact.colorSpace ?? "srgb") === targetColorSpace
         && artifact.encoder === "webcodecs";
       if (!matchesSpec) continue;
       if (hits.length === 0) {

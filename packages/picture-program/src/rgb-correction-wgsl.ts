@@ -112,10 +112,15 @@ fn applyHighlightRolloff(rgbIn: vec3<f32>, rolloff: f32) -> vec3<f32> {
   return mix(scaled, vec3<f32>(compressed), desat);
 }
 
-fn correctSrgb(inputRgb: vec3<f32>, inIsLinear: bool) -> vec3<f32> {
+fn correctSrgb(inputRgb: vec3<f32>, inIsLinear: bool, preserveHdrLinear: bool) -> vec3<f32> {
   var rgb = select(corrDecodeSigned(inputRgb), inputRgb, inIsLinear);
   if (u.useLinear != 0) {
     rgb = vec3<f32>(u.pivot) + (rgb * u.gains - vec3<f32>(u.pivot)) * u.contrast;
+  }
+  let hdrPeak = max(rgb.r, max(rgb.g, rgb.b));
+  let hdrScale = select(1.0, max(1.0, hdrPeak), preserveHdrLinear);
+  if (hdrScale > 1.0) {
+    rgb = rgb / hdrScale;
   }
   var boost: f32 = 1.0;
   if (u.vibrance != 0.0) {
@@ -175,6 +180,10 @@ fn correctSrgb(inputRgb: vec3<f32>, inIsLinear: bool) -> vec3<f32> {
     let s = sin(angle);
     lab = vec3<f32>(l, strength * vec2<f32>(c * lab.y - s * lab.z, s * lab.y + c * lab.z));
   }
-  return corrEncodeSigned(clamp(corrCompressSrgb(lab, corrToLinearSrgb(lab)), vec3<f32>(0.0), vec3<f32>(1.0)));
+  let outLinear = clamp(corrCompressSrgb(lab, corrToLinearSrgb(lab)), vec3<f32>(0.0), vec3<f32>(1.0));
+  if (preserveHdrLinear) {
+    return outLinear * hdrScale;
+  }
+  return corrEncodeSigned(outLinear);
 }
 `;

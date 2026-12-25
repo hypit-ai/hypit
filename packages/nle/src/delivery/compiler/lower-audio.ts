@@ -11,7 +11,9 @@ import type { AudioAutomationTrack } from "@hypit/picture-program/audio";
 import {
   addExactTemporalValues,
   compareExactTemporalValues,
+  exactTemporalRational,
   exactTemporalZero,
+  formatExactRationalWire,
   isAffineTemporalMapPiece,
   scaleExactTemporalValue,
   sealLocalTemporalDomain,
@@ -61,12 +63,12 @@ import {
 function compileNleAudioAutomationTrack(
   track: NleNumberAnimatedTrack,
   scopeDuration: ExactTemporalValue,
-  timeOffsetSeconds = 0,
+  timeOffset: number | ExactTemporalValue = 0,
   animContext?: NleAnimationCompileContext,
 ): AudioAutomationTrack {
   const compiled = isNleValueChannelRefTrack(track)
     ? bakeCompiledNleNumberTrack(compileNleAnimatedTrack<number>(track, scopeDuration, 0, animContext), 0)
-    : compileNleAnimatedTrack<number>(track, scopeDuration, timeOffsetSeconds, animContext);
+    : compileNleAnimatedTrack<number>(track, scopeDuration, timeOffset, animContext);
   return {
     ...(compiled.loop === undefined ? {} : { loop: compiled.loop }),
     keyframes: compiled.keyframes.map(kf => ({
@@ -87,14 +89,14 @@ function applyAudioAutomation(
   pan: number | undefined,
   animations: { readonly gain?: NleNumberAnimatedTrack; readonly pan?: NleNumberAnimatedTrack } | undefined,
   scopeDuration: ExactTemporalValue,
-  timeOffsetSeconds = 0,
+  timeOffset: number | ExactTemporalValue = 0,
   animContext?: NleAnimationCompileContext,
 ): string {
   const resolvedGain: number | AudioAutomationTrack | undefined = animations?.gain !== undefined
-    ? compileNleAudioAutomationTrack(animations.gain, scopeDuration, timeOffsetSeconds, animContext)
+    ? compileNleAudioAutomationTrack(animations.gain, scopeDuration, timeOffset, animContext)
     : (gain !== undefined && gain !== 1 ? gain : undefined);
   const resolvedPan: number | AudioAutomationTrack | undefined = animations?.pan !== undefined
-    ? compileNleAudioAutomationTrack(animations.pan, scopeDuration, timeOffsetSeconds, animContext)
+    ? compileNleAudioAutomationTrack(animations.pan, scopeDuration, timeOffset, animContext)
     : (pan !== undefined && pan !== 0 ? pan : undefined);
   if (resolvedGain === undefined && resolvedPan === undefined) return input;
   nodes[id] = {
@@ -364,7 +366,7 @@ function lowerAudioPresent(
       item.pan,
       item.animations,
       item.duration,
-      exactSeconds(item.start),
+      item.start,
       animContext,
     );
     const restricted = `${id}:audio-range`;
@@ -518,12 +520,13 @@ export function lowerAudioComposition(
       ? outgoing.coverage.end : clamped.end;
     const inStart = compareExactTemporalValues(incoming.coverage.start, clamped.start) > 0
       ? incoming.coverage.start : clamped.start;
+    const exactTimeWire = (t: ExactTemporalValue) => formatExactRationalWire(exactTemporalRational(t));
     const inputs: string[] = [];
-    if (compareExactTemporalValues(clamped.start, outEnd) < 0 && exactSeconds(window.start) < exactSeconds(outEnd)) {
+    if (compareExactTemporalValues(clamped.start, outEnd) < 0 && compareExactTemporalValues(window.start, outEnd) < 0) {
       const outGain: AudioAutomationTrack = {
         keyframes: [
-          { time: exactSeconds(window.start), value: 1, easing: linear ? "linear" : "equal-power-out" },
-          { time: exactSeconds(outEnd), value: 0 },
+          { time: exactTimeWire(window.start), value: 1, easing: linear ? "linear" : "equal-power-out" },
+          { time: exactTimeWire(outEnd), value: 0 },
         ],
       };
       const outFaded = `${value.id}:out-fade`;
@@ -532,11 +535,11 @@ export function lowerAudioComposition(
       audioNodes[outRestricted] = { kind: "restrict", input: outFaded, range: { start: structuredClone(clamped.start), end: structuredClone(outEnd) } };
       inputs.push(outRestricted);
     }
-    if (compareExactTemporalValues(inStart, clamped.end) < 0 && exactSeconds(inStart) < exactSeconds(window.end)) {
+    if (compareExactTemporalValues(inStart, clamped.end) < 0 && compareExactTemporalValues(inStart, window.end) < 0) {
       const inGain: AudioAutomationTrack = {
         keyframes: [
-          { time: exactSeconds(inStart), value: 0, easing: linear ? "linear" : "equal-power-in" },
-          { time: exactSeconds(window.end), value: 1 },
+          { time: exactTimeWire(inStart), value: 0, easing: linear ? "linear" : "equal-power-in" },
+          { time: exactTimeWire(window.end), value: 1 },
         ],
       };
       const inFaded = `${value.id}:in-fade`;

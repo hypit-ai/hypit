@@ -1543,13 +1543,13 @@
 .nle-speed-reference-label {
   position: absolute; inset-inline-start: 8px; translate: 0 calc(-100% - 2px); pointer-events: none;
 }
-.nle-speed-proposal {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; padding-block: 4px;
+.nle-speed-curve-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
 }
-.nle-speed-readout { display: flex; align-items: center; gap: 6px; }
-.nle-speed-readout > .nle-speed-anchor { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nle-speed-diagnostic { flex: 0 0 14px; color: var(--pink); }
-.nle-speed-diagnostic svg { display: block; }
+.nle-speed-summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-block: 4px;
+}
+.nle-speed-summary > .nle-speed-anchor { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nle-exact-time-error { color: var(--pink); font-size: var(--font-size-caption); }
 .nle-toggle { position: relative; width: 28px; height: 16px; flex: none; padding: 0; border: 0; border-radius: 8px; background: var(--nle-check-off); transition: background-color .2s; }
 .nle-toggle > span { position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; transition: transform .2s cubic-bezier(.4,0,.2,1), background-color .2s; }

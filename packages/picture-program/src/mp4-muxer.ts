@@ -855,12 +855,32 @@ type CompressedChunk = {
  * host `remuxAnnexBToMp4` gap/disk segments, and passthrough extraction so FFmpeg lossless
  * concat always sees identical video track timescales.
  */
+function gcdPositiveInt(a: number, b: number): number {
+  let x = Math.abs(Math.trunc(a));
+  let y = Math.abs(Math.trunc(b));
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x || 1;
+}
+
+function roundDivBigInt(numerator: bigint, denominator: bigint): bigint {
+  if (denominator <= 0n) throw new Error("MP4 tick division requires positive denominator.");
+  if (numerator >= 0n) return (numerator * 2n + denominator) / (denominator * 2n);
+  return -((-numerator * 2n + denominator) / (denominator * 2n));
+}
+
 export function computeCanonicalVideoTiming(frameRate: PictureFrameRate): {
   readonly timescale: number;
   readonly frameDurationTicks: number;
 } {
-  const num = Math.max(1, Math.round(frameRate.numerator));
-  const den = Math.max(1, Math.round(frameRate.denominator));
+  const rawNum = Math.max(1, Math.round(frameRate.numerator));
+  const rawDen = Math.max(1, Math.round(frameRate.denominator));
+  const g = gcdPositiveInt(rawNum, rawDen);
+  const num = rawNum / g;
+  const den = rawDen / g;
   const scaleFactor = num < 1000 ? Math.ceil(10_000 / num) : 1;
   return {
     timescale: num * scaleFactor,
@@ -1361,15 +1381,32 @@ export class Mp4Muxer {
       this.registerAvcC(avcC, track.colorimetryList[idx] ?? fallbackColorimetry),
     );
     const sameTimescale = track.timescale === this.#videoTimescale;
+    const srcTs = BigInt(track.timescale);
+    const dstTs = BigInt(this.#videoTimescale);
+    let srcDtsCursor = 0n;
+    let dstDtsCursor = 0n;
     let added = 0;
     for (let i = start; i < end; i += 1) {
       const sample = track.samples[i]!;
-      const durationTicks = sameTimescale
-        ? sample.durationTicks
-        : Math.max(1, Math.round((sample.durationTicks * this.#videoTimescale) / track.timescale));
-      const compositionOffsetTicks = sameTimescale
-        ? sample.compositionOffsetTicks
-        : Math.round((sample.compositionOffsetTicks * this.#videoTimescale) / track.timescale);
+      let durationTicks: number;
+      let compositionOffsetTicks: number;
+      if (sameTimescale) {
+        durationTicks = sample.durationTicks;
+        compositionOffsetTicks = sample.compositionOffsetTicks;
+      } else {
+        const nextSrcDts = srcDtsCursor + BigInt(sample.durationTicks);
+        const nextDstDts = roundDivBigInt(nextSrcDts * dstTs, srcTs);
+        durationTicks = Math.max(1, Number(nextDstDts - dstDtsCursor));
+        if (sample.compositionOffsetTicks === 0) {
+          compositionOffsetTicks = 0;
+        } else {
+          const srcPts = srcDtsCursor + BigInt(sample.compositionOffsetTicks);
+          const dstPts = roundDivBigInt(srcPts * dstTs, srcTs);
+          compositionOffsetTicks = Number(dstPts - dstDtsCursor);
+        }
+        srcDtsCursor = nextSrcDts;
+        dstDtsCursor += BigInt(durationTicks);
+      }
       await this.addAvccVideoSample({
         data: mp4Bytes.subarray(sample.offset, sample.offset + sample.size),
         isKey: sample.isKey,
@@ -1423,7 +1460,7 @@ export class Mp4Muxer {
     }
     const audioDurationMovieTicks = this.#audioConfig === undefined || audioDurationTicks === 0
       ? 0
-      : Math.round((audioDurationTicks * movieTimescale) / this.#audioConfig.sampleRate);
+      : Number(roundDivBigInt(BigInt(audioDurationTicks) * BigInt(movieTimescale), BigInt(this.#audioConfig.sampleRate)));
     const movieDuration = Math.max(videoDurationTicks, audioDurationMovieTicks);
 
     const videoEntries = this.#videoEntries.map(({ avcC, colorimetry }) =>

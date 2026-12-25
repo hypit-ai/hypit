@@ -22,7 +22,9 @@ import type { GlobalLibraryProjectedPackage } from "../../types.js";
 import {
   fetchBytes,
   isEngineVersionSatisfied,
+  isProtectedCdnUrl,
   sha256Hex,
+  type LibraryContentGrantResolver,
   type NodeCatalogSource,
 } from "./catalog-source.js";
 
@@ -139,6 +141,7 @@ export function createNodeApplicationComponentLibrary(options: {
   readonly bundledPackages?: readonly BundledLibraryPackage[];
   readonly engineVersion?: string;
   readonly jobs?: ApplicationJobTracker;
+  readonly resolveGrant?: LibraryContentGrantResolver;
   readonly onChanged?: () => void;
 }): NodeApplicationComponentLibrary {
   const { componentsDir, catalog, engineVersion } = options;
@@ -172,7 +175,12 @@ export function createNodeApplicationComponentLibrary(options: {
     }
 
     const preinstalled = bundledByPackage.get(packageName);
-    const version = requestedVersion ?? pkgEntry?.version ?? preinstalled?.version;
+    const useBundledDefault = requestedVersion === undefined
+      && preinstalled !== undefined
+      && (pkgEntry === undefined || pkgEntry.bundled === true || pkgEntry.tarballUrl === undefined);
+    const version = useBundledDefault
+      ? preinstalled.version
+      : (requestedVersion ?? pkgEntry?.version ?? preinstalled?.version);
     if (version === undefined) {
       throw new Error(`Global Library package ${packageName} was not found in the catalog.`);
     }
@@ -211,11 +219,46 @@ export function createNodeApplicationComponentLibrary(options: {
 
     const run = (async (): Promise<EnsureLibraryComponentResult> => {
       if (pkgEntry?.tarballUrl === undefined) {
+        if (preinstalled !== undefined && preinstalled.version !== version) {
+          throw new Error(
+            `Global Library package ${packageName}@${version} has no downloadable archive URL; `
+            + `this Hypit installation bundles ${packageName}@${preinstalled.version} `
+            + `(omit --version or pass --version ${preinstalled.version}).`,
+          );
+        }
         throw new Error(`Global Library package ${downloadKey} has no downloadable archive URL.`);
       }
       const controller = new AbortController();
       const execute = async () => {
-        const archiveBytes = await fetchBytes(pkgEntry.tarballUrl!, 30_000, controller.signal);
+        let tarballUrl = pkgEntry.tarballUrl!;
+        let blobsToHydrate = pkgEntry.blobs;
+        const needsGrant = isProtectedCdnUrl(tarballUrl)
+          || (blobsToHydrate !== undefined && Object.values(blobsToHydrate).some(b => isProtectedCdnUrl(b.url)));
+        if (needsGrant) {
+          if (options.resolveGrant === undefined) {
+            throw new Error(
+              `Global Library package ${packageName} requires Hypit sign-in to download protected assets (run \`hypit auth login\`).`,
+            );
+          }
+          const granted = await options.resolveGrant.resolvePackage({
+            packageName,
+            ...(loaded.revision === undefined ? {} : { revision: loaded.revision }),
+            signal: controller.signal,
+          });
+          tarballUrl = granted.tarball.url;
+          if (blobsToHydrate !== undefined) {
+            const signedBlobs: Record<string, { readonly url: string; readonly sha256: string; readonly bytes: number }> = {};
+            for (const [relPath, entry] of Object.entries(blobsToHydrate)) {
+              const signed = granted.blobs?.[relPath];
+              if (signed === undefined) {
+                throw new Error(`Content grant for package ${packageName} omitted required blob "${relPath}".`);
+              }
+              signedBlobs[relPath] = { url: signed.url, sha256: entry.sha256, bytes: entry.bytes };
+            }
+            blobsToHydrate = signedBlobs;
+          }
+        }
+        const archiveBytes = await fetchBytes(tarballUrl, 30_000, controller.signal);
         if (pkgEntry.sha256 !== undefined) {
           const actual = sha256Hex(archiveBytes);
           if (actual.toLowerCase() !== pkgEntry.sha256.toLowerCase()) {
@@ -229,9 +272,9 @@ export function createNodeApplicationComponentLibrary(options: {
         );
         try {
           await extractTarGzSafely(archiveBytes, tmpDir);
-          if (pkgEntry.blobs !== undefined) {
+          if (blobsToHydrate !== undefined) {
             await hydrateCasBlobs({
-              blobs: pkgEntry.blobs,
+              blobs: blobsToHydrate,
               blobCacheDir,
               targetDir: tmpDir,
               signal: controller.signal,
@@ -317,12 +360,15 @@ export function createNodeApplicationComponentLibrary(options: {
       const projectedPackages: Record<string, GlobalLibraryProjectedPackage> = {};
       for (const [name, entry] of Object.entries(index.packages)) {
         const preinstalled = bundledByPackage.get(name);
-        const isBundledMatch = preinstalled !== undefined && preinstalled.version === entry.version;
+        const isBundledDefault = preinstalled !== undefined
+          && (preinstalled.version === entry.version || (entry.bundled === true && entry.tarballUrl === undefined));
+        const effectiveVersion = isBundledDefault ? preinstalled.version : entry.version;
         const incompatible = !isEngineVersionSatisfied(engineVersion, entry.minEngineVersion);
-        const resident = isResident(name, entry.version, entry.sha256, entry.blobs);
+        const resident = isResident(name, effectiveVersion, entry.sha256, entry.blobs);
         projectedPackages[name] = {
           ...entry,
-          ...(isBundledMatch ? { bundled: true } : {}),
+          version: effectiveVersion,
+          ...(isBundledDefault ? { bundled: true } : {}),
           ...(incompatible ? { incompatible: true } : {}),
           resident,
         };

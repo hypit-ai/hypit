@@ -8,6 +8,8 @@ import {
 } from "@hypit/media";
 import { assertExactTemporalValue, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import { assertPictureReconstruction } from "./reconstruction.js";
+import { compositorTemporalFrameRadius } from "./temporal-footprint.js";
+import { assertPictureTimeMap, type PictureTimeMap } from "./time-map.js";
 import type { PictureArtifact, PictureArtifactUsage, PictureFrameSpan, PictureProgram, PictureVideoSource } from "./types.js";
 
 const ARTIFACT_URI = /hypit-artifact:\/\/([A-Za-z][A-Za-z0-9._:-]*)/gu;
@@ -64,13 +66,6 @@ export function assertPictureProgram(value: PictureProgram): void {
     || document.compositor.nodes[document.compositor.root] === undefined) {
     throw new Error("Picture Programme document is invalid.");
   }
-  if (!Number.isSafeInteger(document.outputFrameCount) || document.outputFrameCount <= 0
-    || (document.outputFrames === null ? document.outputFrameCount !== value.frameCount
-      : !Array.isArray(document.outputFrames) || document.outputFrames.length !== value.frameCount
-        || !document.outputFrames.every((frame, index, frames) => Number.isSafeInteger(frame) && frame >= 0
-          && frame < document.outputFrameCount && (index === 0 || frame > frames[index - 1]!)))) {
-    throw new Error("Picture Programme logical output clock is invalid.");
-  }
   if (!Array.isArray(document.fonts)) {
     throw new Error("Picture Programme fonts table is invalid.");
   }
@@ -117,21 +112,21 @@ export function assertPictureProgram(value: PictureProgram): void {
     }
     verifyPictureInterpretation(source.interpretation.picture,
       `Picture Programme Video Source ${source.id} Picture`);
-    if (!Number.isSafeInteger(source.streamIndex) || source.streamIndex < 0
-      || source.sourceFrames.length !== value.frameCount) throw new Error(`Picture Programme Video Source ${source.id} plan is invalid.`);
+    if (!Number.isSafeInteger(source.streamIndex) || source.streamIndex < 0) {
+      throw new Error(`Picture Programme Video Source ${source.id} stream index is invalid.`);
+    }
     assertExactTemporalValue(source.presentationStart, `Picture Programme Video Source ${source.id} presentation start`);
     assertUsage(source.usage, value.frameCount, `Picture Programme Video Source ${source.id} usage`);
+    assertPictureTimeMap(source.sourceTime, `Picture Programme Video Source ${source.id} sourceTime`);
+    if (source.sourceFrameRate !== undefined) {
+      if (!Number.isSafeInteger(source.sourceFrameRate.numerator) || source.sourceFrameRate.numerator <= 0
+        || !Number.isSafeInteger(source.sourceFrameRate.denominator) || source.sourceFrameRate.denominator <= 0) {
+        throw new Error(`Picture Programme Video Source ${source.id} sourceFrameRate is invalid.`);
+      }
+    }
     if (source.reconstruction !== undefined) assertPictureReconstruction(source.reconstruction);
     if (source.packedAlpha !== undefined && source.packedAlpha !== "vertical-stack") {
       throw new Error(`Picture Programme Video Source ${source.id} packedAlpha is invalid.`);
-    }
-    for (const [frame, sample] of source.sourceFrames.entries()) {
-      if (sample !== null) {
-        assertExactTemporalValue(sample.position, `Picture Programme Video Source ${source.id} frame ${frame}`);
-        if (sample.side !== "before" && sample.side !== "after") {
-          throw new Error(`Picture Programme Video Source ${source.id} frame ${frame} side is invalid.`);
-        }
-      }
     }
   }
 }
@@ -142,14 +137,29 @@ function overlaps(usage: PictureArtifactUsage, selection?: readonly PictureFrame
       left.startFrame < right.endFrameExclusive && right.startFrame < left.endFrameExclusive)));
 }
 
+function expandSelectionForTemporalOperators(
+  program: PictureProgram,
+  selection?: readonly PictureFrameSpan[],
+): readonly PictureFrameSpan[] | undefined {
+  if (selection === undefined || selection.length === 0) return selection;
+  const radius = compositorTemporalFrameRadius(program.document.compositor, program.frameRate);
+  if (radius.back === 0 && radius.fwd === 0) return selection;
+  return selection.map(span => ({
+    startFrame: Math.max(0, span.startFrame - radius.back),
+    endFrameExclusive: Math.min(program.frameCount, span.endFrameExclusive + radius.fwd),
+  }));
+}
+
 export function selectPictureArtifacts(program: PictureProgram, selection?: readonly PictureFrameSpan[]): readonly PictureArtifact[] {
   assertPictureProgram(program);
-  return program.artifacts.filter((artifact) => overlaps(artifact.usage, selection));
+  const expanded = expandSelectionForTemporalOperators(program, selection);
+  return program.artifacts.filter((artifact) => overlaps(artifact.usage, expanded));
 }
 
 export function selectPictureVideoSources(program: PictureProgram, selection?: readonly PictureFrameSpan[]): readonly PictureVideoSource[] {
   assertPictureProgram(program);
-  return program.videoSources.filter((source) => overlaps(source.usage, selection));
+  const expanded = expandSelectionForTemporalOperators(program, selection);
+  return program.videoSources.filter((source) => overlaps(source.usage, expanded));
 }
 
 /** Authoritative temporal execution mode for a compiled Picture Programme over an optional frame range. */
@@ -174,8 +184,10 @@ export type PictureProgramVideoSourceState = {
   readonly streamIndex: number;
   readonly presentationStart: ExactTemporalValue;
   readonly interpretation: PictureVideoSource["interpretation"];
-  readonly frames: PictureVideoSource["sourceFrames"];
-  readonly reconstruction?: "sided" | "nearest" | "frame-blend";
+  readonly usage: PictureVideoSource["usage"];
+  readonly sourceTime: PictureTimeMap;
+  readonly sourceFrameRate?: PictureVideoSource["sourceFrameRate"];
+  readonly reconstruction?: "sided" | "nearest" | "frame-blend" | "optical-flow";
   readonly packedAlpha?: VideoPackedAlpha;
 };
 
@@ -327,7 +339,9 @@ export class PictureProgramMaterializer {
           streamIndex: override?.streamIndex ?? source.streamIndex,
           presentationStart: override?.presentationStart ?? source.presentationStart,
           interpretation,
-          frames: source.sourceFrames,
+          usage: source.usage,
+          sourceTime: source.sourceTime,
+          ...(source.sourceFrameRate === undefined ? {} : { sourceFrameRate: source.sourceFrameRate }),
           ...(source.reconstruction === undefined ? {} : { reconstruction: source.reconstruction.kind }),
           ...(packedAlpha === undefined ? {} : { packedAlpha }),
         };

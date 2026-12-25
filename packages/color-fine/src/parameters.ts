@@ -12,17 +12,6 @@ export const colorFineNumbers = {
 } as const;
 export type ColorFineNumber = keyof typeof colorFineNumbers;
 
-export const colorFineAnimatedProperties = [
-  "exposure", "contrast", "rolloff", "temperature", "tint", "saturation", "sharpen", "clarity", "vignette", "grain", "lut.amount",
-] as const;
-export const colorFineAnimatablePaths = colorFineAnimatedProperties.map(path => {
-  const bounds = path === "lut.amount" ? unit : colorFineNumbers[path];
-  return {
-    path, type: "number" as const, min: bounds.minimum, max: bounds.maximum,
-    ...(path === "lut.amount" ? { requiresAsset: { slot: "lut", kind: "lut" } } : {}),
-  };
-});
-
 export const colorFineWheels = ["shadows", "midtones", "highlights", "global"] as const;
 export type ColorFineWheelName = typeof colorFineWheels[number];
 export const colorFineWheelValues = {
@@ -31,6 +20,33 @@ export const colorFineWheelValues = {
   lightness: { minimum: -0.25, maximum: 0.25 },
 } as const;
 export type ColorFineWheel = Readonly<Partial<Record<keyof typeof colorFineWheelValues, number>>>;
+
+const wheelAnimatedPaths = [
+  "wheels.amount",
+  "wheels.shadows.a", "wheels.shadows.b", "wheels.shadows.lightness",
+  "wheels.midtones.a", "wheels.midtones.b", "wheels.midtones.lightness",
+  "wheels.highlights.a", "wheels.highlights.b", "wheels.highlights.lightness",
+  "wheels.global.a", "wheels.global.b", "wheels.global.lightness",
+] as const;
+
+export const colorFineAnimatedProperties = [
+  "exposure", "contrast", "highlights", "shadows", "whites", "blacks", "rolloff",
+  "temperature", "tint", "saturation", "vibrance",
+  "sharpen", "grain", "fade", "clarity", "vignette",
+  "lut.amount",
+  ...wheelAnimatedPaths,
+] as const;
+export const colorFineAnimatablePaths = colorFineAnimatedProperties.map(path => {
+  const bounds = path === "lut.amount" || path === "wheels.amount"
+    ? unit
+    : path.startsWith("wheels.")
+      ? colorFineWheelValues[path.split(".")[2] as keyof typeof colorFineWheelValues]
+      : colorFineNumbers[path as ColorFineNumber];
+  return {
+    path, type: "number" as const, min: bounds.minimum, max: bounds.maximum,
+    ...(path === "lut.amount" ? { requiresAsset: { slot: "lut", kind: "lut" } } : {}),
+  };
+});
 
 export const colorFineHslValues = {
   hue: { minimum: -180, maximum: 180 },

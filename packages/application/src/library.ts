@@ -52,13 +52,6 @@ export type ResidentLibraryAsset = {
   readonly sha256?: string;
 };
 
-export type AdoptLibraryAssetOptions = {
-  /** Optional localized display name (for example from an AssetCard title) with collision-safe deduplication. */
-  readonly displayName?: string;
-  /** Ordinary virtual folder name in `assets/library.json` for first-time adoption (defaults to `"Library"`; `null` places in root). */
-  readonly folderName?: string | null;
-};
-
 export type AdoptLibraryAssetResult = EnsureLibraryAssetResult & {
   readonly adoptedPath: string;
   readonly reused: boolean;
@@ -129,7 +122,6 @@ export interface ApplicationAssetLibraryService {
   adoptToProject(
     assetId: string,
     project: ProjectHost,
-    options?: AdoptLibraryAssetOptions,
   ): Promise<AdoptLibraryAssetResult>;
 }
 

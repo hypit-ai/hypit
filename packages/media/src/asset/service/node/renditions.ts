@@ -76,7 +76,7 @@ export class NodeProjectMediaRenditions implements ProjectMediaRenditions {
           origin: prepared.origin,
           resource: prepared.resource,
           streamIndex: 0,
-          presentationStart,
+          presentationStart: prepared.presentationStart ?? presentationStart,
           interpretation: prepared.interpretation ?? interpretation,
           ...(prepared.packedAlpha === undefined ? {} : { packedAlpha: prepared.packedAlpha }),
         };

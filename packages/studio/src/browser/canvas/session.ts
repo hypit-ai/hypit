@@ -3,15 +3,14 @@ import type { CanvasChange, CanvasCurrent, CanvasNode, MediaReference } from "@h
 import type { InvocationAddress } from "@hypit/execution";
 import type {
   CanvasCancelReceipt, CanvasHistoryReceipt, CanvasInvokeReceipt,
-  CanvasMediaLibraryProjection, CanvasMediaVariant,
+  CanvasMediaVariant,
   CanvasObservationRequest, CanvasQuoteReceipt, CanvasQuoteRequest,
   CanvasStudioCatalog, CanvasStudioEvent, CanvasStudioObservation, CanvasStudioOperation, CanvasStudioOperationReceipt,
 } from "@hypit/canvas/session/protocol";
-import type { ProjectMediaAssetEdit, ProjectMediaLibraryEdit } from "@hypit/media/asset/service";
+import type { ProjectAssetEdit, ProjectAssetEditResult } from "@hypit/media/asset/service";
 import {
   ApplicationApiError,
   editProjectMediaAsset,
-  editProjectMediaLibrary,
   importProjectMediaFile,
 } from "../api.js";
 import { getActiveLocale } from "../shared/i18n.js";
@@ -101,8 +100,7 @@ export type CanvasSessionClient = {
   ) => Promise<CanvasStudioOperationReceipt>;
   readonly editHistory: (direction: "undo" | "redo") => Promise<void>;
   readonly importMedia: (file: File, folder?: string | null) => Promise<MediaReference>;
-  readonly editMediaLibrary: (edit: ProjectMediaLibraryEdit) => Promise<CanvasMediaLibraryProjection>;
-  readonly editMediaAsset: (edit: ProjectMediaAssetEdit) => Promise<void>;
+  readonly editMediaAsset: (edit: ProjectAssetEdit) => Promise<ProjectAssetEditResult>;
   readonly quote: (input: CanvasQuoteRequest, signal?: AbortSignal) => Promise<CanvasQuoteReceipt>;
   readonly invoke: (node: string, receipt: CanvasQuoteReceipt) => Promise<CanvasInvokeReceipt>;
   readonly cancel: (node: string, address: InvocationAddress) => Promise<CanvasCancelReceipt>;
@@ -189,7 +187,7 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
     if (!disposed && value.kind === "catalog" && sequence === catalogRead) update({ catalog: value });
   };
 
-  /** Refresh Project Media & virtual folders without re-querying Execution Environment capabilities. */
+  /** Refresh Project Media & folder tree without re-querying Execution Environment capabilities. */
   const refreshMedia = async (readFreshMedia = false) => {
     if (state.catalog === undefined) {
       await refreshCatalog(readFreshMedia);
@@ -202,7 +200,6 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
         catalog: {
           ...state.catalog,
           media: value.media,
-          mediaLibrary: value.mediaLibrary,
         },
       });
     }
@@ -231,7 +228,7 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
     events.addEventListener("change", (event: MessageEvent<string>) => {
       if (disposed) return;
       const change = JSON.parse(event.data) as CanvasStudioEvent;
-      if (change.kind === "media" || change.kind === "media-library") { void refreshMedia().catch(report); return; }
+      if (change.kind === "media") { void refreshMedia().catch(report); return; }
       announce(change);
       const authored = change.nodes === "all" || Object.values(change.nodes).some(facets => facets.includes("document"));
       if (authored && pending === 0 && change.revision !== state.board?.revision) void refreshBoard().catch(report);
@@ -348,23 +345,14 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
     }
   };
 
-  const editMediaLibrary = async (edit: ProjectMediaLibraryEdit): Promise<CanvasMediaLibraryProjection> => {
+  const editMediaAsset = async (edit: ProjectAssetEdit): Promise<ProjectAssetEditResult> => {
     try {
-      const result = await editProjectMediaLibrary(projectId, edit);
+      const result = await editProjectMediaAsset(projectId, edit);
       await refreshMedia();
-      return result;
-    } catch (error) {
-      if (error instanceof ApplicationApiError) {
-        throw new RequestError(error.message, error.code, error.category);
+      if (result.rewrites !== undefined && Object.keys(result.rewrites).length > 0) {
+        await refreshBoard();
       }
-      throw error;
-    }
-  };
-
-  const editMediaAsset = async (edit: ProjectMediaAssetEdit): Promise<void> => {
-    try {
-      await editProjectMediaAsset(projectId, edit);
-      await refreshMedia();
+      return result;
     } catch (error) {
       if (error instanceof ApplicationApiError) {
         throw new RequestError(error.message, error.code, error.category);
@@ -416,7 +404,6 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
     operate,
     editHistory,
     importMedia,
-    editMediaLibrary,
     editMediaAsset,
     quote,
     invoke,

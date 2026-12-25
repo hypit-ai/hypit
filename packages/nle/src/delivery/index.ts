@@ -20,12 +20,13 @@ export {
   type PreparedNleCoverFrame,
 } from "./cover.js";
 import { createHash, randomUUID } from "node:crypto";
+import { inferAudiovisualMediaType } from "@hypit/media";
 import type { AudioProgram } from "@hypit/picture-program/audio";
-import { isPictureCanvasVisual, isPictureShaderVisual, type PictureCanvas, type PictureFrameRate, type PictureFrameRequest } from "@hypit/picture-program";
-import { exactTemporalRational, type ExactTemporalValue, type TemporalRange } from "@hypit/temporal/algebra";
+import { isPictureCanvasVisual, isPictureShaderVisual, shaderUsesTimeUniforms, type PictureCanvas, type PictureFrameRate, type PictureFrameRequest } from "@hypit/picture-program";
+import { exactTemporalRational, multiplyRational, rational, rationalToNumber, type ExactTemporalValue, type TemporalRange } from "@hypit/temporal/algebra";
 import { compileAudio } from "./compiler/compile-audio.js";
-import { compilePicture, expandTemporalSupportFrames } from "./compiler/compile-picture.js";
-import { pictureFramePositions } from "./compiler/output.js";
+import { compilePicture, expandTemporalSupportFrames, temporalSupportFrameRadius } from "./compiler/compile-picture.js";
+import { pictureRangeFrameSpan } from "./compiler/output.js";
 import type { NlePicturePlacementPart, NleTransitionPictureRoom } from "./compiler/types.js";
 export type { NlePicturePlacementPart, NleTransitionPictureEdgeRoom, NleTransitionPictureRoom } from "./compiler/types.js";
 import { evaluatePictureProcessEffect, lowerNleComponentPicture, lowerNleProject } from "./compiler/lower.js";
@@ -87,6 +88,7 @@ import {
 import type { ResolvedMedia } from "@hypit/media";
 import type { ResolvedProjectAsset } from "@hypit/media/asset/service";
 import { resolveNleComponentDefinitions } from "../surface/index.js";
+import { collectNleRenderFidelityWarnings, type NleRenderFidelityWarning } from "../session/fidelity-diagnostics.js";
 import { ProjectFileReads, type ProjectHost } from "@hypit/project";
 import { prepareNodeProjectDirectory, prepareNodeProjectFile, resolveNodeProjectFile } from "@hypit/project/node";
 
@@ -212,6 +214,7 @@ function compositionInputs(project: NleProject, entry: string, outputs: NleCompo
 export type PreparedNleCompilation = {
   readonly duration: ExactTemporalValue;
   readonly transitionPictureRoom: NleTransitionPictureRoom;
+  readonly warnings: readonly NleRenderFidelityWarning[];
   evaluatePictureOperator(
     project: NleProject,
     scope: { readonly id: string; readonly start: ExactTemporalValue; readonly duration: ExactTemporalValue },
@@ -222,6 +225,7 @@ export type PreparedNleCompilation = {
     readonly resourceVersion?: PlanNleRenderSegmentsOptions["resourceVersion"];
   }): NleRenderSegmentPlan;
   expandTemporalFrames(frameRate: PictureFrameRate, frames: readonly number[]): readonly number[];
+  temporalSupportRadius(frameRate: PictureFrameRate): { readonly back: number; readonly fwd: number };
   compilePicture(output: { readonly canvas: PictureCanvas; readonly frameRate: PictureFrameRate;
     readonly quality?: import("@hypit/picture-program").PictureRasterRequest["quality"];
     readonly frames?: readonly number[];
@@ -242,6 +246,10 @@ type NleCompilationInput = {
   readonly fileReads?: ProjectFileReads;
   readonly cache?: NleCompilationCache;
   readonly signal?: AbortSignal;
+  /** Compute non-fatal render fidelity warnings (defaults to `true`). */
+  readonly includeWarnings?: boolean;
+  /** Delivery frame rate used when computing render fidelity warnings (defaults to `project.editRate`). */
+  readonly frameRate?: PictureFrameRate;
 };
 
 function readCompilationProject(input: NleCompilationInput, files: ProjectFileReads): NleProject {
@@ -263,7 +271,7 @@ async function prepareRenderResolver(input: NleCompilationInput, files: ProjectF
     }
   }
   const resolvedMedia = new Map<string, ResolvedMedia>();
-  for (const reference of [...mediaReferences, ...assetReferences.filter(entry => entry.path.endsWith(".media.json"))]) {
+  for (const reference of [...mediaReferences, ...assetReferences.filter(entry => inferAudiovisualMediaType(entry.path) !== undefined)]) {
     input.signal?.throwIfAborted();
     if (!resolvedMedia.has(reference.path)) resolvedMedia.set(reference.path, await input.host.assets.resolveMedia(reference, files));
   }
@@ -319,7 +327,7 @@ async function prepareRenderResolver(input: NleCompilationInput, files: ProjectF
     if (value === undefined) throw new Error(`NLE delivery did not resolve Asset ${reference.path}.`);
     return structuredClone(value);
   }, resolveFont, resolveLut, files, input.cache, resolvePackageResource);
-  return resolver;
+  return { resolver, assetCatalog };
 }
 
 export async function prepareNleComponentPicture(input: NleCompilationInput & {
@@ -401,7 +409,7 @@ export async function prepareNleComponentPicture(input: NleCompilationInput & {
   for (const pictureInput of Object.values(item.pictureInputs ?? {})) {
     collectPictureInputRef(pictureInput);
   }
-  const resolver = await prepareRenderResolver(input, files, project, mediaRefs, assetRefs, compInputs);
+  const { resolver } = await prepareRenderResolver(input, files, project, mediaRefs, assetRefs, compInputs);
   const program = lowerNleComponentPicture(project, composition, track, item, resolver);
   if (!files.isCurrent()) throw new Error("Project inputs changed during NLE preparation.");
   const pictureOccurrences = program.picture?.occurrences ?? {};
@@ -411,9 +419,16 @@ export async function prepareNleComponentPicture(input: NleCompilationInput & {
     && (isPictureCanvasVisual(occurrence.content.visual)
       ? occurrence.content.visual.temporal?.mode === "static"
       : isPictureShaderVisual(occurrence.content.visual)
-        ? occurrence.content.visual.shader.evaluate === undefined
-          && occurrence.content.visual.shader.uniformBindings === undefined
-          && occurrence.content.visual.shader.animatedParams === undefined
+        ? (() => {
+            const sh = occurrence.content.visual.shader;
+            return sh.evaluate === undefined
+              && (sh.uniformBindings === undefined || Object.keys(sh.uniformBindings).length === 0)
+              && (sh.animatedParams === undefined || Object.keys(sh.animatedParams).length === 0)
+              && sh.feedback === undefined
+              && (sh.temporalInputs === undefined || Object.keys(sh.temporalInputs).length === 0)
+              && (sh.aovInputs === undefined || Object.keys(sh.aovInputs).length === 0)
+              && !shaderUsesTimeUniforms(sh.passes);
+          })()
         : false)
     && Object.keys(pictureOccurrences).length === 1;
   return {
@@ -475,7 +490,7 @@ async function prepareCompositionGraph(input: NleCompilationInput, outputs: NleC
         const procAssets = (item.picture.processes ?? []).flatMap(process => Object.values(process.assets ?? {}));
         return [...base, ...procAssets];
       });
-      const resolver = await prepareRenderResolver(input, files, project, mediaReferences, assetReferences, components, false);
+      const { resolver, assetCatalog } = await prepareRenderResolver(input, files, project, mediaReferences, assetReferences, components, false);
       const mergedResolver: typeof resolver = {
         ...resolver,
         resolveMedia(reference) {
@@ -492,7 +507,7 @@ async function prepareCompositionGraph(input: NleCompilationInput, outputs: NleC
       if (lowering !== undefined && files.isCurrent()) {
         input.cache!.preparations.delete(key);
         input.cache!.preparations.set(key, { environment: input.host, files, lowering, resolver: mergedResolver });
-        return { program: lowering.graph, resolver: mergedResolver };
+        return { program: lowering.graph, resolver: mergedResolver, project, composition, assetCatalog };
       }
     }
   }
@@ -503,7 +518,7 @@ async function prepareCompositionGraph(input: NleCompilationInput, outputs: NleC
     selection = pictureDemandSelection(project, composition, input.pictureDemand, indices);
   }
   const { mediaReferences, assetReferences, components } = compositionInputs(project, selected, outputs, selection);
-  const resolver = await prepareRenderResolver(input, files, project, mediaReferences, assetReferences, components);
+  const { resolver, assetCatalog } = await prepareRenderResolver(input, files, project, mediaReferences, assetReferences, components);
   const units = new Map<string, NleLoweringUnit>();
   const program = lowerNleProject(project, resolver, composition, outputs, (composition, track, item, context, value) => {
     units.set(item.id, { composition, track, item, context, value });
@@ -517,7 +532,7 @@ async function prepareCompositionGraph(input: NleCompilationInput, outputs: NleC
     input.cache.preparations.set(key, { environment: input.host, files, lowering, resolver });
     while (input.cache.preparations.size > 8) input.cache.preparations.delete(input.cache.preparations.keys().next().value!);
   }
-  return { program, resolver };
+  return { program, resolver, project, composition, assetCatalog };
 }
 
 /** Compile a Composition's mix independently of its Picture programme. */
@@ -613,17 +628,17 @@ export function projectRenderCacheScope(host: ProjectHost): string {
   return host.cacheScope ?? createHash("sha256").update(host.boundary.root).digest("hex").slice(0, 16);
 }
 
-function exactStartFrameOffset(range: TemporalRange | undefined, frameRate: PictureFrameRate): number | undefined {
-  if (range === undefined) return 0;
-  const start = exactTemporalRational(range.start);
-  const num = start.numerator * BigInt(frameRate.numerator);
-  const den = start.denominator * BigInt(frameRate.denominator);
-  if (den <= 0n || num < 0n || num % den !== 0n) return undefined;
-  return Number(num / den);
-}
-
 export async function prepareNleCompilation(input: NleCompilationInput): Promise<PreparedNleCompilation> {
-  const { program, resolver } = await prepareCompositionGraph(input, { picture: true, audio: input.pictureOnly !== true });
+  const { program, resolver, project, composition, assetCatalog } = await prepareCompositionGraph(input, { picture: true, audio: input.pictureOnly !== true });
+  const shouldCollectWarnings = input.includeWarnings ?? true;
+  const warnings = shouldCollectWarnings
+    ? collectNleRenderFidelityWarnings({
+        project,
+        composition,
+        assetsByPath: new Map(assetCatalog.entries.map(entry => [entry.reference.path, entry] as const)),
+        ...(input.frameRate === undefined ? {} : { frameRate: input.frameRate }),
+      })
+    : [];
   function audioProgram(profile?: PictureVideoDeliveryProfile["audio"]): AudioProgram | undefined {
     return program.audio === undefined ? undefined : compileAudio({
       program,
@@ -634,6 +649,7 @@ export async function prepareNleCompilation(input: NleCompilationInput): Promise
   return {
     duration: structuredClone(program.domain.duration),
     transitionPictureRoom: program.transitionPictureRoom ?? {},
+    warnings,
     evaluatePictureOperator(project, scope, process) {
       const comp = project.compositions.find(entry => entry.id === (input.composition ?? project.rootComposition));
       return evaluatePictureProcessEffect(project, process, scope, resolver, comp?.picture.canvas, comp);
@@ -648,16 +664,41 @@ export async function prepareNleCompilation(input: NleCompilationInput): Promise
     expandTemporalFrames(frameRate, frames) {
       return expandTemporalSupportFrames(program, frameRate, frames);
     },
+    temporalSupportRadius(frameRate) {
+      const r = temporalSupportFrameRadius(program, frameRate);
+      return { back: Math.ceil(r.back), fwd: Math.ceil(r.fwd) };
+    },
     compilePicture(output) {
-      if (input.pictureDemand !== undefined && (JSON.stringify(output.frameRate) !== JSON.stringify(input.pictureDemand.frameRate)
-        || JSON.stringify(output.frames) !== JSON.stringify(input.pictureDemand.frames))) throw new Error("Picture output must match the prepared demand.");
+      if (input.pictureDemand !== undefined) {
+        if (JSON.stringify(output.frameRate) !== JSON.stringify(input.pictureDemand.frameRate)) {
+          throw new Error("Picture output must match the prepared demand.");
+        }
+        const demandedFrames = input.pictureDemand.frames;
+        const win = input.pictureDemand.window;
+        if (win === undefined) {
+          if (JSON.stringify(output.frames) !== JSON.stringify(demandedFrames)) {
+            throw new Error("Picture output must match the prepared demand.");
+          }
+        } else {
+          if (output.frames === undefined || output.frames.length === 0) {
+            throw new Error("Picture output must match the prepared demand.");
+          }
+          const minAllowed = Math.max(0, demandedFrames[0]! - win.beforeFrames);
+          const maxAllowed = demandedFrames[demandedFrames.length - 1]! + win.afterFrames;
+          if (output.frames[0]! < minAllowed || output.frames[output.frames.length - 1]! > maxAllowed) {
+            throw new Error("Picture output exceeds the prepared temporal demand window.");
+          }
+        }
+      }
       return compilePicture(program, output, input.cache?.picture);
     },
     compileFrame(output) {
       if (input.pictureDemand !== undefined) throw new Error("Finite Picture demand is consumed through compilePicture.");
+      const span = pictureRangeFrameSpan(program, output.frameRate, output.range);
+      const frame = span.startFrame;
       return {
-        program: compilePicture(program, output, input.cache?.picture),
-        frames: [0],
+        program: compilePicture(program, { ...output, frames: [frame] }, input.cache?.picture),
+        frames: [frame],
         picture: { alpha: "opaque", matte: output.canvas.background },
       };
     },
@@ -705,52 +746,61 @@ export async function prepareNleCompilation(input: NleCompilationInput): Promise
       const { width, height, background, frameRate, quality } = profile.picture;
       const renderWidth = sheet?.cellWidth ?? width;
       const renderHeight = sheet?.cellHeight ?? height;
-      const requestedStillFrames = spec.kind === "still-image" ? (profile.picture.frames ?? [0]) : undefined;
+      const rangeSpan = pictureRangeFrameSpan(program, frameRate, range);
+      const requestedStillFrames = spec.kind === "still-image"
+        ? (profile.picture.frames ?? [rangeSpan.startFrame])
+        : undefined;
       let stillFrames: readonly PictureStillFrameMetadata[] | undefined;
       if (requestedStillFrames !== undefined) {
-        const positions = pictureFramePositions(program, frameRate, range, requestedStillFrames);
-        stillFrames = positions.map((position) => {
-          const r = exactTemporalRational(position);
-          const seconds = Number(r.numerator) / Number(r.denominator);
-          const frameNum = r.numerator * BigInt(frameRate.numerator);
-          const frameDen = r.denominator * BigInt(frameRate.denominator);
-          const frame = Number((frameNum * 2n + frameDen) / (frameDen * 2n));
+        for (const frame of requestedStillFrames) {
+          if (frame < rangeSpan.startFrame || frame >= rangeSpan.endFrameExclusive) {
+            throw new Error("Still-image delivery frames must lie inside the selected Programme range.");
+          }
+        }
+        const dtRat = rational(BigInt(frameRate.denominator), BigInt(frameRate.numerator));
+        stillFrames = requestedStillFrames.map((frame) => {
+          const seconds = rationalToNumber(multiplyRational(rational(BigInt(frame)), dtRat));
           return { frame, seconds: Number(seconds.toFixed(6)) };
         });
       }
+      const compiledStillFrames = requestedStillFrames === undefined
+        ? undefined
+        : expandTemporalSupportFrames(program, frameRate, requestedStillFrames);
       const visual = compilePicture(program, {
         frameRate,
         canvas: { width: renderWidth, height: renderHeight, background, alpha },
         quality,
-        ...(range === undefined ? {} : { range }),
-        ...(requestedStillFrames === undefined ? {} : { frames: requestedStillFrames }),
+        ...(compiledStillFrames !== undefined
+          ? { frames: compiledStillFrames }
+          : range !== undefined
+            ? { range }
+            : {}),
       });
       const scope = projectRenderCacheScope(input.host);
       let cacheSegments: readonly { readonly startFrame: number; readonly endFrameExclusive: number; readonly signature: string }[] = [];
       if (format === "mp4" && alpha === "opaque") {
-        const startOffset = exactStartFrameOffset(range, frameRate);
-        if (startOffset !== undefined) {
-          const segmentPlan = planNleRenderSegments(program, {
-            composition: input.composition ?? program.id,
-            frameRate,
-            canvas: { width: renderWidth, height: renderHeight, background, alpha },
-            quality,
-            resourceVersion: address => input.host.files.resourceVersion(address),
-          });
-          cacheSegments = segmentPlan.segments
-            .filter(seg => seg.startFrame >= startOffset && seg.endFrameExclusive <= startOffset + visual.frameCount)
-            .map(seg => ({
-              startFrame: seg.startFrame - startOffset,
-              endFrameExclusive: seg.endFrameExclusive - startOffset,
-              signature: seg.signature,
-            }));
-        }
+        const segmentPlan = planNleRenderSegments(program, {
+          composition: input.composition ?? program.id,
+          frameRate,
+          canvas: { width: renderWidth, height: renderHeight, background, alpha },
+          quality,
+          resourceVersion: address => input.host.files.resourceVersion(address),
+        });
+        cacheSegments = segmentPlan.segments
+          .filter(seg => seg.startFrame >= rangeSpan.startFrame && seg.endFrameExclusive <= rangeSpan.endFrameExclusive)
+          .map(seg => ({
+            startFrame: seg.startFrame,
+            endFrameExclusive: seg.endFrameExclusive,
+            signature: seg.signature,
+          }));
       }
       return {
         visual: {
           program: visual,
           picture: alpha === "straight" ? { alpha: "straight" } : { alpha: "opaque", matte: background },
           quality,
+          ...(range === undefined ? {} : { range: rangeSpan }),
+          ...(requestedStillFrames === undefined ? {} : { frames: requestedStillFrames }),
         },
         cache: { scope, segments: cacheSegments },
         ...(profile.picture.smartRender === undefined ? {} : { smartRender: profile.picture.smartRender }),
@@ -775,7 +825,10 @@ export async function prepareNleDelivery(input: {
   readonly signal?: AbortSignal;
   readonly validateAudio?: NonNullable<PictureVideoExecutor["validateAudio"]>;
 }): Promise<PictureVideoDeliveryPlan> {
-  const compilation = await prepareNleCompilation(input);
+  const compilation = await prepareNleCompilation({
+    ...input,
+    frameRate: input.profile.picture.frameRate,
+  });
   return compilation.compileVideo(input.profile, input.range, input.validateAudio);
 }
 
@@ -784,7 +837,7 @@ export type NleDeliveryProgress = { readonly phase: "prepare" } | PictureVideoEx
 export type NleDeliveryActionObservation = { readonly handle: NleDeliveryActionHandle } & (
   | { readonly state: "queued"; readonly cancelling?: true }
   | { readonly state: "running"; readonly progress: NleDeliveryProgress; readonly cancelling?: true }
-  | { readonly state: "complete"; readonly result: PictureVideoExecutionResult }
+  | { readonly state: "complete"; readonly result: PictureVideoExecutionResult; readonly warnings?: readonly NleRenderFidelityWarning[] }
   | { readonly state: "failed"; readonly diagnostic: string }
   | { readonly state: "cancelled" }
 );
@@ -936,6 +989,7 @@ class ProjectNleDeliveryService implements NleDeliveryService {
     const compilation = await prepareNleCompilation({
       host: this.#host,
       document,
+      frameRate: request.profile.picture.frameRate,
       ...(request.signal === undefined ? {} : { signal: request.signal }),
       ...(request.composition === undefined ? {} : { composition: request.composition }),
       ...(request.snapshot === undefined ? {} : { snapshot: request.snapshot }),
@@ -1035,6 +1089,7 @@ class ProjectNleDeliveryService implements NleDeliveryService {
       const execution = await this.#executor.prepare(request.renderer, action.abort.signal);
       const compilation = await prepareNleCompilation({
         host: this.#host, document: request.document, signal: action.abort.signal,
+        frameRate: request.profile.picture.frameRate,
         ...(request.composition === undefined ? {} : { composition: request.composition }),
         ...(request.snapshot === undefined ? {} : { snapshot: request.snapshot }),
       });
@@ -1050,7 +1105,12 @@ class ProjectNleDeliveryService implements NleDeliveryService {
         signal: action.abort.signal,
         onProgress,
       });
-      this.#publish(action, { handle, state: "complete", result });
+      this.#publish(action, {
+        handle,
+        state: "complete",
+        result,
+        ...(compilation.warnings.length > 0 ? { warnings: compilation.warnings } : {}),
+      });
     } catch (error) {
       this.#publish(action, action.abort.signal.aborted
         ? { handle, state: "cancelled" }

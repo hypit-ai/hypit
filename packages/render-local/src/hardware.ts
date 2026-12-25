@@ -4,7 +4,7 @@ import { access, stat } from "node:fs/promises";
 import { availableParallelism, totalmem } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type { PictureRasterRequest } from "@hypit/picture-program";
+import { computeCanonicalVideoTiming, type PictureFrameRate, type PictureRasterRequest } from "@hypit/picture-program";
 import { computeH264TargetBitrate, videoDeliveryFormatSpec, type PictureVideoEncoder, type PictureVideoFormat, type VideoDeliveryFormatSpec } from "@hypit/picture-program/video";
 
 export { computeH264TargetBitrate };
@@ -173,20 +173,23 @@ function candidateHevcEncodersForPlatform(): readonly PictureVideoEncoder[] {
 async function testEncoder(ffmpegPath: string, encoder: PictureVideoEncoder): Promise<boolean> {
   if ((encoder === "h264_vaapi" || encoder === "hevc_vaapi") && !existsSync("/dev/dri/renderD128")) return false;
   const isVaapi = encoder === "h264_vaapi" || encoder === "hevc_vaapi";
+  const isHevc = encoder.startsWith("hevc_") || encoder === "libx265";
   const isVideoToolbox = encoder === "h264_videotoolbox" || encoder === "hevc_videotoolbox";
   const args = isVaapi
     ? [
         "-hide_banner", "-loglevel", "error",
         "-vaapi_device", "/dev/dri/renderD128",
         "-f", "lavfi", "-i", "color=black:s=64x64:d=0.04:r=25",
-        "-vf", "format=nv12,hwupload",
+        "-vf", isHevc ? "format=p010,hwupload" : "format=nv12,hwupload",
         "-frames:v", "1", "-c:v", encoder, "-f", "null", "-",
       ]
     : [
         "-hide_banner", "-loglevel", "error",
         "-f", "lavfi", "-i", "color=black:s=64x64:d=0.04:r=25",
-        "-frames:v", "1", "-pix_fmt", "yuv420p",
+        "-frames:v", "1",
+        "-pix_fmt", isHevc ? (encoder === "libx265" ? "yuv420p10le" : "p010le") : "yuv420p",
         "-c:v", encoder,
+        ...(isHevc && encoder !== "hevc_mf" ? ["-profile:v", "main10"] : []),
         ...(isVideoToolbox ? ["-allow_sw", "0"] : []),
         ...(encoder === "libx265" ? ["-x265-params", "log-level=error"] : []),
         "-f", "null", "-",
@@ -318,18 +321,26 @@ export function buildLocalH264EncoderArgs(input: {
   readonly width: number;
   readonly height: number;
   readonly fps: number;
+  readonly frameRate?: PictureFrameRate;
+  readonly videoTrackTimescale?: number;
   readonly gopFrames?: number;
   readonly vfPrefix?: string;
   readonly faststart?: boolean;
   readonly threads?: number;
 }): BuiltH264EncoderArgs {
   const bitrate = computeH264TargetBitrate(input.quality, input.width, input.height, input.fps);
+  const canonicalTimescale = input.videoTrackTimescale
+    ?? (input.frameRate === undefined ? undefined : computeCanonicalVideoTiming(input.frameRate).timescale);
   const gopArgs = input.gopFrames === undefined
     ? []
-    : ["-g", String(Math.max(1, Math.round(input.gopFrames))), "-bf", "0", "-video_track_timescale", "90000"];
+    : ["-g", String(Math.max(1, Math.round(input.gopFrames))), "-bf", "0"];
+  const timescaleArgs = canonicalTimescale === undefined
+    ? []
+    : ["-video_track_timescale", String(canonicalTimescale)];
   const threadArgs = input.threads !== undefined && input.threads > 0 ? ["-threads", String(Math.floor(input.threads))] : [];
   const colorTags = [
     ...gopArgs,
+    ...timescaleArgs,
     ...threadArgs,
     "-colorspace", "bt709",
     "-color_primaries", "bt709",
@@ -434,6 +445,7 @@ function buildLocalHevcEncoderArgs(input: {
   readonly fps: number;
   readonly faststart?: boolean;
   readonly threads?: number;
+  readonly videoTrackTimescale?: number;
 }): BuiltVideoFormatEncoderArgs {
   // HEVC delivers equivalent perceptual quality at ~70% of H.264 bitrate.
   const bitrate = Math.max(1_000_000, Math.round(computeH264TargetBitrate(input.quality, input.width, input.height, input.fps) * 0.7));
@@ -442,6 +454,7 @@ function buildLocalHevcEncoderArgs(input: {
   const colorTags = [
     ...threadArgs,
     "-tag:v", "hvc1",
+    ...(input.videoTrackTimescale === undefined ? [] : ["-video_track_timescale", String(input.videoTrackTimescale)]),
     "-colorspace", "bt709",
     "-color_primaries", "bt709",
     "-color_trc", "bt709",
@@ -457,8 +470,8 @@ function buildLocalHevcEncoderArgs(input: {
         mediaType: "video/mp4",
         inputArgs: [],
         outputArgs: [
-          "-vf", colorFilter, "-pix_fmt", "yuv420p",
-          "-c:v", "hevc_videotoolbox",
+          "-vf", colorFilter, "-pix_fmt", "p010le",
+          "-c:v", "hevc_videotoolbox", "-profile:v", "main10",
           "-b:v", String(bitrate),
           "-maxrate", String(Math.round(bitrate * 1.5)),
           "-bufsize", String(bitrate * 2),
@@ -473,8 +486,8 @@ function buildLocalHevcEncoderArgs(input: {
         mediaType: "video/mp4",
         inputArgs: [],
         outputArgs: [
-          "-vf", colorFilter, "-pix_fmt", "yuv420p",
-          "-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq",
+          "-vf", colorFilter, "-pix_fmt", "p010le",
+          "-c:v", "hevc_nvenc", "-profile:v", "main10", "-preset", "p4", "-tune", "hq",
           "-rc", "vbr", "-cq", String(hardwareCq[input.quality] + 2), "-b:v", "0",
           ...colorTags,
         ],
@@ -486,8 +499,8 @@ function buildLocalHevcEncoderArgs(input: {
         mediaType: "video/mp4",
         inputArgs: [],
         outputArgs: [
-          "-vf", colorFilter, "-pix_fmt", "yuv420p",
-          "-c:v", "hevc_amf", "-quality", "balanced",
+          "-vf", colorFilter, "-pix_fmt", "p010le",
+          "-c:v", "hevc_amf", "-profile:v", "main10", "-quality", "balanced",
           "-rc", "cqp", "-qp_i", String(hardwareCq[input.quality] + 2), "-qp_p", String(hardwareCq[input.quality] + 2),
           ...colorTags,
         ],
@@ -499,8 +512,8 @@ function buildLocalHevcEncoderArgs(input: {
         mediaType: "video/mp4",
         inputArgs: [],
         outputArgs: [
-          "-vf", colorFilter, "-pix_fmt", "yuv420p",
-          "-c:v", "hevc_qsv", "-preset", "medium",
+          "-vf", colorFilter, "-pix_fmt", "p010le",
+          "-c:v", "hevc_qsv", "-profile:v", "main10", "-preset", "medium",
           "-global_quality", String(hardwareCq[input.quality] + 2),
           ...colorTags,
         ],
@@ -512,7 +525,7 @@ function buildLocalHevcEncoderArgs(input: {
         mediaType: "video/mp4",
         inputArgs: [],
         outputArgs: [
-          "-vf", colorFilter, "-pix_fmt", "yuv420p",
+          "-vf", colorFilter, "-pix_fmt", "p010le",
           "-c:v", "hevc_mf", "-b:v", String(bitrate),
           ...colorTags,
         ],
@@ -524,8 +537,8 @@ function buildLocalHevcEncoderArgs(input: {
         mediaType: "video/mp4",
         inputArgs: ["-vaapi_device", "/dev/dri/renderD128"],
         outputArgs: [
-          "-vf", `${colorFilter},format=nv12,hwupload`,
-          "-c:v", "hevc_vaapi", "-qp", String(hardwareCq[input.quality] + 2),
+          "-vf", `${colorFilter},format=p010,hwupload`,
+          "-c:v", "hevc_vaapi", "-profile:v", "main10", "-qp", String(hardwareCq[input.quality] + 2),
           ...colorTags,
         ],
       };
@@ -536,8 +549,8 @@ function buildLocalHevcEncoderArgs(input: {
         mediaType: "video/mp4",
         inputArgs: [],
         outputArgs: [
-          "-vf", colorFilter, "-pix_fmt", "yuv420p",
-          "-c:v", "libx265", "-preset", input.quality === "high" ? "medium" : "fast",
+          "-vf", colorFilter, "-pix_fmt", "yuv420p10le",
+          "-c:v", "libx265", "-profile:v", "main10", "-preset", input.quality === "high" ? "medium" : "fast",
           "-crf", String(hevcCrf[input.quality]),
           "-x265-params", "log-level=error:colorprim=bt709:transfer=bt709:colormatrix=bt709",
           ...colorTags,
@@ -584,6 +597,7 @@ export function buildLocalVideoFormatEncoderArgs(input: {
         fps: input.fps ?? 30,
         ...(input.faststart === undefined ? {} : { faststart: input.faststart }),
         ...(input.threads === undefined ? {} : { threads: input.threads }),
+        ...(input.videoTrackTimescale === undefined ? {} : { videoTrackTimescale: input.videoTrackTimescale }),
       });
 
     case "mov-prores422hq": {

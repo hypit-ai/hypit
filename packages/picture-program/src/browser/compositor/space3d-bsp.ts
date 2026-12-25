@@ -1,10 +1,11 @@
 import type { PictureBlendMode, PictureCompositorNode } from "../../gpu-compositor.js";
 import type { PictureRect } from "../../picture-space.js";
-import { mat4Multiply } from "../../space-math.js";
+import { mat4Identity, mat4Multiply } from "../../space-math.js";
+import type { SampleInstant } from "../../temporal-footprint.js";
 import { BLEND_MODES } from "../animation-eval.js";
 import type { GpuRenderPassEncoder, GpuTexture } from "../webgpu-types.js";
 import { surfTarget, type GpuContext } from "./gpu-context.js";
-import { FLOAT16_FORMAT, type CompositorSurface, type OffscreenSurfaceFormat } from "./types.js";
+import { FLOAT16_FORMAT, OFFSCREEN_FORMAT, type CompositorSurface, type OffscreenSurfaceFormat } from "./types.js";
 
 /** Analytical 3D BSP plane-splitting and perspective-correct polygon compositing for `space-3d` nodes. */
 
@@ -675,16 +676,27 @@ export async function renderSpace3dNode(params: {
   readonly qFull: { readonly region: PictureRect; readonly width: number; readonly height: number };
   readonly nodeFmt: OffscreenSurfaceFormat;
   readonly density: number;
-  readonly f: number;
+  readonly instant: SampleInstant;
   readonly bspCache?: Space3dBspCache;
-  readonly evalChildSurface: (childId: string, texDensity: number, f: number) => Promise<CompositorSurface | null>;
+  readonly evalChildSurface: (childId: string, texDensity: number, instant: SampleInstant) => Promise<CompositorSurface | null>;
   readonly materializeExternalSurface: (surf: CompositorSurface) => CompositorSurface;
+  /** Optional on-demand analytical depth AOV callback; zero extra surfaces or passes are created when omitted. */
+  readonly onDepthSurface?: (depthSurf: CompositorSurface) => void;
 }): Promise<CompositorSurface> {
-  const { gpu, nodeId, node, ev, qFull, nodeFmt, density, f, bspCache, evalChildSurface, materializeExternalSurface } = params;
+  const { gpu, nodeId, node, ev, qFull, nodeFmt, density, instant, bspCache, evalChildSurface, materializeExternalSurface, onDepthSurface } = params;
   const outSurf = gpu.acquireSurface(qFull.width, qFull.height, qFull.region, nodeFmt);
   const outTarget = surfTarget(outSurf);
   gpu.clearTarget(outTarget, [0, 0, 0, 0]);
+  const depthSurf = onDepthSurface ? gpu.acquireSurface(qFull.width, qFull.height, qFull.region, FLOAT16_FORMAT) : null;
+  if (depthSurf) {
+    gpu.clearTarget(surfTarget(depthSurf), [0, 0, 0, 0]);
+  }
   if (!ev || !ev.viewProj || !Array.isArray(ev.surfaces) || ev.surfaces.length === 0) {
+    outSurf.contentToken = `s3d-empty:${nodeId ?? ""}:${qFull.width}x${qFull.height}:${nodeFmt}`;
+    if (depthSurf) {
+      depthSurf.contentToken = `depth:${outSurf.contentToken}`;
+      if (onDepthSurface) onDepthSurface(depthSurf);
+    }
     return outSurf;
   }
   const ref = node.reference;
@@ -730,9 +742,32 @@ export async function renderSpace3dNode(params: {
       const nx = nxRaw / nLen, ny = nyRaw / nLen, nz = nzRaw / nLen;
 
       const texDensity = estimateSpace3dSurfaceDensity(s, vp, near, qFull.width, qFull.height, density);
-      let surf = await evalChildSurface(cid, texDensity, f);
+      let surf = await evalChildSurface(cid, texDensity, instant);
       if (!surf) continue;
-      if (surf.externalSource) surf = materializeExternalSurface(surf);
+      if (surf.externalSource) {
+        const materialized = materializeExternalSurface(surf);
+        gpu.releaseSurface(surf);
+        surf = materialized;
+      } else if (node.surfaces.length > 1 && !surf.pooled && surf.immutable !== true && surf.view != null) {
+        // Isolate mutable non-pooled leaf textures (e.g. `canvas-leaf`) so evaluating another card
+        // at a different 3D perspective density cannot overwrite an earlier card's texture in place.
+        const copyFmt = surf.format ?? OFFSCREEN_FORMAT;
+        const copy = gpu.acquireSurface(surf.width, surf.height, surf.region, copyFmt, true);
+        try {
+          const copyTarget = surfTarget(copy);
+          gpu.clearTarget(copyTarget, [0, 0, 0, 0]);
+          gpu.drawQuad(copyTarget, surf.region, copy.width, copy.height, surf.view, surf.region, mat4Identity(), 1, null, 0, "none");
+          if ((copy.mipLevelCount ?? 1) > 1 && copy.tex) {
+            gpu.flushPendingClear(copy.renderView ?? copy.view);
+            gpu.generateMipmaps(copy.tex, copy.width, copy.height, copyFmt, copy.mipLevelCount!, copy.renderView ?? undefined);
+          }
+          copy.contentToken = surf.contentToken;
+          surf = copy;
+        } catch (err) {
+          gpu.releaseSurface(copy);
+          throw err;
+        }
+      }
       ownedSurfaces.push(surf);
 
       const rx = surf.region.x, ry = surf.region.y, rw = surf.region.width, rh = surf.region.height;
@@ -770,16 +805,14 @@ export async function renderSpace3dNode(params: {
         worldVerts,
         aaVerts: expanded.verts,
       });
-      if (bspCache) {
-        worldKeyParts.push(
-          idx + ":"
-          + (s.mirrored ? "m:" : "")
-          + rx.toFixed(3) + "," + ry.toFixed(3) + "," + rw.toFixed(3) + "," + rh.toFixed(3) + ":"
-          + m[0]!.toFixed(5) + "," + m[1]!.toFixed(5) + "," + m[2]!.toFixed(5) + ","
-          + m[4]!.toFixed(5) + "," + m[5]!.toFixed(5) + "," + m[6]!.toFixed(5) + ","
-          + m[12]!.toFixed(3) + "," + m[13]!.toFixed(3) + "," + m[14]!.toFixed(3),
-        );
-      }
+      worldKeyParts.push(
+        idx + ":"
+        + (s.mirrored ? "m:" : "")
+        + rx.toFixed(3) + "," + ry.toFixed(3) + "," + rw.toFixed(3) + "," + rh.toFixed(3) + ":"
+        + m[0]!.toFixed(5) + "," + m[1]!.toFixed(5) + "," + m[2]!.toFixed(5) + ","
+        + m[4]!.toFixed(5) + "," + m[5]!.toFixed(5) + "," + m[6]!.toFixed(5) + ","
+        + m[12]!.toFixed(3) + "," + m[13]!.toFixed(3) + "," + m[14]!.toFixed(3),
+      );
     }
 
     if (liveSurfaces.length > 0) {
@@ -992,11 +1025,74 @@ export async function renderSpace3dNode(params: {
           }
         }
         closeNormalPass();
+
+        if (depthSurf) {
+          const depthPendingClear = gpu.consumePendingClear(depthSurf.view!);
+          const depthEnc = gpu.ensureEncoder();
+          const dp = depthEnc.beginRenderPass({
+            colorAttachments: [{
+              view: depthSurf.view!,
+              ...(depthPendingClear
+                ? { clearValue: { r: depthPendingClear[0], g: depthPendingClear[1], b: depthPendingClear[2], a: depthPendingClear[3] }, loadOp: "clear" as const }
+                : { loadOp: "load" as const }),
+              storeOp: "store",
+            }],
+          });
+          dp.setViewport(0, 0, qFull.width, qFull.height, 0, 1);
+          dp.setPipeline(gpu.getPoly3dDepthPipeline());
+          dp.setVertexBuffer(0, vBinding.buffer, vBinding.offset);
+          gpu.poly3dDepthU.set(vp, 0);
+          gpu.poly3dDepthU[16] = camPos[0];
+          gpu.poly3dDepthU[17] = camPos[1];
+          gpu.poly3dDepthU[18] = camPos[2];
+          gpu.poly3dDepthU[19] = near;
+          gpu.poly3dDepthU[20] = forward[0];
+          gpu.poly3dDepthU[21] = forward[1];
+          gpu.poly3dDepthU[22] = forward[2];
+          gpu.poly3dDepthU[23] = far;
+          for (let i = 0; i < drawMeta.length; i++) {
+            const item = drawMeta[i]!;
+            const poly = item.poly;
+            // Skip semi-transparent and additive/emissive overlay cards so they cannot overwrite opaque depth behind them.
+            if (
+              poly.opacity < 0.5
+              || poly.blendMode === "add"
+              || poly.blendMode === "screen"
+              || poly.blendMode === "lighten"
+            ) {
+              continue;
+            }
+            gpu.poly3dDepthU[24] = poly.opacity;
+            gpu.poly3dDepthU[25] = poly.edgeAa ? 1 : 0;
+            gpu.poly3dDepthU[26] = 0;
+            gpu.poly3dDepthU[27] = 0;
+            const uBinding = gpu.writeUniformFloats(gpu.poly3dDepthU);
+            const bgDepth = gpu.device.createBindGroup({
+              layout: gpu.bglPoly3d,
+              entries: [
+                { binding: 0, resource: uBinding },
+                { binding: 1, resource: gpu.mipSampler },
+                { binding: 2, resource: poly.surf.view! },
+              ],
+            });
+            dp.setBindGroup(0, bgDepth);
+            dp.draw(item.vertCount, 1, item.firstVert, 0);
+          }
+          dp.end();
+        }
       }
+    }
+    const camSig = `${camPos[0].toFixed(3)},${camPos[1].toFixed(3)},${camPos[2].toFixed(3)}:${forward[0].toFixed(4)},${forward[1].toFixed(4)},${forward[2].toFixed(4)}:${near.toFixed(3)}:${far.toFixed(1)}`;
+    const surfSig = liveSurfaces.map(l => `${l.trackOrder}:${l.opacity.toFixed(4)}:${l.blendMode}:${l.backfaceCulled ? 1 : 0}:${l.surf.contentToken}`).join(";");
+    outSurf.contentToken = `s3d:${nodeId ?? ""}:${qFull.width}x${qFull.height}:${nodeFmt}:${camSig}:${worldKeyParts.join("|")}:${surfSig}`;
+    if (depthSurf) {
+      depthSurf.contentToken = `depth:${outSurf.contentToken}`;
+      if (onDepthSurface) onDepthSurface(depthSurf);
     }
     return outSurf;
   } catch (err) {
     gpu.releaseSurface(outSurf);
+    if (depthSurf) gpu.releaseSurface(depthSurf);
     throw err;
   } finally {
     for (let i = 0; i < ownedSurfaces.length; i++) gpu.releaseSurface(ownedSurfaces[i]);

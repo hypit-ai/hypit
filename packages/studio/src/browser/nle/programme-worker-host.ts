@@ -94,6 +94,7 @@ export function createProgrammeWorkerHost(input: {
   let bindings = new Map<string, NleStudioPlacementBinding>();
 
   let segmentMap: NleStudioRenderSegmentsProjection | null = null;
+  let segmentMapVersion = 0;
   const reportedSlowSegments = new Set<string>();
 
   let pending: FrameRequest | undefined;
@@ -106,6 +107,7 @@ export function createProgrammeWorkerHost(input: {
   let lastPrefetchedSegmentKey: string | undefined;
   let prefetchController: AbortController | undefined;
   let lastPresentedFrame: number | undefined;
+  let lastPresentedSegmentSignature: string | undefined;
   let lastWasPlaying = false;
   let pendingOverride: OverrideRequest | undefined;
   let overrideRaf: number | undefined;
@@ -164,6 +166,7 @@ export function createProgrammeWorkerHost(input: {
     canvas.style.background = presentation.background;
     if (generationChanged) {
       segmentMap = null;
+      lastPresentedSegmentSignature = undefined;
       reportedSlowSegments.clear();
     }
     samples = presentation.samples;
@@ -416,12 +419,12 @@ export function createProgrammeWorkerHost(input: {
         if (lastPrefetchedSegmentKey === key) lastPrefetchedSegmentKey = undefined;
       });
     } else if (next) {
-      const nextLocal = next.startFrame - coverage.start;
-      if (nextLocal >= 0 && nextLocal < workerFrameCount) {
-        const key = `warm:${next.signature}:${nextLocal}`;
+      const nextFrame = next.startFrame;
+      if (nextFrame >= coverage.start && nextFrame < coverage.end && nextFrame < workerFrameCount) {
+        const key = `warm:${next.signature}:${nextFrame}`;
         if (lastPrefetchedSegmentKey === key) return;
         lastPrefetchedSegmentKey = key;
-        void callWorker("warmFrame", { frame: nextLocal, options: presentOptions() }).catch(() => undefined);
+        void callWorker("warmFrame", { frame: nextFrame, options: presentOptions() }).catch(() => undefined);
       }
     }
   }
@@ -554,6 +557,7 @@ export function createProgrammeWorkerHost(input: {
       lastWasPlaying = request.kind === "programme-play";
       let presentedBySegment = false;
       if (seg && seg.status === "clean" && (seg.url || seg.location?.kind === "client-opfs") && supportsSegmentDecode) {
+        const segVersionAtStart = segmentMapVersion;
         try {
           const url = resolveSegmentUrl(seg);
           presentedBySegment = await callWorker<boolean>(
@@ -561,6 +565,13 @@ export function createProgrammeWorkerHost(input: {
             { signature: seg.signature, url, localFrame: frame - seg.startFrame },
             controller.signal,
           );
+          if (presentedBySegment && segmentMapVersion !== segVersionAtStart) {
+            const latestSeg = segmentAt(frame);
+            const stillValid = latestSeg !== null
+              && latestSeg.status === "clean"
+              && latestSeg.signature === seg.signature;
+            if (!stillValid) presentedBySegment = false;
+          }
           if (presentedBySegment && lastWasPlaying) prefetchUpcomingSegment(frame, seg);
         } catch (error) {
           const err = error as { code?: string } | null;
@@ -574,7 +585,6 @@ export function createProgrammeWorkerHost(input: {
         if (frame < coverage.start || frame >= coverage.end) {
           await install(generation, base, frame, controller.signal);
         }
-        const localFrame = frame - coverage.start;
         let nodeOverrides: PictureNodeOverride[] | undefined;
         if (request.transforms !== undefined || request.nodeOverrides !== undefined) {
           const resolved = overridesFor(request.transforms, request.nodeOverrides);
@@ -595,7 +605,7 @@ export function createProgrammeWorkerHost(input: {
         const renderStart = performance.now();
         const presentResult = await callWorker<{ readonly presented?: boolean } | undefined>(
           request.kind === "programme-play" ? "playFrame" : "seekFrame",
-          { frame: localFrame, options: callOpts },
+          { frame, options: callOpts },
           controller.signal,
         );
         didPresent = presentResult?.presented !== false;
@@ -611,7 +621,10 @@ export function createProgrammeWorkerHost(input: {
           report({ kind: "programme-slow-frame", generation, frame, durationMs: Math.round(renderMs) });
         }
       }
-      if (didPresent) lastPresentedFrame = frame;
+      if (didPresent) {
+        lastPresentedFrame = frame;
+        lastPresentedSegmentSignature = presentedBySegment ? seg?.signature : undefined;
+      }
       if (request.kind === "programme-seek" && !controller.signal.aborted && !request.internal) {
         report({
           kind: "programme-presented",
@@ -629,9 +642,9 @@ export function createProgrammeWorkerHost(input: {
           if (presentedBySegment && seg) {
             prefetchUpcomingSegment(frame, seg);
           } else {
-            const nextLocal = frame + 1 - coverage.start;
-            if (nextLocal >= 0 && nextLocal < workerFrameCount) {
-              void callWorker("warmFrame", { frame: nextLocal, options: presentOptions() }).catch(() => undefined);
+            const nextFrame = frame + 1;
+            if (nextFrame >= coverage.start && nextFrame < coverage.end && nextFrame < workerFrameCount) {
+              void callWorker("warmFrame", { frame: nextFrame, options: presentOptions() }).catch(() => undefined);
             }
           }
         }
@@ -734,6 +747,18 @@ export function createProgrammeWorkerHost(input: {
       }
       if (request.kind === "programme-segments" && request.generation === generation) {
         segmentMap = request.segments ?? null;
+        segmentMapVersion += 1;
+        if (lastPresentedSegmentSignature !== undefined && !lastWasPlaying && lastPresentedFrame !== undefined && !pending && !active) {
+          const currentSeg = segmentAt(lastPresentedFrame);
+          const stillValid = currentSeg !== null
+            && currentSeg.status === "clean"
+            && currentSeg.signature === lastPresentedSegmentSignature;
+          if (!stillValid) {
+            lastPresentedSegmentSignature = undefined;
+            pending = { kind: "programme-seek", generation, frame: lastPresentedFrame, sequence, internal: true };
+            void presentLatest();
+          }
+        }
         return;
       }
       if (request.generation !== generation) return;

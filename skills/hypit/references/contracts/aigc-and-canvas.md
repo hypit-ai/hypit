@@ -10,8 +10,8 @@ and handoff runtime — not a long-term media warehouse. Completed jobs close in
 - Non-asset or out-of-project outputs (such as `transcription.v1` JSON read directly by a script)
   extract anywhere via `hypit execution collect <invocation> --wait --to <file|dir>` (also
   auto-releasing the Delivery Spool).
-- Canvas automatically materializes completed recipe outputs in the Host background into
-  `assets/canvas/` (virtual folder `"Canvas"`) and releases Execution immediately.
+- Canvas automatically materializes completed recipe outputs in the Host background as bare files under
+  `assets/canvas/` and releases Execution immediately.
 
 ---
 
@@ -161,7 +161,7 @@ JSON file, or `cwd` when reading from `-`):
 ```json
 // resources.json
 {
-  "opening": { "path": "./assets/opening/opening.png", "mediaType": "image/png" }
+  "opening": { "path": "./assets/opening.png", "mediaType": "image/png" }
 }
 ```
 
@@ -185,10 +185,10 @@ hypit execution submit bytedance/seedance-2.5-flash \
   --if-binding "<binding-from-quote>" [--invocation-id <uuid>] --json
 
 # 3a. Project asset path (video, image, audio, video-matting.v1, or kept data):
-#     Streams straight from Execution into assets/ (probing metadata, creating .media.json,
+#     Streams straight from Execution into assets/ as bare files (probing metadata into cache,
 #     supporting multi-output n>1) and immediately releases the Execution Delivery Spool.
 hypit asset adopt <invocation-id> --wait \
-  --to assets/shots/harbor --name "Harbor Dawn" --json
+  --to assets/shots/harbor.mp4 --json
 
 # 3b. Non-asset or out-of-project path (e.g. transcription.v1 JSON or standalone CLI work):
 #     Extracts single file (--to <file>) or multi-output directory (--to <dir>) and
@@ -308,15 +308,14 @@ hypit canvas invoke hero-portrait \
   --if-revision "<revision-from-quote>" \
   --if-quote "<quoteId-from-quote>" [--invocation-id <uuid>] --json
 
-# 3. Wait for Execution completion & automatic materialization into assets/canvas/<inv>/<res>/<res>.media.json
+# 3. Wait for Execution completion & automatic materialization as bare files under assets/canvas/
 hypit canvas wait hero-portrait --json
 ```
 
 - **Host-backed background settlement & immediate release:** `canvas invoke` attaches a
   Host-managed background settlement task (`ApplicationHost.jobs`), so even if the CLI exits or a
-  Studio tab closes, the completed Publication still materializes into
-  `assets/canvas/<invocationId>/<resource>/<resource>.media.json` (virtual folder `"Canvas"` in
-  `assets/library.json`), updates `results[node].current` to `{ kind: "media", media: { path } }`,
+  Studio tab closes, the completed Publication still materializes as bare files directly under
+  `assets/canvas/`, updates `results[node].current` to `{ kind: "media", media: { path } }`,
   and immediately releases the Execution Delivery Spool. Steady-state `canvas.json` holds zero
   Execution pointers, and outputs are ready immediately for downstream Canvas nodes and
   `timeline.svml`.

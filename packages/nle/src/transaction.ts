@@ -59,7 +59,7 @@ export type NleCommand =
   | { readonly kind: "parameter-record.remove"; readonly id: string }
   | { readonly kind: "composition.add"; readonly composition: NleComposition; readonly before?: string }
   | { readonly kind: "composition.move"; readonly id: string; readonly before?: string }
-  | { readonly kind: "composition.update"; readonly id: string; readonly name?: string; readonly canvas?: NleCanvas; readonly colorSpace?: "srgb" | "linear-srgb" }
+  | { readonly kind: "composition.update"; readonly id: string; readonly name?: string; readonly canvas?: NleCanvas; readonly colorSpace?: "srgb" | "linear-srgb"; readonly displayTransform?: "standard" | "filmic" | "agx" }
   | { readonly kind: "composition.remove"; readonly id: string }
   | { readonly kind: "val.add"; readonly composition: string; readonly val: NleValueChannel; readonly before?: string }
   | { readonly kind: "val.replace"; readonly composition: string; readonly val: NleValueChannel }
@@ -260,6 +260,7 @@ type MutableComposition = {
   picture: {
     canvas: NleCanvas;
     colorSpace?: "srgb" | "linear-srgb";
+    displayTransform?: "standard" | "filmic" | "agx";
     tracks: MutablePictureLayer[];
     signals?: MutablePictureSignalTrack[];
     rigs?: MutablePictureRigTrack[];
@@ -830,6 +831,10 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         if (command.colorSpace !== undefined) {
           if (command.colorSpace === "srgb") delete composition.picture.colorSpace;
           else composition.picture.colorSpace = command.colorSpace;
+        }
+        if (command.displayTransform !== undefined) {
+          if (command.displayTransform === "standard") delete composition.picture.displayTransform;
+          else composition.picture.displayTransform = command.displayTransform;
         }
         break;
       }

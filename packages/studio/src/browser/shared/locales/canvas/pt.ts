@@ -201,7 +201,7 @@ const pt: CanvasMessages = {
   "library.renameMedia": "Renomear mídia",
   "library.deleteFolder": "Excluir pasta",
   "library.deleteMedia": "Excluir mídia",
-  "library.deleteFolderConfirm": "Excluir \"{name}\" move suas mídias e subpastas um nível acima.",
+  "library.deleteFolderConfirm": "Excluir \"{name}\" remove permanentemente esta pasta e todos os arquivos não referenciados dentro dela.",
   "library.deleteMediaConfirm": "Remover \"{name}\" da Mídia do projeto? Apenas mídias não referenciadas serão removidas.",
 
   // Media player & lightbox controls

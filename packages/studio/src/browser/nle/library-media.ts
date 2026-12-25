@@ -1,4 +1,4 @@
-import type { ProjectMediaLibraryFolder } from "@hypit/media/asset/service";
+import type { ProjectAssetFolder } from "@hypit/media/asset/service";
 import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
 import {
   arrangeLibraryItemsBySort,
@@ -31,15 +31,15 @@ const nleAccessors: LibraryEntryAccessors<NleStudioMediaEntry, LibraryMediaType>
 };
 
 export function filterLibraryFolders(
-  folders: readonly ProjectMediaLibraryFolder[],
+  folders: readonly ProjectAssetFolder[],
   entries: readonly NleStudioMediaEntry[],
   filter: LibraryFilter,
-): readonly ProjectMediaLibraryFolder[] {
+): readonly ProjectAssetFolder[] {
   return filterLibraryFoldersByType(folders, entries, filter, nleAccessors);
 }
 
 export function arrangeLibraryItems(
-  folders: readonly ProjectMediaLibraryFolder[],
+  folders: readonly ProjectAssetFolder[],
   entries: readonly NleStudioMediaEntry[],
   filter: LibraryFilter,
   sort: LibrarySort,

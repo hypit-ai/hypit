@@ -125,6 +125,7 @@ export function planEligibleSegmentEnqueues(input: {
 type ActiveCompositionState = {
   readonly documentPath: string;
   readonly composition: string;
+  readonly projectRevision?: string;
   readonly snapshot: NleProject;
   readonly rate: TemporalRate;
   readonly tier: NleStudioPreviewTier;
@@ -159,6 +160,7 @@ export class ProjectPrerenderCoordinator {
   readonly #listeners = new Set<PrerenderSegmentListener>();
 
   readonly #states = new Map<string, ActiveCompositionState>();
+  readonly #latestProjectRevisions = new Map<string, string>();
   readonly #published = new Map<string, NleStudioRenderSegmentsProjection>();
   readonly #cachedStates = new WeakMap<NleProject, Map<string, ActiveCompositionState>>();
   readonly #activeSignatures = new Set<string>();
@@ -345,6 +347,7 @@ export class ProjectPrerenderCoordinator {
         viewportId,
         documentPath: active.documentPath,
         composition: active.composition,
+        ...(active.projectRevision === undefined ? {} : { projectRevision: active.projectRevision }),
         snapshot: active.snapshot,
         rate: active.rate,
         canvas,
@@ -456,6 +459,7 @@ export class ProjectPrerenderCoordinator {
     readonly viewportId?: string;
     readonly documentPath: string;
     readonly composition: string;
+    readonly projectRevision?: string;
     readonly snapshot: NleProject;
     readonly rate: TemporalRate;
     readonly canvas: { readonly width: number; readonly height: number };
@@ -464,6 +468,10 @@ export class ProjectPrerenderCoordinator {
     const viewportId = input.viewportId ?? "default";
     const tier = input.tier ?? this.#targetTier;
     const key = `${input.documentPath}\u0000${input.composition}`;
+    if (input.projectRevision !== undefined) {
+      this.#latestProjectRevisions.set(key, input.projectRevision);
+    }
+    const effectiveRevision = input.projectRevision ?? this.#latestProjectRevisions.get(key);
     const canvasKey = `${tier}:${input.canvas.width}x${input.canvas.height}:${input.rate.numerator}/${input.rate.denominator}:standard`;
     const previousViewport = this.#viewports.get(viewportId);
     const previousKey = previousViewport?.key;
@@ -487,15 +495,26 @@ export class ProjectPrerenderCoordinator {
 
     const previous = this.#states.get(key);
     if (previous !== undefined && previous.snapshot === input.snapshot && previous.canvasKey === canvasKey) {
+      const revisionChanged = effectiveRevision !== undefined && previous.projectRevision !== effectiveRevision;
+      const current = revisionChanged ? { ...previous, projectRevision: effectiveRevision } : previous;
+      if (revisionChanged) this.#states.set(key, current);
       if (switchedComposition) {
         this.#rebuildActiveSignatures();
-        this.#enqueueEligible(previous, this.#playheadForKey(key));
-        this.#publish(input.documentPath, input.composition, previous);
+        this.#enqueueEligible(current, this.#playheadForKey(key));
+        this.#publish(input.documentPath, input.composition, current, effectiveRevision, true);
+      } else if (revisionChanged) {
+        this.#publish(input.documentPath, input.composition, current, effectiveRevision, true);
       }
       return;
     }
 
     this.#cancelPendingPlan(key);
+
+    if (previous !== undefined) {
+      // Never serve an obsolete segment plan from an earlier snapshot while replanning or probing cached disk hits.
+      this.#states.delete(key);
+      this.#publish(input.documentPath, input.composition, undefined, effectiveRevision, true);
+    }
 
     const applyState = async (nextState: ActiveCompositionState, signal: AbortSignal): Promise<void> => {
       const probedHits = new Map<string, PictureRenderSegmentArtifact>();
@@ -533,19 +552,26 @@ export class ProjectPrerenderCoordinator {
         this.#artifacts.set(signature, hit);
         this.#statusBySignature.set(signature, "clean");
       }
-      this.#states.set(key, nextState);
+      const latestRevision = this.#latestProjectRevisions.get(key);
+      const committedState = latestRevision !== undefined && latestRevision !== nextState.projectRevision
+        ? { ...nextState, projectRevision: latestRevision }
+        : nextState;
+      this.#states.set(key, committedState);
       this.#rebuildActiveSignatures();
-      this.#enqueueEligible(nextState, this.#playheadForKey(key));
-      this.#publish(input.documentPath, input.composition, nextState);
+      this.#enqueueEligible(committedState, this.#playheadForKey(key));
+      this.#publish(input.documentPath, input.composition, committedState);
     };
 
     const cachedState = this.#cachedStates.get(input.snapshot)?.get(`${key}\u0000${canvasKey}`);
     if (cachedState !== undefined) {
+      const stateForRevision = effectiveRevision === undefined || cachedState.projectRevision === effectiveRevision
+        ? cachedState
+        : { ...cachedState, projectRevision: effectiveRevision };
       const controller = new AbortController();
       this.#planAborts.set(key, controller);
       void (async () => {
         try {
-          await applyState(cachedState, controller.signal);
+          await applyState(stateForRevision, controller.signal);
         } catch {
           // Ignore aborted disk probes.
         } finally {
@@ -555,12 +581,6 @@ export class ProjectPrerenderCoordinator {
         }
       })();
       return;
-    }
-
-    if (previous !== undefined) {
-      // Never serve an obsolete segment plan from an earlier snapshot while replanning.
-      this.#states.delete(key);
-      this.#publish(input.documentPath, input.composition, undefined);
     }
 
     const controller = new AbortController();
@@ -579,6 +599,7 @@ export class ProjectPrerenderCoordinator {
             signal: controller.signal,
             fileReads: new ProjectFileReads(this.#host.files),
             pictureOnly: true,
+            includeWarnings: false,
             cache: this.#compilationCache,
           });
           if (controller.signal.aborted || !this.#isKeyReferencedByAnyViewport(key)) return;
@@ -627,6 +648,7 @@ export class ProjectPrerenderCoordinator {
           const nextState: ActiveCompositionState = {
             documentPath: input.documentPath,
             composition: input.composition,
+            ...(input.projectRevision === undefined ? {} : { projectRevision: input.projectRevision }),
             snapshot: input.snapshot,
             rate: input.rate,
             tier,
@@ -660,6 +682,16 @@ export class ProjectPrerenderCoordinator {
     this.#planTimers.set(key, timer);
   }
 
+  updateProjectRevision(documentPath: string, composition: string, projectRevision: string): void {
+    const key = `${documentPath}\u0000${composition}`;
+    this.#latestProjectRevisions.set(key, projectRevision);
+    const existing = this.#states.get(key);
+    if (existing === undefined || existing.projectRevision === projectRevision) return;
+    const updated: ActiveCompositionState = { ...existing, projectRevision };
+    this.#states.set(key, updated);
+    this.#publish(documentPath, composition, updated, projectRevision, true);
+  }
+
   projection(documentPath: string, composition: string): NleStudioRenderSegmentsProjection {
     const published = this.#published.get(`${documentPath}\u0000${composition}`);
     if (published !== undefined) return published;
@@ -670,9 +702,17 @@ export class ProjectPrerenderCoordinator {
     state: ActiveCompositionState | undefined,
     composition: string,
     revision: number,
+    projectRevision?: string,
   ): NleStudioRenderSegmentsProjection {
+    const resolvedRevision = state?.projectRevision ?? projectRevision;
     if (state === undefined) {
-      return { composition, totalFrames: 0, revision, segments: [] };
+      return {
+        composition,
+        ...(resolvedRevision === undefined ? {} : { projectRevision: resolvedRevision }),
+        totalFrames: 0,
+        revision,
+        segments: [],
+      };
     }
     const entries: NleStudioRenderSegmentEntry[] = state.plan.segments.map((seg, index) => {
       const sigs = state.satisfiedBySignatures[index] ?? [seg.signature];
@@ -719,6 +759,7 @@ export class ProjectPrerenderCoordinator {
     });
     return {
       composition,
+      ...(resolvedRevision === undefined ? {} : { projectRevision: resolvedRevision }),
       totalFrames: state.plan.totalFrames,
       revision,
       tier: state.tier,
@@ -733,10 +774,20 @@ export class ProjectPrerenderCoordinator {
     documentPath: string,
     composition: string,
     state: ActiveCompositionState | undefined,
+    projectRevision?: string,
+    immediate = false,
   ): void {
     const key = `${documentPath}\u0000${composition}`;
     this.#revision += 1;
-    this.#published.set(key, this.#buildProjection(state, composition, this.#revision));
+    const projection = this.#buildProjection(state, composition, this.#revision, projectRevision);
+    this.#published.set(key, projection);
+    if (immediate) {
+      this.#pendingNotifyKeys.delete(key);
+      for (const listener of this.#listeners) {
+        try { listener(projection.composition, projection); } catch { /* Ignore subscriber failures. */ }
+      }
+      return;
+    }
     this.#scheduleNotify(key);
   }
 
@@ -868,9 +919,10 @@ export class ProjectPrerenderCoordinator {
     const last = group.at(-1)!;
     const totalFrames = last.endFrameExclusive - first.startFrame;
     const frames = Array.from({ length: totalFrames }, (_, idx) => first.startFrame + idx);
+    const compiledFrames = compilation.expandTemporalFrames(plan.frameRate, frames);
     const slices = group.map(seg => ({
       signature: seg.signature,
-      startFrame: seg.startFrame - first.startFrame,
+      startFrame: seg.startFrame,
       frameCount: seg.frameCount,
     }));
     void this.#store.enqueue({
@@ -881,6 +933,7 @@ export class ProjectPrerenderCoordinator {
       order,
       width: plan.canvas.width,
       height: plan.canvas.height,
+      startFrame: first.startFrame,
       frameCount: totalFrames,
       frameRate: { numerator: plan.frameRate.numerator, denominator: plan.frameRate.denominator },
       quality: plan.quality,
@@ -891,7 +944,7 @@ export class ProjectPrerenderCoordinator {
         signal.throwIfAborted();
         return compilation.compilePicture({
           frameRate: plan.frameRate,
-          frames,
+          frames: compiledFrames,
           canvas: plan.canvas,
           quality: plan.quality,
         });
@@ -908,6 +961,7 @@ export class ProjectPrerenderCoordinator {
     if (this.#store === undefined) return;
     const { plan, compilation } = state;
     const frames = Array.from({ length: seg.frameCount }, (_, i) => seg.startFrame + i);
+    const compiledFrames = compilation.expandTemporalFrames(plan.frameRate, frames);
     void this.#store.enqueue({
       scope: this.#scope,
       signature: seg.signature,
@@ -916,6 +970,7 @@ export class ProjectPrerenderCoordinator {
       order,
       width: plan.canvas.width,
       height: plan.canvas.height,
+      startFrame: seg.startFrame,
       frameCount: seg.frameCount,
       frameRate: { numerator: plan.frameRate.numerator, denominator: plan.frameRate.denominator },
       quality: plan.quality,
@@ -925,7 +980,7 @@ export class ProjectPrerenderCoordinator {
         signal.throwIfAborted();
         return compilation.compilePicture({
           frameRate: plan.frameRate,
-          frames,
+          frames: compiledFrames,
           canvas: plan.canvas,
           quality: plan.quality,
         });
@@ -975,6 +1030,7 @@ export class ProjectPrerenderCoordinator {
       this.#notifyTimer = undefined;
     }
     this.#cancelPendingPlan();
+    this.#latestProjectRevisions.clear();
     this.#pendingNotifyKeys.clear();
     this.#published.clear();
     this.#listeners.clear();

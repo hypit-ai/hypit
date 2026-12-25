@@ -2,12 +2,18 @@ import {
   addRational,
   assertExactTemporalValue,
   compareRational,
+  decimalToRational,
   divideRational,
   exactTemporalRational,
+  formatExactRationalWire,
   isAffineTemporalMapPiece,
+  moduloRational,
   multiplyRational,
+  quantizePosterizeRational,
   rational,
+  rationalToNumber,
   subtractRational,
+  type ExactRationalWire,
   type ExactTemporalValue,
   type Rational,
   type RationalTemporalMapEvaluation,
@@ -16,6 +22,7 @@ import {
   type TemporalRange,
   type TemporalRate,
 } from "@hypit/temporal/algebra";
+import type { PictureArtifactUsage, PictureFrameRate, PictureFrameSpan } from "./types.js";
 
 /** One compiled stage of a continuous programme-to-target time relation. */
 export type PictureTimeMapStage = {
@@ -96,14 +103,6 @@ export function assertPictureTimeMap(value: PictureTimeMap, label = "PictureTime
   }
 }
 
-function moduloRational(value: Rational, length: Rational): Rational {
-  const scaledNumerator = value.numerator * length.denominator;
-  const scaledDenominator = value.denominator * length.numerator;
-  let quotient = scaledNumerator / scaledDenominator;
-  if (scaledNumerator < 0n && scaledNumerator % scaledDenominator !== 0n) quotient -= 1n;
-  return subtractRational(value, multiplyRational(length, rational(quotient)));
-}
-
 function stagePiece(pieces: readonly TemporalMapPiece[], target: Rational, side: TemporalMapSide): TemporalMapPiece | undefined {
   for (const candidate of pieces) {
     const start = exactTemporalRational(candidate.target.start);
@@ -152,25 +151,6 @@ function evaluatePiecePosition(piece: TemporalMapPiece, target: Rational, source
     if (sourceSide === "before" && compareRational(pos, wrapStart) === 0) return wrapEnd;
   }
   return pos;
-}
-
-function quantizePosterizeRational(
-  value: Rational,
-  rate: TemporalRate,
-  side: TemporalMapSide,
-  minBound: Rational,
-  maxBound: Rational,
-): Rational {
-  const rateRat = rational(BigInt(rate.numerator), BigInt(rate.denominator));
-  const scaled = multiplyRational(value, rateRat);
-  let q = scaled.numerator / scaled.denominator;
-  const rem = scaled.numerator % scaled.denominator;
-  if (rem < 0n) q -= 1n;
-  else if (rem === 0n && side === "before") q -= 1n;
-  let quantized = divideRational(rational(q), rateRat);
-  if (compareRational(quantized, minBound) < 0) quantized = minBound;
-  if (compareRational(quantized, maxBound) > 0) quantized = maxBound;
-  return quantized;
 }
 
 /** Exact rational sided evaluation matching `@hypit/temporal/algebra`. */
@@ -294,12 +274,205 @@ export function analyzePictureTimeMapRange(
 }
 
 /** Convert a finite decimal shutter angle in degrees `(0, 360]` to exact reduced frame fraction `angle / 360`. */
-export function shutterAngleToRatio(angle: number): { readonly numerator: number; readonly denominator: number } {
-  const [digits, exponent = "0"] = String(angle).split("e");
-  const [whole, fraction = ""] = digits!.split(".");
-  const power = Number(exponent) - fraction.length;
-  const num = BigInt(whole! + fraction) * 10n ** BigInt(Math.max(0, power));
-  const den = 10n ** BigInt(Math.max(0, -power)) * 360n;
-  const reduced = rational(num, den);
-  return { numerator: Number(reduced.numerator), denominator: Number(reduced.denominator) };
+export function shutterAngleToExactWire(angle: number): ExactRationalWire {
+  const angleRat = decimalToRational(angle);
+  return formatExactRationalWire(rational(angleRat.numerator, angleRat.denominator * 360n));
+}
+
+/** True when output frame slot `frame` lies inside a declared `PictureArtifactUsage`. */
+export function isFrameInUsage(usage: PictureArtifactUsage, frame: number): boolean {
+  if (usage.kind === "always") return frame >= 0;
+  if (usage.kind === "never") return false;
+  for (let i = 0; i < usage.spans.length; i += 1) {
+    const span = usage.spans[i]!;
+    if (frame >= span.startFrame && frame < span.endFrameExclusive) return true;
+  }
+  return false;
+}
+
+/** Earliest active frame strictly greater than `afterFrame` and `< endExclusive`, or `null` if none. */
+export function nextFrameInUsage(usage: PictureArtifactUsage, afterFrame: number, endExclusive: number): number | null {
+  const start = afterFrame + 1;
+  if (start >= endExclusive || usage.kind === "never") return null;
+  if (usage.kind === "always") return Math.max(0, start);
+  let earliest = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < usage.spans.length; i += 1) {
+    const span = usage.spans[i]!;
+    if (span.endFrameExclusive <= start || span.startFrame >= endExclusive) continue;
+    const candidate = Math.max(start, span.startFrame);
+    if (candidate < earliest) earliest = candidate;
+  }
+  return Number.isFinite(earliest) ? earliest : null;
+}
+
+export type PictureClockRef = {
+  readonly frameRate: PictureFrameRate;
+};
+
+/** Exact rational programme timestamp for global ProgrammeFrame `frame` (`frame * D / N`). */
+export function pictureFrameRationalTime(frame: number, clock: PictureClockRef): Rational {
+  const dt = rational(BigInt(clock.frameRate.denominator), BigInt(clock.frameRate.numerator));
+  return multiplyRational(rational(BigInt(frame)), dt);
+}
+
+/** Single-track exact evaluation of a video source's continuous `sourceTime` at programme frame `frame`. */
+export function evaluateVideoSourceAtFrame(
+  source: { readonly usage: PictureArtifactUsage; readonly sourceTime: PictureTimeMap },
+  frame: number,
+  clock: PictureClockRef,
+): RationalTemporalMapEvaluation | undefined {
+  if (!isFrameInUsage(source.usage, frame)) return undefined;
+  return evaluatePictureTimeMap(source.sourceTime, pictureFrameRationalTime(frame, clock), "after");
+}
+
+function exactRatSeconds(value: ExactTemporalValue): number {
+  return rationalToNumber(exactTemporalRational(value));
+}
+
+export type PictureTimeMapSpeedBounds = {
+  readonly max: number;
+  readonly minPositive?: number;
+  readonly hasCubic: boolean;
+  readonly hasWrap: boolean;
+  /** Maximum cyclic wrap period in seconds across wrapped affine pieces, if any. */
+  readonly maxWrapSpanSec?: number;
+  readonly hasPosterize: boolean;
+  /** True when a multi-piece stage has a boundary discontinuity (gap or source jump across adjacent pieces). */
+  readonly hasPieceBoundaryJump: boolean;
+  /** True when any piece evaluates with negative playback slope (reverse playback). */
+  readonly hasNegativeRate: boolean;
+};
+
+/** Instantaneous speed bounds `|ds/dt|` over a `PictureTimeMap` (chain-rule product across stages). */
+export function pictureTimeMapSpeedBounds(map: PictureTimeMap): PictureTimeMapSpeedBounds {
+  if ("constant" in map) {
+    return { max: 0, hasCubic: false, hasWrap: false, hasPosterize: false, hasPieceBoundaryJump: false, hasNegativeRate: false };
+  }
+  let combinedMax = 1;
+  let combinedMin = 1;
+  let hasMin = true;
+  let hasCubic = false;
+  let hasWrap = false;
+  let maxWrapSpanSec = 0;
+  let hasPosterize = false;
+  let hasPieceBoundaryJump = false;
+  let hasNegativeRate = false;
+
+  for (const stage of map.stages) {
+    if (stage.posterize !== undefined) hasPosterize = true;
+    if (stage.pieces.length > 1) {
+      for (let i = 0; i < stage.pieces.length - 1; i += 1) {
+        const left = stage.pieces[i]!;
+        const right = stage.pieces[i + 1]!;
+        const leftEndTarget = exactTemporalRational(left.target.end);
+        const rightStartTarget = exactTemporalRational(right.target.start);
+        if (compareRational(leftEndTarget, rightStartTarget) !== 0) {
+          hasPieceBoundaryJump = true;
+          break;
+        }
+        const leftEndSource = evaluatePiecePosition(left, leftEndTarget, "before");
+        const rightStartSource = evaluatePiecePosition(right, rightStartTarget, "after");
+        if (compareRational(leftEndSource, rightStartSource) !== 0) {
+          hasPieceBoundaryJump = true;
+          break;
+        }
+      }
+    }
+    let stageMax = 0;
+    let stageMin = Number.POSITIVE_INFINITY;
+    for (const piece of stage.pieces) {
+      if (isAffineTemporalMapPiece(piece)) {
+        if (piece.wrap !== undefined) {
+          hasWrap = true;
+          const wrapLen = rationalToNumber(subtractRational(
+            exactTemporalRational(piece.wrap.end),
+            exactTemporalRational(piece.wrap.start),
+          ));
+          if (Number.isFinite(wrapLen) && wrapLen > maxWrapSpanSec) maxWrapSpanSec = wrapLen;
+        }
+        if (piece.rate.denominator <= 0) continue;
+        if (piece.rate.numerator < 0) hasNegativeRate = true;
+        const r = Math.abs(piece.rate.numerator / piece.rate.denominator);
+        if (r > stageMax) stageMax = r;
+        if (r > 1e-6 && r < stageMin) stageMin = r;
+      } else {
+        hasCubic = true;
+        const dt = exactRatSeconds(piece.target.end) - exactRatSeconds(piece.target.start);
+        if (!Number.isFinite(dt) || dt <= 1e-9) continue;
+        const s0 = exactRatSeconds(piece.sourceAtStart);
+        const c1 = exactRatSeconds(piece.sourceControl1);
+        const c2 = exactRatSeconds(piece.sourceControl2);
+        const s1 = exactRatSeconds(piece.sourceAtEnd);
+        const d0 = c1 - s0;
+        const d1 = c2 - c1;
+        const d2 = s1 - c2;
+        const evalSignedSlope = (u: number): number => {
+          const om = 1 - u;
+          const dsdu = 3 * (om * om * d0 + 2 * om * u * d1 + u * u * d2);
+          return dsdu / dt;
+        };
+        const slopes = [evalSignedSlope(0), evalSignedSlope(1)];
+        const denom = d0 - 2 * d1 + d2;
+        if (Math.abs(denom) > 1e-12) {
+          const uStar = (d0 - d1) / denom;
+          if (uStar > 0 && uStar < 1) slopes.push(evalSignedSlope(uStar));
+        }
+        // Interior probes capture slow-motion interiors even when endpoints are ease-in/out near 0.
+        slopes.push(evalSignedSlope(0.1), evalSignedSlope(0.5), evalSignedSlope(0.9));
+        let minSigned = Number.POSITIVE_INFINITY;
+        let maxSigned = Number.NEGATIVE_INFINITY;
+        for (const signed of slopes) {
+          if (!Number.isFinite(signed)) continue;
+          if (signed < minSigned) minSigned = signed;
+          if (signed > maxSigned) maxSigned = signed;
+          if (signed < -1e-6) hasNegativeRate = true;
+          const sp = Math.abs(signed);
+          if (sp > stageMax) stageMax = sp;
+          if (sp > 1e-4 && sp < stageMin) stageMin = sp;
+        }
+        if (minSigned < -1e-6 && maxSigned > 1e-6) {
+          // Derivative crosses zero inside the piece (smooth ramp through momentary stop).
+          stageMin = Math.min(stageMin, 0.01);
+        }
+      }
+    }
+    combinedMax *= stageMax;
+    if (Number.isFinite(stageMin)) {
+      combinedMin *= stageMin;
+    } else {
+      hasMin = false;
+    }
+  }
+  return {
+    max: combinedMax,
+    ...(hasMin && combinedMax > 0 ? { minPositive: combinedMin } : {}),
+    hasCubic,
+    hasWrap,
+    ...(maxWrapSpanSec > 0 ? { maxWrapSpanSec } : {}),
+    hasPosterize,
+    hasPieceBoundaryJump,
+    hasNegativeRate,
+  };
+}
+
+/** True when `map` evaluates to a single constant source timestamp across all frame intervals covered by `spans`. */
+export function isPictureTimeMapConstantOnSpans(
+  map: PictureTimeMap,
+  spans: readonly PictureFrameSpan[],
+  clock: PictureClockRef,
+): boolean {
+  if ("constant" in map || spans.length === 0) return true;
+  let commonVal: string | null = null;
+  const dt = rational(BigInt(clock.frameRate.denominator), BigInt(clock.frameRate.numerator));
+  for (const span of spans) {
+    if (span.endFrameExclusive <= span.startFrame) continue;
+    const segStart = multiplyRational(rational(BigInt(span.startFrame)), dt);
+    const segEnd = multiplyRational(rational(BigInt(span.endFrameExclusive)), dt);
+    const info = analyzePictureTimeMapRange(map, segStart, segEnd);
+    if (!info.constant) return false;
+    const key = JSON.stringify(info.key);
+    if (commonVal === null) commonVal = key;
+    else if (commonVal !== key) return false;
+  }
+  return true;
 }

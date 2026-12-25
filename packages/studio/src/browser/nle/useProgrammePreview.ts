@@ -120,8 +120,14 @@ export function useProgrammePreview(
 
   const pushSegmentsToPage = useCallback((page: Mounted | undefined, generation: string) => {
     const segs = latestSegmentsRef.current;
+    const prog = current.current.programme;
     if (page === undefined || page.generation !== generation) return;
-    const matched = segs?.composition === current.current.programme?.composition ? segs : undefined;
+    const matched = segs !== undefined
+      && prog !== undefined
+      && prog.draft === undefined
+      && segs.composition === prog.composition
+      && segs.projectRevision === prog.revision
+      ? segs : undefined;
     postToPage(page, {
       kind: "programme-segments",
       generation,
@@ -467,7 +473,7 @@ export function useProgrammePreview(
   useEffect(() => {
     if (programme === undefined) return;
     pushSegmentsToPage(mounted.current, programme.generation);
-  }, [programme?.generation, renderSegments, pushSegmentsToPage]);
+  }, [programme?.generation, programme?.revision, programme?.draft, renderSegments, pushSegmentsToPage]);
   useLayoutEffect(() => {
     if (!scrubbing && presentedRef.current !== undefined) {
       setPresented(prev => prev === presentedRef.current ? prev : presentedRef.current);

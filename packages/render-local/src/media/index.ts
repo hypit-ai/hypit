@@ -10,6 +10,7 @@ export {
   ensureLocalCstCubeFile,
   localPictureDecodeFilters,
   localPictureDecoderInputArgs,
+  localPicturePreserve10BitFilters,
   localPictureProxyFilters,
   type LocalPictureDecodeOptions,
 } from "./picture-decode.js";

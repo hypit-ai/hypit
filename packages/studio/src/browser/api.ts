@@ -7,11 +7,7 @@ import type {
   ApplicationSettingsPatch,
 } from "@hypit/application";
 import type { MediaAssetReference } from "@hypit/media/asset";
-import type {
-  ProjectMediaAssetEdit,
-  ProjectMediaLibraryEdit,
-  ProjectMediaLibrarySnapshot,
-} from "@hypit/media/asset/service";
+import type { ProjectAssetEdit, ProjectAssetEditResult } from "@hypit/media/asset/service";
 import type { LocalePreference } from "@hypit/project";
 
 export type { ApplicationPreviewQuality, ApplicationPreviewTransport };
@@ -185,20 +181,10 @@ export async function importProjectMediaFile(
   return { reference: data.reference };
 }
 
-export function editProjectMediaLibrary(
-  projectId: string,
-  edit: ProjectMediaLibraryEdit,
-): Promise<{ readonly state: "available" } & ProjectMediaLibrarySnapshot> {
-  return fetchJson(`/api/projects/${encodeURIComponent(projectId)}/assets/library`, {
-    method: "POST",
-    body: JSON.stringify(edit),
-  });
-}
-
 export function editProjectMediaAsset(
   projectId: string,
-  edit: ProjectMediaAssetEdit,
-): Promise<unknown> {
+  edit: ProjectAssetEdit,
+): Promise<ProjectAssetEditResult> {
   return fetchJson(`/api/projects/${encodeURIComponent(projectId)}/assets/asset`, {
     method: "POST",
     body: JSON.stringify(edit),

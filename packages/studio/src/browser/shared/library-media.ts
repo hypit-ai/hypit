@@ -1,5 +1,5 @@
 import { compareExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
-import type { ProjectMediaLibraryFolder } from "@hypit/media/asset/service";
+import type { ProjectAssetFolder } from "@hypit/media/asset/service";
 
 export type SharedLibrarySort = {
   readonly field: "adoptedAt" | "name" | "duration";
@@ -7,7 +7,7 @@ export type SharedLibrarySort = {
 };
 
 export type SharedLibraryListItem<Entry> =
-  | { readonly kind: "folder"; readonly value: ProjectMediaLibraryFolder }
+  | { readonly kind: "folder"; readonly value: ProjectAssetFolder }
   | { readonly kind: "media"; readonly value: Entry };
 
 export type LibraryEntryAccessors<Entry, MediaType extends string> = {
@@ -29,14 +29,14 @@ function compareKnown<T>(left: T | undefined, right: T | undefined, compare: (a:
 
 /** Recursively retain folders that contain at least one asset matching `filter`. */
 export function filterLibraryFoldersByType<Entry, MediaType extends string>(
-  folders: readonly ProjectMediaLibraryFolder[],
+  folders: readonly ProjectAssetFolder[],
   entries: readonly Entry[],
   filter: "all" | MediaType,
   accessors: Pick<LibraryEntryAccessors<Entry, MediaType>, "id" | "mediaType">,
-): readonly ProjectMediaLibraryFolder[] {
+): readonly ProjectAssetFolder[] {
   if (filter === "all" || folders.length === 0) return folders;
   const matching = new Set(entries.filter(entry => accessors.mediaType(entry) === filter).map(accessors.id));
-  function containsMatch(folder: ProjectMediaLibraryFolder): boolean {
+  function containsMatch(folder: ProjectAssetFolder): boolean {
     return folder.assets.some(asset => matching.has(asset.path)) || folder.folders.some(containsMatch);
   }
   return folders.filter(containsMatch);
@@ -44,7 +44,7 @@ export function filterLibraryFoldersByType<Entry, MediaType extends string>(
 
 /** Single-owner sorting & filtering for Media Library folders and entries across NLE and Canvas. */
 export function arrangeLibraryItemsBySort<Entry, MediaType extends string>(
-  folders: readonly ProjectMediaLibraryFolder[],
+  folders: readonly ProjectAssetFolder[],
   entries: readonly Entry[],
   filter: "all" | MediaType,
   sort: SharedLibrarySort,

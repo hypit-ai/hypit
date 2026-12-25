@@ -2,8 +2,8 @@ import { createContext, useContext } from "react";
 import type { PictureClientDownloadPlan, PictureVideoDeliveryProfile } from "@hypit/picture-program/video";
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
 import type { MediaAssetReference } from "@hypit/media/asset";
-import type { ProjectMediaAssetEdit, ProjectMediaLibraryEdit } from "@hypit/media/asset/service";
-import { editProjectMediaAsset, editProjectMediaLibrary, importProjectMediaFile } from "../api.js";
+import type { ProjectAssetEdit, ProjectAssetEditResult } from "@hypit/media/asset/service";
+import { editProjectMediaAsset, importProjectMediaFile } from "../api.js";
 import { getTabSurfaceId } from "../api.js";
 import { getActiveLocale } from "../shared/i18n.js";
 import { nleT } from "./i18n.js";
@@ -26,7 +26,6 @@ import type {
   NleStudioPlayableMediaProjection,
   NleStudioPreviewProjection,
   NleStudioSingleObservationRequest,
-  NleStudioSpeedEdit,
   NleStudioStatus,
   NleStudioTimelineCut,
   NleStudioTimelineDrop,
@@ -277,7 +276,6 @@ export type NleAudioMixInspectorScene = Extract<NleStudioObservation, { readonly
 export type NleDropDestination = Extract<NleStudioObservation, { readonly kind: "timeline-drop" }>["value"];
 export type NleMediaDropDestination = Extract<NleStudioObservation, { readonly kind: "media-drop" }>["value"];
 export type NleTimelineCutsResult = Extract<NleStudioObservation, { readonly kind: "timeline-cuts" }>["value"];
-export type NleTimelineSpeedResult = Extract<NleStudioObservation, { readonly kind: "timeline-speed" }>["value"];
 
 const SSE_DISCONNECT_GRACE_MS = 3_500;
 
@@ -302,7 +300,6 @@ export type NleSessionClient = {
   readonly readDropDestination: (drop: NleStudioTimelineDrop) => Promise<NleDropDestination>;
   readonly readMediaDrop: (drop: NleStudioMediaDrop) => Promise<NleMediaDropDestination>;
   readonly readTimelineCuts: (cut: NleStudioTimelineCut) => Promise<NleTimelineCutsResult>;
-  readonly readTimelineSpeed: (edit: NleStudioSpeedEdit) => Promise<NleTimelineSpeedResult>;
   readonly readCompositionActions: (selection: NleStudioCompositionSelection) => Promise<NleStudioCompositionActionsProjection>;
   readonly observeBatch: (requests: readonly NleStudioSingleObservationRequest[]) => Promise<readonly NleStudioBatchObservationResult[]>;
   readonly setPreviewTier: (tier: NleStudioPreviewTier) => Promise<NleStudioPreviewProjection>;
@@ -336,8 +333,7 @@ export type NleSessionClient = {
   readonly sendCommand: (command: NleEditingSurfaceCommand) => Promise<NleStudioOperationReceipt>;
   readonly operate: (value: NleStudioOperation) => Promise<NleStudioOperationReceipt>;
   readonly applyBatch: (value: NleStudioApplyRequest) => Promise<NleStudioApplyResponse>;
-  readonly editMediaLibrary: (value: ProjectMediaLibraryEdit) => Promise<unknown>;
-  readonly editMediaAsset: (value: ProjectMediaAssetEdit) => Promise<unknown>;
+  readonly editMediaAsset: (value: ProjectAssetEdit) => Promise<ProjectAssetEditResult>;
   readonly importMedia: (file: File, folder: string | null) => Promise<{ readonly reference: MediaAssetReference }>;
   readonly startAction: (value: NleStudioActionRequest) => Promise<NleStudioActionObservation>;
   readonly readAction: (handle: string) => Promise<NleStudioActionObservation>;
@@ -488,12 +484,6 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     return result.value;
   };
 
-  const readTimelineSpeed = async (edit: NleStudioSpeedEdit) => {
-    const result = await observe({ kind: "timeline-speed", edit });
-    if (result.kind !== "timeline-speed") throw new Error("NLE Studio returned an invalid speed observation.");
-    return result.value;
-  };
-
   const readCompositionActions = async (selection: NleStudioCompositionSelection) => {
     const result = await observe({ kind: "composition-actions", selection });
     if (result.kind !== "composition-actions") throw new Error("NLE Studio returned an invalid Composition actions observation.");
@@ -547,8 +537,7 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
   const readOpen = async (): Promise<NleStudioOpenProjection> => {
     const result = await observe({ kind: "open" });
     if (result.kind !== "open") throw new Error("NLE Studio returned another observation kind for open.");
-    const library = result.value.mediaLibrary;
-    if (library?.state !== "available" && library?.state !== "invalid") {
+    if (result.value.media?.root === undefined) {
       throw new Error(nleT("error.hostMismatch"));
     }
     return result.value;
@@ -592,7 +581,6 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
       ...(requested.has("timeline") ? [{ kind: "timeline" } as const] : []),
       ...(requested.has("canvas") ? [{ kind: "canvas" } as const] : []),
       ...(requested.has("media") ? [{ kind: "media" } as const] : []),
-      ...(requested.has("media-library") ? [{ kind: "media-library" } as const] : []),
       ...(requested.has("catalog") ? [{ kind: "catalog" } as const] : []),
       ...(requested.has("preview") && batchOptions.preview === undefined ? [{ kind: "preview" } as const] : []),
       ...(requested.has("delivery") ? [{ kind: "delivery" } as const] : []),
@@ -614,7 +602,6 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
         case "timeline": next = { ...next, timeline: observation.value }; break;
         case "canvas": next = { ...next, canvas: observation.value }; break;
         case "media": next = { ...next, media: observation.value }; break;
-        case "media-library": next = { ...next, mediaLibrary: observation.value }; break;
         case "catalog": next = { ...next, catalog: observation.value }; break;
         case "preview": next = { ...next, preview: observation.value }; break;
         case "delivery": next = { ...next, delivery: observation.value }; break;
@@ -625,7 +612,6 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
         case "media-drop":
         case "media.playable":
         case "timeline-cuts":
-        case "timeline-speed":
         case "composition-actions":
         case "transition-inspector":
         case "track-inspector":
@@ -655,10 +641,7 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
   const applyBatch = (value: NleStudioApplyRequest): Promise<NleStudioApplyResponse> =>
     request("api/apply", value);
 
-  const editMediaLibrary = (value: ProjectMediaLibraryEdit): Promise<unknown> =>
-    editProjectMediaLibrary(projectId, value);
-
-  const editMediaAsset = (value: ProjectMediaAssetEdit): Promise<unknown> =>
+  const editMediaAsset = (value: ProjectAssetEdit): Promise<ProjectAssetEditResult> =>
     editProjectMediaAsset(projectId, value);
 
   const importMedia = (file: File, folder: string | null): Promise<{ readonly reference: MediaAssetReference }> =>
@@ -720,7 +703,6 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     readDropDestination,
     readMediaDrop,
     readTimelineCuts,
-    readTimelineSpeed,
     readCompositionActions,
     observeBatch,
     setPreviewTier,
@@ -738,7 +720,6 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     sendCommand,
     operate,
     applyBatch,
-    editMediaLibrary,
     editMediaAsset,
     importMedia,
     startAction,

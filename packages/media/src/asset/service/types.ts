@@ -1,7 +1,7 @@
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
-import type { MediaRational, PictureInterpretation, ResolvedMedia } from "../../index.js";
-import type { MediaAssetDocument, MediaAssetReference, ProjectAssetReference } from "../index.js";
-import type { ProjectMediaAssetReinterpretPatch } from "./asset-edit.js";
+import type { MediaInterpretation, MediaRational, PictureInterpretation, ResolvedMedia } from "../../index.js";
+import type { MediaAssetReference, ProjectAssetReference, ProjectMediaAssetReinterpretPatch } from "../index.js";
+import type { ProjectAssetFolderTree } from "./folders.js";
 
 export interface ProjectMediaFiles {
   resolve(path: string): { readonly path: string; readonly address: string; readonly size: number; readonly version: string };
@@ -76,6 +76,7 @@ export type ProjectMediaCatalogEntry =
       readonly displayName: string;
       readonly family: ProjectMediaFamily;
       readonly fileExtension?: string;
+      readonly size?: number;
       readonly duration?: ExactTemporalValue;
       readonly picture?: ProjectMediaCatalogPicture;
       readonly audio: boolean;
@@ -114,6 +115,8 @@ export type ProjectAssetCatalog = {
   /** Process-local generation of this open collection. */
   readonly generation: number;
   readonly entries: readonly ProjectAssetCatalogEntry[];
+  /** Real filesystem directory tree under `<project>/assets/`. */
+  readonly root: ProjectAssetFolderTree;
 };
 
 export type ProjectMediaCatalog = ProjectAssetCatalog;
@@ -127,19 +130,58 @@ export type ResolvedProjectAsset = {
   readonly version: string;
 };
 
+export type ProjectAssetMutationHooks = {
+  /** Reject deletion when any target asset path is strongly referenced by NLE or Canvas. */
+  readonly assertUnused: (assets: readonly ProjectAssetReference[]) => Promise<void>;
+  /** Synchronize NLE/Canvas path references when an asset or folder is moved or renamed. */
+  readonly rewritePaths?: (rewrites: ReadonlyMap<string, string>) => Promise<void>;
+};
+
+export type ProjectAssetEditResult = {
+  readonly catalog: ProjectAssetCatalog;
+  readonly rewrites?: Readonly<Record<string, string>>;
+};
+
+export type ProjectAssetScanResult = {
+  readonly entries: readonly ProjectAssetCatalogEntry[];
+  readonly root: ProjectAssetFolderTree;
+};
+
 export type ProjectAssetCollectionAdapter = {
-  scan(): Promise<readonly ProjectAssetCatalogEntry[]>;
-  readLibrary(): Promise<{ readonly revision: string; readonly source?: string }>;
-  writeLibrary(source: string, expectedRevision: string): Promise<string>;
-  open(reference: MediaAssetReference): Promise<MediaAssetDocument>;
-  renameAsset(reference: ProjectAssetReference, displayName: string): Promise<boolean>;
-  reinterpretAsset?(reference: MediaAssetReference, patch: ProjectMediaAssetReinterpretPatch): Promise<boolean>;
-  stageAssetRemoval(reference: ProjectAssetReference): Promise<{
-    restore(): Promise<void>;
-    discard(): Promise<void>;
-  } | undefined>;
+  scan(): Promise<ProjectAssetScanResult>;
+  interpret(reference: MediaAssetReference, files?: ProjectMediaFiles): Promise<MediaInterpretation>;
   resolveMedia(reference: MediaAssetReference, files?: ProjectMediaFiles): Promise<ResolvedMedia>;
   resolveAsset(reference: ProjectAssetReference, files?: ProjectMediaFiles): Promise<ResolvedProjectAsset>;
+  reinterpretAsset(reference: MediaAssetReference, patch: ProjectMediaAssetReinterpretPatch): Promise<boolean>;
+  renameAsset(
+    reference: ProjectAssetReference,
+    name: string,
+    hooks: ProjectAssetMutationHooks,
+  ): Promise<ReadonlyMap<string, string> | undefined>;
+  moveAsset(
+    reference: ProjectAssetReference,
+    folder: string | null,
+    hooks: ProjectAssetMutationHooks,
+  ): Promise<ReadonlyMap<string, string> | undefined>;
+  removeAsset(
+    reference: ProjectAssetReference,
+    hooks: ProjectAssetMutationHooks,
+  ): Promise<boolean>;
+  createFolder(parent: string | null, name: string): Promise<string>;
+  renameFolder(
+    folder: string,
+    name: string,
+    hooks: ProjectAssetMutationHooks,
+  ): Promise<ReadonlyMap<string, string> | undefined>;
+  moveFolder(
+    folder: string,
+    parent: string | null,
+    hooks: ProjectAssetMutationHooks,
+  ): Promise<ReadonlyMap<string, string> | undefined>;
+  removeFolder(
+    folder: string,
+    hooks: ProjectAssetMutationHooks,
+  ): Promise<boolean>;
 };
 
 export type AdoptLibraryProjectAssetRequest = {
@@ -147,10 +189,6 @@ export type AdoptLibraryProjectAssetRequest = {
   readonly sourcePath: string;
   readonly sourceName: string;
   readonly mediaType?: string;
-  /** Preferred display name; deduplicated against existing project assets on first adoption. */
-  readonly displayName?: string;
-  /** Ordinary virtual folder name in `assets/library.json` for first-time adoption (defaults to `"Library"`; `null` places in root). */
-  readonly folderName?: string | null;
 };
 
 export type AdoptLibraryProjectAssetResult = {
@@ -167,16 +205,12 @@ export type AdoptProjectStreamRequest = {
   readonly bytes: AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
   /** Optional declared MIME type (e.g. from HTTP Content-Type or an external resource descriptor). */
   readonly mediaType?: string;
-  /** Preferred filename or stem used for extension/classification and default naming. */
+  /** Preferred filename or stem used for extension/classification and destination naming. */
   readonly sourceName?: string;
-  /** Optional explicit project-relative destination path (`assets/...` or `assets/.../name.media.json`). */
+  /** Optional explicit project-relative destination path under `assets/`. */
   readonly target?: ProjectAssetReference;
-  /** Optional existing virtual folder ID in `assets/library.json`. */
-  readonly folder?: string;
-  /** Optional ordinary virtual folder name in `assets/library.json` (created at root if absent; ignored when `folder` ID is given). */
-  readonly folderName?: string | null;
-  /** Preferred display name in `.media.json` (for audiovisual assets). */
-  readonly displayName?: string;
+  /** Optional destination subfolder path relative to `assets/` (created if absent; ignored when `target` is given). */
+  readonly folder?: string | null;
   /** When `target` already exists and is available, reuse it idempotently without consuming or overwriting it. */
   readonly reuseIfPresent?: boolean;
 };

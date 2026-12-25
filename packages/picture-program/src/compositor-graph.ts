@@ -1,5 +1,7 @@
 import {
   PICTURE_GAUSSIAN_BLUR,
+  shaderNodeTemporalSupport,
+  temporalOperatorFrameRadius,
   type PictureSurfacePrecision,
   type PictureCompositorDocument,
   type PictureCompositorNode,
@@ -7,6 +9,7 @@ import {
 } from "./gpu-compositor.js";
 import type { PictureRect } from "./picture-space.js";
 import type { PictureFrameSpan, PictureVideoSource } from "./types.js";
+import { pictureTimeMapSpeedBounds } from "./time-map.js";
 import {
   gaussianSupportMargin,
   isAxisAligned2d,
@@ -179,8 +182,10 @@ export function analyzeCompositorSurfaceFormats(
     } else if (node.kind === "color-space-convert") {
       res = node.direction === "srgb-to-linear";
     } else if (node.kind === "shader") {
-      if (node.precision === "rgba16f") res = true;
-      else if (node.precision === "rgba8") res = false;
+      const lastPass = node.passes[node.passes.length - 1];
+      const effectivePrec = lastPass?.precision ?? node.precision;
+      if (effectivePrec === "rgba16f") res = true;
+      else if (effectivePrec === "rgba8") res = false;
       else res = Object.values(node.inputs).some(cid => hasF16Source(cid));
     } else if (
       node.kind === "image" || node.kind === "video"
@@ -227,9 +232,9 @@ export function analyzeCompositorSurfaceFormats(
       formats[id] = node.direction === "srgb-to-linear" ? "rgba16f" : "rgba8";
     } else if (node.kind === "temporal") {
       formats[id] = "rgba16f";
-    } else if (node.kind === "shader" && node.precision === "rgba16f") {
+    } else if (node.kind === "shader" && (node.passes[node.passes.length - 1]?.precision ?? node.precision) === "rgba16f") {
       formats[id] = "rgba16f";
-    } else if (node.kind === "shader" && node.precision === "rgba8") {
+    } else if (node.kind === "shader" && (node.passes[node.passes.length - 1]?.precision ?? node.precision) === "rgba8") {
       formats[id] = "rgba8";
     } else if (hasF16Source(id) && feedsF16Consumer.has(id)) {
       formats[id] = "rgba16f";
@@ -525,6 +530,9 @@ export function analyzeCompositorStaticBounds(
         const dynamicShader = retained
           || node.evaluate !== undefined
           || node.spatial === "render"
+          || node.feedback !== undefined
+          || (node.aovInputs !== undefined && Object.keys(node.aovInputs).length > 0)
+          || (node.temporalInputs !== undefined && Object.keys(node.temporalInputs).length > 0)
           || (node.animatedParams !== undefined && Object.keys(node.animatedParams).length > 0);
         if (dynamicShader) {
           b = BOUND_UNBOUNDED;
@@ -797,8 +805,8 @@ export function canonicalCompositorNodePayload(
     case "temporal":
       return [
         "temporal", tag, node.reference, spans, node.samples,
-        ctx.temporalShutterValue ? ctx.temporalShutterValue(node) : node.shutter,
-        node.shutterRatio, node.semantics, node.anchor, node.weights, node.decay, node.mode,
+        ctx.temporalShutterValue ? ctx.temporalShutterValue(node) : node.span,
+        node.semantics, node.anchor, node.weights, node.decay, node.mode,
         childRef ? childRef(node.input) : null,
       ];
     case "alpha-mix":
@@ -823,7 +831,7 @@ export function canonicalCompositorNodePayload(
       ];
     case "dissolve":
       return [
-        "dissolve", tag, node.reference, spans, node.easing, node.durationSeconds, node.progressControl,
+        "dissolve", tag, node.reference, spans, node.easing, node.duration, node.progressControl,
         node.progress, node.progressParam, node.animatedParams, timing,
         childRef ? childRef(node.outgoing) : null,
         childRef ? childRef(node.incoming) : null,
@@ -834,14 +842,25 @@ export function canonicalCompositorNodePayload(
         node.expansion, node.expansionParam, node.feather, node.featherParam,
         node.opacity, node.opacityParam, node.opacityScale, node.outset, node.animatedParams, timing,
       ];
-    case "shader":
+    case "shader": {
+      const resources = node.resources === undefined
+        ? null
+        : Object.entries(node.resources)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, url]) => [k, ctx.artifactByUrl.get(url) ?? url]);
       return [
-        "shader", tag, node.reference, spans, node.uniforms, node.uniformBindings, node.animatedParams, node.spatial, node.precision,
-        node.passes.map(pass => [pass.id, pass.inputs, pass.scale, pass.outset, pass.precision, ctx.shaders[pass.shader]]),
+        "shader", tag, node.reference, spans, node.uniforms, node.uniformBindings, node.animatedParams,
+        node.temporalInputs, node.aovInputs, node.feedback, node.inputMargin, node.spatial, node.precision,
+        resources,
+        node.passes.map(pass => [
+          pass.id, pass.kind ?? "fragment", pass.workgroupSize, pass.inputs, pass.samplers,
+          pass.scale, pass.outset, pass.precision, pass.mipmapped, ctx.shaders[pass.shader],
+        ]),
         node.evaluate === undefined ? undefined : ctx.evaluators[node.evaluate],
         node.data, timing,
         childRef ? Object.entries(node.inputs).sort(([a], [b]) => a.localeCompare(b)).map(([k, cid]) => [k, childRef(cid)]) : null,
       ];
+    }
     case "space-3d":
       return [
         "space-3d", tag, node.reference, spans, node.surfaces, node.animatedParams,
@@ -856,7 +875,7 @@ export function canonicalCompositorNodePayload(
 export function analyzeCompositorVideoTemporalBudgets(
   compositor: Pick<PictureCompositorDocument, "root" | "nodes">,
   videoSources: readonly PictureVideoSource[] | undefined,
-  frameRate?: { readonly numerator: number; readonly denominator: number },
+  frameRate: { readonly numerator: number; readonly denominator: number },
 ): Readonly<Record<string, PictureVideoTemporalBudget>> | undefined {
   if (videoSources === undefined || videoSources.length === 0) return undefined;
   const maxSpanBySource = new Map<string, number>();
@@ -872,67 +891,42 @@ export function analyzeCompositorVideoTemporalBudgets(
     const visitKey = `${id}@${accSpan}`;
     if (visiting.has(visitKey)) return;
     visiting.add(visitKey);
-    let nextSpan = accSpan;
-    if (node.kind === "temporal" && node.semantics !== "shutter" && node.samples > 1) {
-      const shutter = node.shutterRatio
-        ? node.shutterRatio.numerator / Math.max(1, node.shutterRatio.denominator)
-        : node.shutter;
-      if (Number.isFinite(shutter) && shutter > 0) nextSpan += shutter;
+    if (node.kind === "temporal") {
+      const radius = temporalOperatorFrameRadius(node, frameRate);
+      walk(node.input, accSpan + radius.back + radius.fwd);
+    } else if (node.kind === "shader") {
+      const shSupport = shaderNodeTemporalSupport(node, frameRate);
+      for (const [inputName, cid] of Object.entries(node.inputs)) {
+        const inputRad = shSupport.statelessForInput(inputName);
+        walk(cid, accSpan + inputRad.back + inputRad.fwd);
+      }
+    } else {
+      for (const cid of compositorChildIds(node)) walk(cid, accSpan);
     }
-    for (const cid of compositorChildIds(node)) walk(cid, nextSpan);
     visiting.delete(visitKey);
   };
   walk(compositor.root, 0);
 
-  const outputFps = frameRate && frameRate.denominator > 0
-    ? frameRate.numerator / frameRate.denominator
-    : 30;
+  const outputFps = frameRate.numerator / frameRate.denominator;
   const budgets: Record<string, PictureVideoTemporalBudget> = Object.create(null);
   let count = 0;
 
   for (const src of videoSources) {
     const temporalSpan = maxSpanBySource.get(src.id) ?? 0;
-    const isFrameBlend = src.reconstruction?.kind === "frame-blend";
-    if (temporalSpan <= 0 && !isFrameBlend) continue;
+    const isPairedRecon = src.reconstruction?.kind === "frame-blend" || src.reconstruction?.kind === "optical-flow";
+    if (temporalSpan <= 0 && !isPairedRecon) continue;
 
-    const maxSampleSpanFrames = Math.ceil(temporalSpan) + (isFrameBlend ? 1 : 0);
-    const n = src.sourceFrames.length;
-    const frameSec = new Float64Array(n);
-    const active = new Uint8Array(n);
-    for (let i = 0; i < n; i++) {
-      const sample = src.sourceFrames[i];
-      if (sample !== null && sample !== undefined) {
-        const pos = sample.position;
-        frameSec[i] = (Number(BigInt(pos.ticks)) * pos.timeBase.numerator) / pos.timeBase.denominator;
-        active[i] = 1;
-      }
+    const maxSampleSpanFrames = Math.ceil(temporalSpan) + (isPairedRecon ? 1 : 0);
+    const speed = pictureTimeMapSpeedBounds(src.sourceTime);
+    const srcFps = src.sourceFrameRate && src.sourceFrameRate.denominator > 0
+      ? src.sourceFrameRate.numerator / src.sourceFrameRate.denominator
+      : outputFps;
+    let maxDeltaSec = (speed.max * maxSampleSpanFrames) / Math.max(1, outputFps);
+    if (speed.hasWrap && speed.maxWrapSpanSec !== undefined && speed.maxWrapSpanSec > 0) {
+      maxDeltaSec = Math.max(maxDeltaSec, speed.maxWrapSpanSec);
     }
-
-    // O(N) monotonic-deque sliding min/max over window [i - window, i] for exact worst-case PTS spread.
-    const window = Math.max(1, Math.min(n - 1, maxSampleSpanFrames));
-    const minQ: number[] = [];
-    const maxQ: number[] = [];
-    let minHead = 0;
-    let maxHead = 0;
-    let maxDeltaSec = 0;
-    for (let i = 0; i < n; i++) {
-      const left = i - window;
-      while (minHead < minQ.length && minQ[minHead]! < left) minHead += 1;
-      while (maxHead < maxQ.length && maxQ[maxHead]! < left) maxHead += 1;
-      if (active[i] === 1) {
-        const sec = frameSec[i]!;
-        while (minQ.length > minHead && frameSec[minQ[minQ.length - 1]!]! >= sec) minQ.pop();
-        minQ.push(i);
-        while (maxQ.length > maxHead && frameSec[maxQ[maxQ.length - 1]!]! <= sec) maxQ.pop();
-        maxQ.push(i);
-      }
-      if (minHead < minQ.length && maxHead < maxQ.length) {
-        const delta = frameSec[maxQ[maxHead]!]! - frameSec[minQ[minHead]!]!;
-        if (delta > maxDeltaSec) maxDeltaSec = delta;
-      }
-    }
-    if (isFrameBlend && maxDeltaSec <= 0) {
-      maxDeltaSec = 2 / Math.max(1, outputFps);
+    if (isPairedRecon) {
+      maxDeltaSec = Math.max(maxDeltaSec, 2 / Math.max(1, Math.min(outputFps, srcFps)));
     }
 
     const maxRetainBehindUs = Math.min(8_000_000, Math.max(300_000, Math.ceil(maxDeltaSec * 1e6) + 300_000));

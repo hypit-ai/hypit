@@ -1,6 +1,6 @@
 import type { InvocationAddress } from "@hypit/execution";
 import {
-  CanvasError, sameAddress, sameMedia, type CanvasDocument, type CanvasFailureRecord, type CanvasOutputRecord, type CanvasResults,
+  CanvasError, rewriteCanvasAssetPaths, sameAddress, sameMedia, type CanvasDocument, type CanvasFailureRecord, type CanvasOutputRecord, type CanvasResults,
 } from "./document.js";
 import { applyCanvasCommands, readCanvasTransaction, type CanvasCommand, type CanvasTransaction } from "./transaction.js";
 import { sourcesOf } from "./dependencies.js";
@@ -238,6 +238,28 @@ export class CanvasService {
     return await this.#serialize(async () => {
       await this.#load();
       return this.snapshot();
+    });
+  }
+
+  /** System path rewrite synchronized with an asset/folder move or rename in ProjectAssetService. */
+  async rewriteAssetPaths(
+    rewrites: ReadonlyMap<string, string>,
+  ): Promise<{ readonly revision: string; readonly changed: boolean }> {
+    if (rewrites.size === 0) return { revision: this.#current.revision, changed: false };
+    return await this.#serialize(async () => {
+      await this.#load();
+      const current = this.#current;
+      const rewritten = rewriteCanvasAssetPaths(current.document, rewrites);
+      if (!rewritten.changed) return { revision: current.revision, changed: false };
+      let saved: CanvasSnapshot;
+      try {
+        saved = await this.#store.write(current.revision, rewritten.document);
+      } catch (error) {
+        if (error instanceof CanvasError && error.code === "revision-conflict") await this.#load().catch(() => undefined);
+        throw error;
+      }
+      this.#set(saved, "all");
+      return { revision: saved.revision, changed: true };
     });
   }
 

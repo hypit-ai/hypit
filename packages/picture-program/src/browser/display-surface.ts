@@ -18,10 +18,10 @@ export type PictureCompositorHandle = {
   dispose(): void;
   getGpuInfo(): unknown;
   clearTables(): void;
-  invalidateLeaf(nodeId: string): void;
+  invalidateLeaf(nodeId: string, preserveCheckpoints?: boolean): void;
   invalidateAllLeaves(): void;
   saveCanvasCheckpoint?(nodeId: string, leaf: unknown): void;
-  precompileShaders?(): void;
+  precompileShaders?(): Promise<void>;
   pruneLive(liveNodeIds: Set<string>, liveSourceIds: Set<string>): void;
   clearSurfacePool?(releaseCachedAssets?: boolean): void;
   staticSignatureAt(frame: number): string | null;
@@ -39,6 +39,7 @@ export type PictureCompositorHandle = {
     overrideBgRgba?: readonly [number, number, number, number] | null,
     packOutput?: {
       readonly alpha: "opaque" | "straight";
+      readonly bitDepth: 8 | 16;
       readonly background?: string;
       readonly readbackSlot: 0 | 1;
     } | null,

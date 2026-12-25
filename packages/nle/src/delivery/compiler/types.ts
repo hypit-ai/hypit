@@ -216,6 +216,7 @@ export type PictureGraph = {
   readonly occurrences: Readonly<Record<string, PictureOccurrence>>;
   readonly placements?: Readonly<Record<PictureNodeId, NlePicturePlacementPart>>;
   readonly colorSpace?: NlePictureColorSpace;
+  readonly displayTransform?: import("../../types.js").NlePictureDisplayTransform;
 };
 
 export type AudioNodeId = string;

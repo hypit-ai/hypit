@@ -1,4 +1,4 @@
-import type { ExactTemporalValue } from "@hypit/temporal/algebra";
+import type { ExactTemporalValue, Rational } from "@hypit/temporal/algebra";
 import { runMediaProcessLines } from "./process.js";
 
 export type LocalVideoFrameIndex = {
@@ -65,13 +65,17 @@ export async function indexLocalVideoFrames(input: {
 /** Select by exact container timestamp. Source-local callers add the accepted stream presentation start. */
 export function localVideoFrameOrdinal(
   index: LocalVideoFrameIndex,
-  position: ExactTemporalValue,
+  position: ExactTemporalValue | Rational,
   side: "before" | "after",
-  reconstruction: "sided" | "nearest" | "frame-blend" = "sided",
+  reconstruction: "sided" | "nearest" | "frame-blend" | "optical-flow" = "sided",
   origin?: ExactTemporalValue,
 ): number {
-  const targetNumerator = BigInt(position.ticks) * BigInt(position.timeBase.numerator);
-  const targetDenominator = BigInt(position.timeBase.denominator);
+  const targetNumerator = "ticks" in position
+    ? BigInt(position.ticks) * BigInt(position.timeBase.numerator)
+    : position.numerator;
+  const targetDenominator = "ticks" in position
+    ? BigInt(position.timeBase.denominator)
+    : position.denominator;
   const originNumerator = origin === undefined ? 0n : BigInt(origin.ticks) * BigInt(origin.timeBase.numerator);
   const originDenominator = origin === undefined ? 1n : BigInt(origin.timeBase.denominator);
   const numerator = targetNumerator * originDenominator + originNumerator * targetDenominator;
@@ -87,7 +91,7 @@ export function localVideoFrameOrdinal(
     else high = middle;
   }
   const lower = Math.max(0, low - 1);
-  if (reconstruction === "nearest" || reconstruction === "frame-blend") {
+  if (reconstruction === "nearest" || reconstruction === "frame-blend" || reconstruction === "optical-flow") {
     const upper = Math.min(index.timestamps.length - 1, low);
     const distance = (i: number) => {
       const order = comparison(i);

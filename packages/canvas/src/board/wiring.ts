@@ -56,7 +56,7 @@ export function wireId(wire: Wire): string {
 }
 
 export function filename(path: string): string {
-  return (path.split("/").at(-1) ?? path).replace(/\.media\.json$/u, "");
+  return path.split("/").at(-1) ?? path;
 }
 
 export function parseAspect(value: string): number | undefined {

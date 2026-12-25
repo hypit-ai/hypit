@@ -1,44 +1,43 @@
 import type {
-  MediaInspection,
-  MediaInterpretation,
-  MediaResource,
-  MediaSelectionRequest,
+  MediaRational,
+  PictureAlphaMode,
+  PictureColorMatrix,
+  PictureColorPrimaries,
+  PictureColorRange,
+  PictureColorTransfer,
+  PictureInterpretationPreset,
 } from "../index.js";
 
-export const mediaAssetDocumentFormat = "hypit.media-asset";
+export const projectAssetOverridesFile = "assets.json" as const;
+export const projectAssetOverridesFormat = "hypit.assets.v1" as const;
 
 export type MediaAssetReference = {
-  /** Project-relative path to the Media Asset manifest. */
+  /** Project-relative path to an audiovisual media file under `assets/`. */
   readonly path: string;
 };
 
 export type ProjectAssetReference = {
-  /** Project-relative path to any Project Asset (.media.json manifest or production asset file). */
+  /** Project-relative path to any Project Asset file under `assets/`. */
   readonly path: string;
 };
 
-export type MediaAssetFile = {
-  /** Portable path relative to the Media Asset manifest. */
-  readonly path: string;
-  readonly mediaType: string;
+/** Non-temporal interpretation overrides applied non-destructively to an audiovisual Project Asset. */
+export type ProjectMediaAssetReinterpretPatch = {
+  readonly colorPreset?: PictureInterpretationPreset;
+  readonly colorPrimaries?: PictureColorPrimaries;
+  readonly colorTransfer?: PictureColorTransfer;
+  readonly colorMatrix?: PictureColorMatrix;
+  readonly colorRange?: PictureColorRange;
+  readonly alphaMode?: PictureAlphaMode;
+  readonly rotationDegrees?: 0 | 90 | 180 | 270;
+  readonly sampleAspectRatio?: MediaRational;
+  readonly audioStreamIndex?: number;
 };
 
-export type MediaAssetDocument = {
-  readonly format: typeof mediaAssetDocumentFormat;
-  readonly media: {
-    readonly file: MediaAssetFile;
-    readonly interpretation: MediaInterpretation;
-    readonly adoptedAt: string;
-    readonly displayName?: string;
-  };
+export type ProjectAssetOverridesDocument = {
+  readonly format: typeof projectAssetOverridesFormat;
+  readonly overrides: Readonly<Record<string, ProjectMediaAssetReinterpretPatch>>;
 };
-
-export type MediaAssetFileResolution = { readonly kind: "media" };
-
-export type MediaAssetFileResolver = (
-  file: MediaAssetFile,
-  resolution: MediaAssetFileResolution,
-) => MediaResource | Promise<MediaResource>;
 
 export type MediaAdoptionProgress = {
   readonly stage: "inspect" | "interpret" | "copy" | "publish" | "complete";
@@ -49,11 +48,4 @@ export type MediaAdoptionProgress = {
 export type MediaAdoptionContext = {
   readonly signal?: AbortSignal;
   readonly progress?: (update: MediaAdoptionProgress) => void;
-};
-
-export type MediaAssetInterpretationInput = {
-  readonly file: MediaAssetFile;
-  readonly inspection: MediaInspection;
-  readonly selection: MediaSelectionRequest;
-  readonly adoptedAt: string;
 };

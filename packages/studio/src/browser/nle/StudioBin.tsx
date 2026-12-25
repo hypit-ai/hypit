@@ -1,7 +1,7 @@
 import { mediaFileLabel } from "@hypit/nle/session/shared";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
-import type { ProjectMediaAssetChange, ProjectMediaLibraryChange, ProjectMediaLibraryFolder } from "@hypit/media/asset/service";
+import type { ProjectAssetChange, ProjectAssetFolder } from "@hypit/media/asset/service";
 import { ArrowDownToLine, Check, ChevronRight, LoaderCircle, Plus, Search } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { exactTemporalRational, type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
@@ -9,7 +9,6 @@ import type {
   NleStudioCatalogEntry,
   NleStudioCatalogProjection,
   NleStudioMediaEntry,
-  NleStudioMediaLibraryProjection,
   NleStudioMediaProjection,
 } from "@hypit/nle/session/protocol";
 import { useLocale } from "../shared/i18n.js";
@@ -676,13 +675,12 @@ function Browser({
 }
 
 function AudioBin({
-  media, library, editRate, globalLibrary, ensuringKey, usedMedia, disabled,
+  media, editRate, globalLibrary, ensuringKey, usedMedia, disabled,
   activePreviewMediaId, activePreviewCardId,
   onPlaceMedia, onPreviewMedia, onPreviewLibraryAsset, onBeginMediaDrag,
   onEnsureAsset, onDownloadGlobalCard,
 }: {
   readonly media: NleStudioMediaProjection;
-  readonly library: NleStudioMediaLibraryProjection;
   readonly editRate: TemporalRate;
   readonly globalLibrary?: StudioGlobalLibraryProjection | undefined;
   readonly ensuringKey?: string | undefined;
@@ -721,25 +719,13 @@ function AudioBin({
       && mediaFileLabel(entry).toLocaleLowerCase().includes(search)),
     [media.entries, globalAudioPrefixes, search],
   );
-  const canvasFolderPaths = useMemo(() => {
-    const paths = new Set<string>();
-    if (library.state !== "available") return paths;
-    const collect = (folder: ProjectMediaLibraryFolder) => {
-      for (const asset of folder.assets) paths.add(asset.path);
-      for (const child of folder.folders) collect(child);
-    };
-    for (const folder of library.root.folders) {
-      if (folder.name === "Canvas") collect(folder);
-    }
-    return paths;
-  }, [library]);
   const importedAudio = useMemo(
-    () => projectAudio.filter(entry => !canvasFolderPaths.has(entry.id)),
-    [projectAudio, canvasFolderPaths],
+    () => projectAudio.filter(entry => !entry.id.startsWith("assets/canvas/")),
+    [projectAudio],
   );
   const canvasAudio = useMemo(
-    () => projectAudio.filter(entry => canvasFolderPaths.has(entry.id)),
-    [projectAudio, canvasFolderPaths],
+    () => projectAudio.filter(entry => entry.id.startsWith("assets/canvas/")),
+    [projectAudio],
   );
 
   type AudioSection =
@@ -935,17 +921,26 @@ function AudioBin({
   </div>;
 }
 
-type FolderLocation = { readonly folder: ProjectMediaLibraryFolder; readonly trail: readonly ProjectMediaLibraryFolder[] };
+type FolderLocation = { readonly folder: ProjectAssetFolder; readonly trail: readonly ProjectAssetFolder[] };
 
-function folderLocations(folders: readonly ProjectMediaLibraryFolder[], parents: readonly ProjectMediaLibraryFolder[] = []): FolderLocation[] {
+function folderLocations(folders: readonly ProjectAssetFolder[], parents: readonly ProjectAssetFolder[] = []): FolderLocation[] {
   return folders.flatMap(folder => {
     const trail = [...parents, folder];
     return [{ folder, trail }, ...folderLocations(folder.folders, trail)];
   });
 }
 
+function stripAssetExtension(name: string, fileExtension?: string): string {
+  if (fileExtension !== undefined && fileExtension.length > 0
+    && name.toLowerCase().endsWith(fileExtension.toLowerCase())
+    && name.length > fileExtension.length) {
+    return name.slice(0, -fileExtension.length);
+  }
+  return name;
+}
+
 type LibraryTarget =
-  | { readonly kind: "folder"; readonly value: ProjectMediaLibraryFolder }
+  | { readonly kind: "folder"; readonly value: ProjectAssetFolder }
   | { readonly kind: "asset"; readonly value: NleStudioMediaEntry };
 
 type LibraryDialog =
@@ -985,12 +980,11 @@ const stockAssetCategoryLabelKeys: Readonly<Record<StockAssetGroup, NleMessageKe
 };
 
 function Assets({
-  media, library, editRate, globalLibrary, ensuringKey, usedMedia, disabled, folderDrop,
+  media, editRate, globalLibrary, ensuringKey, usedMedia, disabled, folderDrop,
   activePreviewMediaId, activePreviewCardId,
-  onImport, onEdit, onEditMedia, onPlace, onApplyLut, onPreview, onPreviewLibraryAsset, onOpenFolder, onBeginDrag, onEnsureAsset, onDownloadGlobalCard,
+  onImport, onEditMedia, onPlace, onApplyLut, onPreview, onPreviewLibraryAsset, onOpenFolder, onBeginDrag, onEnsureAsset, onDownloadGlobalCard,
 }: {
   readonly media: NleStudioMediaProjection;
-  readonly library: NleStudioMediaLibraryProjection;
   readonly editRate: TemporalRate;
   readonly globalLibrary?: StudioGlobalLibraryProjection | undefined;
   readonly ensuringKey?: string | undefined;
@@ -1000,8 +994,7 @@ function Assets({
   readonly activePreviewMediaId?: string | undefined;
   readonly activePreviewCardId?: string | undefined;
   readonly onImport: (files: readonly File[], folder: string | null) => void;
-  readonly onEdit: (change: ProjectMediaLibraryChange) => void;
-  readonly onEditMedia: (change: ProjectMediaAssetChange) => void;
+  readonly onEditMedia: (change: ProjectAssetChange) => void;
   readonly onPlace: (entry: NleStudioMediaEntry) => void;
   readonly onApplyLut?: ((entry: NleStudioMediaEntry) => void) | undefined;
   readonly onPreview: (entry: NleStudioMediaEntry) => void;
@@ -1117,24 +1110,20 @@ function Assets({
       jumpToStock(id);
     }
   };
-  const locations = useMemo(() => folderLocations(library.state === "available" ? library.root.folders : []), [library]);
+  const locations = useMemo(() => folderLocations(media.root.folders), [media.root.folders]);
   const current = locations.find(({ folder }) => folder.id === folderId);
   const activeFolder = current?.folder.id ?? null;
-  const currentFolders = useMemo(() => current?.folder.folders ?? (library.state === "available" ? library.root.folders : []),
-    [current, library]);
+  const currentFolders = useMemo(() => current?.folder.folders ?? media.root.folders,
+    [current, media.root.folders]);
   const items = useMemo(() => {
     const folders = search ? [] : filterLibraryFolders(currentFolders, media.entries, filter);
-    const assigned = library.state === "available" ? new Set((current?.folder.assets ?? library.root.assets).map(asset => asset.path)) : undefined;
-    const listedMedia = media.entries.filter(entry => search ? mediaFileLabel(entry).toLocaleLowerCase().includes(search)
-      : assigned === undefined || assigned.has(entry.id));
-    const present = new Set(media.entries.map(entry => entry.id));
-    const missing: NleStudioMediaEntry[] = (current?.folder.assets ?? []).filter(asset => !present.has(asset.path)).map(({ path }) => ({
-      id: path, name: path.split("/").at(-1)!.replace(/\.media\.json$/u, ""),
-      state: "missing", kind: "unknown", diagnostic: t("bin.media.missing", { path }),
-    }));
-    return arrangeLibraryItems(folders, search ? listedMedia : [...listedMedia, ...missing], filter, sort);
-  }, [current, currentFolders, library, media.entries, search, filter, sort, t]);
-  const canEdit = !disabled && library.state === "available";
+    const assigned = new Set((current?.folder.assets ?? media.root.assets).map(asset => asset.path));
+    const listedMedia = media.entries.filter(entry => search
+      ? mediaFileLabel(entry).toLocaleLowerCase().includes(search)
+      : assigned.has(entry.id));
+    return arrangeLibraryItems(folders, listedMedia, filter, sort);
+  }, [current, currentFolders, media.root.assets, media.entries, search, filter, sort]);
+  const canEdit = !disabled;
   const selected = useMemo(() => new Set(selection), [selection]);
   const { box: marqueeBox, start: startMarquee, cancel: cancelMarquee } = useMarqueeSelection({
     selection, onSelect: setSelection, targetAttribute: "data-library-entry", exclude: "button",
@@ -1190,7 +1179,7 @@ function Assets({
     setDialog({ kind: "create", parent: activeFolder, name });
   };
   const remove = (target: LibraryTarget) => {
-    if (target.kind === "folder") onEdit({ kind: "folder.remove", folder: target.value.id });
+    if (target.kind === "folder") onEditMedia({ kind: "folder.remove", folder: target.value.id });
     else onEditMedia({ kind: "asset.remove", asset: { path: target.value.id } });
   };
   if (viewMode === "browse" && stockSections.length > 0) {
@@ -1345,7 +1334,6 @@ function Assets({
             data-media-folder-drop={canEdit ? part.id : undefined} data-drop-active={folderDrop === part.id}>{part.name}</button>
         </span>)}
       </nav>
-      {library.state === "invalid" && <div className="library-diagnostic" role="status">{library.diagnostic}</div>}
     </div>
     <ContextMenu.Root disabled={!canEdit}>
     <ContextMenu.Trigger render={<div className={`library-grid${listView ? " library-list" : ""}`} tabIndex={-1} onPointerDown={event => {
@@ -1424,7 +1412,7 @@ function Assets({
               onClick: activateEntry,
             } : undefined}
           />
-          <LibraryItemMenu target={{ kind: "asset", value: entry }} canRename={entry.adoptedAt !== undefined}
+          <LibraryItemMenu target={{ kind: "asset", value: entry }} canRename={entry.state !== "invalid"}
             canRemove={media.removeAssets} onSelect={setDialog}/>
         </ContextMenu.Root>;
       })}
@@ -1436,17 +1424,22 @@ function Assets({
     </ContextMenu.Root>
     {dialog?.kind === "create" && <EditorDialog title={t("bin.media.newFolder")} initialName={dialog.name}
       onClose={() => setDialog(undefined)} onSubmit={name => {
-        onEdit({ kind: "folder.create", parent: dialog.parent, name });
+        onEditMedia({ kind: "folder.create", parent: dialog.parent, name });
         setQuery("");
         setFilter("all");
       }}/>}
-    {dialog?.kind === "rename" && <EditorDialog title={dialog.target.kind === "folder" ? t("bin.media.renameFolder") : t("bin.media.renameMedia")}
-      initialName={dialog.target.value.name} onClose={() => setDialog(undefined)} onSubmit={name => {
-        const { kind, value } = dialog.target;
-        if (name === value.name) return;
-        if (kind === "folder") onEdit({ kind: "folder.rename", folder: value.id, name });
-        else onEditMedia({ kind: "asset.rename", asset: { path: value.id }, displayName: name });
-      }}/>}
+    {dialog?.kind === "rename" && (() => {
+      const initialName = dialog.target.kind === "folder"
+        ? dialog.target.value.name
+        : stripAssetExtension(dialog.target.value.name, dialog.target.value.fileExtension);
+      return <EditorDialog title={dialog.target.kind === "folder" ? t("bin.media.renameFolder") : t("bin.media.renameMedia")}
+        initialName={initialName} onClose={() => setDialog(undefined)} onSubmit={name => {
+          const { kind, value } = dialog.target;
+          if (name === initialName || name === value.name) return;
+          if (kind === "folder") onEditMedia({ kind: "folder.rename", folder: value.id, name });
+          else onEditMedia({ kind: "asset.rename", asset: { path: value.id }, name });
+        }}/>;
+    })()}
     {dialog?.kind === "remove" && <AlertDialog.Root defaultOpen onOpenChangeComplete={open => { if (!open) setDialog(undefined); }}>
       <AlertDialog.Portal><AlertDialog.Backdrop className="studio-dialog-backdrop"/>
         <AlertDialog.Popup className="studio-dialog nle-editor-dialog">
@@ -1465,9 +1458,9 @@ function Assets({
 }
 
 export function StudioBin({
-  tab, catalog, editRate, media, mediaLibrary, globalLibrary, ensuringKey, usedMedia, disabled, folderDrop,
+  tab, catalog, editRate, media, globalLibrary, ensuringKey, usedMedia, disabled, folderDrop,
   activePreviewMediaId, activePreviewCardId,
-  onImportMedia, onEditLibrary, onEditMedia, onPlaceMedia, onApplyLutAsset,
+  onImportMedia, onEditMedia, onPlaceMedia, onApplyLutAsset,
   onPreviewMedia, onPreviewLibraryAsset, onOpenMediaFolder, onBeginMediaDrag, onBeginPresetDrag,
   processSignals, onActivate, onEnsureGlobalComponent, onEnsureGlobalAsset, onDownloadGlobalCard,
 }: {
@@ -1475,7 +1468,6 @@ export function StudioBin({
   readonly catalog: NleStudioCatalogProjection;
   readonly editRate: TemporalRate;
   readonly media: NleStudioMediaProjection;
-  readonly mediaLibrary: NleStudioMediaLibraryProjection;
   readonly globalLibrary?: StudioGlobalLibraryProjection | undefined;
   readonly ensuringKey?: string | undefined;
   readonly folderDrop: string | null | undefined;
@@ -1484,8 +1476,7 @@ export function StudioBin({
   readonly activePreviewMediaId?: string | undefined;
   readonly activePreviewCardId?: string | undefined;
   readonly onImportMedia: (files: readonly File[], folder: string | null) => void;
-  readonly onEditLibrary: (change: ProjectMediaLibraryChange) => void;
-  readonly onEditMedia: (change: ProjectMediaAssetChange) => void;
+  readonly onEditMedia: (change: ProjectAssetChange) => void;
   readonly onPlaceMedia: (entry: NleStudioMediaEntry) => void;
   readonly onApplyLutAsset?: ((entry: NleStudioMediaEntry) => void) | undefined;
   readonly onPreviewMedia: (entry: NleStudioMediaEntry) => void;
@@ -1499,13 +1490,13 @@ export function StudioBin({
   readonly onEnsureGlobalAsset?: ((card: StudioGlobalLibraryAssetCard) => void) | undefined;
   readonly onDownloadGlobalCard?: ((cardId: string, onDownloaded?: () => void) => void) | undefined;
 }) {
-  if (tab === "assets") return <Assets media={media} library={mediaLibrary} editRate={editRate} globalLibrary={globalLibrary} ensuringKey={ensuringKey}
+  if (tab === "assets") return <Assets media={media} editRate={editRate} globalLibrary={globalLibrary} ensuringKey={ensuringKey}
     usedMedia={usedMedia} disabled={disabled} folderDrop={folderDrop}
     activePreviewMediaId={activePreviewMediaId} activePreviewCardId={activePreviewCardId}
-    onImport={onImportMedia} onEdit={onEditLibrary} onEditMedia={onEditMedia} onPlace={onPlaceMedia} onApplyLut={onApplyLutAsset}
+    onImport={onImportMedia} onEditMedia={onEditMedia} onPlace={onPlaceMedia} onApplyLut={onApplyLutAsset}
     onPreview={onPreviewMedia} onPreviewLibraryAsset={onPreviewLibraryAsset} onOpenFolder={onOpenMediaFolder} onBeginDrag={onBeginMediaDrag}
     onEnsureAsset={onEnsureGlobalAsset} onDownloadGlobalCard={onDownloadGlobalCard}/>;
-  if (tab === "audio") return <AudioBin media={media} library={mediaLibrary} editRate={editRate} globalLibrary={globalLibrary}
+  if (tab === "audio") return <AudioBin media={media} editRate={editRate} globalLibrary={globalLibrary}
     usedMedia={usedMedia} ensuringKey={ensuringKey} disabled={disabled}
     activePreviewMediaId={activePreviewMediaId} activePreviewCardId={activePreviewCardId}
     onPlaceMedia={onPlaceMedia} onPreviewMedia={onPreviewMedia} onPreviewLibraryAsset={onPreviewLibraryAsset} onBeginMediaDrag={onBeginMediaDrag}

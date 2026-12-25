@@ -10,7 +10,7 @@ const present = { id: opt(id), audioId: opt(id), groupId: opt(id), at: time, tra
 const insertion = { dependentRequired: { insertTracks: ["track"] } };
 const offered = { ...offering, id: opt(id), at: time, ...lengthFields, track: opt(id), target: opt(destination) };
 const location = { ...oneLength, allOf: [{ not: { required: ["track", "target"] } }] };
-const media = "assets/plate/plate.media.json";
+const media = "assets/plate.mp4";
 
 export const placementOperations = family("materialize",
   operation("media.drop", { media: id, at: time, target: destination }, placed,

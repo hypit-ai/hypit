@@ -36,9 +36,10 @@ Every Hypit project is a flat, self-contained local directory anchored by `hypit
 ├── timeline.svml              # Canonical NLE edit (separated <picture> & <audio>, exact rational time)
 ├── canvas.json                # Canonical AIGC recipe graph (typed edges & durable Invocation history)
 ├── comments.json              # Canonical timestamped review feedback
-├── assets/                    # Accepted AV media (.media.json), .cube LUTs, fonts, Lottie, 3D, data
-│   ├── canvas/<invocationId>/ # Materialized Canvas generation outputs (virtual folder "Canvas")
-│   └── library/<safeAssetId>/ # Official stock assets adopted from Global Library (virtual folder "Library")
+├── assets.json                # Optional sparse audiovisual reinterpretation overrides (created only on asset.reinterpret)
+├── assets/                    # Bare project asset files & real subfolders (video, image, audio, .cube, fonts, Lottie, 3D, data)
+│   ├── canvas/                # Materialized Canvas generation outputs (bare readable files)
+│   └── library/<safeAssetId>/ # Official stock assets adopted from Global Library (bare files)
 ├── components/                # Pure-code components & operators — zero node_modules/
 │   ├── <slug>/                # Project-local components (package: local/<slug>)
 │   └── library/<safePkg>/     # Official packages adopted from Global Library (editable in place)
@@ -66,8 +67,8 @@ Core constitutional seams to respect at all times:
   immediately releasing the Execution Delivery Spool); non-asset or out-of-project outputs (such as
   `transcription.v1` JSON read directly by a script) extract anywhere via
   `hypit execution collect <invocation> --wait --to <file|dir>` (also auto-releasing the spool).
-  Canvas automatically materializes completed recipe outputs in the Host background into
-  `assets/canvas/` (in virtual folder `"Canvas"`) and releases Execution immediately so projects
+  Canvas automatically materializes completed recipe outputs in the Host background as bare files under
+  `assets/canvas/` and releases Execution immediately so projects
   stay 100% self-contained. Media enters `timeline.svml` only through explicit NLE edits
   (`hypit nle place`, `nle edit-timeline`, etc.).
 - **Pure-code components, unified asset & picture ports**: components under `components/` never

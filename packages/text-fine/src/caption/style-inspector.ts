@@ -615,11 +615,41 @@ export function editStyle(edit: StyleRecord, style: StyleRecord, item: string): 
         return { ...style, atom };
       }
       break;
-    case "motion-rate.set":
-      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 240) {
-        return { ...style, motionRate: { numerator: value, denominator: 1 } };
+    case "motion-rate.set": {
+      if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+        const rate = value as { numerator?: unknown; denominator?: unknown };
+        if (typeof rate.numerator === "number" && Number.isSafeInteger(rate.numerator) && rate.numerator > 0
+          && typeof rate.denominator === "number" && Number.isSafeInteger(rate.denominator) && rate.denominator > 0) {
+          const fps = rate.numerator / rate.denominator;
+          if (fps >= 1 && fps <= 240) {
+            return { ...style, motionRate: { numerator: rate.numerator, denominator: rate.denominator } };
+          }
+        }
+        break;
+      }
+      if (typeof value === "number" && Number.isFinite(value) && value >= 1 && value <= 240) {
+        if (Number.isSafeInteger(value)) {
+          return { ...style, motionRate: { numerator: value, denominator: 1 } };
+        }
+        for (const [num, den] of [[24000, 1001], [30000, 1001], [60000, 1001], [48000, 1001], [120000, 1001]] as const) {
+          if (Math.abs(value - num / den) <= 0.005) {
+            return { ...style, motionRate: { numerator: num, denominator: den } };
+          }
+        }
+        const scale = 1000;
+        let num = Math.round(value * scale);
+        let den = scale;
+        let a = num;
+        let b = den;
+        while (b !== 0) {
+          const r = a % b;
+          a = b;
+          b = r;
+        }
+        return { ...style, motionRate: { numerator: num / a, denominator: den / a } };
       }
       break;
+    }
     case "motion.set":
       next = typeof edit.target === "string" && typeof field === "string" ? editMotion(style, edit.target, field, value) : undefined;
       if (next !== undefined) return next;

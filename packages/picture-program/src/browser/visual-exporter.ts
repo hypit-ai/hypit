@@ -1,5 +1,6 @@
 import { computeContactSheetGeometry, ContactSheetPageBuffer } from "../contact-sheet.js";
-import type { PictureOutputColorimetry } from "../types.js";
+import { isFatalGpuRenderError } from "../wgsl-params.js";
+import type { PictureFrameRate, PictureOutputColorimetry } from "../types.js";
 import type {
   PictureWorkerExportRequest,
   PictureWorkerExportResult,
@@ -46,6 +47,7 @@ export type BrowserVisualExportDeps = {
     frame: number,
     slot: 0 | 1,
     alpha: "opaque" | "straight",
+    bitDepth: 8 | 16,
     background: string | undefined,
     allowRecover: boolean,
     signal: AbortSignal,
@@ -62,6 +64,7 @@ export type BrowserVisualExportDeps = {
   readonly isPaused?: () => boolean;
   readonly waitIfPaused?: (signal: AbortSignal) => Promise<void>;
   readonly preferSoftware?: () => boolean;
+  readonly getFrameRate?: () => PictureFrameRate;
   readonly getStaticSignature: (frame: number) => string | null;
   readonly resetDecodeStats?: () => void;
   readonly getDecodeStats?: () => {
@@ -181,8 +184,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     return selectH264EncoderCandidates({
       width: encWidth,
       height: encHeight,
-      fps: input.fps,
-      ...(input.frameRate === undefined ? {} : { frameRate: input.frameRate }),
+      frameRate: input.frameRate,
       bitrate: input.bitrate,
       ...(deps.preferSoftware?.() === true ? { preferSoftware: true } : {}),
       rejectedStrategies,
@@ -197,10 +199,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     signal: AbortSignal,
   ): Promise<BrowserVisualExportResult> {
     const totalFrames = input.endFrameExclusive - input.startFrame;
-    const timestampAt = (ordinal: number): number =>
-      input.frameRate !== undefined
-        ? frameTimestampUs(ordinal, input.frameRate)
-        : Math.round((ordinal * 1e6) / input.fps);
+    const timestampAt = (ordinal: number): number => frameTimestampUs(ordinal, input.frameRate);
     const gop = Math.max(1, Math.round(input.gopFrames));
     const localMp4Mode = input.opfsKey !== undefined || input.returnInlineMp4 === true;
     const { width: encWidth, height: encHeight } = encodeDims(input);
@@ -505,6 +504,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       totalEncodeMs += performance.now() - flushStart;
       scheduleUpload(true);
       await uploadChain;
+      await deps.waitSubmittedWorkDone?.();
       if (failure !== null) throw failure;
       signal.throwIfAborted();
 
@@ -513,11 +513,10 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       }
       let inlineMp4: ArrayBuffer | undefined;
       if (localMp4Mode) {
-        const frameRate = input.frameRate ?? { numerator: Math.round(input.fps * 1000), denominator: 1000 };
         const mp4Bytes = await muxAnnexBFramesToMp4({
           width: encWidth,
           height: encHeight,
-          frameRate,
+          frameRate: input.frameRate,
           ...(observedColorimetry === undefined ? {} : { colorimetry: observedColorimetry }),
           frames: collectedLocalFrames,
         });
@@ -563,7 +562,8 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     signal: AbortSignal,
   ): Promise<BrowserVisualExportResult> {
     const totalFrames = input.endFrameExclusive - input.startFrame;
-    const frameBytes = input.width * input.height * 4;
+    const bytesPerPixel = input.bitDepth === 16 ? 8 : 4;
+    const frameBytes = input.width * input.height * bytesPerPixel;
     if (!Number.isSafeInteger(frameBytes) || frameBytes <= 0) {
       throw new Error("Raw RGBA export dimensions are invalid.");
     }
@@ -735,6 +735,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
           frame,
           slot,
           input.alpha,
+          input.bitDepth,
           input.background,
           pendingSlot === null,
           signal,
@@ -764,6 +765,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       }
       const flushStart = performance.now();
       await uploadChain;
+      await deps.waitSubmittedWorkDone?.();
       totalEncodeMs += performance.now() - flushStart;
       if (failure !== null) throw failure;
       signal.throwIfAborted();
@@ -821,7 +823,8 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     signal: AbortSignal,
   ): Promise<BrowserStillExportResult> {
     signal.throwIfAborted();
-    const totalFrames = input.endFrameExclusive - input.startFrame;
+    const explicitFrames = input.frames;
+    const totalFrames = explicitFrames !== undefined ? explicitFrames.length : input.endFrameExclusive - input.startFrame;
     if (totalFrames <= 0) throw new Error("Still export frame range is empty.");
     const frameBytes = input.width * input.height * 4;
     if (!Number.isSafeInteger(frameBytes) || frameBytes <= 0) {
@@ -876,13 +879,15 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     try {
       for (let ordinal = 0; ordinal < totalFrames; ordinal += 1) {
         signal.throwIfAborted();
-        const frame = input.startFrame + ordinal;
+        const frame = explicitFrames !== undefined ? explicitFrames[ordinal]! : input.startFrame + ordinal;
         const staticKey = deps.getStaticSignature(frame);
         const reuseStatic = staticKey !== null && staticKey === lastStaticKey && hasLastFrame;
         if (reuseStatic) {
           staticReuseFrames += 1;
         } else {
-          const nextFrame = ordinal + 1 < totalFrames ? frame + 1 : undefined;
+          const nextFrame = ordinal + 1 < totalFrames
+            ? (explicitFrames !== undefined ? explicitFrames[ordinal + 1]! : frame + 1)
+            : undefined;
           const nextStatic = nextFrame !== undefined ? deps.getStaticSignature(nextFrame) : null;
           const prefetchTarget = nextFrame !== undefined && !(staticKey !== null && nextStatic === staticKey)
             ? nextFrame
@@ -891,6 +896,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
             frame,
             0,
             input.alpha,
+            8,
             input.background,
             true,
             signal,
@@ -948,6 +954,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         reportProgress(ordinal + 1, ordinal + 1 === totalFrames);
       }
 
+      await deps.waitSubmittedWorkDone?.();
       return {
         encodedOutputs,
         bytesWritten,
@@ -999,7 +1006,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
           }
           return result;
         } catch (error) {
-          if (signal.aborted) throw error;
+          if (signal.aborted || isFatalGpuRenderError(error)) throw error;
           if (candidate.config.latencyMode === "quality"
             && error instanceof Error && error.name === "WebCodecsUnavailableError") {
             rejectedStrategies.add(candidate.strategyKey);

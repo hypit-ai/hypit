@@ -35,8 +35,16 @@ export async function stagePictureProgram(
   const selected = new Set(selectPictureArtifacts(program, frameSelection).map((artifact) => artifact.id));
   const paths = new Map<string, string>();
   const artifactPaths = new Map<string, string>();
-  const videoSourceByArtifact = new Map(program.videoSources.map(source => [source.artifactId, source]));
-  const preparedVideos = new Map<string, TierAVideoPrepared>();
+  const videoSourcesByArtifact = new Map<string, typeof program.videoSources[number][]>();
+  for (const source of program.videoSources) {
+    let list = videoSourcesByArtifact.get(source.artifactId);
+    if (list === undefined) {
+      list = [];
+      videoSourcesByArtifact.set(source.artifactId, list);
+    }
+    list.push(source);
+  }
+  const preparedVideos = new Map<string, { readonly prepared: TierAVideoPrepared; readonly url: string }>();
   const videoVersions = new Map<string, string>();
   const referencedArtifacts = new Map<string, string>();
 
@@ -49,35 +57,55 @@ export async function stagePictureProgram(
     const resourceVersion = information === undefined ? "" : "-" + createHash("sha256").update(JSON.stringify([
       information.dev, information.ino, information.size, information.mtimeMs, information.ctimeMs,
     ])).digest("hex").slice(0, 24);
-    const videoSource = videoSourceByArtifact.get(artifact.id);
-    let servedPath = artifact.resource.address;
-    let ext = extension(artifact.resource.address, artifact.resource.mediaType);
-
-    if (
-      selected.has(artifact.id)
-      && videoSource !== undefined
-      && videoSource.packedAlpha === undefined
-      && prepareVideo !== undefined
-    ) {
-      const target = join(directory, "artifacts", `${artifact.id}${resourceVersion}.tier-a.mp4`);
-      const prepared = await ensureTierAVideoMp4({
-        sourcePath: artifact.resource.address,
-        mediaType: artifact.resource.mediaType,
-        streamIndex: videoSource.streamIndex,
-        interpretation: videoSource.interpretation,
-        destinationPath: target,
-        ...(prepareVideo.cacheDir === undefined ? {} : { cacheDir: prepareVideo.cacheDir }),
-        ffmpegPath: prepareVideo.ffmpegPath,
-        ...(prepareVideo.ffprobePath === undefined ? {} : { ffprobePath: prepareVideo.ffprobePath }),
-        ...(prepareVideo.signal === undefined ? {} : { signal: prepareVideo.signal }),
-      });
-      if (prepared !== undefined) {
-        servedPath = prepared.path;
-        ext = ".mp4";
-        preparedVideos.set(artifact.id, prepared);
+    const artifactVideoSources = videoSourcesByArtifact.get(artifact.id) ?? [];
+    const distinctStreamSources = new Map<number, typeof program.videoSources[number]>();
+    let hasPackedAlphaSource = false;
+    for (const src of artifactVideoSources) {
+      if (src.packedAlpha !== undefined) {
+        hasPackedAlphaSource = true;
+        continue;
+      }
+      if (!distinctStreamSources.has(src.streamIndex)) {
+        distinctStreamSources.set(src.streamIndex, src);
       }
     }
 
+    let singleStreamServedPath: string | undefined;
+    const isSingleUnpackedStream = distinctStreamSources.size === 1 && !hasPackedAlphaSource;
+    if (selected.has(artifact.id) && distinctStreamSources.size > 0 && prepareVideo !== undefined) {
+      for (const [streamIdx, videoSource] of distinctStreamSources) {
+        const suffix = isSingleUnpackedStream ? ".tier-a.mp4" : `-s${streamIdx}.tier-a.mp4`;
+        const relativeStream = `artifacts/${artifact.id}${resourceVersion}${suffix}`;
+        const target = join(directory, relativeStream);
+        const prepared = await ensureTierAVideoMp4({
+          sourcePath: artifact.resource.address,
+          mediaType: artifact.resource.mediaType,
+          streamIndex: videoSource.streamIndex,
+          interpretation: videoSource.interpretation,
+          destinationPath: target,
+          ...(prepareVideo.cacheDir === undefined ? {} : { cacheDir: prepareVideo.cacheDir }),
+          ffmpegPath: prepareVideo.ffmpegPath,
+          ...(prepareVideo.ffprobePath === undefined ? {} : { ffprobePath: prepareVideo.ffprobePath }),
+          ...(prepareVideo.signal === undefined ? {} : { signal: prepareVideo.signal }),
+        });
+        if (prepared !== undefined) {
+          const streamKey = `${artifact.id}#${streamIdx}`;
+          preparedVideos.set(streamKey, { prepared, url: `./${relativeStream}` });
+          if (isSingleUnpackedStream) {
+            singleStreamServedPath = prepared.path;
+          } else if (resources === "reference") {
+            referencedArtifacts.set(`/${relativeStream}`, prepared.path);
+          } else {
+            await copyFile(prepared.path, target, constants.COPYFILE_FICLONE);
+          }
+        }
+      }
+    }
+
+    const servedPath = singleStreamServedPath ?? artifact.resource.address;
+    const ext = singleStreamServedPath !== undefined
+      ? ".tier-a.mp4"
+      : extension(artifact.resource.address, artifact.resource.mediaType);
     const relative = `artifacts/${artifact.id}${resourceVersion}${ext}`;
     paths.set(artifact.id, `./${relative}`);
     if (!selected.has(artifact.id)) continue;
@@ -91,7 +119,7 @@ export async function stagePictureProgram(
     }
     const destination = join(directory, relative);
     artifactPaths.set(artifact.resource.address, destination);
-    const version = videoSource !== undefined ? await localVideoSourceVersion(artifact.resource.address) : undefined;
+    const version = artifactVideoSources.length > 0 ? await localVideoSourceVersion(artifact.resource.address) : undefined;
     await copyFile(servedPath, destination, constants.COPYFILE_FICLONE);
     if (servedPath === artifact.resource.address && artifact.resource.size !== undefined && (await stat(destination)).size !== artifact.resource.size) {
       throw new Error(`Picture Programme Artifact ${artifact.id} size differs from its declared resource.`);
@@ -109,13 +137,15 @@ export async function stagePictureProgram(
       return path;
     },
     (source) => {
-      const prepared = preparedVideos.get(source.artifactId);
-      if (prepared === undefined) return undefined;
+      const entry = preparedVideos.get(`${source.artifactId}#${source.streamIndex}`);
+      if (entry === undefined) return undefined;
       return {
+        url: entry.url,
         transport: "container-stream",
         streamIndex: 0,
-        ...(prepared.interpretation === undefined ? {} : { interpretation: prepared.interpretation }),
-        ...(prepared.packedAlpha === undefined ? {} : { packedAlpha: prepared.packedAlpha }),
+        presentationStart: entry.prepared.presentationStart,
+        ...(entry.prepared.interpretation === undefined ? {} : { interpretation: entry.prepared.interpretation }),
+        ...(entry.prepared.packedAlpha === undefined ? {} : { packedAlpha: entry.prepared.packedAlpha }),
       };
     },
   );

@@ -755,7 +755,32 @@ export class ChromiumPicturePage {
       }
       throw new Error(message);
     }
-    return value.result?.value;
+    const raw = value.result?.value;
+    if (raw !== null && typeof raw === "object") {
+      const rec = raw as {
+        readonly __hypitWorkerOk?: unknown;
+        readonly __hypitWorkerError?: unknown;
+        readonly value?: unknown;
+        readonly message?: unknown;
+        readonly name?: unknown;
+        readonly code?: unknown;
+      };
+      if (rec.__hypitWorkerOk === true) return rec.value;
+      if (rec.__hypitWorkerError === true) {
+        const msg = typeof rec.message === "string" ? rec.message : "Picture Worker request failed.";
+        const err = rec.name === "AbortError"
+          ? new DOMException(msg || "Chromium operation aborted.", "AbortError")
+          : new Error(msg);
+        if (typeof rec.name === "string" && rec.name.length > 0 && err.name !== rec.name) {
+          try { (err as { name: string }).name = rec.name; } catch {}
+        }
+        if (typeof rec.code === "string" && rec.code.length > 0) {
+          (err as Error & { code?: string }).code = rec.code;
+        }
+        throw err;
+      }
+    }
+    return raw;
   }
 
   #event(method: string): Promise<void> {

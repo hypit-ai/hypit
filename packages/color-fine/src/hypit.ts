@@ -1,14 +1,30 @@
 import type { NleAuthoringContribution, NleInspectorPresentationContribution } from "@hypit/nle/surface";
 import type { NleRenderContribution } from "@hypit/nle/delivery";
+import { definePack } from "@hypit/nle/sdk";
 import type { HypitPackageModule } from "@hypit/project";
 import { assertColorFineAnimations, colorFineAnimatablePaths, describeColorFineParameters, neutralColorFineParameters } from "./parameters.js";
 import { renderColorFine } from "./render.js";
 import { colorFineParameterGroup, editColorFine, projectColorFine } from "./inspector.js";
 import { colorFineLocalization } from "./localization.js";
+import { bloomEffect, halationEffect } from "./optics.js";
 
 const packageName = "@hypit/color-fine";
 const duration = { ticks: "5", timeBase: { numerator: 1, denominator: 1 } };
 const gradeSymbol = { package: packageName, symbol: "grade" };
+
+const opticsPack = definePack({
+  package: packageName,
+  entries: [bloomEffect, halationEffect],
+});
+const opticsAuthoring = opticsPack.contributions.find(
+  (c): c is { readonly kind: "hypit.nle-authoring"; readonly value: NleAuthoringContribution } => c.kind === "hypit.nle-authoring",
+)?.value;
+const opticsInspector = opticsPack.contributions.find(
+  (c): c is { readonly kind: "hypit.nle-inspector-presentation"; readonly value: NleInspectorPresentationContribution } => c.kind === "hypit.nle-inspector-presentation",
+)?.value;
+const opticsRender = opticsPack.contributions.find(
+  (c): c is { readonly kind: "hypit.nle-render"; readonly value: NleRenderContribution } => c.kind === "hypit.nle-render",
+)?.value;
 
 const authoring: NleAuthoringContribution = {
   kind: "hypit.nle-authoring",
@@ -25,6 +41,7 @@ const authoring: NleAuthoringContribution = {
       },
       editParameters: (operation, { parameters }) => editColorFine(operation, parameters),
     },
+    ...(opticsAuthoring?.operators ?? []),
   ],
 };
 
@@ -41,12 +58,14 @@ const inspector: NleInspectorPresentationContribution = {
       animatablePaths: colorFineAnimatablePaths,
       project: ({ parameters, process }, text) => projectColorFine(parameters, process.assets, text),
     },
+    ...(opticsInspector?.operators ?? []),
   ],
 };
 
 const render: NleRenderContribution = {
   pictureProcesses: [
     { symbol: "grade", render: (_value, { parameters, scopeDuration, controlDuration, animations, compiledAnimations, resources }) => renderColorFine(parameters, scopeDuration ?? controlDuration, animations, resources, compiledAnimations) },
+    ...(opticsRender?.pictureProcesses ?? []),
   ],
 };
 
@@ -73,5 +92,6 @@ export const hypitPackage = {
         duration,
       },
     },
+    ...(opticsPack.catalog ?? []),
   ],
 } satisfies HypitPackageModule;

@@ -364,7 +364,7 @@ export function Studio({
     playbackEnd,
     canPreview,
     scrubbing,
-    sync.renderSegments?.composition === composition ? sync.renderSegments : undefined,
+    sync.renderSegments !== undefined && sync.renderSegments.composition === composition && sync.renderSegments.projectRevision === session?.status.revision ? sync.renderSegments : undefined,
     {
       from: requested?.frame,
       fps: editRate === undefined ? 0 : editRate.numerator / editRate.denominator,
@@ -785,7 +785,6 @@ export function Studio({
                         catalog={session.catalog}
                         editRate={scene.editRate}
                         media={session.media}
-                        mediaLibrary={session.mediaLibrary}
                         globalLibrary={catalogCtrl.globalLibrary}
                         ensuringKey={catalogCtrl.ensuringKey}
                         usedMedia={session.project.usedMedia}
@@ -804,7 +803,6 @@ export function Studio({
                           ...(activeBusOption === undefined ? {} : { audioBusName: activeBusOption.name }),
                         }}
                         onImportMedia={catalogCtrl.importProjectMedia}
-                        onEditLibrary={catalogCtrl.changeMediaLibrary}
                         onEditMedia={catalogCtrl.changeMediaAsset}
                         onPlaceMedia={catalogCtrl.addProjectMedia}
                         onApplyLutAsset={entry => catalogCtrl.applyLutAsset(entry, undefined, inspectorCtrl.selection.length === 0 ? activeIsolatedStack?.id : undefined)}
@@ -1102,7 +1100,7 @@ export function Studio({
                   frame={frame}
                   playing={playing}
                   reveal={timelineReveal}
-                  renderSegments={sync.renderSegments?.composition === composition ? sync.renderSegments : undefined}
+                  renderSegments={sync.renderSegments !== undefined && sync.renderSegments.composition === composition && sync.renderSegments.projectRevision === session.status.revision ? sync.renderSegments : undefined}
                   selection={inspectorCtrl.selection}
                   canUndo={sync.canReplay("undo")}
                   canRedo={sync.canReplay("redo")}

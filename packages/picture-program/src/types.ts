@@ -14,9 +14,13 @@ export type PictureCanvas = {
   readonly alpha?: "opaque" | "straight";
 };
 
+export type PictureDisplayTransform = "standard" | "filmic" | "agx";
+export const pictureDisplayTransforms: readonly PictureDisplayTransform[] = ["standard", "filmic", "agx"];
+
 export type PictureWorkingSpace = {
   readonly colorSpace: "srgb" | "linear-srgb";
   readonly precision: "uint8" | "float16";
+  readonly displayTransform: PictureDisplayTransform;
 };
 
 export type PictureOutputColorimetry = {
@@ -24,7 +28,7 @@ export type PictureOutputColorimetry = {
   readonly transfer: "bt709" | "srgb";
   readonly matrix: "bt709" | "bt601";
   readonly range: "limited" | "full";
-  readonly bitDepth: 8;
+  readonly bitDepth: 8 | 10 | 12;
 };
 
 export type PictureOutputSpec = {
@@ -39,6 +43,7 @@ export const DEFAULT_PICTURE_OUTPUT_BACKGROUND = "#000000";
 export const DEFAULT_PICTURE_WORKING_SPACE: PictureWorkingSpace = {
   colorSpace: "srgb",
   precision: "uint8",
+  displayTransform: "standard",
 };
 
 export const DEFAULT_PICTURE_OUTPUT_COLORIMETRY: PictureOutputColorimetry = {
@@ -71,7 +76,7 @@ export type PictureArtifact = PictureArtifactBase & (
   | { readonly kind: "picture"; readonly picture: PictureInterpretation }
 );
 
-/** One compiler-owned display plane and its exact output-frame sampling demand. */
+/** One compiler-owned display plane and its continuous programme-to-container time relation. */
 export type PictureVideoSource = {
   readonly id: string;
   readonly elementId: string;
@@ -91,11 +96,10 @@ export type PictureVideoSource = {
     readonly picture: PictureInterpretation;
   };
   readonly usage: PictureArtifactUsage;
-  /** Exact sided Source observations on the output grid. A null sample contributes no pixels. */
-  readonly sourceFrames: readonly ({
-    readonly position: ExactTemporalValue;
-    readonly side: "before" | "after";
-  } | null)[];
+  /** Single authoritative continuous programme-to-container-presentation time relation. */
+  readonly sourceTime: import("./time-map.js").PictureTimeMap;
+  /** Optional coded stream average frame rate from Media interpretation (enables exact Stage 2 shutter & diagnostic analysis). */
+  readonly sourceFrameRate?: PictureFrameRate;
   readonly reconstruction?: PictureReconstruction;
   /** Optional packed-alpha video layout (e.g. "vertical-stack" Color+Alpha MP4). */
   readonly packedAlpha?: VideoPackedAlpha;
@@ -173,6 +177,8 @@ export type PictureOutput = {
 export type PictureRasterRequest = {
   readonly program: PictureProgram;
   readonly range?: PictureFrameSpan;
+  /** Optional explicit slot ordinals within `program` to export (used when temporal support frames were expanded). */
+  readonly frames?: readonly number[];
   readonly picture: PictureOutput;
   readonly quality: "draft" | "standard" | "high";
 };

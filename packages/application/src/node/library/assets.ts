@@ -5,14 +5,19 @@ import { dirname, join } from "node:path";
 import type { ProjectHost } from "@hypit/project";
 import type { ApplicationJobTracker } from "../../jobs.js";
 import type {
-  AdoptLibraryAssetOptions,
   AdoptLibraryAssetResult,
   ApplicationAssetLibraryService,
   EnsureLibraryAssetResult,
   ResidentLibraryAsset,
 } from "../../library.js";
 import type { GlobalLibraryAssetObject, GlobalLibraryProjectedAsset } from "../../types.js";
-import { fetchBytes, sha256Hex, type NodeCatalogSource } from "./catalog-source.js";
+import {
+  fetchBytes,
+  isProtectedCdnUrl,
+  sha256Hex,
+  type LibraryContentGrantResolver,
+  type NodeCatalogSource,
+} from "./catalog-source.js";
 
 function safeAssetId(id: string): string {
   const cleaned = id.trim().replaceAll(/[^A-Za-z0-9._-]+/gu, "_").replaceAll(/^\.+|\.+$/gu, "");
@@ -55,6 +60,7 @@ export function createNodeApplicationAssetLibrary(options: {
   readonly assetsDir: string;
   readonly catalog: NodeCatalogSource;
   readonly jobs?: ApplicationJobTracker;
+  readonly resolveGrant?: LibraryContentGrantResolver;
   readonly onChanged?: () => void;
 }): NodeApplicationAssetLibrary {
   const { assetsDir, catalog } = options;
@@ -70,7 +76,7 @@ export function createNodeApplicationAssetLibrary(options: {
     return existsSync(assetCacheFile(assetId, entry));
   }
 
-  async function findAssetEntry(id: string): Promise<GlobalLibraryAssetObject> {
+  async function findAssetEntry(id: string): Promise<{ readonly entry: GlobalLibraryAssetObject; readonly revision?: string }> {
     let loaded = await catalog.load(false);
     let entry = loaded.index.assets[id];
     if (entry === undefined) {
@@ -78,10 +84,10 @@ export function createNodeApplicationAssetLibrary(options: {
       entry = loaded.index.assets[id];
     }
     if (entry === undefined) throw new Error(`Global Library asset ${id} was not found in the catalog.`);
-    return entry;
+    return { entry, ...(loaded.revision === undefined ? {} : { revision: loaded.revision }) };
   }
 
-  async function ensureEntry(assetId: string, entry: GlobalLibraryAssetObject): Promise<EnsureLibraryAssetResult> {
+  async function ensureEntry(assetId: string, entry: GlobalLibraryAssetObject, revision?: string): Promise<EnsureLibraryAssetResult> {
     const cachePath = assetCacheFile(assetId, entry);
     if (existsSync(cachePath)) {
       return {
@@ -100,7 +106,21 @@ export function createNodeApplicationAssetLibrary(options: {
     const run = (async (): Promise<EnsureLibraryAssetResult> => {
       const controller = new AbortController();
       const execute = async () => {
-        const bytes = await fetchBytes(entry.url, 30_000, controller.signal);
+        let downloadUrl = entry.url;
+        if (isProtectedCdnUrl(downloadUrl)) {
+          if (options.resolveGrant === undefined) {
+            throw new Error(
+              `Global Library asset ${assetId} requires Hypit sign-in to download protected assets (run \`hypit auth login\`).`,
+            );
+          }
+          const granted = await options.resolveGrant.resolveAsset({
+            assetId,
+            ...(revision === undefined ? {} : { revision }),
+            signal: controller.signal,
+          });
+          downloadUrl = granted.url;
+        }
+        const bytes = await fetchBytes(downloadUrl, 30_000, controller.signal);
         if (entry.sha256 !== undefined) {
           const actual = sha256Hex(bytes);
           if (actual.toLowerCase() !== entry.sha256.toLowerCase()) {
@@ -144,15 +164,14 @@ export function createNodeApplicationAssetLibrary(options: {
   async function adoptToProject(
     assetId: string,
     project: ProjectHost,
-    adoptOptions?: AdoptLibraryAssetOptions,
   ): Promise<AdoptLibraryAssetResult> {
     const key = `${project.boundary.root}::${assetId}`;
     const existingAdoption = inFlightAdoptions.get(key);
     if (existingAdoption !== undefined) return await existingAdoption;
 
     const run = (async (): Promise<AdoptLibraryAssetResult> => {
-      const entry = await findAssetEntry(assetId);
-      const ensured = await ensureEntry(assetId, entry);
+      const { entry, revision } = await findAssetEntry(assetId);
+      const ensured = await ensureEntry(assetId, entry, revision);
       if (typeof project.assets.adoptLibraryAsset !== "function") {
         throw new Error("Project Asset Service does not support Global Library adoption on this Host.");
       }
@@ -161,8 +180,6 @@ export function createNodeApplicationAssetLibrary(options: {
         sourcePath: ensured.cachePath,
         sourceName: entry.name,
         mediaType: ensured.mediaType,
-        ...(adoptOptions?.displayName === undefined ? {} : { displayName: adoptOptions.displayName }),
-        ...(adoptOptions?.folderName === undefined ? {} : { folderName: adoptOptions.folderName }),
       });
       return {
         ...ensured,
@@ -215,8 +232,8 @@ export function createNodeApplicationAssetLibrary(options: {
     },
 
     async ensure(assetId) {
-      const entry = await findAssetEntry(assetId);
-      return await ensureEntry(assetId, entry);
+      const { entry, revision } = await findAssetEntry(assetId);
+      return await ensureEntry(assetId, entry, revision);
     },
 
     adoptToProject,

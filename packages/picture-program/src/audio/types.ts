@@ -1,5 +1,5 @@
 import type { ResolvedMedia } from "@hypit/media";
-import type { LocalTemporalDomain, TemporalMap, TemporalRange } from "@hypit/temporal";
+import type { ExactRationalWire, LocalTemporalDomain, TemporalMap, TemporalRange } from "@hypit/temporal";
 
 export type AudioAutomationEasing =
   | "linear"
@@ -13,7 +13,8 @@ export type AudioAutomationEasing =
   | readonly [number, number, number, number];
 
 export type AudioAutomationKeyframe = {
-  readonly time: number;
+  /** Exact rational timestamp `[numerator, denominator]` (base-10 BigInt strings) for sample-exact boundary evaluation. */
+  readonly time: ExactRationalWire;
   readonly value: number;
   readonly easing?: AudioAutomationEasing;
 };

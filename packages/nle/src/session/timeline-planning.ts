@@ -20,6 +20,7 @@ import {
   nleLinkedItems,
   nleSplitTransitionBlocker,
   nleTransitionMaximumDuration,
+  nleTransitionWindow,
   nleVisibleCompositionTime,
   type NleAudioTrack,
   type NleCommand,
@@ -71,7 +72,41 @@ type ActiveTimeline = {
   readonly composition: NleComposition;
   readonly lockedTracks: ReadonlySet<string>;
   readonly componentDefinitions?: NleComponentDefinitions;
+  readonly locale?: string;
 };
+
+function assertRetimeFits(
+  composition: NleComposition,
+  targets: readonly { readonly track: NleItemBearingTrack; readonly item: NleItem; readonly duration: ExactTemporalValue }[],
+  locale?: string,
+): void {
+  const compare = compareExactTemporalValues;
+  const relations = [...composition.picture.transitions, ...composition.audio.crossfades];
+  for (const { track, item, duration } of targets) {
+    if (compare(duration, item.duration) === 0) continue;
+    const newEnd = addExactTemporalValues(item.start, duration);
+    for (const relation of relations) {
+      if (relation.outgoing === item.id) {
+        throw new Error(nleSessionMessage(locale, "retimeBlockedByTransition"));
+      }
+      if (relation.incoming === item.id) {
+        const window = nleTransitionWindow(item.start, relation.duration);
+        if (compare(window.end, newEnd) > 0) {
+          throw new Error(nleSessionMessage(locale, "retimeBlockedByTransition"));
+        }
+      }
+    }
+    if (compare(duration, item.duration) > 0) {
+      const collides = track.items.some(other =>
+        other.id !== item.id
+        && compare(other.start, newEnd) < 0
+        && compare(item.start, nleItemEnd(other)) < 0);
+      if (collides) {
+        throw new Error(nleSessionMessage(locale, "retimeNotEnoughRoom"));
+      }
+    }
+  }
+}
 
 export function resolvePictureTransitionCut(
   composition: NleComposition,
@@ -377,60 +412,103 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
       break;
     }
     case "timeline.retime": {
-      const { medium, item } = standardSelection([edit.item])[0]!;
-      const piece = nleRetimeWindow(item);
-      if (item.kind !== "present" || piece === undefined) {
-        throw new Error(`NLE Item ${item.id} retime requires one affine source window on a Media or Composition Present.`);
+      const anchor = standardSelection([edit.item])[0]!;
+      const anchorPiece = nleRetimeWindow(anchor.item);
+      if (anchor.item.kind !== "present" || anchorPiece === undefined) {
+        throw new Error(`NLE Item ${anchor.item.id} retime requires one affine source window on a Media or Composition Present.`);
       }
-      if (medium === "audio" && edit.rate.numerator <= 0) {
-        throw new Error(`NLE Item ${item.id} Audio retime requires a positive rate.`);
+      if (anchor.medium === "audio" && edit.rate.numerator <= 0) {
+        throw new Error(`NLE Item ${anchor.item.id} Audio retime requires a positive rate.`);
       }
       if (edit.rate.numerator === 0) throw new Error("NLE Studio speed rate must be nonzero.");
-      if (equalSpeed(piece.rate, edit.rate)) break;
-      const sourceLength = scaleExactTemporalValue(item.duration, {
-        numerator: Math.abs(piece.rate.numerator), denominator: piece.rate.denominator,
-      });
-      const duration = scaleExactTemporalValue(sourceLength, {
-        numerator: edit.rate.denominator, denominator: Math.abs(edit.rate.numerator),
-      });
-      if (compare(duration, exactTemporalZero()) <= 0) {
-        throw new Error(`NLE Item ${item.id} speed must keep a positive duration.`);
+      if (equalSpeed(anchorPiece.rate, edit.rate)) break;
+      const targets = [anchor];
+      for (const mateId of nleLinkedItems(composition, [anchor.item.id])) {
+        if (mateId === anchor.item.id) continue;
+        const mate = entries.find(entry => entry.item.id === mateId);
+        if (mate === undefined || (mate.medium !== "picture" && mate.medium !== "signal" && mate.medium !== "audio")) continue;
+        if (effectiveLocked.has(mate.track.id)) continue;
+        if (mate.medium === "audio" && edit.rate.numerator <= 0) continue;
+        if (compare(mate.item.start, anchor.item.start) !== 0
+          || compare(mate.item.duration, anchor.item.duration) !== 0) continue;
+        const matePiece = nleRetimeWindow(mate.item);
+        if (mate.item.kind !== "present" || matePiece === undefined) continue;
+        if (!equalSpeed(matePiece.rate, anchorPiece.rate)) continue;
+        targets.push(mate);
       }
-      const anchor = Math.sign(piece.rate.numerator) === Math.sign(edit.rate.numerator)
-        ? piece.sourceAtStart : extrapolateTemporalAffineMapPiece(piece, item.duration);
-      const nextTime = nleLinearTimeMapping(duration, anchor, edit.rate);
-      commands.push({
-        kind: "item.retime",
-        id: item.id,
-        duration,
-        time: item.sourceTime.posterize === undefined
-          ? nextTime
-          : { ...nextTime, posterize: structuredClone(item.sourceTime.posterize) },
-      });
-      count = 1;
+      const plannedTargets: { readonly track: NleItemBearingTrack; readonly item: NleItem; readonly duration: ExactTemporalValue; readonly piece: NonNullable<ReturnType<typeof nleRetimeWindow>> }[] = [];
+      for (const { track, item } of targets) {
+        const piece = nleRetimeWindow(item)!;
+        const sourceLength = scaleExactTemporalValue(item.duration, {
+          numerator: Math.abs(piece.rate.numerator), denominator: piece.rate.denominator,
+        });
+        const duration = scaleExactTemporalValue(sourceLength, {
+          numerator: edit.rate.denominator, denominator: Math.abs(edit.rate.numerator),
+        });
+        if (compare(duration, exactTemporalZero()) <= 0) {
+          throw new Error(`NLE Item ${item.id} speed must keep a positive duration.`);
+        }
+        plannedTargets.push({ track, item, duration, piece });
+      }
+      assertRetimeFits(composition, plannedTargets, context.locale);
+      for (const { item, duration, piece } of plannedTargets) {
+        const sourceAnchor = Math.sign(piece.rate.numerator) === Math.sign(edit.rate.numerator)
+          ? piece.sourceAtStart : extrapolateTemporalAffineMapPiece(piece, item.duration);
+        const nextTime = nleLinearTimeMapping(duration, sourceAnchor, edit.rate);
+        commands.push({
+          kind: "item.retime",
+          id: item.id,
+          duration,
+          time: item.kind === "present" && item.sourceTime.posterize !== undefined
+            ? { ...nextTime, posterize: structuredClone(item.sourceTime.posterize) }
+            : nextTime,
+        });
+      }
+      count = targets.length;
       break;
     }
     case "timeline.speed-curve": {
-      const { item } = standardSelection([edit.item])[0]!;
-      const curve = projectSpeedCurve(item);
-      if (curve === undefined) throw new Error(`NLE Item ${item.id} requires continuous forward Media or Composition time for a speed curve.`);
+      const anchor = standardSelection([edit.item])[0]!;
+      const anchorCurve = projectSpeedCurve(anchor.item);
+      if (anchorCurve === undefined) throw new Error(`NLE Item ${anchor.item.id} requires continuous forward Media or Composition time for a speed curve.`);
       const first = edit.points[0], last = edit.points.at(-1);
-      if (first === undefined || last === undefined || compare(first.source, curve.points[0]!.source) !== 0
-          || compare(last.source, curve.points.at(-1)!.source) !== 0) {
-        throw new Error(`NLE Item ${item.id} speed curve must preserve both source edges.`);
+      if (first === undefined || last === undefined || compare(first.source, anchorCurve.points[0]!.source) !== 0
+          || compare(last.source, anchorCurve.points.at(-1)!.source) !== 0) {
+        throw new Error(`NLE Item ${anchor.item.id} speed curve must preserve both source edges.`);
       }
-      if (edit.points.length === curve.points.length && edit.points.every((point, index) => {
-        const current = curve.points[index]!;
+      if (edit.points.length === anchorCurve.points.length && edit.points.every((point, index) => {
+        const current = anchorCurve.points[index]!;
         return compare(point.source, current.source) === 0 && equalSpeed(point.rate, current.rate);
       })) break;
       const resized = materializeSpeedCurve(edit.points);
-      if (compare(resized.duration, exactTemporalZero()) <= 0) throw new Error(`NLE Item ${item.id} speed must keep a positive duration.`);
-      const posterize = item.kind === "present" ? item.sourceTime.posterize : undefined;
-      const nextTime = posterize === undefined
-        ? resized.time
-        : { ...resized.time, posterize: structuredClone(posterize) };
-      commands.push({ kind: "item.retime", id: item.id, duration: resized.duration, time: nextTime });
-      count = 1;
+      if (compare(resized.duration, exactTemporalZero()) <= 0) throw new Error(`NLE Item ${anchor.item.id} speed must keep a positive duration.`);
+      const targets = [anchor];
+      for (const mateId of nleLinkedItems(composition, [anchor.item.id])) {
+        if (mateId === anchor.item.id) continue;
+        const mate = entries.find(entry => entry.item.id === mateId);
+        if (mate === undefined || (mate.medium !== "picture" && mate.medium !== "signal" && mate.medium !== "audio")) continue;
+        if (effectiveLocked.has(mate.track.id)) continue;
+        if (compare(mate.item.start, anchor.item.start) !== 0
+          || compare(mate.item.duration, anchor.item.duration) !== 0) continue;
+        const mateCurve = projectSpeedCurve(mate.item);
+        if (mateCurve === undefined) continue;
+        if (compare(mateCurve.points[0]!.source, anchorCurve.points[0]!.source) !== 0
+          || compare(mateCurve.points.at(-1)!.source, anchorCurve.points.at(-1)!.source) !== 0) continue;
+        targets.push(mate);
+      }
+      assertRetimeFits(
+        composition,
+        targets.map(({ track, item }) => ({ track, item, duration: resized.duration })),
+        context.locale,
+      );
+      for (const { item } of targets) {
+        const posterize = item.kind === "present" ? item.sourceTime.posterize : undefined;
+        const nextTime = posterize === undefined
+          ? structuredClone(resized.time)
+          : { ...structuredClone(resized.time), posterize: structuredClone(posterize) };
+        commands.push({ kind: "item.retime", id: item.id, duration: structuredClone(resized.duration), time: nextTime });
+      }
+      count = targets.length;
       break;
     }
     case "timeline.roll": {

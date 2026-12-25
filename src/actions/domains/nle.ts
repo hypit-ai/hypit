@@ -712,6 +712,13 @@ export const nleActions: readonly ActionDefinition[] = [
           readonly durationSeconds: number;
           readonly totalFrames: number;
           readonly diagnostics: readonly { readonly owner: string; readonly message: string; readonly path?: string }[];
+          readonly warnings?: readonly {
+            readonly owner: string;
+            readonly code: string;
+            readonly message: string;
+            readonly compositionId?: string;
+            readonly itemId?: string;
+          }[];
         }>(routes + "validate", {
           method: "POST",
           body: composition === undefined ? {} : { composition },
@@ -723,9 +730,10 @@ export const nleActions: readonly ActionDefinition[] = [
           + ` · ${result.tracks} tracks · ${result.items} items · ${result.transitions} transitions · ${result.crossfades} crossfades`
           + ` · ${result.durationSeconds.toFixed(2)}s (${result.totalFrames} frames)`;
         const diagLines = result.diagnostics.map(d => `ERROR [${d.owner}]${d.path ? ` (${d.path})` : ""}: ${d.message}`);
+        const warnLines = (result.warnings ?? []).map(w => `WARNING [${w.owner}:${w.code}]: ${w.message}`);
         return {
           value: result,
-          text: [summary, ...diagLines].join("\n"),
+          text: [summary, ...diagLines, ...warnLines].join("\n"),
           failed: !result.ok,
         };
       });

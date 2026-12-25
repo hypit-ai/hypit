@@ -1,4 +1,3 @@
-import { pictureRequiresHostDecode } from "./color-transform.js";
 import { mediaPictureExtent } from "./interpretation.js";
 import type { MediaInterpretation, ResolvedMedia, SignalPictureMember } from "./types.js";
 
@@ -60,14 +59,11 @@ export function mediaProxyExtent(picture: SignalPictureMember, profile: MediaPro
   };
 }
 
-/** Whether the accepted picture exceeds the profile or requires host-side decode and would benefit from a proxy. */
+/** Whether the accepted picture exceeds the profile and would benefit from a lower-resolution proxy. */
 export function mediaProxyNeeded(interpretation: MediaInterpretation, profile: MediaProxyProfile): boolean {
   verifyMediaProxyProfile(profile);
   const picture = interpretation.picture;
   if (picture === undefined || picture.kind !== "signal") return false;
-  if (picture.interpretation.picture.alphaMode === "opaque" && pictureRequiresHostDecode(picture.interpretation.picture)) {
-    return true;
-  }
   const extent = mediaPictureExtent(picture);
   return extent.widthPx > profile.maxWidth || extent.heightPx > profile.maxHeight;
 }
