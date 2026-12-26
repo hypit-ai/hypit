@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
-export const libraryEntryCandidates = [
+export const packComponentEntryCandidates = [
   "src/hypit.tsx",
   "src/hypit.ts",
   "hypit.tsx",
@@ -16,9 +16,22 @@ export const libraryEntryCandidates = [
   "index.js",
 ] as const;
 
-export function safeLibraryPackageDirName(packageName: string): string {
-  return packageName.replaceAll("/", "__").replaceAll(/[^A-Za-z0-9._@-]/gu, "_");
-}
+export const packComponentBrowserEntryCandidates = [
+  "src/scene.tsx",
+  "src/scene.ts",
+  "scene.tsx",
+  "scene.ts",
+  "scene.mjs",
+  "scene.js",
+  "src/client.tsx",
+  "src/client.ts",
+  "dist/client.mjs",
+  "dist/client.js",
+  "client.tsx",
+  "client.ts",
+  "client.mjs",
+  "client.js",
+] as const;
 
 export function resolveInsideDirectory(dirReal: string, relPath: string): string | undefined {
   const candidate = resolve(dirReal, relPath);
@@ -29,7 +42,14 @@ export function resolveInsideDirectory(dirReal: string, relPath: string): string
   return real;
 }
 
-export function resolveLibraryPackageEntry(dirPath: string, pkgJson?: Readonly<Record<string, unknown>>): string | undefined {
+/**
+ * Resolve the runnable Hypit entry file inside a Pack component directory.
+ * `package.json` is completely optional; when present, `exports["./hypit"]` is respected first.
+ */
+export function resolvePackComponentEntry(
+  dirPath: string,
+  pkgJson?: Readonly<Record<string, unknown>>,
+): string | undefined {
   if (!existsSync(dirPath)) return undefined;
   const dirReal = realpathSync(dirPath);
   let parsedPkg = pkgJson;
@@ -42,7 +62,7 @@ export function resolveLibraryPackageEntry(dirPath: string, pkgJson?: Readonly<R
           parsedPkg = raw as Readonly<Record<string, unknown>>;
         }
       } catch {
-        // Fall through to conventional filenames.
+        // Fall through to conventional entry filenames.
       }
     }
   }
@@ -63,7 +83,7 @@ export function resolveLibraryPackageEntry(dirPath: string, pkgJson?: Readonly<R
       }
     }
   }
-  for (const rel of libraryEntryCandidates) {
+  for (const rel of packComponentEntryCandidates) {
     const found = resolveInsideDirectory(dirReal, rel);
     if (found !== undefined) return found;
   }

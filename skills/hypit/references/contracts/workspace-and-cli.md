@@ -41,7 +41,7 @@ required; optional `package.json` + lockfile is only for external third-party np
 Inside `<project-root>/.hypit/` live rebuildable local caches and scratch outputs (not versioned
 author facts):
 - `.hypit/cache/components/` — `esbuild` outputs (`entry.mjs`, `client.mjs`, `_jsx-shim.mjs`) for
-  local and library-adopted components.
+  local and Pack-adopted components.
 - `.hypit/cache/cover.{jpg,png,webp}` (+ `cover.json`) — automatically generated project cover
   produced by active project internals (NLE opening frame → Canvas visual output → Assets poster)
   and served read-only by Studio (`/projects`).
@@ -75,7 +75,7 @@ hypit host status [--no-include-hardware] [--json]   # Local doctor checks, runn
 hypit host check-updates [--json]                  # Check npm registry for newer @hypit/hypit releases
 hypit host start [--port <port>] [--endpoint-file <path>]
 hypit host stop [--force]
-hypit jobs list --json                                                  # Active background jobs (export/proxy/library/invocation)
+hypit jobs list --json                                                  # Active background jobs (export/proxy/pack/invocation)
 hypit jobs cancel <job-id> --json                                       # Cancel a running background job
 hypit mcp [--profile full|core] [--tiers core,paid,destructive,code]    # Start built-in stdio MCP server (or run `hypit-mcp`)
 ```
@@ -111,30 +111,36 @@ hypit comments remove <comment-id>
 
 ---
 
-## 3. Symmetric Assets & Global Library Adoption
+## 3. Symmetric Assets & Unified Packs (`1 Pack = 1 .zip`)
 
 `ProjectAssetService` (`assets/`) and `ProjectComponentService` (`components/`) follow one uniform
-**copy-into-project** rule: `ApplicationHost.library` caches official releases locally under
-`<dataRoot>/library/` and copies them idempotently into `<project>/components/library/` and
-`<project>/assets/library/` on adoption. After adoption, the project directory is the sole runtime
-truth.
+**copy-into-project** rule: `ApplicationHost.packs` installs Packs globally under
+`<HYPIT_DATA_ROOT>/packs/<packId>/` (the pre-seeded `hypit` core Pack is an ordinary Pack in that
+exact same directory) and copies selected components or assets idempotently into
+`<project>/components/packs/<packId>/<slug>` and `<project>/assets/packs/<packId>/<relPath>` on
+adoption. After adoption, the project directory is the sole runtime truth.
 
-### Official Global Library
+### Packs
 
 ```sh
-hypit library list [--kind all|components|assets] [--refresh] [--json]
-hypit library install <card-id> --mode card [--project <dir>]         # Preferred: adopts package + companion assets together
-hypit library install @hypit/ranking-board [--version <ver>]          # Adopt package into components/library/
-hypit library install <asset-id> --mode asset [--project <dir>]       # Adopt stock asset into assets/library/
+hypit pack list [query] [--state all|ready|available] [--refresh] [--json]
+hypit pack inspect <packId> [--json]
+hypit pack install <packId> [--update] [--force] [--claim-code <code>]
+hypit pack adopt <packId> --component <slug> [--project <dir>] [--overwrite]
+hypit pack adopt <packId> --asset <relPath> [--project <dir>] [--overwrite]
+hypit pack adopt <packId> --card <cardId> [--project <dir>] [--overwrite]
+hypit pack new-project <packId> [--name "<Name>"] [--dir <parent>] [--root <dir>]
+hypit pack link <local-pack-dir> && hypit pack unlink <packId>
+hypit pack remove <packId>
 ```
 
-- Filter `library list` output with `grep` or `jq` (for example,
-  `hypit library list --json | jq '.cards[] | select(.category=="filter")'`).
-- `library install` always adopts into the target Project Boundary (nearest ancestor
-  `hypit.project.json` or `--project <dir>`).
-- Prefer `--mode card` when adopting curated presets (such as LUT looks or stock overlays): it runs the
-  Card Entry Protocol, adopting both the pure-code package and its companion `assets/library/`
-  files and returning the resolved project-relative `<asset-input>` paths.
+- `pack install` downloads and extracts a single `.zip` into `<HYPIT_DATA_ROOT>/packs/<packId>/`
+  with streaming progress in `ApplicationHost.jobs` without modifying any project.
+- `pack adopt` copies strictly the requested component (`@<packId>/<slug>`), asset, or card
+  (component + companion assets) into the target Project Boundary (installing the Pack globally
+  first if needed). Existing copies are reused idempotently unless `--overwrite` is passed.
+- `pack new-project` copies the Pack's `timeline.svml`, `canvas.json`, `assets/`, `components/`, and
+  any referenced `@hypit/*` core components into a brand-new standalone project directory.
 
 ### Project Assets (`assets/`)
 
@@ -197,8 +203,8 @@ re-run without `--compact` only when you need the full default parameters or Ins
 
 | Root / Env override | Default OS path | Contents |
 | --- | --- | --- |
-| `HYPIT_DATA_ROOT` | macOS: `~/Library/Application Support/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit`<br>Linux: `~/.local/share/hypit` | `runtime/{application,execution}.json` (active Host PID, UDS/Named Pipe, loopback origin, token)<br>`application/{settings,projects}.json` (shared settings, `defaultModels` preferences, project registry)<br>`credentials/` (OS-backed OAuth credential metadata, `0o600`)<br>`library/` (Global Library cache)<br>`models/official/` (verified `cdn.hypit.ai/models/v1` SWR snapshot cache)<br>`execution/hypihub/` (KB-level Invocation checkpoints, idempotency tombstones & public rate cache) + optional `capabilities/` local descriptors |
-| `HYPIT_CACHE_ROOT` | macOS: `~/Library/Caches/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit\cache`<br>Linux: `~/.cache/hypit` | Rebuildable `media-proxies/`, `render-segments/`, `render-remux/`, thumbnails, programme preview caches, shared CAS `blobs/` + `templates/` cache & ephemeral `execution-spool/` delivery buffers (safe to wipe when idle) |
+| `HYPIT_DATA_ROOT` | macOS: `~/Library/Application Support/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit`<br>Linux: `~/.local/share/hypit` | `runtime/{application,execution}.json` (active Host PID, UDS/Named Pipe, loopback origin, token)<br>`application/{settings,projects}.json` (shared settings, `defaultModels`, `pinnedPacks`, project registry)<br>`credentials/` (OS-backed OAuth credential metadata, `0o600`)<br>`packs/` (installed Packs, including pre-seeded `hypit`, personal `my.*`, and `pack link` symlinks)<br>`models/official/` (verified `cdn.hypit.ai/models/v1` SWR snapshot cache)<br>`execution/hypihub/` (KB-level Invocation checkpoints, idempotency tombstones & public rate cache) + optional `capabilities/` local descriptors |
+| `HYPIT_CACHE_ROOT` | macOS: `~/Library/Caches/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit\cache`<br>Linux: `~/.cache/hypit` | Rebuildable `media-proxies/`, `render-segments/`, `render-remux/`, thumbnails, programme preview caches, `packs/catalog/` remote index cache & ephemeral `execution-spool/` delivery buffers (safe to wipe when idle) |
 | `HYPIT_PROJECTS_DIR` | `~/Documents/Hypit/Projects` | Default parent directory for `hypit project setup create` |
 
 ### All Local Environment Overrides
@@ -208,8 +214,7 @@ re-run without `--compact` only when you need the full default parameters or Ins
   (Chromium auto-discovers Chrome/Chromium/Edge/Brave when unset)
 - **Official CDN endpoints**:
   - `HYPIT_MODELS_CATALOG_URL` (default `https://cdn.hypit.ai/models/v1/latest.json`; set `off` for offline-only)
-  - `HYPIT_LIBRARY_CATALOG_URL` (default `https://cdn.hypit.ai/library/v1/latest.json`; set `off` for offline-only)
-  - `HYPIT_TEMPLATES_CATALOG_URL` (default `https://cdn.hypit.ai/templates/v1/latest.json`)
+  - `HYPIT_PACKS_CATALOG_URL` (default `https://cdn.hypit.ai/packs/v1/latest.json`; set `off` for offline-only)
   - `HYPIT_DISCOVER_URL` (default `https://cdn.hypit.ai/discover/`)
 - **Host lifecycle**: `HYPIT_IDLE_TIMEOUT_MS` (idle exit grace period in ms; default `600000`, `0` disables auto-exit)
 

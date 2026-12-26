@@ -6,14 +6,14 @@ is ordinary video production. `ProjectComponentService` discovers, bundles (via 
 
 ---
 
-## 1. Reuse Baseline & Library First
+## 1. Reuse Core & Installed Packs First
 
 Before writing custom code, inspect what is already available. Under Hypit's copy-into-project rule,
-even the 5 bundled official baseline packages must be adopted into a fresh project
-(`hypit library install @hypit/audio-fine` or `hypit library install <card-id> --mode card`) before
+even components from the pre-seeded `hypit` core Pack must be adopted into a fresh project
+(`hypit pack adopt hypit --component audio-fine` or `hypit pack adopt <packId> --card <cardId>`) before
 materializing their offerings via `hypit nle place` / `hypit nle effects`:
 
-- **5 bundled official baseline packages**:
+- **Pre-seeded `hypit` core Pack (`@hypit/*`)**:
   - `@hypit/text-fine` — flow/point/path text (`fine`, `timeline: "text"`) and timed highlighted captions
     (`caption`, `timeline: "text"`, static GPU sprite atlas + shared `<parameter-record>` style)
   - `@hypit/picture-elements` — Hypit Logo sticker and parametric shapes (`timeline: "stamp"`, `path` morphing,
@@ -28,9 +28,10 @@ materializing their offerings via `hypit nle place` / `hypit nle effects`:
     `audio-eq-*`, `audio-compressor-*`, `audio-limiter-*`, `audio-deesser-*`, `audio-reverb-*`,
     `audio-delay-*`, `audio-pitch-*`, `audio-denoise-*`, `audio-loudness-*`, bus sidechain
     `audio-duck`)
-- **Library catalog**: run `hypit library list` and adopt into the current project via
-  `hypit library install <id> --mode card` (or `hypit library install <package>`). Adopted packages land
-  as editable, hot-reloadable source in `components/library/<safePkg>/`.
+- **Pack catalog**: run `hypit pack list` and adopt into the current project via
+  `hypit pack adopt <packId> --card <cardId>` or `hypit pack adopt <packId> --component <slug>`.
+  Adopted components land as editable, hot-reloadable source in `components/packs/<packId>/<slug>`
+  (deriving package ID `@<packId>/<slug>`).
 
 ---
 
@@ -45,7 +46,7 @@ Two zero-`node_modules` forms under `<project>/components/`:
    project `package.json`, with full hot-reload on edits).
 
 Import from `@hypit/sdk` (bridged automatically by `ProjectComponentService`):
-- Builders: `defineComponent`, `defineProcess`, `defineTransition`, `definePack`, and localization `msg`.
+- Builders: `defineComponent`, `defineProcess`, `defineTransition`, `definePackage`, and localization `msg`.
 - `defineComponent` declares `timeline?: "card" | "text" | "stamp"` (default `"card"`, independent of canvas `placement`; `"bar"` is exclusive to `<adjust>`); `timeline: "text"` requires `readText: (props) => string`.
 - `defineProcess` declares `scopes`: Picture processes accept `("item" | "adjust")[]` (default `["item"]`, optional `duration` when `"adjust"` is included); Audio processes accept `("item" | "track" | "bus")[]`.
 - Orthogonal schema primitives `p.*` (generate types, defaults, validation, Inspector UI, asset

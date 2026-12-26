@@ -6,8 +6,8 @@ import {
   type ProjectAssetEdit,
 } from "./asset-edit.js";
 import type {
-  AdoptLibraryProjectAssetRequest,
-  AdoptLibraryProjectAssetResult,
+  AdoptPackProjectAssetRequest,
+  AdoptPackProjectAssetResult,
   AdoptProjectStreamRequest,
   AdoptProjectStreamResult,
   ProjectAssetCatalog,
@@ -29,10 +29,10 @@ export class ProjectAssetService {
   readonly views: ProjectMediaViews | undefined = undefined;
   readonly proxies: ProjectMediaProxies | undefined = undefined;
   readonly renditions: ProjectMediaRenditions | undefined = undefined;
-  adoptLibraryAsset?(
-    request: AdoptLibraryProjectAssetRequest,
+  adoptPackAsset?(
+    request: AdoptPackProjectAssetRequest,
     context?: MediaAdoptionContext,
-  ): Promise<AdoptLibraryProjectAssetResult>;
+  ): Promise<AdoptPackProjectAssetResult>;
   adoptStream?(
     request: AdoptProjectStreamRequest,
     context?: MediaAdoptionContext,

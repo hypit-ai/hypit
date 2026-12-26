@@ -175,9 +175,9 @@ hypit nle effects --schema
 ### Example Atomic Batches (Place Clip, Grade, Sidechain Music Bus)
 
 ```sh
-# Adopt needed official packages into <project>/components/library/ once per project:
-hypit library install @hypit/color-fine
-hypit library install @hypit/audio-fine
+# Adopt needed core Pack components into <project>/components/packs/hypit/ once per project:
+hypit pack adopt hypit --component color-fine
+hypit pack adopt hypit --component audio-fine
 
 hypit nle place --input - <<'EOF'
 [{ "kind": "media.materialize", "id": "shot-1", "media": "assets/takes/take-1.mp4", "at": 0 }]
@@ -245,7 +245,7 @@ Caption contract for `@hypit/text-fine` (`symbol: "caption"`, offerings `caption
   `parameters`.
 
 ```sh
-hypit library install @hypit/text-fine
+hypit pack adopt hypit --component text-fine
 
 hypit nle mix-and-shared --input - <<'EOF'
 [{

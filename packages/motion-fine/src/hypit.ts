@@ -1,4 +1,4 @@
-import { definePack } from "@hypit/nle/sdk";
+import { definePackage } from "@hypit/nle/sdk";
 import { animationEntries } from "./animations.js";
 import { effectEntries } from "./effects.js";
 import { motionFineLocalization } from "./localization.js";
@@ -6,7 +6,7 @@ import { maskEntries } from "./masks.js";
 import { styleEntries } from "./styles.js";
 import { transitionEntries } from "./transitions.js";
 
-export const hypitPackage = definePack({
+export const hypitPackage = definePackage({
   package: "@hypit/motion-fine",
   localization: motionFineLocalization,
   entries: [

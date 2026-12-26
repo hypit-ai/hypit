@@ -4,7 +4,7 @@ import {
   type HypiHubContentGrantRequest,
   type HypiHubContentGrantResponse,
 } from "@hypit/provider-hypihub";
-import type { LibraryContentGrantResolver } from "@hypit/application/node";
+import type { PackContentGrantResolver } from "@hypit/application/node";
 import { openNodeHypiHubOAuthConnection, type OpenNodeHypiHubOAuthConnectionOptions } from "./hypihub-auth-node.js";
 
 export type NodeContentGrantOptions = {
@@ -54,47 +54,23 @@ export async function requestNodeContentGrant(
   });
 }
 
-export function createNodeLibraryContentGrantResolver(
+export function createNodePackContentGrantResolver(
   options: NodeContentGrantOptions = {},
-): LibraryContentGrantResolver {
+): PackContentGrantResolver {
   return {
-    async resolvePackage({ packageName, revision, signal }) {
+    async resolvePack({ packId, revision, claimCode, signal }) {
       const { baseUrl, auth } = await resolveNodeHypiHubAuth(options);
       const grant = await requestHypiHubContentGrant({
-        kind: "package",
-        id: packageName,
+        packId,
         ...(revision === undefined ? {} : { revision }),
+        ...(claimCode === undefined ? {} : { claimCode }),
       }, {
         baseUrl,
         ...(auth === undefined ? {} : { auth }),
         ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
         ...(signal === undefined ? {} : { signal }),
       });
-      if (grant.objects.tarball === undefined) {
-        throw new Error(`Content grant for package "${packageName}" did not include a signed tarball URL.`);
-      }
-      return {
-        tarball: grant.objects.tarball,
-        ...(grant.objects.blobs === undefined ? {} : { blobs: grant.objects.blobs }),
-      };
-    },
-
-    async resolveAsset({ assetId, revision, signal }) {
-      const { baseUrl, auth } = await resolveNodeHypiHubAuth(options);
-      const grant = await requestHypiHubContentGrant({
-        kind: "asset",
-        id: assetId,
-        ...(revision === undefined ? {} : { revision }),
-      }, {
-        baseUrl,
-        ...(auth === undefined ? {} : { auth }),
-        ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-        ...(signal === undefined ? {} : { signal }),
-      });
-      if (grant.objects.asset === undefined) {
-        throw new Error(`Content grant for asset "${assetId}" did not include a signed asset URL.`);
-      }
-      return grant.objects.asset;
+      return grant.object;
     },
   };
 }

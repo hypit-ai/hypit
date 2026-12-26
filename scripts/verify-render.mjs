@@ -147,7 +147,7 @@ function assertWarmWorkerReused(before, after, minReuses, label) {
 }
 
 const { openNodeHypitApplication, openNodeHypitApplicationServer } = await import(pathToFileURL(join(repoRoot, "dist/application-node.js")).href);
-const { openNodeApplicationLibrary } = await import(pathToFileURL(join(repoRoot, "packages/application/dist/node/index.js")).href);
+const { openNodeApplicationPacks } = await import(pathToFileURL(join(repoRoot, "packages/application/dist/node/index.js")).href);
 const {
   assertPictureAnimatedParams,
   assertPictureShaderProgram,
@@ -791,9 +791,9 @@ try {
   const lease = await app.openProject({ id: reg.id });
   const host = lease.host;
 
-  // Adopt bundled library packages into `<project>/components/library/` through the real library flow.
-  for (const pkg of ["@hypit/text-fine", "@hypit/picture-elements", "@hypit/color-fine", "@hypit/motion-fine", "@hypit/audio-fine"]) {
-    await app.library.components.adoptToProject(pkg, host);
+  // Adopt core `hypit` Pack components into `<project>/components/packs/hypit/` through the real Pack flow.
+  for (const slug of ["text-fine", "picture-elements", "color-fine", "motion-fine", "audio-fine"]) {
+    await app.packs.adoptComponent({ packId: "hypit", slug, project: host });
   }
 
   try {
@@ -2894,7 +2894,7 @@ try {
     //   14a: Exact rational clock & hold keyframe boundary (at="1/3" and edge="end" at="-2/3" -> exact frame 10 at 30fps)
     //   14b: WGSL compile-time structural checks + WebGPU/Dawn fail-loud validation (zero silent black/exit-0 exports)
     //   14c: Objective NLE render fidelity diagnostics (slow-mo frame repeat + stationary video motion-blur)
-    //   14d: Bundled official library package resolution when catalog version lacks tarballUrl
+    //   14d: Core `hypit` Pack seeding, ready projection, and no-downgrade contract
     // -------------------------------------------------------------------------
     if (shouldRun("14-r1-render-truth-contracts")) {
       const c14T0 = performance.now();
@@ -3214,7 +3214,7 @@ try {
       await mkdir(badWgslDir, { recursive: true });
       try {
         await writeFile(join(badWgslDir, "index.ts"), [
-          'import { defineProcess, definePack } from "@hypit/sdk";',
+          'import { defineProcess, definePackage } from "@hypit/sdk";',
           "const builtinShadowPass = `",
           "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {",
           "  let clamp = 0.5;",
@@ -3247,7 +3247,7 @@ try {
           "  id, title, scopes: [\"item\"], props: {},",
           "  render: () => ({ shader: { passes: [{ id, fragment, inputs: { u_signal: \"signal\" } }] } }),",
           "});",
-          'export default definePack({ id: "r1-wgsl-check", title: "R1 WGSL Check", entries: [',
+          'export default definePackage({ entries: [',
           '  mkProc("r1-dawn-shadow", "R1 Dawn Shadow", builtinShadowPass),',
           '  mkProc("r1-bad-group", "R1 Bad Group", badGroupPass),',
           '  mkProc("r1-unclosed-comment", "R1 Unclosed Comment", unclosedNestedCommentPass),',
@@ -3596,45 +3596,72 @@ try {
       assert((warnStillObs.warnings ?? []).some(w => w.code === "slow-motion-frame-repeat"),
         `14c-delivery: completed delivery observation omitted fidelity warnings: ${JSON.stringify(warnStillObs.warnings)}`);
 
-      // 14d: Bundled official library package version resolution with stale bundled catalog metadata
-      const libTestRoot = join(workDir, "r1-lib-test");
-      const lib14 = openNodeApplicationLibrary({
-        dataRoot: libTestRoot,
+      // 14d: Core `hypit` Pack seeding, ready projection, and no-downgrade contract
+      const packTestRoot = join(workDir, "r1-pack-test");
+      const packs14 = openNodeApplicationPacks({
+        dataRoot: packTestRoot,
         catalogUrl: () => undefined,
-        bundledPackages: [{
-          package: "@hypit/motion-fine",
+        watch: false,
+        corePackages: [{
+          slug: "motion-fine",
           directory: join(repoRoot, "packages", "motion-fine"),
         }],
-        defaultSnapshot: {
-          format: "hypit.global-library",
-          packages: {
-            "@hypit/motion-fine": {
-              version: "0.1.0",
-              bundled: true,
-            },
-          },
-          assets: {},
+        coreManifest: {
+          format: "hypit.pack.v1",
+          id: "hypit",
+          version: "1.0.0",
+          title: "Hypit Core",
           cards: [],
         },
       });
-      const ensured14 = await lib14.components.ensure("@hypit/motion-fine");
-      assert(ensured14.bundled === true && ensured14.downloaded === false && ensured14.version === "1.0.0",
-        `14d: expected bundled 1.0.0 resolution, got ${JSON.stringify(ensured14)}`);
-      const obs14 = await lib14.components.observe();
-      const projMotion14 = obs14.packages["@hypit/motion-fine"];
-      assert(projMotion14?.version === "1.0.0" && projMotion14?.bundled === true && projMotion14?.resident === true,
-        `14d: expected observe() to project bundled 1.0.0 resident=true, got ${JSON.stringify(projMotion14)}`);
-      let mismatchErr14 = "";
       try {
-        await lib14.components.ensure("@hypit/motion-fine", "0.1.0");
-      } catch (err) {
-        mismatchErr14 = err instanceof Error ? err.message : String(err);
+        const obs14 = await packs14.observe();
+        const core14 = obs14.packs.find(p => p.id === "hypit");
+        assert(
+          core14?.version === "1.0.0"
+          && core14?.state === "ready"
+          && core14?.components?.some(c => c.package === "@hypit/motion-fine"),
+          `14d: expected core hypit Pack ready with @hypit/motion-fine, got ${JSON.stringify(core14)}`,
+        );
+        // Bumping disk version simulates a CDN update; re-opening must NEVER downgrade it.
+        const diskManifestPath = join(packTestRoot, "packs", "hypit", "pack.json");
+        await writeFile(diskManifestPath, JSON.stringify({
+          format: "hypit.pack.v1",
+          id: "hypit",
+          version: "2.0.0",
+          title: "Hypit Core",
+          cards: [],
+        }, null, 2));
+        const packs14b = openNodeApplicationPacks({
+          dataRoot: packTestRoot,
+          catalogUrl: () => undefined,
+          watch: false,
+          corePackages: [{
+            slug: "motion-fine",
+            directory: join(repoRoot, "packages", "motion-fine"),
+          }],
+          coreManifest: {
+            format: "hypit.pack.v1",
+            id: "hypit",
+            version: "1.0.0",
+            title: "Hypit Core",
+            cards: [],
+          },
+        });
+        try {
+          const obs14b = await packs14b.observe();
+          const core14b = obs14b.packs.find(p => p.id === "hypit");
+          assert(core14b?.version === "2.0.0",
+            `14d: expected core Pack 2.0.0 to be preserved without downgrade, got ${JSON.stringify(core14b)}`);
+        } finally {
+          await packs14b.close?.();
+        }
+      } finally {
+        await packs14.close?.();
       }
-      assert(mismatchErr14.includes("bundles @hypit/motion-fine@1.0.0"),
-        `14d: expected explicit bundled-version mismatch diagnostic, got: ${mismatchErr14 || "(succeeded unexpectedly)"}`);
 
       const c14WallMs = Math.round(performance.now() - c14T0);
-      console.log(`  PASS 14-r1-render-truth-contracts | hold(30fps+ntsc@10010s+audio@16000) | wgsl(compile+mp4+still+cdp-code) | fidelity(5 checks+delivery) | bundled(1.0.0) | ${(c14WallMs / 1000).toFixed(2)}s`);
+      console.log(`  PASS 14-r1-render-truth-contracts | hold(30fps+ntsc@10010s+audio@16000) | wgsl(compile+mp4+still+cdp-code) | fidelity(5 checks+delivery) | corePack(1.0.0->2.0.0) | ${(c14WallMs / 1000).toFixed(2)}s`);
     }
 
     // -------------------------------------------------------------------------

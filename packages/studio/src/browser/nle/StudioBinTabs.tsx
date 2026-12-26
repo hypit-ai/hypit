@@ -9,12 +9,9 @@ const arrowRevealDistance = 24;
 const tabs = [
   { id: "assets", labelKey: "bin.tab.assets", Icon: studioIcons.assets },
   { id: "audio", labelKey: "bin.tab.audio", Icon: studioIcons.audio },
-  { id: "component", labelKey: "bin.tab.component", Icon: studioIcons.component },
   { id: "text", labelKey: "bin.tab.text", Icon: studioIcons.text },
-  { id: "sticker", labelKey: "bin.tab.sticker", Icon: studioIcons.sticker },
-  { id: "filter", labelKey: "bin.tab.filter", Icon: studioIcons.filter },
+  { id: "component", labelKey: "bin.tab.component", Icon: studioIcons.component },
   { id: "effect", labelKey: "bin.tab.effect", Icon: studioIcons.effect },
-  { id: "animation", labelKey: "bin.tab.animation", Icon: studioIcons.animation },
   { id: "transition", labelKey: "bin.tab.transition", Icon: studioIcons.transition },
 ] as const;
 

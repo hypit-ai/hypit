@@ -17,7 +17,7 @@ import {
 } from "./execution.js";
 import type { InvocationObservation } from "@hypit/execution";
 import { ApplicationJobTracker, createApplicationJobTracker, type ApplicationJobHandle, type BeginApplicationJobInput } from "./jobs.js";
-import type { ApplicationLibraryService } from "./library.js";
+import type { ApplicationPacksService } from "./packs.js";
 import type { ApplicationHardwareProfile, ApplicationMediaRuntime } from "./runtime.js";
 import type {
   AgentHandoffEntry,
@@ -107,8 +107,8 @@ export type OpenApplicationHostOptions = {
   readonly products?: readonly ApplicationProductProvider[];
   readonly execution?: ApplicationExecutionDirectory;
   readonly closeExecution?: boolean;
-  readonly library?: ApplicationLibraryService;
-  readonly closeLibrary?: boolean;
+  readonly packs?: ApplicationPacksService;
+  readonly closePacks?: boolean;
   readonly runtime?: ApplicationMediaRuntime;
   readonly closeRuntime?: boolean;
   readonly jobs?: ApplicationJobTracker;
@@ -327,8 +327,8 @@ function createSignedOutAccountController(): ApplicationAccountController {
 export class ApplicationHost {
   readonly execution: ApplicationExecutionDirectory;
   readonly #closeExecution: boolean;
-  readonly library: ApplicationLibraryService | undefined;
-  readonly #closeLibrary: boolean;
+  readonly packs: ApplicationPacksService | undefined;
+  readonly #closePacks: boolean;
   readonly runtime: ApplicationMediaRuntime | undefined;
   readonly #closeRuntime: boolean;
   readonly jobs: ApplicationJobTracker;
@@ -360,7 +360,7 @@ export class ApplicationHost {
   readonly #unsubscribeExecution: () => void;
   readonly #unsubscribeInvocations: () => void;
   readonly #unsubscribeAccount: () => void;
-  readonly #unsubscribeLibrary: () => void;
+  readonly #unsubscribePacks: () => void;
   readonly #unsubscribeJobs: () => void;
   #generation = 0;
   #closed = false;
@@ -377,8 +377,8 @@ export class ApplicationHost {
     this.#covers = options.covers;
     this.execution = options.execution ?? openApplicationExecutionDirectory();
     this.#closeExecution = options.execution === undefined || options.closeExecution === true;
-    this.library = options.library;
-    this.#closeLibrary = options.closeLibrary === true;
+    this.packs = options.packs;
+    this.#closePacks = options.closePacks === true;
     this.runtime = options.runtime;
     this.#closeRuntime = options.closeRuntime === true;
     this.jobs = options.jobs ?? createApplicationJobTracker();
@@ -390,8 +390,12 @@ export class ApplicationHost {
         void this.execution.refresh().catch(() => undefined);
       }
     });
-    this.#unsubscribeLibrary = this.library?.subscribe(event =>
-      this.#emit({ kind: "library.changed", scope: event.scope, invalidated: ["application"] })) ?? (() => {});
+    this.#unsubscribePacks = this.packs?.subscribe(event =>
+      this.#emit({
+        kind: "packs.changed",
+        ...(event.packId === undefined ? {} : { packId: event.packId }),
+        invalidated: ["application"],
+      })) ?? (() => {});
     this.#unsubscribeJobs = this.jobs.subscribe(() =>
       this.#emit({ kind: "jobs.changed", invalidated: ["application"] }));
     const syncInvocationJob = (observation: InvocationObservation): void => {
@@ -1481,7 +1485,7 @@ export class ApplicationHost {
       this.#unsubscribeExecution();
       this.#unsubscribeInvocations();
       this.#unsubscribeAccount();
-      this.#unsubscribeLibrary();
+      this.#unsubscribePacks();
       this.#unsubscribeJobs();
       this.#invocationJobs.clear();
       this.jobs.clear();
@@ -1500,7 +1504,7 @@ export class ApplicationHost {
       for (const result of projectResults) if (result.status === "rejected") failures.push(result.reason);
       await Promise.allSettled(this.#closingProjects.values());
       if (this.#closeExecution) await this.execution.close().catch((error) => failures.push(error));
-      if (this.#closeLibrary) await Promise.resolve(this.library?.close?.()).catch((error) => failures.push(error));
+      if (this.#closePacks) await Promise.resolve(this.packs?.close?.()).catch((error) => failures.push(error));
       if (this.#closeRuntime) await this.runtime?.close().catch((error) => failures.push(error));
       if (failures.length > 0) throw failures[0];
     })();

@@ -184,14 +184,16 @@ export type ProjectAssetCollectionAdapter = {
   ): Promise<boolean>;
 };
 
-export type AdoptLibraryProjectAssetRequest = {
-  readonly id: string;
+export type AdoptPackProjectAssetRequest = {
+  readonly packId: string;
+  /** Clean relative path inside the Pack's `assets/` directory (e.g. `sfx/whoosh.wav`). */
+  readonly relPath: string;
   readonly sourcePath: string;
-  readonly sourceName: string;
   readonly mediaType?: string;
+  readonly overwrite?: boolean;
 };
 
-export type AdoptLibraryProjectAssetResult = {
+export type AdoptPackProjectAssetResult = {
   readonly reference: ProjectAssetReference;
   readonly reused: boolean;
   readonly catalog: ProjectAssetCatalog;

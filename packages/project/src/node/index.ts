@@ -20,12 +20,11 @@ export {
   loadNodeProjectNpmPackages,
 } from "./packages.js";
 export {
-  copyLibraryPackageIntoProject,
+  copyPackComponentIntoProject,
   openNodeProjectComponentService,
-  resolveLibraryPackageEntry,
-  safeLibraryPackageDirName,
-  type CopyLibraryPackageIntoProjectRequest,
-  type CopyLibraryPackageIntoProjectResult,
+  resolvePackComponentEntry,
+  type CopyPackComponentIntoProjectRequest,
+  type CopyPackComponentIntoProjectResult,
   type NodeProjectComponentService,
   type OpenNodeProjectComponentServiceOptions,
 } from "./components.js";
@@ -57,13 +56,3 @@ export {
   type CdnChannelSyncer,
   type CreateCdnChannelSyncerOptions,
 } from "./cdn-channel.js";
-export {
-  ensureCasBlob,
-  hashCasBlobMap,
-  hydrateCasBlobs,
-  parseCasBlobMap,
-  type CasBlobEntry,
-  type CasBlobMap,
-  type HydrateCasBlobsOptions,
-  type HydrateCasBlobsResult,
-} from "./cas-blobs.js";

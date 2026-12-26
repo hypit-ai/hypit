@@ -55,7 +55,7 @@ export {
 } from "./schema.js";
 export {
   defineComponent,
-  definePack,
+  definePackage,
   definePictureReconstruction,
   defineProcess,
   defineTransition,

@@ -15,16 +15,16 @@ import {
 } from "@hypit/application";
 import {
   createNodeApplicationProjectProvider,
+  openNodeApplicationPacks,
   openNodeApplicationServer,
   openNodeApplicationStateStore,
-  openNodeApplicationLibrary,
-  type BundledLibraryPackage,
   type NodeApplicationExecutionAdapter,
-  type NodeApplicationLibraryService,
+  type NodeApplicationPacksService,
   type NodeApplicationProductAdapter,
   type NodeApplicationRenderStageAdapter,
   type NodeApplicationRenderWorkerAdapter,
   type NodeApplicationServer,
+  type SeedCorePackPackage,
 } from "@hypit/application/node";
 import { createStudioAppNodeAdapter } from "@hypit/studio/node";
 import { ensureNodeCanvas, openNodeCanvas, type NodeCanvas } from "@hypit/canvas/node";
@@ -45,7 +45,7 @@ import {
 } from "@hypit/render-local";
 import { type LocalPictureVideoTools } from "@hypit/render-local/video";
 
-import { createNodeLibraryContentGrantResolver } from "./content-grant-node.js";
+import { createNodePackContentGrantResolver } from "./content-grant-node.js";
 import { nodeHypitCacheRoot, nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
 import { loadNodeModelCatalog } from "./execution-node.js";
 import { hypitRelease } from "./release.js";
@@ -68,7 +68,7 @@ export type OpenNodeHypitApplicationOptions = {
   readonly capabilities?: ApplicationCapabilities;
   readonly state?: ApplicationStateStore;
   readonly account?: ApplicationAccountController;
-  readonly library?: NodeApplicationLibraryService;
+  readonly packs?: NodeApplicationPacksService;
   readonly jobs?: ApplicationJobTracker;
   readonly execution?: ApplicationExecutionDirectory;
   readonly closeExecution?: boolean;
@@ -145,14 +145,14 @@ async function ensureCanonicalDocument(project: ProjectHost, product: string, do
   }
 }
 
-function bundledLibraryPackages(): readonly BundledLibraryPackage[] {
+function coreHypitPackPackages(): readonly SeedCorePackPackage[] {
   const resolveDir = (specifier: string) => dirname(dirname(fileURLToPath(import.meta.resolve(specifier))));
   return [
-    { package: "@hypit/text-fine", directory: resolveDir("@hypit/text-fine/hypit") },
-    { package: "@hypit/picture-elements", directory: resolveDir("@hypit/picture-elements/hypit") },
-    { package: "@hypit/color-fine", directory: resolveDir("@hypit/color-fine/hypit") },
-    { package: "@hypit/motion-fine", directory: resolveDir("@hypit/motion-fine/hypit") },
-    { package: "@hypit/audio-fine", directory: resolveDir("@hypit/audio-fine/hypit") },
+    { slug: "text-fine", directory: resolveDir("@hypit/text-fine/hypit") },
+    { slug: "picture-elements", directory: resolveDir("@hypit/picture-elements/hypit") },
+    { slug: "color-fine", directory: resolveDir("@hypit/color-fine/hypit") },
+    { slug: "motion-fine", directory: resolveDir("@hypit/motion-fine/hypit") },
+    { slug: "audio-fine", directory: resolveDir("@hypit/audio-fine/hypit") },
   ];
 }
 
@@ -169,15 +169,17 @@ export function openNodeHypitApplication(
     defaultProjectsDir: nodeHypitDefaultProjectsDir(),
   });
   const jobs = options.jobs ?? createApplicationJobTracker();
-  const bundledPackages = bundledLibraryPackages();
-  const ownsLibrary = options.library === undefined;
-  const library = options.library ?? openNodeApplicationLibrary({
+  const corePackages = coreHypitPackPackages();
+  const ownsPacks = options.packs === undefined;
+  const packs = options.packs ?? openNodeApplicationPacks({
     dataRoot,
-    bundledPackages,
+    cacheRoot,
+    corePackages,
     engineVersion: hypitRelease,
     jobs,
     catalogUrl: () => state.settings().registryUrl,
-    resolveGrant: createNodeLibraryContentGrantResolver(),
+    pinnedPacks: () => state.settings().pinnedPacks ?? [],
+    resolveGrant: createNodePackContentGrantResolver(),
   });
   const ownsRenderRuntime = options.renderRuntime === undefined;
   const renderRuntime = options.renderRuntime ?? openLocalRenderRuntime({
@@ -229,8 +231,8 @@ export function openNodeHypitApplication(
         officialDefaults: official.defaults,
       };
     },
-    library,
-    closeLibrary: ownsLibrary,
+    packs,
+    closePacks: ownsPacks,
     runtime: renderRuntime,
     closeRuntime: ownsRenderRuntime,
     jobs,
@@ -381,7 +383,7 @@ export function openNodeHypitApplicationServer(
     ?? options.renderRuntime?.remoteBridge
     ?? applicationRenderWorkerAdapters.get(application);
   const home = createStudioAppNodeAdapter({
-    libraryOrigins: () => [application.settings().registryUrl, process.env.HYPIT_LIBRARY_CATALOG_URL],
+    packOrigins: () => [application.settings().registryUrl, process.env.HYPIT_PACKS_CATALOG_URL],
     theme: () => application.settings().theme,
   });
   return openNodeApplicationServer({

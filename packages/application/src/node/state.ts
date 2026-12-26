@@ -8,7 +8,7 @@ import {
   isValidExecutionConcurrency,
   readAgentModelPreferences,
 } from "../settings.js";
-import { parseLocalePreference, parseProjectManifest } from "@hypit/project";
+import { isValidPackId, parseLocalePreference, parseProjectManifest } from "@hypit/project";
 import { projectManifestFile, readNodeProjectManifest, statProjectCoverSync } from "@hypit/project/node";
 import { defaultApplicationPort } from "../host.js";
 import type {
@@ -108,6 +108,9 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
   const registryUrl = typeof raw?.registryUrl === "string" && raw.registryUrl.trim().length > 0
     ? raw.registryUrl.trim()
     : undefined;
+  const pinnedPacks = Array.isArray(raw?.pinnedPacks)
+    ? [...new Set(raw.pinnedPacks.filter((entry): entry is string => typeof entry === "string" && isValidPackId(entry.trim())).map(s => s.trim()))]
+    : undefined;
   const defaultModels = readAgentModelPreferences(raw?.defaultModels);
   return {
     defaultProjectsDir: dir,
@@ -119,6 +122,7 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
     previewTransport,
     executionConcurrency,
     ...(registryUrl === undefined ? {} : { registryUrl }),
+    ...(pinnedPacks !== undefined && pinnedPacks.length > 0 ? { pinnedPacks } : {}),
     ...(Object.keys(defaultModels).length > 0 ? { defaultModels } : {}),
   };
 }

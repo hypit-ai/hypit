@@ -1,4 +1,4 @@
-import { defineComponent, definePack, msg, p, type NleComponentSceneLayer } from "@hypit/nle/sdk";
+import { defineComponent, definePackage, msg, p, type NleComponentSceneLayer } from "@hypit/nle/sdk";
 import { rankingBoardLocalization } from "./localization.js";
 
 const tiers = [
@@ -329,7 +329,7 @@ const tierBoard = defineComponent({
   },
 });
 
-export const hypitPackage = definePack({
+export const hypitPackage = definePackage({
   package: "@hypit/ranking-board",
   localization: rankingBoardLocalization,
   entries: [tierBoard],

@@ -10,6 +10,7 @@ import { componentActions } from "./domains/component.js";
 import { executionActions } from "./domains/execution.js";
 import { hostActions } from "./domains/host.js";
 import { nleActions } from "./domains/nle.js";
+import { packActions } from "./domains/pack.js";
 import { projectActions } from "./domains/project.js";
 import { assertActionInput } from "./schema.js";
 import {
@@ -36,6 +37,7 @@ export { assertActionInput, s, type JsonSchema } from "./schema.js";
 export const ALL_ACTIONS: readonly ActionDefinition[] = [
   ...hostActions,
   ...projectActions,
+  ...packActions,
   ...assetActions,
   ...componentActions,
   ...nleActions,

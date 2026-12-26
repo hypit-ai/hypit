@@ -10,23 +10,24 @@ export {
   type NodeApplicationProjectProviderOptions,
 } from "./project-provider.js";
 export { serveApplicationEventStream, type ApplicationEventStreamOptions } from "./event-stream.js";
-export { defaultGlobalLibraryCatalogSnapshot } from "./default-catalog.js";
 export {
-  defaultGlobalLibraryCatalogUrl,
-  extractTarGzSafely,
+  compareSemver,
+  defaultOfficialPacksCatalogUrl,
+  extractZipSafely,
   isEngineVersionSatisfied,
   isProtectedCdnUrl,
-  openNodeApplicationLibrary,
-  parseCatalogIndex,
-  type BundledLibraryPackage,
-  type LibraryContentGrantResolver,
-  type LibraryGrantedObject,
-  type NodeApplicationLibraryService,
-  type OpenNodeApplicationLibraryOptions,
-  type ParseCatalogIndexOptions,
-} from "./library/index.js";
-export type { NodeApplicationAssetLibrary } from "./library/assets.js";
-export type { NodeApplicationComponentLibrary } from "./library/components.js";
+  loadDefaultHypitPackManifest,
+  openNodeApplicationPacks,
+  parsePackManifest,
+  parsePacksIndex,
+  sha256Hex,
+  type NodeApplicationPacksService,
+  type OpenNodeApplicationPacksOptions,
+  type PackContentGrantResolver,
+  type PackGrantedObject,
+  type ParsePackOptions,
+  type SeedCorePackPackage,
+} from "./packs/index.js";
 export {
   openNodeApplicationStateStore,
   type OpenNodeApplicationStateStoreOptions,

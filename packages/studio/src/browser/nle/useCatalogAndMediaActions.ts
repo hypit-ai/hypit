@@ -23,19 +23,22 @@ import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { subscribeApplicationEvents } from "../api.js";
 import {
-  ensureGlobalLibraryPackage,
-  prepareGlobalLibraryCard,
-  readGlobalLibrary,
+  adoptPackComponent,
+  installPack,
+  packCardKey,
+  preparePackCard,
+  readPacks,
   type NleAudioMixInspectorScene,
   type NleSessionClient,
-  type StudioGlobalLibraryAssetCard,
-  type StudioGlobalLibraryPackageCard,
-  type StudioGlobalLibraryProjection,
+  type StudioPackAssetCard,
+  type StudioPackCard,
+  type StudioPackComponentCard,
+  type StudioPacksProjection,
 } from "./api.js";
 import {
   cardToActivation,
   catalogDragId,
-  findAdoptedLibraryAsset,
+  findAdoptedPackAsset,
   isEdgeTimedProcessBlockedForStack,
   resolveCardAdoptedAssets,
   stockAssetDragId,
@@ -105,8 +108,8 @@ export type CatalogAndMediaActionsOptions = {
 };
 
 /**
- * Owns Global Library catalog sync, asset/preset drag-and-drop preview preflight,
- * media import/library mutations, Card Entry Protocol adoption, and unidirectional
+ * Owns Pack catalog sync, asset/preset drag-and-drop preview preflight,
+ * media import/library mutations, Pack card adoption, and unidirectional
  * component/process/adjust/transition materialization into the active composition.
  */
 export function useCatalogAndMediaActions({
@@ -144,7 +147,7 @@ export function useCatalogAndMediaActions({
   requestInspectorTab,
   onFailure,
 }: CatalogAndMediaActionsOptions) {
-  const [globalLibrary, setGlobalLibrary] = useState<StudioGlobalLibraryProjection>();
+  const [packs, setPacks] = useState<StudioPacksProjection>();
   const [ensuringKey, setEnsuringKey] = useState<string>();
   const [fileDragOverTimeline, setFileDragOverTimeline] = useState(false);
   const [filePlacement, setFilePlacement] = useState<MediaPlacementAt>();
@@ -158,24 +161,29 @@ export function useCatalogAndMediaActions({
   const waitingMediaDrop = useRef<{ key: string; scope: string } | undefined>(undefined);
   const readingMediaDrop = useRef(false);
 
-  const refreshGlobalLibrary = useCallback(async () => {
-    const next = await readGlobalLibrary();
-    if (next !== undefined) setGlobalLibrary(next);
+  const allPackCards = useMemo(
+    () => packs?.packs.flatMap(pack => pack.cards) ?? [],
+    [packs],
+  );
+
+  const refreshPacks = useCallback(async () => {
+    const next = await readPacks();
+    if (next !== undefined) setPacks(next);
   }, []);
 
   useEffect(() => {
     let active = true;
-    void readGlobalLibrary().then(result => {
-      if (active && result !== undefined) setGlobalLibrary(result);
+    void readPacks().then(result => {
+      if (active && result !== undefined) setPacks(result);
     });
     const unsubscribe = subscribeApplicationEvents(() => {
-      if (active) void refreshGlobalLibrary();
-    }, { kinds: new Set(["library.changed", "settings.changed"]) });
+      if (active) void refreshPacks();
+    }, { kinds: new Set(["packs.changed", "settings.changed"]) });
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [refreshGlobalLibrary]);
+  }, [refreshPacks]);
 
   const assetDrag = useAssetDrag(
     timelineIndex,
@@ -326,8 +334,8 @@ export function useCatalogAndMediaActions({
         : processTargets("picture", selection, ["item", "adjust"]).map(item => item.id);
     const hasColorFine = current.catalog.entries.some(item => item.package === "@hypit/color-fine" && item.offering === "grade");
     if (!hasColorFine) {
-      await ensureGlobalLibraryPackage({ projectId: client.projectId, package: "@hypit/color-fine" });
-      await refreshGlobalLibrary();
+      await adoptPackComponent({ projectId: client.projectId, packId: "hypit", component: "color-fine" });
+      await refreshPacks();
       current = await client.refreshOpen(current, { status: current.status, invalidated: ["catalog"] });
       storeSession(current);
     }
@@ -382,15 +390,16 @@ export function useCatalogAndMediaActions({
     });
   };
 
-  const downloadGlobalCard = (cardId: string, onDownloaded?: () => void) => {
+  const downloadPackCard = (card: StudioPackCard, onDownloaded?: () => void) => {
+    const key = packCardKey(card.packId, card.id);
     void perform(async () => {
-      setEnsuringKey(cardId);
+      setEnsuringKey(key);
       try {
-        await prepareGlobalLibraryCard({ cardId, locale });
-        await refreshGlobalLibrary();
+        await installPack({ packId: card.packId });
+        await refreshPacks();
         onDownloaded?.();
       } finally {
-        setEnsuringKey(prev => (prev === cardId ? undefined : prev));
+        setEnsuringKey(prev => (prev === key ? undefined : prev));
       }
     });
   };
@@ -657,15 +666,15 @@ export function useCatalogAndMediaActions({
     return { ...drop, at: dropAt, target };
   };
 
-  const prepareAndActivateGlobalCard = (card: StudioGlobalLibraryPackageCard, drop?: MediaDrop) => {
-    const key = card.id;
+  const prepareAndActivatePackCard = (card: StudioPackComponentCard, drop?: MediaDrop) => {
+    const key = packCardKey(card.packId, card.id);
     const dropComposition = sessionRef.current?.timeline.scene.composition;
     const dropAt = drop === undefined ? undefined : (drop.at ?? editTime(drop.frame));
     void perform(async () => {
       setEnsuringKey(key);
       try {
-        const prepared = await prepareGlobalLibraryCard({ cardId: card.id, projectId: client.projectId, locale });
-        await refreshGlobalLibrary();
+        const prepared = await preparePackCard({ packId: card.packId, cardId: card.id, projectId: client.projectId });
+        await refreshPacks();
         const current = sessionRef.current;
         if (current === undefined || prepared.kind === "asset") return;
         const invalidated: NleStudioInvalidation[] = prepared.adoptedAssets.length > 0
@@ -703,9 +712,10 @@ export function useCatalogAndMediaActions({
   };
 
   const activateCatalogEntry = (entry: StudioCatalogActivation, drop?: MediaDrop) => {
-    if (session !== undefined && entry.cardId !== undefined && cardNeedsAssetPreparation(entry.assetsOverride)) {
-      const matchedCard = (globalLibrary?.cards ?? []).find(
-        (card): card is StudioGlobalLibraryPackageCard => card.kind !== "asset" && card.id === entry.cardId,
+    if (session !== undefined && entry.packId !== undefined && entry.cardId !== undefined && cardNeedsAssetPreparation(entry.assetsOverride)) {
+      const matchedCard = allPackCards.find(
+        (card): card is StudioPackComponentCard =>
+          card.kind !== "asset" && card.packId === entry.packId && card.id === entry.cardId,
       );
       if (matchedCard !== undefined) {
         const companions = resolveCardAdoptedAssets(matchedCard, session.media.entries);
@@ -713,7 +723,7 @@ export function useCatalogAndMediaActions({
           void activateCatalogEntryDirect({ ...entry, assetsOverride: companions.resolved }, drop);
           return;
         }
-        prepareAndActivateGlobalCard(matchedCard, drop);
+        prepareAndActivatePackCard(matchedCard, drop);
         return;
       }
     }
@@ -781,8 +791,8 @@ export function useCatalogAndMediaActions({
     }, { afterGestures: true });
   };
 
-  const ensureAndPlaceGlobalAsset = (card: StudioGlobalLibraryAssetCard, drop?: MediaDrop) => {
-    const existing = findAdoptedLibraryAsset(sessionRef.current?.media.entries ?? [], card.asset);
+  const ensureAndPlacePackAsset = (card: StudioPackAssetCard, drop?: MediaDrop) => {
+    const existing = findAdoptedPackAsset(sessionRef.current?.media.entries ?? [], card.packId, card.asset);
     if (existing !== undefined) {
       if (card.assetKind === "lut") {
         applyLutAsset(existing, drop?.item, drop?.stackProcess, drop);
@@ -792,14 +802,14 @@ export function useCatalogAndMediaActions({
       }
       return;
     }
-    const key = card.id;
+    const key = packCardKey(card.packId, card.id);
     const dropComposition = sessionRef.current?.timeline.scene.composition;
     const dropAt = drop === undefined ? undefined : (drop.at ?? editTime(drop.frame));
     void perform(async () => {
       setEnsuringKey(key);
       try {
-        const prepared = await prepareGlobalLibraryCard({ cardId: card.id, projectId: client.projectId, locale });
-        await refreshGlobalLibrary();
+        const prepared = await preparePackCard({ packId: card.packId, cardId: card.id, projectId: client.projectId });
+        await refreshPacks();
         const current = sessionRef.current;
         if (current === undefined || prepared.kind !== "asset") return;
         const refreshed = await client.refreshOpen(current, { status: current.status, invalidated: ["media"] });
@@ -932,22 +942,22 @@ export function useCatalogAndMediaActions({
   dropAssetRef.current = drop => {
     if (session === undefined) return;
     if (drop.id.startsWith(stockAssetDragPrefix)) {
-      const matchedAssetCard = (globalLibrary?.cards ?? []).find(
-        (card): card is StudioGlobalLibraryAssetCard =>
-          card.kind === "asset" && stockAssetDragId(card.id) === drop.id,
+      const matchedAssetCard = allPackCards.find(
+        (card): card is StudioPackAssetCard =>
+          card.kind === "asset" && stockAssetDragId(card.packId, card.id) === drop.id,
       );
-      if (matchedAssetCard !== undefined) ensureAndPlaceGlobalAsset(matchedAssetCard, drop);
+      if (matchedAssetCard !== undefined) ensureAndPlacePackAsset(matchedAssetCard, drop);
       return;
     }
-    const matchedCard = (globalLibrary?.cards ?? []).find(
-      (card): card is StudioGlobalLibraryPackageCard =>
-        card.kind !== "asset" && `catalog:${card.kind}:${card.package}:${card.offering}:${card.id}` === drop.id,
+    const matchedCard = allPackCards.find(
+      (card): card is StudioPackComponentCard =>
+        card.kind !== "asset" && `catalog:${card.kind}:${card.package}:${card.offering}:${card.packId}:${card.id}` === drop.id,
     );
     if (matchedCard !== undefined) {
       const base = session.catalog.entries.find(item => item.package === matchedCard.package && item.offering === matchedCard.offering);
       const companions = resolveCardAdoptedAssets(matchedCard, session.media.entries);
       if (base === undefined || !companions.allResolved) {
-        prepareAndActivateGlobalCard(matchedCard, drop);
+        prepareAndActivatePackCard(matchedCard, drop);
         return;
       }
       activateCatalogEntryDirect(cardToActivation(base, matchedCard, locale, companions.resolved), drop);
@@ -963,7 +973,7 @@ export function useCatalogAndMediaActions({
   };
 
   return {
-    globalLibrary,
+    packs,
     ensuringKey,
     assetDrag,
     catalogDrag,
@@ -977,9 +987,9 @@ export function useCatalogAndMediaActions({
     mediaPlacementAtPlayhead,
     processTargets,
     applyLutAsset,
-    downloadGlobalCard,
-    prepareAndActivateGlobalCard,
-    ensureAndPlaceGlobalAsset,
+    downloadPackCard,
+    prepareAndActivatePackCard,
+    ensureAndPlacePackAsset,
     addProjectMedia,
     importProjectMedia,
     changeMediaAsset,

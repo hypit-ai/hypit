@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ApplicationProjectId } from "./types.js";
 
-export type ApplicationJobKind = "export" | "proxy" | "library" | "invocation";
+export type ApplicationJobKind = "export" | "proxy" | "pack" | "invocation";
 export type ApplicationJobStatus = "running" | "cancelling";
 
 export type ApplicationJobEntry = {

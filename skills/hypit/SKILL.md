@@ -39,10 +39,10 @@ Every Hypit project is a flat, self-contained local directory anchored by `hypit
 ├── assets.json                # Optional sparse audiovisual reinterpretation overrides (created only on asset.reinterpret)
 ├── assets/                    # Bare project asset files & real subfolders (video, image, audio, .cube, fonts, Lottie, 3D, data)
 │   ├── canvas/                # Materialized Canvas generation outputs (bare readable files)
-│   └── library/<safeAssetId>/ # Official stock assets adopted from Global Library (bare files)
+│   └── packs/<packId>/        # Pack assets adopted into this project (bare files)
 ├── components/                # Pure-code components & operators — zero node_modules/
 │   ├── <slug>/                # Project-local components (package: local/<slug>)
-│   └── library/<safePkg>/     # Official packages adopted from Global Library (editable in place)
+│   └── packs/<packId>/<slug>  # Pack components adopted into this project (@<packId>/<slug>, editable in place)
 ├── exports/                   # Delivered video, audio, stems, animated & still outputs
 └── .hypit/                    # Rebuildable local cache (compiled components, cover cache, scratch frames)
 ```
@@ -50,7 +50,7 @@ Every Hypit project is a flat, self-contained local directory anchored by `hypit
 Core constitutional seams to respect at all times:
 
 - **One single-writer `ApplicationHost` + Unified Action Catalog**: `hypit` CLI and `hypit-mcp` (or
-  `hypit mcp`) project the exact same 63 typed Actions (`44` in `--profile core`) over the same local
+  `hypit mcp`) project the exact same 67 typed Actions (`45` in `--profile core`) over the same local
   Engine as Hypit Studio (over UDS / Named Pipe, or loopback HTTP for browsers), keeping open tabs
   live via SSE/WS with write-through persistence and per-session isolated Undo/Redo stacks (`"cli"`,
   `"mcp:<instanceId>"`, and each Studio browser tab).
@@ -95,8 +95,8 @@ live Host (add `--json` when scripting or verifying, or call the equivalent MCP 
 | Verify local prerequisites, Host status & GPU/encoder | `hypit host status [--no-include-hardware]` / `host_status` (updates: `hypit host check-updates` / `host_check_updates`) |
 | Check active Studio surfaces, handoffs, comments, or jobs | `hypit studio context`, `hypit comments list`, `hypit jobs list` / `studio_context`, `comments_list`, `jobs_list` |
 | Inspect project, accepted assets, or media metadata | `hypit project inspect`, `hypit asset inspect [path]` / `project_inspect`, `asset_inspect` |
-| Find, inspect, or install an official template | `hypit template browse [query\|--id <id>]`, `hypit template install <id>` / `template_browse`, `template_install` |
-| List Global Library cards/assets or inspect/read/check components | `hypit library list`, `hypit component inspect [pkg#offering\|--mode check]` / `library_list`, `component_inspect`, `component_read` |
+| List, inspect, install, adopt, or start a project from Packs | `hypit pack list`, `hypit pack inspect <id>`, `hypit pack install <id>`, `hypit pack adopt <id> --component\|--asset\|--card <x>`, `hypit pack new-project <id>` / `pack_*` |
+| Inspect, read, or check project components | `hypit component inspect [pkg#offering\|--mode check]` / `component_inspect`, `component_read` |
 | Inspect timeline overview, item, track, mix, stack at `t`, or SVML | `hypit nle inspect [--mode overview\|item\|track\|mix\|at\|svml]` / `nle_inspect` |
 | Read exact closed JSON Schema for any action | `hypit <group> <action> --schema` (e.g. `hypit nle place --schema`, `hypit canvas edit --schema`) |
 | Check account/balance, environments, defaults, health & model fields | `hypit auth status`, `hypit execution catalog [--view capabilities\|environments\|defaults\|doctor] [<vendor/model>]` / `auth_status`, `execution_catalog` |
@@ -119,9 +119,9 @@ live Host (add `--json` when scripting or verifying, or call the equivalent MCP 
    - **WebGPU Kernels & WGSL Operators**: `process` / `adjust` / `transition` — prefer built-in primitives
      first, or author WGSL passes (`precision: "rgba16f"` when needed).
 
-2. **Reuse before authoring.** Check the 5 bundled official packages (`@hypit/text-fine`,
+2. **Reuse before authoring.** Check the pre-seeded `hypit` core Pack (`@hypit/text-fine`,
    `@hypit/picture-elements`, `@hypit/color-fine`, `@hypit/motion-fine`, `@hypit/audio-fine`) and
-   Global Library cards (`hypit library install <id> --mode card`) before writing custom code. Create a
+   installed/remote Packs (`hypit pack list`, `hypit pack adopt <packId> --component|--asset|--card <x>`) before writing custom code. Create a
    project component in `components/<slug>/` (via `hypit component write` / `component_write` or direct
    files) when the piece needs a distinct visual role, coordinated multi-element motion, or reusable
    editorial structure — a one-off bespoke scene is ordinary video production.

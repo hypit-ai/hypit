@@ -121,7 +121,7 @@ export const hostActions: readonly ActionDefinition[] = [
     mcpName: "jobs_list",
     title: "List Background Jobs",
     description:
-      "List active local background jobs tracked by ApplicationHost (exports, media proxies, library downloads, and AIGC invocations) with live progress and cancellability.",
+      "List active local background jobs tracked by ApplicationHost (exports, media proxies, pack downloads, and AIGC invocations) with live progress and cancellability.",
     domain: "host",
     tier: "core",
     annotations: READ_LOCAL,
@@ -150,7 +150,7 @@ export const hostActions: readonly ActionDefinition[] = [
     mcpName: "jobs_cancel",
     title: "Cancel Background Job",
     description:
-      "Cancel a running ApplicationHost background job by ID (export, media proxy, library download, or tracked invocation).",
+      "Cancel a running ApplicationHost background job by ID (export, media proxy, pack download, or tracked invocation).",
     domain: "host",
     tier: "destructive",
     annotations: DESTRUCTIVE_LOCAL_IDEMPOTENT,

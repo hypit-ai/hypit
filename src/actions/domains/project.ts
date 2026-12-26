@@ -2,7 +2,6 @@ import { realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { ApplicationProjection } from "@hypit/application";
 import { HypitError } from "@hypit/project";
-import { templateCommand } from "../../cli/template.js";
 import { resolveExistingProject, resolveProjectRoot, resolveRegisteredProject } from "../nle-helpers.js";
 import { s } from "../schema.js";
 import {
@@ -10,9 +9,7 @@ import {
   DESTRUCTIVE_LOCAL,
   DESTRUCTIVE_LOCAL_IDEMPOTENT,
   READ_LOCAL,
-  READ_OPEN,
   WRITE_LOCAL,
-  WRITE_OPEN_IDEMPOTENT,
   type ActionDefinition,
 } from "../types.js";
 
@@ -216,58 +213,6 @@ export const projectActions: readonly ActionDefinition[] = [
         value: { id: matched.id, root: matched.root, trashed: true },
         text: `Moved ${matched.id} (${matched.root}) to Trash.`,
       };
-    },
-  }),
-
-  defineAction({
-    id: "template.browse",
-    mcpName: "template_browse",
-    title: "Browse or Inspect Official Templates",
-    description:
-      "List/search official Hypit templates from cdn.hypit.ai/templates/v1, or inspect a single template ID for preview assets and entries.",
-    domain: "project",
-    tier: "core",
-    annotations: READ_OPEN,
-    cli: { group: "template", action: "browse", positional: "query" },
-    inputSchema: s.object({
-      id: s.string({ minLength: 1, description: "Exact template ID to inspect. When omitted, lists matching templates." }),
-      query: s.string({ description: "Optional search keyword when listing templates." }),
-      category: s.string({ description: "Optional category filter when listing templates." }),
-      refresh: s.boolean("Force refresh of the template catalog from CDN."),
-    }),
-    async execute(ctx, input) {
-      if (typeof input.id === "string" && input.id.length > 0) {
-        return await templateCommand("inspect", input.id, undefined, input.refresh === true, ctx.signal);
-      }
-      return await templateCommand(
-        "list",
-        typeof input.query === "string" ? input.query : undefined,
-        typeof input.category === "string" ? input.category : undefined,
-        input.refresh === true,
-        ctx.signal,
-      );
-    },
-  }),
-
-  defineAction({
-    id: "template.install",
-    mcpName: "template_install",
-    title: "Install Official Template",
-    description:
-      "Download, SHA-256 verify, and extract an official Hypit template blueprint (and hydrate its CAS media blobs into the shared local cache unless includeMedia=false), returning its SKILL.md, project/entry paths, and required library packages.",
-    domain: "project",
-    tier: "core",
-    annotations: WRITE_OPEN_IDEMPOTENT,
-    cli: { group: "template", action: "install", positional: "id" },
-    inputSchema: s.object({
-      id: s.id("Template ID from template_browse."),
-      includeMedia: s.boolean("Hydrate external CAS media blobs referenced by the template (default true; set false to fetch only SKILL.md, SVML, components, and scripts)."),
-    }, { required: ["id"] }),
-    async execute(ctx, input) {
-      return await templateCommand("install", String(input.id), undefined, {
-        includeMedia: input.includeMedia !== false,
-        signal: ctx.signal,
-      });
     },
   }),
 ];

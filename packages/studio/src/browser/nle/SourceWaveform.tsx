@@ -106,17 +106,17 @@ export const SourceWaveform = memo(function SourceWaveform({ source, duration, a
     {!ready && placeholder}</>;
 });
 
-const libraryWaveformBuckets = 1024;
-const libraryWaveformCacheLimit = 32;
-const libraryWaveformCache = new Map<string, Float32Array>();
+const packWaveformBuckets = 1024;
+const packWaveformCacheLimit = 32;
+const packWaveformCache = new Map<string, Float32Array>();
 
-function cacheLibraryPeaks(url: string, peaks: Float32Array): void {
-  if (libraryWaveformCache.has(url)) libraryWaveformCache.delete(url);
-  libraryWaveformCache.set(url, peaks);
-  while (libraryWaveformCache.size > libraryWaveformCacheLimit) {
-    const oldest = libraryWaveformCache.keys().next().value;
+function cachePackPeaks(url: string, peaks: Float32Array): void {
+  if (packWaveformCache.has(url)) packWaveformCache.delete(url);
+  packWaveformCache.set(url, peaks);
+  while (packWaveformCache.size > packWaveformCacheLimit) {
+    const oldest = packWaveformCache.keys().next().value;
     if (oldest === undefined) break;
-    libraryWaveformCache.delete(oldest);
+    packWaveformCache.delete(oldest);
   }
 }
 
@@ -159,8 +159,8 @@ function resamplePeaks(source: Float32Array, columns: number): Float32Array {
   return out;
 }
 
-/** Client-side linear peak waveform for resident Global Library audio preview (outside ProjectAssetService). */
-export const LibraryAudioWaveform = memo(function LibraryAudioWaveform({ url, centered = false, placeholder }: {
+/** Client-side linear peak waveform for locally installed Pack audio preview (outside ProjectAssetService). */
+export const PackAudioWaveform = memo(function PackAudioWaveform({ url, centered = false, placeholder }: {
   readonly url: string;
   readonly centered?: boolean;
   readonly placeholder?: ReactNode;
@@ -170,12 +170,12 @@ export const LibraryAudioWaveform = memo(function LibraryAudioWaveform({ url, ce
   const gpuRecoveryRev = useGpuContextRecoveryRevision();
   const { columns, rows } = useWaveformCanvasSize(canvas, gpuRecoveryRev);
   const [loaded, setLoaded] = useState<{ readonly url: string; readonly peaks: Float32Array } | undefined>(() => {
-    const cached = libraryWaveformCache.get(url);
+    const cached = packWaveformCache.get(url);
     return cached === undefined ? undefined : { url, peaks: cached };
   });
 
   useEffect(() => {
-    const cached = libraryWaveformCache.get(url);
+    const cached = packWaveformCache.get(url);
     if (cached !== undefined) {
       setLoaded({ url, peaks: cached });
       return;
@@ -191,8 +191,8 @@ export const LibraryAudioWaveform = memo(function LibraryAudioWaveform({ url, ce
         const decoder = new OfflineAudioContext(1, 1, 44100);
         const audioBuffer = await decoder.decodeAudioData(bytes);
         if (stale) return;
-        const peaks = extractLinearPeaks(audioBuffer, libraryWaveformBuckets);
-        cacheLibraryPeaks(url, peaks);
+        const peaks = extractLinearPeaks(audioBuffer, packWaveformBuckets);
+        cachePackPeaks(url, peaks);
         setLoaded({ url, peaks });
       } catch {
         // Ignore abort / unsupported decode; placeholder stays visible.

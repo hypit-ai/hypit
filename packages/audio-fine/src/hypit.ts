@@ -1,4 +1,4 @@
-import { definePack, defineProcess, msg, p } from "@hypit/nle/sdk";
+import { definePackage, defineProcess, msg, p } from "@hypit/nle/sdk";
 import { audioFineLocalization } from "./localization.js";
 
 const audioGain = defineProcess({
@@ -532,7 +532,7 @@ const audioPitch = defineProcess({
   },
 });
 
-export const hypitPackage = definePack({
+export const hypitPackage = definePackage({
   package: "@hypit/audio-fine",
   localization: audioFineLocalization,
   entries: [

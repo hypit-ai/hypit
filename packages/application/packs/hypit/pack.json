@@ -1,29 +1,23 @@
 {
-  "format": "hypit.global-library",
-  "updatedAt": "2026-12-10T00:00:00Z",
-  "packages": {
-    "@hypit/text-fine": {
-      "version": "1.0.0",
-      "bundled": true
-    },
-    "@hypit/picture-elements": {
-      "version": "1.0.0",
-      "bundled": true
-    },
-    "@hypit/color-fine": {
-      "version": "1.0.0",
-      "bundled": true
-    },
-    "@hypit/motion-fine": {
-      "version": "1.0.0",
-      "bundled": true
-    },
-    "@hypit/audio-fine": {
-      "version": "1.0.0",
-      "bundled": true
-    }
+  "format": "hypit.pack.v1",
+  "id": "hypit",
+  "version": "1.0.0",
+  "title": {
+    "en": "Hypit Core",
+    "zh-CN": "Hypit 核心盒",
+    "zh-TW": "Hypit 核心盒",
+    "ja": "Hypit コア",
+    "ko": "Hypit 코어"
   },
-  "assets": {},
+  "description": {
+    "en": "Core text, shapes, color grading, motion effects, transitions, and audio DSP.",
+    "zh-CN": "内置基础文本、图形、专业调色、画面动效、转场与音频效果器。"
+  },
+  "author": {
+    "name": "Hypit",
+    "handle": "hypit"
+  },
+  "minEngineVersion": "0.1.0",
   "subcategories": {
     "asset": [
       {
@@ -65,9 +59,7 @@
           "ja": "LUT",
           "ko": "LUT"
         }
-      }
-    ],
-    "audio": [
+      },
       {
         "id": "bgm",
         "label": {
@@ -86,18 +78,6 @@
           "zh-TW": "音效",
           "ja": "効果音",
           "ko": "효과음"
-        }
-      }
-    ],
-    "component": [
-      {
-        "id": "infographic",
-        "label": {
-          "en": "Infographic",
-          "zh-CN": "信息图表",
-          "zh-TW": "資訊圖表",
-          "ja": "インフォグラフィック",
-          "ko": "인포그래픽"
         }
       }
     ],
@@ -133,7 +113,7 @@
         }
       }
     ],
-    "sticker": [
+    "component": [
       {
         "id": "brand",
         "label": {
@@ -153,9 +133,19 @@
           "ja": "基本図形",
           "ko": "기본 도형"
         }
+      },
+      {
+        "id": "infographic",
+        "label": {
+          "en": "Infographic",
+          "zh-CN": "信息图表",
+          "zh-TW": "資訊圖表",
+          "ja": "インフォグラフィック",
+          "ko": "인포그래픽"
+        }
       }
     ],
-    "filter": [
+    "effect": [
       {
         "id": "grading",
         "label": {
@@ -165,9 +155,7 @@
           "ja": "カラー",
           "ko": "색보정"
         }
-      }
-    ],
-    "effect": [
+      },
       {
         "id": "blur",
         "label": {
@@ -247,9 +235,7 @@
           "ja": "空間・ノイズ除去",
           "ko": "공간 및 노이즈 제거"
         }
-      }
-    ],
-    "animation": [
+      },
       {
         "id": "entrance",
         "label": {
@@ -459,7 +445,7 @@
       "package": "@hypit/picture-elements",
       "offering": "hypit-mark",
       "timeline": "stamp",
-      "category": "sticker",
+      "category": "component",
       "subcategories": [
         "brand"
       ],
@@ -482,7 +468,7 @@
       "package": "@hypit/picture-elements",
       "offering": "hypit-lockup",
       "timeline": "stamp",
-      "category": "sticker",
+      "category": "component",
       "subcategories": [
         "brand"
       ],
@@ -505,7 +491,7 @@
       "package": "@hypit/picture-elements",
       "offering": "rectangle",
       "timeline": "stamp",
-      "category": "sticker",
+      "category": "component",
       "subcategories": [
         "shapes"
       ],
@@ -530,7 +516,7 @@
       "package": "@hypit/picture-elements",
       "offering": "circle",
       "timeline": "stamp",
-      "category": "sticker",
+      "category": "component",
       "subcategories": [
         "shapes"
       ],
@@ -554,7 +540,7 @@
       "package": "@hypit/picture-elements",
       "offering": "triangle",
       "timeline": "stamp",
-      "category": "sticker",
+      "category": "component",
       "subcategories": [
         "shapes"
       ],
@@ -578,7 +564,7 @@
       "package": "@hypit/picture-elements",
       "offering": "star",
       "timeline": "stamp",
-      "category": "sticker",
+      "category": "component",
       "subcategories": [
         "shapes"
       ],
@@ -602,7 +588,7 @@
       "package": "@hypit/picture-elements",
       "offering": "capsule",
       "timeline": "stamp",
-      "category": "sticker",
+      "category": "component",
       "subcategories": [
         "shapes"
       ],
@@ -627,7 +613,7 @@
       "package": "@hypit/picture-elements",
       "offering": "path",
       "timeline": "stamp",
-      "category": "sticker",
+      "category": "component",
       "subcategories": [
         "shapes"
       ],
@@ -657,7 +643,7 @@
         "item",
         "adjust"
       ],
-      "category": "filter",
+      "category": "effect",
       "subcategories": [
         "grading"
       ],
@@ -857,7 +843,7 @@
       "scopes": [
         "item"
       ],
-      "category": "animation",
+      "category": "effect",
       "subcategories": [
         "entrance"
       ],
@@ -874,7 +860,8 @@
         "mask",
         "in",
         "擦除"
-      ]
+      ],
+      "edgeTimed": true
     },
     {
       "id": "anim-perspective-flight",
@@ -885,7 +872,7 @@
       "scopes": [
         "item"
       ],
-      "category": "animation",
+      "category": "effect",
       "subcategories": [
         "entrance"
       ],
@@ -902,7 +889,8 @@
         "fly",
         "透视",
         "飞入"
-      ]
+      ],
+      "edgeTimed": true
     },
     {
       "id": "anim-wipe-out",
@@ -913,7 +901,7 @@
       "scopes": [
         "item"
       ],
-      "category": "animation",
+      "category": "effect",
       "subcategories": [
         "exit"
       ],
@@ -929,7 +917,8 @@
         "mask",
         "out",
         "擦除"
-      ]
+      ],
+      "edgeTimed": true
     },
     {
       "id": "fx-blur",

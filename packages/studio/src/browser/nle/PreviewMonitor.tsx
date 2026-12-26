@@ -10,7 +10,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Reac
 import type { NleStudioMediaEntry, NleStudioPlayableMediaProjection } from "@hypit/nle/session/protocol";
 import { nleStudioPreviewPreferences, type NleStudioPreviewPreference, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
 import type { ProgrammePlaybackMode } from "./programme-playback.js";
-import { LibraryAudioWaveform, SourceWaveform } from "./SourceWaveform.js";
+import { PackAudioWaveform, SourceWaveform } from "./SourceWaveform.js";
 import { IconButton } from "./common.js";
 import { useNleT } from "./i18n.js";
 import { libraryMediaType } from "./library-media.js";
@@ -41,9 +41,10 @@ export type MonitorSource =
       readonly requestToken?: number | undefined;
     }
   | {
-      readonly kind: "library-asset";
+      readonly kind: "pack-asset";
+      readonly packId: string;
       readonly cardId: string;
-      readonly assetId: string;
+      readonly assetRelPath: string;
       readonly mediaKind: "audio" | "video" | "image";
       readonly title: string;
       readonly resource: string;
@@ -55,7 +56,7 @@ export type MonitorSource =
 
 function monitorSourceType(source: MonitorSource | undefined): "image" | "video" | "audio" | undefined {
   if (source === undefined) return undefined;
-  if (source.kind === "library-asset") return source.mediaKind;
+  if (source.kind === "pack-asset") return source.mediaKind;
   const kind = libraryMediaType(source.entry);
   return kind === "image" || kind === "video" || kind === "audio" ? kind : undefined;
 }
@@ -67,7 +68,7 @@ function monitorSourceResource(source: MonitorSource | undefined): string | unde
 
 function monitorSourceKeyBase(source: MonitorSource | undefined): string | undefined {
   if (source === undefined) return undefined;
-  return source.kind === "project-media" ? `project:${source.entry.id}` : `library:${source.assetId}`;
+  return source.kind === "project-media" ? `project:${source.entry.id}` : `pack:${source.packId}:${source.assetRelPath}`;
 }
 
 type SourcePlayback = {
@@ -120,7 +121,7 @@ function usePlayableVideo(
     });
     return () => { stale = true; };
   }, [active, client, projectEntry]);
-  if (source?.kind === "library-asset" && isVideo) {
+  if (source?.kind === "pack-asset" && isVideo) {
     return { resource: source.resource, origin: "source" };
   }
   if (!active || projectEntry === undefined) return undefined;
@@ -728,7 +729,7 @@ export function PreviewMonitor({ projectName, source, onCloseSource, mediaGenera
               <SourceWaveform source={{ projectId: client.projectId, media: source.entry.id, generation: mediaGeneration, version: source.entry.audioVersion }}
                 duration={sourceEnd} centered placeholder={<AudioLines size={30} aria-hidden="true"/>}/>
             ) : (
-              <LibraryAudioWaveform url={client.resolveUrl(sourceResource)}
+              <PackAudioWaveform url={client.resolveUrl(sourceResource)}
                 centered placeholder={<AudioLines size={30} aria-hidden="true"/>}/>
             )}
             {canSeek && <span className="nle-waveform-playhead" style={{ left: `${fraction * 100}%` }} aria-hidden="true"/>}

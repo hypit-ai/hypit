@@ -23,11 +23,13 @@ import {
   type ApplicationProjectLease,
 } from "../index.js";
 import {
+  assertPackId,
   assertProjectRelativePath,
   defaultProjectWorkspaceMode,
   httpStatus,
   HypitError,
   hypitError,
+  isValidPackId,
   parseLocalePreference,
   type ErrorCategory,
   type ProjectHost,
@@ -921,6 +923,14 @@ export class NodeApplicationServer {
           defaultModels[key] = value;
         }
       }
+      let pinnedPacks: readonly string[] | undefined;
+      if (body.pinnedPacks !== undefined) {
+        if (!Array.isArray(body.pinnedPacks) || !body.pinnedPacks.every(item => typeof item === "string" && isValidPackId(item.trim()))) {
+          fail(response, "invalid-request", "invalid-pinned-packs", "Application pinnedPacks must be an array of valid Pack ids.");
+          return true;
+        }
+        pinnedPacks = body.pinnedPacks.map(item => item.trim());
+      }
       const updated = await this.application.updateSettings({
         ...(typeof body.defaultProjectsDir === "string" ? { defaultProjectsDir: body.defaultProjectsDir } : {}),
         ...(typeof body.preferredPort === "number" ? { preferredPort: body.preferredPort } : {}),
@@ -931,6 +941,7 @@ export class NodeApplicationServer {
         ...(body.previewTransport !== undefined ? { previewTransport: body.previewTransport } : {}),
         ...(typeof body.executionConcurrency === "number" ? { executionConcurrency: body.executionConcurrency } : {}),
         ...(typeof body.registryUrl === "string" ? { registryUrl: body.registryUrl } : {}),
+        ...(pinnedPacks !== undefined ? { pinnedPacks } : {}),
         ...(body.defaultModels !== undefined ? { defaultModels } : {}),
       });
       sendJson(response, 200, updated);
@@ -1908,142 +1919,269 @@ export class NodeApplicationServer {
     return true;
   }
 
-  async #handleLibrary(
+  async #handlePacks(
     request: IncomingMessage,
     response: ServerResponse,
     url: URL,
     trustedSocket: boolean,
   ): Promise<boolean> {
-    const libraryAssetMediaMatch = /^\/api\/library\/assets\/([^/]+)\/media$/u.exec(url.pathname);
-    if (
-      url.pathname !== "/api/library/catalog"
-      && url.pathname !== "/api/library/ensure"
-      && url.pathname !== "/api/library/prepare-card"
-      && libraryAssetMediaMatch === null
-    ) {
+    if (url.pathname !== "/api/packs" && !url.pathname.startsWith("/api/packs/")) {
       return false;
     }
     if (!this.#authorized(request, trustedSocket)) {
       fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
       return true;
     }
-    const library = this.application.library;
-    if (library === undefined) {
-      fail(response, "unavailable", "library-unavailable", "Global Library is unavailable on this Host.");
+    const packs = this.application.packs;
+    if (packs === undefined) {
+      fail(response, "unavailable", "packs-unavailable", "Packs service is unavailable on this Host.");
       return true;
     }
-    if (libraryAssetMediaMatch !== null && (request.method === "GET" || request.method === "HEAD")) {
-      let assetId: string;
-      try {
-        assetId = decodeURIComponent(libraryAssetMediaMatch[1]!).trim();
-      } catch {
-        fail(response, "invalid-request", "invalid-asset-id", "Malformed Global Library asset id.");
+
+    const disconnected = new AbortController();
+    response.once("close", () => disconnected.abort());
+
+    const respondGrantError = (error: unknown): boolean => {
+      if (error !== null && typeof error === "object" && "status" in error && "code" in error) {
+        const candidate = error as {
+          readonly status?: unknown;
+          readonly code?: unknown;
+          readonly message?: unknown;
+          readonly unlockUrl?: unknown;
+          readonly retryAfterSeconds?: unknown;
+        };
+        if (typeof candidate.status === "number" && typeof candidate.code === "string"
+          && [400, 401, 403, 404, 410, 429].includes(candidate.status)) {
+          const message = typeof candidate.message === "string" ? candidate.message : "Pack request failed.";
+          sendJson(response, candidate.status, {
+            error: message,
+            code: candidate.code,
+            owner: "packs",
+            message,
+            ...(typeof candidate.unlockUrl === "string" ? { unlockUrl: candidate.unlockUrl } : {}),
+            ...(typeof candidate.retryAfterSeconds === "number" ? { retryAfterSeconds: candidate.retryAfterSeconds } : {}),
+          });
+          return true;
+        }
+      }
+      return false;
+    };
+
+    try {
+      // GET /api/packs
+      if (request.method === "GET" && url.pathname === "/api/packs") {
+        const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+        const projection = await packs.observe({ refresh });
+        sendJson(response, 200, projection);
         return true;
       }
-      if (assetId.length === 0) {
-        fail(response, "invalid-request", "invalid-asset-id", "Global Library asset id is required.");
+
+      // POST /api/packs/install
+      if (request.method === "POST" && url.pathname === "/api/packs/install") {
+        const body = record(await jsonBody(request), "Pack install request");
+        if (typeof body.packId !== "string" || body.packId.trim().length === 0) {
+          throw new Error("Pack install requires a non-empty packId.");
+        }
+        const packId = body.packId.trim();
+        assertPackId(packId, "Pack id");
+        const result = await packs.install(packId, {
+          ...(body.update === true ? { update: true } : {}),
+          ...(body.force === true ? { force: true } : {}),
+          ...(typeof body.claimCode === "string" && body.claimCode.trim().length > 0 ? { claimCode: body.claimCode.trim() } : {}),
+          signal: disconnected.signal,
+        });
+        sendJson(response, 200, result);
         return true;
       }
-      const resident = await library.assets.resolveResident(assetId);
-      if (resident === undefined) {
-        fail(response, "not-found", "library-asset-not-resident", "Global Library asset is not downloaded on this Host.");
+
+      // POST /api/packs/link
+      if (request.method === "POST" && url.pathname === "/api/packs/link") {
+        const body = record(await jsonBody(request), "Pack link request");
+        if (typeof body.path !== "string" || body.path.trim().length === 0) {
+          throw new Error("Pack link requires a non-empty directory path.");
+        }
+        const linked = await packs.link(body.path.trim());
+        sendJson(response, 200, linked);
         return true;
       }
-      const fileStat = await stat(resident.cachePath);
-      const etagHeader = resident.sha256 !== undefined
-        ? `"lib-${resident.sha256.slice(0, 16)}"`
-        : `"lib-${fileStat.size}-${Math.trunc(fileStat.mtimeMs)}"`;
-      const cacheControl = resident.sha256 !== undefined
-        ? "private, max-age=31536000, immutable"
-        : "private, max-age=3600";
-      await sendRangeMediaResponse(request, response, {
-        payload: { kind: "file", path: resident.cachePath, size: fileStat.size },
-        mediaType: resident.mediaType,
-        etagHeader,
-        cacheControl,
-      });
-      return true;
-    }
-    if (request.method === "GET" && url.pathname === "/api/library/catalog") {
-      const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
-      const projection = await library.observe({ refresh });
-      sendJson(response, 200, projection);
-      return true;
-    }
-    if (request.method === "POST" && url.pathname === "/api/library/prepare-card") {
-      const body = record(await jsonBody(request), "Global Library prepare-card request");
-      if (typeof body.cardId !== "string" || body.cardId.trim().length === 0) {
-        throw new Error("Global Library prepare-card requires a non-empty cardId.");
-      }
-      const projectId = typeof body.projectId === "string" && body.projectId.trim().length > 0 ? body.projectId.trim() : undefined;
-      const locale = typeof body.locale === "string" && body.locale.trim().length > 0
-        ? body.locale.trim()
-        : this.application.settings().locale;
-      if (projectId !== undefined) {
+
+      // POST /api/packs/adopt
+      if (request.method === "POST" && url.pathname === "/api/packs/adopt") {
+        const body = record(await jsonBody(request), "Pack adopt request");
+        if (typeof body.packId !== "string" || body.packId.trim().length === 0) {
+          throw new Error("Pack adopt requires a non-empty packId.");
+        }
+        if (typeof body.projectId !== "string" || body.projectId.trim().length === 0) {
+          throw new Error("Pack adopt requires a non-empty projectId.");
+        }
+        const packId = body.packId.trim();
+        assertPackId(packId, "Pack id");
+        const projectId = body.projectId.trim();
+        const overwrite = body.overwrite === true;
+        const claimCode = typeof body.claimCode === "string" && body.claimCode.trim().length > 0 ? body.claimCode.trim() : undefined;
         const lease = await this.application.openProject({ id: projectId });
         try {
-          const prepared = await library.prepareCard({
-            cardId: body.cardId.trim(),
-            project: lease.host,
-            ...(locale === undefined ? {} : { locale }),
-          });
-          sendJson(response, 200, prepared);
+          if (typeof body.asset === "string" && body.asset.trim().length > 0) {
+            const adopted = await packs.adoptAsset({
+              packId,
+              relPath: body.asset.trim(),
+              project: lease.host,
+              ...(overwrite ? { overwrite: true } : {}),
+              ...(claimCode === undefined ? {} : { claimCode }),
+              signal: disconnected.signal,
+            });
+            sendJson(response, 200, adopted);
+            return true;
+          }
+          if (typeof body.component === "string" && body.component.trim().length > 0) {
+            const adopted = await packs.adoptComponent({
+              packId,
+              slug: body.component.trim(),
+              project: lease.host,
+              ...(overwrite ? { overwrite: true } : {}),
+              ...(claimCode === undefined ? {} : { claimCode }),
+              signal: disconnected.signal,
+            });
+            sendJson(response, 200, adopted);
+            return true;
+          }
+          throw new Error("Pack adopt requires either component or asset.");
         } finally {
           await lease.close().catch(() => undefined);
         }
-        return true;
       }
-      const prepared = await library.prepareCard({
-        cardId: body.cardId.trim(),
-        ...(locale === undefined ? {} : { locale }),
-      });
-      sendJson(response, 200, prepared);
-      return true;
-    }
-    if (request.method === "POST" && url.pathname === "/api/library/ensure") {
-      const body = record(await jsonBody(request), "Global Library ensure request");
-      const projectId = typeof body.projectId === "string" && body.projectId.trim().length > 0 ? body.projectId.trim() : undefined;
-      if (typeof body.assetId === "string" && body.assetId.trim().length > 0) {
-        const assetId = body.assetId.trim();
+
+      // POST /api/packs/prepare-card
+      if (request.method === "POST" && url.pathname === "/api/packs/prepare-card") {
+        const body = record(await jsonBody(request), "Pack prepare-card request");
+        if (typeof body.packId !== "string" || body.packId.trim().length === 0) {
+          throw new Error("Pack prepare-card requires a non-empty packId.");
+        }
+        if (typeof body.cardId !== "string" || body.cardId.trim().length === 0) {
+          throw new Error("Pack prepare-card requires a non-empty cardId.");
+        }
+        const packId = body.packId.trim();
+        assertPackId(packId, "Pack id");
+        const cardId = body.cardId.trim();
+        const projectId = typeof body.projectId === "string" && body.projectId.trim().length > 0 ? body.projectId.trim() : undefined;
+        const overwrite = body.overwrite === true;
+        const claimCode = typeof body.claimCode === "string" && body.claimCode.trim().length > 0 ? body.claimCode.trim() : undefined;
         if (projectId !== undefined) {
           const lease = await this.application.openProject({ id: projectId });
           try {
-            const adopted = await library.assets.adoptToProject(assetId, lease.host);
-            sendJson(response, 200, adopted);
+            const prepared = await packs.prepareCard({
+              packId,
+              cardId,
+              project: lease.host,
+              ...(overwrite ? { overwrite: true } : {}),
+              ...(claimCode === undefined ? {} : { claimCode }),
+              signal: disconnected.signal,
+            });
+            sendJson(response, 200, prepared);
           } finally {
             await lease.close().catch(() => undefined);
           }
           return true;
         }
-        const ensured = await library.assets.ensure(assetId);
-        sendJson(response, 200, ensured);
+        const prepared = await packs.prepareCard({
+          packId,
+          cardId,
+          ...(overwrite ? { overwrite: true } : {}),
+          ...(claimCode === undefined ? {} : { claimCode }),
+          signal: disconnected.signal,
+        });
+        sendJson(response, 200, prepared);
         return true;
       }
-      if (typeof body.package !== "string" || body.package.trim().length === 0) {
-        throw new Error("Global Library ensure requires package or assetId.");
-      }
-      const packageName = body.package.trim();
-      const version = typeof body.version === "string" && body.version.trim().length > 0 ? body.version.trim() : undefined;
-      if (projectId !== undefined) {
-        const lease = await this.application.openProject({ id: projectId });
-        try {
-          const result = await library.components.adoptToProject(
-            packageName,
-            lease.host,
-            version === undefined ? undefined : { version },
-          );
-          sendJson(response, 200, result);
-        } finally {
-          await lease.close().catch(() => undefined);
+
+      // GET/HEAD /api/packs/:packId/assets/*
+      const packAssetMatch = /^\/api\/packs\/([^/]+)\/assets\/(.+)$/u.exec(url.pathname);
+      if (packAssetMatch !== null && (request.method === "GET" || request.method === "HEAD")) {
+        const packId = decodeURIComponent(packAssetMatch[1]!).trim();
+        assertPackId(packId, "Pack id");
+        const relPath = packAssetMatch[2]!.split("/").map(seg => decodeURIComponent(seg)).join("/");
+        const resolved = await packs.resolveLocalAsset(packId, relPath);
+        if (resolved === undefined) {
+          fail(response, "not-found", "pack-asset-not-found", `Pack asset "${packId}/${relPath}" is not installed on this Host.`);
+          return true;
         }
+        const fileStat = await stat(resolved.absPath);
+        const etagHeader = `"pack-${fileStat.size}-${Math.trunc(fileStat.mtimeMs)}"`;
+        await sendRangeMediaResponse(request, response, {
+          payload: { kind: "file", path: resolved.absPath, size: fileStat.size },
+          mediaType: resolved.mediaType,
+          etagHeader,
+          cacheControl: "private, max-age=300",
+        });
         return true;
       }
-      const result = await library.components.ensure(packageName, version);
-      sendJson(response, 200, result);
+
+      // POST /api/packs/:packId/new-project
+      const newProjectMatch = /^\/api\/packs\/([^/]+)\/new-project$/u.exec(url.pathname);
+      if (newProjectMatch !== null && request.method === "POST") {
+        const packId = decodeURIComponent(newProjectMatch[1]!).trim();
+        assertPackId(packId, "Pack id");
+        const body = record(await jsonBody(request), "Pack new-project request");
+        const name = typeof body.name === "string" && body.name.trim().length > 0 ? body.name.trim() : undefined;
+        const overwrite = body.overwrite === true;
+        const claimCode = typeof body.claimCode === "string" && body.claimCode.trim().length > 0 ? body.claimCode.trim() : undefined;
+        let destinationDir: string;
+        if (typeof body.root === "string" && body.root.trim().length > 0) {
+          destinationDir = resolve(body.root.trim());
+        } else {
+          const parent = typeof body.parentDir === "string" && body.parentDir.trim().length > 0
+            ? resolve(body.parentDir.trim())
+            : this.application.settings().defaultProjectsDir;
+          const folderSlug = (name ?? packId).replace(/[^A-Za-z0-9._-]+/gu, "-").replace(/^-+|-+$/gu, "") || "project";
+          destinationDir = join(parent, `${folderSlug}-${randomUUID().slice(0, 6)}`);
+        }
+        const created = await packs.newProjectFromPack({
+          packId,
+          destinationDir,
+          ...(name === undefined ? {} : { name }),
+          ...(overwrite ? { overwrite: true } : {}),
+          ...(claimCode === undefined ? {} : { claimCode }),
+          signal: disconnected.signal,
+        });
+        const project = await this.application.registerProject(created.projectRoot);
+        sendJson(response, 201, { ...created, project });
+        return true;
+      }
+
+      // DELETE /api/packs/:packId/link
+      const unlinkMatch = /^\/api\/packs\/([^/]+)\/link$/u.exec(url.pathname);
+      if (unlinkMatch !== null && request.method === "DELETE") {
+        const packId = decodeURIComponent(unlinkMatch[1]!).trim();
+        assertPackId(packId, "Pack id");
+        const result = await packs.unlink(packId);
+        sendJson(response, 200, result);
+        return true;
+      }
+
+      // GET / DELETE /api/packs/:packId
+      const singlePackMatch = /^\/api\/packs\/([^/]+)$/u.exec(url.pathname);
+      if (singlePackMatch !== null) {
+        const packId = decodeURIComponent(singlePackMatch[1]!).trim();
+        assertPackId(packId, "Pack id");
+        if (request.method === "GET") {
+          const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+          const inspected = await packs.inspect(packId, { refresh });
+          sendJson(response, 200, inspected);
+          return true;
+        }
+        if (request.method === "DELETE") {
+          const result = await packs.remove(packId);
+          sendJson(response, 200, result);
+          return true;
+        }
+      }
+
+      fail(response, "not-found", "operation-unavailable", "Pack operation is unavailable.");
       return true;
+    } catch (error) {
+      if (respondGrantError(error)) return true;
+      throw error;
     }
-    fail(response, "not-found", "operation-unavailable", "Global Library operation is unavailable.");
-    return true;
   }
 
   async #handleExecution(request: IncomingMessage, response: ServerResponse, url: URL, trustedSocket: boolean): Promise<boolean> {
@@ -2104,7 +2242,7 @@ export class NodeApplicationServer {
     }
     if (await this.#handleDeepLinkOpen(request, response, url, trustedSocket)) return;
     if (await this.#handleExecution(request, response, url, trustedSocket)) return;
-    if (await this.#handleLibrary(request, response, url, trustedSocket)) return;
+    if (await this.#handlePacks(request, response, url, trustedSocket)) return;
     if (await this.#handleControl(request, response, url, trustedSocket)) return;
     if (await this.#handleUnifiedProjectApi(request, response, url, trustedSocket)) return;
     if (await this.#handleHome(request, response, url)) return;

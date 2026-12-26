@@ -6,13 +6,9 @@ import {
 import { transport } from "./http.js";
 import { safeHypiHubReason } from "./errors.js";
 
-export type HypiHubContentGrantKind = "package" | "asset" | "template" | "pack";
-
 export type HypiHubContentGrantRequest = {
-  readonly kind: HypiHubContentGrantKind;
-  readonly id: string;
+  readonly packId: string;
   readonly revision?: string;
-  readonly includeExample?: boolean;
   readonly claimCode?: string;
 };
 
@@ -22,31 +18,19 @@ export type HypiHubGrantedObject = {
   readonly bytes: number;
 };
 
-export type HypiHubGrantedPackage = {
-  readonly tarball: HypiHubGrantedObject;
-  readonly blobs?: Readonly<Record<string, HypiHubGrantedObject>>;
-};
-
 export type HypiHubContentGrantResponse = {
   readonly format: "hypit.content-grant.v1";
-  readonly kind: HypiHubContentGrantKind;
-  readonly id: string;
+  readonly packId: string;
   readonly revision: string;
   readonly expiresAt: string;
-  readonly objects: {
-    readonly archive?: HypiHubGrantedObject;
-    readonly readme?: HypiHubGrantedObject;
-    readonly tarball?: HypiHubGrantedObject;
-    readonly asset?: HypiHubGrantedObject;
-    readonly blobs?: Readonly<Record<string, HypiHubGrantedObject>>;
-    readonly packages?: Readonly<Record<string, HypiHubGrantedPackage>>;
-  };
+  readonly object: HypiHubGrantedObject;
 };
 
 export type HypiHubContentGrantErrorCode =
   | "auth_required"
   | "entitlement_required"
   | "content_not_found"
+  | "content_taken_down"
   | "rate_limited"
   | "grant_failed";
 
@@ -56,6 +40,7 @@ export class HypiHubContentGrantError extends Error {
     message: string,
     readonly status: number,
     readonly unlockUrl?: string,
+    readonly retryAfterSeconds?: number,
   ) {
     super(message);
     this.name = "HypiHubContentGrantError";
@@ -93,87 +78,50 @@ function parseGrantedObject(raw: unknown, label: string): HypiHubGrantedObject {
   return { url: obj.url.trim(), sha256: obj.sha256, bytes: obj.bytes };
 }
 
-function parseGrantedBlobMap(raw: unknown, label: string): Readonly<Record<string, HypiHubGrantedObject>> | undefined {
-  if (raw === undefined) return undefined;
-  const obj = asRecord(raw);
-  if (obj === undefined) throw new Error(`Invalid content grant blob map at ${label}.`);
-  const out: Record<string, HypiHubGrantedObject> = {};
-  for (const [relPath, entry] of Object.entries(obj)) {
-    out[relPath] = parseGrantedObject(entry, `${label}[${relPath}]`);
-  }
-  return Object.keys(out).length === 0 ? undefined : out;
-}
-
-function parseGrantedPackages(raw: unknown, label: string): Readonly<Record<string, HypiHubGrantedPackage>> | undefined {
-  if (raw === undefined) return undefined;
-  const obj = asRecord(raw);
-  if (obj === undefined) throw new Error(`Invalid content grant packages map at ${label}.`);
-  const out: Record<string, HypiHubGrantedPackage> = {};
-  for (const [pkgName, entry] of Object.entries(obj)) {
-    const rec = asRecord(entry);
-    if (rec === undefined) throw new Error(`Invalid content grant package entry ${label}[${pkgName}].`);
-    const tarball = parseGrantedObject(rec.tarball, `${label}[${pkgName}].tarball`);
-    const blobs = parseGrantedBlobMap(rec.blobs, `${label}[${pkgName}].blobs`);
-    out[pkgName] = { tarball, ...(blobs === undefined ? {} : { blobs }) };
-  }
-  return Object.keys(out).length === 0 ? undefined : out;
-}
-
 function parseGrantResponse(raw: unknown): HypiHubContentGrantResponse {
   const obj = asRecord(raw);
-  const objects = asRecord(obj?.objects);
   if (
     obj === undefined
     || obj.format !== "hypit.content-grant.v1"
-    || (obj.kind !== "package" && obj.kind !== "asset" && obj.kind !== "template" && obj.kind !== "pack")
-    || typeof obj.id !== "string"
+    || typeof obj.packId !== "string"
+    || obj.packId.trim().length === 0
     || typeof obj.revision !== "string"
+    || !/^[0-9a-f]{64}$/u.test(obj.revision)
     || typeof obj.expiresAt !== "string"
-    || objects === undefined
+    || obj.expiresAt.trim().length === 0
   ) {
     throw new Error("Invalid HypiHub content grant response.");
   }
-  const archive = objects.archive === undefined ? undefined : parseGrantedObject(objects.archive, "objects.archive");
-  const readme = objects.readme === undefined ? undefined : parseGrantedObject(objects.readme, "objects.readme");
-  const tarball = objects.tarball === undefined ? undefined : parseGrantedObject(objects.tarball, "objects.tarball");
-  const asset = objects.asset === undefined ? undefined : parseGrantedObject(objects.asset, "objects.asset");
-  const blobs = parseGrantedBlobMap(objects.blobs, "objects.blobs");
-  const packages = parseGrantedPackages(objects.packages, "objects.packages");
+  const object = parseGrantedObject(obj.object, "object");
   return {
     format: "hypit.content-grant.v1",
-    kind: obj.kind,
-    id: obj.id,
+    packId: obj.packId.trim(),
     revision: obj.revision,
-    expiresAt: obj.expiresAt,
-    objects: {
-      ...(archive === undefined ? {} : { archive }),
-      ...(readme === undefined ? {} : { readme }),
-      ...(tarball === undefined ? {} : { tarball }),
-      ...(asset === undefined ? {} : { asset }),
-      ...(blobs === undefined ? {} : { blobs }),
-      ...(packages === undefined ? {} : { packages }),
-    },
+    expiresAt: obj.expiresAt.trim(),
+    object,
   };
 }
 
 /**
- * Exchange HypiHub authentication / entitlement for short-lived Cloud CDN Signed URLs
- * scoped strictly to the requested protected library package, asset, template, or pack.
+ * Exchange HypiHub authentication / entitlement for a short-lived Cloud CDN Signed URL
+ * scoped strictly to the requested Pack `.zip` archive.
  */
 export async function requestHypiHubContentGrant(
   request: HypiHubContentGrantRequest,
   options: RequestHypiHubContentGrantOptions = {},
 ): Promise<HypiHubContentGrantResponse> {
+  const packId = request.packId.trim();
+  if (packId.length === 0) {
+    throw new Error("Content grant requires a non-empty packId.");
+  }
   const base = hypiHubBaseUrl(options.baseUrl);
   const target = new URL("/v1/content/grant", base).toString();
   const fetcher = options.fetch ?? globalThis.fetch;
   const timeout = AbortSignal.timeout(options.timeoutMs ?? 20_000);
   const signal = options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout]);
   const body = JSON.stringify({
-    kind: request.kind,
-    id: request.id,
+    packId,
     ...(request.revision === undefined ? {} : { revision: request.revision }),
-    ...(request.includeExample === undefined ? {} : { includeExample: request.includeExample }),
     ...(request.claimCode === undefined ? {} : { claimCode: request.claimCode }),
   });
 
@@ -212,6 +160,7 @@ export async function requestHypiHubContentGrant(
     const code: HypiHubContentGrantErrorCode = rawCode === "auth_required"
       || rawCode === "entitlement_required"
       || rawCode === "content_not_found"
+      || rawCode === "content_taken_down"
       || rawCode === "rate_limited"
       ? rawCode
       : response.status === 401
@@ -220,20 +169,29 @@ export async function requestHypiHubContentGrant(
           ? "entitlement_required"
           : response.status === 404
             ? "content_not_found"
-            : response.status === 429
-              ? "rate_limited"
-              : "grant_failed";
+            : response.status === 410
+              ? "content_taken_down"
+              : response.status === 429
+                ? "rate_limited"
+                : "grant_failed";
     const unlockUrl = typeof errObj?.unlockUrl === "string" && errObj.unlockUrl.trim().length > 0
       ? errObj.unlockUrl.trim()
+      : undefined;
+    const retryAfterHeader = response.headers.get("retry-after");
+    const retryAfterNum = retryAfterHeader !== null ? Number(retryAfterHeader) : Number.NaN;
+    const retryAfterSeconds = Number.isFinite(retryAfterNum) && retryAfterNum > 0
+      ? Math.ceil(retryAfterNum)
       : undefined;
     const rawMessage = typeof errObj?.message === "string" && errObj.message.trim().length > 0
       ? safeHypiHubReason(errObj.message.trim())
       : code === "auth_required"
-        ? `Sign in to Hypit to download ${request.kind} "${request.id}".`
+        ? `Sign in to Hypit to install Pack "${packId}".`
         : code === "entitlement_required"
-          ? `Access to ${request.kind} "${request.id}" is locked.${unlockUrl ? ` Unlock at ${unlockUrl}` : ""}`
-          : `Content grant failed (HTTP ${response.status}) for ${request.kind} "${request.id}".`;
-    throw new HypiHubContentGrantError(code, rawMessage, response.status, unlockUrl);
+          ? `Access to Pack "${packId}" is locked.${unlockUrl ? ` Unlock at ${unlockUrl}` : ""}`
+          : code === "content_taken_down"
+            ? `Pack "${packId}" is no longer available.`
+            : `Content grant failed (HTTP ${response.status}) for Pack "${packId}".`;
+    throw new HypiHubContentGrantError(code, rawMessage, response.status, unlockUrl, retryAfterSeconds);
   }
 
   return parseGrantResponse(parsed);

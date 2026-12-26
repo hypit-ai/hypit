@@ -9,6 +9,43 @@ function record(value: unknown, label: string): asserts value is Readonly<Record
   assert(value !== null && typeof value === "object" && !Array.isArray(value), `${label} must be an object.`);
 }
 
+const packIdPattern = /^[a-z0-9][a-z0-9-]{0,63}(?:\.[a-z0-9][a-z0-9-]{0,63})?$/u;
+const packComponentSlugPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
+
+export function isValidPackId(value: string): boolean {
+  return packIdPattern.test(value);
+}
+
+export function assertPackId(value: unknown, label = "Pack id"): asserts value is string {
+  assert(typeof value === "string" && isValidPackId(value), `${label} is invalid.`);
+}
+
+export function isValidPackComponentSlug(value: string): boolean {
+  return packComponentSlugPattern.test(value);
+}
+
+export function assertPackComponentSlug(value: unknown, label = "Pack component slug"): asserts value is string {
+  assert(typeof value === "string" && isValidPackComponentSlug(value), `${label} is invalid.`);
+}
+
+export function packComponentPackageName(packId: string, slug: string): string {
+  assertPackId(packId, "Pack id");
+  assertPackComponentSlug(slug, "Pack component slug");
+  return `@${packId}/${slug}`;
+}
+
+export function parsePackPackageName(
+  packageName: string,
+): { readonly packId: string; readonly slug: string } | undefined {
+  if (!packageName.startsWith("@")) return undefined;
+  const slash = packageName.indexOf("/");
+  if (slash <= 1 || slash === packageName.length - 1) return undefined;
+  const packId = packageName.slice(1, slash);
+  const slug = packageName.slice(slash + 1);
+  if (!isValidPackId(packId) || !isValidPackComponentSlug(slug)) return undefined;
+  return { packId, slug };
+}
+
 export function isLocalComponentPackage(name: string): boolean {
   return /^local\/[a-z0-9][a-z0-9._-]*$/u.test(name);
 }

@@ -1,7 +1,7 @@
 import type { ProjectPackageEnvironment } from "./package-environment.js";
 import type { ProjectManifest } from "./types.js";
 
-export type ProjectComponentSourceKind = "file" | "directory" | "library";
+export type ProjectComponentSourceKind = "file" | "directory" | "pack";
 
 export type ProjectComponentDiagnostic = {
   readonly id: string;
@@ -27,40 +27,24 @@ export type ProjectComponentChange = {
 
 export type ProjectComponentListener = (change: ProjectComponentChange) => void;
 
-export type AdoptLibraryPackageRequest = {
-  readonly packageName: string;
-  readonly version: string;
-  readonly sourceDir: string;
-  /** Optional catalog offering id required to exist in the adopted package (triggers safe upgrade if missing). */
-  readonly requiredOffering?: string;
-  /** Overwrite local edits when upgrading an existing adopted package. */
-  readonly forceUpgrade?: boolean;
+export type AdoptPackComponentRequest = {
+  readonly packId: string;
+  readonly slug: string;
+  /** Source component directory or single `.ts`/`.tsx`/`.js`/`.mjs` file inside the Pack. */
+  readonly sourcePath: string;
+  /** Optional sibling `_shared/` directory inside `<pack>/components/_shared/`. */
+  readonly sharedDir?: string;
+  /** Overwrite an existing adopted copy in `<project>/components/packs/<packId>/<slug>`. */
+  readonly overwrite?: boolean;
 };
 
-export type AdoptLibraryPackageResult = {
-  /** Project-relative adopted directory (under `components/library/<safePkg>`). */
+export type AdoptPackComponentResult = {
+  /** Path-derived package name `@<packId>/<slug>`. */
+  readonly package: string;
+  /** Project-relative adopted path (under `components/packs/<packId>/<slug>`). */
   readonly adoptedPath: string;
-  readonly version: string;
   readonly reused: boolean;
-  readonly upgraded: boolean;
 };
-
-export class ProjectLibraryPackageConflictError extends Error {
-  readonly category = "conflict";
-  readonly code = "library-package-modified";
-  constructor(
-    readonly packageName: string,
-    readonly adoptedPath: string,
-    readonly requiredOffering?: string,
-  ) {
-    super(
-      requiredOffering === undefined
-        ? `Project component package ${packageName} (${adoptedPath}) was modified locally.`
-        : `Project component package ${packageName} (${adoptedPath}) was modified locally and does not provide offering "${requiredOffering}".`,
-    );
-    this.name = "ProjectLibraryPackageConflictError";
-  }
-}
 
 /**
  * Owner service for a Project's `<project>/components/` source directory and live package environment.
@@ -73,7 +57,7 @@ export interface ProjectComponentService {
   localComponents(): readonly ProjectLocalComponentRecord[];
   packageDirectory(packageName: string): string | undefined;
   clientBundle?(packageName: string): string | undefined;
-  adoptLibraryPackage?(request: AdoptLibraryPackageRequest): Promise<AdoptLibraryPackageResult>;
+  adoptPackComponent?(request: AdoptPackComponentRequest): Promise<AdoptPackComponentResult>;
   updateManifest?(manifest: ProjectManifest): Promise<void>;
   refresh(): Promise<void>;
   subscribe(listener: ProjectComponentListener): () => void;

@@ -71,7 +71,7 @@ export type ActionDefinition<Input extends Readonly<Record<string, unknown>> = R
   /** Clear, concise description of what the action does and its constraints. */
   readonly description: string;
   /** Domain grouping for help menus and documentation. */
-  readonly domain: "host" | "project" | "asset" | "component" | "nle" | "canvas" | "execution" | "comments";
+  readonly domain: "host" | "project" | "pack" | "asset" | "component" | "nle" | "canvas" | "execution" | "comments";
   /** Exposure tier (`core` | `paid` | `destructive` | `code`). */
   readonly tier: ActionTier;
   /** Explicit MCP ToolAnnotations (all 4 booleans required). */

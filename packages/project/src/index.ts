@@ -9,18 +9,23 @@ export {
 export * from "./errors.js";
 export {
   assertNpmPackageName,
+  assertPackComponentSlug,
+  assertPackId,
   assertProjectIdentity,
   assertProjectManifest,
   createProjectManifest,
   isLocalComponentPackage,
+  isValidPackComponentSlug,
+  isValidPackId,
+  packComponentPackageName,
+  parsePackPackageName,
   parseProjectManifest,
   sealProjectManifest,
   serializeProjectManifest,
 } from "./manifest.js";
-export { ProjectLibraryPackageConflictError } from "./components.js";
 export type {
-  AdoptLibraryPackageRequest,
-  AdoptLibraryPackageResult,
+  AdoptPackComponentRequest,
+  AdoptPackComponentResult,
   ProjectComponentChange,
   ProjectComponentDiagnostic,
   ProjectComponentListener,
@@ -60,11 +65,6 @@ export {
   type ProjectHostResourceResolution,
 } from "./resources.js";
 
-export {
-  parseCasBlobMap,
-  type CasBlobEntry,
-  type CasBlobMap,
-} from "./cas-blobs.js";
 export { ProjectFileReads, type ProjectFile, type ProjectFiles } from "./files.js";
 
 export { genericFontFamilies, projectFontExtensions, readProjectFontSource, type ProjectFontEntry, type ProjectFontSource } from "./fonts.js";

@@ -1,17 +1,20 @@
 import { build as esbuild } from "esbuild";
 import { createHash, randomUUID } from "node:crypto";
-import { watch, type FSWatcher, existsSync, readFileSync, realpathSync } from "node:fs";
-import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { watch, type FSWatcher, existsSync, realpathSync } from "node:fs";
+import { copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  assertNpmPackageName,
+  assertPackComponentSlug,
+  assertPackId,
   createProjectPackageEnvironment,
   defineHypitPackage,
   isLocalComponentPackage,
-  ProjectLibraryPackageConflictError,
-  type AdoptLibraryPackageRequest,
-  type AdoptLibraryPackageResult,
+  isValidPackComponentSlug,
+  isValidPackId,
+  packComponentPackageName,
+  type AdoptPackComponentRequest,
+  type AdoptPackComponentResult,
   type HypitPackageModule,
   type ProjectComponentChange,
   type ProjectComponentDiagnostic,
@@ -27,28 +30,16 @@ import {
   loadNodeProjectNpmPackages,
 } from "./packages.js";
 import {
+  packComponentBrowserEntryCandidates,
   resolveInsideDirectory,
-  resolveLibraryPackageEntry,
-  safeLibraryPackageDirName,
-} from "./library-package.js";
+  resolvePackComponentEntry,
+} from "./pack-component.js";
 
-export { resolveLibraryPackageEntry, safeLibraryPackageDirName };
+export { resolvePackComponentEntry };
 
 const codeExtensions = [".tsx", ".ts", ".mjs", ".js"] as const;
 const entryBasenames = ["index.tsx", "index.ts", "index.mjs", "index.js"] as const;
 const browserEntryBasenames = ["scene.tsx", "scene.ts", "scene.mjs", "scene.js", "client.tsx", "client.ts", "client.mjs", "client.js"] as const;
-const libraryBrowserEntryCandidates = [
-  "src/scene.tsx",
-  "src/scene.ts",
-  "scene.tsx",
-  "scene.ts",
-  "src/client.tsx",
-  "src/client.ts",
-  "dist/client.mjs",
-  "dist/client.js",
-  "client.mjs",
-  "client.js",
-] as const;
 
 export type OpenNodeProjectComponentServiceOptions = {
   readonly root: string;
@@ -75,13 +66,11 @@ function extractHypitModule(packageName: string, imported: Readonly<Record<strin
     }
   }
   throw new Error(
-    `Component ${packageName} must default-export defineComponent()/defineProcess()/defineTransition()/definePack() or export hypitPackage.`,
+    `Component ${packageName} must default-export defineComponent()/defineProcess()/defineTransition()/definePackage() or export hypitPackage.`,
   );
 }
 
-const libraryProvenanceFile = ".hypit-library.json";
-
-function shouldCopyLibraryPackagePath(sourceRoot: string, sourcePath: string): boolean {
+function shouldCopyPackComponentPath(sourceRoot: string, sourcePath: string): boolean {
   if (sourcePath === sourceRoot) return true;
   const name = basename(sourcePath);
   if (
@@ -89,7 +78,7 @@ function shouldCopyLibraryPackagePath(sourceRoot: string, sourcePath: string): b
     || name === ".git"
     || name === ".DS_Store"
     || name === ".turbo"
-    || name === libraryProvenanceFile
+    || name === "previews"
     || name === "test"
     || name === "tests"
     || name === "tsconfig.json"
@@ -106,7 +95,7 @@ async function listTrackedFiles(rootDir: string, currentDir = rootDir, out: stri
     .sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of entries) {
     const full = join(currentDir, entry.name);
-    if (!shouldCopyLibraryPackagePath(rootDir, full)) continue;
+    if (!shouldCopyPackComponentPath(rootDir, full)) continue;
     if (entry.isDirectory()) {
       await listTrackedFiles(rootDir, full, out);
     } else if (entry.isFile()) {
@@ -114,19 +103,6 @@ async function listTrackedFiles(rootDir: string, currentDir = rootDir, out: stri
     }
   }
   return out;
-}
-
-async function computeDirectoryFingerprint(rootDir: string): Promise<string> {
-  const files = await listTrackedFiles(rootDir);
-  const hash = createHash("sha256");
-  for (const file of files) {
-    const rel = relative(rootDir, file).split(sep).join("/");
-    hash.update(rel);
-    hash.update("\0");
-    hash.update(await readFile(file));
-    hash.update("\0");
-  }
-  return hash.digest("hex");
 }
 
 async function computeSourceSignature(targetPath: string, isSingleFile: boolean, extra: string): Promise<string> {
@@ -280,68 +256,96 @@ async function writeFileIfChanged(filePath: string, bytes: Uint8Array): Promise<
   await writeFile(filePath, bytes);
 }
 
-export type CopyLibraryPackageIntoProjectRequest = {
+export type CopyPackComponentIntoProjectRequest = {
   readonly projectRoot: string;
-  readonly packageName: string;
-  readonly version: string;
-  readonly sourceDir: string;
+  readonly packId: string;
+  readonly slug: string;
+  /** Source component directory or single `.ts`/`.tsx`/`.js`/`.mjs` file inside the Pack. */
+  readonly sourcePath: string;
+  /** Optional sibling `_shared/` directory inside `<pack>/components/_shared/`. */
+  readonly sharedDir?: string;
+  readonly overwrite?: boolean;
 };
 
-export type CopyLibraryPackageIntoProjectResult = {
+export type CopyPackComponentIntoProjectResult = {
+  readonly package: string;
   readonly adoptedPath: string;
-  readonly version: string;
+  readonly reused: boolean;
 };
 
-/**
- * Copy a resident Global Library package directory into `<projectRoot>/components/library/<safeDir>`
- * with `.hypit-library.json` provenance metadata, using an atomic staging rename.
- */
-export async function copyLibraryPackageIntoProject(
-  request: CopyLibraryPackageIntoProjectRequest,
-): Promise<CopyLibraryPackageIntoProjectResult> {
-  assertNpmPackageName(request.packageName, "Library component package");
-  const safeDir = safeLibraryPackageDirName(request.packageName);
-  const adoptedPath = `components/library/${safeDir}`;
-  const libraryParent = join(request.projectRoot, "components", "library");
-  const targetDir = join(libraryParent, safeDir);
-  await mkdir(libraryParent, { recursive: true });
-  const tmpDir = join(libraryParent, `.${safeDir}.${randomUUID()}.tmp`);
+async function copyDirectoryAtomic(sourceDir: string, targetDir: string, parentDir: string, label: string): Promise<void> {
+  await mkdir(parentDir, { recursive: true });
+  const tmpDir = join(parentDir, `.${label}.${randomUUID()}.tmp`);
   try {
-    await cp(request.sourceDir, tmpDir, {
+    await cp(sourceDir, tmpDir, {
       recursive: true,
-      filter: src => shouldCopyLibraryPackagePath(request.sourceDir, src),
+      filter: src => shouldCopyPackComponentPath(sourceDir, src),
     });
-    if (!existsSync(join(tmpDir, "package.json")) || resolveLibraryPackageEntry(tmpDir) === undefined) {
-      throw new Error(`Adopted library package ${request.packageName} is missing package.json or ./hypit entry.`);
-    }
-    const fingerprint = await computeDirectoryFingerprint(tmpDir);
-    await writeFile(
-      join(tmpDir, libraryProvenanceFile),
-      `${JSON.stringify({
-        format: "hypit.library-package",
-        package: request.packageName,
-        version: request.version,
-        fingerprint,
-        adoptedAt: new Date().toISOString(),
-      }, null, 2)}\n`,
-      "utf8",
-    );
     await rm(targetDir, { recursive: true, force: true });
     await rename(tmpDir, targetDir);
   } catch (error) {
     await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
     throw error;
   }
-  let resolvedVersion = request.version;
-  try {
-    const parsed = JSON.parse(await readFile(join(targetDir, "package.json"), "utf8")) as { version?: unknown };
-    if (typeof parsed.version === "string" && parsed.version.trim().length > 0) {
-      resolvedVersion = parsed.version.trim();
-    }
-  } catch {
-    // Keep requested version when package.json does not specify one.
+}
+
+/**
+ * Copy a Pack component (directory or single file) into `<projectRoot>/components/packs/<packId>/<slug>`.
+ * If target already exists and `overwrite !== true`, reuses the existing local copy without touching it.
+ */
+export async function copyPackComponentIntoProject(
+  request: CopyPackComponentIntoProjectRequest,
+): Promise<CopyPackComponentIntoProjectResult> {
+  assertPackId(request.packId, "Pack id");
+  assertPackComponentSlug(request.slug, "Pack component slug");
+  const packageName = packComponentPackageName(request.packId, request.slug);
+  const sourceReal = realpathSync(resolve(request.sourcePath));
+  const sourceInfo = await stat(sourceReal);
+  const packParent = join(request.projectRoot, "components", "packs", request.packId);
+
+  const isSingleFile = sourceInfo.isFile();
+  if (!isSingleFile && !sourceInfo.isDirectory()) {
+    throw new Error(`Pack component source ${request.sourcePath} must be a file or directory.`);
   }
-  return { adoptedPath, version: resolvedVersion };
+  const fileExt = isSingleFile ? extname(sourceReal) : "";
+  if (isSingleFile && !(codeExtensions as readonly string[]).includes(fileExt)) {
+    throw new Error(`Unsupported single-file Pack component extension "${fileExt}" at ${request.sourcePath}.`);
+  }
+
+  const targetName = isSingleFile ? `${request.slug}${fileExt}` : request.slug;
+  const targetPath = join(packParent, targetName);
+  const adoptedPath = `components/packs/${request.packId}/${targetName}`;
+
+  if (existsSync(targetPath) && request.overwrite !== true) {
+    return { package: packageName, adoptedPath, reused: true };
+  }
+
+  await mkdir(packParent, { recursive: true });
+
+  if (request.sharedDir !== undefined && existsSync(request.sharedDir)) {
+    const sharedTarget = join(packParent, "_shared");
+    if (!existsSync(sharedTarget) || request.overwrite === true) {
+      await copyDirectoryAtomic(realpathSync(resolve(request.sharedDir)), sharedTarget, packParent, "_shared");
+    }
+  }
+
+  if (isSingleFile) {
+    const tmpFile = join(packParent, `.${targetName}.${randomUUID()}.tmp`);
+    try {
+      await copyFile(sourceReal, tmpFile);
+      await rename(tmpFile, targetPath);
+    } catch (error) {
+      await rm(tmpFile, { force: true }).catch(() => undefined);
+      throw error;
+    }
+  } else {
+    if (resolvePackComponentEntry(sourceReal) === undefined) {
+      throw new Error(`Pack component ${packageName} (${request.sourcePath}) has no loadable Hypit entry.`);
+    }
+    await copyDirectoryAtomic(sourceReal, targetPath, packParent, request.slug);
+  }
+
+  return { package: packageName, adoptedPath, reused: false };
 }
 
 class NodeProjectComponentServiceImpl implements ProjectComponentService {
@@ -354,8 +358,9 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
   #localRecords: readonly ProjectLocalComponentRecord[] = [];
   #packageDirectories = new Map<string, string>();
   #clientBundles = new Map<string, string>();
-  readonly #adoptions = new Map<string, Promise<AdoptLibraryPackageResult>>();
+  readonly #adoptions = new Map<string, Promise<AdoptPackComponentResult>>();
   readonly #listeners = new Set<ProjectComponentListener>();
+  readonly #watchEnabled: boolean;
   #componentsWatcher: FSWatcher | undefined;
   #rootWatcher: FSWatcher | undefined;
   #debounceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -382,7 +387,8 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
     this.#localRecords = options.initialLocalRecords;
     this.#packageDirectories = options.initialPackageDirectories;
     this.#clientBundles = options.initialClientBundles;
-    if (options.watchEnabled) this.#startWatchers();
+    this.#watchEnabled = options.watchEnabled;
+    if (this.#watchEnabled) this.#startWatchers();
   }
 
   get environment(): ProjectPackageEnvironment {
@@ -415,90 +421,32 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
     return () => this.#listeners.delete(listener);
   }
 
-  async adoptLibraryPackage(request: AdoptLibraryPackageRequest): Promise<AdoptLibraryPackageResult> {
+  async adoptPackComponent(request: AdoptPackComponentRequest): Promise<AdoptPackComponentResult> {
     if (this.#closed) throw new Error("ProjectComponentService is closed.");
-    assertNpmPackageName(request.packageName, "Library component package");
-    const existingFlight = this.#adoptions.get(request.packageName);
+    const packageName = packComponentPackageName(request.packId, request.slug);
+    const flightKey = `${packageName}::${request.overwrite === true ? "overwrite" : "reuse"}`;
+    const existingFlight = this.#adoptions.get(flightKey);
     if (existingFlight !== undefined) return await existingFlight;
 
-    const run = (async (): Promise<AdoptLibraryPackageResult> => {
-      const safeDir = safeLibraryPackageDirName(request.packageName);
-      const adoptedPath = `components/library/${safeDir}`;
-      const libraryParent = join(this.#root, "components", "library");
-      const targetDir = join(libraryParent, safeDir);
-
-      const hasRequiredOffering = (): boolean => {
-        if (request.requiredOffering === undefined) return true;
-        const mod = this.#environment.module(request.packageName);
-        return mod?.catalog.some(entry => entry.id === request.requiredOffering) === true;
-      };
-
-      const readVersion = async (dir: string): Promise<string | undefined> => {
-        try {
-          const parsed = JSON.parse(await readFile(join(dir, "package.json"), "utf8")) as { version?: unknown };
-          return typeof parsed.version === "string" && parsed.version.trim().length > 0 ? parsed.version.trim() : undefined;
-        } catch {
-          return undefined;
-        }
-      };
-
-      let upgraded = false;
-      if (existsSync(join(targetDir, "package.json")) && resolveLibraryPackageEntry(targetDir) !== undefined) {
-        if (this.#environment.module(request.packageName) === undefined) {
-          await this.refresh();
-        }
-        if (hasRequiredOffering()) {
-          return {
-            adoptedPath,
-            version: (await readVersion(targetDir)) ?? request.version,
-            reused: true,
-            upgraded: false,
-          };
-        }
-        // Existing local copy lacks the required offering: check provenance fingerprint before upgrading.
-        let unmodified = false;
-        const provenancePath = join(targetDir, libraryProvenanceFile);
-        if (existsSync(provenancePath)) {
-          try {
-            const meta = JSON.parse(await readFile(provenancePath, "utf8")) as { fingerprint?: unknown };
-            if (typeof meta.fingerprint === "string" && meta.fingerprint.length > 0) {
-              const currentFingerprint = await computeDirectoryFingerprint(targetDir);
-              unmodified = currentFingerprint === meta.fingerprint;
-            }
-          } catch {
-            unmodified = false;
-          }
-        }
-        if (!unmodified && request.forceUpgrade !== true) {
-          throw new ProjectLibraryPackageConflictError(request.packageName, adoptedPath, request.requiredOffering);
-        }
-        upgraded = true;
-      }
-
-      const copied = await copyLibraryPackageIntoProject({
+    const run = (async (): Promise<AdoptPackComponentResult> => {
+      const copied = await copyPackComponentIntoProject({
         projectRoot: this.#root,
-        packageName: request.packageName,
-        version: request.version,
-        sourceDir: request.sourceDir,
+        packId: request.packId,
+        slug: request.slug,
+        sourcePath: request.sourcePath,
+        ...(request.sharedDir === undefined ? {} : { sharedDir: request.sharedDir }),
+        ...(request.overwrite === undefined ? {} : { overwrite: request.overwrite }),
       });
 
-      await this.refresh();
-      if (!hasRequiredOffering()) {
-        throw new Error(
-          `Adopted package ${request.packageName}@${request.version} does not publish offering "${request.requiredOffering}".`,
-        );
+      if (!copied.reused || this.#environment.module(packageName) === undefined) {
+        await this.refresh();
       }
-      return {
-        adoptedPath: copied.adoptedPath,
-        version: copied.version,
-        reused: false,
-        upgraded,
-      };
+      return copied;
     })().finally(() => {
-      this.#adoptions.delete(request.packageName);
+      this.#adoptions.delete(flightKey);
     });
 
-    this.#adoptions.set(request.packageName, run);
+    this.#adoptions.set(flightKey, run);
     return await run;
   }
 
@@ -528,7 +476,7 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
           this.#localRecords = scanned.localRecords;
           this.#packageDirectories = scanned.packageDirectories;
           this.#clientBundles = scanned.clientBundles;
-          if (this.#componentsWatcher === undefined && existsSync(join(this.#root, "components"))) {
+          if (this.#watchEnabled && this.#componentsWatcher === undefined && existsSync(join(this.#root, "components"))) {
             this.#watchComponentsDirectory();
           }
           const change: ProjectComponentChange = {
@@ -552,7 +500,7 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
     try {
       this.#rootWatcher = watch(this.#root, (_event, filename) => {
         if (this.#closed) return;
-        if (filename === "components") {
+        if (filename === null || filename === "components") {
           this.#watchComponentsDirectory();
           this.#scheduleRefresh();
         }
@@ -564,7 +512,7 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
   }
 
   #watchComponentsDirectory(): void {
-    if (this.#componentsWatcher !== undefined || this.#closed) return;
+    if (!this.#watchEnabled || this.#componentsWatcher !== undefined || this.#closed) return;
     const dir = join(this.#root, "components");
     if (!existsSync(dir)) return;
     try {
@@ -781,85 +729,151 @@ async function scanAndLoadComponents(options: {
   const componentsRoot = join(options.root, "components");
   const rootInfo = await stat(componentsRoot).catch(() => undefined);
 
-  // 1. Adopted Global Library packages under `<project>/components/library/<safePkg>/` (preserving `package.json` name).
-  const libraryRoot = join(componentsRoot, "library");
-  const libraryInfo = await stat(libraryRoot).catch(() => undefined);
-  if (libraryInfo !== undefined && libraryInfo.isDirectory()) {
-    const entries = (await readdir(libraryRoot, { withFileTypes: true }))
+  // 1. Adopted Pack components under `<project>/components/packs/<packId>/<slug>` -> `@<packId>/<slug>`.
+  const packsRoot = join(componentsRoot, "packs");
+  const packsInfo = await stat(packsRoot).catch(() => undefined);
+  if (packsInfo !== undefined && packsInfo.isDirectory()) {
+    const packDirs = (await readdir(packsRoot, { withFileTypes: true }))
       .sort((a, b) => a.name.localeCompare(b.name));
-    for (const entry of entries) {
-      if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name.startsWith("_")) continue;
-      const dirPath = join(libraryRoot, entry.name);
-      const relativePath = `components/library/${entry.name}`;
-      let packageName = entry.name;
-      try {
-        const dirReal = realpathSync(dirPath);
-        const pkgJsonPath = join(dirReal, "package.json");
-        if (!existsSync(pkgJsonPath)) {
-          diagnostics.push({
-            id: entry.name,
-            package: packageName,
-            path: relativePath,
-            message: `Adopted library component ${relativePath} is missing package.json.`,
-          });
-          continue;
-        }
-        const pkgJson = JSON.parse(await readFile(pkgJsonPath, "utf8")) as unknown;
-        if (pkgJson === null || typeof pkgJson !== "object" || Array.isArray(pkgJson)) {
-          throw new Error(`${relativePath}/package.json must be a JSON object.`);
-        }
-        const rawName = (pkgJson as Readonly<Record<string, unknown>>).name;
-        assertNpmPackageName(rawName, `${relativePath}/package.json name`);
-        packageName = rawName;
-        if (loadedPackageNames.has(packageName)) {
-          diagnostics.push({
-            id: entry.name,
-            package: packageName,
-            path: relativePath,
-            message: `Duplicate library component package ${packageName}.`,
-          });
-          continue;
-        }
-        const codeEntry = resolveLibraryPackageEntry(dirReal, pkgJson as Readonly<Record<string, unknown>>);
-        if (codeEntry === undefined) {
-          diagnostics.push({
-            id: entry.name,
-            package: packageName,
-            path: relativePath,
-            message: `Adopted library package ${packageName} has no loadable ./hypit entry.`,
-          });
-          continue;
-        }
-        const browserEntry = libraryBrowserEntryCandidates
-          .map(rel => resolveInsideDirectory(dirReal, rel))
-          .find((found): found is string => found !== undefined);
-        const { module, clientBundlePath } = await loadCachedOrCompile({
-          cacheSubpath: join("library", entry.name),
-          packageName,
-          sourcePath: dirReal,
-          isSingleFile: false,
-          entryFile: codeEntry,
-          ...(browserEntry === undefined ? {} : { browserEntryFile: browserEntry }),
-        });
-        loadedModules.push(module);
-        loadedPackageNames.add(packageName);
-        packageDirectories.set(packageName, dirReal);
-        if (clientBundlePath !== undefined) clientBundles.set(packageName, clientBundlePath);
-        localRecords.push({
-          id: entry.name,
-          package: packageName,
-          path: relativePath,
-          directory: dirReal,
-          sourceKind: "library",
-          ...(clientBundlePath === undefined ? {} : { clientBundlePath }),
-        });
-      } catch (error) {
+    for (const packEntry of packDirs) {
+      if (!packEntry.isDirectory() || packEntry.name.startsWith(".") || packEntry.name.startsWith("_")) continue;
+      const packId = packEntry.name;
+      const packDirPath = join(packsRoot, packId);
+      if (!isValidPackId(packId)) {
         diagnostics.push({
-          id: entry.name,
-          package: packageName,
-          path: relativePath,
-          message: error instanceof Error ? error.message : String(error),
+          id: packId,
+          package: `@${packId}`,
+          path: `components/packs/${packId}`,
+          message: `Invalid Pack directory name "${packId}" under components/packs/.`,
         });
+        continue;
+      }
+      const componentEntries = (await readdir(packDirPath, { withFileTypes: true }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of componentEntries) {
+        if (entry.name.startsWith(".") || entry.name.startsWith("_")) continue;
+        if (entry.isFile()) {
+          if (entry.name.endsWith(".d.ts")) continue;
+          const ext = extname(entry.name);
+          if (!(codeExtensions as readonly string[]).includes(ext)) continue;
+          const slug = basename(entry.name, ext);
+          const relativePath = `components/packs/${packId}/${entry.name}`;
+          if (!isValidPackComponentSlug(slug)) {
+            diagnostics.push({
+              id: `${packId}/${slug}`,
+              package: `@${packId}/${slug}`,
+              path: relativePath,
+              message: `Invalid Pack component filename ${entry.name}.`,
+            });
+            continue;
+          }
+          const packageName = packComponentPackageName(packId, slug);
+          if (loadedPackageNames.has(packageName)) {
+            diagnostics.push({
+              id: `${packId}/${slug}`,
+              package: packageName,
+              path: relativePath,
+              message: `Duplicate Pack component package ${packageName}.`,
+            });
+            continue;
+          }
+          try {
+            const entryFile = realpathSync(join(packDirPath, entry.name));
+            const dirReal = realpathSync(packDirPath);
+            const { module } = await loadCachedOrCompile({
+              cacheSubpath: join("packs", packId, slug),
+              packageName,
+              sourcePath: entryFile,
+              isSingleFile: true,
+              entryFile,
+            });
+            loadedModules.push(module);
+            loadedPackageNames.add(packageName);
+            packageDirectories.set(packageName, dirReal);
+            localRecords.push({
+              id: `${packId}/${slug}`,
+              package: packageName,
+              path: relativePath,
+              directory: dirReal,
+              sourceKind: "pack",
+            });
+          } catch (error) {
+            diagnostics.push({
+              id: `${packId}/${slug}`,
+              package: packageName,
+              path: relativePath,
+              message: error instanceof Error ? error.message : String(error),
+            });
+          }
+          continue;
+        }
+        if (entry.isDirectory()) {
+          const slug = entry.name;
+          const dirPath = join(packDirPath, slug);
+          const relativePath = `components/packs/${packId}/${slug}`;
+          if (!isValidPackComponentSlug(slug)) {
+            diagnostics.push({
+              id: `${packId}/${slug}`,
+              package: `@${packId}/${slug}`,
+              path: relativePath,
+              message: `Invalid Pack component directory ${slug}.`,
+            });
+            continue;
+          }
+          const packageName = packComponentPackageName(packId, slug);
+          if (loadedPackageNames.has(packageName)) {
+            diagnostics.push({
+              id: `${packId}/${slug}`,
+              package: packageName,
+              path: relativePath,
+              message: `Duplicate Pack component package ${packageName}.`,
+            });
+            continue;
+          }
+          try {
+            const dirReal = realpathSync(dirPath);
+            const codeEntry = resolvePackComponentEntry(dirReal);
+            if (codeEntry === undefined) {
+              diagnostics.push({
+                id: `${packId}/${slug}`,
+                package: packageName,
+                path: relativePath,
+                message: `Pack component ${packageName} (${relativePath}) has no loadable Hypit entry.`,
+              });
+              continue;
+            }
+            const browserEntry = packComponentBrowserEntryCandidates
+              .map(rel => resolveInsideDirectory(dirReal, rel))
+              .find((found): found is string => found !== undefined);
+            const { module, clientBundlePath } = await loadCachedOrCompile({
+              cacheSubpath: join("packs", packId, slug),
+              packageName,
+              sourcePath: dirReal,
+              isSingleFile: false,
+              entryFile: codeEntry,
+              ...(browserEntry === undefined ? {} : { browserEntryFile: browserEntry }),
+            });
+            loadedModules.push(module);
+            loadedPackageNames.add(packageName);
+            packageDirectories.set(packageName, dirReal);
+            if (clientBundlePath !== undefined) clientBundles.set(packageName, clientBundlePath);
+            localRecords.push({
+              id: `${packId}/${slug}`,
+              package: packageName,
+              path: relativePath,
+              directory: dirReal,
+              sourceKind: "pack",
+              ...(clientBundlePath === undefined ? {} : { clientBundlePath }),
+            });
+          } catch (error) {
+            diagnostics.push({
+              id: `${packId}/${slug}`,
+              package: packageName,
+              path: relativePath,
+              message: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
       }
     }
   }
@@ -892,7 +906,7 @@ async function scanAndLoadComponents(options: {
 
     for (const entry of entries) {
       if (entry.name.startsWith(".") || entry.name.startsWith("_")) continue;
-      if (entry.isDirectory() && entry.name === "library") continue;
+      if (entry.isDirectory() && entry.name === "packs") continue;
       if (entry.isFile()) {
         if (entry.name.endsWith(".d.ts")) continue;
         const ext = extname(entry.name);
@@ -1005,7 +1019,7 @@ async function scanAndLoadComponents(options: {
 
 export type NodeProjectComponentService = ProjectComponentService & {
   updateManifest(manifest: ProjectManifest): Promise<void>;
-  adoptLibraryPackage(request: AdoptLibraryPackageRequest): Promise<AdoptLibraryPackageResult>;
+  adoptPackComponent(request: AdoptPackComponentRequest): Promise<AdoptPackComponentResult>;
 };
 
 export async function openNodeProjectComponentService(

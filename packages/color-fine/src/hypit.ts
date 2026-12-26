@@ -1,6 +1,6 @@
 import type { NleAuthoringContribution, NleInspectorPresentationContribution } from "@hypit/nle/surface";
 import type { NleRenderContribution } from "@hypit/nle/delivery";
-import { definePack } from "@hypit/nle/sdk";
+import { definePackage } from "@hypit/nle/sdk";
 import type { HypitPackageModule } from "@hypit/project";
 import { assertColorFineAnimations, colorFineAnimatablePaths, describeColorFineParameters, neutralColorFineParameters } from "./parameters.js";
 import { renderColorFine } from "./render.js";
@@ -12,7 +12,7 @@ const packageName = "@hypit/color-fine";
 const duration = { ticks: "5", timeBase: { numerator: 1, denominator: 1 } };
 const gradeSymbol = { package: packageName, symbol: "grade" };
 
-const opticsPack = definePack({
+const opticsPack = definePackage({
   package: packageName,
   entries: [bloomEffect, halationEffect],
 });

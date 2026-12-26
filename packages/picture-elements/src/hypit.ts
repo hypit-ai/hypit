@@ -1,6 +1,6 @@
 import {
   defineComponent,
-  definePack,
+  definePackage,
   msg,
   p,
   type NleAnimatedPath,
@@ -524,7 +524,7 @@ const shape = defineComponent({
   },
 });
 
-export const hypitPackage = definePack({
+export const hypitPackage = definePackage({
   package: packageName,
   localization: pictureElementsLocalization,
   entries: [hypitLogoSticker, shape],

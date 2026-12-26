@@ -85,16 +85,6 @@ const bundleMeta = await esbuild({
           contents: 'export function build() { throw new Error("esbuild runs inside ApplicationHost, not the MCP client."); }',
           loader: "js",
         }));
-        // Inline default-catalog snapshot as a pure object literal so standalone hypit-mcp.mjs
-        // never performs an eager relative readFileSync("../../catalog/index.json") at import time
-        // and esbuild can tree-shake it cleanly.
-        build.onLoad({ filter: /packages[\\/]application[\\/]src[\\/]node[\\/]default-catalog\.ts$/ }, async () => {
-          const catalogJson = await readFile(join(repoRoot, "packages", "application", "catalog", "index.json"), "utf8");
-          return {
-            contents: `export const defaultGlobalLibraryCatalogSnapshot = ${catalogJson};`,
-            loader: "js",
-          };
-        });
       },
     },
   ],
@@ -280,6 +270,7 @@ for (const rel of [
   "src/cli",
   "src/application-endpoint.ts",
   "src/application-node.ts",
+  "src/content-grant-node.ts",
   "src/execution-hypihub.ts",
   "src/execution-node.ts",
   "src/hypihub-auth-node.ts",
@@ -300,7 +291,7 @@ for (const rel of [
   "packages/application/src/node/adopt-execution.ts",
   "packages/application/src/node/project-inspect.ts",
   "packages/application/src/node/server.ts",
-  "packages/media/src/asset/service/library.ts",
+  "packages/media/src/asset/service/service.ts",
   "packages/nle/src/session/operations.ts",
   "packages/nle/src/session/operations",
   "packages/nle/SVML.md",
@@ -484,7 +475,7 @@ try {
     { name: "project_list", arguments: {} },
     { name: "project_inspect", arguments: { target: projectDir } },
     { name: "asset_inspect", arguments: { project: projectDir } },
-    { name: "library_list", arguments: {} },
+    { name: "pack_list", arguments: {} },
     { name: "component_inspect", arguments: { project: projectDir } },
     { name: "component_read", arguments: { project: projectDir, path: "components/demo.ts" } },
     { name: "nle_inspect", arguments: { project: projectDir } },

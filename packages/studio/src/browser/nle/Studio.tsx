@@ -13,13 +13,15 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExtern
 import { getActiveLocale, subscribeActiveLocale } from "../shared/i18n.js";
 import { Notice } from "../shared/Notice.js";
 import {
-  globalLibraryAssetMediaUrl,
-  resolveLibraryText,
+  packAssetMediaUrl,
+  packCardKey,
+  resolvePackText,
   useNleClient,
-  type StudioGlobalLibraryAssetCard,
+  type StudioPackAssetCard,
+  type StudioPackCard,
 } from "./api.js";
 import { CanvasControls } from "./CanvasControls.js";
-import { findAdoptedLibraryAsset, type StudioCatalogActivation } from "./catalogDrag.js";
+import { findAdoptedPackAsset, type StudioCatalogActivation } from "./catalogDrag.js";
 import { InspectorDraftContext } from "./draft-context.js";
 import { ExportVideo } from "./ExportVideo.js";
 import { nleT, useNleT } from "./i18n.js";
@@ -204,9 +206,10 @@ export function Studio({
   type SourcePreviewRequest =
     | { readonly kind: "project-media"; readonly id: string; readonly autoplay?: boolean | undefined; readonly token: number }
     | {
-        readonly kind: "library-asset";
+        readonly kind: "pack-asset";
+        readonly packId: string;
         readonly cardId: string;
-        readonly assetId: string;
+        readonly assetRelPath: string;
         readonly mediaKind: "audio" | "video" | "image";
         readonly title: string;
         readonly resource: string;
@@ -289,7 +292,9 @@ export function Studio({
         requestToken: sourcePreview.token,
       };
     }
-    const adopted = session === undefined ? undefined : findAdoptedLibraryAsset(session.media.entries, sourcePreview.assetId);
+    const adopted = session === undefined
+      ? undefined
+      : findAdoptedPackAsset(session.media.entries, sourcePreview.packId, sourcePreview.assetRelPath);
     if (adopted !== undefined && adopted.state === "available") {
       return {
         kind: "project-media",
@@ -299,9 +304,10 @@ export function Studio({
       };
     }
     return {
-      kind: "library-asset",
+      kind: "pack-asset",
+      packId: sourcePreview.packId,
       cardId: sourcePreview.cardId,
-      assetId: sourcePreview.assetId,
+      assetRelPath: sourcePreview.assetRelPath,
       mediaKind: sourcePreview.mediaKind,
       title: sourcePreview.title,
       resource: sourcePreview.resource,
@@ -639,13 +645,13 @@ export function Studio({
       token: sourceTokenRef.current,
     });
   };
-  const previewLibraryAsset = (card: StudioGlobalLibraryAssetCard) => {
+  const previewPackAsset = (card: StudioPackAssetCard) => {
     if (card.assetKind !== "audio" && card.assetKind !== "video" && card.assetKind !== "image") return;
     stopPlayback();
     monitorIntentRef.current += 1;
     sourceTokenRef.current += 1;
     setDrawerSide("none");
-    const adopted = findAdoptedLibraryAsset(sessionRef.current?.media.entries ?? [], card.asset);
+    const adopted = findAdoptedPackAsset(sessionRef.current?.media.entries ?? [], card.packId, card.asset);
     if (adopted !== undefined && adopted.state === "available") {
       setSourcePreview({
         kind: "project-media",
@@ -655,33 +661,35 @@ export function Studio({
       });
       return;
     }
-    const assetEntry = catalogCtrl.globalLibrary?.assets?.[card.asset];
-    const title = resolveLibraryText(card.title, locale) || assetEntry?.name || card.asset;
+    const pack = catalogCtrl.packs?.packs.find(entry => entry.id === card.packId);
+    const assetEntry = pack?.assets?.find(entry => entry.relPath === card.asset);
+    const title = resolvePackText(card.title, locale) || assetEntry?.name || card.asset;
     setSourcePreview({
-      kind: "library-asset",
+      kind: "pack-asset",
+      packId: card.packId,
       cardId: card.id,
-      assetId: card.asset,
+      assetRelPath: card.asset,
       mediaKind: card.assetKind,
       title,
-      resource: globalLibraryAssetMediaUrl(card.asset),
+      resource: packAssetMediaUrl(card.packId, card.asset),
       ...(card.durationSeconds === undefined ? {} : { durationSeconds: card.durationSeconds }),
       ...(assetEntry?.mediaType === undefined ? {} : { mediaType: assetEntry.mediaType }),
       autoplay: card.assetKind === "audio",
       token: sourceTokenRef.current,
     });
   };
-  const downloadGlobalCardWithGuard = (cardId: string, onDownloaded?: () => void) => {
+  const downloadPackCardWithGuard = (card: StudioPackCard, onDownloaded?: () => void) => {
     if (onDownloaded === undefined) {
-      catalogCtrl.downloadGlobalCard(cardId);
+      catalogCtrl.downloadPackCard(card);
       return;
     }
     const capturedIntent = monitorIntentRef.current;
-    catalogCtrl.downloadGlobalCard(cardId, () => {
+    catalogCtrl.downloadPackCard(card, () => {
       if (monitorIntentRef.current === capturedIntent) onDownloaded();
     });
   };
   const activePreviewMediaId = source?.kind === "project-media" ? source.entry.id : undefined;
-  const activePreviewCardId = source?.kind === "library-asset" ? source.cardId : undefined;
+  const activePreviewCardKey = source?.kind === "pack-asset" ? packCardKey(source.packId, source.cardId) : undefined;
   const selectTimeline = (ids: readonly string[]) => { showProgramme(); sync.select(ids); };
   const isTimelineFileTarget = (target: EventTarget | null) =>
     target instanceof Element && timelineRoot.current?.contains(target) === true && target.closest(".nle-timeline-scroll") !== null;
@@ -785,13 +793,13 @@ export function Studio({
                         catalog={session.catalog}
                         editRate={scene.editRate}
                         media={session.media}
-                        globalLibrary={catalogCtrl.globalLibrary}
+                        packs={catalogCtrl.packs}
                         ensuringKey={catalogCtrl.ensuringKey}
                         usedMedia={session.project.usedMedia}
                         disabled={false}
                         folderDrop={catalogCtrl.assetDrag.drag?.folder}
                         activePreviewMediaId={activePreviewMediaId}
-                        activePreviewCardId={activePreviewCardId}
+                        activePreviewCardKey={activePreviewCardKey}
                         processSignals={{
                           audio: inspectorCtrl.selection.length > 0 && catalogCtrl.processTargets("audio", inspectorCtrl.selection, ["item"]).length === inspectorCtrl.selection.length,
                           picture: inspectorCtrl.selection.length > 0 && catalogCtrl.processTargets("picture", inspectorCtrl.selection, ["item"]).length === inspectorCtrl.selection.length,
@@ -807,11 +815,11 @@ export function Studio({
                         onPlaceMedia={catalogCtrl.addProjectMedia}
                         onApplyLutAsset={entry => catalogCtrl.applyLutAsset(entry, undefined, inspectorCtrl.selection.length === 0 ? activeIsolatedStack?.id : undefined)}
                         onActivate={catalogCtrl.activateCatalogEntry}
-                        onEnsureGlobalComponent={catalogCtrl.prepareAndActivateGlobalCard}
-                        onEnsureGlobalAsset={catalogCtrl.ensureAndPlaceGlobalAsset}
-                        onDownloadGlobalCard={downloadGlobalCardWithGuard}
+                        onEnsurePackComponent={catalogCtrl.prepareAndActivatePackCard}
+                        onEnsurePackAsset={catalogCtrl.ensureAndPlacePackAsset}
+                        onDownloadPackCard={downloadPackCardWithGuard}
                         onPreviewMedia={previewAsset}
-                        onPreviewLibraryAsset={previewLibraryAsset}
+                        onPreviewPackAsset={previewPackAsset}
                         onOpenMediaFolder={showProgramme}
                         onBeginMediaDrag={(event, entry, onClick) => catalogCtrl.assetDrag.start(event, { kind: "media", entry }, onClick)}
                         onBeginPresetDrag={(event, entry, onClick) => catalogCtrl.assetDrag.start(event, { kind: "catalog", entry }, onClick ?? (() => catalogCtrl.activateCatalogEntry(entry)))}

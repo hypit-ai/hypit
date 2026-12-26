@@ -1,5 +1,4 @@
 import { componentCommand } from "../../cli/component.js";
-import { libraryCommand } from "../../cli/library.js";
 import { resolveExistingProject, resolveRegisteredProject } from "../nle-helpers.js";
 import { s } from "../schema.js";
 import {
@@ -7,63 +6,10 @@ import {
   DESTRUCTIVE_LOCAL,
   DESTRUCTIVE_LOCAL_IDEMPOTENT,
   READ_LOCAL,
-  READ_OPEN,
-  WRITE_OPEN_IDEMPOTENT,
   type ActionDefinition,
 } from "../types.js";
 
 export const componentActions: readonly ActionDefinition[] = [
-  defineAction({
-    id: "library.list",
-    mcpName: "library_list",
-    title: "Browse Official Global Library",
-    description:
-      "List official Global Library component packages, curated preset cards, and stock assets from cdn.hypit.ai/library/v1.",
-    domain: "component",
-    tier: "core",
-    annotations: READ_OPEN,
-    cli: { group: "library", action: "list" },
-    inputSchema: s.object({
-      kind: s.enum(["all", "components", "assets"], "Catalog slice to return (default all)."),
-      refresh: s.boolean("Force refresh of Global Library catalog from CDN."),
-    }),
-    async execute(ctx, input) {
-      const host = await ctx.connectHost();
-      return await libraryCommand(host, "list", undefined, {
-        ...(typeof input.kind === "string" ? { kind: input.kind } : {}),
-        refresh: input.refresh === true,
-      }, ctx.signal);
-    },
-  }),
-
-  defineAction({
-    id: "library.install",
-    mcpName: "library_install",
-    title: "Adopt Official Library Card, Package, or Asset",
-    description:
-      "Idempotently adopt an official package into <project>/components/library/, stock asset into <project>/assets/library/, or curated preset card (package + companion assets together).",
-    domain: "component",
-    tier: "core",
-    annotations: WRITE_OPEN_IDEMPOTENT,
-    cli: { group: "library", action: "install", positional: "target" },
-    inputSchema: s.object({
-      project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
-      target: s.id("Package name (e.g. @hypit/text-fine), card ID (with mode=card), or asset ID (with mode=asset)."),
-      mode: s.enum(["package", "card", "asset"], "Adoption mode (default package)."),
-      version: s.string({ minLength: 1, description: "Optional explicit package version when mode=package." }),
-    }, { required: ["target"] }),
-    async execute(ctx, input) {
-      const host = await ctx.connectHost();
-      const mode = (input.mode as "package" | "card" | "asset" | undefined) ?? "package";
-      return await libraryCommand(host, "install", String(input.target), {
-        ...(typeof input.project === "string" ? { project: input.project } : {}),
-        ...(typeof input.version === "string" ? { version: input.version } : {}),
-        card: mode === "card",
-        asset: mode === "asset",
-      }, ctx.signal);
-    },
-  }),
-
   defineAction({
     id: "component.inspect",
     mcpName: "component_inspect",

@@ -508,7 +508,7 @@ export type SdkTransitionSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
 };
 
 export type HypitSdkDescriptor = {
-  readonly hypitSdkKind: "component" | "process" | "transition" | "reconstruction" | "pack";
+  readonly hypitSdkKind: "component" | "process" | "transition" | "reconstruction" | "package";
   readonly toHypitPackage: (packageName: string) => HypitPackageModule;
 };
 
@@ -1268,16 +1268,16 @@ export function definePictureReconstruction(spec: {
   };
 }
 
-export function definePack(spec: {
+export function definePackage(spec: {
   readonly package: string;
   readonly localization?: HypitPackageLocalization;
   readonly entries: readonly HypitSdkDescriptor[];
 }): HypitPackageModule;
-export function definePack(spec: {
+export function definePackage(spec: {
   readonly localization?: HypitPackageLocalization;
   readonly entries: readonly HypitSdkDescriptor[];
 }): HypitSdkDescriptor;
-export function definePack(spec: {
+export function definePackage(spec: {
   readonly package?: string;
   readonly localization?: HypitPackageLocalization;
   readonly entries: readonly HypitSdkDescriptor[];
@@ -1288,7 +1288,7 @@ export function definePack(spec: {
     return build(spec.package);
   }
   return {
-    hypitSdkKind: "pack",
+    hypitSdkKind: "package",
     toHypitPackage: build,
   };
 }

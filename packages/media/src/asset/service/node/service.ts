@@ -21,8 +21,8 @@ import {
 } from "../../index.js";
 import {
   ProjectAssetService,
-  type AdoptLibraryProjectAssetRequest,
-  type AdoptLibraryProjectAssetResult,
+  type AdoptPackProjectAssetRequest,
+  type AdoptPackProjectAssetResult,
   type AdoptProjectStreamRequest,
   type AdoptProjectStreamResult,
   type ProjectAssetCatalog,
@@ -186,9 +186,24 @@ function classifyAdoptionInput(input: {
   );
 }
 
-function safeLibraryAssetId(id: string): string {
-  const cleaned = id.trim().replaceAll(/[^A-Za-z0-9._-]+/gu, "_").replaceAll(/^\.+|\.+$/gu, "");
-  return cleaned.length > 0 ? cleaned : "asset";
+function assertPackIdSegment(packId: string): string {
+  const cleaned = packId.trim();
+  if (!/^[a-z0-9][a-z0-9-]{0,63}(?:\.[a-z0-9][a-z0-9-]{0,63})?$/u.test(cleaned)) {
+    throw new Error(`Invalid Pack id "${packId}".`);
+  }
+  return cleaned;
+}
+
+function normalizePackAssetRelPath(relPath: string): string {
+  const normalized = relPath.trim().replaceAll("\\", "/").replace(/^\/+/u, "");
+  const segments = normalized.split("/");
+  if (
+    normalized.length === 0
+    || segments.some(seg => seg.length === 0 || seg === "." || seg === ".." || seg.startsWith("."))
+  ) {
+    throw new Error(`Invalid Pack asset relative path "${relPath}".`);
+  }
+  return segments.join("/");
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -588,43 +603,45 @@ export class NodeProjectAssetService extends ProjectAssetService {
   }
 
   /**
-   * Idempotently adopt a Global Library asset as a bare file under `<project>/assets/library/<safeId>/<filename>`.
+   * Idempotently adopt a Pack asset as a bare file under `<project>/assets/packs/<packId>/<relPath>`.
    */
-  override adoptLibraryAsset(
-    request: AdoptLibraryProjectAssetRequest,
+  override adoptPackAsset(
+    request: AdoptPackProjectAssetRequest,
     context: MediaAdoptionContext = {},
-  ): Promise<AdoptLibraryProjectAssetResult> {
+  ): Promise<AdoptPackProjectAssetResult> {
     return this.serializeWrite(async () => {
       context.signal?.throwIfAborted();
       const source = resolve(request.sourcePath);
       const sourceInfo = await stat(source).catch(() => undefined);
       if (sourceInfo?.isFile() !== true) {
-        throw new Error(`Project Library Asset adoption source ${source} is not a readable file.`);
+        throw new Error(`Pack asset adoption source ${source} is not a readable file.`);
       }
-      const safeId = safeLibraryAssetId(request.id);
+      const packId = assertPackIdSegment(request.packId);
+      const relPath = normalizePackAssetRelPath(request.relPath);
+      const fileName = relPath.split("/").at(-1)!;
       const classified = classifyAdoptionInput({
-        sourceName: request.sourceName,
+        sourceName: fileName,
         ...(request.mediaType === undefined ? {} : { mediaType: request.mediaType }),
       });
-      const safeFile = safeReadableFileName(
-        classified.sourceName,
-        classified.category === "production" ? classified.extension : undefined,
-      );
-      const targetPath = `${this.#directoryName}/library/${safeId}/${safeFile}`;
+      const targetPath = `${this.#directoryName}/packs/${packId}/${relPath}`;
       const reference: ProjectAssetReference = { path: targetPath };
-      const destination = inside(this.#directory, resolve(this.#root, targetPath), `Library Asset ${targetPath}`);
+      const destination = inside(this.#directory, resolve(this.#root, targetPath), `Pack Asset ${targetPath}`);
 
       if (await exists(destination)) {
-        const currentCatalog = await this.refresh();
-        const existing = currentCatalog.entries.find(
-          item => item.reference.path === targetPath && item.state === "available",
-        );
-        if (existing !== undefined) {
-          return {
-            reference: existing.reference,
-            reused: true,
-            catalog: currentCatalog,
-          };
+        if (request.overwrite === true) {
+          await rm(destination, { force: true });
+        } else {
+          const currentCatalog = await this.refresh();
+          const existing = currentCatalog.entries.find(
+            item => item.reference.path === targetPath && item.state === "available",
+          );
+          if (existing !== undefined) {
+            return {
+              reference: existing.reference,
+              reused: true,
+              catalog: currentCatalog,
+            };
+          }
         }
       }
 
