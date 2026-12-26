@@ -1,7 +1,7 @@
-import { VIDEO_CST_WGSL_HELPERS } from "@hypit/media";
 import { PICTURE_GAUSSIAN_BLUR } from "./gpu-compositor.js";
 import { rgbCorrectionWgsl } from "./rgb-correction-wgsl.js";
 import {
+  VIDEO_CST_WGSL_HELPERS,
   WGSL_OUTPUT_FINISH_HELPERS,
   WGSL_SRGB_COLOR_HELPERS,
   WGSL_VIDEO_UV_HELPERS,
@@ -544,9 +544,7 @@ struct ImageNorm16Uniforms {
 }
 `;
 
-export const wgslOutputFinishLib = WGSL_OUTPUT_FINISH_HELPERS;
-
-export const wgslRgbaPackSource = `${wgslFullscreenVertex}${wgslOutputFinishLib}
+export const wgslRgbaPackSource = `${wgslFullscreenVertex}${WGSL_OUTPUT_FINISH_HELPERS}
 struct PackUniforms {
   bgRgba: vec4<f32>,
   params: vec4<f32>,
@@ -578,10 +576,10 @@ struct PackUniforms {
 
 /**
  * Single authoritative Sink B Compute Buffer Pack kernel.
- * Shares `wgslOutputFinishLib` verbatim and writes tightly-packed little-endian `rgba` (8-bit, 4 B/px)
+ * Shares `WGSL_OUTPUT_FINISH_HELPERS` verbatim and writes tightly-packed little-endian `rgba` (8-bit, 4 B/px)
  * or `rgba64le` (16-bit, 8 B/px) straight into a storage buffer with zero row-stride padding.
  */
-export const wgslPackBufferComputeSource = `${wgslOutputFinishLib}
+export const wgslPackBufferComputeSource = `${WGSL_OUTPUT_FINISH_HELPERS}
 struct PackBufferUniforms {
   bgRgba: vec4<f32>,
   params: vec4<f32>,
@@ -657,7 +655,7 @@ struct CsConvertUniforms {
 }
 `;
 
-export const wgslBlendSource = `${wgslFullscreenVertex}
+export const wgslBlendSource = `${wgslFullscreenVertex}${WGSL_SRGB_COLOR_HELPERS}
 struct BlendUniforms {
   params: vec4<f32>,
 };
@@ -737,12 +735,12 @@ fn blendSoftLightHdr(b: vec3<f32>, s: vec3<f32>, unclamped: bool) -> vec3<f32> {
     return vec4<f32>(select(clamp(r.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(r.rgb, vec3<f32>(0.0)), unclamped), clamp(r.a, 0.0, 1.0));
   }
   if (mode == 17) {
-    let m = clamp(dot(src.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    let m = clamp(hypitRec709Luma(src.rgb), 0.0, 1.0);
     let r = dst * m;
     return vec4<f32>(select(clamp(r.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(r.rgb, vec3<f32>(0.0)), unclamped), clamp(r.a, 0.0, 1.0));
   }
   if (mode == 18) {
-    let m = clamp(dot(src.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    let m = clamp(hypitRec709Luma(src.rgb), 0.0, 1.0);
     let r = dst * (1.0 - m);
     return vec4<f32>(select(clamp(r.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(r.rgb, vec3<f32>(0.0)), unclamped), clamp(r.a, 0.0, 1.0));
   }
@@ -784,7 +782,7 @@ fn blendSoftLightHdr(b: vec3<f32>, s: vec3<f32>, unclamped: bool) -> vec3<f32> {
 }
 `;
 
-export const wgslAlphaMixSource = `${wgslFullscreenVertex}
+export const wgslAlphaMixSource = `${wgslFullscreenVertex}${WGSL_SRGB_COLOR_HELPERS}
 struct MatteUniforms {
   params: vec4<f32>,
 };
@@ -800,7 +798,7 @@ struct MatteUniforms {
   var m = matte.a;
   if (u.params.x > 0.5) {
     let rgb = select(vec3<f32>(0.0), matte.rgb / max(matte.a, 1e-6), matte.a > 1e-6);
-    m = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * matte.a;
+    m = hypitRec709Luma(rgb) * matte.a;
   }
   m = clamp(m * u.params.z, 0.0, 1.0);
   if (u.params.y > 0.5) { m = 1.0 - m; }
@@ -812,7 +810,7 @@ struct MatteUniforms {
 }
 `;
 
-export const wgslGaussianBlurSource = `${wgslFullscreenVertex}
+export const wgslGaussianBlurSource = `${wgslFullscreenVertex}${WGSL_SRGB_COLOR_HELPERS}
 struct BlurUniforms {
   dirAndSize: vec4<f32>,
   params: vec4<f32>,
@@ -826,7 +824,7 @@ fn sampleScalarChannel(uv: vec2<f32>, isLuma: bool) -> f32 {
   let px = textureSampleLevel(u_src, samp, uv, 0.0);
   if (isLuma) {
     let rgb = select(vec3<f32>(0.0), px.rgb / max(px.a, 1e-6), px.a > 1e-6);
-    return dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * px.a;
+    return hypitRec709Luma(rgb) * px.a;
   }
   return px.a;
 }

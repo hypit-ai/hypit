@@ -1,6 +1,6 @@
 import type { PictureGraphNode } from '@hypit/picture-program';
 import { compilationGraphChanges } from './graph-changes.js';
-import { pictureInputs } from './picture.js';
+import { pictureInputs, pictureNodeOccurrence } from './picture.js';
 import type { CompilationGraph } from './types.js';
 export type CachedPictureSubgraph = {
   readonly root: string;
@@ -33,11 +33,7 @@ export class NlePictureSamplingCache {
         values.add(id);
         parents.set(input, values);
       }
-      const occ = node.kind === 'use'
-        ? node.occurrence
-        : (node.kind === 'shader' || node.kind === 'canvas')
-          ? node.sourceOccurrence
-          : undefined;
+      const occ = pictureNodeOccurrence(node);
       if (occ !== undefined) {
         const values = uses.get(occ) ?? new Set();
         values.add(id);
@@ -86,11 +82,7 @@ export class NlePictureSamplingCache {
             if (values?.size === 0)
               index.parents.delete(input);
           }
-        const oldOcc = old?.kind === 'use'
-          ? old.occurrence
-          : (old?.kind === 'shader' || old?.kind === 'canvas')
-            ? old.sourceOccurrence
-            : undefined;
+        const oldOcc = pictureNodeOccurrence(old);
         if (oldOcc !== undefined) {
           const values = index.uses.get(oldOcc);
           values?.delete(id);
@@ -103,11 +95,7 @@ export class NlePictureSamplingCache {
             values.add(id);
             index.parents.set(input, values);
           }
-        const nextOcc = node?.kind === 'use'
-          ? node.occurrence
-          : (node?.kind === 'shader' || node?.kind === 'canvas')
-            ? node.sourceOccurrence
-            : undefined;
+        const nextOcc = pictureNodeOccurrence(node);
         if (nextOcc !== undefined) {
           const values = index.uses.get(nextOcc) ?? new Set();
           values.add(id);

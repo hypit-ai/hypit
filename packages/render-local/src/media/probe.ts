@@ -404,15 +404,6 @@ export function createMediaInspectionCollector(
   };
 }
 
-export function parseMediaInspection(value: unknown): MediaInspection {
-  const root = object(value);
-  if (root === undefined) throw new Error("ffprobe output must be an object");
-  const collector = createMediaInspectionCollector(root, { timingSource: "decoded-frames" });
-  const frames = Array.isArray(root.frames) ? root.frames : [];
-  for (const frame of frames) collector.observe(frame);
-  return collector.finish();
-}
-
 /** Parse only exact integer timing declared by the container index. It never observes decoded frames. */
 export function parseMediaContainerIndex(
   value: unknown,

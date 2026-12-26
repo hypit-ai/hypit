@@ -196,7 +196,7 @@ export const mediaMatteProcess = defineProcess({
   },
   render: ({ props, pictures, animated }) => {
     if (!pictures.matte.bound) {
-      return { rgbTransfer: {} };
+      return { passthrough: true };
     }
     return {
       ...(animated.any ? { controls: ["time"] } : {}),

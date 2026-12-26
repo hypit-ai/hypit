@@ -10,11 +10,6 @@ export * from "./rgb-transfer.js";
 export * from "./wgsl-common.js";
 export * from "./animation.js";
 export * from "./scene-3d.js";
-
-export { PictureCompilation } from "./picture-program.js";
-
-export { PictureProgramMaterializer } from "./program.js";
-
 export * from "./picture-space.js";
 export { isIdentityMat4, mat4Identity, mat4Multiply, projectPicture, rectContains, type Mat4 } from "./space-math.js";
 export * from "./wgsl-params.js";

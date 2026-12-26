@@ -1,19 +1,21 @@
 import {
+  exactTemporalRational,
   parseExactRationalWire,
+  rationalToNumber,
   type ExactRationalWire,
+  type ExactTemporalValue,
   type Rational,
 } from "@hypit/temporal/algebra";
 import type { PictureBuiltinEvaluatorId } from "../gpu-compositor.js";
 import type { PictureRect } from "../picture-space.js";
 import {
-  sampleFadeLumaRow,
-  sampleToneCurveRow,
-  sampleWheelCurveRow,
-  type PictureRgbCorrection,
-  type PictureRgbCurveName,
+  evaluateParametricRgbTransfer,
+  type PictureRgbTransferAnimatedStages,
+  type PictureRgbTransferStaticCorrection,
 } from "../rgb-transfer.js";
 import {
   buildCameraViewProj,
+  composeRigModel4x4,
   composeSurfaceModel4x4,
   createScene3dRigEvaluator,
   evalScene3dXform,
@@ -118,19 +120,54 @@ type Space3dData = {
   readonly surfaces?: readonly Scene3dSurfaceSpec[];
 };
 
+type SpatialEasingKind = "linear" | "ease-in" | "ease-out" | "ease-in-out";
+
+type SpatialEdgeWipeData = {
+  readonly control?: string;
+  readonly controlDuration: ExactTemporalValue;
+  readonly direction: "right" | "left" | "down" | "up";
+  readonly from: number;
+  readonly to: number;
+  readonly easing: SpatialEasingKind;
+};
+
+type SpatialPerspectivePose = {
+  readonly offset: readonly [number, number];
+  readonly z: number;
+  readonly rotateX: number;
+  readonly rotateY: number;
+  readonly rotateZ: number;
+  readonly scale: number;
+};
+
+type SpatialPerspectiveFlightData = {
+  readonly control?: string;
+  readonly controlDuration: ExactTemporalValue;
+  readonly perspective: number;
+  readonly origin: readonly [number, number];
+  readonly easing: SpatialEasingKind;
+  readonly from: SpatialPerspectivePose;
+  readonly to: SpatialPerspectivePose;
+};
+
+function evalQuadEase(t: number, kind: SpatialEasingKind): number {
+  if (kind === "ease-in") return t * t;
+  if (kind === "ease-out") return 1 - (1 - t) * (1 - t);
+  if (kind === "ease-in-out") return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+  return t;
+}
+
+function evalCubicEase(t: number, kind: SpatialEasingKind): number {
+  if (kind === "ease-in") return t * t * t;
+  if (kind === "ease-out") return 1 - Math.pow(1 - t, 3);
+  if (kind === "ease-in-out") return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  return t;
+}
+
 type RgbTransferParamsData = {
   readonly base: Readonly<Record<string, number>>;
-  readonly animated: {
-    readonly linear?: boolean;
-    readonly correction?: boolean;
-    readonly detail?: boolean;
-    readonly lutAmount?: boolean;
-  };
-  readonly staticCorrection?: {
-    readonly curves?: Readonly<Partial<Record<PictureRgbCurveName, readonly number[]>>>;
-    readonly baseLumaOffsets?: readonly number[];
-    readonly ranges?: PictureRgbCorrection["ranges"];
-  };
+  readonly animated: PictureRgbTransferAnimatedStages;
+  readonly staticCorrection?: PictureRgbTransferStaticCorrection;
 };
 
 function makeFrameReader(context: BuiltinEvaluatorContext, frame: SampleInstant): Scene3dParamReader {
@@ -344,100 +381,67 @@ export function createBuiltinEvaluator(
       };
     }
 
+    case "spatial-edge-wipe": {
+      const data = rawData as SpatialEdgeWipeData;
+      const control = data.control ?? "control";
+      const durationSec = rationalToNumber(exactTemporalRational(data.controlDuration));
+      const sideIdx = data.direction === "up" ? 0 : data.direction === "down" ? 2 : data.direction === "left" ? 3 : 1;
+      return (frame: SampleInstant) => {
+        const rawProgress = durationSec > 0
+          ? Math.min(1, Math.max(0, rationalToNumber(context.controlTimeRat(control, frame)) / durationSec))
+          : 1;
+        const p = evalQuadEase(rawProgress, data.easing);
+        const hidden = Math.max(0, Math.min(1, (100 - (data.from + (data.to - data.from) * p)) / 100));
+        const edges: [number, number, number, number] = [0, 0, 0, 0];
+        edges[sideIdx] = hidden;
+        return { clipInset: edges };
+      };
+    }
+
+    case "spatial-perspective-flight": {
+      const data = rawData as SpatialPerspectiveFlightData;
+      const control = data.control ?? "control";
+      const durationSec = rationalToNumber(exactTemporalRational(data.controlDuration));
+      const invPersp = -1 / Math.max(1, data.perspective);
+      return (frame: SampleInstant) => {
+        const rawProgress = durationSec > 0
+          ? Math.min(1, Math.max(0, rationalToNumber(context.controlTimeRat(control, frame)) / durationSec))
+          : 1;
+        const t = evalCubicEase(rawProgress, data.easing);
+        const mix = (a: number, b: number) => a + (b - a) * t;
+        const x = mix(data.from.offset[0], data.to.offset[0]);
+        const y = mix(data.from.offset[1], data.to.offset[1]);
+        const z = mix(data.from.z, data.to.z);
+        const rx = mix(data.from.rotateX, data.to.rotateX);
+        const ry = mix(data.from.rotateY, data.to.rotateY);
+        const rz = mix(data.from.rotateZ, data.to.rotateZ);
+        const s = mix(data.from.scale, data.to.scale) / 100;
+        const ox = context.reference.width * (data.origin[0] / 100);
+        const oy = context.reference.height * (data.origin[1] / 100);
+        const translateAndProject: Mat4 = [
+          1, 0, 0, 0,
+          0, 1, 0, 0,
+          ox * invPersp, oy * invPersp, 1, invPersp,
+          ox, oy, 0, 1,
+        ];
+        const model = composeRigModel4x4({
+          x, y, z, scaleX: s, scaleY: s, scaleZ: s,
+          rotationX: rx, rotationY: ry, rotationZ: rz,
+          anchorX: ox, anchorY: oy,
+        });
+        return { transform: mat4Multiply(translateAndProject, model) };
+      };
+    }
+
     case "rgb-transfer-params": {
       const data = rawData as RgbTransferParamsData;
       const b = data.base;
-      const anim = data.animated;
-      return (frame: SampleInstant) => {
-        const val = (k: string, lo: number, hi: number): number =>
-          Math.max(lo, Math.min(hi, context.param<number>(k, frame, b[k] ?? 0)));
-        const out: Record<string, unknown> = {};
-        if (anim.linear) {
-          const exposure = val("exposure", -4, 4);
-          const contrast = val("contrast", -1, 1);
-          const temperature = val("temperature", -1, 1);
-          const tint = val("tint", -1, 1);
-          const saturation = val("saturation", -1, 1);
-          const rolloff = val("rolloff", 0, 1);
-          if (exposure === 0 && contrast === 0 && temperature === 0 && tint === 0 && saturation === 0 && rolloff === 0) {
-            out.linear = undefined;
-          } else {
-            const red = Math.pow(2, temperature / 2);
-            const green = Math.pow(2, -tint / 2);
-            const blue = Math.pow(2, -temperature / 2);
-            const gain = Math.pow(2, exposure) / (0.2126 * red + 0.7152 * green + 0.0722 * blue);
-            out.linear = {
-              gains: [red * gain, green * gain, blue * gain],
-              contrast: Math.pow(2, contrast),
-              pivot: 0.18,
-              saturation: 1 + saturation,
-              ...(rolloff === 0 ? {} : { highlightRolloff: rolloff }),
-            };
-          }
-        }
-        if (anim.correction) {
-          const highlights = val("highlights", -1, 1);
-          const shadows = val("shadows", -1, 1);
-          const whites = val("whites", -1, 1);
-          const blacks = val("blacks", -1, 1);
-          const fade = val("fade", 0, 1);
-          const vibrance = val("vibrance", -1, 1);
-          const wheelAmount = val("wheels.amount", 0, 1);
-          const curves: Partial<Record<PictureRgbCurveName, readonly number[]>> = {
-            ...(data.staticCorrection?.curves ?? {}),
-          };
-          const toneRow = sampleToneCurveRow(highlights, shadows, whites, blacks);
-          if (toneRow !== undefined) curves.tone = toneRow;
-          const lumaRow = sampleFadeLumaRow(fade, data.staticCorrection?.baseLumaOffsets);
-          if (lumaRow !== undefined) curves.luma = lumaRow;
-          const wheelL = sampleWheelCurveRow(
-            wheelAmount,
-            val("wheels.global.lightness", -0.25, 0.25),
-            val("wheels.shadows.lightness", -0.25, 0.25),
-            val("wheels.midtones.lightness", -0.25, 0.25),
-            val("wheels.highlights.lightness", -0.25, 0.25),
-          );
-          if (wheelL !== undefined) curves.wheelL = wheelL;
-          const wheelA = sampleWheelCurveRow(
-            wheelAmount,
-            val("wheels.global.a", -0.1, 0.1),
-            val("wheels.shadows.a", -0.1, 0.1),
-            val("wheels.midtones.a", -0.1, 0.1),
-            val("wheels.highlights.a", -0.1, 0.1),
-          );
-          if (wheelA !== undefined) curves.wheelA = wheelA;
-          const wheelB = sampleWheelCurveRow(
-            wheelAmount,
-            val("wheels.global.b", -0.1, 0.1),
-            val("wheels.shadows.b", -0.1, 0.1),
-            val("wheels.midtones.b", -0.1, 0.1),
-            val("wheels.highlights.b", -0.1, 0.1),
-          );
-          if (wheelB !== undefined) curves.wheelB = wheelB;
-          const ranges = data.staticCorrection?.ranges;
-          const hasRanges = ranges !== undefined && ranges.length > 0;
-          out.correction = (Object.keys(curves).length === 0 && vibrance === 0 && !hasRanges)
-            ? undefined
-            : {
-                curves,
-                ...(vibrance === 0 ? {} : { vibrance }),
-                ...(hasRanges ? { ranges } : {}),
-              };
-        }
-        if (anim.detail) {
-          const sharpen = val("sharpen", 0, 1);
-          const clarity = val("clarity", -1, 1);
-          const vignette = val("vignette", -1, 1);
-          const grain = val("grain", 0, 1);
-          out.detail = (sharpen || clarity || vignette || grain)
-            ? { sharpen, clarity, vignette, ...(grain === 0 ? {} : { grain }) }
-            : undefined;
-        }
-        if (anim.lutAmount) {
-          out.lutAmount = val("lut.amount", 0, 1);
-        }
-        return out;
-      };
+      const stages = data.animated;
+      return (frame: SampleInstant) => evaluateParametricRgbTransfer(
+        (k, lo, hi) => Math.max(lo, Math.min(hi, context.param<number>(k, frame, b[k] ?? 0))),
+        data.staticCorrection,
+        stages,
+      );
     }
   }
 }

@@ -3,10 +3,9 @@ import {
   parseAdtsStream,
   readOpfsFileBytes,
   type PictureWorkerExportResult,
-  type PictureWorkerRpcMessage,
 } from "@hypit/picture-program";
 import type { PictureClientDownloadPlan, PictureClientDownloadSegment } from "@hypit/picture-program/video";
-import { terminatePictureWorkerGracefully } from "../render-worker-host.js";
+import { createPictureWorkerRpcClient } from "../picture-worker-rpc.js";
 
 export type LocalSaveWritableLike = {
   write(data: Uint8Array | { readonly type: "write"; readonly position: number; readonly data: Uint8Array }): Promise<void>;
@@ -67,76 +66,23 @@ function spawnLocalPictureWorker(
   selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[],
   signal?: AbortSignal,
 ): Promise<LocalWorkerSlot> {
-  const worker = new Worker(workerUrl, { type: "module" });
-  let nextRpcId = 1;
-  let disposed = false;
-  const pending = new Map<number, { readonly resolve: (v: unknown) => void; readonly reject: (e: unknown) => void }>();
-
-  const dispose = (immediate = false) => {
-    if (disposed) return;
-    disposed = true;
-    const err = new DOMException("Local download worker disposed.", "AbortError");
-    for (const p of pending.values()) p.reject(err);
-    pending.clear();
-    terminatePictureWorkerGracefully(worker, nextRpcId++, immediate);
-  };
-
-  worker.addEventListener("message", (event: MessageEvent<PictureWorkerRpcMessage>) => {
-    const data = event.data;
-    if (!data || typeof data !== "object" || data.kind === "device-state") return;
-    const entry = pending.get(data.id);
-    if (entry === undefined) return;
-    pending.delete(data.id);
-    if (data.kind === "error") {
-      const err = data.name === "AbortError"
-        ? new DOMException(data.message || "Download worker aborted.", "AbortError")
-        : new Error(data.message || "Download worker failed.");
-      if (data.name && err.name !== data.name) {
-        try { (err as { name: string }).name = data.name; } catch { /* ignore */ }
-      }
-      if (data.code) (err as { code?: string }).code = data.code;
-      entry.reject(err);
-    } else {
-      entry.resolve(data.value);
-    }
+  const rpc = createPictureWorkerRpcClient({
+    workerUrl,
+    label: "Local download worker",
+    onError() {
+      rpc.dispose("Local download worker crashed.", true);
+    },
   });
-
-  worker.addEventListener("error", (event) => {
-    const err = new Error(event.message || "Local download worker crashed.");
-    for (const p of pending.values()) p.reject(err);
-    pending.clear();
-    dispose(true);
-  });
-
-  const call = <T>(kind: string, payload: Record<string, unknown>, callSignal?: AbortSignal): Promise<T> => {
-    if (disposed) return Promise.reject(new DOMException("Local download worker disposed.", "AbortError"));
-    callSignal?.throwIfAborted();
-    const id = nextRpcId++;
-    return new Promise<T>((resolve, reject) => {
-      const onAbort = () => {
-        if (!disposed) {
-          try { worker.postMessage({ id: nextRpcId++, kind: "cancel", targetId: id }); } catch { /* ignore */ }
-        }
-      };
-      pending.set(id, {
-        resolve: (value) => {
-          callSignal?.removeEventListener("abort", onAbort);
-          resolve(value as T);
-        },
-        reject: (err) => {
-          callSignal?.removeEventListener("abort", onAbort);
-          reject(err);
-        },
-      });
-      callSignal?.addEventListener("abort", onAbort, { once: true });
-      worker.postMessage({ id, kind, ...payload });
-    });
-  };
+  const call = <T>(kind: string, payload: Record<string, unknown>, callSignal?: AbortSignal): Promise<T> =>
+    rpc.call<T>(kind, payload, { signal: callSignal });
+  const dispose = () => rpc.dispose("Local download worker disposed.");
 
   return (async (): Promise<LocalWorkerSlot> => {
     try {
       await call("init", { state, baseUrl, mode: "headless" }, signal);
-      await call("prepare", { selection }, signal);
+      if (selection.length > 0) {
+        await call("prepare", { selection }, signal);
+      }
       await call("ensureGpuReady", {}, signal);
       return { call, dispose };
     } catch (error) {
@@ -179,7 +125,6 @@ export async function executeClientLocalDownload(input: {
   const { plan, fileHandle, filename, onProgress, signal } = input;
   signal?.throwIfAborted();
 
-  const fps = plan.frameRate.numerator / plan.frameRate.denominator;
   let completedFrames = 0;
   const reportVisual = (deltaFrames: number) => {
     completedFrames = Math.min(plan.totalFrames, completedFrames + deltaFrames);
@@ -222,7 +167,7 @@ export async function executeClientLocalDownload(input: {
 
   let workerSlot: LocalWorkerSlot | undefined;
   const allWorkerSelections = plan.segments
-    .filter(seg => seg.kind !== "host-mp4")
+    .filter(seg => seg.kind === "gpu-render")
     .map(seg => ({ startFrame: seg.startFrame, endFrameExclusive: seg.endFrameExclusive }));
 
   const ensureWorker = async (): Promise<LocalWorkerSlot> => {
@@ -286,6 +231,7 @@ export async function executeClientLocalDownload(input: {
       // OPFS entry evicted locally -> transparently fall back to local GPU render if stage is mounted.
       if (plan.stagePath !== undefined) {
         const slot = await ensureWorker();
+        await slot.call("prepare", { selection: [{ startFrame: seg.startFrame, endFrameExclusive: seg.endFrameExclusive }] }, signal);
         return [await renderSpanOnWorker(slot, seg.startFrame, seg.endFrameExclusive)];
       }
       throw new Error(`Local OPFS cache segment ${seg.opfsKey} is no longer available.`);

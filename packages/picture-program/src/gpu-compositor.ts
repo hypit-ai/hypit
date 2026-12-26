@@ -17,7 +17,12 @@ import {
   type PictureSpatialState,
 } from "./picture-space.js";
 import type { PictureFrameRate, PictureTemporalSemantics, PictureWorkingSpace } from "./types.js";
-import type { PictureLinearRgbTransfer, PictureDetail, PictureRgbCorrection } from "./rgb-transfer.js";
+import type {
+  PictureLinearRgbTransfer,
+  PictureDetail,
+  PictureRgbCorrection,
+  PictureRgbTransferAnimatedStages,
+} from "./rgb-transfer.js";
 import {
   validateWgslComputePass,
   validateWgslFragmentPass,
@@ -305,6 +310,8 @@ export const PICTURE_BUILTIN_EVALUATORS = [
   "nle-stack-transform",
   "nle-world-transform",
   "nle-space-3d",
+  "spatial-edge-wipe",
+  "spatial-perspective-flight",
   "rgb-transfer-params",
 ] as const;
 
@@ -366,8 +373,6 @@ export type PictureShaderTemporalInput = {
 
 /** Maximum passes permitted in a single `PictureShaderProgram` (Windows WDDM 2s TDR guardrail). */
 export const PICTURE_SHADER_MAX_PASSES = 16;
-
-export type PictureShaderPassKind = "fragment" | "compute";
 
 export type PictureShaderFeedbackBuffer = {
   /** Pass ID whose rendered output updates this persistent feedback buffer for the next frame. */
@@ -967,6 +972,7 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly transfer: number;
       readonly builtinEvaluator?: PictureBuiltinEvaluatorId;
       readonly evaluate?: number;
+      readonly animatedStages?: PictureRgbTransferAnimatedStages;
       readonly data?: unknown;
       readonly controls?: Readonly<Record<string, number>>;
       readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;

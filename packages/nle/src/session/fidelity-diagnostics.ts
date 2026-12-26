@@ -44,8 +44,8 @@ function hasAnimatedTracks(
   if (animations === undefined) return false;
   for (const track of Object.values(animations)) {
     if (track === null || typeof track !== "object") continue;
-    const candidate = track as { readonly keyframes?: readonly unknown[]; readonly project3d?: unknown; readonly ref?: string };
-    if (candidate.project3d !== undefined) return true;
+    const candidate = track as { readonly keyframes?: readonly unknown[]; readonly projectSpace?: unknown; readonly ref?: string };
+    if (candidate.projectSpace !== undefined) return true;
     if (Array.isArray(candidate.keyframes) && candidate.keyframes.length >= 2) return true;
     if (typeof candidate.ref === "string" && valueChannelsById !== undefined) {
       const ch = valueChannelsById.get(candidate.ref);
@@ -64,9 +64,7 @@ function resolveReconstructionKind(
   capabilities: NleOperatorCapabilitiesRegistry | undefined,
 ): "nearest" | "frame-blend" | "optical-flow" | undefined {
   if (item.reconstruction === undefined) return "nearest";
-  const declared = capabilities?.reconstructionKind(item.reconstruction.using);
-  if (declared !== undefined) return declared;
-  return item.reconstruction.using.symbol === "nearest" ? "nearest" : undefined;
+  return capabilities?.reconstructionKind(item.reconstruction.using);
 }
 
 function isNearestReconstruction(
@@ -85,7 +83,7 @@ function hasAnimatedProcesses(
     if (!process.enabled) continue;
     const resolved = resolveNleProcess(project, process);
     if (hasAnimatedTracks(resolved.animations as Readonly<Record<string, unknown>> | undefined, valueChannelsById)) return true;
-    if (process.mask?.kind === "path" && hasAnimatedTracks(process.mask.animations as Readonly<Record<string, unknown>> | undefined, valueChannelsById)) {
+    if (process.mask !== undefined && hasAnimatedTracks(process.mask.animations as Readonly<Record<string, unknown>> | undefined, valueChannelsById)) {
       return true;
     }
     if (process.activeRange !== undefined) return true;
@@ -103,25 +101,44 @@ function numericTrackValues(
   const candidate = track as {
     readonly keyframes?: readonly { readonly value?: unknown }[];
     readonly ref?: string;
-    readonly scale?: number;
-    readonly offset?: number;
+    readonly component?: "x" | "y" | "z";
+    readonly scale?: number | readonly number[];
+    readonly offset?: number | readonly number[];
+    readonly min?: number;
+    readonly max?: number;
   };
   let keyframes = candidate.keyframes;
   let scale = 1;
   let offset = 0;
+  let componentIdx: number | undefined;
+  let minBound: number | undefined;
+  let maxBound: number | undefined;
   if ((!Array.isArray(keyframes) || keyframes.length === 0) && typeof candidate.ref === "string") {
     const channel = valueChannelsById.get(candidate.ref);
     if (channel !== undefined) {
       keyframes = channel.track.keyframes as readonly { readonly value?: unknown }[];
-      if (typeof candidate.scale === "number" && Number.isFinite(candidate.scale)) scale = candidate.scale;
-      if (typeof candidate.offset === "number" && Number.isFinite(candidate.offset)) offset = candidate.offset;
+      if (candidate.component !== undefined) {
+        componentIdx = candidate.component === "x" ? 0 : candidate.component === "y" ? 1 : 2;
+      }
+      const rawScale = Array.isArray(candidate.scale) ? candidate.scale[componentIdx ?? 0] : candidate.scale;
+      const rawOffset = Array.isArray(candidate.offset) ? candidate.offset[componentIdx ?? 0] : candidate.offset;
+      if (typeof rawScale === "number" && Number.isFinite(rawScale)) scale = rawScale;
+      if (typeof rawOffset === "number" && Number.isFinite(rawOffset)) offset = rawOffset;
+      if (typeof candidate.min === "number" && Number.isFinite(candidate.min)) minBound = candidate.min;
+      if (typeof candidate.max === "number" && Number.isFinite(candidate.max)) maxBound = candidate.max;
     }
   }
   if (!Array.isArray(keyframes) || keyframes.length === 0) return undefined;
   const values: number[] = [];
   for (const kf of keyframes) {
-    if (typeof kf?.value === "number" && Number.isFinite(kf.value)) {
-      values.push(kf.value * scale + offset);
+    const raw = componentIdx !== undefined && Array.isArray(kf?.value)
+      ? kf.value[componentIdx]
+      : kf?.value;
+    if (typeof raw === "number" && Number.isFinite(raw)) {
+      let v = raw * scale + offset;
+      if (minBound !== undefined && v < minBound) v = minBound;
+      if (maxBound !== undefined && v > maxBound) v = maxBound;
+      values.push(v);
     }
   }
   return values.length > 0 ? values : undefined;

@@ -119,7 +119,8 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): Optimize
     const node = working[id];
     if (node === undefined) return false;
     blendVisiting.add(id);
-    let found = node.kind === "box" && (retainedNodes?.has(id) === true || (node.blendMode !== undefined && node.blendMode !== "normal"));
+    let found = (node.kind === "box" && (retainedNodes?.has(id) === true || (node.blendMode !== undefined && node.blendMode !== "normal")))
+      || (node.kind === "space-3d" && node.surfaces.some(s => s.blendMode !== undefined && s.blendMode !== "normal"));
     if (!found) {
       for (const cid of compositorChildIds(node)) {
         if (hasBackdropBlendInSubtree(cid)) { found = true; break; }
@@ -656,7 +657,10 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): Optimize
   let hasCanvasLeaf = false;
   let hasColorSpaceConvert = false;
   for (const node of Object.values(liveNodes)) {
-    if (node.kind === "box" && node.blendMode !== undefined && node.blendMode !== "normal") usesBackdropBlend = true;
+    if (
+      (node.kind === "box" && node.blendMode !== undefined && node.blendMode !== "normal")
+      || (node.kind === "space-3d" && node.surfaces.some(s => s.blendMode !== undefined && s.blendMode !== "normal"))
+    ) usesBackdropBlend = true;
     if (node.kind === "canvas-leaf") hasCanvasLeaf = true;
     if (
       node.kind === "color-space-convert"

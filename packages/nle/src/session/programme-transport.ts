@@ -1,3 +1,4 @@
+import { evenDimension } from "@hypit/media";
 import type { NlePictureExtent } from "../index.js";
 
 /** Audio is queued ahead of the playhead in bounded intervals on the edit grid. */
@@ -62,13 +63,12 @@ export function previewCanvasDimensions(
   source: { readonly width: number; readonly height: number },
   tier: NleStudioPreviewTier = "full",
 ): { readonly width: number; readonly height: number } {
-  const even = (value: number) => Math.max(2, Math.floor(value / 2) * 2);
-  const maxWidth = even(source.width);
-  const maxHeight = even(source.height);
+  const maxWidth = evenDimension(source.width, { rounding: "floor" });
+  const maxHeight = evenDimension(source.height, { rounding: "floor" });
   const boundedScale = Math.min(1, Math.max(0, nleStudioPreviewTierScale[tier]));
   return {
-    width: Math.min(maxWidth, even(source.width * boundedScale)),
-    height: Math.min(maxHeight, even(source.height * boundedScale)),
+    width: Math.min(maxWidth, evenDimension(source.width * boundedScale, { rounding: "floor" })),
+    height: Math.min(maxHeight, evenDimension(source.height * boundedScale, { rounding: "floor" })),
   };
 }
 

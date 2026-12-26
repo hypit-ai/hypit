@@ -456,13 +456,16 @@ export function createScene3dRigEvaluator(
   reader: Scene3dParamReader,
 ): (rigId: string) => Mat4 | null {
   const cache: Record<string, Mat4 | null> = Object.create(null) as Record<string, Mat4 | null>;
+  const visiting = new Set<string>();
   const evalRig = (rigId: string): Mat4 | null => {
     if (rigId in cache) return cache[rigId] ?? null;
+    if (visiting.has(rigId)) return null;
     const items = rigs?.[rigId];
     if (!items || items.length === 0) {
       cache[rigId] = null;
       return null;
     }
+    visiting.add(rigId);
     const tComp = getCompTimeRat();
     let active: Scene3dRigItemSpec | null = null;
     for (let i = 0; i < items.length; i++) {
@@ -473,6 +476,7 @@ export function createScene3dRigEvaluator(
       }
     }
     if (!active) {
+      visiting.delete(rigId);
       cache[rigId] = null;
       return null;
     }
@@ -481,6 +485,7 @@ export function createScene3dRigEvaluator(
       const pm = evalRig(active.parent);
       if (pm) local = mat4Multiply(pm, local);
     }
+    visiting.delete(rigId);
     cache[rigId] = local;
     return local;
   };
@@ -665,7 +670,7 @@ export function evaluatePointProjection3dWith(
       defaultPersp: proj.defaultPersp,
       defaultFov: proj.defaultFov,
       defaultNear: proj.defaultNear,
-      defaultFar: 1e6,
+      defaultFar: proj.defaultFar,
     },
     evalRig,
     reader,

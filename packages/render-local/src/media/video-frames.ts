@@ -336,7 +336,8 @@ export async function probeLocalH264PassthroughStream(input: {
       profileKey: `${codec}:${profile}:${level}:${pixFmt}:${width}x${height}:${extradataHash}:${colorPrimaries || "unknown"}:${colorTransfer || "unknown"}:${colorSpace || "unknown"}:${colorRange || "unknown"}`,
       timeBaseKey,
     };
-  } catch {
+  } catch (error) {
+    if (input.signal?.aborted) throw error;
     return undefined;
   }
 }

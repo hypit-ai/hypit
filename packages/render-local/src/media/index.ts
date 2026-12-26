@@ -6,8 +6,10 @@ export * from "./derived.js";
 export * from "./source-previews.js";
 export * from "./proxies.js";
 export {
+  build10BitPreserveCodecArgs,
   buildFfmpegColorimetrySpec,
   ensureLocalCstCubeFile,
+  ffmpegScaleMatrix,
   localPictureDecodeFilters,
   localPictureDecoderInputArgs,
   localPicturePreserve10BitFilters,
@@ -18,4 +20,6 @@ export {
   type LocalPictureDecodeOptions,
 } from "./picture-decode.js";
 export { pcmSampleIndex } from "./pcm-clock.js";
-export { parseMediaContainerIndex, parseMediaInspection } from "./probe.js";
+export { parseMediaContainerIndex } from "./probe.js";
+export { runBoundedMediaProcess, runMediaProcessLines } from "./process.js";
+export { mediaProcessEnv } from "./process-env.js";

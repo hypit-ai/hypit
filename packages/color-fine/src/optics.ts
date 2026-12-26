@@ -255,10 +255,13 @@ export const bloomEffect = defineProcess({
   },
   capabilities: {
     color: {
-      amplifiesSuperWhite: ctx =>
-        (ctx.numericValues("intensity") ?? [0.6]).some(v => v > 0.01)
-        && (ctx.numericValues("radius") ?? [36]).some(v => v > 0)
-        && (ctx.numericValues("threshold") ?? [1.0]).some(v => v < 1.0),
+      amplifiesSuperWhite: ctx => {
+        if (!(ctx.numericValues("intensity") ?? [0.6]).some(v => v > 0.01)) return false;
+        if (!(ctx.numericValues("radius") ?? [36]).some(v => v > 0)) return false;
+        const minThreshold = Math.min(...(ctx.numericValues("threshold") ?? [1.0]));
+        const maxKnee = Math.max(...(ctx.numericValues("knee") ?? [0.35]));
+        return minThreshold - maxKnee < 1.0;
+      },
     },
   },
   render: ({ props, animated }) => {
@@ -322,7 +325,7 @@ export const halationEffect = defineProcess({
       amplifiesSuperWhite: ctx =>
         (ctx.numericValues("intensity") ?? [0.7]).some(v => v > 0.01)
         && (ctx.numericValues("radius") ?? [28]).some(v => v > 0)
-        && (ctx.numericValues("threshold") ?? [0.95]).some(v => v < 1.0),
+        && Math.min(...(ctx.numericValues("threshold") ?? [0.95])) - 0.25 < 1.0,
     },
   },
   render: ({ props, animated }) => {

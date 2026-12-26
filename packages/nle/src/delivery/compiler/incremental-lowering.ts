@@ -114,7 +114,7 @@ export class NleIncrementalLowering {
   units = new Map<string, NleLoweringUnit>();
   readonly #locations = new Map<string, Location>();
   readonly #dependents = new Map<string, Set<string>>();
-  readonly #transitionParameterRecords = new Set<string>();
+  readonly #fullRecompileParameterRecords = new Set<string>();
   readonly #graphs = new Map<string, CompilationGraph>();
   readonly #parents = new Map<string, { graph: string; node: string }[]>();
 
@@ -123,17 +123,26 @@ export class NleIncrementalLowering {
     if (previous !== undefined) {
       this.#locations = previous.#locations;
       this.#dependents = previous.#dependents;
-      this.#transitionParameterRecords = previous.#transitionParameterRecords;
+      this.#fullRecompileParameterRecords = previous.#fullRecompileParameterRecords;
       this.#parents = previous.#parents;
       this.#graphs = new Map(previous.#graphs);
       for (const [id, value] of replacements ?? []) this.#graphs.set(id, value);
       return;
     }
+    const markFullRecompileParamRefs = (refs: readonly string[] | undefined) => {
+      for (const reference of refs ?? []) {
+        const index = snapshot.parameterRecords?.findIndex(value => value.id === reference) ?? -1;
+        if (index >= 0) this.#fullRecompileParameterRecords.add(JSON.stringify(["parameterRecords", String(index)]));
+      }
+    };
     snapshot.compositions.forEach((composition, c) => {
       const walkLayers = (layers: readonly NlePictureLayer[], prefix: NleProjectPath, inSpace3d: boolean) => {
         layers.forEach((layer, idx) => {
           const layerPath = [...prefix, String(idx)];
           if (isNlePictureStack(layer)) {
+            if (layer.isolate) {
+              for (const process of layer.processes ?? []) markFullRecompileParamRefs(process.parameterRefs);
+            }
             walkLayers(layer.tracks, [...layerPath, "tracks"], inSpace3d);
           } else if (isNlePictureSpace(layer)) {
             walkLayers(layer.tracks, [...layerPath, "tracks"], true);
@@ -152,9 +161,12 @@ export class NleIncrementalLowering {
       };
       walkLayers(composition.picture.tracks, ["compositions", String(c), "picture", "tracks"], false);
       for (const transition of composition.picture.transitions) {
-        for (const reference of transition.parameterRefs ?? []) {
-          const index = snapshot.parameterRecords?.findIndex(value => value.id === reference) ?? -1;
-          if (index >= 0) this.#transitionParameterRecords.add(JSON.stringify(["parameterRecords", String(index)]));
+        markFullRecompileParamRefs(transition.parameterRefs);
+      }
+      for (const signalTrack of composition.picture.signals ?? []) {
+        for (const item of signalTrack.items) {
+          if (item.source === "component") markFullRecompileParamRefs(item.parameterRefs);
+          for (const process of item.picture.processes ?? []) markFullRecompileParamRefs(process.parameterRefs);
         }
       }
     });
@@ -206,9 +218,9 @@ export class NleIncrementalLowering {
       const before = at(this.snapshot, path), after = at(next, path);
       if (same(before, after)) continue;
       // Audio-only edits never affect Picture compilation.
-      if (path.length === 7 && path[0] === "compositions" && path[2] === "audio" && path[5] === "items") continue;
+      if (path.length >= 4 && path[0] === "compositions" && path[2] === "audio") continue;
       const key = JSON.stringify(path);
-      if (this.#transitionParameterRecords.has(key)) return undefined;
+      if (this.#fullRecompileParameterRecords.has(key)) return undefined;
       if (path[0] === "compositions" && path[2] === "picture" && (path[3] === "signals" || path[3] === "rigs")) return undefined;
       const dependents = this.#dependents.get(key);
       const isPictureTrackItemPath = path.length >= 7

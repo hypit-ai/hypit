@@ -3,7 +3,6 @@ import type {
   PictureNodeOverride,
   PictureWorkerDeviceStateEvent,
   PictureWorkerPresentOptions,
-  PictureWorkerRpcMessage,
 } from "@hypit/picture-program";
 import type {
   NleStudioPictureTransform,
@@ -20,17 +19,12 @@ import type {
 import {
   acquireBackgroundPrerenderPause,
   getActiveStudioRenderClientId,
-  terminatePictureWorkerGracefully,
 } from "../render-worker-host.js";
+import { createPictureWorkerRpcClient } from "../picture-worker-rpc.js";
 
 type FrameRequest = Extract<ParentToProgrammeMessage, { readonly kind: "programme-seek" | "programme-play" }>;
 type OverrideRequest = Extract<ParentToProgrammeMessage, { readonly kind: "programme-override" }>;
 type UpdateRequest = Extract<ParentToProgrammeMessage, { readonly kind: "programme-update" }>;
-
-type PendingRpc = {
-  readonly resolve: (value: unknown) => void;
-  readonly reject: (reason: unknown) => void;
-};
 
 export type ProgrammeWorkerHost = {
   readonly isConnected: boolean;
@@ -60,13 +54,10 @@ export function createProgrammeWorkerHost(input: {
   input.container.replaceChildren(canvas);
 
   const offscreen = canvas.transferControlToOffscreen();
-  const worker = new Worker(input.workerUrl, { type: "module" });
 
   let disposed = false;
   let initialized = false;
   let initFailure: string | undefined;
-  let nextRpcId = 1;
-  const pendingRpc = new Map<number, PendingRpc>();
   const initController = new AbortController();
 
   let generation = input.initialGeneration;
@@ -118,47 +109,33 @@ export function createProgrammeWorkerHost(input: {
     input.onMessage(message);
   };
 
+  const rpc = createPictureWorkerRpcClient({
+    workerUrl: input.workerUrl,
+    label: "Programme Worker",
+    onDeviceState(detail) {
+      handleDeviceState(detail);
+    },
+    onError(err) {
+      if (!disposed) {
+        report({
+          kind: "programme-device-state",
+          generation,
+          state: "failed",
+          silent: false,
+          gpuBusy: true,
+          message: err.message,
+        });
+      }
+    },
+  });
+
   function callWorker<T>(
     kind: string,
     payload: Record<string, unknown>,
     signal?: AbortSignal,
     transfer?: Transferable[],
   ): Promise<T> {
-    if (disposed) {
-      return Promise.reject(new DOMException("Programme Worker disposed.", "AbortError"));
-    }
-    if (signal?.aborted) {
-      return Promise.reject(signal.reason ?? new DOMException("Aborted.", "AbortError"));
-    }
-    const id = nextRpcId++;
-    return new Promise<T>((resolve, reject) => {
-      const onAbort = () => {
-        if (!disposed) {
-          try {
-            worker.postMessage({ id: nextRpcId++, kind: "cancel", targetId: id });
-          } catch { /* ignore */ }
-        }
-      };
-      const wrappedResolve = (value: unknown) => {
-        signal?.removeEventListener("abort", onAbort);
-        resolve(value as T);
-      };
-      const wrappedReject = (reason: unknown) => {
-        signal?.removeEventListener("abort", onAbort);
-        reject(reason);
-      };
-      pendingRpc.set(id, { resolve: wrappedResolve, reject: wrappedReject });
-      signal?.addEventListener("abort", onAbort, { once: true });
-      try {
-        const message = { id, kind, ...payload };
-        if (transfer && transfer.length > 0) worker.postMessage(message, transfer);
-        else worker.postMessage(message);
-      } catch (error) {
-        pendingRpc.delete(id);
-        signal?.removeEventListener("abort", onAbort);
-        reject(error);
-      }
-    });
+    return rpc.call<T>(kind, payload, { signal, transfer });
   }
 
   function applyPresentation(presentation: NleStudioProgrammePresentation, generationChanged: boolean): void {
@@ -253,47 +230,6 @@ export function createProgrammeWorkerHost(input: {
       });
     }
   }
-
-  worker.addEventListener("message", (event: MessageEvent<PictureWorkerRpcMessage>) => {
-    const msg = event.data;
-    if (!msg || typeof msg !== "object") return;
-    if (msg.kind === "device-state") {
-      handleDeviceState(msg.detail);
-      return;
-    }
-    const entry = pendingRpc.get(msg.id);
-    if (!entry) return;
-    pendingRpc.delete(msg.id);
-    if (msg.kind === "error") {
-      let err: Error;
-      if (msg.name === "AbortError") {
-        err = new DOMException(msg.message || "Programme Worker aborted.", "AbortError");
-      } else {
-        err = new Error(msg.message || "Programme Worker request failed.");
-        if (msg.name) err.name = msg.name;
-      }
-      if (msg.code) (err as Error & { code?: string }).code = msg.code;
-      entry.reject(err);
-    } else {
-      entry.resolve(msg.value);
-    }
-  });
-
-  worker.addEventListener("error", (event: ErrorEvent) => {
-    const err = new Error(event.message || "Programme Worker terminated unexpectedly.");
-    for (const entry of pendingRpc.values()) entry.reject(err);
-    pendingRpc.clear();
-    if (!disposed) {
-      report({
-        kind: "programme-device-state",
-        generation,
-        state: "failed",
-        silent: false,
-        gpuBusy: true,
-        message: err.message,
-      });
-    }
-  });
 
   function overridesFor(
     transforms: readonly NleStudioPictureTransform[] | undefined,
@@ -818,10 +754,7 @@ export function createProgrammeWorkerHost(input: {
         cancelAnimationFrame(overrideRaf);
         overrideRaf = undefined;
       }
-      const abortErr = new DOMException("Programme Worker disposed.", "AbortError");
-      for (const entry of pendingRpc.values()) entry.reject(abortErr);
-      pendingRpc.clear();
-      terminatePictureWorkerGracefully(worker, nextRpcId++);
+      rpc.dispose("Programme Worker disposed.");
       canvas.remove();
     },
   };

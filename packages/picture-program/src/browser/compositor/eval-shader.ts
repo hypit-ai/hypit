@@ -433,7 +433,7 @@ export async function evalShaderNode(
           let surf: CompositorSurface | null = null;
           if (nbrInst !== null && isNodeActive(childId, activeDiscreteFrame(nbrInst))) {
             surf = await withSuspendedSubframeInvariantCache(() =>
-              acquireInputSurfaceOrHandoff(childId, qWork, surfaceFormatFor(childId), density, nbrInst, true, false),
+              acquireInputSurfaceOrHandoff(childId, qWork, surfaceFormatFor(childId), evalDensity, nbrInst, true, false),
             );
             ownedBuffers.add(surf);
           }
@@ -458,7 +458,7 @@ export async function evalShaderNode(
             }
             let depthSurf = resolvedDepthBySpaceId.get(space3dId) ?? null;
             if (depthSurf === null) {
-              const dKey = registeredDepthKeys.get(space3dId) ?? depthNodeKey(space3dId, stepInst, density);
+              const dKey = registeredDepthKeys.get(space3dId) ?? depthNodeKey(space3dId, stepInst, evalDensity);
               let rawDepth = requestedDepthNodes.get(dKey) ?? null;
               if (registeredDepthKeys.delete(space3dId)) {
                 requestedDepthNodes.delete(dKey);
@@ -467,7 +467,7 @@ export async function evalShaderNode(
                 const s3dNode = compNodes[space3dId];
                 if (s3dNode && s3dNode.kind === "space-3d" && isNodeActive(space3dId, activeDiscreteFrame(stepInst))) {
                   const s3dEv = evalDynamic(space3dId, s3dNode, stepInst) as Space3dEvaluation | null;
-                  const s3dFull = quantizeRegion(s3dNode.reference, density);
+                  const s3dFull = quantizeRegion(s3dNode.reference, evalDensity);
                   const discardedColor = await renderSpace3dNode({
                     gpu,
                     nodeId: space3dId,
@@ -475,7 +475,7 @@ export async function evalShaderNode(
                     ev: s3dEv,
                     qFull: s3dFull,
                     nodeFmt: surfaceFormatFor(space3dId),
-                    density,
+                    density: evalDensity,
                     instant: stepInst,
                     bspCache: space3dBspCache,
                     evalChildSurface: (cid, texDensity, ci) => evalToSurface(cid, texDensity, null, ci, false, true),
@@ -677,7 +677,7 @@ export async function evalShaderNode(
           gpu.customBuiltinsU[4] = node.reference.x; gpu.customBuiltinsU[5] = node.reference.y;
           gpu.customBuiltinsU[6] = node.reference.width; gpu.customBuiltinsU[7] = node.reference.height;
           gpu.customBuiltinsU[8] = passW; gpu.customBuiltinsU[9] = passH;
-          gpu.customBuiltinsU[10] = density * passScale;
+          gpu.customBuiltinsU[10] = evalDensity * passScale;
           gpu.customBuiltinsU[11] = inputIds.length === 0 ? sourceTimeSec : tSec;
           gpu.customBuiltinsU[12] = pf;
           gpu.customBuiltinsU[13] = sourceTimeSec;
@@ -877,7 +877,7 @@ export async function evalShaderNode(
   }
 
   const feedbackSpec = node.feedback!;
-  const targetPf = Math.max(0, Math.min(maxProgFrame, Math.round(effInst.progFrame)));
+  const targetPf = activeDiscreteFrame(effInst);
   const clipOriginPf = resolveSpanOriginProgFrame(state.document.spans[nodeId], targetPf);
   const prerollFrames = shaderFeedbackPrerollFrames(feedbackSpec, state.frameRate);
   const fbOverrideSig = getSubtreeOverrideSig(nodeId);
@@ -924,6 +924,9 @@ export async function evalShaderNode(
       }
       return resultSurf;
     });
+  } catch (err) {
+    shaderFeedback.markDirty(nodeId);
+    throw err;
   } finally {
     shaderFeedback.finishNodeStep(nodeId);
   }

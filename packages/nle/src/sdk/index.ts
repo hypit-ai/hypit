@@ -1,4 +1,5 @@
 export { msg, type LocalizedLabel, type LocalizedMessageRef, type LocalizedText } from "@hypit/project";
+export { rational } from "@hypit/temporal/algebra";
 export {
   PICTURE_GAUSSIAN_BLUR,
   gaussianBlurDownsampleScale,

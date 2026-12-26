@@ -1,4 +1,5 @@
 import { wgslFullscreenVertex } from "./webgpu-shaders.js";
+import { WGSL_SRGB_COLOR_HELPERS } from "./wgsl-common.js";
 
 /**
  * Pure WebGPU WGSL kernels for R2/R3.1 multi-scale pyramidal bidirectional optical flow,
@@ -15,7 +16,7 @@ import { wgslFullscreenVertex } from "./webgpu-shaders.js";
  * Applies a 2x2 anti-aliased prefilter box when downsampling high-resolution inputs (`src > 1.5x dst`).
  * Opponent chroma channels preserve strong tracking contrast even on isoluminant colors.
  */
-export const wgslFlowFeatureSource = `
+export const wgslFlowFeatureSource = `${WGSL_SRGB_COLOR_HELPERS}
 struct FlowFeatU {
   flags: vec4<f32>, // x = isLinear (0|1), y = srcW, z = srcH, w = unused
 };
@@ -51,7 +52,7 @@ fn cs_flow_feat(@builtin(global_invocation_id) gid: vec3<u32>) {
   } else {
     rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
   }
-  let y = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let y = hypitRec709Luma(rgb);
   let c1 = (rgb.r - rgb.g) * 0.5;
   let c2 = (rgb.b - y) * 0.5;
   textureStore(dstTex, coord, vec4<f32>(y * a, c1 * a, c2 * a, a));
@@ -218,11 +219,6 @@ fn cs_flow_coarse(@builtin(global_invocation_id) gid: vec3<u32>) {
  * Crushes isolated coarse-level flow outliers without blurring sharp motion boundaries.
  */
 export const wgslFlowMedianSource = `
-struct FlowMedU {
-  params: vec4<f32>,
-};
-@group(0) @binding(0) var<uniform> u: FlowMedU;
-@group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var rawFlow: texture_2d<f32>;
 
@@ -565,7 +561,6 @@ struct CutCombineU {
   flags: vec4<f32>, // x = hasPrev (0|1), y = hasNext (0|1)
 };
 @group(0) @binding(0) var<uniform> u: CutCombineU;
-@group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var cutPrevTex: texture_2d<f32>;
 @group(0) @binding(4) var cutNextTex: texture_2d<f32>;
@@ -760,7 +755,6 @@ struct VelTileU {
   params: vec4<f32>, // xy = 1 / flowDims, z = tileSize (<= 16), w = unused
 };
 @group(0) @binding(0) var<uniform> u: VelTileU;
-@group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var velTex: texture_2d<f32>;
 
@@ -812,7 +806,6 @@ struct VelNeighU {
   params: vec4<f32>, // xy = 1 / tileDims, z = tileRadius (1..8)
 };
 @group(0) @binding(0) var<uniform> u: VelNeighU;
-@group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var tileTex: texture_2d<f32>;
 

@@ -24,19 +24,20 @@ import {
   type PictureVideoFormat,
 } from "@hypit/picture-program/video";
 import {
+  colorimetryKey,
   concatMediaSegmentsLosslessly,
   extractPassthroughMp4Segment,
   planDeliveryExecution,
   type DeliveryExecutionPlan,
 } from "./execution-plan.js";
 import {
-  buildLocalH264EncoderArgs,
   buildLocalVideoFormatEncoderArgs,
   probeLocalFfmpegEncoderAvailable,
   probeLocalHevcEncoder,
   probeLocalVideoEncoder,
   type GpuRendererInfo,
 } from "./hardware.js";
+import { mediaProcessEnv } from "./media/process-env.js";
 import { terminateLocalChildGracefully } from "./process-tree.js";
 import { servePictureProgram } from "./server.js";
 import { stagePictureProgram } from "./stage.js";
@@ -136,11 +137,6 @@ function mediaTypeForFormat(format: PictureVideoFormat): string {
 
 function extensionForFormat(format: PictureVideoFormat): string {
   return videoDeliveryFormatSpec(format).extension;
-}
-
-function colorimetrySignature(value: PictureOutputColorimetry | undefined): string {
-  if (value === undefined) return "default";
-  return `${value.primaries}:${value.transfer}:${value.matrix}:${value.range}`;
 }
 
 function isWebCodecsOnlyError(error: unknown): boolean {
@@ -409,36 +405,26 @@ export async function runRawRgbaExportChunk(input: {
   const fps = input.request.program.frameRate.numerator / input.request.program.frameRate.denominator;
   const packBitDepth: 8 | 16 = videoDeliveryFormatSpec(input.format).rawPackBitDepth;
   const frameBytes = width * height * (packBitDepth === 16 ? 8 : 4);
-
-  const nonMp4Args = input.format === "mp4" || input.format === "png" || input.format === "jpg"
-    ? undefined
-    : buildLocalVideoFormatEncoderArgs({
-        format: input.format,
-        alpha: input.request.picture.alpha,
-        quality: input.request.quality,
-        width,
-        height,
-        fps,
-        encoder: input.encoder,
-        ...(input.options.loop === undefined ? {} : { loop: input.options.loop }),
-        ...(input.faststart === undefined ? {} : { faststart: input.faststart }),
-        ...(input.threads === undefined ? {} : { threads: input.threads }),
-        ...(input.videoTrackTimescale === undefined ? {} : { videoTrackTimescale: input.videoTrackTimescale }),
-      });
-  const encoderArgs = nonMp4Args ?? buildLocalH264EncoderArgs({
-    encoder: input.encoder,
+  if (input.format === "png" || input.format === "jpg") {
+    throw new Error(`Still image format "${input.format}" cannot run through Sink B raw-rgba export.`);
+  }
+  const encoderArgs = buildLocalVideoFormatEncoderArgs({
+    format: input.format,
+    alpha: input.request.picture.alpha,
     quality: input.request.quality,
     width,
     height,
     fps,
     frameRate: input.request.program.frameRate,
+    encoder: input.encoder,
     ...(input.gopFrames === undefined ? {} : { gopFrames: input.gopFrames }),
+    ...(input.options.loop === undefined ? {} : { loop: input.options.loop }),
     ...(input.faststart === undefined ? {} : { faststart: input.faststart }),
     ...(input.threads === undefined ? {} : { threads: input.threads }),
     ...(input.videoTrackTimescale === undefined ? {} : { videoTrackTimescale: input.videoTrackTimescale }),
   });
-  const mediaType = nonMp4Args?.mediaType ?? "video/mp4";
-  const resolvedEncoder = nonMp4Args?.encoder ?? input.encoder;
+  const mediaType = encoderArgs.mediaType;
+  const resolvedEncoder = encoderArgs.encoder;
 
   const ffmpeg = spawn(input.options.ffmpegPath ?? "ffmpeg", [
     "-hide_banner", "-loglevel", "error", "-y",
@@ -452,7 +438,7 @@ export async function runRawRgbaExportChunk(input: {
     "-an",
     ...encoderArgs.outputArgs,
     input.destination,
-  ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
+  ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true, env: mediaProcessEnv() });
 
   let diagnostic = "";
   ffmpeg.stderr.on("data", (chunk: Buffer) => { diagnostic += chunk.toString("utf8"); });
@@ -495,7 +481,7 @@ export async function runRawRgbaExportChunk(input: {
     const detail: PictureVisualExecutionTelemetry = {
       capture: "frame-buffer",
       encoder: resolvedEncoder,
-      ...(nonMp4Args === undefined ? {} : { codec: nonMp4Args.codec }),
+      codec: encoderArgs.codec,
       hardwareEncoder: input.hardwareEncoder,
       ...(timings === undefined ? {} : { timings }),
       ...(gpuInfo === undefined ? {} : {
@@ -572,6 +558,18 @@ async function executeDeliveryPlan(input: {
   const { backend, request, plan, format, sink, destination, options, signal } = input;
   const totalFrames = plan.range.endFrameExclusive - plan.range.startFrame;
   const ffmpegPath = options.ffmpegPath ?? "ffmpeg";
+  const extractSegment = (req: Omit<Parameters<typeof extractPassthroughMp4Segment>[0], "ffmpegPath">) =>
+    options.muxer !== undefined
+      ? options.muxer.extractPassthroughSegment(req)
+      : extractPassthroughMp4Segment({ ...req, ffmpegPath });
+  const concatSegments = (req: Omit<Parameters<typeof concatMediaSegmentsLosslessly>[0], "ffmpegPath">) =>
+    options.muxer !== undefined
+      ? options.muxer.concatSegmentsLosslessly(req)
+      : concatMediaSegmentsLosslessly({ ...req, ffmpegPath });
+  const remuxAnnexB = (req: Omit<Parameters<typeof remuxAnnexBToMp4>[0], "ffmpegPath">) =>
+    options.muxer !== undefined
+      ? options.muxer.remuxAnnexBToMp4(req)
+      : remuxAnnexBToMp4({ ...req, ffmpegPath });
 
   // Zero-GPU path A: 100% Smart Render stream-copy passthrough (never launches Chromium).
   if (plan.gpuFrames === 0 && plan.passthroughFrames > 0 && plan.cachedFrames === 0) {
@@ -584,11 +582,10 @@ async function executeDeliveryPlan(input: {
       if (passthroughSegs.length === 1) {
         const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
         signal.throwIfAborted();
-        await extractPassthroughMp4Segment({
+        await extractSegment({
           segment: passthroughSegs[0]!,
           frameRate: request.program.frameRate,
           destination,
-          ffmpegPath,
           ...(audioPath === undefined ? {} : { audioPath }),
           faststart: true,
           signal,
@@ -608,11 +605,10 @@ async function executeDeliveryPlan(input: {
           : await Promise.all(passthroughSegs.map(async (segment, index) => {
               signal.throwIfAborted();
               const partPath = join(tmpDir, `copy-${index}.mp4`);
-              await extractPassthroughMp4Segment({
+              await extractSegment({
                 segment,
                 frameRate: request.program.frameRate,
                 destination: partPath,
-                ffmpegPath,
                 faststart: false,
                 signal,
               });
@@ -620,11 +616,10 @@ async function executeDeliveryPlan(input: {
             }));
         const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
         signal.throwIfAborted();
-        await concatMediaSegmentsLosslessly({
-          format: "mp4",
+        await concatSegments({
+          format,
           segmentPaths: partPaths,
           destination,
-          ffmpegPath,
           frameRate: request.program.frameRate,
           ...(audioPath === undefined ? {} : { audioPath }),
           signal,
@@ -643,7 +638,7 @@ async function executeDeliveryPlan(input: {
       return {
         status: "ok",
         rendered: {
-          resource: { address: destination, mediaType: "video/mp4", size: info.size },
+          resource: { address: destination, mediaType: mediaTypeForFormat(format), size: info.size },
           frameRate: structuredClone(request.program.frameRate),
           frameCount: totalFrames,
           width: request.program.canvas.width,
@@ -667,11 +662,10 @@ async function executeDeliveryPlan(input: {
     });
     const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
     signal.throwIfAborted();
-    await concatMediaSegmentsLosslessly({
-      format: "mp4",
+    await concatSegments({
+      format,
       segmentPaths,
       destination,
-      ffmpegPath,
       frameRate: request.program.frameRate,
       ...(audioPath === undefined ? {} : { audioPath }),
       signal,
@@ -691,7 +685,7 @@ async function executeDeliveryPlan(input: {
     return {
       status: "ok",
       rendered: {
-        resource: { address: destination, mediaType: "video/mp4", size: info.size },
+        resource: { address: destination, mediaType: mediaTypeForFormat(format), size: info.size },
         frameRate: structuredClone(request.program.frameRate),
         frameCount: totalFrames,
         width: request.program.canvas.width,
@@ -850,14 +844,14 @@ async function executeDeliveryPlan(input: {
       const requiredHardware = firstOut.detail.hardwareEncoder;
       const requiredLatencyMode = firstOut.detail.latencyMode;
       const requiredColor = plan.expectedColorimetry !== undefined
-        ? colorimetrySignature(plan.expectedColorimetry)
-        : colorimetrySignature(firstOut.colorimetry);
+        ? colorimetryKey(plan.expectedColorimetry)
+        : colorimetryKey(firstOut.colorimetry);
       for (const out of outputs) {
         if (
           (requiredCodec !== undefined && out.res.detail.codec !== requiredCodec)
           || out.res.detail.hardwareEncoder !== requiredHardware
           || (requiredLatencyMode !== undefined && out.res.detail.latencyMode !== requiredLatencyMode)
-          || colorimetrySignature(out.res.colorimetry) !== requiredColor
+          || colorimetryKey(out.res.colorimetry) !== requiredColor
         ) {
           return { status: "homogeneity-mismatch" };
         }
@@ -867,12 +861,11 @@ async function executeDeliveryPlan(input: {
       await Promise.all(outputs.map(async (out) => {
         signal.throwIfAborted();
         const gapMp4Path = join(tmpDir, `gap-${out.task.segIdx}.mp4`);
-        await remuxAnnexBToMp4({
+        await remuxAnnexB({
           h264Path: out.task.path,
           destination: gapMp4Path,
           frameRate: request.program.frameRate,
           ...(firstOut.colorimetry === undefined ? {} : { colorimetry: firstOut.colorimetry }),
-          ffmpegPath,
           faststart: false,
           signal,
         });
@@ -891,11 +884,10 @@ async function executeDeliveryPlan(input: {
       }
       const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
       signal.throwIfAborted();
-      await concatMediaSegmentsLosslessly({
-        format: "mp4",
+      await concatSegments({
+        format,
         segmentPaths,
         destination,
-        ffmpegPath,
         frameRate: request.program.frameRate,
         ...(audioPath === undefined ? {} : { audioPath }),
         signal,
@@ -929,11 +921,10 @@ async function executeDeliveryPlan(input: {
       }
       const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
       signal.throwIfAborted();
-      await concatMediaSegmentsLosslessly({
+      await concatSegments({
         format,
         segmentPaths: orderedChunkPaths,
         destination,
-        ffmpegPath,
         frameRate: request.program.frameRate,
         ...(audioPath === undefined ? {} : { audioPath }),
         signal,
@@ -1186,7 +1177,6 @@ export async function renderPictureVisualLocally(input: {
     ...(baseOptions.smartRender === undefined ? {} : { smartRender: baseOptions.smartRender }),
     ...(baseOptions.segmentStore === undefined ? {} : { segmentStore: baseOptions.segmentStore }),
     ...(baseOptions.cache === undefined ? {} : { cache: baseOptions.cache }),
-    ...(baseOptions.indexVideoFrames === undefined ? {} : { indexVideoFrames: baseOptions.indexVideoFrames }),
     ...(baseOptions.ffprobePath === undefined ? {} : { ffprobePath: baseOptions.ffprobePath }),
     signal,
   });
@@ -1257,7 +1247,7 @@ export async function renderPictureVisualLocally(input: {
     }
   }
 
-  // Stage 4 Sink B (`raw-rgba`): all non-H.264 formats (HEVC, ProRes 422 HQ / 4444, VP9, GIF, WebP, PNG, JPG) + H.264 fallback.
+  // Stage 4 Sink B (`raw-rgba`): all non-H.264 video/animated formats (HEVC, ProRes 422 HQ / 4444, VP9, GIF, WebP) + H.264 fallback.
   // Route strictly through the capability-resolved loopback backend so local Studio hosts with a connected
   // browser render worker still support local HEVC/ProRes/VP9/alpha exports, while remote-only hosts cleanly reject raw-rgba.
   const rawRgbaBackend = resolveRawRgbaPictureBackend(backend);
@@ -1265,7 +1255,7 @@ export async function renderPictureVisualLocally(input: {
     rawRgbaBackend === undefined
     || (rawRgbaBackend !== backend && !(await rawRgbaBackend.observeAvailability()).available)
   ) {
-    const detail = format === "mp4" && webcodecsFallbackReason !== undefined
+    const detail = formatSpec.primarySink === "encoded-h264" && webcodecsFallbackReason !== undefined
       ? `REMOTE_RAW_RGBA_DISALLOWED: Remote browser WebCodecs H.264 encoding failed (${webcodecsFallbackReason}); raw-rgba fallback over network is disabled.`
       : `REMOTE_RAW_RGBA_DISALLOWED: Delivery format "${format}"${alpha === "straight" ? " (straight alpha)" : ""} requires uncompressed raw-rgba streaming, which is disabled on remote render clients. Use opaque "mp4", "png", "jpg", contact sheets, pure audio, or Smart Render passthrough.`;
     throw new RemoteRawRgbaDisallowedError(detail);
@@ -1285,7 +1275,7 @@ export async function renderPictureVisualLocally(input: {
   let primaryEncoder: { readonly encoder: PictureVideoEncoder; readonly hardware: boolean };
   if (formatSpec.hardwareProbeFamily === "h264") {
     primaryEncoder = baseOptions.videoEncoder !== undefined && baseOptions.videoEncoder !== "webcodecs"
-      ? { encoder: baseOptions.videoEncoder, hardware: baseOptions.videoEncoder !== "libx264" }
+      ? { encoder: baseOptions.videoEncoder, hardware: baseOptions.videoEncoder !== formatSpec.softwareFallbackEncoder }
       : await probeLocalVideoEncoder(ffmpegPath);
   } else if (formatSpec.hardwareProbeFamily === "hevc") {
     const probedHevc = await probeLocalHevcEncoder(ffmpegPath);
@@ -1328,7 +1318,7 @@ export async function renderPictureVisualLocally(input: {
     ) {
       throw error;
     }
-    if (fallbackEncoder !== "libx264" && !(await probeLocalFfmpegEncoderAvailable(ffmpegPath, fallbackEncoder))) {
+    if (formatSpec.hardwareProbeFamily !== "h264" && !(await probeLocalFfmpegEncoderAvailable(ffmpegPath, fallbackEncoder))) {
       throw error;
     }
     const reason = error instanceof Error ? error.message : String(error);

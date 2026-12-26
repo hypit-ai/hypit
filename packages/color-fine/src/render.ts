@@ -1,4 +1,5 @@
 import {
+  computeLinearRgbTransfer,
   pictureRgbCurveSamples,
   sampleFadeLumaRow,
   sampleToneCurveRow,
@@ -40,16 +41,7 @@ function closeTransfer(grade: ColorFineParameters, lutPath?: string): {
     temperature = 0, tint = 0, saturation = 0, vibrance = 0,
     sharpen = 0, grain = 0, fade = 0, clarity = 0, vignette = 0,
   } = grade;
-  const red = 2 ** (temperature / 2), green = 2 ** (-tint / 2), blue = 2 ** (-temperature / 2);
-  const gain = 2 ** exposure / (0.2126 * red + 0.7152 * green + 0.0722 * blue);
-  const linear = exposure === 0 && contrast === 0 && temperature === 0 && tint === 0 && saturation === 0 && rolloff === 0 ? undefined
-    : {
-        gains: [red * gain, green * gain, blue * gain] as const,
-        contrast: 2 ** contrast,
-        pivot: 0.18,
-        saturation: 1 + saturation,
-        ...(rolloff === 0 ? {} : { highlightRolloff: rolloff }),
-      };
+  const linear = computeLinearRgbTransfer({ exposure, contrast, temperature, tint, saturation, rolloff });
 
   const rows: Partial<Record<PictureRgbCurveName, readonly number[]>> = {};
   const staticCurves: Partial<Record<PictureRgbCurveName, readonly number[]>> = {};
@@ -182,10 +174,17 @@ export function renderColorFine(
     || animatedParams.blacks || animatedParams.fade || animatedParams.vibrance || wheelAnim,
   );
   const wheelBase = (w: ColorFineWheelName, axis: "a" | "b" | "lightness") => parameters.wheels?.[w]?.[axis] ?? 0;
+  const animatedStages = {
+    linear: Boolean(animatedParams.exposure || animatedParams.contrast || animatedParams.rolloff || animatedParams.temperature || animatedParams.tint || animatedParams.saturation),
+    correction: correctionAnim,
+    detail: Boolean(animatedParams.sharpen || animatedParams.clarity || animatedParams.vignette || animatedParams.grain),
+    lutAmount: Boolean(animatedParams["lut.amount"]),
+  };
   return {
     rgbTransfer,
     controls,
     builtinEvaluator: "rgb-transfer-params",
+    animatedStages,
     animatedParams,
     data: {
       base: {
@@ -213,12 +212,7 @@ export function renderColorFine(
         "wheels.global.b": wheelBase("global", "b"),
         "wheels.global.lightness": wheelBase("global", "lightness"),
       },
-      animated: {
-        linear: Boolean(animatedParams.exposure || animatedParams.contrast || animatedParams.rolloff || animatedParams.temperature || animatedParams.tint || animatedParams.saturation),
-        correction: correctionAnim,
-        detail: Boolean(animatedParams.sharpen || animatedParams.clarity || animatedParams.vignette || animatedParams.grain),
-        lutAmount: Boolean(animatedParams["lut.amount"]),
-      },
+      animated: animatedStages,
       ...(correctionAnim ? {
         staticCorrection: {
           ...(Object.keys(closed.staticCurves).length > 0 ? { curves: closed.staticCurves } : {}),

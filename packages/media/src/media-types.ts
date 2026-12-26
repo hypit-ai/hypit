@@ -27,6 +27,7 @@ const audiovisualTypesByExtension: Readonly<Record<string, string>> = {
   ".avi": "video/x-msvideo",
   ".mpg": "video/mpeg",
   ".mpeg": "video/mpeg",
+  ".flv": "video/x-flv",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -62,6 +63,7 @@ const productionAndRuntimeTypesByExtension: Readonly<Record<string, string>> = {
   ".ttf": "font/ttf",
   ".otf": "font/otf",
   ".cube": "application/x-cube-lut",
+  ".lottie": "application/json",
   ".csv": "text/csv",
   ".srt": "application/x-subrip",
   ".vtt": "text/vtt",
@@ -76,6 +78,7 @@ const canonicalExtensionByMediaType: Readonly<Record<string, string>> = {
   "video/mp2t": "ts",
   "video/x-msvideo": "avi",
   "video/mpeg": "mpg",
+  "video/x-flv": "flv",
   // Image
   "image/png": "png",
   "image/jpeg": "jpg",

@@ -1,3 +1,5 @@
+import type { PictureCompositor } from "./compositor/types.js";
+
 export type DisplaySurfaceState = "idle" | "ready" | "recovering" | "failed";
 export const MIN_RENDER_DENSITY = 0.25;
 export const MAX_RENDER_DENSITY = 4;
@@ -13,56 +15,6 @@ export type DisplaySurfaceEvent = {
   readonly message?: string;
 };
 
-export type PictureCompositorHandle = {
-  isAlive(): boolean;
-  dispose(): void;
-  getGpuInfo(): unknown;
-  clearTables(): void;
-  invalidateLeaf(nodeId: string, preserveCheckpoints?: boolean): void;
-  invalidateAllLeaves(): void;
-  saveCanvasCheckpoint?(nodeId: string, leaf: unknown): void;
-  precompileShaders?(): Promise<void>;
-  pruneLive(liveNodeIds: Set<string>, liveSourceIds: Set<string>): void;
-  clearSurfacePool?(releaseCachedAssets?: boolean): void;
-  staticSignatureAt(frame: number): string | null;
-  presentExternalSource(source: CanvasImageSource, outputDensity?: number): boolean;
-  waitSubmittedWorkDone?(): Promise<void>;
-  getOutputCanvas?(): OffscreenCanvas;
-  isCpuReadbackOutput?(): boolean;
-  renderFrame(
-    frame: number,
-    signal: AbortSignal,
-    outputDensity?: number,
-    policy?: unknown,
-    presentToScreen?: boolean,
-    packOutput?: {
-      readonly alpha: "opaque" | "straight";
-      readonly bitDepth: 8 | 16;
-      readonly background?: string;
-      readonly readbackSlot: 0 | 1;
-    } | null,
-    dagUseCounts?: ReadonlyMap<string, number> | null,
-  ): Promise<unknown>;
-  readPackedSlot?(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;
-  discardPackedSlot?(slotIndex: 0 | 1): void;
-  resetRenderStats?(): void;
-  getRenderStats?(): {
-    readonly leafRasterizations: number;
-    readonly float16Surfaces?: number;
-    readonly canvasInputCpuReadbacks?: number;
-    readonly peakWebGlCanvasContexts?: number;
-    readonly temporalShutterFastDraws?: number;
-    readonly temporalShutterBypassed?: number;
-    readonly temporalInvariantHits?: number;
-    readonly space3dFastDraws?: number;
-    readonly space3dBspDraws?: number;
-    readonly fusedColorTransferPasses?: number;
-    readonly fusedClearPasses?: number;
-    readonly directSurfaceHandoffs?: number;
-    readonly builtinEvaluatorCalls?: number;
-  };
-};
-
 export type DisplaySurfaceDeps = {
   readonly getCanvasSize: () => { readonly width: number; readonly height: number };
   readonly externalCanvas?: OffscreenCanvas;
@@ -71,7 +23,7 @@ export type DisplaySurfaceDeps = {
     canvas: OffscreenCanvas,
     epoch: number,
     onDeviceLost: (reason: string) => void,
-  ) => Promise<PictureCompositorHandle>;
+  ) => Promise<PictureCompositor>;
   readonly createDeviceLostError: (stage: string) => Error & { code: string };
   readonly onInvalidate: () => void;
 };
@@ -84,10 +36,10 @@ export type DisplaySurface = {
   readonly setMode: (mode: DisplaySurfaceMode) => void;
   readonly getEffectiveDensity: (requestedDensity: number) => number;
   readonly getPresentationCanvas: () => OffscreenCanvas;
-  readonly getCurrentCompositor: () => PictureCompositorHandle | undefined;
-  readonly ensureCompositor: () => PictureCompositorHandle;
-  readonly ensureReady: (signal?: AbortSignal, timeoutMs?: number) => Promise<PictureCompositorHandle>;
-  readonly presentExternalFrame: (source: CanvasImageSource, requestedDensity: number) => boolean;
+  readonly getCurrentCompositor: () => PictureCompositor | undefined;
+  readonly ensureCompositor: () => PictureCompositor;
+  readonly ensureReady: (signal?: AbortSignal, timeoutMs?: number) => Promise<PictureCompositor>;
+  readonly presentExternalFrame: (source: CanvasImageSource | VideoFrame, requestedDensity: number) => boolean;
   readonly markLost: (reason: string) => void;
   readonly subscribe: (fn: (event: DisplaySurfaceEvent) => void) => () => void;
   readonly dispose: () => void;
@@ -102,8 +54,8 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
   const initialSize = deps.getCanvasSize();
   let presentation: OffscreenCanvas = deps.externalCanvas
     ?? new OffscreenCanvas(Math.max(1, initialSize.width), Math.max(1, initialSize.height));
-  let compositor: PictureCompositorHandle | undefined;
-  let pendingBuild: Promise<PictureCompositorHandle | null> | null = null;
+  let compositor: PictureCompositor | undefined;
+  let pendingBuild: Promise<PictureCompositor | null> | null = null;
   let epoch = 0;
   let mode: DisplaySurfaceMode = deps.initialMode ?? (isExternalCanvas ? "interactive" : "headless");
   let deviceState: DisplaySurfaceState = "idle";
@@ -144,10 +96,10 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     return "预览画面暂时中断，请点击重新加载预览。";
   }
 
-  function tryRebuild(replaceCanvas: boolean): Promise<PictureCompositorHandle | null> {
+  function tryRebuild(replaceCanvas: boolean): Promise<PictureCompositor | null> {
     if (disposed) return Promise.resolve(null);
     if (pendingBuild !== null) return pendingBuild;
-    const run = (async (): Promise<PictureCompositorHandle | null> => {
+    const run = (async (): Promise<PictureCompositor | null> => {
       if (replaceCanvas) replacePresentationCanvas();
       const targetEpoch = epoch;
       try {
@@ -177,7 +129,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
         return null;
       }
     })();
-    const tracked: Promise<PictureCompositorHandle | null> = run.finally(() => {
+    const tracked: Promise<PictureCompositor | null> = run.finally(() => {
       if (pendingBuild === tracked) pendingBuild = null;
     });
     pendingBuild = tracked;
@@ -198,7 +150,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     notify({ state: "failed", silent: false, gpuBusy: true, epoch, reason, message: lastError });
   }
 
-  function ensureCompositor(): PictureCompositorHandle {
+  function ensureCompositor(): PictureCompositor {
     if (deviceState === "recovering") throw deps.createDeviceLostError("recovering");
     if (deviceState === "failed") throw new Error(lastError || "预览画面暂时中断。");
     if (compositor) {
@@ -219,7 +171,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     }
   }
 
-  async function ensureReady(signal?: AbortSignal, timeoutMs = 4_000): Promise<PictureCompositorHandle> {
+  async function ensureReady(signal?: AbortSignal, timeoutMs = 4_000): Promise<PictureCompositor> {
     signal?.throwIfAborted();
     if (compositor && compositor.isAlive()) return compositor;
     if (deviceState === "failed" && mode !== "headless") {

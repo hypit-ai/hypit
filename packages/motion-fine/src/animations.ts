@@ -29,23 +29,6 @@ const oneSecond = { ticks: "1", timeBase: { numerator: 1, denominator: 1 } } as 
 const edgeTiming = (edge: "start" | "end", duration: { readonly ticks: string; readonly timeBase: { readonly numerator: number; readonly denominator: number } } = halfSecond) =>
   ({ edge, duration, controlDuration: duration }) as const;
 
-const spatialProgressSetup = `
-const seconds = t => t === undefined ? 0 : Number(t.ticks) * t.timeBase.numerator / t.timeBase.denominator;
-const duration = seconds(data.controlDuration);
-const mix = (a, b, t) => a + (b - a) * t;
-const ease = (t, kind) => kind === 'ease-in' ? t * t
-  : kind === 'ease-out' ? 1 - (1 - t) * (1 - t)
-  : kind === 'ease-in-out' ? (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2)
-  : t;
-const cubicEase = (t, kind) => kind === 'ease-in' ? t * t * t
-  : kind === 'ease-out' ? 1 - Math.pow(1 - t, 3)
-  : kind === 'ease-in-out' ? (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2)
-  : t;
-const progressAt = frame => duration > 0
-  ? Math.min(1, Math.max(0, seconds(context.controlPosition('control', frame)) / duration))
-  : 1;
-`;
-
 export const wipeAnimation = defineProcess({
   id: "wipe",
   title: msg("anim.wipe.title", "Wipe"),
@@ -62,16 +45,8 @@ export const wipeAnimation = defineProcess({
   render: ({ props, controlDuration }) => ({
     controls: ["control"],
     spatial: {
+      builtinEvaluator: "spatial-edge-wipe",
       data: { ...props, controlDuration },
-      evaluate: `${spatialProgressSetup}
-return frame => {
-  const p = ease(progressAt(frame), data.easing);
-  const hidden = Math.max(0, Math.min(1, (100 - mix(data.from, data.to, p)) / 100));
-  const side = { right: 1, left: 3, down: 2, up: 0 }[data.direction] ?? 1;
-  const edges = [0, 0, 0, 0];
-  edges[side] = hidden;
-  return { clipInset: edges };
-};`,
     },
   }),
 });
@@ -111,34 +86,8 @@ export const perspectiveFlightAnimation = defineProcess({
   render: ({ props, controlDuration }) => ({
     controls: ["control"],
     spatial: {
+      builtinEvaluator: "spatial-perspective-flight",
       data: { ...props, controlDuration },
-      evaluate: `${spatialProgressSetup}
-const projection = new DOMMatrix();
-projection.m34 = -1 / Math.max(1, data.perspective);
-return frame => {
-  const t = cubicEase(progressAt(frame), data.easing);
-  const x = mix(data.from.offset[0], data.to.offset[0], t);
-  const y = mix(data.from.offset[1], data.to.offset[1], t);
-  const z = mix(data.from.z, data.to.z, t);
-  const rx = mix(data.from.rotateX, data.to.rotateX, t);
-  const ry = mix(data.from.rotateY, data.to.rotateY, t);
-  const rz = mix(data.from.rotateZ, data.to.rotateZ, t);
-  const s = mix(data.from.scale, data.to.scale, t) / 100;
-  const ox = context.reference.width * (data.origin[0] / 100);
-  const oy = context.reference.height * (data.origin[1] / 100);
-  return {
-    transform: Array.from(
-      new DOMMatrix()
-        .translate(ox, oy)
-        .multiply(projection)
-        .translate(x, y, z)
-        .rotate(rx, ry, rz)
-        .scale(s, s, s)
-        .translate(-ox, -oy)
-        .toFloat64Array(),
-    ),
-  };
-};`,
     },
   }),
 });

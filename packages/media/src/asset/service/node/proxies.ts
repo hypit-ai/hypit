@@ -197,9 +197,11 @@ export class NodeProjectMediaProxies implements ProjectMediaProxies {
         throw new Error(`Proxy for ${reference.path} at ${profile.id} changed the accepted media domain.`);
       }
       action.controller.signal.throwIfAborted();
-      const afterIdentityKey = await readFileVersion(source.resource.address);
-      if (afterIdentityKey !== beforeIdentityKey) {
-        throw new Error(`Proxy source ${reference.path} changed during proxy generation.`);
+      const afterSource = await this.service.resolveMedia(reference);
+      const afterIdentityKey = await readFileVersion(afterSource.resource.address);
+      const afterInterpKey = sourcePictureInterpretationKey(afterSource);
+      if (afterIdentityKey !== beforeIdentityKey || afterInterpKey !== beforeInterpKey) {
+        throw new Error(`Proxy source or interpretation for ${reference.path} changed during proxy generation.`);
       }
       await rename(temporary, address);
       const record: ProxyRecord = {

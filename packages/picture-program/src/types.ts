@@ -15,7 +15,6 @@ export type PictureCanvas = {
 };
 
 export type PictureDisplayTransform = "standard" | "filmic" | "agx";
-export const pictureDisplayTransforms: readonly PictureDisplayTransform[] = ["standard", "filmic", "agx"];
 
 export type PictureWorkingSpace = {
   readonly colorSpace: "srgb" | "linear-srgb";

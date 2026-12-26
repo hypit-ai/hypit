@@ -49,7 +49,12 @@ import {
   recordPictureProgramSuccessor,
 } from "./program.js";
 import type { PictureReconstruction } from "./reconstruction.js";
-import { assertPictureRgbTransfer, type PictureRgbTransfer } from "./rgb-transfer.js";
+import {
+  assertPictureRgbTransfer,
+  assertPictureRgbTransferAnimatedStages,
+  type PictureRgbTransfer,
+  type PictureRgbTransferAnimatedStages,
+} from "./rgb-transfer.js";
 import { assertPictureCanvasVisual } from "./visual.js";
 import type {
   PictureArtifact,
@@ -141,6 +146,7 @@ export type PictureGraphNode =
       readonly transfer: PictureRgbTransfer;
       readonly builtinEvaluator?: PictureBuiltinEvaluatorId;
       readonly evaluate?: string;
+      readonly animatedStages?: PictureRgbTransferAnimatedStages;
       readonly data?: unknown;
       readonly controls?: Readonly<Record<string, PictureTimeMap>>;
       readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
@@ -415,8 +421,9 @@ export function computePictureSegments(input: {
 
     visit(doc.compositor.root);
     const workingSpaceKey = doc.compositor.workingSpace ?? null;
+    const qualityKey = doc.compositor.quality ?? "draft";
     const rateKey = rationalStr(rational(BigInt(frameRate.numerator), BigInt(frameRate.denominator)));
-    const signature = "seg-" + hash128(JSON.stringify([canvas.width, canvas.height, canvas.background, rateKey, workingSpaceKey, sharedFonts, activeParts]));
+    const signature = "seg-" + hash128(JSON.stringify([canvas.width, canvas.height, canvas.background, rateKey, workingSpaceKey, qualityKey, sharedFonts, activeParts]));
     const prev = segments.at(-1);
     if (prev !== undefined && prev.endFrameExclusive === startFrame && prev.signature === signature && prev.temporal === temporal) {
       segments[segments.length - 1] = { ...prev, endFrameExclusive };
@@ -629,6 +636,9 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
       assertPictureRgbTransfer(transfer);
       if (builtinEvaluator !== undefined) {
         assertPictureBuiltinEvaluatorId(builtinEvaluator, `Picture ${id} rgb-transfer builtinEvaluator`);
+      }
+      if (node.animatedStages !== undefined) {
+        assertPictureRgbTransferAnimatedStages(node.animatedStages, `Picture ${id} rgb-transfer animatedStages`);
       }
       if (evaluate !== undefined && (typeof evaluate !== "string" || evaluate.trim().length === 0)) {
         throw new Error(`Picture ${id} rgb-transfer evaluator must be a non-empty string.`);
@@ -939,6 +949,7 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
         transfer: rgbTransfers.get(node.transfer)!,
         ...(node.builtinEvaluator !== undefined ? { builtinEvaluator: node.builtinEvaluator } : {}),
         ...(node.evaluate !== undefined ? { evaluate: intern(evaluators, node.evaluate) } : {}),
+        ...(node.animatedStages !== undefined ? { animatedStages: node.animatedStages } : {}),
         ...(node.data !== undefined ? { data: node.data } : {}),
         ...(controls !== undefined ? { controls } : {}),
         ...(node.animatedParams !== undefined ? { animatedParams: node.animatedParams } : {}),
@@ -1006,6 +1017,10 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
       const controls = internControls(node.controls);
       const resources = node.dependencies === undefined || node.dependencies.length === 0 ? undefined
         : Object.fromEntries(node.dependencies.map(dependency => [dependency.id, artifactUrl(dependency.resource)]));
+      for (const dependency of node.dependencies ?? []) if (dependency.kind === "font") {
+        const face = fontDescriptor(dependency, artifactUrl(dependency.resource));
+        fontFaces.set(face.id, face);
+      }
       const hasFeedback = node.shader.feedback !== undefined;
       const hasMotionAov = hasEntries(node.shader.aovInputs)
         && Object.values(node.shader.aovInputs!).some(aov => aov.kind === "motion");
@@ -1479,6 +1494,7 @@ export class PictureCompilation {
       if (node.kind === "rgb-transfer" && previous.kind === "rgb-transfer"
         && (node.builtinEvaluator !== previous.builtinEvaluator
           || node.evaluate !== previous.evaluate
+          || !sameJson(node.animatedStages, previous.animatedStages)
           || node.controls !== previous.controls
           || !sameJson(node.animatedParams, previous.animatedParams))) return this.#reset(input);
       if (node.kind === "spatial" && previous.kind === "spatial"
@@ -1581,7 +1597,10 @@ export class PictureCompilation {
             ...(prior.sourceTime === undefined ? {} : { sourceTime: prior.sourceTime }),
           };
           const next = [...entries]; next[index] = replacement; entries = next;
-        } else entries = [...entries, entry];
+        } else {
+          // Node transitioned from inactive (spans: []) to active: recompile so `setup`/`prepare`/`sourceTime` intern cleanly.
+          return this.#reset(input);
+        }
       } else if (entries.some(value => value.id === id)) {
         entries = entries.filter(value => value.id !== id);
       }

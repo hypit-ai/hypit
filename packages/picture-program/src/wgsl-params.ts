@@ -271,14 +271,6 @@ function parseWgslParamsLayoutFromStripped(stripped: string, label: string): Wgs
   return { byteLength, fields };
 }
 
-/**
- * Parse an optional `struct Params { ... }` declaration from a WGSL fragment or compute pass
- * and compute exact WGSL uniform-address-space byte offsets (including explicit `@align` and `@size`).
- */
-export function parseWgslParamsLayout(source: string, label = "WGSL shader"): WgslParamsLayout | null {
-  return parseWgslParamsLayoutFromStripped(stripWgslComments(source), label);
-}
-
 export type WgslFragmentPassValidation = {
   readonly layout: WgslParamsLayout | null;
   readonly usesTimeUniforms: boolean;

@@ -455,17 +455,13 @@ export function quantizePosterizeRational(
     ? rate as Rational
     : rational(BigInt(rate.numerator), BigInt(rate.denominator));
   const scaled = multiply(value, rateRat);
-  let q = scaled.numerator / scaled.denominator;
-  const rem = scaled.numerator % scaled.denominator;
-  if (rem < 0n) q -= 1n;
-  else if (rem === 0n && side === "before") q -= 1n;
+  let q = floorRational(scaled);
+  if (scaled.numerator % scaled.denominator === 0n && side === "before") q -= 1n;
   let quantized = divide(rational(q), rateRat);
   if (compare(quantized, minBound) < 0) quantized = minBound;
   if (compare(quantized, maxBound) > 0) quantized = maxBound;
   return quantized;
 }
-
-const quantizePosterize = quantizePosterizeRational;
 
 /** Validate one self-contained target-to-source relation. */
 export function assertTemporalMap(value: TemporalMap): void {
@@ -543,7 +539,7 @@ function evaluateTemporalMapCore(
     let evalAt = current;
     let evalSide = sourceSide;
     if (stage.posterize !== undefined) {
-      evalAt = quantizePosterize(
+      evalAt = quantizePosterizeRational(
         current,
         stage.posterize,
         sourceSide,
@@ -603,8 +599,7 @@ export function projectTemporalMapSample(
   const { position, sourceSide } = sample;
   if (position.denominator <= BigInt(Number.MAX_SAFE_INTEGER)) return { position: exactTemporalValue(position), sourceSide };
   const ticks = divide(position, rational(BigInt(timeBase.numerator), BigInt(timeBase.denominator)));
-  const whole = ticks.numerator / ticks.denominator;
-  const floor = ticks.numerator < 0n && ticks.numerator % ticks.denominator !== 0n ? whole - 1n : whole;
+  const floor = floorRational(ticks);
   return { position: { ticks: floor.toString(), timeBase }, sourceSide: "after" };
 }
 
@@ -821,16 +816,17 @@ function pieceImage(piece: TemporalMapPiece): TemporalMapRegion {
 
 function expandPosterizeTarget(
   stage: TemporalMapStage,
-  piece: TemporalMapPiece,
+  clampStart: ExactTemporalValue,
+  clampEnd: ExactTemporalValue,
   overlap: TemporalMapRegion,
 ): TemporalMapRegion {
   if (stage.posterize === undefined) return overlap;
-  const qStart = quantizePosterize(
+  const qStart = quantizePosterizeRational(
     exactTemporalRational(overlap.start.position),
     stage.posterize,
     overlap.start.side,
-    exactTemporalRational(piece.target.start),
-    exactTemporalRational(piece.target.end),
+    exactTemporalRational(clampStart),
+    exactTemporalRational(clampEnd),
   );
   const start = mapPoint(exactTemporalValue(qStart), "after");
   return compareMapPoints(start, overlap.start) < 0 ? mapRegion(start, overlap.end) : overlap;
@@ -846,7 +842,12 @@ function stageImage(
       for (const branch of affineBranches(piece)) for (const region of target) {
         const rawOverlap = intersectMapRegions(branch.target, region);
         if (rawOverlap === undefined) continue;
-        const overlap = expandPosterizeTarget(stage, piece, rawOverlap);
+        const overlap = expandPosterizeTarget(
+          stage,
+          branch.target.start.position,
+          branch.target.end.position,
+          rawOverlap,
+        );
         const left = affinePointValue(piece, overlap.start);
         const right = affinePointValue(piece, overlap.end);
         results.push(compareMapPoints(left, right) <= 0
@@ -861,7 +862,7 @@ function stageImage(
     for (const region of target) {
       const rawOverlap = intersectMapRegions(pieceTarget, region);
       if (rawOverlap === undefined) continue;
-      const overlap = expandPosterizeTarget(stage, piece, rawOverlap);
+      const overlap = expandPosterizeTarget(stage, piece.target.start, piece.target.end, rawOverlap);
       const direction = pieceDirection(piece);
       const sourcePoint = (point: TemporalMapPoint): TemporalMapPoint => {
         const sourceSide = direction === 0 ? heldSide(piece)
@@ -1111,11 +1112,25 @@ function stagesMayContain(
   index: number,
   region: StructuralRegion,
 ): boolean {
-  const overlaps = overlappingPieces(stages[index]!, region);
+  const stage = stages[index]!;
+  const overlaps = overlappingPieces(stage, region);
   if (overlaps.length === 0) return false;
   if (index === stages.length - 1) return true;
-  return overlaps.some(({ piece, start, end }) =>
-    stagesMayContain(stages, index + 1, sourceRegion(piece, start, end)));
+  return overlaps.some(({ piece, start, end }) => {
+    let effectiveStart = start;
+    if (stage.posterize !== undefined) {
+      const qStart = quantizePosterizeRational(
+        exactTemporalRational(start),
+        stage.posterize,
+        "after",
+        exactTemporalRational(piece.target.start),
+        exactTemporalRational(piece.target.end),
+      );
+      const quantized = exactTemporalValue(qStart);
+      if (compareExactTemporalValues(quantized, start) < 0) effectiveStart = quantized;
+    }
+    return stagesMayContain(stages, index + 1, sourceRegion(piece, effectiveStart, end));
+  });
 }
 
 /**

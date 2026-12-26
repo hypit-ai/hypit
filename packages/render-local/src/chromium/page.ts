@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { chromiumGpuLaunchArgs, type GpuRendererInfo } from "../hardware.js";
-import { terminateLocalProcessTree } from "../index.js";
+import { terminateLocalProcessTree } from "../process-tree.js";
 
 type PendingCall = { readonly resolve: (value: unknown) => void; readonly reject: (reason: unknown) => void };
 let nextCdpMessageId = 1;
@@ -341,12 +341,9 @@ async function launchHeadlessChromiumBrowser(input: {
 }
 
 export class ChromiumPicturePage {
-  readonly #process: ChildProcess;
   readonly #transport: CdpTransport;
-  readonly #directory: string;
   readonly #sessionId: string;
   readonly #targetId: string;
-  readonly #ownsBrowser: boolean;
   readonly #browserContextId: string | undefined;
   readonly #onClosed: (() => void) | undefined;
   readonly #pending = new Map<number, PendingCall>();
@@ -357,22 +354,16 @@ export class ChromiumPicturePage {
   #closedNotified = false;
 
   private constructor(
-    process: ChildProcess,
     transport: CdpTransport,
-    directory: string,
     sessionId: string,
     targetId: string,
-    ownsBrowser: boolean,
     gpuInfo?: GpuRendererInfo,
     browserContextId?: string,
     onClosed?: () => void,
   ) {
-    this.#process = process;
     this.#transport = transport;
-    this.#directory = directory;
     this.#sessionId = sessionId;
     this.#targetId = targetId;
-    this.#ownsBrowser = ownsBrowser;
     this.#browserContextId = browserContextId;
     this.#onClosed = onClosed;
     this.gpuInfo = gpuInfo;
@@ -423,12 +414,9 @@ export class ChromiumPicturePage {
   }): Promise<ChromiumPicturePage> {
     input.signal?.throwIfAborted();
     const control = new ChromiumPicturePage(
-      input.browser.process,
       input.browser.transport,
-      input.browser.directory,
       "",
       "",
-      false,
     );
     let browserContextId: string | undefined;
     let targetId: string | undefined;
@@ -455,12 +443,9 @@ export class ChromiumPicturePage {
       targetId = target.targetId;
       const attached = await control.#call("Target.attachToTarget", { targetId, flatten: true }) as { sessionId: string };
       page = new ChromiumPicturePage(
-        input.browser.process,
         input.browser.transport,
-        input.browser.directory,
         attached.sessionId,
         targetId,
-        false,
         input.gpuInfo,
         browserContextId,
         input.onClosed,
@@ -477,12 +462,9 @@ export class ChromiumPicturePage {
         await page.close().catch(() => undefined);
       } else {
         const cleanup = new ChromiumPicturePage(
-          input.browser.process,
           input.browser.transport,
-          input.browser.directory,
           "",
           "",
-          false,
         );
         try {
           if (input.browser.transport.isOpen) {
@@ -671,30 +653,21 @@ export class ChromiumPicturePage {
 
   async #closeOnce(): Promise<void> {
     await this.#disposeWorkerGracefully();
-    if (!this.#ownsBrowser) {
-      try {
-        if (this.#transport.isOpen) {
-          if (this.#targetId.length > 0) {
-            await this.#call("Target.closeTarget", { targetId: this.#targetId }).catch(() => undefined);
-          }
-          if (this.#browserContextId !== undefined) {
-            await this.#call("Target.disposeBrowserContext", { browserContextId: this.#browserContextId }).catch(() => undefined);
-          }
+    try {
+      if (this.#transport.isOpen) {
+        if (this.#targetId.length > 0) {
+          await this.#call("Target.closeTarget", { targetId: this.#targetId }).catch(() => undefined);
         }
-      } finally {
-        this.#detach();
-        if (!this.#closedNotified) {
-          this.#closedNotified = true;
-          this.#onClosed?.();
+        if (this.#browserContextId !== undefined) {
+          await this.#call("Target.disposeBrowserContext", { browserContextId: this.#browserContextId }).catch(() => undefined);
         }
       }
-      return;
-    }
-    this.#detach();
-    await closeChromiumProcess(this.#process, this.#directory, this.#transport);
-    if (!this.#closedNotified) {
-      this.#closedNotified = true;
-      this.#onClosed?.();
+    } finally {
+      this.#detach();
+      if (!this.#closedNotified) {
+        this.#closedNotified = true;
+        this.#onClosed?.();
+      }
     }
   }
 

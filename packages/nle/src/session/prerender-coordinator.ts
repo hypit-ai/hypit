@@ -826,7 +826,7 @@ export class ProjectPrerenderCoordinator {
     this.#artifacts.set(signature, hit);
     this.#statusBySignature.set(signature, "clean");
     for (const state of this.#states.values()) {
-      if (state.plan.segments.some(seg => seg.signature === signature)) {
+      if (state.satisfiedBySignatures.some(sigs => sigs.includes(signature))) {
         this.#publish(state.documentPath, state.composition, state);
       }
     }

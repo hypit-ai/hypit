@@ -1,23 +1,21 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import {
   computeCanonicalVideoTiming,
   DEFAULT_PICTURE_OUTPUT_COLORIMETRY,
   type PictureOutputColorimetry,
   type PictureRasterRequest,
 } from "@hypit/picture-program";
-import { computeH264TargetBitrate } from "@hypit/picture-program/video";
+import { computeH264TargetBitrate, videoDeliveryFormatSpec } from "@hypit/picture-program/video";
+import { buildFfmpegAudioMuxArgs } from "./ports/muxer-port.js";
 import { buildFfmpegColorimetrySpec } from "./media/picture-decode.js";
+import { runBoundedMediaProcess } from "./media/process.js";
 import type {
   PictureFrameCaptureWorker,
   StagedPictureProgram,
   WorkerVisualExportResult,
 } from "./types.js";
-
-const execFileAsync = promisify(execFile);
 
 /**
  * Single authoritative closed-GOP keyframe cadence shared across foreground delivery (`render.ts`),
@@ -53,15 +51,17 @@ export async function remuxAnnexBToMp4(input: {
   const timing = computeCanonicalVideoTiming(input.frameRate);
   const color = buildFfmpegColorimetrySpec(input.colorimetry ?? DEFAULT_PICTURE_OUTPUT_COLORIMETRY);
   const faststart = input.faststart ?? true;
-  const audioArgs = input.audioPath === undefined
-    ? ["-an"]
-    : ["-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac"];
+  const mp4Spec = videoDeliveryFormatSpec("mp4");
+  const audioMux = buildFfmpegAudioMuxArgs(mp4Spec, input.audioPath);
+  const audioArgs = audioMux.inputArgs.length > 0
+    ? ["-map", "0:v:0", ...audioMux.outputArgs]
+    : ["-an"];
   const baseArgs = [
     "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
     "-fflags", "+genpts",
     "-r", `${numerator}/${denominator}`,
     "-i", input.h264Path,
-    ...(input.audioPath === undefined ? [] : ["-i", input.audioPath]),
+    ...audioMux.inputArgs,
     ...audioArgs,
     "-c:v", "copy",
     "-video_track_timescale", String(timing.timescale),
@@ -82,17 +82,21 @@ export async function remuxAnnexBToMp4(input: {
     input.destination,
   ];
   try {
-    await execFileAsync(input.ffmpegPath, withVui, {
-      timeout: 120_000,
-      windowsHide: true,
+    await runBoundedMediaProcess({
+      executable: input.ffmpegPath,
+      argv: withVui,
+      timeoutMs: 120_000,
+      maxStdoutBytes: 1024 * 1024,
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     });
   } catch (error) {
     if (input.signal?.aborted) throw error;
     await rm(input.destination, { force: true }).catch(() => undefined);
-    await execFileAsync(input.ffmpegPath, withoutVui, {
-      timeout: 120_000,
-      windowsHide: true,
+    await runBoundedMediaProcess({
+      executable: input.ffmpegPath,
+      argv: withoutVui,
+      timeoutMs: 120_000,
+      maxStdoutBytes: 1024 * 1024,
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     });
   }
@@ -120,7 +124,6 @@ export type EncodeWebCodecsH264ChunkInput = {
   readonly audioPathPromise?: Promise<string | undefined>;
   readonly onAudioMuxed?: () => void;
   readonly onProgress?: (progress: { readonly completedFrames: number; readonly totalFrames: number }) => void;
-  readonly validateSummary?: (summary: WorkerVisualExportResult) => void;
   readonly pacing?: "background";
   readonly signal: AbortSignal;
 };
@@ -167,7 +170,6 @@ export async function encodeWebCodecsH264Chunk(
       }, input.signal);
       await progressStream.close();
       input.signal.throwIfAborted();
-      input.validateSummary?.(summary);
       return {
         summary,
         bitrate,
@@ -202,7 +204,6 @@ export async function encodeWebCodecsH264Chunk(
     }, input.signal);
     await stream.close();
     input.signal.throwIfAborted();
-    input.validateSummary?.(summary);
 
     if (!keepRawH264) {
       const destination = input.destination!;

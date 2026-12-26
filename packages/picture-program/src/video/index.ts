@@ -685,8 +685,6 @@ export interface PictureRenderSegmentStore {
     signature: string,
     signal?: AbortSignal,
   ): Promise<PictureRenderSegmentArtifact | undefined>;
-  /** Acquire the shared top-priority export lock on the host hardware gate (preempts background work). */
-  beginExport?(): () => void;
   /** Render immediately for delivery (bypasses idle gate, preempts background work, writes atomically to store). */
   renderImmediate(
     job: Omit<PictureRenderSegmentJob, "priority" | "order">,

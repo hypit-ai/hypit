@@ -208,47 +208,99 @@ function shaderShape(s: {
   };
 }
 
-function shape(value: unknown): string | undefined {
-  return JSON.stringify(value, (key, value: unknown) => {
-    if (key === "visual") {
-      if (value !== null && typeof value === "object" && "kind" in value) {
-        const kind = (value as { kind?: string }).kind;
-        if (kind === "canvas") return { kind: "canvas", temporal: (value as { temporal?: unknown }).temporal };
-        if (kind === "shader" && "shader" in value) {
-          return {
-            kind: "shader",
-            ...shaderShape((value as { shader: Parameters<typeof shaderShape>[0] }).shader),
-          };
-        }
-      }
-      return value;
-    }
-    if (key === "spatial" && value !== null && typeof value === "object" && ("evaluate" in value || "builtinEvaluator" in value || "state" in value || "clipRadiusParam" in value)) {
-      const s = value as { builtinEvaluator?: string; evaluate?: string; clipRadiusParam?: string; animatedParams?: unknown };
-      return { builtinEvaluator: s.builtinEvaluator, evaluate: s.evaluate, clipRadiusParam: s.clipRadiusParam, animatedParams: s.animatedParams };
-    }
-    if (key === "blur" && value !== null && typeof value === "object" && "radius" in value) {
-      return { animatedParams: (value as { animatedParams?: unknown }).animatedParams };
-    }
-    if (key === "border" && value !== null && typeof value === "object" && "width" in value) {
-      return { animatedParams: (value as { animatedParams?: unknown }).animatedParams };
-    }
-    if (key === "shadow" && value !== null && typeof value === "object" && "blur" in value) {
-      return { animatedParams: (value as { animatedParams?: unknown }).animatedParams };
-    }
-    if (key === "dissolve" && value !== null && typeof value === "object" && ("easing" in value || "progress" in value || "progressParam" in value)) {
-      return { kind: "dissolve", animatedParams: (value as { animatedParams?: unknown }).animatedParams };
-    }
-    if (key === "shader" && value !== null && typeof value === "object" && "passes" in value) {
-      return shaderShape(value as Parameters<typeof shaderShape>[0]);
-    }
-    if (key === "transfer" || key === "child") return undefined;
-    if (value !== null && typeof value === "object" && "kind" in value && value.kind === "remap") {
-      const node = value as Extract<import("./types.js").PictureNode, { kind: "remap" }>;
-      return { ...node, mapping: { ...node.mapping, transform: { ...node.mapping.transform, tx: 0, ty: 0 } } };
-    }
-    return value;
+function visualShape(visual: import("@hypit/picture-program").PictureContentVisual): unknown {
+  if (isPictureCanvasVisual(visual)) {
+    return {
+      kind: "canvas",
+      temporal: visual.temporal,
+      outset: visual.outset,
+      dependencies: visual.dependencies,
+    };
+  }
+  if (isPictureShaderVisual(visual)) {
+    return {
+      kind: "shader",
+      ...shaderShape(visual.shader),
+      dependencies: visual.dependencies,
+    };
+  }
+  return visual;
+}
+
+function occurrenceShape(occ: import("./types.js").PictureOccurrence | undefined): string | undefined {
+  if (occ === undefined) return undefined;
+  return JSON.stringify({
+    ...occ,
+    content: occ.content.kind === "visual"
+      ? { kind: "visual", visual: visualShape(occ.content.visual) }
+      : occ.content,
   });
+}
+
+function nodeShape(node: import("./types.js").PictureNode | undefined): string | undefined {
+  if (node === undefined) return undefined;
+  switch (node.kind) {
+    case "composition": {
+      const { child: _child, ...rest } = node;
+      return JSON.stringify(rest);
+    }
+    case "rgb-transfer": {
+      const { transfer: _transfer, ...rest } = node;
+      return JSON.stringify(rest);
+    }
+    case "spatial": {
+      const s = node.spatial;
+      return JSON.stringify({
+        ...node,
+        spatial: {
+          builtinEvaluator: s.builtinEvaluator,
+          evaluate: s.evaluate,
+          clipRadiusParam: s.clipRadiusParam,
+          animatedParams: s.animatedParams,
+        },
+      });
+    }
+    case "blur":
+      return JSON.stringify({
+        ...node,
+        blur: { radiusParam: node.blur.radiusParam, animatedParams: node.blur.animatedParams },
+      });
+    case "border":
+      return JSON.stringify({
+        ...node,
+        border: { widthParam: node.border.widthParam, colorParam: node.border.colorParam, animatedParams: node.border.animatedParams },
+      });
+    case "shadow":
+      return JSON.stringify({
+        ...node,
+        shadow: {
+          outset: node.shadow.outset,
+          colorParam: node.shadow.colorParam,
+          opacityParam: node.shadow.opacityParam,
+          offsetParam: node.shadow.offsetParam,
+          offsetXParam: node.shadow.offsetXParam,
+          offsetYParam: node.shadow.offsetYParam,
+          blurParam: node.shadow.blurParam,
+          animatedParams: node.shadow.animatedParams,
+        },
+      });
+    case "dissolve":
+      return JSON.stringify({
+        ...node,
+        dissolve: { kind: "dissolve", animatedParams: node.dissolve.animatedParams },
+      });
+    case "shader":
+      return JSON.stringify({ ...node, shader: shaderShape(node.shader) });
+    case "canvas":
+      return JSON.stringify({ ...node, visual: visualShape(node.visual) });
+    case "remap":
+      return JSON.stringify({
+        ...node,
+        mapping: { ...node.mapping, transform: { ...node.mapping.transform, tx: 0, ty: 0 } },
+      });
+    default:
+      return JSON.stringify(node);
+  }
 }
 
 /** Follow the revision journal, checking only changed records and their enclosing Composition edges. */
@@ -266,13 +318,13 @@ function changedBindings(before: CompilationGraph, next: CompilationGraph, path:
   if (cursor !== before) return false;
   for (const id of nodes) {
     const old = before.picture?.nodes[id], value = next.picture?.nodes[id];
-    if (shape(old) !== shape(value)) return false;
+    if (nodeShape(old) !== nodeShape(value)) return false;
     if (old?.kind === "composition" && value?.kind === "composition") {
       if (!changedBindings(old.child, value.child, [...path, id], changed)) return false;
     } else changed.add(JSON.stringify([path, "node", id]));
   }
   for (const id of occurrences) {
-    if (shape(before.picture?.occurrences[id]) !== shape(next.picture?.occurrences[id])) return false;
+    if (occurrenceShape(before.picture?.occurrences[id]) !== occurrenceShape(next.picture?.occurrences[id])) return false;
     changed.add(JSON.stringify([path, "occurrence", id]));
   }
   return true;
@@ -305,19 +357,28 @@ function refreshPicture(
           ...(content.visual.dependencies === undefined ? {} : { dependencies: content.visual.dependencies }),
         });
       } else if (isPictureCanvasVisual(content.visual) && existing.kind === "canvas") {
-        replacements.set(id, { ...existing, program: content.visual });
+        replacements.set(id, {
+          ...existing,
+          program: content.visual,
+          ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
+        });
       } else {
         return undefined;
       }
     } else if (node.kind === "rgb-transfer" && existing.kind === "rgb-transfer") replacements.set(id, { ...existing, transfer: node.transfer });
     else if (node.kind === "spatial" && existing.kind === "spatial") replacements.set(id, { ...existing, spatial: node.spatial });
-    else if (node.kind === "temporal" && existing.kind === "temporal") replacements.set(id, { ...existing, temporal: bindTemporalProgram(node.temporal, quality) });
     else if (node.kind === "blur" && existing.kind === "blur") replacements.set(id, { ...existing, blur: node.blur });
     else if (node.kind === "border" && existing.kind === "border") replacements.set(id, { ...existing, border: node.border });
     else if (node.kind === "shadow" && existing.kind === "shadow") replacements.set(id, { ...existing, shadow: node.shadow });
     else if (node.kind === "dissolve" && existing.kind === "dissolve") replacements.set(id, { ...existing, dissolve: node.dissolve });
     else if (node.kind === "shader" && existing.kind === "shader") replacements.set(id, { ...existing, shader: node.shader });
-    else if (node.kind === "canvas" && existing.kind === "canvas") replacements.set(id, { ...existing, program: node.visual });
+    else if (node.kind === "canvas" && existing.kind === "canvas") {
+      replacements.set(id, {
+        ...existing,
+        program: node.visual,
+        ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
+      });
+    }
     else if (node.kind === "remap" && existing.kind === "remap") replacements.set(id, { ...existing, matrix: remapMatrix(node.mapping) });
   }
   const nextNodes: Record<string, PictureGraphNode> = { ...template.input.nodes };
@@ -879,7 +940,6 @@ export function compilePicture(
         };
       }
       if (node.kind === "composite") {
-        bindings.set(elementId, { path, node: nodeId });
         return {
           root: emit(elementId, {
             kind: "box", spans: visible, reference,
@@ -929,6 +989,7 @@ export function compilePicture(
           root: emit(elementId, {
             kind: "rgb-transfer", spans: visible, reference, input: child(node.input), transfer: node.transfer,
             ...(node.builtinEvaluator === undefined ? {} : { builtinEvaluator: node.builtinEvaluator }),
+            ...(node.animatedStages === undefined ? {} : { animatedStages: node.animatedStages }),
             ...(node.evaluate === undefined ? {} : { evaluate: node.evaluate }),
             ...(node.data === undefined ? {} : { data: node.data }),
             ...(controls === undefined ? {} : { controls }),
@@ -1060,7 +1121,6 @@ export function compilePicture(
         };
       }
       if (node.kind === "temporal") {
-        bindings.set(elementId, { path, node: nodeId });
         return {
           root: emit(elementId, {
             kind: "temporal", spans: visible, reference,
@@ -1070,7 +1130,6 @@ export function compilePicture(
         };
       }
       if (node.kind === "path-mask") {
-        bindings.set(elementId, { path, node: nodeId });
         const controls = controlsFor(node.controlMappings);
         return {
           root: emit(elementId, {
@@ -1082,7 +1141,6 @@ export function compilePicture(
         };
       }
       if (node.kind === "space-3d") {
-        bindings.set(elementId, { path, node: nodeId });
         const controls = controlsFor(node.controlMappings);
         return {
           root: emit(elementId, {

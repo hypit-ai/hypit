@@ -575,6 +575,9 @@ export function pictureEffectNode(
       return [name, mapped];
     }));
   };
+  if ("passthrough" in effect && effect.passthrough === true) {
+    return input;
+  }
   if ("rgbTransfer" in effect) {
     const { linear, correction, lut, detail } = effect.rgbTransfer;
     if (effect.builtinEvaluator === undefined && effect.evaluate === undefined && effect.animatedParams === undefined && linear === undefined && correction === undefined && detail === undefined && (lut === undefined || lut.amount === 0)) {
@@ -587,6 +590,7 @@ export function pictureEffectNode(
       input,
       transfer: effect.rgbTransfer,
       ...(effect.builtinEvaluator === undefined ? {} : { builtinEvaluator: effect.builtinEvaluator }),
+      ...(effect.animatedStages === undefined ? {} : { animatedStages: effect.animatedStages }),
       ...(effect.evaluate === undefined ? {} : { evaluate: effect.evaluate }),
       ...(effect.data === undefined ? {} : { data: effect.data }),
       ...(controlMappings === undefined ? {} : { controlMappings }),
@@ -724,7 +728,7 @@ export function pictureEffectNode(
       spatialDomain: targetDomain,
     };
   } else {
-    throw new Error(`NLE Picture effect ${id} must be a GPU effect (rgbTransfer, spatial, blur, border, shadow, mediaMatte, pathMask, shader, canvas, or temporal).`);
+    throw new Error(`NLE Picture effect ${id} must be a GPU effect (passthrough, rgbTransfer, spatial, blur, border, shadow, mediaMatte, pathMask, shader, canvas, or temporal).`);
   }
   return id;
 }

@@ -62,7 +62,7 @@ export function createLocalPictureVideoExecutor(tools: LocalPictureVideoTools = 
   const ownsCpuGate = tools.cpuGate === undefined;
   const cpuGate = tools.cpuGate ?? new HostCpuGate();
   const ownsGpuGate = tools.gpuGate === undefined;
-  const gpuGate = tools.gpuGate ?? new RenderClientGpuGate("local");
+  const gpuGate = tools.gpuGate ?? new RenderClientGpuGate();
   const ownsStageRegistry = tools.stageRegistry === undefined;
   const stageRegistry = tools.stageRegistry ?? createRenderStageRegistry();
 

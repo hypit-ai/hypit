@@ -15,6 +15,13 @@ export type PictureCompositorNodeOf<K extends PictureCompositorNodeKind> = Extra
 export type ShutterInvarianceContext = {
   readonly isChildInvariant: (childId: string) => boolean;
   readonly isVideoSourceDynamic: (sourceId: string) => boolean;
+  /** Optional runtime override for `canvas-leaf` self-invariance (inspecting live component instance metadata). */
+  readonly isCanvasLeafSelfInvariant?: (node: PictureCompositorNodeOf<"canvas-leaf">) => boolean;
+};
+
+export type MediaDrivenContext = {
+  readonly isChildMediaDriven: (childId: string) => boolean;
+  readonly rgbTransferHasGrain: (node: PictureCompositorNodeOf<"rgb-transfer">) => boolean;
 };
 
 export type PictureCompositorNodeDescriptor<K extends PictureCompositorNodeKind> = {
@@ -32,10 +39,17 @@ export type PictureCompositorNodeDescriptor<K extends PictureCompositorNodeKind>
     next: PictureCompositorNodeOf<K>,
     prior: PictureCompositorNodeOf<K>,
   ) => PictureCompositorNodeOf<K>;
+  /** True iff this node kind produces a standalone surface directly (eligible for zero-copy handoff in `acquireInputSurfaceOrHandoff`). */
+  readonly directSurfaceProducer: boolean;
   /** True iff this node is provably invariant across fractional subframes of a physical rotary shutter. */
   readonly isShutterSubframeInvariant: (
     node: PictureCompositorNodeOf<K>,
     ctx: ShutterInvarianceContext,
+  ) => boolean;
+  /** True iff this node's output varies solely with its upstream media inputs (no time-dependent synthesis/grain/evaluators). */
+  readonly isMediaDrivenOnly: (
+    node: PictureCompositorNodeOf<K>,
+    ctx: MediaDrivenContext,
   ) => boolean;
   /** Known `hypit-artifact://` URL slots owned by this node kind (omitted for kinds carrying no URLs). */
   readonly artifactUrls?: (node: PictureCompositorNodeOf<K>) => readonly string[];
@@ -90,16 +104,23 @@ type SingleInputNodeKind = "rgb-transfer" | "spatial" | "blur" | "border" | "sha
 
 function singleInputDescriptor<K extends SingleInputNodeKind>(
   preserveInternedHandles: PictureCompositorNodeDescriptor<K>["preserveInternedHandles"],
+  directSurfaceProducer: boolean,
+  isMediaDrivenOnly?: PictureCompositorNodeDescriptor<K>["isMediaDrivenOnly"],
 ): PictureCompositorNodeDescriptor<K> {
   return {
     childIds: node => [(node as PictureCompositorNodeOf<SingleInputNodeKind>).input],
     contentChildIds: node => [(node as PictureCompositorNodeOf<SingleInputNodeKind>).input],
     mapChildren: mapSingleInput as PictureCompositorNodeDescriptor<K>["mapChildren"],
     preserveInternedHandles,
+    directSurfaceProducer,
     isShutterSubframeInvariant: (node, ctx) => {
       const n = node as PictureCompositorNodeOf<SingleInputNodeKind>;
       return n.contract.temporal === "static" && ctx.isChildInvariant(n.input);
     },
+    isMediaDrivenOnly: isMediaDrivenOnly ?? ((node, ctx) => {
+      const n = node as PictureCompositorNodeOf<SingleInputNodeKind>;
+      return n.contract.temporal === "static" && ctx.isChildMediaDriven(n.input);
+    }),
   };
 }
 
@@ -119,28 +140,36 @@ export const PICTURE_COMPOSITOR_NODE_DESCRIPTORS: {
       return changed ? { ...node, children } : node;
     },
     preserveInternedHandles: identityNode,
+    directSurfaceProducer: false,
     isShutterSubframeInvariant: (node, ctx) => node.children.every(ctx.isChildInvariant),
+    isMediaDrivenOnly: (node, ctx) => node.children.every(ctx.isChildMediaDriven),
   },
   crop: {
     childIds: node => [node.input],
     contentChildIds: node => [node.input],
     mapChildren: mapSingleInput,
     preserveInternedHandles: identityNode,
+    directSurfaceProducer: false,
     isShutterSubframeInvariant: (node, ctx) => ctx.isChildInvariant(node.input),
+    isMediaDrivenOnly: (node, ctx) => ctx.isChildMediaDriven(node.input),
   },
   remap: {
     childIds: node => [node.input],
     contentChildIds: node => [node.input],
     mapChildren: mapSingleInput,
     preserveInternedHandles: identityNode,
+    directSurfaceProducer: false,
     isShutterSubframeInvariant: (node, ctx) => ctx.isChildInvariant(node.input),
+    isMediaDrivenOnly: (node, ctx) => ctx.isChildMediaDriven(node.input),
   },
   image: {
     childIds: () => EMPTY_IDS,
     contentChildIds: () => EMPTY_IDS,
     mapChildren: identityNode,
     preserveInternedHandles: identityNode,
+    directSurfaceProducer: true,
     isShutterSubframeInvariant: () => true,
+    isMediaDrivenOnly: () => true,
     artifactUrls: node => [node.url],
     rewriteArtifactUrls: (node, rewriteUrl) => {
       const nextUrl = rewriteUrl(node.url);
@@ -152,8 +181,10 @@ export const PICTURE_COMPOSITOR_NODE_DESCRIPTORS: {
     contentChildIds: () => EMPTY_IDS,
     mapChildren: identityNode,
     preserveInternedHandles: identityNode,
+    directSurfaceProducer: true,
     isShutterSubframeInvariant: (node, ctx) =>
       node.contract.temporal === "static" || !ctx.isVideoSourceDynamic(node.sourceId),
+    isMediaDrivenOnly: () => true,
   },
   "canvas-leaf": {
     childIds: node => (node.inputs === undefined ? EMPTY_IDS : Object.values(node.inputs)),
@@ -164,11 +195,22 @@ export const PICTURE_COMPOSITOR_NODE_DESCRIPTORS: {
       return inputs === node.inputs ? node : { ...node, inputs };
     },
     preserveInternedHandles: preserveControlsOnly,
-    isShutterSubframeInvariant: (node, ctx) =>
-      (node.contract.temporal === "static" || node.temporal?.mode === "sequential")
-      && (node.inputs === undefined || Object.values(node.inputs).every(ctx.isChildInvariant)),
+    directSurfaceProducer: true,
+    isShutterSubframeInvariant: (node, ctx) => {
+      const selfInv = ctx.isCanvasLeafSelfInvariant !== undefined
+        ? ctx.isCanvasLeafSelfInvariant(node)
+        : (node.contract.temporal === "static" || node.temporal?.mode === "sequential");
+      return selfInv && (node.inputs === undefined || Object.values(node.inputs).every(ctx.isChildInvariant));
+    },
+    isMediaDrivenOnly: () => false,
   },
-  "rgb-transfer": singleInputDescriptor<"rgb-transfer">(preserveEvalAndControls),
+  "rgb-transfer": singleInputDescriptor<"rgb-transfer">(
+    preserveEvalAndControls,
+    true,
+    (node, ctx) => node.contract.temporal === "static"
+      && !ctx.rgbTransferHasGrain(node)
+      && ctx.isChildMediaDriven(node.input),
+  ),
   "alpha-mix": {
     childIds: node => (node.content === undefined ? [node.effect, node.matte] : [node.content, node.effect, node.matte]),
     contentChildIds: node => (node.content === undefined ? [node.effect] : [node.content, node.effect]),
@@ -180,15 +222,21 @@ export const PICTURE_COMPOSITOR_NODE_DESCRIPTORS: {
       return { ...node, ...(content === undefined ? {} : { content }), effect, matte };
     },
     preserveInternedHandles: preserveControlsOnly,
+    directSurfaceProducer: true,
     isShutterSubframeInvariant: (node, ctx) =>
       node.contract.temporal === "static"
       && (node.content === undefined || ctx.isChildInvariant(node.content))
       && ctx.isChildInvariant(node.effect)
       && ctx.isChildInvariant(node.matte),
+    isMediaDrivenOnly: (node, ctx) =>
+      node.contract.temporal === "static"
+      && (node.content === undefined || ctx.isChildMediaDriven(node.content))
+      && ctx.isChildMediaDriven(node.effect)
+      && ctx.isChildMediaDriven(node.matte),
   },
-  blur: singleInputDescriptor<"blur">(preserveControlsOnly),
-  border: singleInputDescriptor<"border">(preserveControlsOnly),
-  shadow: singleInputDescriptor<"shadow">(preserveControlsOnly),
+  blur: singleInputDescriptor<"blur">(preserveControlsOnly, true),
+  border: singleInputDescriptor<"border">(preserveControlsOnly, true),
+  shadow: singleInputDescriptor<"shadow">(preserveControlsOnly, true),
   dissolve: {
     childIds: node => [node.outgoing, node.incoming],
     contentChildIds: node => [node.outgoing, node.incoming],
@@ -198,19 +246,26 @@ export const PICTURE_COMPOSITOR_NODE_DESCRIPTORS: {
       return outgoing === node.outgoing && incoming === node.incoming ? node : { ...node, outgoing, incoming };
     },
     preserveInternedHandles: preserveControlsOnly,
+    directSurfaceProducer: true,
     isShutterSubframeInvariant: (node, ctx) =>
       node.contract.temporal === "static"
       && ctx.isChildInvariant(node.outgoing)
       && ctx.isChildInvariant(node.incoming),
+    isMediaDrivenOnly: (node, ctx) =>
+      node.contract.temporal === "static"
+      && ctx.isChildMediaDriven(node.outgoing)
+      && ctx.isChildMediaDriven(node.incoming),
   },
   "path-mask": {
     childIds: () => EMPTY_IDS,
     contentChildIds: () => EMPTY_IDS,
     mapChildren: identityNode,
     preserveInternedHandles: preserveControlsOnly,
+    directSurfaceProducer: true,
     isShutterSubframeInvariant: node => node.contract.temporal === "static",
+    isMediaDrivenOnly: node => node.contract.temporal === "static",
   },
-  spatial: singleInputDescriptor<"spatial">(preserveEvalAndControls),
+  spatial: singleInputDescriptor<"spatial">(preserveEvalAndControls, false),
   shader: {
     childIds: node => Object.values(node.inputs),
     contentChildIds: node => Object.values(node.inputs),
@@ -220,14 +275,18 @@ export const PICTURE_COMPOSITOR_NODE_DESCRIPTORS: {
     },
     preserveInternedHandles: (next, prior) => ({
       ...next,
-      passes: next.passes.map((pass, idx) => ({ ...pass, shader: prior.passes[idx]!.shader })),
+      passes: prior.passes.length === next.passes.length
+        ? next.passes.map((pass, idx) => ({ ...pass, shader: prior.passes[idx]!.shader }))
+        : next.passes,
       ...(prior.evaluate === undefined ? {} : { evaluate: prior.evaluate }),
       ...(prior.controls === undefined ? {} : { controls: prior.controls }),
       ...(prior.sourceTime === undefined ? {} : { sourceTime: prior.sourceTime }),
     }),
+    directSurfaceProducer: true,
     isShutterSubframeInvariant: (node, ctx) =>
       (node.contract.temporal === "static" || node.feedback !== undefined)
       && Object.values(node.inputs).every(ctx.isChildInvariant),
+    isMediaDrivenOnly: () => false,
     artifactUrls: node => (node.resources === undefined ? EMPTY_IDS : Object.values(node.resources)),
     rewriteArtifactUrls: (node, rewriteUrl) => {
       if (node.resources === undefined) return node;
@@ -243,24 +302,30 @@ export const PICTURE_COMPOSITOR_NODE_DESCRIPTORS: {
       return inputs === node.inputs ? node : { ...node, inputs };
     },
     preserveInternedHandles: preserveEvalAndControls,
+    directSurfaceProducer: true,
     isShutterSubframeInvariant: (node, ctx) =>
       node.contract.temporal === "static" && Object.values(node.inputs).every(ctx.isChildInvariant),
+    isMediaDrivenOnly: () => false,
   },
   "color-space-convert": {
     childIds: node => [node.input],
     contentChildIds: node => [node.input],
     mapChildren: mapSingleInput,
     preserveInternedHandles: identityNode,
+    directSurfaceProducer: true,
     isShutterSubframeInvariant: (node, ctx) =>
       node.contract.temporal === "static" && ctx.isChildInvariant(node.input),
+    isMediaDrivenOnly: (node, ctx) => ctx.isChildMediaDriven(node.input),
   },
   temporal: {
     childIds: node => [node.input],
     contentChildIds: node => [node.input],
     mapChildren: mapSingleInput,
     preserveInternedHandles: identityNode,
+    directSurfaceProducer: true,
     isShutterSubframeInvariant: (node, ctx) =>
       node.semantics === "shutter" && ctx.isChildInvariant(node.input),
+    isMediaDrivenOnly: () => false,
   },
 };
 
@@ -299,12 +364,25 @@ export function preserveCompositorInternedHandles<T extends PictureCompositorNod
   return descriptorOf(next.kind).preserveInternedHandles(next as never, prior as never) as T;
 }
 
+/** True iff `kind` produces a standalone GPU surface directly (eligible for zero-copy handoff). */
+export function isDirectSurfaceProducer(kind: PictureCompositorNodeKind): boolean {
+  return PICTURE_COMPOSITOR_NODE_DESCRIPTORS[kind].directSurfaceProducer;
+}
+
 /** Table-driven shutter subframe invariance predicate. */
 export function isNodeShutterSubframeInvariant(
   node: PictureCompositorNode,
   ctx: ShutterInvarianceContext,
 ): boolean {
   return descriptorOf(node.kind).isShutterSubframeInvariant(node as never, ctx);
+}
+
+/** Table-driven media-only subtree predicate (true when node depends solely on upstream media tokens). */
+export function isNodeMediaDrivenOnly(
+  node: PictureCompositorNode,
+  ctx: MediaDrivenContext,
+): boolean {
+  return descriptorOf(node.kind).isMediaDrivenOnly(node as never, ctx);
 }
 
 /** Known artifact URL slots owned by a compositor node (empty for non-asset nodes). */

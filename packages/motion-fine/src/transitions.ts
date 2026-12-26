@@ -48,23 +48,19 @@ struct Params {
   u_useCutFallback: f32,
 };
 
-fn morphToPerceptual(c: vec4<f32>, isLinear: f32) -> vec4<f32> {
+fn morphToPerceptual(c: vec4<f32>) -> vec4<f32> {
   let a = clamp(c.a, 0.0, 1.0);
-  var rgb = select(vec3<f32>(0.0), c.rgb / max(a, 1e-4), a > 1e-4);
-  if (isLinear > 0.5) {
-    let pos = max(rgb, vec3<f32>(0.0));
-    rgb = sqrt(pos / (vec3<f32>(1.0) + pos));
-  } else {
-    rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-  }
+  let raw = select(vec3<f32>(0.0), c.rgb / max(a, 1e-4), a > 1e-4);
+  let pos = max(raw, vec3<f32>(0.0));
+  let rgb = sqrt(pos / (vec3<f32>(1.0) + pos));
   return vec4<f32>(rgb * a, a);
 }
 
-fn morphEvalCandidate(uv: vec2<f32>, v: vec2<f32>, alpha: f32, isLinear: f32, flowDims: vec2<f32>) -> f32 {
+fn morphEvalCandidate(uv: vec2<f32>, v: vec2<f32>, alpha: f32, flowDims: vec2<f32>) -> f32 {
   let p0 = clamp(uv - alpha * v, vec2<f32>(0.0), vec2<f32>(1.0));
   let p1 = clamp(uv + (1.0 - alpha) * v, vec2<f32>(0.0), vec2<f32>(1.0));
-  let c0 = morphToPerceptual(textureSampleLevel(u_outgoing, samp, p0, 0.0), isLinear);
-  let c1 = morphToPerceptual(textureSampleLevel(u_incoming, samp, p1, 0.0), isLinear);
+  let c0 = morphToPerceptual(textureSampleLevel(u_outgoing, samp, p0, 0.0));
+  let c1 = morphToPerceptual(textureSampleLevel(u_incoming, samp, p1, 0.0));
   let d = abs(c0 - c1);
   let fgBias = select(0.0, -0.004, length(v * flowDims) > 0.75);
   return d.r * 0.35 + d.g * 0.45 + d.b * 0.20 + d.a * 0.5 + fgBias;
@@ -85,7 +81,6 @@ fn morphEvalCandidate(uv: vec2<f32>, v: vec2<f32>, alpha: f32, isLinear: f32, fl
   }
 
   let flowDims = max(vec2<f32>(textureDimensions(u_flow, 0)), vec2<f32>(1.0));
-  let isLinear = b.u_is_linear;
   let fHere = textureSampleLevel(u_flow, samp, uv, 0.0);
   var v1 = fHere.xy;
   v1 = textureSampleLevel(u_flow, samp, clamp(uv - alpha * v1, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).xy;
@@ -101,16 +96,16 @@ fn morphEvalCandidate(uv: vec2<f32>, v: vec2<f32>, alpha: f32, isLinear: f32, fl
   let v6 = vec2<f32>(0.0);
 
   var bestV = v1;
-  var bestErr = morphEvalCandidate(uv, v1, alpha, isLinear, flowDims);
-  let e2 = morphEvalCandidate(uv, v2, alpha, isLinear, flowDims);
+  var bestErr = morphEvalCandidate(uv, v1, alpha, flowDims);
+  let e2 = morphEvalCandidate(uv, v2, alpha, flowDims);
   if (e2 < bestErr) { bestErr = e2; bestV = v2; }
-  let e3 = morphEvalCandidate(uv, v3, alpha, isLinear, flowDims);
+  let e3 = morphEvalCandidate(uv, v3, alpha, flowDims);
   if (e3 < bestErr) { bestErr = e3; bestV = v3; }
-  let e4 = morphEvalCandidate(uv, v4, alpha, isLinear, flowDims);
+  let e4 = morphEvalCandidate(uv, v4, alpha, flowDims);
   if (e4 < bestErr) { bestErr = e4; bestV = v4; }
-  let e5 = morphEvalCandidate(uv, v5, alpha, isLinear, flowDims);
+  let e5 = morphEvalCandidate(uv, v5, alpha, flowDims);
   if (e5 < bestErr) { bestErr = e5; bestV = v5; }
-  let e6 = morphEvalCandidate(uv, v6, alpha, isLinear, flowDims);
+  let e6 = morphEvalCandidate(uv, v6, alpha, flowDims);
   if (e6 < bestErr) { bestErr = e6; bestV = v6; }
 
   let p0 = clamp(uv - alpha * bestV, vec2<f32>(0.0), vec2<f32>(1.0));
@@ -171,6 +166,7 @@ export const wipeTransition = defineTransition({
     return {
       controls: ["progress"],
       shader: {
+        inputMargin: { top: 0, right: 0, bottom: 0, left: 0 },
         passes: [{ id: "wipe", fragment: wipeFragment, inputs: { u_outgoing: "outgoing", u_incoming: "incoming" } }],
         uniforms: {
           u_progress: 0,
@@ -212,6 +208,7 @@ export const opticalMorphTransition = defineTransition({
     return {
       controls: ["progress"],
       shader: {
+        precision: "rgba16f",
         aovInputs: {
           flow: { kind: "motion-pair", from: "outgoing", to: "incoming", cut: "cut" },
         },

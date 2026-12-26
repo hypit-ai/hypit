@@ -70,6 +70,8 @@ function compileNleAudioAutomationTrack(
     : compileNleAnimatedTrack<number>(track, scopeDuration, timeOffset, animContext);
   return {
     ...(compiled.loop === undefined ? {} : { loop: compiled.loop }),
+    ...(compiled.min === undefined ? {} : { min: compiled.min }),
+    ...(compiled.max === undefined ? {} : { max: compiled.max }),
     keyframes: compiled.keyframes.map(kf => ({
       time: kf.t,
       value: kf.v,
@@ -145,11 +147,16 @@ function audioProcessNode(
     const ctrlDuration = isScopeClock ? context.scope.duration : context.controlDuration;
     return [name, operatorControlMapping(mapping, context.scope.start, parent, { id: `${id}:${name}`, duration: ctrlDuration })];
   }));
+  if (effect.staticGain !== undefined) {
+    assert(typeof effect.staticGain === "number" && Number.isFinite(effect.staticGain) && effect.staticGain >= 0,
+      `NLE ${id} staticGain must be a finite number >= 0.`);
+  }
   nodes[id] = {
     kind: "apply",
     filter: effect.filter,
     inputs,
     controlMappings,
+    ...(effect.staticGain === undefined ? {} : { staticGain: effect.staticGain }),
   };
   const activeRange = process.activeRange;
   if (activeRange === undefined || itemActiveRange === undefined) return id;

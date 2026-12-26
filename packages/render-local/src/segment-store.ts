@@ -19,7 +19,6 @@ import {
   type GpuRendererInfo,
 } from "./hardware.js";
 import { runRawRgbaExportChunk } from "./render.js";
-import { createPictureSourceFrameIndexReader } from "./source-frames.js";
 import {
   activeBackendSupportsRawRgba,
   type PictureFrameCaptureWorker,
@@ -134,8 +133,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
         maxBytes: options.maxBytes ?? DEFAULT_RENDER_SEGMENTS_MAX_BYTES,
       },
     });
-    const indexVideoFrames = options.indexVideoFrames ?? createPictureSourceFrameIndexReader();
-    this.#options = { ...options, indexVideoFrames };
+    this.#options = { ...options };
     this.#ownsWarmWorker = options.warmWorker === undefined;
     this.#warmWorker = options.warmWorker ?? new LocalWarmRenderWorker({
       ...this.#options,
@@ -145,7 +143,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       ...(options.onGpuObserved === undefined ? {} : { onGpuObserved: options.onGpuObserved }),
     });
     this.#ownsGpuGate = options.gpuGate === undefined;
-    this.#gpuGate = options.gpuGate ?? new RenderClientGpuGate("local");
+    this.#gpuGate = options.gpuGate ?? new RenderClientGpuGate();
     this.#unsubscribePreempt = this.#gpuGate.onPreempt((reason, detail) => {
       this.#preemptBackground(reason, detail?.clientId);
     });
@@ -389,10 +387,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   subscribe(listener: (event: PictureRenderSegmentEvent) => void): () => void {
     this.#listeners.add(listener);
     return () => { this.#listeners.delete(listener); };
-  }
-
-  beginExport(): () => void {
-    return this.#gpuGate.beginExport();
   }
 
   setSoftwareGpu(software: boolean): void {
@@ -639,21 +633,26 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     const existing = await this.#lookupAllSlices(job, { requireHostDisk: true });
     if (existing !== undefined) return existing.primary;
 
-    // Preempt any background idle render so export takes the warm worker immediately.
-    this.#preemptBackground("Preempted by immediate delivery segment render.");
-
     const fullJob: PictureRenderSegmentJob = { ...job, priority: "playhead", order: 0 };
     const controller = new AbortController();
     const runSignal = signal === undefined ? controller.signal : AbortSignal.any([controller.signal, signal]);
+    const releaseExport = this.#gpuGate.beginExport(
+      "Preempted by immediate delivery segment render.",
+      this.#warmWorker.backend.clientProfile()?.clientId,
+    );
 
-    return await this.#warmWorker.serialize(async () => {
-      runSignal.throwIfAborted();
-      const cached = await this.#lookupAllSlices(job, { requireHostDisk: true });
-      if (cached !== undefined) return cached.primary;
-      const { primary, artifacts } = await this.#executeSegment(fullJob, runSignal, { forceHostDisk: true });
-      this.#publishRenderedArtifacts(job.scope, artifacts);
-      return primary;
-    });
+    try {
+      return await this.#warmWorker.serialize(async () => {
+        runSignal.throwIfAborted();
+        const cached = await this.#lookupAllSlices(job, { requireHostDisk: true });
+        if (cached !== undefined) return cached.primary;
+        const { primary, artifacts } = await this.#executeSegment(fullJob, runSignal, { forceHostDisk: true });
+        this.#publishRenderedArtifacts(job.scope, artifacts);
+        return primary;
+      });
+    } finally {
+      releaseExport();
+    }
   }
 
   enqueue(job: PictureRenderSegmentJob): Promise<PictureRenderSegmentArtifact> {

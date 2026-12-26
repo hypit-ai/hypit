@@ -133,6 +133,7 @@ function verifyAudioMember(member: unknown, domainId: string, subject: string): 
   assertLocalTemporalDomain(item.sourceDomain);
   assertTemporalMap(item.map);
   assert(item.map.stages[0]?.target.id === domainId, `${subject} map must begin at the media domain.`);
+  verifyTimestamp(item.presentationStart, `${subject}.presentationStart`);
   if (item.channels !== undefined) integer(item.channels, `${subject}.channels`, true);
   if (item.sampleRate !== undefined) integer(item.sampleRate, `${subject}.sampleRate`, true);
   if (item.language !== undefined) assert(typeof item.language === "string", `${subject}.language is invalid.`);
@@ -159,6 +160,7 @@ export function verifyMediaInterpretation(value: unknown): asserts value is Medi
       assertLocalTemporalDomain(picture.sourceDomain);
       assertTemporalMap(picture.map);
       assert(picture.map.stages[0]?.target.id === item.domain.id, "Picture map must begin at the media domain.");
+      verifyTimestamp(picture.presentationStart, "MediaInterpretation.picture.presentationStart");
       if (picture.averageFrameRate !== undefined) {
         verifyRational(picture.averageFrameRate, "MediaInterpretation.picture.averageFrameRate");
       }

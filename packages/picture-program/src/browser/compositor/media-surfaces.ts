@@ -13,20 +13,20 @@ import {
   GPU_MAP_MODE,
   GPU_TEXTURE_USAGE,
   getWebGpuContext,
-  type GpuBuffer,
   type GpuCanvasContext,
   type GpuTexture,
   type GpuTextureView,
 } from "../webgpu-types.js";
 import {
   computeMipLevelCount,
-  estimateTextureBytes,
   isOpaqueVideoSource,
   needsUndoBt709Apple,
   surfView,
   type GpuContext,
   type PictureCstPlan,
   type TextureLedgerHandle,
+  type TrackedGpuBuffer,
+  type TrackedGpuTexture,
   type VideoColorRemap,
 } from "./gpu-context.js";
 import type { OpticalFlowEngine } from "./optical-flow.js";
@@ -76,12 +76,10 @@ type CanvasInputEntry =
       ownerNodeId: string;
       readonly canvas: OffscreenCanvas;
       readonly ctx: OffscreenCanvasRenderingContext2D;
-      staging: GpuBuffer | null;
-      stagingBytes: number;
+      staging: TrackedGpuBuffer | null;
       imageData: ImageData | null;
       width: number;
       height: number;
-      readonly ledger: TextureLedgerHandle;
     };
 
 type ImageNode = Extract<PictureCompositorNode, { readonly kind: "image" }>;
@@ -89,7 +87,6 @@ type VideoNode = Extract<PictureCompositorNode, { readonly kind: "video" }>;
 
 export type MediaSurfaces = {
   videoNormalizationPlan(
-    origin: "coded" | "normalized",
     interp: RuntimeVideoEntry["interpretation"] | undefined,
     src: VideoSourceLike,
   ): VideoNormalizationPlan | null;
@@ -121,52 +118,33 @@ export type MediaSurfaces = {
   dispose(): void;
 };
 
-function getVideoSourceDims(src: VideoSourceLike, isCoded: boolean): { readonly w: number; readonly h: number } {
+function getVideoSourceDims(src: VideoSourceLike): { readonly w: number; readonly h: number } {
   const s = src as {
     readonly visibleRect?: { readonly width: number; readonly height: number };
     readonly codedWidth?: number;
     readonly codedHeight?: number;
     readonly displayWidth?: number;
     readonly displayHeight?: number;
-    readonly naturalWidth?: number;
-    readonly naturalHeight?: number;
     readonly width?: number;
     readonly height?: number;
   };
-  const w = isCoded
-    ? (s.visibleRect?.width || s.codedWidth || s.displayWidth || s.width || 0)
-    : (s.displayWidth || s.codedWidth || s.naturalWidth || s.width || 0);
-  const h = isCoded
-    ? (s.visibleRect?.height || s.codedHeight || s.displayHeight || s.height || 0)
-    : (s.displayHeight || s.codedHeight || s.naturalHeight || s.height || 0);
+  const w = s.visibleRect?.width || s.codedWidth || s.displayWidth || s.width || 0;
+  const h = s.visibleRect?.height || s.codedHeight || s.displayHeight || s.height || 0;
   return { w, h };
 }
 
-type CachedImageTextureEntry = UploadTextureEntry & {
-  readonly bytes: number;
-  readonly ledger: TextureLedgerHandle;
-};
-
-type TrackedUploadEntry = UploadTextureEntry & {
-  readonly ledger: TextureLedgerHandle;
+type CachedImageTextureEntry = TrackedGpuTexture & {
+  readonly key: string;
+  readonly format: OffscreenSurfaceFormat;
 };
 
 type CachedVideoFrameEntry = {
   readonly key: string;
   readonly url: string;
-  readonly tex: GpuTexture;
-  readonly view: import("../webgpu-types.js").GpuTextureView;
-  readonly width: number;
-  readonly height: number;
-  readonly mipLevelCount: number;
+  readonly tracked: TrackedGpuTexture;
   readonly format: OffscreenSurfaceFormat;
-  readonly bytes: number;
-  readonly ledger: TextureLedgerHandle;
   pinCount: number;
-  lastUsedSeq: number;
 };
-
-const MAX_VIDEO_FRAME_CACHE_COUNT = 64;
 
 export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, opticalFlow: OpticalFlowEngine): MediaSurfaces {
   // Key static image GPU textures by content (`url|cst|format|wxh`) rather than `nodeId` so
@@ -174,36 +152,33 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
   // enforced uniformly across all pools via `gpu.textureLedger`.
   const imageTextures = new Map<string, CachedImageTextureEntry>();
   const nodeImageKeys = new Map<string, string>();
-  const videoTextures = new Map<string, TrackedUploadEntry>();
-  const videoSecondaryTextures = new Map<string, TrackedUploadEntry>();
+  const videoTextures = new Map<string, TrackedGpuTexture>();
+  const videoSecondaryTextures = new Map<string, TrackedGpuTexture>();
   const videoFrameCache = new Map<string, CachedVideoFrameEntry>();
-  let bakeUploadScratch: TrackedUploadEntry | null = null;
+  let bakeUploadScratch: TrackedGpuTexture | null = null;
   const cstGamutFloatCache = new Map<string, Float32Array>();
   const videoColorRemapCache = new Map<string, VideoColorRemap>();
   const canvasInputCanvases = new Map<string, CanvasInputEntry>();
 
-  function deleteVideoUploadEntry(slotMap: Map<string, TrackedUploadEntry>, sourceId: string): void {
+  function deleteVideoUploadEntry(slotMap: Map<string, TrackedGpuTexture>, sourceId: string): void {
     const entry = slotMap.get(sourceId);
     if (!entry) return;
     slotMap.delete(sourceId);
-    entry.ledger.remove();
-    gpu.destroyResource(entry.tex);
+    entry.destroy();
   }
 
   function deleteBakeUploadScratch(): void {
     if (!bakeUploadScratch) return;
     const old = bakeUploadScratch;
     bakeUploadScratch = null;
-    old.ledger.remove();
-    gpu.destroyResource(old.tex);
+    old.destroy();
   }
 
   function deleteImageTextureKey(key: string): void {
     const entry = imageTextures.get(key);
     if (!entry) return;
     imageTextures.delete(key);
-    entry.ledger.remove();
-    gpu.destroyResource(entry.tex);
+    entry.destroy();
     for (const [nid, k] of nodeImageKeys) {
       if (k === key) nodeImageKeys.delete(nid);
     }
@@ -250,94 +225,96 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
     } else {
       const mipLevels = computeMipLevelCount(imgW, imgH);
       const dstFmt: OffscreenSurfaceFormat = outputLinear ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-      const texBytes = estimateTextureBytes(imgW, imgH, dstFmt, mipLevels);
-      let built: UploadTextureEntry & { readonly format: OffscreenSurfaceFormat };
+      let built: TrackedGpuTexture;
+      let builtFmt: OffscreenSurfaceFormat = dstFmt;
       if (loaded.kind === "rgba16") {
         if (dstFmt === FLOAT16_FORMAT) gpu.stats.float16Surfaces += 1;
-        const dstTex = gpu.device.createTexture({
-          size: [imgW, imgH, 1],
-          format: dstFmt,
-          ...(mipLevels > 1 ? { mipLevelCount: mipLevels } : {}),
-          usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_SRC,
-        });
-        const dstView = dstTex.createView();
-        const dstRenderView = mipLevels > 1 ? dstTex.createView({ baseMipLevel: 0, mipLevelCount: 1 }) : dstView;
-        gpu.runImageNorm16Pass(
-          { view: dstRenderView, width: imgW, height: imgH, format: dstFmt },
-          loaded.image16,
-          cst,
-          opaque,
-          outputLinear,
-        );
-        if (mipLevels > 1) {
-          gpu.generateMipmaps(dstTex, imgW, imgH, dstFmt, mipLevels, dstRenderView);
-          gpu.flushEncoder();
-        }
-        built = {
-          tex: dstTex,
-          view: dstView,
-          key,
+        built = gpu.allocTrackedTexture({
           width: imgW,
           height: imgH,
-          mipLevelCount: mipLevels,
           format: dstFmt,
-        };
+          mipLevelCount: mipLevels,
+          usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_SRC,
+          pinned: true,
+          evict: () => deleteImageTextureKey(key),
+        });
+        try {
+          const dstRenderView = built.renderView ?? built.view;
+          gpu.runImageNorm16Pass(
+            { view: dstRenderView, width: imgW, height: imgH, format: dstFmt },
+            loaded.image16,
+            cst,
+            opaque,
+            outputLinear,
+          );
+          if (mipLevels > 1) {
+            gpu.generateMipmaps(built.tex, imgW, imgH, dstFmt, mipLevels, dstRenderView);
+            gpu.flushEncoder();
+          }
+        } catch (err) {
+          built.destroy();
+          throw err;
+        }
       } else if (cst !== null || outputLinear) {
         const bitmap = loaded.bitmap;
         const raw = gpu.createUploadTexture(imgW, imgH);
-        gpu.uploadTexture(raw, bitmap, { opaque, premultiplied });
-        const dstTex = gpu.device.createTexture({
-          size: [imgW, imgH, 1],
-          format: dstFmt,
-          ...(mipLevels > 1 ? { mipLevelCount: mipLevels } : {}),
-          usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_SRC,
-        });
-        const dstView = dstTex.createView();
-        const dstRenderView = mipLevels > 1 ? dstTex.createView({ baseMipLevel: 0, mipLevelCount: 1 }) : dstView;
-        gpu.runVideoNormPass(
-          { view: dstRenderView, width: imgW, height: imgH, format: dstFmt },
-          raw.view,
-          false,
-          0,
-          null,
-          cst,
-          opaque,
-          false,
-          outputLinear,
-        );
-        if (mipLevels > 1) {
-          gpu.generateMipmaps(dstTex, imgW, imgH, dstFmt, mipLevels, dstRenderView);
-        }
-        gpu.flushEncoder();
-        gpu.destroyResource(raw.tex);
-        built = {
-          tex: dstTex,
-          view: dstView,
-          key,
+        built = gpu.allocTrackedTexture({
           width: imgW,
           height: imgH,
-          mipLevelCount: mipLevels,
           format: dstFmt,
-        };
+          mipLevelCount: mipLevels,
+          usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_SRC,
+          pinned: true,
+          evict: () => deleteImageTextureKey(key),
+        });
+        try {
+          gpu.uploadTexture(raw, bitmap, { opaque, premultiplied });
+          const dstRenderView = built.renderView ?? built.view;
+          gpu.runVideoNormPass(
+            { view: dstRenderView, width: imgW, height: imgH, format: dstFmt },
+            raw.view,
+            false,
+            0,
+            null,
+            cst,
+            opaque,
+            false,
+            outputLinear,
+          );
+          if (mipLevels > 1) {
+            gpu.generateMipmaps(built.tex, imgW, imgH, dstFmt, mipLevels, dstRenderView);
+          }
+          gpu.flushEncoder();
+        } catch (err) {
+          built.destroy();
+          throw err;
+        } finally {
+          raw.destroy();
+        }
       } else {
         const bitmap = loaded.bitmap;
-        const created = gpu.createUploadTexture(imgW, imgH, mipLevels);
-        gpu.uploadTexture(created, bitmap, { opaque, premultiplied });
-        if (mipLevels > 1) {
-          gpu.generateMipmaps(created.tex, created.width, created.height, OFFSCREEN_FORMAT, mipLevels);
-          gpu.flushEncoder();
+        builtFmt = OFFSCREEN_FORMAT;
+        built = gpu.createUploadTexture(imgW, imgH, mipLevels, {
+          pinned: true,
+          evict: () => deleteImageTextureKey(key),
+        });
+        try {
+          gpu.uploadTexture(built, bitmap, { opaque, premultiplied });
+          if (mipLevels > 1) {
+            gpu.generateMipmaps(built.tex, built.width, built.height, OFFSCREEN_FORMAT, mipLevels, built.renderView ?? undefined);
+            gpu.flushEncoder();
+          }
+        } catch (err) {
+          built.destroy();
+          throw err;
         }
-        built = { ...created, key, format: OFFSCREEN_FORMAT };
       }
-      const ledger = gpu.textureLedger.register({
-        bytes: texBytes,
-        evict: () => deleteImageTextureKey(key),
-      });
-      entry = { ...built, bytes: texBytes, ledger };
+      built.ledger.setPinned(false);
+      entry = { ...built, key, format: builtFmt };
       imageTextures.set(key, entry);
       nodeImageKeys.set(nodeId, key);
-      gpu.textureLedger.pinForFrame(ledger);
-      gpu.textureLedger.enforceBudget(ledger);
+      gpu.textureLedger.pinForFrame(entry.ledger);
+      gpu.textureLedger.enforceBudget(entry.ledger);
     }
     return {
       tex: entry.tex,
@@ -428,11 +405,10 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
   }
 
   function videoNormalizationPlanFor(
-    origin: "coded" | "normalized",
     interp: RuntimeVideoEntry["interpretation"] | undefined,
     src: VideoSourceLike | null,
   ): VideoNormalizationPlan | null {
-    if (origin !== "coded" || !interp) return null;
+    if (!interp) return null;
     const rot = interp.rotationDegrees || 0;
     const sar = interp.sampleAspectRatio;
     const nonSquareSar = Boolean(sar && sar.numerator > 0 && sar.denominator > 0 && sar.numerator !== sar.denominator);
@@ -445,53 +421,23 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
   }
 
   function videoNormalizationPlan(
-    origin: "coded" | "normalized",
     interp: RuntimeVideoEntry["interpretation"] | undefined,
     src: VideoSourceLike,
   ): VideoNormalizationPlan | null {
-    return videoNormalizationPlanFor(origin, interp, src);
+    return videoNormalizationPlanFor(interp, src);
   }
 
   function deleteVideoFrameCacheKey(key: string): void {
     const victim = videoFrameCache.get(key);
     if (!victim) return;
     videoFrameCache.delete(key);
-    victim.ledger.remove();
-    gpu.destroyResource(victim.tex);
-  }
-
-  function evictVideoFrameCacheCountOverflow(): void {
-    while (videoFrameCache.size > MAX_VIDEO_FRAME_CACHE_COUNT) {
-      let victimKey: string | undefined;
-      let victimSeq = Infinity;
-      // Pass 1: Evict unpinned entries whose ledger retention window has expired first.
-      for (const [k, entry] of videoFrameCache) {
-        if (entry.pinCount > 0 || entry.ledger.isRetained()) continue;
-        if (entry.lastUsedSeq < victimSeq) {
-          victimSeq = entry.lastUsedSeq;
-          victimKey = k;
-        }
-      }
-      // Pass 2: Fallback to globally least-recently-used unpinned entry if every entry is still retained.
-      if (victimKey === undefined) {
-        for (const [k, entry] of videoFrameCache) {
-          if (entry.pinCount > 0) continue;
-          if (entry.lastUsedSeq < victimSeq) {
-            victimSeq = entry.lastUsedSeq;
-            victimKey = k;
-          }
-        }
-      }
-      if (victimKey === undefined) break;
-      deleteVideoFrameCacheKey(victimKey);
-    }
+    victim.tracked.destroy();
   }
 
   function pinVideoCacheEntry(entry: CachedVideoFrameEntry): CachedVideoFrameHandle {
     entry.pinCount += 1;
-    entry.lastUsedSeq = gpu.textureLedger.nextAccessSeq();
-    entry.ledger.setPinned(true);
-    entry.ledger.touch();
+    entry.tracked.ledger.setPinned(true);
+    entry.tracked.ledger.touch();
     let released = false;
     return {
       key: entry.key,
@@ -500,8 +446,7 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
         released = true;
         entry.pinCount = Math.max(0, entry.pinCount - 1);
         if (entry.pinCount === 0) {
-          entry.ledger.setPinned(false);
-          evictVideoFrameCacheCountOverflow();
+          entry.tracked.ledger.setPinned(false);
           gpu.textureLedger.enforceBudget();
         }
       },
@@ -538,7 +483,6 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
   function inspectVideoSampleNormalization(input: {
     readonly source: VideoSourceLike | null;
     readonly planarYuv: PlanarYuvFrame | null;
-    readonly origin: "coded" | "normalized";
     readonly interpretation: RuntimeVideoEntry["interpretation"] | undefined;
     readonly packedAlpha: RuntimeVideoEntry["packedAlpha"];
     readonly outputLinear: boolean;
@@ -546,10 +490,9 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
     const src = input.source;
     const planarYuv = input.planarYuv;
     if (!src && !planarYuv) return null;
-    const isCoded = input.origin === "coded";
     const { w, h } = planarYuv !== null
       ? { w: planarYuv.width, h: planarYuv.height }
-      : getVideoSourceDims(src!, isCoded);
+      : getVideoSourceDims(src!);
     if (w <= 0 || h <= 0) return null;
 
     const isStackedAlpha = input.packedAlpha === "vertical-stack" && h >= 2;
@@ -560,8 +503,8 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
     const halfPixelV = isStackedAlpha ? 0.5 / h : 0;
 
     const opaque = !isStackedAlpha && (input.interpretation?.picture?.alphaMode === "opaque" || (src !== null && isOpaqueVideoSource(src)));
-    const premultiplied = !isStackedAlpha && input.interpretation?.picture?.alphaMode === "premultiplied" && isCoded;
-    const norm = videoNormalizationPlanFor(input.origin, input.interpretation, src);
+    const premultiplied = !isStackedAlpha && input.interpretation?.picture?.alphaMode === "premultiplied";
+    const norm = videoNormalizationPlanFor(input.interpretation, src);
     const externalVideoFrame = planarYuv === null
       && src !== null
       && !gpu.brokenCopyExternalImage
@@ -668,7 +611,7 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
     if (existing) {
       const handle = pinVideoCacheEntry(existing);
       if (input.retainFrames !== undefined && input.retainFrames > 0) {
-        existing.ledger.touch(input.retainFrames);
+        existing.tracked.ledger.touch(input.retainFrames);
       }
       return handle;
     }
@@ -676,7 +619,6 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
     const spec = inspectVideoSampleNormalization({
       source: input.source,
       planarYuv: input.planarYuv ?? null,
-      origin: input.origin,
       interpretation: input.interpretation,
       packedAlpha: input.packedAlpha,
       outputLinear: input.outputLinear,
@@ -684,30 +626,27 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
     if (!spec) return null;
 
     const mipLevels = computeMipLevelCount(spec.outW, spec.outH);
-    const bytes = estimateTextureBytes(spec.outW, spec.outH, spec.outFmt, mipLevels);
 
     if (spec.outFmt === FLOAT16_FORMAT) gpu.stats.float16Surfaces += 1;
-    const dstTex = gpu.device.createTexture({
-      size: [spec.outW, spec.outH, 1],
+    const tracked = gpu.allocTrackedTexture({
+      width: spec.outW,
+      height: spec.outH,
       format: spec.outFmt,
-      ...(mipLevels > 1 ? { mipLevelCount: mipLevels } : {}),
+      mipLevelCount: mipLevels,
       usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_SRC,
+      pinned: true,
+      evict: () => deleteVideoFrameCacheKey(input.key),
     });
-    const dstView = dstTex.createView();
-    const mip0View = mipLevels > 1 ? dstTex.createView({ baseMipLevel: 0, mipLevelCount: 1 }) : dstView;
+    const mip0View = tracked.renderView ?? tracked.view;
 
     try {
       let uploadView: GpuTextureView | undefined;
       if (spec.planarYuv === null && spec.externalVideoFrame === null) {
         if (!bakeUploadScratch || bakeUploadScratch.width !== spec.w || bakeUploadScratch.height !== spec.h) {
           deleteBakeUploadScratch();
-          const uploaded = gpu.createUploadTexture(spec.w, spec.h);
-          const scratchLedger = gpu.textureLedger.register({
-            bytes: spec.w * spec.h * 4,
+          bakeUploadScratch = gpu.createUploadTexture(spec.w, spec.h, 1, {
             evict: () => deleteBakeUploadScratch(),
           });
-          bakeUploadScratch = { ...uploaded, ledger: scratchLedger };
-          gpu.textureLedger.enforceBudget(scratchLedger);
         } else {
           bakeUploadScratch.ledger.touch();
         }
@@ -717,43 +656,29 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
       }
       normalizeVideoSampleToTarget(
         spec,
-        { tex: dstTex, mip0View, width: spec.outW, height: spec.outH, format: spec.outFmt, mipLevelCount: mipLevels },
+        { tex: tracked.tex, mip0View, width: tracked.width, height: tracked.height, format: spec.outFmt, mipLevelCount: tracked.mipLevelCount },
         uploadView,
       );
       // Submit immediately while `src` (VideoFrame) is still open so the caller can close it right away
       // and return hardware DPB surfaces to the OS decoder pool.
       gpu.flushEncoder();
     } catch (err) {
-      gpu.destroyResource(dstTex);
+      tracked.destroy();
       throw err;
     }
 
-    const ledger = gpu.textureLedger.register({
-      bytes,
-      pinned: true,
-      evict: () => deleteVideoFrameCacheKey(input.key),
-    });
     const created: CachedVideoFrameEntry = {
       key: input.key,
       url: input.url,
-      tex: dstTex,
-      view: dstView,
-      width: spec.outW,
-      height: spec.outH,
-      mipLevelCount: mipLevels,
+      tracked,
       format: spec.outFmt,
-      bytes,
-      ledger,
       pinCount: 0,
-      lastUsedSeq: gpu.textureLedger.nextAccessSeq(),
     };
     videoFrameCache.set(input.key, created);
     const handle = pinVideoCacheEntry(created);
     if (input.retainFrames !== undefined && input.retainFrames > 0) {
-      ledger.touch(input.retainFrames);
+      tracked.ledger.touch(input.retainFrames);
     }
-    evictVideoFrameCacheCountOverflow();
-    gpu.textureLedger.enforceBudget(ledger);
     return handle;
   }
 
@@ -781,15 +706,14 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
     if (!entry) return null;
     const expectedFmt: OffscreenSurfaceFormat = outputLinear ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
     if (entry.format !== expectedFmt) return null;
-    entry.lastUsedSeq = gpu.textureLedger.nextAccessSeq();
-    entry.ledger.touch();
-    gpu.textureLedger.pinForFrame(entry.ledger);
+    entry.tracked.ledger.touch();
+    gpu.textureLedger.pinForFrame(entry.tracked.ledger);
     return {
-      tex: entry.tex,
-      view: entry.view,
-      width: entry.width,
-      height: entry.height,
-      mipLevelCount: entry.mipLevelCount,
+      tex: entry.tracked.tex,
+      view: entry.tracked.view,
+      width: entry.tracked.width,
+      height: entry.tracked.height,
+      mipLevelCount: entry.tracked.mipLevelCount,
       region: node.reference,
       format: entry.format,
       pooled: false,
@@ -826,7 +750,6 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
     node: VideoNode,
     src: VideoSourceLike | null,
     planarYuv: PlanarYuvFrame | null | undefined,
-    origin: "coded" | "normalized",
     activeInterp: RuntimeVideoEntry["interpretation"] | undefined,
     packedAlpha: RuntimeVideoEntry["packedAlpha"],
     forceTexture = false,
@@ -837,7 +760,6 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
     const spec = inspectVideoSampleNormalization({
       source: src,
       planarYuv: planarYuv ?? null,
-      origin,
       interpretation: activeInterp,
       packedAlpha,
       outputLinear,
@@ -863,14 +785,10 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
       let entry = slotMap.get(node.sourceId);
       if (!entry || entry.width !== spec.w || entry.height !== spec.h) {
         if (entry) deleteVideoUploadEntry(slotMap, node.sourceId);
-        const uploaded = gpu.createUploadTexture(spec.w, spec.h);
-        const ledger = gpu.textureLedger.register({
-          bytes: spec.w * spec.h * 4,
+        entry = gpu.createUploadTexture(spec.w, spec.h, 1, {
           evict: () => deleteVideoUploadEntry(slotMap, node.sourceId),
         });
-        entry = { ...uploaded, ledger };
         slotMap.set(node.sourceId, entry);
-        gpu.textureLedger.enforceBudget(ledger);
       } else {
         entry.ledger.touch();
       }
@@ -923,7 +841,6 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
     const gpuCacheKey = hit.gpuCacheKey ?? null;
     const secondaryGpuCacheKey = hit.secondaryGpuCacheKey ?? null;
     const blendAlpha = hit.blendAlpha ?? 0;
-    const origin = hit.origin;
     const activeInterp = hit.interpretation ?? videoEntry.interpretation;
     const packedAlpha = hit.packedAlpha ?? videoEntry.packedAlpha;
     if (!src && !planarYuv && !gpuCacheKey) {
@@ -933,7 +850,7 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
     const hasSecondary = Boolean(secondarySrc || secondaryPlanarYuv || secondaryGpuCacheKey);
     if (!hasSecondary || !(blendAlpha > 1e-4 && blendAlpha < 1 - 1e-4)) {
       const surf = lookupCachedVideoSurface(gpuCacheKey, node, outputLinear)
-        ?? materializeVideoSample(videoEntry, node, src, planarYuv, origin, activeInterp, packedAlpha, false, false, outputLinear, mipmapped);
+        ?? materializeVideoSample(videoEntry, node, src, planarYuv, activeInterp, packedAlpha, false, false, outputLinear, mipmapped);
       if (!surf) {
         if (expectedVideoFrame) gpu.currentFrameProvisional = true;
         return null;
@@ -942,9 +859,9 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
       return surf;
     }
     const surfA = lookupCachedVideoSurface(gpuCacheKey, node, outputLinear)
-      ?? materializeVideoSample(videoEntry, node, src, planarYuv, origin, activeInterp, packedAlpha, true, false, outputLinear, false);
+      ?? materializeVideoSample(videoEntry, node, src, planarYuv, activeInterp, packedAlpha, true, false, outputLinear, false);
     const surfB = lookupCachedVideoSurface(secondaryGpuCacheKey, node, outputLinear)
-      ?? materializeVideoSample(videoEntry, node, secondarySrc, secondaryPlanarYuv, origin, activeInterp, packedAlpha, true, true, outputLinear, false);
+      ?? materializeVideoSample(videoEntry, node, secondarySrc, secondaryPlanarYuv, activeInterp, packedAlpha, true, true, outputLinear, false);
     if (!surfA && !surfB) {
       if (expectedVideoFrame) gpu.currentFrameProvisional = true;
       return null;
@@ -1021,13 +938,12 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
 
   function disposeCanvasInputEntry(entry: CanvasInputEntry | undefined): void {
     if (!entry) return;
-    entry.ledger.remove();
     if (entry.mode === "webgpu") {
+      entry.ledger.remove();
       try { entry.ctx.unconfigure(); } catch {}
     } else if (entry.staging) {
-      try { entry.staging.destroy(); } catch {}
+      entry.staging.destroy(true);
       entry.staging = null;
-      entry.stagingBytes = 0;
     }
   }
 
@@ -1120,37 +1036,33 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
     if (!existing || existing.mode !== "2d") {
       if (existing) disposeCanvasInputEntry(existing);
       const c = new OffscreenCanvas(width, height);
-      const ledger = gpu.textureLedger.register({
-        bytes: 0,
-        evict: () => {
-          const cur = canvasInputCanvases.get(key);
-          if (cur === entry && (cur.mode !== "2d" || !cur.staging || cur.staging.mapState === "unmapped")) {
-            canvasInputCanvases.delete(key);
-            disposeCanvasInputEntry(cur);
-          }
-        },
-      });
-      entry = { mode: "2d", ownerNodeId, canvas: c, ctx: c.getContext("2d", { willReadFrequently: true })!, staging: null, stagingBytes: 0, imageData: null, width: 0, height: 0, ledger };
+      entry = { mode: "2d", ownerNodeId, canvas: c, ctx: c.getContext("2d", { willReadFrequently: true })!, staging: null, imageData: null, width: 0, height: 0 };
       canvasInputCanvases.set(key, entry);
     } else {
       entry = existing;
     }
     entry.ownerNodeId = ownerNodeId;
-    if (!entry.staging || entry.stagingBytes < byteLength || entry.staging.mapState !== "unmapped") {
-      if (entry.staging) { try { entry.staging.destroy(); } catch {} }
-      entry.staging = gpu.device.createBuffer({
+    if (!entry.staging || entry.staging.bytes < byteLength || entry.staging.buf.mapState !== "unmapped") {
+      if (entry.staging) entry.staging.destroy(true);
+      entry.staging = gpu.allocTrackedBuffer({
         size: byteLength,
         usage: GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.MAP_READ,
+        pinned: true,
+        evict: () => {
+          const cur = canvasInputCanvases.get(key);
+          if (cur === entry && (cur.mode !== "2d" || !cur.staging || cur.staging.buf.mapState === "unmapped")) {
+            canvasInputCanvases.delete(key);
+            disposeCanvasInputEntry(cur);
+          }
+        },
       });
-      entry.stagingBytes = byteLength;
-      entry.ledger.resize(byteLength);
-      gpu.textureLedger.enforceBudget(entry.ledger);
     } else {
-      entry.ledger.touch();
+      entry.staging.ledger.setPinned(true);
+      entry.staging.ledger.touch();
     }
-    entry.ledger.setPinned(true);
-    gpu.textureLedger.pinForFrame(entry.ledger);
-    const staging = entry.staging;
+    const stagingTracked = entry.staging;
+    gpu.textureLedger.pinForFrame(stagingTracked.ledger);
+    const staging = stagingTracked.buf;
     let isMapped = false;
     let mapP: Promise<void> | null = null;
     try {
@@ -1189,16 +1101,16 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
     } finally {
       if (isMapped) {
         try { staging.unmap(); } catch {}
-        entry.ledger.setPinned(false);
+        stagingTracked.ledger.setPinned(false);
       } else if (mapP) {
         void mapP.then(() => {
           try { staging.unmap(); } catch {}
-          entry.ledger.setPinned(false);
+          stagingTracked.ledger.setPinned(false);
         }, () => {
-          entry.ledger.setPinned(false);
+          stagingTracked.ledger.setPinned(false);
         });
       } else {
-        entry.ledger.setPinned(false);
+        stagingTracked.ledger.setPinned(false);
       }
       gpu.releaseSurface(unpacked);
       if (owned) gpu.releaseSurface(owned);
@@ -1271,11 +1183,11 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
       }
     },
     dispose(): void {
-      for (const entry of imageTextures.values()) { entry.ledger.remove(); try { entry.tex.destroy(); } catch {} }
-      for (const entry of videoTextures.values()) { entry.ledger.remove(); try { entry.tex.destroy(); } catch {} }
-      for (const entry of videoSecondaryTextures.values()) { entry.ledger.remove(); try { entry.tex.destroy(); } catch {} }
-      for (const entry of videoFrameCache.values()) { entry.ledger.remove(); try { entry.tex.destroy(); } catch {} }
-      if (bakeUploadScratch) { bakeUploadScratch.ledger.remove(); try { bakeUploadScratch.tex.destroy(); } catch {} bakeUploadScratch = null; }
+      for (const entry of imageTextures.values()) entry.destroy(true);
+      for (const entry of videoTextures.values()) entry.destroy(true);
+      for (const entry of videoSecondaryTextures.values()) entry.destroy(true);
+      for (const entry of videoFrameCache.values()) entry.tracked.destroy(true);
+      if (bakeUploadScratch) { bakeUploadScratch.destroy(true); bakeUploadScratch = null; }
       imageTextures.clear();
       nodeImageKeys.clear();
       videoTextures.clear();

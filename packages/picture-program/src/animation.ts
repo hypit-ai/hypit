@@ -161,7 +161,7 @@ function subdividePathOnce(pts: readonly PicturePathPoint[], closed: boolean): P
 export function interpolatePicturePaths(from: PicturePath, to: PicturePath, p: number): PicturePath {
   if (p <= 0) return from;
   if (p >= 1) return to;
-  if (from.closed !== to.closed) return p >= 1 ? to : from;
+  if (from.closed !== to.closed) return from;
   let ptsA = from.points.slice();
   let ptsB = to.points.slice();
   while (ptsA.length < ptsB.length) ptsA = subdividePathOnce(ptsA, from.closed);
@@ -766,8 +766,11 @@ export function evaluatePictureAnimatedTrackTangent(
   if (track.type !== "vec2" && track.type !== "vec3") return null;
   if (track.project3d !== undefined) {
     const dtR = rational(1n, 120n);
-    const p0 = evaluatePictureAnimatedTrack<readonly [number, number]>(track, subtractRational(tRat, dtR));
-    const p1 = evaluatePictureAnimatedTrack<readonly [number, number]>(track, addRational(tRat, dtR));
+    const r0 = evaluatePointProjection3d(track.project3d, subtractRational(tRat, dtR));
+    const r1 = evaluatePointProjection3d(track.project3d, addRational(tRat, dtR));
+    if (!r0.visible || !r1.visible) return null;
+    const p0 = applyTrackModifiers(track, r0.point) as readonly [number, number];
+    const p1 = applyTrackModifiers(track, r1.point) as readonly [number, number];
     return [p1[0] - p0[0], p1[1] - p0[1]];
   }
   const tan = evaluateCompiledSpatialRawWithTangent(track, tRat).tangent;

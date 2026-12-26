@@ -15,7 +15,6 @@ import type { PictureLinearRgbTransfer, PictureDetail, PictureRgbCorrection } fr
 import type { PictureTimeMap } from "../../time-map.js";
 import type { SampleInstant } from "../../temporal-footprint.js";
 import type { PictureTemporalSemantics } from "../../types.js";
-import type { PictureCompositorHandle } from "../display-surface.js";
 import type { TimeMapEvaluator } from "../time-map-eval.js";
 import type { GpuTexture, GpuTextureFormat, GpuTextureView } from "../webgpu-types.js";
 
@@ -77,7 +76,6 @@ export type BakeVideoFrameInput = {
   readonly url: string;
   readonly source: VideoSourceLike | null;
   readonly planarYuv?: PlanarYuvFrame | null;
-  readonly origin: "coded" | "normalized";
   readonly interpretation: PictureProgramVideoSourceState["interpretation"] | undefined;
   readonly packedAlpha: VideoPackedAlpha | undefined;
   readonly outputLinear: boolean;
@@ -96,7 +94,6 @@ export type VideoFrameSlot = {
   readonly gpuCacheKey?: string | null;
   readonly secondaryGpuCacheKey?: string | null;
   readonly blendAlpha?: number;
-  readonly origin: "coded" | "normalized";
   readonly interpretation: PictureProgramVideoSourceState["interpretation"];
   readonly packedAlpha?: VideoPackedAlpha | undefined;
   readonly contentToken: string;
@@ -116,9 +113,7 @@ export function videoSlotKey(
 export type RuntimeVideoEntry = {
   readonly id: string;
   readonly url: string;
-  readonly transport: PictureProgramVideoSourceState["transport"];
   readonly streamIndex: number;
-  readonly presentationStart: ExactTemporalValue;
   readonly interpretation: PictureProgramVideoSourceState["interpretation"];
   readonly usage: PictureProgramVideoSourceState["usage"];
   readonly sourceTime: PictureTimeMap;
@@ -181,8 +176,8 @@ export type SpriteAtlasPlan = {
 export type RuntimeVisualEntry = {
   readonly id: string;
   readonly sourceTime?: number;
-  readonly controls?: Readonly<Record<string, number>>;
-  readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
+  controls?: Readonly<Record<string, number>> | undefined;
+  animatedParams?: Readonly<Record<string, PictureAnimatedTrack>> | undefined;
   readonly temporal?: PictureTemporalSemantics;
   readonly outset?: { readonly top: number; readonly right: number; readonly bottom: number; readonly left: number };
   readonly canvas?: OffscreenCanvas;
@@ -193,8 +188,6 @@ export type RuntimeVisualEntry = {
   activeInstant?: SampleInstant | undefined;
   currentInputs?: Map<string, CanvasImageSource> | null;
   lastTimeSec?: number;
-  lastProgFrame?: number;
-  lastFullHistoryValid?: boolean;
   atlas?: () => SpriteAtlasPlan | null;
   draw?: (time: ExactTemporalValue, ctx: CanvasLeafRenderContext) => SpriteDrawResult | null;
   render?: (time: ExactTemporalValue, density: number, ctx: CanvasLeafRenderContext) => boolean | void;
@@ -335,12 +328,23 @@ export type CompositorHostDeps = {
   ) => unknown;
 };
 
-export type PictureCompositor = Omit<
-  PictureCompositorHandle,
-  "getGpuInfo" | "renderFrame" | "readPackedSlot" | "discardPackedSlot" | "getRenderStats" | "clearSurfacePool"
-> & {
+export type PictureCompositor = {
   readonly epoch: number;
+  isAlive(): boolean;
+  dispose(): void;
   getGpuInfo(): GpuInfo;
+  clearTables(): void;
+  invalidateLeaf(nodeId: string, preserveCheckpoints?: boolean): void;
+  invalidateAllLeaves(): void;
+  saveCanvasCheckpoint(nodeId: string, leaf: RuntimeVisualEntry | null | undefined): void;
+  precompileShaders(): Promise<void>;
+  pruneLive(liveNodeIds: Set<string>, liveSourceIds: Set<string>): void;
+  clearSurfacePool(releaseCachedAssets?: boolean): void;
+  staticSignatureAt(frame: number): string | null;
+  presentExternalSource(source: CanvasImageSource | VideoFrame, outputDensity?: number): boolean;
+  waitSubmittedWorkDone(): Promise<void>;
+  getOutputCanvas(): OffscreenCanvas;
+  isCpuReadbackOutput(): boolean;
   acquireCachedVideoFrame(key: string): CachedVideoFrameHandle | null;
   bakeVideoFrameToCache(input: BakeVideoFrameInput): CachedVideoFrameHandle | null;
   releaseCachedVideoFramesForUrl(url: string): void;
@@ -359,8 +363,8 @@ export type PictureCompositor = Omit<
     prerollFrames: number,
     clipOriginFrame: number,
     policy?: CompositorPolicy | null,
+    outputDensity?: number,
   ): number;
-  clearSurfacePool(releaseCachedAssets?: boolean): void;
   renderFrame(
     frame: number,
     signal: AbortSignal | undefined,
@@ -372,5 +376,6 @@ export type PictureCompositor = Omit<
   ): Promise<RenderFrameResult>;
   readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;
   discardPackedSlot(slotIndex: 0 | 1): void;
+  resetRenderStats(): void;
   getRenderStats(): CompositorRenderStats;
 };

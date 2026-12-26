@@ -7,7 +7,7 @@ import {
 import { computeCanonicalVideoTiming } from "@hypit/picture-program";
 import { buildLocalH264EncoderArgs, probeLocalVideoEncoder } from "../hardware.js";
 import { inspectMediaFileFromContainerIndex } from "./inspection.js";
-import { localPicturePreserve10BitFilters, localPictureProxyFilters } from "./picture-decode.js";
+import { build10BitPreserveCodecArgs, localPicturePreserve10BitFilters, localPictureProxyFilters } from "./picture-decode.js";
 import { runBoundedMediaProcess } from "./process.js";
 import { resolveLocalMediaToolchain, type LocalMediaToolchainOptions } from "./toolchain.js";
 
@@ -48,18 +48,7 @@ export async function generateLocalMediaProxy(
 
   const encode10Bit = async (encoder: "libvpx-vp9" | "libsvtav1") => {
     const plan = preservePlan!;
-    const codecArgs = encoder === "libvpx-vp9"
-      ? [
-          "-c:v", "libvpx-vp9", "-profile:v", "2", "-pix_fmt", "yuv420p10le",
-          "-deadline", "realtime", "-cpu-used", "6", "-row-mt", "1", "-tile-columns", "2",
-          "-lag-in-frames", "0", "-auto-alt-ref", "0",
-          "-crf", "16", "-b:v", "0", "-g", "15",
-        ]
-      : [
-          "-c:v", "libsvtav1", "-pix_fmt", "yuv420p10le",
-          "-preset", "8", "-crf", "22", "-g", "15",
-          "-svtav1-params", "enable-overlays=0:lookahead=0",
-        ];
+    const codecArgs = build10BitPreserveCodecArgs(encoder, encoder === "libvpx-vp9" ? 16 : 22);
     await runBoundedMediaProcess({
       executable: tools.ffmpegPath,
       argv: [

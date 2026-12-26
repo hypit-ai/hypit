@@ -94,6 +94,8 @@ export class NodeProjectMediaRenditions implements ProjectMediaRenditions {
   }
 
   async close(): Promise<void> {
+    if (this.#closed) return;
     this.#closed = true;
+    await this.remux?.close();
   }
 }

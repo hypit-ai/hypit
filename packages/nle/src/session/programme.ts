@@ -12,7 +12,7 @@ import {
   type PictureNodeOverride,
 } from "@hypit/picture-program";
 import type { PictureFrameExecutor, PictureRenderSegmentStore } from "@hypit/picture-program/video";
-import type { MediaProxyProfile, MediaResource } from "@hypit/media";
+import { evenDimension, type MediaProxyProfile, type MediaResource } from "@hypit/media";
 import {
   assertLocalAudioProgramExecutable,
   renderAudioProgramBufferLocally,
@@ -113,8 +113,6 @@ export type ProgrammeAudioPlan =
   | { readonly kind: "webaudio"; readonly durationSec: number; readonly cues: readonly ProgrammeWebAudioCue[] }
   | { readonly kind: "server-wav" };
 
-const SIMPLE_VOLUME_FILTER = /^\{\{input:signal\}\}volume=([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\{\{output\}\}$/u;
-
 function exactSeconds(value: ExactTemporalValue): number {
   return rationalToNumber(exactTemporalRational(value));
 }
@@ -182,10 +180,8 @@ function buildWebAudioPlan(
         if (Object.keys(node.program.controls).length > 0) return false;
         const inputKeys = Object.keys(node.inputs);
         if (inputKeys.length !== 1 || inputKeys[0] !== "signal") return false;
-        const match = SIMPLE_VOLUME_FILTER.exec(node.program.filter.trim());
-        if (match === null) return false;
-        const factor = Number(match[1]);
-        if (!Number.isFinite(factor) || factor < 0) return false;
+        const factor = node.program.staticGain;
+        if (factor === undefined || !Number.isFinite(factor) || factor < 0) return false;
         return visit(node.inputs.signal!, clipStart, clipEnd, gain * factor, gainTracks, pan, panTrack);
       }
       case "media": {
@@ -220,7 +216,7 @@ function buildWebAudioPlan(
         if (audioMap !== undefined) {
           if (audioMap.stages.length !== 1) return false;
           const aStage = audioMap.stages[0]!;
-          if (aStage.pieces.length !== 1) return false;
+          if (aStage.posterize !== undefined || aStage.pieces.length !== 1) return false;
           const aPiece = aStage.pieces[0]!;
           if (!("rate" in aPiece) || aPiece.wrap !== undefined
             || aPiece.rate.numerator !== aPiece.rate.denominator) {
@@ -232,7 +228,7 @@ function buildWebAudioPlan(
         }
         if (node.mapping.stages.length !== 1) return false;
         const stage = node.mapping.stages[0]!;
-        if (stage.pieces.length !== 1) return false;
+        if (stage.posterize !== undefined || stage.pieces.length !== 1) return false;
         const piece = stage.pieces[0]!;
         // WebAudio `playbackRate` pitch-shifts retimed audio; route any non-1x audio through Host `atempo`
         // (`LocalAudioMixdownStore`) so interactive preview matches delivered pitch and timing identically.
@@ -438,13 +434,12 @@ export function previewCanvasExtent(source: { readonly width: number; readonly h
 }
 
 function previewCanvasAtScale(source: { readonly width: number; readonly height: number }, scale: number) {
-  const even = (value: number) => Math.max(2, Math.floor(value / 2) * 2);
-  const maxWidth = even(source.width);
-  const maxHeight = even(source.height);
+  const maxWidth = evenDimension(source.width, { rounding: "floor" });
+  const maxHeight = evenDimension(source.height, { rounding: "floor" });
   const boundedScale = Math.min(1, Math.max(0, scale));
   return {
-    width: Math.min(maxWidth, even(source.width * boundedScale)),
-    height: Math.min(maxHeight, even(source.height * boundedScale)),
+    width: Math.min(maxWidth, evenDimension(source.width * boundedScale, { rounding: "floor" })),
+    height: Math.min(maxHeight, evenDimension(source.height * boundedScale, { rounding: "floor" })),
     background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
   };
 }
@@ -627,21 +622,10 @@ function effectToNodeOverride(
       if (installedNode.evaluate !== undefined) {
         return undefined;
       }
-      const rawAnim = installedNode.builtinEvaluator !== undefined
-        ? (installedNode.data as { readonly animated?: unknown } | undefined)?.animated
-        : undefined;
-      if (
-        installedNode.builtinEvaluator !== undefined
-        && (rawAnim === null || typeof rawAnim !== "object" || Array.isArray(rawAnim))
-      ) {
+      const anim = installedNode.animatedStages;
+      if (installedNode.builtinEvaluator !== undefined && anim === undefined) {
         return undefined;
       }
-      const anim = rawAnim as {
-        readonly linear?: boolean;
-        readonly correction?: boolean;
-        readonly detail?: boolean;
-        readonly lutAmount?: boolean;
-      } | undefined;
       const patch: {
         linear?: typeof afterT.linear | null;
         correction?: typeof afterT.correction | null;

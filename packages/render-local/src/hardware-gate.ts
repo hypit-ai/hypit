@@ -193,16 +193,13 @@ export class HostCpuGate {
  * pause/resume rather than host-side cancel round-trips or cooldown timers.
  */
 export class RenderClientGpuGate {
-  readonly clientId: string;
   #closed = false;
   readonly #activeExports = new Map<string, number>();
   readonly #preemptListeners = new Set<GatePreemptListener>();
   readonly #idleListeners = new Set<GateIdleListener>();
   readonly #idleWaiters = new Set<() => void>();
 
-  constructor(clientId = "local") {
-    this.clientId = clientId;
-  }
+  constructor() {}
 
   isExporting(clientId?: string): boolean {
     if (clientId === undefined) {

@@ -162,6 +162,10 @@ function scheduleWebAudioMixNodes(input: {
     source.buffer = buffer;
     source.playbackRate.value = cue.playbackRate;
     const gainNode = context.createGain();
+    // Match Host FFmpeg stereo pan law: explicitly upmix mono sources to stereo before StereoPannerNode
+    // so mono pan operates in stereo balance mode rather than WebAudio's mono constant-power -3dB/+3dB curve.
+    gainNode.channelCount = 2;
+    gainNode.channelCountMode = "explicit";
     const when = anchorTime + (clipStart - startSec);
     const actualTimelineDur = actualSourceDur / cue.playbackRate;
     if (cue.gainTracks !== undefined && cue.gainTracks.length > 0 && actualTimelineDur > 1e-4) {

@@ -59,6 +59,11 @@ const CASE_CATALOG = [
   { id: "24-r41-true-10bit-readback-and-masters" },
   { id: "25-r42-non-destructive-10bit-hdr-log-ingest" },
   { id: "26-r43-linear-bloom-halation-dispersion" },
+  { id: "27-r45-batch1-p0-regressions" },
+  { id: "28-r45-batch2-single-truth-and-3d-continuity" },
+  { id: "29-r45-batch3-sequential-ledger-and-dag" },
+  { id: "30-r45-batch4-linear-container-and-declarative-ops" },
+  { id: "31-r45-closure-invariants" },
 ];
 
 if (listCasesOnly) {
@@ -154,19 +159,24 @@ const {
   assertPictureTemporalOffset,
   assertPictureTemporalProgram,
   assertPictureTemporalSpan,
+  collectFrameTemporalFootprint,
   computeContactSheetGeometry,
   DEFAULT_MOTION_AOV_DIRECTION,
   DEFAULT_PICTURE_OUTPUT_BACKGROUND,
   diffPictureProgramState,
   extractMp4H264Track,
   Mp4Muxer,
+  PictureCompilation,
+  pictureElementId,
 } = await import(pathToFileURL(join(repoRoot, "packages/picture-program/dist/index.js")).href);
+const { preimageTemporalMap, rational, sealLocalTemporalDomain, sealTemporalMap } = await import(pathToFileURL(join(repoRoot, "packages/temporal/dist/algebra.js")).href);
 const { NleCompilationCache, openNleDeliveryService, planNleRenderSegments, prepareNleCompilation, projectRenderCacheScope } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/delivery/index.js")).href);
 const { openNleStudioProductSession } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/session/host.js")).href);
 const { nleStudioNodeProductAdapter } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/session/node-adapter.js")).href);
-const { createNleProject, readNleProject, serializeNleProject } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/index.js")).href);
+const { applyNleTransaction, createNleProject, evaluateNleAnimatedTrack, readNleProject, serializeNleProject, sliceNleAnimatedTrack, snapshotNleProject } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/index.js")).href);
 const {
   chromiumGpuLaunchArgs,
+  createRenderStageRegistry,
   NO_RENDER_CLIENT_CONNECTED_CODE,
   openLocalRenderRuntime,
   REMOTE_RAW_RGBA_DISALLOWED_CODE,
@@ -344,6 +354,24 @@ function meanAbsRgbDiff(a, b) {
 }
 
 const results = [];
+function recordCaseResult(name, wallMs, detail = {}) {
+  results.push({
+    name,
+    frames: detail.frames ?? 0,
+    wallMs,
+    fps: detail.fps ?? 0,
+    capture: detail.capture ?? "verify",
+    encoder: detail.encoder ?? "verify",
+    decMode: detail.decMode ?? "-",
+    decodeMs: detail.decodeMs ?? 0,
+    renderMs: detail.renderMs ?? 0,
+    encodeMs: detail.encodeMs ?? 0,
+    resets: detail.resets ?? 0,
+    surf: detail.surf ?? 0,
+    leafRast: detail.leafRast ?? 0,
+    staticReuse: detail.staticReuse ?? 0,
+  });
+}
 
 try {
   console.log(selectedMedia.size > 0
@@ -2887,6 +2915,12 @@ try {
       assertWarmWorkerReused(warmBefore13, warmAfter13, 3, "13-multitrack-loop-and-reverse");
       const c13WallMs = Math.round(performance.now() - c13T0);
       console.log(`  PASS 13-multitrack-loop-and-reverse | loop5Track(p1Rst=${p1Res13.exec.timings?.decoderResets ?? 0}, p2Rst=${p2Res13.exec.timings?.decoderResets ?? 0}) | reverse60f(rst=${revRes13.exec.timings?.decoderResets ?? 0}, ${revRes13.exec.throughputFps}fps) | ${(c13WallMs / 1000).toFixed(2)}s`);
+      recordCaseResult("13-multitrack-loop-and-reverse", c13WallMs, {
+        frames: 60,
+        fps: revRes13.exec.throughputFps ?? 0,
+        resets: revRes13.exec.timings?.decoderResets ?? 0,
+        surf: revRes13.exec.timings?.peakSurfaces ?? 0,
+      });
     }
 
     // -------------------------------------------------------------------------
@@ -3662,6 +3696,7 @@ try {
 
       const c14WallMs = Math.round(performance.now() - c14T0);
       console.log(`  PASS 14-r1-render-truth-contracts | hold(30fps+ntsc@10010s+audio@16000) | wgsl(compile+mp4+still+cdp-code) | fidelity(5 checks+delivery) | corePack(1.0.0->2.0.0) | ${(c14WallMs / 1000).toFixed(2)}s`);
+      recordCaseResult("14-r1-render-truth-contracts", c14WallMs);
     }
 
     // -------------------------------------------------------------------------
@@ -4797,6 +4832,7 @@ try {
 
       const c15WallMs = Math.round(performance.now() - c15T0);
       console.log(`  PASS 15-r2-spacetime-optical-flow | flow(0.25x+cut+15%opposing+flash+darkCut) | pmb(dir+still+sheet+opposing+hdr+outset+canvas+hotTransfer) | shutter(4x+1x+120fps+24to30+rev4x) | echo(frac) | ${(c15WallMs / 1000).toFixed(2)}s`);
+      recordCaseResult("15-r2-spacetime-optical-flow", c15WallMs);
     }
 
     // -------------------------------------------------------------------------
@@ -5457,6 +5493,7 @@ try {
 
       const c16WallMs = Math.round(performance.now() - c16T0);
       console.log(`  PASS 16-r30a-slotless-sample-instant | sparse-nested(echo+pmb) | slot-iso(pf=23/8) | seq(preroll+revisit+pmb+partial-cp) | neighbor(img+leaf) | ${(c16WallMs / 1000).toFixed(2)}s`);
+      recordCaseResult("16-r30a-slotless-sample-instant", c16WallMs);
     }
 
     // -------------------------------------------------------------------------
@@ -5871,6 +5908,7 @@ try {
 
       const c17WallMs = Math.round(performance.now() - c17T0);
       console.log(`  PASS 17-r30b-media-bigint-ticks | ntsc(proxy+24+rev+60) | pts-elst(ts+mp4) | probe(mkvAac+0/1) | nle(ceil+15sWin) | ${(c17WallMs / 1000).toFixed(2)}s`);
+      recordCaseResult("17-r30b-media-bigint-ticks", c17WallMs);
     }
 
     // -------------------------------------------------------------------------
@@ -6156,6 +6194,7 @@ try {
 
       const c18WallMs = Math.round(performance.now() - c18T0);
       console.log(`  PASS 18-r30c-temporal-span-and-studio-clock | echo(30v60 MAD=${echoMad.toFixed(2)}, w=${t30.width}/${t60.width}px) | validators(6) | caption(30000/1001 MAD=${capMad.toFixed(2)}) | ${(c18WallMs / 1000).toFixed(2)}s`);
+      recordCaseResult("18-r30c-temporal-span-and-studio-clock", c18WallMs);
     }
 
     // -------------------------------------------------------------------------
@@ -6730,6 +6769,7 @@ try {
 
         const c19WallMs = Math.round(performance.now() - c19T0);
         console.log(`  PASS 19-r31a-orthogonal-shader-primitives | taps(30v60+vid rst=0) | samplers(mirror+repeat+border) | mip(mean=${mipMean.toFixed(0)} std=${mipStd.toFixed(1)})+radial | vel(src=${srcVelPx[0]} sp=${spVelPx[1]})+margin+val(6) | ${(c19WallMs / 1000).toFixed(2)}s`);
+        recordCaseResult("19-r31a-orthogonal-shader-primitives", c19WallMs);
       } finally {
         await Promise.all([
           rm(tapsOpDir, { recursive: true, force: true }),
@@ -7188,6 +7228,7 @@ try {
 
         const c20WallMs = Math.round(performance.now() - c20T0);
         console.log(`  PASS 20-r31b-compute-and-feedback | compute(wg8x8+hdr=${rMean20.toFixed(0)}+mip+failLoud+val8) | feedback(seq=${nearTrailR}>${farTrailR}, seekMAD=${seqVsStillMad20.toFixed(2)}, sheetMAD=${sheetVsStillMad20.toFixed(3)}, shutterMAD=${shutterVsStillMad20.toFixed(3)}, vidMAD=${vidSeekMad20.toFixed(2)}, lowDecay=${nearLowR}) | ${(c20WallMs / 1000).toFixed(2)}s`);
+        recordCaseResult("20-r31b-compute-and-feedback", c20WallMs);
       } finally {
         await Promise.all([
           rm(computeOpDir, { recursive: true, force: true }),
@@ -7663,6 +7704,7 @@ try {
 
         const c21WallMs = Math.round(performance.now() - c21T0);
         console.log(`  PASS 21-r31c-aov-morph-and-bokeh | bokeh3d(near=${gradNearAtNearFocus.toFixed(0)}/${gradFarAtNearFocus.toFixed(0)}, far=${gradNearAtFarFocus.toFixed(0)}/${gradFarAtFarFocus.toFixed(0)}, 2d=${gradBokeh2d.toFixed(0)}) | morph(mid=${morphCenterLuma.toFixed(0)} vs dis=${disCenterLuma.toFixed(0)}, cutMAD=${cutFallbackMad.toFixed(2)}) | motion(box=${motBoxPx.join("/")}, seqMAD=${motSeqVsStillMad.toFixed(2)}, sheetMAD=${motStillVsSheetMad.toFixed(3)}, rst=0, val=7) | ${(c21WallMs / 1000).toFixed(2)}s`);
+        recordCaseResult("21-r31c-aov-morph-and-bokeh", c21WallMs);
       } finally {
         await Promise.all([
           rm(checkerCompDir, { recursive: true, force: true }),
@@ -8666,6 +8708,7 @@ try {
 
         const c22WallMs = Math.round(performance.now() - c22T0);
         console.log(`  PASS 22-r35-architecture-closure-regressions | 22a(defFwd=${defMotBox[0]}, pmb3A=shader, zeroMAD=${pmbZeroMad.toFixed(2)}, port9x16=${rawRedRow.cols}->${pmbRedRow.cols}/${rawBlueRow.cols}->${pmbBlueRow.cols}) | 22b(rangeMAD=${subVsFullMad.toFixed(2)}) | 22c(echoMax=${echoHeadLuma.toFixed(0)}->${echoOldestLuma.toFixed(0)}, MAD=${echoSpanParityMad.toFixed(3)}) | 22d(blend=${blendTrailLuma.toFixed(0)}>${rawBgLuma.toFixed(0)}, tier0=ok) | 22e(uTimeDiff=${uTimeDiff.toFixed(0)}, ctap=${ctapCurrLuma.toFixed(0)}/${ctapPrevLuma.toFixed(0)}) | 22f(transGrad=${trans3dGrad.toFixed(1)}, add=${emissivePx.join("/")}) | 22g(sr=${srRes.execution.capture}, stsd2=${pxSegA[0]}/${pxSegB[2]}) | ${(c22WallMs / 1000).toFixed(2)}s`);
+        recordCaseResult("22-r35-architecture-closure-regressions", c22WallMs);
       } finally {
         await Promise.all([
           rm(defaultMotionOpDir, { recursive: true, force: true }),
@@ -9152,6 +9195,7 @@ try {
 
         const c23WallMs = Math.round(performance.now() - c23T0);
         console.log(`  PASS 23-r40-display-transform-dither-and-grade-anim | agxRed=${agxRed.join("/")} vs std=${stdRed.join("/")} | mp4MAD=${agxMp4VsPngMad.toFixed(2)} nestedMAD=${nestedAgxMad.toFixed(2)} | dither(blk=0, pairs=${ditherDiffPairs}) | hdrScreen(${scrOnePx[0]}->${scrTwoPx[0]}) | gradeAnim(fade=${darkF0[0].toFixed(0)}->${darkF14[0].toFixed(0)}, wheelR=${midF0[0].toFixed(0)}->${midF14[0].toFixed(0)}, grain=${darkGrainSpread.toFixed(1)}/${midGrainSpread.toFixed(1)}) | ${(c23WallMs / 1000).toFixed(2)}s`);
+        recordCaseResult("23-r40-display-transform-dither-and-grade-anim", c23WallMs);
       } finally {
         await Promise.all([
           rm(hdrPatchDir, { recursive: true, force: true }),
@@ -9317,6 +9361,7 @@ try {
 
         const c24WallMs = Math.round(performance.now() - c24T0);
         console.log(`  PASS 24-r41-true-10bit-readback-and-masters | prores422hq(${pr422Probe.video.pix_fmt}, u10=${pr422Stats.unique}) | prores4444(${pr4444Probe.video.pix_fmt}, c10=${pr4444Color.unique}, a10=${pr4444Alpha.unique}) | hevc10(${hevcProbe.video.pix_fmt}, enc=${hevc10Res.execution.encoder}, u10=${hevcStats.unique}) | ${(c24WallMs / 1000).toFixed(2)}s`);
+        recordCaseResult("24-r41-true-10bit-readback-and-masters", c24WallMs);
       } finally {
         await rm(rampCompDir, { recursive: true, force: true });
         await host.components.refresh();
@@ -9541,6 +9586,7 @@ try {
 
       const c25WallMs = Math.round(performance.now() - c25T0);
       console.log(`  PASS 25-r42-non-destructive-10bit-hdr-log-ingest | pqHevc(${l25a[0].toFixed(0)}/${r25a[0].toFixed(0)}, agx=${l25aAgx[0].toFixed(0)}/${r25aAgx[0].toFixed(0)}) | pqVp9(${l25b[0].toFixed(0)}/${r25b[0].toFixed(0)}) | proresLog(${l25c[0].toFixed(0)}/${r25c[0].toFixed(0)}) | png16(u10=${vals25d.size}) | ${(c25WallMs / 1000).toFixed(2)}s`);
+      recordCaseResult("25-r42-non-destructive-10bit-hdr-log-ingest", c25WallMs);
     }
 
     // -----------------------------------------------------------------------
@@ -9836,10 +9882,1998 @@ try {
 
         const c26WallMs = Math.round(performance.now() - c26T0);
         console.log(`  PASS 26-r43-linear-bloom-halation-dispersion | bloom(outset=${bloomOutsetNear[0]}->${bloomOutsetFar[0]}, sub=0, mp4MAD=${bloomMp4Mad.toFixed(2)}) | halation(rgb=${halSpill.join("/")}) | disp(L=${dispLeft.join("/")}, R=${dispRight.join("/")}, flat=${dispNeutral.join("/")}) | tier0=ok | ${(c26WallMs / 1000).toFixed(2)}s`);
+        recordCaseResult("26-r43-linear-bloom-halation-dispersion", c26WallMs);
       } finally {
         await rm(hdrOpticsDir, { recursive: true, force: true });
         await host.components.refresh();
       }
+    }
+
+    // -----------------------------------------------------------------------
+    // Case 27: R4.5 Batch 1 — P0 Correctness Regressions
+    //          (D1 10-bit HDR/Log Proxy Fidelity, D6 Single workingSpace + linear-srgb Cache Hit,
+    //           D4 WebAudio 1x vs Retimed Pitch-Preserving Routing, Isolated Stack activeRange,
+    //           compileFrame Temporal Support, Shared-Subgraph Shutter dagUseCounts,
+    //           PictureCompilation.#update canvas-leaf.controls, Posterize Preimage & hold-side)
+    // -----------------------------------------------------------------------
+    if (shouldRun("27-r45-batch1-p0-regressions")) {
+      const c27T0 = performance.now();
+      const tmp27 = join(workDir, "case27");
+      await mkdir(tmp27, { recursive: true });
+      const writeNle27 = async (name, proj) => {
+        await writeFile(join(projRoot, name), serializeNleProject(proj), "utf8");
+      };
+
+      // 27a (D1): 10-bit PQ HDR video (640x360) -> proxy at 320x180 must preserve 10-bit PQ/BT.2020 & >1.0 headroom!
+      const hdrSrcPath = join(tmp27, "hdr-pq-640x360.mp4");
+      await ffmpeg([
+        "-f", "lavfi", "-i", "color=c=white:s=640x360:r=24:d=0.5",
+        "-vf", "format=yuv420p10le,geq=lum='if(lt(X,320),740,830)':cb='512':cr='512',setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv",
+        "-c:v", "libvpx-vp9", "-profile:v", "2", "-pix_fmt", "yuv420p10le",
+        "-deadline", "realtime", "-cpu-used", "6", "-row-mt", "1", "-lag-in-frames", "0", "-auto-alt-ref", "0",
+        "-crf", "6", "-b:v", "0", "-g", "12",
+        "-colorspace", "bt2020nc", "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-color_range", "tv",
+        "-movflags", "+faststart", hdrSrcPath,
+      ]);
+      const hdrAsset27 = await adopt(hdrSrcPath, "video/mp4");
+      const proxyProfile27 = { id: "p320", maxWidth: 320, maxHeight: 180 };
+      let proxyRes27 = await host.assets.proxies.resolve({ path: hdrAsset27 }, proxyProfile27);
+      const proxyDeadline = Date.now() + 60_000;
+      while (proxyRes27.state === "source" && proxyRes27.reason === "generating" && Date.now() < proxyDeadline) {
+        await new Promise(r => setTimeout(r, 150));
+        proxyRes27 = await host.assets.proxies.resolve({ path: hdrAsset27 }, proxyProfile27);
+      }
+      assert(proxyRes27.state === "proxy", `27a-hdr-proxy: expected proxy ready, got ${JSON.stringify(proxyRes27)}`);
+      const proxyPic27 = proxyRes27.media.interpretation.picture;
+      assert(
+        proxyPic27?.kind === "signal"
+        && proxyPic27.interpretation.codedWidth === 320
+        && proxyPic27.interpretation.codedHeight === 180
+        && proxyPic27.interpretation.picture.bitDepth === 10
+        && proxyPic27.interpretation.picture.colorTransfer === "smpte2084"
+        && proxyPic27.interpretation.picture.colorPrimaries === "bt2020",
+        `27a-hdr-proxy: expected 320x180 10-bit PQ/BT.2020 proxy, got ${JSON.stringify(proxyPic27?.interpretation)}`,
+      );
+      // Verify the 10-bit proxy actually preserves >1.0 super-white differentiation under -4 EV pull (vs 8-bit SDR clipping).
+      const proxyAdopted27 = await adopt(proxyRes27.media.resource.address, "video/mp4");
+      const make27HdrPull = (id, assetRef) => {
+        const base = createNleProject({ id, name: id, canvas: { width: 320, height: 180 } });
+        const item = mediaItem(`${id}-clip`, assetRef, sec(0), sec(1, 2), { width: 320, height: 180 });
+        return {
+          ...base,
+          compositions: [{
+            ...base.compositions[0],
+            picture: {
+              ...base.compositions[0].picture,
+              colorSpace: "linear-srgb",
+              displayTransform: "standard",
+              tracks: [{
+                id: `v-${id}`, kind: "picture", enabled: true,
+                items: [{
+                  ...item,
+                  picture: {
+                    ...item.picture,
+                    processes: [{
+                      id: `${id}-grade`,
+                      operator: { package: "@hypit/color-fine", symbol: "grade" },
+                      enabled: true,
+                      parameters: { exposure: -4 },
+                    }],
+                  },
+                }],
+              }],
+            },
+          }],
+        };
+      };
+      await writeNle27("timeline-27a-src.svml", make27HdrPull("case-27a-src", hdrAsset27));
+      await writeNle27("timeline-27a-proxy.svml", make27HdrPull("case-27a-proxy", proxyAdopted27));
+      const [src27Png, proxy27Png] = await Promise.all([
+        awaitDelivery(await delivery.start({
+          document: "timeline-27a-src.svml",
+          destination: "exports/27a-src.png",
+          profile: { picture: { width: 320, height: 180, frameRate: { numerator: 24, denominator: 1 }, background: "#000000", quality: "high", format: "png", frame: 0 } },
+        }), "27a-src"),
+        awaitDelivery(await delivery.start({
+          document: "timeline-27a-proxy.svml",
+          destination: "exports/27a-proxy.png",
+          profile: { picture: { width: 320, height: 180, frameRate: { numerator: 24, denominator: 1 }, background: "#000000", quality: "high", format: "png", frame: 0 } },
+        }), "27a-proxy"),
+      ]);
+      const [src27Rgb, proxy27Rgb] = await Promise.all([
+        decodeFrameRgb24(src27Png.resource.address, 0),
+        decodeFrameRgb24(proxy27Png.resource.address, 0),
+      ]);
+      const px27 = (rgb, x, y) => {
+        const off = (y * 320 + x) * 3;
+        return [rgb[off], rgb[off + 1], rgb[off + 2]];
+      };
+      const srcL = px27(src27Rgb, 80, 90);
+      const srcR = px27(src27Rgb, 240, 90);
+      const prxL = px27(proxy27Rgb, 80, 90);
+      const prxR = px27(proxy27Rgb, 240, 90);
+      assert(
+        prxR[0] > prxL[0] + 55
+        && Math.abs(prxL[0] - srcL[0]) <= 8
+        && Math.abs(prxR[0] - srcR[0]) <= 8,
+        `27a-hdr-proxy-parity: src(L=${srcL[0]}, R=${srcR[0]}) vs proxy(L=${prxL[0]}, R=${prxR[0]})`,
+      );
+
+      // 27b (D6): Single workingSpace truth + linear-srgb prerender segment cache 100% hit (previously silent miss!)
+      const linRate27 = { numerator: 24, denominator: 1 };
+      const linCompiled27 = await prepareNleCompilation({ host, document: "timeline-27a-src.svml", frameRate: linRate27 });
+      const linPicProg27 = linCompiled27.compilePicture({
+        frameRate: linRate27,
+        canvas: { width: 320, height: 180, background: "#000000" },
+      });
+      assert(
+        !("workingSpace" in linPicProg27.document)
+        && linPicProg27.document.compositor.workingSpace?.colorSpace === "linear-srgb",
+        `27b-workingSpace: expected single compositor.workingSpace='linear-srgb' and no PictureDocument.workingSpace`,
+      );
+      const linScope27 = projectRenderCacheScope(host);
+      const linPlan27 = linCompiled27.planSegments({
+        frameRate: linRate27,
+        canvas: { width: 320, height: 180, background: "#000000" },
+        quality: "high",
+      });
+      assert(linPlan27.segments.length >= 1, "27b-cache: expected >=1 render segment");
+      for (const seg of linPlan27.segments) {
+        await renderRuntime.segmentStore.renderImmediate({
+          scope: linScope27,
+          signature: seg.signature,
+          kind: seg.kind === "still" ? "still" : "video",
+          width: 320,
+          height: 180,
+          frameCount: seg.frameCount,
+          frameRate: linRate27,
+          quality: "high",
+          compileProgram: async () => linCompiled27.compilePicture({
+            frameRate: linRate27,
+            frames: Array.from({ length: seg.frameCount }, (_, i) => seg.startFrame + i),
+            canvas: { width: 320, height: 180, background: "#000000" },
+          }),
+        });
+      }
+      const linCacheDelivery27 = await awaitDelivery(await delivery.start({
+        document: "timeline-27a-src.svml",
+        destination: "exports/27b-linear-cache.mp4",
+        profile: { picture: { width: 320, height: 180, frameRate: linRate27, background: "#000000", quality: "high" } },
+      }), "27b-linear-cache");
+      assert(
+        linCacheDelivery27.execution.timings?.cachedSegmentFrames === 12,
+        `27b-linear-cache: expected 12/12 cachedSegmentFrames in linear-srgb, got ${JSON.stringify(linCacheDelivery27.execution.timings)}`,
+      );
+
+      // 27c (D4): WebAudio 1x pure audio vs retimed pitch-preserving server-wav routing
+      const wav27Path = join(tmp27, "tone-440.wav");
+      await ffmpeg([
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.5",
+        "-c:a", "pcm_s16le", wav27Path,
+      ]);
+      const wavAsset27 = await adopt(wav27Path, "audio/wav");
+      const makeAudio27Proj = (id, rateNum, rateDen) => {
+        const base = createNleProject({ id, name: id, canvas: { width: 320, height: 180 } });
+        return {
+          ...base,
+          compositions: [{
+            ...base.compositions[0],
+            audio: {
+              ...base.compositions[0].audio,
+              tracks: [{
+                id: `a-${id}`, kind: "audio", enabled: true,
+                items: [{
+                  id: `aclip-${id}`, kind: "present", source: "media",
+                  asset: { path: wavAsset27 },
+                  start: sec(0), duration: sec(1, 2), enabled: true,
+                  sourceTime: linearMap(1, 2, 0, 1, rateNum, rateDen),
+                  gain: 1,
+                }],
+              }],
+            },
+          }],
+        };
+      };
+      await writeNle27("timeline-27c-1x.svml", makeAudio27Proj("case-27c-1x", 1, 1));
+      await writeNle27("timeline-27c-half.svml", makeAudio27Proj("case-27c-half", 1, 2));
+      const checkAudioPlan27 = async (docName) => {
+        const session = await openNleStudioProductSession({
+          project: host,
+          document: docName,
+          frameExecutor: renderRuntime.video,
+          delivery,
+        });
+        try {
+          const obs = await session.observe({ kind: "preview" });
+          const gen = obs.value.programme?.generation;
+          assert(typeof gen === "string", `27c(${docName}): missing programme generation`);
+          return await session.programme.audioPlan(gen, new AbortController().signal);
+        } finally {
+          await session.close();
+        }
+      };
+      const [plan1x27, planHalf27] = await Promise.all([
+        checkAudioPlan27("timeline-27c-1x.svml"),
+        checkAudioPlan27("timeline-27c-half.svml"),
+      ]);
+      assert(
+        plan1x27.kind === "webaudio" && plan1x27.cues.length === 1 && plan1x27.cues[0].playbackRate === 1,
+        `27c-webaudio-1x: expected 1x webaudio cue, got ${JSON.stringify(plan1x27)}`,
+      );
+      assert(
+        planHalf27.kind === "server-wav",
+        `27c-webaudio-retime: expected retimed audio to fall back to pitch-preserving server-wav, got ${JSON.stringify(planHalf27)}`,
+      );
+
+      // 27d: Isolated <stack> process activeRange + compileFrame temporal support expansion
+      const solidMp4_27 = join(tmp27, "gray-320x180.mp4");
+      await ffmpeg([
+        "-f", "lavfi", "-i", "color=c=#404040:s=320x180:r=30:d=0.5",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "15", "-bf", "0", "-movflags", "+faststart", solidMp4_27,
+      ]);
+      const solidAsset27 = await adopt(solidMp4_27, "video/mp4");
+      const stackBase27 = createNleProject({ id: "case-27d-stack", name: "27d-stack", canvas: { width: 320, height: 180 } });
+      const stackClip27 = mediaItem("clip-27d", solidAsset27, sec(0), sec(1, 2), { width: 320, height: 180 });
+      await writeNle27("timeline-27d-stack.svml", {
+        ...stackBase27,
+        compositions: [{
+          ...stackBase27.compositions[0],
+          picture: {
+            ...stackBase27.compositions[0].picture,
+            tracks: [{
+              id: "stack-27d",
+              kind: "stack",
+              enabled: true,
+              isolate: true,
+              tracks: [{ id: "v-27d", kind: "picture", enabled: true, items: [stackClip27] }],
+              processes: [{
+                id: "p-stack-range",
+                enabled: true,
+                operator: { package: "@hypit/color-fine", symbol: "grade" },
+                activeRange: { start: sec(2, 10), end: sec(4, 10) },
+                parameters: { exposure: 2.0 },
+              }],
+            }],
+          },
+        }],
+      });
+      const stackRes27 = await awaitDelivery(await delivery.start({
+        document: "timeline-27d-stack.svml",
+        destination: "exports/27d-stack.mp4",
+        profile: { picture: { width: 320, height: 180, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high" } },
+      }), "27d-stack");
+      const [stackF0, stackF9, stackF14] = await Promise.all([
+        decodeFrameRgb24(stackRes27.resource.address, 0),
+        decodeFrameRgb24(stackRes27.resource.address, 9),
+        decodeFrameRgb24(stackRes27.resource.address, 14),
+      ]);
+      const s0 = px27(stackF0, 160, 90)[0];
+      const s9 = px27(stackF9, 160, 90)[0];
+      const s14 = px27(stackF14, 160, 90)[0];
+      assert(
+        s0 >= 50 && s0 <= 78 && s9 >= 130 && s14 >= 50 && s14 <= 78,
+        `27d-stack-activeRange: expected dark(f0=${s0}) -> boosted(f9=${s9}) -> dark(f14=${s14})`,
+      );
+
+      // Verify compileFrame expands temporal support frames for motion-blur items
+      const mbBase27 = createNleProject({ id: "case-27d-mb", name: "27d-mb", canvas: { width: 320, height: 180 } });
+      await writeNle27("timeline-27d-mb.svml", {
+        ...mbBase27,
+        compositions: [{
+          ...mbBase27.compositions[0],
+          picture: {
+            ...mbBase27.compositions[0].picture,
+            tracks: [{
+              id: "v-27d-mb", kind: "picture", enabled: true,
+              items: [{
+                ...stackClip27,
+                picture: {
+                  ...stackClip27.picture,
+                  motionBlur: { shutterAngle: 180 },
+                },
+              }],
+            }],
+          },
+        }],
+      });
+      const mbComp27 = await prepareNleCompilation({ host, document: "timeline-27d-mb.svml" });
+      const mbFrame27 = mbComp27.compileFrame({
+        frameRate: { numerator: 30, denominator: 1 },
+        range: { start: sec(3, 30), end: sec(4, 30) },
+        canvas: { width: 320, height: 180, background: "#000000" },
+      });
+      const mbRootSpans = Object.values(mbFrame27.program.document.spans).flat();
+      assert(
+        mbFrame27.frames.length === 1 && mbFrame27.frames[0] === 3
+        && mbRootSpans.some(sp => sp.startFrame <= 2 && sp.endFrameExclusive >= 5),
+        `27d-compileFrame-temporal: expected support frames expanded around frame 3, got spans=${JSON.stringify(mbRootSpans)}`,
+      );
+
+      // 27e: Pure structural invariants (shutter shared-subgraph dagUseCounts, canvas-leaf.#update controls,
+      //      posterize preimage exactness, SVML <linear hold-side> round-trip)
+      const sharedFootprint27 = collectFrameTemporalFootprint({
+        compositor: {
+          root: "root",
+          shaders: [],
+          evaluators: [],
+          temporal: "pure",
+          nodes: {
+            root: { kind: "box", children: ["shutter", "direct"], reference: { x: 0, y: 0, width: 64, height: 64 }, contract: { temporal: "static" } },
+            shutter: { kind: "temporal", input: "shared", semantics: "shutter", samples: 3, span: { kind: "frame", frames: ["1", "2"] }, reference: { x: 0, y: 0, width: 64, height: 64 }, contract: { temporal: "static" } },
+            direct: { kind: "remap", input: "shared", matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], reference: { x: 0, y: 0, width: 64, height: 64 }, contract: { temporal: "static" } },
+            shared: { kind: "box", children: ["leaf"], reference: { x: 0, y: 0, width: 64, height: 64 }, contract: { temporal: "static" } },
+            leaf: { kind: "image", url: "hypit-artifact://a", reference: { x: 0, y: 0, width: 64, height: 64 }, contract: { temporal: "static" } },
+          },
+        },
+        spans: {
+          root: [{ startFrame: 0, endFrameExclusive: 10 }],
+          shutter: [{ startFrame: 0, endFrameExclusive: 10 }],
+          direct: [{ startFrame: 0, endFrameExclusive: 10 }],
+          shared: [{ startFrame: 0, endFrameExclusive: 10 }],
+          leaf: [{ startFrame: 0, endFrameExclusive: 10 }],
+        },
+        frame: 5,
+        frameCount: 10,
+        clock: { frameRate: { numerator: 30, denominator: 1 } },
+      });
+      assert(
+        sharedFootprint27.dagUseCounts.get("shared|5/1|") === 1
+        && sharedFootprint27.dagUseCounts.get("leaf|5/1|") === 1,
+        `27e-dagUseCounts: shutter countUse=false suppressed direct consumer/descendant count, got shared=${sharedFootprint27.dagUseCounts.get("shared|5/1|")} leaf=${sharedFootprint27.dagUseCounts.get("leaf|5/1|")}`,
+      );
+
+      const ctrlMapA27 = {
+        stages: [{
+          target: { duration: sec(1) },
+          source: { duration: sec(1) },
+          pieces: [{ target: { start: sec(0), end: sec(1) }, sourceAtStart: sec(0), rate: { numerator: 1, denominator: 1 } }],
+        }],
+      };
+      const ctrlMapB27 = {
+        stages: [{
+          target: { duration: sec(2) },
+          source: { duration: sec(2) },
+          pieces: [{ target: { start: sec(0), end: sec(2) }, sourceAtStart: sec(0), rate: { numerator: 1, denominator: 1 } }],
+        }],
+      };
+      const baseCanvasInput27 = {
+        id: "c27-inc",
+        frameRate: { numerator: 30, denominator: 1 },
+        frameCount: 10,
+        canvas: { width: 64, height: 64, background: "#000000" },
+        root: "root",
+        nodes: {
+          root: {
+            kind: "box",
+            spans: [{ startFrame: 0, endFrameExclusive: 10 }],
+            reference: { x: 0, y: 0, width: 64, height: 64 },
+            children: ["leafA", "leafB"],
+          },
+          leafA: {
+            kind: "canvas",
+            spans: [{ startFrame: 0, endFrameExclusive: 10 }],
+            reference: { x: 0, y: 0, width: 64, height: 64 },
+            controls: { progress: ctrlMapA27 },
+            program: { kind: "canvas", setup: "return () => {};", data: { v: 1 } },
+          },
+          leafB: {
+            kind: "canvas",
+            spans: [{ startFrame: 0, endFrameExclusive: 10 }],
+            reference: { x: 0, y: 0, width: 64, height: 64 },
+            controls: { progress: ctrlMapB27 },
+            program: { kind: "canvas", setup: "return () => {};", data: { v: 1 } },
+          },
+        },
+      };
+      const incComp27 = new PictureCompilation(baseCanvasInput27);
+      const nextLeafB27 = {
+        ...baseCanvasInput27.nodes.leafB,
+        program: { kind: "canvas", setup: "return () => {};", data: { v: 2 } },
+      };
+      const updatedProg27 = incComp27.update(
+        {
+          ...baseCanvasInput27,
+          nodes: { ...baseCanvasInput27.nodes, leafB: nextLeafB27 },
+        },
+        new Map([["leafB", nextLeafB27]]),
+      );
+      const leafDomId27 = pictureElementId("leafB");
+      const leafNode27 = updatedProg27.document.compositor.nodes[leafDomId27];
+      assert(
+        leafNode27?.kind === "canvas-leaf"
+        && leafNode27.controls?.progress === 1
+        && updatedProg27.document.entries.every(e => !("controls" in e)),
+        `27e-canvas-update: expected compositor controls index 1 preserved and entries de-duplicated, got node=${JSON.stringify(leafNode27)} entries=${JSON.stringify(updatedProg27.document.entries)}`,
+      );
+
+      // Posterize preimage exactness
+      const postDomain = sealLocalTemporalDomain({ id: "d27", duration: sec(10) });
+      const postMap = sealTemporalMap({
+        stages: [{
+          target: postDomain,
+          source: postDomain,
+          posterize: { numerator: 2, denominator: 1 },
+          pieces: [{ target: { start: sec(0), end: sec(10) }, sourceAtStart: sec(0), rate: { numerator: 1, denominator: 1 } }],
+        }],
+      });
+      const preHit = preimageTemporalMap(postMap, {
+        start: { position: sec(1, 2), side: "after" },
+        end: { position: sec(1, 2), side: "after" },
+      });
+      const preMiss = preimageTemporalMap(postMap, {
+        start: { position: sec(7, 10), side: "after" },
+        end: { position: sec(8, 10), side: "before" },
+      });
+      assert(
+        preHit.regions.length === 1
+        && preHit.regions[0].start.position.ticks === "1" && preHit.regions[0].start.position.timeBase.denominator === 2
+        && preHit.regions[0].end.position.ticks === "1" && preHit.regions[0].end.position.timeBase.denominator === 1
+        && preMiss.regions.length === 0,
+        `27e-posterize-preimage: hit=${JSON.stringify(preHit.regions)} miss=${JSON.stringify(preMiss.regions)}`,
+      );
+
+      // SVML <linear hold-side="before"> round-trip
+      const holdBase27 = createNleProject({ id: "case-27e-hold", name: "27e-hold", canvas: { width: 320, height: 180 } });
+      const holdProj27 = {
+        ...holdBase27,
+        compositions: [{
+          ...holdBase27.compositions[0],
+          picture: {
+            ...holdBase27.compositions[0].picture,
+            tracks: [{
+              id: "v-27e-hold", kind: "picture", enabled: true,
+              items: [{
+                ...mediaItem("hold-clip", solidAsset27, sec(0), sec(1, 2), { width: 320, height: 180 }),
+                sourceTime: {
+                  pieces: [{
+                    target: { start: sec(0), end: sec(1, 2) },
+                    sourceAtStart: sec(1, 4),
+                    rate: { numerator: 0, denominator: 1 },
+                    holdSide: "before",
+                  }],
+                },
+              }],
+            }],
+          },
+        }],
+      };
+      const holdRoundTrip = readNleProject(serializeNleProject(holdProj27));
+      const rtPiece = holdRoundTrip.compositions[0].picture.tracks[0].items[0].sourceTime.pieces[0];
+      assert(
+        rtPiece.holdSide === "before",
+        `27e-svml-holdSide: expected holdSide='before' after SVML round-trip, got ${JSON.stringify(rtPiece)}`,
+      );
+
+      const c27WallMs = Math.round(performance.now() - c27T0);
+      console.log(`  PASS 27-r45-batch1-p0-regressions | hdrProxy10bit(L=${prxL[0]}/${srcL[0]}, R=${prxR[0]}/${srcR[0]}) | linearCache=12/12 | audio(1x=webaudio, 0.5x=server-wav) | stackRange(${s0}->${s9}->${s14}) | shutterDag=1 | ${(c27WallMs / 1000).toFixed(2)}s`);
+      recordCaseResult("27-r45-batch1-p0-regressions", c27WallMs);
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 28: R4.5 Batch 2 — D3 z=0 perspective continuity + stage1-layout
+    //          pixel alignment, D5 exact rational NTSC slicing, unified WGSL
+    //          sRGB in bloom+halation, and unified closed-GOP segment splice.
+    // -------------------------------------------------------------------------
+    if (shouldRun("28-r45-batch2-single-truth-and-3d-continuity")) {
+      const c28T0 = performance.now();
+      const tmp28 = join(workDir, "case28");
+      await mkdir(tmp28, { recursive: true });
+      const writeNle28 = async (rel, project) => {
+        await writeFile(join(projRoot, rel), serializeNleProject(project), "utf8");
+      };
+      const bboxOfRed = (rgb, w, h) => {
+        let minX = w, maxX = -1, minY = h, maxY = -1;
+        for (let y = 0; y < h; y += 1) {
+          for (let x = 0; x < w; x += 1) {
+            const idx = (y * w + x) * 3;
+            const r = rgb[idx], g = rgb[idx + 1], b = rgb[idx + 2];
+            if (r > 120 && r > g + 60 && r > b + 60) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+            }
+          }
+        }
+        return { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1, minX, maxX, minY, maxY };
+      };
+
+      const imageItem28 = (id, assetPath, duration, picture) => ({
+        id,
+        kind: "present",
+        source: "media",
+        asset: { path: assetPath },
+        start: sec(0),
+        duration,
+        enabled: true,
+        sourceTime: linearMap(Number(duration.ticks), duration.timeBase.denominator),
+        picture,
+      });
+
+      // 28a: D3 unified canvas-centered perspective across z = -1 -> 0 -> +1 + stage1-layout parity
+      const redPng28 = join(tmp28, "red-100x100.png");
+      await ffmpeg(["-f", "lavfi", "-i", "color=c=#ff3030:s=100x100:d=0.1", "-frames:v", "1", redPng28]);
+      const redAsset28 = await adopt(redPng28, "image/png");
+      const base28a = createNleProject({ id: "case-28a-z0", name: "28a-z0", canvas: { width: 320, height: 180 } });
+      const item28a = imageItem28("card-28a", redAsset28, sec(3, 30), {
+        frame: { width: 100, height: 100, fit: "fill" },
+        transform: {
+          x: 20,
+          y: 40,
+          rotationY: 42,
+          perspective: 500,
+          z: 0,
+        },
+        animations: {
+          z: {
+            keyframes: [
+              { at: sec(0, 30), value: -1 },
+              { at: sec(1, 30), value: 0 },
+              { at: sec(2, 30), value: 1 },
+            ],
+          },
+        },
+      });
+      await writeNle28("timeline-28a.svml", {
+        ...base28a,
+        compositions: [{
+          ...base28a.compositions[0],
+          picture: {
+            ...base28a.compositions[0].picture,
+            tracks: [{ id: "v-28a", kind: "picture", enabled: true, items: [item28a] }],
+          },
+        }],
+      });
+      const res28a = await awaitDelivery(await delivery.start({
+        document: "timeline-28a.svml",
+        destination: "exports/28a-z0.mp4",
+        profile: { picture: { width: 320, height: 180, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high" } },
+      }), "28a-z0");
+      const [f28m1, f28z0, f28p1] = await Promise.all([
+        decodeFrameRgb24(res28a.resource.address, 0),
+        decodeFrameRgb24(res28a.resource.address, 1),
+        decodeFrameRgb24(res28a.resource.address, 2),
+      ]);
+      const boxM1 = bboxOfRed(f28m1, 320, 180);
+      const boxZ0 = bboxOfRed(f28z0, 320, 180);
+      const boxP1 = bboxOfRed(f28p1, 320, 180);
+      assert(
+        boxM1.maxX > boxM1.minX && boxZ0.maxX > boxZ0.minX && boxP1.maxX > boxP1.minX,
+        `28a-z0: expected visible red card across z=-1,0,+1, got ${JSON.stringify({ boxM1, boxZ0, boxP1 })}`,
+      );
+      const jumpM1to0 = Math.max(
+        Math.abs(boxM1.minX - boxZ0.minX), Math.abs(boxM1.maxX - boxZ0.maxX),
+        Math.abs(boxM1.minY - boxZ0.minY), Math.abs(boxM1.maxY - boxZ0.maxY),
+      );
+      const jump0toP1 = Math.max(
+        Math.abs(boxZ0.minX - boxP1.minX), Math.abs(boxZ0.maxX - boxP1.maxX),
+        Math.abs(boxZ0.minY - boxP1.minY), Math.abs(boxZ0.maxY - boxP1.maxY),
+      );
+      assert(
+        jumpM1to0 <= 3 && jump0toP1 <= 3,
+        `28a-z0-continuity: perspective jumped crossing z=0! m1=${JSON.stringify(boxM1)} z0=${JSON.stringify(boxZ0)} p1=${JSON.stringify(boxP1)}`,
+      );
+
+      // Compare Stage-1 layout screenBounds at z=0 (frame 1) against actual rendered pixel bounds
+      const session28a = await openNleStudioProductSession({
+        project: host,
+        document: "timeline-28a.svml",
+        frameExecutor: renderRuntime.video,
+        delivery,
+      });
+      let stage1Box28a;
+      try {
+        const inspected28a = await session28a.inspectDetailed({ mode: "at", at: sec(1, 30) });
+        stage1Box28a = inspected28a.picture[0]?.screenBounds;
+      } finally {
+        await session28a.close();
+      }
+      assert(stage1Box28a !== undefined, "28a-stage1: expected screenBounds on inspected picture item");
+      const layoutErr28a = Math.max(
+        Math.abs(stage1Box28a.x - boxZ0.x),
+        Math.abs(stage1Box28a.y - boxZ0.y),
+        Math.abs((stage1Box28a.x + stage1Box28a.width) - (boxZ0.x + boxZ0.width)),
+        Math.abs((stage1Box28a.y + stage1Box28a.height) - (boxZ0.y + boxZ0.height)),
+      );
+      assert(
+        layoutErr28a <= 4,
+        `28a-stage1-parity: stage1 screenBounds ${JSON.stringify(stage1Box28a)} diverged from rendered pixels ${JSON.stringify(boxZ0)} (err=${layoutErr28a}px)`,
+      );
+
+      // 28b: D5 exact rational NTSC (30000/1001) long-timeline track slicing with zero float drift
+      const ntscFrameTime = (f) => ({ ticks: String(f * 1001), timeBase: { numerator: 1, denominator: 30000 } });
+      const ntscTrack28 = {
+        keyframes: [
+          { at: ntscFrameTime(0), value: 0, easing: "hold" },
+          { at: ntscFrameTime(108000), value: 100, easing: "hold" },
+          { at: ntscFrameTime(108020), value: 200, easing: "linear" },
+        ],
+      };
+      const sliced28 = sliceNleAnimatedTrack(
+        ntscTrack28,
+        ntscFrameTime(108020),
+        { start: ntscFrameTime(107995), end: ntscFrameTime(108005) },
+      );
+      assert(sliced28 !== undefined, "28b-ntsc-slice: expected non-empty sliced track");
+      const valBeforeHold = evaluateNleAnimatedTrack(sliced28, rational(4n * 1001n, 30000n), ntscFrameTime(10));
+      const valAtHold = evaluateNleAnimatedTrack(sliced28, rational(5n * 1001n, 30000n), ntscFrameTime(10));
+      assert(
+        valBeforeHold === 0 && valAtHold === 100,
+        `28b-ntsc-rational: expected exact hold transition 0 -> 100 at 1h NTSC boundary, got ${valBeforeHold} -> ${valAtHold}`,
+      );
+
+      // 28c: Unified WGSL wgsl-common (hypitSrgbToLinear/hypitLinearToSrgb) in color-fine bloom + halation
+      const whitePng28 = join(tmp28, "white-60x60.png");
+      await ffmpeg(["-f", "lavfi", "-i", "color=c=#ffffff:s=60x60:d=0.1", "-frames:v", "1", whitePng28]);
+      const whiteAsset28 = await adopt(whitePng28, "image/png");
+      const base28c = createNleProject({ id: "case-28c-wgsl", name: "28c-wgsl", canvas: { width: 320, height: 180 } });
+      await writeNle28("timeline-28c.svml", {
+        ...base28c,
+        compositions: [{
+          ...base28c.compositions[0],
+          picture: {
+            ...base28c.compositions[0].picture,
+            tracks: [{
+              id: "v-28c", kind: "picture", enabled: true,
+              items: [imageItem28("bright-28c", whiteAsset28, sec(2, 30), {
+                frame: { width: 60, height: 60, fit: "fill" },
+                transform: { x: 130, y: 60 },
+                processes: [
+                  { id: "p-bloom-28c", enabled: true, operator: { package: "@hypit/color-fine", symbol: "bloom" }, parameters: { intensity: 0.9, radius: 18, threshold: 0.5 } },
+                  { id: "p-halation-28c", enabled: true, operator: { package: "@hypit/color-fine", symbol: "halation" }, parameters: { intensity: 0.85, radius: 22, threshold: 0.5 } },
+                ],
+              })],
+            }],
+          },
+        }],
+      });
+      const res28c = await awaitDelivery(await delivery.start({
+        document: "timeline-28c.svml",
+        destination: "exports/28c-wgsl.mp4",
+        profile: { picture: { width: 320, height: 180, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high" } },
+      }), "28c-wgsl");
+      const f28c = await decodeFrameRgb24(res28c.resource.address, 0);
+      const px28 = (rgb, x, y) => {
+        const i = (y * 320 + x) * 3;
+        return [rgb[i], rgb[i + 1], rgb[i + 2]];
+      };
+      const haloPx28 = px28(f28c, 120, 90); // 10px outside the white square (x=130..190)
+      assert(
+        haloPx28[0] > 18 && haloPx28[0] > haloPx28[2],
+        `28c-wgsl-optics: expected warm halation+bloom glow outside white box at (120,90), got rgb(${haloPx28.join(",")})`,
+      );
+
+      // 28d: Unified closed-GOP segment encode + lossless cached-segment splice (cached seg 0 + GPU gap seg 1)
+      const base28d = createNleProject({ id: "case-28d-gop", name: "28d-gop", canvas: { width: 320, height: 180 } });
+      await writeNle28("timeline-28d.svml", {
+        ...base28d,
+        compositions: [{
+          ...base28d.compositions[0],
+          picture: {
+            ...base28d.compositions[0].picture,
+            tracks: [{
+              id: "v-28d", kind: "picture", enabled: true,
+              items: [
+                {
+                  ...imageItem28("move-28d-a", redAsset28, sec(2), {
+                    frame: { width: 60, height: 60, fit: "fill" },
+                    transform: { x: 20, y: 60 },
+                    animations: {
+                      x: { keyframes: [{ at: sec(0), value: 20 }, { at: sec(2), value: 120 }] },
+                    },
+                  }),
+                  start: sec(0),
+                },
+                {
+                  ...imageItem28("move-28d-b", redAsset28, sec(2), {
+                    frame: { width: 60, height: 60, fit: "fill" },
+                    transform: { x: 120, y: 60 },
+                    animations: {
+                      x: { keyframes: [{ at: sec(0), value: 120 }, { at: sec(2), value: 220 }] },
+                    },
+                  }),
+                  start: sec(2),
+                },
+              ],
+            }],
+          },
+        }],
+      });
+      const rate28d = { numerator: 24, denominator: 1 };
+      const comp28d = await prepareNleCompilation({ host, document: "timeline-28d.svml", frameRate: rate28d });
+      const plan28d = comp28d.planSegments({
+        frameRate: rate28d,
+        canvas: { width: 320, height: 180, background: "#000000" },
+        quality: "high",
+      });
+      assert(plan28d.segments.length >= 2, `28d-gop: expected >=2 planned segments, got ${plan28d.segments.length}`);
+      const firstSeg28d = plan28d.segments[0];
+      await renderRuntime.segmentStore.renderImmediate({
+        scope: projectRenderCacheScope(host),
+        signature: firstSeg28d.signature,
+        kind: firstSeg28d.kind === "still" ? "still" : "video",
+        width: 320,
+        height: 180,
+        frameCount: firstSeg28d.frameCount,
+        frameRate: rate28d,
+        quality: "high",
+        compileProgram: async () => comp28d.compilePicture({
+          frameRate: rate28d,
+          frames: Array.from({ length: firstSeg28d.frameCount }, (_, i) => firstSeg28d.startFrame + i),
+          canvas: { width: 320, height: 180, background: "#000000" },
+        }),
+      });
+      const res28d = await awaitDelivery(await delivery.start({
+        document: "timeline-28d.svml",
+        destination: "exports/28d-splice.mp4",
+        profile: { picture: { width: 320, height: 180, frameRate: rate28d, background: "#000000", quality: "high" } },
+      }), "28d-splice");
+      const probe28d = await probeMedia(res28d.resource.address);
+      const boundaryF = firstSeg28d.endFrameExclusive;
+      const [f28dBefore, f28dAfter] = await Promise.all([
+        decodeFrameRgb24(res28d.resource.address, boundaryF - 1),
+        decodeFrameRgb24(res28d.resource.address, boundaryF),
+      ]);
+      const box14 = bboxOfRed(f28dBefore, 320, 180);
+      const box15 = bboxOfRed(f28dAfter, 320, 180);
+      const stepX = box15.minX - box14.minX;
+      assert(
+        Number(probe28d.video.nb_read_frames) === 96
+        && res28d.execution.timings?.cachedSegmentFrames === firstSeg28d.frameCount
+        && (res28d.execution.timings?.decoderResets ?? 0) === 0
+        && stepX >= 1 && stepX <= 6,
+        `28d-gop-splice: frames=${probe28d.video.nb_read_frames} cached=${res28d.execution.timings?.cachedSegmentFrames}/${firstSeg28d.frameCount} resets=${res28d.execution.timings?.decoderResets} stepX=${stepX}`,
+      );
+
+      const c28WallMs = Math.round(performance.now() - c28T0);
+      console.log(`  PASS 28-r45-batch2-single-truth-and-3d-continuity | z0Jump=${Math.max(jumpM1to0, jump0toP1)}px | stage1Err=${layoutErr28a}px | ntsc1h=${valBeforeHold}->${valAtHold} | halo=(${haloPx28.join(",")}) | gopSplice=${firstSeg28d.frameCount}f+${96 - firstSeg28d.frameCount}f(dx=${stepX}px) | ${(c28WallMs / 1000).toFixed(2)}s`);
+      recordCaseResult("28-r45-batch2-single-truth-and-3d-continuity", c28WallMs);
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 29: R4.5 Batch 3 — Unified SequentialHistoryEngine (scaled feedback
+    //          determinism + live-input sequential canvas-leaf same-frame reuse
+    //          & hot upstream invalidation), Stage-2 hoisted csc<->rgb-transfer
+    //          fusion, orthogonal 2.5D+opacity placePicture, and <stack>
+    //          incremental lowering.
+    // -------------------------------------------------------------------------
+    if (shouldRun("29-r45-batch3-sequential-ledger-and-dag")) {
+      const c29T0 = performance.now();
+      const tmp29 = join(workDir, "case29");
+      await mkdir(tmp29, { recursive: true });
+      const writeNle29 = async (rel, project) => {
+        await writeFile(join(projRoot, rel), serializeNleProject(project), "utf8");
+      };
+      const px29 = (rgb, w, x, y) => {
+        const i = (y * w + x) * 3;
+        return [rgb[i], rgb[i + 1], rgb[i + 2]];
+      };
+      const w29 = 320;
+      const h29 = 180;
+
+      // 29a: shader.feedback inside a scaled <stack> container (cold random-seek parity vs sequential MP4)
+      const base29a = createNleProject({ id: "case-29a-scaled-fb", name: "29a-scaled-fb", canvas: { width: w29, height: h29 } });
+      const scaledFbProj = {
+        ...base29a,
+        compositions: [{
+          ...base29a.compositions[0],
+          picture: {
+            ...base29a.compositions[0].picture,
+            tracks: [{
+              id: "stk-29a-outer",
+              kind: "stack",
+              enabled: true,
+              isolate: false,
+              transform: { scaleX: 1.4, scaleY: 1.4 },
+              tracks: [{
+                id: "stk-29a-fb",
+                kind: "stack",
+                enabled: true,
+                isolate: true,
+                processes: [{
+                  id: "p-29a-trail",
+                  enabled: true,
+                  operator: { package: "@hypit/motion-fine", symbol: "trail-feedback" },
+                  parameters: { decay: 0.86, mixMode: "lighten", prerollSeconds: 2 },
+                }],
+                tracks: [{
+                  id: "v-29a-dot",
+                  kind: "picture",
+                  enabled: true,
+                  items: [{
+                    id: "dot-29a",
+                    kind: "present",
+                    source: "component",
+                    component: { package: "@hypit/picture-elements", symbol: "shape" },
+                    start: sec(0),
+                    duration: sec(4, 5),
+                    enabled: true,
+                    sourceTime: linearMap(4, 5),
+                    parameters: { kind: "rectangle", fill: { color: "#ff9922", opacity: 1 }, stroke: { width: 0 } },
+                    picture: {
+                      frame: { width: 20, height: 20, fit: "fill" },
+                      transform: { x: 60, y: 80 },
+                      animations: {
+                        x: { keyframes: [{ at: sec(0), value: 60 }, { at: sec(4, 5), value: 220 }] },
+                      },
+                    },
+                  }],
+                }],
+              }],
+            }],
+          },
+        }],
+      };
+      await writeNle29("timeline-29a-scaled-fb.svml", scaledFbProj);
+      const fbSeqRes29 = await awaitDelivery(await delivery.start({
+        document: "timeline-29a-scaled-fb.svml",
+        destination: "exports/29a-scaled-fb-seq.mp4",
+        profile: { picture: { width: w29, height: h29, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "standard", smartRender: false } },
+      }), "29a-scaled-fb-seq");
+      assert(
+        (fbSeqRes29.execution.timings?.peakSurfaces ?? 0) <= 24,
+        `29a-surfaces: peakSurfaces exceeded 24 (${fbSeqRes29.execution.timings?.peakSurfaces})`,
+      );
+      const fbStillRes29 = await awaitDelivery(await delivery.start({
+        document: "timeline-29a-scaled-fb.svml",
+        destination: "exports/29a-scaled-fb-f16.png",
+        profile: { picture: { width: w29, height: h29, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "standard", format: "png", frames: [16] } },
+      }), "29a-scaled-fb-f16");
+      const [fbSeqF16, fbStillF16] = await Promise.all([
+        decodeFrameRgb24(fbSeqRes29.resource.address, 16),
+        decodeFrameRgb24(fbStillRes29.resource.address, 0),
+      ]);
+      const fbScaledMad29 = meanAbsRgbDiff(fbSeqF16, fbStillF16);
+      // Verify trail is actually non-empty and bright behind the scaled moving square
+      let fbLitPixels = 0;
+      for (let i = 0; i < fbSeqF16.length; i += 3) {
+        if (fbSeqF16[i] > 50) fbLitPixels += 1;
+      }
+      assert(
+        fbLitPixels > 900 && fbScaledMad29 < 3.5,
+        `29a-scaled-feedback: litPixels=${fbLitPixels} (expected >900), seqVsStillMad=${fbScaledMad29.toFixed(2)} (expected <3.5)`,
+      );
+
+      // 29b: Sequential canvas-leaf with live pictureInputs — same-frame multi-consumer parity & hot upstream input edit
+      const seqLiveDir = join(projRoot, "components", "r45-seq-live-accum");
+      await mkdir(seqLiveDir, { recursive: true });
+      let fanoutDiff29 = 0;
+      let darkAccR29 = 0;
+      let brightAccR29 = 0;
+      try {
+        await writeFile(join(seqLiveDir, "scene.ts"), [
+          "export default function setup(canvas: HTMLCanvasElement) {",
+          "  const ctx = canvas.getContext('2d')!;",
+          "  const probe = new OffscreenCanvas(4, 4);",
+          "  const pctx = probe.getContext('2d', { willReadFrequently: true })!;",
+          "  let acc = 0;",
+          "  return {",
+          "    seek() { acc = 0; },",
+          "    captureState() { return { acc }; },",
+          "    restoreState(snap: { acc: number }) { acc = snap.acc; },",
+          "    render(_time: unknown, _density: number, renderCtx?: { readonly input?: (name: string) => CanvasImageSource | null }) {",
+          "      let sampleR = 0;",
+          "      const feed = renderCtx?.input?.('feed');",
+          "      if (feed) {",
+          "        pctx.clearRect(0, 0, 4, 4);",
+          "        pctx.drawImage(feed, 0, 0, 4, 4);",
+          "        sampleR = pctx.getImageData(2, 2, 1, 1).data[0] ?? 0;",
+          "      }",
+          "      acc = Math.min(255, acc + sampleR / 8);",
+          "      ctx.fillStyle = `rgb(${Math.round(acc)}, 24, 24)`;",
+          "      ctx.fillRect(0, 0, canvas.width, canvas.height);",
+          "    },",
+          "  };",
+          "}",
+        ].join("\n"), "utf8");
+        await writeFile(join(seqLiveDir, "index.ts"), [
+          'import { defineComponent, p } from "@hypit/sdk";',
+          "export default defineComponent({",
+          '  id: "r45-seq-live-accum",',
+          '  title: "R4.5 Sequential Live Input Accumulator",',
+          '  timeline: "card",',
+          '  sourceTime: () => ({ kind: "timed" }),',
+          '  props: { feed: p.picture({ label: "Feed" }) },',
+          "  render: ({ clientModule }) => {",
+          "    const client = clientModule();",
+          "    return {",
+          "      region: { x: 0, y: 0, width: 160, height: 180 },",
+          "      visual: {",
+          '        kind: "canvas",',
+          '        temporal: { mode: "sequential", preroll: { ticks: "1", timeBase: { numerator: 1, denominator: 1 } } },',
+          "        dependencies: [client.dependency],",
+          "        data: {},",
+          "        prepare: client.prepare,",
+          "        setup: client.setup,",
+          "      },",
+          "    };",
+          "  },",
+          "});",
+        ].join("\n"), "utf8");
+        await host.components.refresh();
+        assert(
+          host.components.diagnostics().length === 0,
+          `29b-component-diag: ${JSON.stringify(host.components.diagnostics())}`,
+        );
+
+        const makeSeqLiveDirectProj = (feedColor) => {
+          const base = createNleProject({ id: "case-29b-seq-live", name: "29b-seq-live", canvas: { width: w29, height: h29 } });
+          return {
+            ...base,
+            compositions: [{
+              ...base.compositions[0],
+              picture: {
+                ...base.compositions[0].picture,
+                signals: [
+                  {
+                    id: "sig-29b-feed",
+                    enabled: true,
+                    items: [{
+                      id: "feed-29b",
+                      kind: "present",
+                      source: "component",
+                      component: { package: "@hypit/picture-elements", symbol: "shape" },
+                      start: sec(0),
+                      duration: sec(1, 2),
+                      enabled: true,
+                      sourceTime: linearMap(1, 2),
+                      parameters: { kind: "rectangle", fill: { color: feedColor, opacity: 1 }, stroke: { width: 0 } },
+                      picture: { frame: { width: w29, height: h29, fit: "fill" } },
+                    }],
+                  },
+                ],
+                tracks: [{
+                  id: "v-29b-main",
+                  kind: "picture",
+                  enabled: true,
+                  items: [{
+                    id: "seq-29b-left",
+                    kind: "present",
+                    source: "component",
+                    component: { package: "local/r45-seq-live-accum", symbol: "r45-seq-live-accum" },
+                    start: sec(0),
+                    duration: sec(1, 2),
+                    enabled: true,
+                    sourceTime: linearMap(1, 2),
+                    pictureInputs: { feed: { source: "signal", signal: "sig-29b-feed" } },
+                    parameters: {},
+                    picture: {
+                      frame: { width: 160, height: h29, fit: "fill" },
+                      transform: { x: 0, y: 0 },
+                      motionBlur: { shutterAngle: 180, anchor: "centered" },
+                    },
+                  }],
+                }, {
+                  id: "v-29b-right",
+                  kind: "picture",
+                  enabled: true,
+                  items: [{
+                    id: "seq-29b-right",
+                    kind: "present",
+                    source: "component",
+                    component: { package: "local/r45-seq-live-accum", symbol: "r45-seq-live-accum" },
+                    start: sec(0),
+                    duration: sec(1, 2),
+                    enabled: true,
+                    sourceTime: linearMap(1, 2),
+                    pictureInputs: { feed: { source: "signal", signal: "sig-29b-feed" } },
+                    parameters: {},
+                    picture: {
+                      frame: { width: 160, height: h29, fit: "fill" },
+                      transform: { x: 160, y: 0 },
+                    },
+                  }],
+                }],
+              },
+            }],
+          };
+        };
+
+        const seqCache29 = new NleCompilationCache();
+        const doc29b = "timeline-29b-seq-live.svml";
+        const compOpts29b = {
+          canvas: { width: w29, height: h29, background: "#000000", alpha: "opaque" },
+          frameRate: { numerator: 30, denominator: 1 },
+          quality: "standard",
+        };
+        const proj29Dark = makeSeqLiveDirectProj("#202020");
+        const proj29Bright = makeSeqLiveDirectProj("#f02020");
+        const prog29Dark = (await prepareNleCompilation({
+          host, document: doc29b, snapshot: proj29Dark, composition: proj29Dark.compositions[0].id, pictureOnly: true, cache: seqCache29,
+        })).compilePicture(compOpts29b);
+        const prog29Bright = (await prepareNleCompilation({
+          host, document: doc29b, snapshot: proj29Bright, composition: proj29Bright.compositions[0].id, pictureOnly: true, cache: seqCache29,
+        })).compilePicture(compOpts29b);
+
+        const capDark = await renderRuntime.captureBackgroundFrame({
+          program: prog29Dark,
+          frames: [8],
+          picture: { alpha: "opaque", matte: "#000000" },
+        }, { format: "png" });
+        const capBright = await renderRuntime.captureBackgroundFrame({
+          program: prog29Bright,
+          frames: [8],
+          picture: { alpha: "opaque", matte: "#000000" },
+        }, { format: "png" });
+        const darkPngPath29 = join(tmp29, "29b-dark-f8.png");
+        const brightPngPath29 = join(tmp29, "29b-bright-f8.png");
+        await writeFile(darkPngPath29, capDark);
+        await writeFile(brightPngPath29, capBright);
+        const [darkRgb29, brightRgb29] = await Promise.all([
+          decodeFrameRgb24(darkPngPath29, 0),
+          decodeFrameRgb24(brightPngPath29, 0),
+        ]);
+        // Left item has 4-sample rotary shutter (evaluating the same sequential leaf 4x in one frame);
+        // Right item has 1 sample. Both must accumulate identically (9 steps * 32/8 = 36), zero shutter double-step!
+        const darkLeftR = px29(darkRgb29, w29, 80, 90)[0];
+        const darkRightR = px29(darkRgb29, w29, 240, 90)[0];
+        fanoutDiff29 = Math.abs(darkLeftR - darkRightR);
+        darkAccR29 = darkLeftR;
+        // After hot upstream input edit (#202020 -> #f02020) on the SAME warm worker, frame 8 must re-step to ~255!
+        const brightLeftR = px29(brightRgb29, w29, 80, 90)[0];
+        const brightRightR = px29(brightRgb29, w29, 240, 90)[0];
+        brightAccR29 = brightLeftR;
+        assert(
+          fanoutDiff29 <= 2 && darkLeftR >= 24 && darkLeftR <= 52,
+          `29b-same-frame-shutter: expected identical ~36 R on shuttered left vs single-sample right, got L=${darkLeftR} R=${darkRightR}`,
+        );
+        assert(
+          brightLeftR >= 220 && Math.abs(brightLeftR - brightRightR) <= 2,
+          `29b-hot-input-invalidation: sequential canvas-leaf failed to invalidate on hot upstream color edit (darkR=${darkLeftR}, brightL=${brightLeftR}, brightR=${brightRightR})`,
+        );
+      } finally {
+        await rm(seqLiveDir, { recursive: true, force: true });
+        await host.components.refresh();
+      }
+
+      // 29c: Stage-2 hoisted csc<->rgb-transfer fusion + orthogonal 2.5D+opacity placePicture + <stack> incremental lowering
+      const redPng29 = join(tmp29, "red-120x120.png");
+      const bluePng29 = join(tmp29, "blue-320x180.png");
+      await ffmpeg(["-f", "lavfi", "-i", "color=c=#a02020:s=120x120:d=0.1", "-frames:v", "1", redPng29]);
+      await ffmpeg(["-f", "lavfi", "-i", "color=c=#103090:s=320x180:d=0.1", "-frames:v", "1", bluePng29]);
+      const redAsset29 = await adopt(redPng29, "image/png");
+      const blueAsset29 = await adopt(bluePng29, "image/png");
+      const base29c = createNleProject({ id: "case-29c-fusion-25d", name: "29c-fusion-25d", canvas: { width: w29, height: h29 } });
+      const subComp29c = {
+        ...base29c.compositions[0],
+        id: "sub-srgb-29c",
+        name: "sub-srgb-29c",
+        picture: {
+          ...base29c.compositions[0].picture,
+          canvas: { width: 120, height: 120 },
+          colorSpace: "srgb",
+          tracks: [{
+            id: "v-29c-sub",
+            kind: "picture",
+            enabled: true,
+            items: [{
+              id: "sub-red-29c",
+              kind: "present",
+              source: "media",
+              asset: { path: redAsset29 },
+              start: sec(0),
+              duration: sec(1, 5),
+              enabled: true,
+              sourceTime: linearMap(1, 5),
+              picture: { frame: { width: 120, height: 120, fit: "fill" } },
+            }],
+          }],
+          transitions: [],
+        },
+      };
+      const proj29c = snapshotNleProject({
+        ...base29c,
+        compositions: [{
+          ...base29c.compositions[0],
+          picture: {
+            ...base29c.compositions[0].picture,
+            colorSpace: "linear-srgb",
+            tracks: [
+              {
+                id: "v-29c-bg",
+                kind: "picture",
+                enabled: true,
+                items: [{
+                  id: "bg-29c",
+                  kind: "present",
+                  source: "media",
+                  asset: { path: blueAsset29 },
+                  start: sec(0),
+                  duration: sec(1, 5),
+                  enabled: true,
+                  sourceTime: linearMap(1, 5),
+                  picture: { frame: { width: w29, height: h29, fit: "fill" } },
+                }],
+              },
+              {
+                id: "stk-29c",
+                kind: "stack",
+                enabled: true,
+                isolate: false,
+                tracks: [{
+                  id: "v-29c-card",
+                  kind: "picture",
+                  enabled: true,
+                  items: [{
+                    id: "card-29c",
+                    kind: "present",
+                    source: "composition",
+                    composition: "sub-srgb-29c",
+                    start: sec(0),
+                    duration: sec(1, 5),
+                    enabled: true,
+                    sourceTime: linearMap(1, 5),
+                    picture: {
+                      frame: { width: 120, height: 120, fit: "fill" },
+                      transform: { x: 100, y: 30, rotationY: 36, perspective: 500 },
+                      opacity: 0.5,
+                      blendMode: "screen",
+                      processes: [{
+                        id: "p-29c-grade",
+                        enabled: true,
+                        operator: { package: "@hypit/color-fine", symbol: "grade" },
+                        parameters: { exposure: 1.0 },
+                      }],
+                    },
+                  }],
+                }, {
+                  id: "v-29c-inc",
+                  kind: "picture",
+                  enabled: true,
+                  items: [{
+                    id: "inc-card-29c",
+                    kind: "present",
+                    source: "media",
+                    asset: { path: redAsset29 },
+                    start: sec(0),
+                    duration: sec(1, 5),
+                    enabled: true,
+                    sourceTime: linearMap(1, 5),
+                    picture: {
+                      frame: { width: 20, height: 20, fit: "fill" },
+                      transform: { x: 290, y: 10 },
+                      processes: [{
+                        id: "p-29c-inc-grade",
+                        enabled: true,
+                        operator: { package: "@hypit/color-fine", symbol: "grade" },
+                        parameters: { exposure: 0.4 },
+                      }],
+                    },
+                  }],
+                }],
+              },
+            ],
+          },
+        }, subComp29c],
+      });
+      await writeNle29("timeline-29c.svml", proj29c);
+
+      // Verify Stage-2 optimizer fused rgb-transfer<->color-space-convert in IR AND NleIncrementalLowering handles <stack> edits!
+      const stackCache29 = new NleCompilationCache();
+      const comp29cA = await prepareNleCompilation({
+        host, document: "timeline-29c.svml", snapshot: proj29c, composition: proj29c.compositions[0].id, pictureOnly: true, cache: stackCache29,
+      });
+      const prog29cA = comp29cA.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        canvas: { width: w29, height: h29, background: "#000000" },
+        quality: "high",
+      });
+      const rgbNodes29c = Object.values(prog29cA.document.compositor.nodes).filter(n => n.kind === "rgb-transfer");
+      const fusedRgb29c = rgbNodes29c.filter(n => n.inputSpace !== undefined || n.outputSpace !== undefined);
+      assert(
+        fusedRgb29c.length >= 1,
+        `29c-stage2-fusion: expected Stage-2 fused rgb-transfer with inputSpace/outputSpace, got ${JSON.stringify(rgbNodes29c)}`,
+      );
+
+      // Edit grade exposure on a media item inside <stack> via real NLE transaction and assert pure transfer-only incremental update!
+      const edited29c = applyNleTransaction(proj29c, {
+        commands: [{
+          kind: "picture-process.replace",
+          composition: proj29c.compositions[0].id,
+          item: "inc-card-29c",
+          process: {
+            id: "p-29c-inc-grade",
+            enabled: true,
+            operator: { package: "@hypit/color-fine", symbol: "grade" },
+            parameters: { exposure: 1.4 },
+          },
+        }],
+      });
+      const comp29cB = await prepareNleCompilation({
+        host, document: "timeline-29c.svml", snapshot: edited29c, composition: edited29c.compositions[0].id, pictureOnly: true, cache: stackCache29,
+      });
+      const prog29cB = comp29cB.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        canvas: { width: w29, height: h29, background: "#000000" },
+        quality: "high",
+      });
+      const toState29 = (prog) => ({
+        frameCount: prog.frameCount,
+        frameRate: prog.frameRate,
+        canvas: prog.canvas,
+        document: prog.document,
+        sources: [],
+      });
+      const stackDiff29 = diffPictureProgramState(toState29(prog29cA), toState29(prog29cB), 1, 2);
+      assert(
+        stackDiff29.transfers.changes.length > 0 && stackDiff29.document.compositor === undefined,
+        `29c-stack-incremental: expected incremental transfer-only update inside <stack>, got changes=${stackDiff29.transfers.changes.length} compChanged=${stackDiff29.document.compositor !== undefined}`,
+      );
+
+      // Deliver 29c MP4 and verify fusedColorTransferPasses > 0 + orthogonal 2.5D screen-blended opacity pixels!
+      const res29c = await awaitDelivery(await delivery.start({
+        document: "timeline-29c.svml",
+        destination: "exports/29c-fusion-25d.mp4",
+        profile: { picture: { width: w29, height: h29, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high" } },
+      }), "29c-fusion-25d");
+      const fusedPasses29c = res29c.execution.timings?.fusedColorTransferPasses ?? 0;
+      assert(fusedPasses29c >= 1, `29c-fused-passes: expected fusedColorTransferPasses >= 1, got ${fusedPasses29c}`);
+      const f29c = await decodeFrameRgb24(res29c.resource.address, 0);
+      const centerPx29c = px29(f29c, w29, 160, 90);
+      const cornerPx29c = px29(f29c, w29, 20, 20);
+      // Corner is blue backdrop (#103090); center is 50%-opacity screen-blended +1EV red 2.5D card over blue backdrop -> high R AND preserved B!
+      assert(
+        cornerPx29c[2] > 110 && cornerPx29c[0] < 40,
+        `29c-backdrop: expected blue backdrop at corner (20,20), got rgb(${cornerPx29c.join(",")})`,
+      );
+      assert(
+        centerPx29c[0] > 110 && centerPx29c[2] > 110,
+        `29c-25d-opacity-screen: expected bright blended R+B at card center (160,90), got rgb(${centerPx29c.join(",")})`,
+      );
+
+      const c29WallMs = Math.round(performance.now() - c29T0);
+      console.log(`  PASS 29-r45-batch3-sequential-ledger-and-dag | scaledFbMad=${fbScaledMad29.toFixed(2)} | seqLive(shutterDiff=${fanoutDiff29}, ${darkAccR29}->${brightAccR29}) | stage2Fused=${fusedPasses29c} | 25dScreen=(${centerPx29c.join(",")}) | stackInc=ok | ${(c29WallMs / 1000).toFixed(2)}s`);
+      recordCaseResult("29-r45-batch3-sequential-ledger-and-dag", c29WallMs, {
+        frames: 3,
+        fps: res29c.execution.throughputFps ?? 0,
+        surf: res29c.execution.timings?.peakSurfaces ?? 0,
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 30: R4.5 Batch 4 — Container-level NF-3 linear-srgb shaders + CSC
+    //          cancellation + zero-`new Function` declarative uniformBindings &
+    //          clipRadiusParam + declarative capabilities & Inspector discovery
+    // -------------------------------------------------------------------------
+    if (shouldRun("30-r45-batch4-linear-container-and-declarative-ops")) {
+      const c30T0 = performance.now();
+      const w30 = 320;
+      const h30 = 180;
+      const tmp30 = join(workDir, "case30-tmp");
+      await mkdir(tmp30, { recursive: true });
+      const writeNle30 = async (name, proj) => {
+        const canonical = readNleProject(serializeNleProject(proj));
+        await writeFile(join(projRoot, name), serializeNleProject(canonical), "utf8");
+        return canonical;
+      };
+      const px30 = (rgb, w, x, y) => {
+        const idx = (y * w + x) * 3;
+        return [rgb[idx], rgb[idx + 1], rgb[idx + 2]];
+      };
+      const mad30 = (a, b) => {
+        let sum = 0;
+        for (let i = 0; i < a.length; i += 1) sum += Math.abs(a[i] - b[i]);
+        return sum / a.length;
+      };
+
+      // 30a: Container-level workingColorSpace="linear-srgb" on bloom -> halation in sRGB composition
+      const whitePng30 = join(tmp30, "white-80x80.png");
+      const redPng30 = join(tmp30, "red-160x160.png");
+      const bluePng30 = join(tmp30, "blue-320x180.png");
+      const vidMp430 = join(tmp30, "vid-30c.mp4");
+      await Promise.all([
+        ffmpeg(["-f", "lavfi", "-i", "color=c=#ffffff:s=80x80:d=0.1", "-frames:v", "1", whitePng30]),
+        ffmpeg(["-f", "lavfi", "-i", "color=c=#f03020:s=160x160:d=0.1", "-frames:v", "1", redPng30]),
+        ffmpeg(["-f", "lavfi", "-i", "color=c=#2040e0:s=320x180:d=0.1", "-frames:v", "1", bluePng30]),
+        ffmpeg([
+          "-f", "lavfi", "-i", "color=c=#606060:s=160x90:r=30:d=0.2",
+          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", vidMp430,
+        ]),
+      ]);
+      const [whiteAsset30, redAsset30, blueAsset30, vidAsset30] = await Promise.all([
+        adopt(whitePng30, "image/png"),
+        adopt(redPng30, "image/png"),
+        adopt(bluePng30, "image/png"),
+        adopt(vidMp430, "video/mp4"),
+      ]);
+
+      const make30aProj = (colorSpace, bloomIntensity = 1.5) => {
+        const base = createNleProject({ id: `case-30a-${colorSpace}`, name: `30a-${colorSpace}`, canvas: { width: w30, height: h30 } });
+        return snapshotNleProject({
+          ...base,
+          compositions: [{
+            ...base.compositions[0],
+            picture: {
+              ...base.compositions[0].picture,
+              colorSpace,
+              tracks: [{
+                id: "v-30a",
+                kind: "picture",
+                enabled: true,
+                items: [{
+                  id: "card-30a",
+                  kind: "present",
+                  source: "media",
+                  asset: { path: whiteAsset30 },
+                  start: sec(0),
+                  duration: sec(1, 5),
+                  enabled: true,
+                  sourceTime: linearMap(1, 5),
+                  picture: {
+                    frame: { width: 80, height: 80, fit: "fill" },
+                    transform: { x: 120, y: 50 },
+                    processes: [
+                      {
+                        id: "p-30a-bloom",
+                        enabled: true,
+                        operator: { package: "@hypit/color-fine", symbol: "bloom" },
+                        parameters: { intensity: bloomIntensity, threshold: 0.5, radius: 24 },
+                      },
+                      {
+                        id: "p-30a-hal",
+                        enabled: true,
+                        operator: { package: "@hypit/color-fine", symbol: "halation" },
+                        parameters: { intensity: 2.5, threshold: 0.25, radius: 24, redShift: 0.9 },
+                      },
+                    ],
+                  },
+                }],
+              }],
+            },
+          }],
+        });
+      };
+
+      const proj30aSrgb = await writeNle30("timeline-30a-srgb.svml", make30aProj("srgb", 1.5));
+      const proj30aLinear = await writeNle30("timeline-30a-linear.svml", make30aProj("linear-srgb", 1.5));
+
+      const [comp30aSrgb, comp30aLinear] = await Promise.all([
+        prepareNleCompilation({ host, document: "timeline-30a-srgb.svml", snapshot: proj30aSrgb, composition: proj30aSrgb.compositions[0].id, pictureOnly: true }),
+        prepareNleCompilation({ host, document: "timeline-30a-linear.svml", snapshot: proj30aLinear, composition: proj30aLinear.compositions[0].id, pictureOnly: true }),
+      ]);
+      const prog30aSrgb = comp30aSrgb.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        canvas: { width: w30, height: h30, background: "#000000" },
+        quality: "high",
+      });
+      const prog30aLinear = comp30aLinear.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        canvas: { width: w30, height: h30, background: "#000000" },
+        quality: "high",
+      });
+
+      const srgbCscNodes = Object.values(prog30aSrgb.document.compositor.nodes).filter(n => n.kind === "color-space-convert");
+      const srgbShaders = Object.entries(prog30aSrgb.document.compositor.nodes).filter(([, n]) => n.kind === "shader");
+      const linearCscNodes = Object.values(prog30aLinear.document.compositor.nodes).filter(n => n.kind === "color-space-convert");
+      assert(
+        srgbCscNodes.length === 2
+        && srgbCscNodes.filter(n => n.direction === "srgb-to-linear").length === 1
+        && srgbCscNodes.filter(n => n.direction === "linear-to-srgb").length === 1,
+        `30a-csc-cancel: expected exactly 2 CSC nodes (1 in + 1 out) for bloom->halation in srgb, got ${JSON.stringify(srgbCscNodes)}`,
+      );
+      assert(
+        srgbShaders.length === 2
+        && srgbShaders.every(([id, n]) =>
+          prog30aSrgb.document.compositor.nodeColorSpaces?.[id] === "linear-srgb"
+          && prog30aSrgb.document.compositor.nodeSurfaceFormats?.[id] === "rgba16f"
+          && n.inputMargin !== undefined),
+        `30a-linear-container: expected both shaders in linear-srgb rgba16f with NF-5 inputMargin`,
+      );
+      assert(
+        linearCscNodes.length === 0,
+        `30a-linear-zero-csc: expected 0 CSC nodes in linear-srgb comp, got ${linearCscNodes.length}`,
+      );
+
+      const png30a = await awaitDelivery(await delivery.start({
+        document: "timeline-30a-srgb.svml",
+        destination: "exports/30a-srgb-optics.png",
+        profile: { picture: { width: w30, height: h30, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high", format: "png", frame: 0 } },
+      }), "30a-srgb-optics");
+      const rgb30a = await decodeFrameRgb24(png30a.resource.address, 0);
+      const haloPx30a = px30(rgb30a, w30, 212, 90);
+      assert(
+        haloPx30a[0] > 35 && haloPx30a[0] > haloPx30a[2] + 12,
+        `30a-emissive-halo: expected warm red-dominant emissive halo outside white square at (212,90), got rgb(${haloPx30a.join(",")})`,
+      );
+
+      // Verify Tier-0 live override still works on CSC-wrapped bloom shader in an sRGB composition!
+      const session30a = await openNleStudioProductSession({
+        project: host,
+        document: "timeline-30a-srgb.svml",
+        frameExecutor: renderRuntime.video,
+        delivery,
+      });
+      try {
+        const obs30a = await session30a.observe({ kind: "preview" });
+        const gen30a = obs30a.value.programme?.generation;
+        assert(typeof gen30a === "string", "30a-tier0: missing programme generation");
+        const st30a = await session30a.programme.state(gen30a, 0);
+        session30a.programme.installed(gen30a, st30a.presentation.window);
+        const updated30a = readNleProject(serializeNleProject(make30aProj("srgb", 0.5)));
+        const live30a = session30a.programme.tryLiveOverrides(
+          updated30a,
+          updated30a.compositions[0].id,
+          [{ kind: "inspector.edit", item: "card-30a", section: "effects", field: "intensity", value: 0.5 }],
+        );
+        assert(
+          live30a !== undefined && live30a.overrides.length === 1
+          && live30a.overrides[0].kind === "shader"
+          && Math.abs((live30a.overrides[0].uniforms?.u_intensity ?? -1) - 0.5) < 1e-4,
+          `30a-tier0-csc: expected live shader override on CSC-wrapped bloom, got ${JSON.stringify(live30a)}`,
+        );
+      } finally {
+        await session30a.close();
+      }
+
+      // 30b: Zero-`new Function` declarative uniformBindings (vec/polar/control-progress) + clipRadiusParam
+      const base30b = createNleProject({ id: "case-30b-declarative", name: "30b-declarative", canvas: { width: w30, height: h30 } });
+      const proj30b = await writeNle30("timeline-30b-declarative.svml", snapshotNleProject({
+        ...base30b,
+        compositions: [{
+          ...base30b.compositions[0],
+          picture: {
+            ...base30b.compositions[0].picture,
+            colorSpace: "srgb",
+            tracks: [{
+              id: "v-30b",
+              kind: "picture",
+              enabled: true,
+              items: [
+                {
+                  id: "anim-30b",
+                  kind: "present",
+                  source: "media",
+                  asset: { path: redAsset30 },
+                  start: sec(0),
+                  duration: sec(6, 30),
+                  enabled: true,
+                  sourceTime: linearMap(6, 30),
+                  picture: {
+                    frame: { width: 160, height: 160, fit: "fill" },
+                    transform: { x: 80, y: 10 },
+                    processes: [
+                      {
+                        id: "p-30b-tile",
+                        enabled: true,
+                        operator: { package: "@hypit/motion-fine", symbol: "motion-tile" },
+                        parameters: { tileWidth: 80, tileHeight: 80, offsetX: 0, offsetY: 0, edgeMode: "mirror-repeat" },
+                        animations: {
+                          offsetX: { type: "number", keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 60 }] },
+                        },
+                      },
+                      {
+                        id: "p-30b-rblur",
+                        enabled: true,
+                        operator: { package: "@hypit/motion-fine", symbol: "radial-blur" },
+                        parameters: { mode: "zoom", amount: 18, centerX: 20, centerY: 50, samples: 9 },
+                        animations: {
+                          centerX: { type: "number", keyframes: [{ at: sec(0), value: 20 }, { at: sec(6, 30), value: 80 }] },
+                        },
+                      },
+                      {
+                        id: "p-30b-chrom",
+                        enabled: true,
+                        operator: { package: "@hypit/motion-fine", symbol: "chromatic" },
+                        parameters: { offset: 0, angle: 0, intensity: 100 },
+                        animations: {
+                          offset: { type: "number", keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 20 }] },
+                          angle: { type: "number", keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 90 }] },
+                        },
+                      },
+                      {
+                        id: "p-30b-hal",
+                        enabled: true,
+                        operator: { package: "@hypit/color-fine", symbol: "halation" },
+                        parameters: { intensity: 0.8, threshold: 0.4, radius: 14, redShift: 0 },
+                        animations: {
+                          redShift: { type: "number", keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 1 }] },
+                        },
+                      },
+                      {
+                        id: "p-30b-round",
+                        enabled: true,
+                        operator: { package: "@hypit/motion-fine", symbol: "rounding" },
+                        parameters: { radius: 0 },
+                        animations: {
+                          radius: { type: "number", keyframes: [{ at: sec(0), value: 0 }, { at: sec(4, 30), value: 56 }] },
+                        },
+                      },
+                    ],
+                  },
+                },
+                {
+                  id: "next-30b",
+                  kind: "present",
+                  source: "media",
+                  asset: { path: blueAsset30 },
+                  start: sec(6, 30),
+                  duration: sec(6, 30),
+                  enabled: true,
+                  sourceTime: linearMap(6, 30),
+                  picture: { frame: fullFrame(w30, h30) },
+                },
+              ],
+            }],
+            transitions: [{
+              id: "tr-30b-wipe",
+              outgoing: "anim-30b",
+              incoming: "next-30b",
+              duration: sec(4, 30),
+              operator: { package: "@hypit/motion-fine", symbol: "wipe" },
+              parameters: { direction: "right", softness: 5, easing: "linear" },
+            }],
+          },
+        }],
+      }));
+
+      const comp30b = await prepareNleCompilation({
+        host, document: "timeline-30b-declarative.svml", snapshot: proj30b, composition: proj30b.compositions[0].id, pictureOnly: true,
+      });
+      const prog30b = comp30b.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        canvas: { width: w30, height: h30, background: "#000000" },
+        quality: "high",
+      });
+      assert(
+        prog30b.document.compositor.evaluators.length === 0,
+        `30b-zero-eval: expected 0 new Function evaluators for halation/chromatic/motion-tile/radial-blur/rounding/wipe, got ${prog30b.document.compositor.evaluators.length}`,
+      );
+
+      const mp430b = await awaitDelivery(await delivery.start({
+        document: "timeline-30b-declarative.svml",
+        destination: "exports/30b-declarative.mp4",
+        profile: { picture: { width: w30, height: h30, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high" } },
+      }), "30b-declarative");
+      const [f30b0, f30b3, f30b9] = await Promise.all([
+        decodeFrameRgb24(mp430b.resource.address, 0),
+        decodeFrameRgb24(mp430b.resource.address, 3),
+        decodeFrameRgb24(mp430b.resource.address, 9),
+      ]);
+      const centerF0 = px30(f30b0, w30, 160, 90);
+      const centerF3 = px30(f30b3, w30, 160, 90);
+      const cornerF0 = px30(f30b0, w30, 84, 14);
+      const cornerF3 = px30(f30b3, w30, 84, 14);
+      const endPx30b = px30(f30b9, w30, 160, 90);
+      const motionMad30b = mad30(f30b0, f30b3);
+      assert(
+        cornerF0[0] > 120 && cornerF3[0] < 30,
+        `30b-rounding-clipRadiusParam: expected red corner at f0 (r=0) and clipped black corner at f3 (r=42), got cornerF0=${JSON.stringify(cornerF0)} cornerF3=${JSON.stringify(cornerF3)} centerF0=${JSON.stringify(centerF0)} centerF3=${JSON.stringify(centerF3)} end=${JSON.stringify(endPx30b)} mad=${motionMad30b.toFixed(2)}`,
+      );
+      assert(
+        endPx30b[2] > 140 && motionMad30b > 3,
+        `30b-wipe-and-motion: expected blue incoming clip at f8 and animated change f0->f3, got end=${JSON.stringify(endPx30b)} mad=${motionMad30b.toFixed(2)}`,
+      );
+
+      // 30c: Declarative capabilities + dynamic Inspector reconstruction discovery + <val> ref fidelity tracking
+      const base30c = createNleProject({ id: "case-30c-capabilities", name: "30c-capabilities", canvas: { width: w30, height: h30 } });
+      const proj30c = await writeNle30("timeline-30c-capabilities.svml", snapshotNleProject({
+        ...base30c,
+        compositions: [{
+          ...base30c.compositions[0],
+          values: [{
+            id: "v-exp-30c",
+            track: {
+              type: "number",
+              keyframes: [{ at: sec(0), value: 0 }, { at: sec(1, 5), value: 2.0 }],
+            },
+          }],
+          picture: {
+            ...base30c.compositions[0].picture,
+            colorSpace: "linear-srgb",
+            tracks: [{
+              id: "v-30c",
+              kind: "picture",
+              enabled: true,
+              items: [{
+                id: "vid-30c",
+                kind: "present",
+                source: "media",
+                asset: { path: vidAsset30 },
+                start: sec(0),
+                duration: sec(1, 5),
+                enabled: true,
+                sourceTime: linearMap(1, 5),
+                picture: {
+                  frame: fullFrame(w30, h30),
+                  processes: [{
+                    id: "p-30c-grade",
+                    enabled: true,
+                    operator: { package: "@hypit/color-fine", symbol: "grade" },
+                    parameters: { exposure: 0 },
+                    animations: {
+                      exposure: { ref: "v-exp-30c" },
+                    },
+                  }],
+                },
+              }],
+            }],
+          },
+        }],
+      }));
+
+      const session30c = await openNleStudioProductSession({
+        project: host,
+        document: "timeline-30c-capabilities.svml",
+        frameExecutor: renderRuntime.video,
+        delivery,
+      });
+      let reconOptCount30c = 0;
+      try {
+        const insp30c = await session30c.observe({ kind: "inspector", item: "vid-30c" });
+        const timingSec = insp30c.value.sections.find(s => s.id === "nle-picture-timing");
+        const reconField = timingSec?.fields.find(f => f.id === "reconstruction");
+        const optValues = (reconField?.options ?? []).map(o => o.value);
+        reconOptCount30c = optValues.length;
+        assert(
+          optValues.includes("@hypit/motion-fine#frame-blend") && optValues.includes("@hypit/motion-fine#optical-flow"),
+          `30c-inspector-recon: expected dynamic reconstruction options from installed packages, got ${JSON.stringify(optValues)}`,
+        );
+
+        const val30c = await session30c.validate();
+        const linWarn30c = (val30c.warnings ?? []).find(w => w.code === "linear-highlight-clipping");
+        assert(
+          linWarn30c !== undefined && linWarn30c.message.includes("@hypit/color-fine#grade"),
+          `30c-val-ref-fidelity: expected linear-highlight-clipping recommending @hypit/color-fine#grade via <val> ref, got ${JSON.stringify(val30c.warnings)}`,
+        );
+      } finally {
+        await session30c.close();
+      }
+
+      const c30WallMs = Math.round(performance.now() - c30T0);
+      console.log(`  PASS 30-r45-batch4-linear-container-and-declarative-ops | srgbCsc=${srgbCscNodes.length} linCsc=${linearCscNodes.length} halo=(${haloPx30a.join(",")}) | zeroEval=0 mad=${motionMad30b.toFixed(1)} | reconOpts=${reconOptCount30c} | ${(c30WallMs / 1000).toFixed(2)}s`);
+      recordCaseResult("30-r45-batch4-linear-container-and-declarative-ops", c30WallMs, {
+        frames: 12,
+        fps: mp430b.execution.throughputFps ?? 0,
+        surf: mp430b.execution.timings?.peakSurfaces ?? 0,
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 31: R4.5 Closure Invariants — upload-only stage CWD isolation,
+    //          declarative staticGain + animatedStages (zero regex / snooping),
+    //          passthrough matte (zero no-op rgb-transfer), zero-JS-eval
+    //          perspective-flight / bokeh-blur / optical-morph end-to-end GPU
+    //          render, and audio-only incremental cache reuse.
+    // -------------------------------------------------------------------------
+    if (shouldRun("31-r45-closure-invariants")) {
+      const c31T0 = performance.now();
+      const w31 = 320;
+      const h31 = 180;
+      const tmp31 = join(workDir, "case31-tmp");
+      await mkdir(tmp31, { recursive: true });
+      const writeNle31 = async (name, proj) => {
+        const canonical = readNleProject(serializeNleProject(proj));
+        await writeFile(join(projRoot, name), serializeNleProject(canonical), "utf8");
+        return canonical;
+      };
+
+      // 31a: Upload-only RenderStage rejects arbitrary GETs (never serves process.cwd()) while accepting POST uploads
+      const stageReg31 = createRenderStageRegistry();
+      const stageSrv31 = createServer(async (req, res) => {
+        const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
+        const handled = await stageReg31.handle(req, res, parsed);
+        if (!handled) res.writeHead(404).end();
+      });
+      await new Promise((resolveReady, reject) => {
+        stageSrv31.once("error", reject);
+        stageSrv31.listen(0, "127.0.0.1", () => { stageSrv31.off("error", reject); resolveReady(); });
+      });
+      try {
+        const addr31 = stageSrv31.address();
+        const origin31 = `http://127.0.0.1:${addr31.port}`;
+        stageReg31.bindOrigin(origin31);
+        const uploadTarget31 = join(tmp31, "upload-31a.bin");
+        const sink31 = stageReg31.mountUploadSink({ kind: "file", path: uploadTarget31 });
+        try {
+          const stageBase31 = sink31.uploadUrl.replace(/__hypit_runtime\/.*$/u, "");
+          const leakRes = await fetch(`${stageBase31}package.json`);
+          assert(
+            leakRes.status === 404,
+            `31a-upload-sink-isolation: expected 404 for GET package.json on upload-only stage, got ${leakRes.status}`,
+          );
+          const putRes = await fetch(sink31.uploadUrl, { method: "POST", body: "ok31-upload" });
+          assert(putRes.ok, `31a-upload-sink-post: expected 200 on upload chunk POST, got ${putRes.status}`);
+        } finally {
+          await sink31.close();
+        }
+        const uploadedText31 = await readFile(uploadTarget31, "utf8");
+        assert(uploadedText31 === "ok31-upload", `31a-upload-sink-content: unexpected "${uploadedText31}"`);
+      } finally {
+        await stageReg31.close();
+        await new Promise((resolveClose) => { stageSrv31.close(() => resolveClose()); stageSrv31.closeAllConnections(); });
+      }
+
+      // 31b: Declarative staticGain (zero regex), animatedStages (zero data.animated snooping), and audio-only incremental cache reuse
+      const wav31 = join(tmp31, "tone-31b.wav");
+      const redPng31 = join(tmp31, "red-31.png");
+      const bluePng31 = join(tmp31, "blue-31.png");
+      await Promise.all([
+        ffmpeg(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.4", "-c:a", "pcm_s16le", wav31]),
+        ffmpeg(["-f", "lavfi", "-i", "color=c=#e84020:s=160x160:d=0.1", "-frames:v", "1", redPng31]),
+        ffmpeg(["-f", "lavfi", "-i", "color=c=#2050e8:s=320x180:d=0.1", "-frames:v", "1", bluePng31]),
+      ]);
+      const [wavAsset31, redAsset31, blueAsset31] = await Promise.all([
+        adopt(wav31, "audio/wav"),
+        adopt(redPng31, "image/png"),
+        adopt(bluePng31, "image/png"),
+      ]);
+
+      const make31bProj = (gainDb, exposureValue, sharpenValue = 0) => {
+        const base = createNleProject({ id: "case-31b-declarative", name: "31b-declarative", canvas: { width: w31, height: h31 } });
+        return snapshotNleProject({
+          ...base,
+          compositions: [{
+            ...base.compositions[0],
+            picture: {
+              ...base.compositions[0].picture,
+              colorSpace: "srgb",
+              tracks: [{
+                id: "v-31b",
+                kind: "picture",
+                enabled: true,
+                items: [{
+                  id: "card-31b",
+                  kind: "present",
+                  source: "media",
+                  asset: { path: redAsset31 },
+                  start: sec(0),
+                  duration: sec(12, 30),
+                  enabled: true,
+                  sourceTime: linearMap(12, 30),
+                  picture: {
+                    frame: fullFrame(w31, h31),
+                    processes: [{
+                      id: "p-31b-grade",
+                      enabled: true,
+                      operator: { package: "@hypit/color-fine", symbol: "grade" },
+                      parameters: { exposure: exposureValue, ...(sharpenValue === 0 ? {} : { sharpen: sharpenValue }) },
+                      animations: {
+                        exposure: {
+                          type: "number",
+                          keyframes: [{ at: sec(0), value: exposureValue }, { at: sec(12, 30), value: exposureValue + 0.5 }],
+                        },
+                      },
+                    }],
+                  },
+                }],
+              }],
+            },
+            audio: {
+              ...base.compositions[0].audio,
+              tracks: [{
+                id: "a-31b",
+                kind: "audio",
+                enabled: true,
+                items: [{
+                  id: "aclip-31b",
+                  kind: "present",
+                  source: "media",
+                  asset: { path: wavAsset31 },
+                  start: sec(0),
+                  duration: sec(12, 30),
+                  enabled: true,
+                  sourceTime: linearMap(12, 30),
+                  gain: 1,
+                  processes: [{
+                    id: "ap-31b-gain",
+                    enabled: true,
+                    operator: { package: "@hypit/audio-fine", symbol: "gain" },
+                    parameters: { gainDb },
+                  }],
+                }],
+              }],
+            },
+          }],
+        });
+      };
+
+      const proj31bA = await writeNle31("timeline-31b.svml", make31bProj(-6, 0));
+      const incCache31 = new NleCompilationCache();
+      const comp31bA = await prepareNleCompilation({
+        host, document: "timeline-31b.svml", snapshot: proj31bA, composition: proj31bA.compositions[0].id, cache: incCache31,
+      });
+      const prog31bA = comp31bA.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        canvas: { width: w31, height: h31, background: "#000000" },
+        quality: "high",
+      });
+      const rgbNode31b = Object.values(prog31bA.document.compositor.nodes).find(n => n.kind === "rgb-transfer");
+      assert(
+        rgbNode31b !== undefined && rgbNode31b.animatedStages?.linear === true && rgbNode31b.animatedStages.correction === false,
+        `31b-animatedStages: expected declarative animatedStages.linear=true on rgb-transfer node, got ${JSON.stringify(rgbNode31b)}`,
+      );
+      const audioProg31bA = comp31bA.compileAudio();
+      assert(
+        audioProg31bA !== undefined && Object.values(audioProg31bA.nodes).some(
+          n => n.kind === "process" && typeof n.program.staticGain === "number" && Math.abs(n.program.staticGain - (10 ** (-6 / 20))) < 1e-4,
+        ),
+        `31b-staticGain-ir: expected declarative staticGain on compiled AudioFilterProgram, got ${JSON.stringify(audioProg31bA?.nodes)}`,
+      );
+
+      // Edit ONLY audio gainDb (-6 -> -12) and confirm picture compilation diff is completely empty while audio staticGain updates
+      const proj31bB = readNleProject(serializeNleProject(make31bProj(-12, 0)));
+      const comp31bB = await prepareNleCompilation({
+        host, document: "timeline-31b.svml", snapshot: proj31bB, composition: proj31bB.compositions[0].id, cache: incCache31,
+      });
+      const prog31bB = comp31bB.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        canvas: { width: w31, height: h31, background: "#000000" },
+        quality: "high",
+      });
+      const toState31 = (prog) => ({
+        frameCount: prog.frameCount, frameRate: prog.frameRate, canvas: prog.canvas, document: prog.document, sources: [],
+      });
+      const picDiff31 = diffPictureProgramState(toState31(prog31bA), toState31(prog31bB), 1, 2);
+      assert(
+        picDiff31.document.compositor === undefined && picDiff31.transfers.changes.length === 0,
+        `31b-audio-only-pic-cache: expected zero picture diff after audio-only edit, got ${JSON.stringify(picDiff31)}`,
+      );
+
+      // Verify Studio WebAudio plan uses staticGain AND Tier-0 live override reads animatedStages directly
+      const session31b = await openNleStudioProductSession({
+        project: host,
+        document: "timeline-31b.svml",
+        frameExecutor: renderRuntime.video,
+        delivery,
+      });
+      let staticGainCue31 = 0;
+      try {
+        const obs31b = await session31b.observe({ kind: "preview" });
+        const gen31b = obs31b.value.programme?.generation;
+        assert(typeof gen31b === "string", "31b-session: missing programme generation");
+        const plan31b = await session31b.programme.audioPlan(gen31b, new AbortController().signal);
+        staticGainCue31 = plan31b.kind === "webaudio" ? (plan31b.cues[0]?.gain ?? 0) : 0;
+        assert(
+          plan31b.kind === "webaudio" && Math.abs(staticGainCue31 - (10 ** (-6 / 20))) < 1e-3,
+          `31b-webaudio-staticGain: expected webaudio cue with gain~0.501, got ${JSON.stringify(plan31b)}`,
+        );
+        const st31b = await session31b.programme.state(gen31b, 0);
+        session31b.programme.installed(gen31b, st31b.presentation.window);
+        const edited31bAnimatedLinear = readNleProject(serializeNleProject(make31bProj(-6, 1.25, 0)));
+        const live31bBlocked = session31b.programme.tryLiveOverrides(
+          edited31bAnimatedLinear,
+          edited31bAnimatedLinear.compositions[0].id,
+          [{ kind: "inspector.edit", item: "card-31b", section: "effects", field: "exposure", value: 1.25 }],
+        );
+        assert(
+          live31bBlocked === undefined,
+          `31b-tier0-animatedStages-guard: expected animated linear stage edit to block Tier-0 override, got ${JSON.stringify(live31bBlocked)}`,
+        );
+        const edited31bDetail = readNleProject(serializeNleProject(make31bProj(-6, 0, 0.45)));
+        const live31bDetail = session31b.programme.tryLiveOverrides(
+          edited31bDetail,
+          edited31bDetail.compositions[0].id,
+          [{ kind: "inspector.edit", item: "card-31b", section: "effects", field: "sharpen", value: 0.45 }],
+        );
+        assert(
+          live31bDetail !== undefined && live31bDetail.overrides.length === 1 && live31bDetail.overrides[0].kind === "rgb-transfer",
+          `31b-tier0-animatedStages-detail: expected non-animated detail stage edit to produce live rgb-transfer override, got ${JSON.stringify(live31bDetail)}`,
+        );
+      } finally {
+        await session31b.close();
+      }
+
+      // 31c: Zero-`new Function` perspective-flight + wipe + linear bokeh-blur + linear optical-morph + passthrough media-matte
+      const base31c = createNleProject({ id: "case-31c-motion", name: "31c-motion", canvas: { width: w31, height: h31 } });
+      const proj31c = await writeNle31("timeline-31c-motion.svml", snapshotNleProject({
+        ...base31c,
+        compositions: [{
+          ...base31c.compositions[0],
+          picture: {
+            ...base31c.compositions[0].picture,
+            colorSpace: "srgb",
+            tracks: [{
+              id: "v-31c",
+              kind: "picture",
+              enabled: true,
+              items: [
+                {
+                  id: "fly-31c",
+                  kind: "present",
+                  source: "media",
+                  asset: { path: redAsset31 },
+                  start: sec(0),
+                  duration: sec(8, 30),
+                  enabled: true,
+                  sourceTime: linearMap(8, 30),
+                  picture: {
+                    frame: { width: 140, height: 140, fit: "fill" },
+                    transform: { x: 90, y: 20 },
+                    processes: [
+                      {
+                        id: "p-31c-matte-noop",
+                        enabled: true,
+                        operator: { package: "@hypit/motion-fine", symbol: "media-matte" },
+                        parameters: { channel: "luma", invert: false, feather: 0, opacity: 100 },
+                      },
+                      {
+                        id: "p-31c-flight",
+                        enabled: true,
+                        operator: { package: "@hypit/motion-fine", symbol: "perspective-flight" },
+                        parameters: {
+                          perspective: 900,
+                          origin: [50, 50],
+                          easing: "linear",
+                          from: { offset: [-60, 0], z: -300, rotateX: 0, rotateY: 40, rotateZ: 0, scale: 80 },
+                          to: { offset: [0, 0], z: 0, rotateX: 0, rotateY: 0, rotateZ: 0, scale: 100 },
+                        },
+                      },
+                      {
+                        id: "p-31c-bokeh",
+                        enabled: true,
+                        operator: { package: "@hypit/motion-fine", symbol: "bokeh-blur" },
+                        parameters: { radius: 8, highlightBoost: 0.4, focusDepth: 0.5, dofRange: 0.25 },
+                      },
+                    ],
+                  },
+                },
+                {
+                  id: "in-31c",
+                  kind: "present",
+                  source: "media",
+                  asset: { path: blueAsset31 },
+                  start: sec(8, 30),
+                  duration: sec(6, 30),
+                  enabled: true,
+                  sourceTime: linearMap(6, 30),
+                  picture: { frame: fullFrame(w31, h31) },
+                },
+              ],
+            }],
+            transitions: [{
+              id: "tr-31c-morph",
+              outgoing: "fly-31c",
+              incoming: "in-31c",
+              duration: sec(4, 30),
+              operator: { package: "@hypit/motion-fine", symbol: "optical-morph" },
+              parameters: { warpStrength: 100, easing: "linear" },
+            }],
+          },
+        }],
+      }));
+
+      const comp31c = await prepareNleCompilation({
+        host, document: "timeline-31c-motion.svml", snapshot: proj31c, composition: proj31c.compositions[0].id, pictureOnly: true,
+      });
+      const prog31c = comp31c.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        canvas: { width: w31, height: h31, background: "#000000" },
+        quality: "high",
+      });
+      assert(
+        prog31c.document.compositor.evaluators.length === 0,
+        `31c-zero-eval: expected 0 JS evaluators across perspective-flight/bokeh-blur/optical-morph/media-matte, got ${prog31c.document.compositor.evaluators.length}`,
+      );
+      const noopRgbNodes31c = Object.values(prog31c.document.compositor.nodes).filter(n => n.kind === "rgb-transfer");
+      assert(
+        noopRgbNodes31c.length === 0,
+        `31c-passthrough-matte: expected 0 no-op rgb-transfer nodes for unbound media-matte, got ${noopRgbNodes31c.length}`,
+      );
+
+      const mp431c = await awaitDelivery(await delivery.start({
+        document: "timeline-31c-motion.svml",
+        destination: "exports/31c-closure.mp4",
+        profile: { picture: { width: w31, height: h31, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high" } },
+      }), "31c-closure");
+      const [f31c0, f31c5, f31c11] = await Promise.all([
+        decodeFrameRgb24(mp431c.resource.address, 0),
+        decodeFrameRgb24(mp431c.resource.address, 5),
+        decodeFrameRgb24(mp431c.resource.address, 11),
+      ]);
+      const motionMad31c = meanAbsRgbDiff(f31c0, f31c5);
+      const endCenter31c = [f31c11[(90 * w31 + 160) * 3], f31c11[(90 * w31 + 160) * 3 + 1], f31c11[(90 * w31 + 160) * 3 + 2]];
+      assert(
+        motionMad31c > 2 && endCenter31c[2] > 140,
+        `31c-render-motion: expected animated perspective-flight+bokeh+optical-morph motion and blue end frame, got mad=${motionMad31c.toFixed(2)} end=${JSON.stringify(endCenter31c)}`,
+      );
+
+      const c31WallMs = Math.round(performance.now() - c31T0);
+      console.log(`  PASS 31-r45-closure-invariants | uploadSink404=ok | staticGain=${staticGainCue31.toFixed(3)} animatedStages=ok picDiff=0 | zeroEval=0 passthroughMatte=0 mad=${motionMad31c.toFixed(1)} | ${(c31WallMs / 1000).toFixed(2)}s`);
+      recordCaseResult("31-r45-closure-invariants", c31WallMs, {
+        frames: 14,
+        fps: mp431c.execution.throughputFps ?? 0,
+        surf: mp431c.execution.timings?.peakSurfaces ?? 0,
+      });
     }
 
     delivery.close();

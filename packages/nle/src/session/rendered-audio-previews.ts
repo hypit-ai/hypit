@@ -28,12 +28,20 @@ function sampleTime(sample: number): ExactTemporalValue {
   return { ticks: String(sample), timeBase: { numerator: 1, denominator: sampleRate } };
 }
 
+function collectAudioMediaAddresses(program: Program, out: Set<string>): void {
+  for (const node of Object.values(program.nodes)) {
+    if (node.kind === "media") out.add(node.media.resource.address);
+    else if (node.kind === "composition") collectAudioMediaAddresses(node.program, out);
+  }
+}
+
 function fingerprint(
   program: Program,
   resourceVersion: (address: string) => string | undefined,
 ): string {
-  const addresses = [...new Set(Object.values(program.nodes).flatMap(node =>
-    node.kind === "media" ? [node.media.resource.address] : []))];
+  const addressSet = new Set<string>();
+  collectAudioMediaAddresses(program, addressSet);
+  const addresses = [...addressSet].sort();
   const sources = addresses.map(address => {
     const version = resourceVersion(address);
     if (version === undefined) throw new Error(`Audio resource is unavailable: ${address}.`);

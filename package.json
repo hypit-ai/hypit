@@ -108,6 +108,7 @@
     "build": "pnpm -r run build && pnpm run build:root",
     "build:root": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc -p tsconfig.build.json && node scripts/check-bundled-models.mjs",
     "check": "tsc -p tsconfig.json --noEmit",
+    "check:arch": "node scripts/check-arch.mjs",
     "verify:render": "node scripts/verify-render.mjs",
     "application": "node dist/cli.js host start",
     "studio": "node dist/cli.js studio open",

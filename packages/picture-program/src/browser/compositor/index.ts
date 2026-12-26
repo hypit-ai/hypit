@@ -62,18 +62,18 @@ export async function createPictureCompositor(
     media.invalidateAllCanvasInputs();
     shaderFeedback.clearAll();
     opticalFlow.clearCache();
-    frameRenderer.clearCaches(false);
+    frameRenderer.clearCaches(true);
   }
 
-  function saveCanvasCheckpoint(nodeId: string, leaf: unknown): void {
-    leaves.saveCanvasCheckpoint(nodeId, leaf as RuntimeVisualEntry | null | undefined);
+  function saveCanvasCheckpoint(nodeId: string, leaf: RuntimeVisualEntry | null | undefined): void {
+    leaves.saveCanvasCheckpoint(nodeId, leaf);
   }
 
   function clearTables(): void {
     passes.clearTables();
     shaderFeedback.clearAll();
     opticalFlow.clearCache();
-    frameRenderer.clearCaches(false);
+    frameRenderer.clearCaches(true);
   }
 
   function pruneLive(liveNodeIds: Set<string>, liveSourceIds: Set<string>): void {
@@ -118,11 +118,11 @@ export async function createPictureCompositor(
       const { densityKey } = computeRootOutputDimensions(state.canvas.width, state.canvas.height, outputDensity ?? 1);
       return shaderFeedback.planPrerollStart(nodeId, targetFrame, prerollFrames, clipOriginFrame, overrideSig, densityKey);
     },
-    getCanvasLeafPrerollStart: (nodeId, targetFrame, prerollFrames, clipOriginFrame, policy) => {
+    getCanvasLeafPrerollStart: (nodeId, targetFrame, prerollFrames, clipOriginFrame, policy, outputDensity) => {
       const compNodes = host.getState().document.compositor?.nodes;
       const overridesByNode = indexOverridesByNode(policy?.nodeOverrides);
       const overrideSig = compNodes ? computeSubtreeOverrideSig(nodeId, compNodes, overridesByNode) : "";
-      return leaves.planPrerollStart(nodeId, targetFrame, prerollFrames, clipOriginFrame, overrideSig);
+      return leaves.planPrerollStart(nodeId, targetFrame, prerollFrames, clipOriginFrame, overrideSig, outputDensity);
     },
     precompileShaders: async () => {
       await passes.precompileShaders();

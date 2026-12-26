@@ -5,10 +5,6 @@ declare const pcmSampleIndexBrand: unique symbol;
 /** Exact integer PCM sample coordinate on the output audio clock (`round(t * sampleRate)`, half-up). */
 export type PcmSampleIndex = number & { readonly [pcmSampleIndexBrand]: never };
 
-export function asPcmSampleIndex(value: number): PcmSampleIndex {
-  return value as PcmSampleIndex;
-}
-
 export function pcmSampleIndex(value: ExactTemporalValue, rate: number): PcmSampleIndex {
   if (BigInt(value.ticks) < 0n) throw new Error("Media PCM sample address is outside the local range.");
   return pcmClockIndex(value, rate);

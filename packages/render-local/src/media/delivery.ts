@@ -12,8 +12,7 @@ import {
   type AudioProgram,
   type RenderedAudio,
 } from "@hypit/picture-program/audio";
-import type { RenderedVisual } from "@hypit/picture-program";
-import { videoDeliveryFormatSpec, type PictureAudioFormat, type PictureVideoFormat } from "@hypit/picture-program/video";
+import type { PictureAudioFormat } from "@hypit/picture-program/video";
 import { isWaveformPreviewResolution, type MediaAudioPeaks } from "@hypit/media";
 import {
   addExactTemporalValues, compareExactTemporalValues, composeTemporalMaps, exactTemporalRational, exactTemporalZero,
@@ -25,6 +24,7 @@ import { prepareAudioCurveRead, renderCurveAudio } from "./audio-curve.js";
 import { audioTempo, audioTimeSegments } from "./audio-time.js";
 import { pcmClockIndex, pcmSampleIndex } from "./pcm-clock.js";
 import { runBoundedMediaProcess } from "./process.js";
+import { mediaProcessEnv } from "./process-env.js";
 import { resolveLocalMediaToolchain, type LocalMediaToolchainOptions } from "./toolchain.js";
 import { readWaveformPeaks } from "./waveform.js";
 
@@ -682,7 +682,11 @@ export async function withAudioGraph<T>(program: AudioProgram, first: number, la
 
 async function run(executable: string, args: readonly string[], signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
-  const child = spawn(executable, [...args], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+  const child = spawn(executable, [...args], {
+    stdio: ["ignore", "ignore", "pipe"],
+    windowsHide: true,
+    env: mediaProcessEnv(),
+  });
   let diagnostic = "";
   child.stderr.on("data", (chunk: Buffer) => { diagnostic += chunk.toString("utf8"); });
   const abort = () => { void terminateLocalChildGracefully(child); };
@@ -883,48 +887,4 @@ export async function readAudioProgramWaveformPeaksLocally(input: {
     argumentsForFilter: async envelope => ["-hide_banner", "-loglevel", "error", "-nostdin", ...graph.inputArguments,
       ...(await graph.filterArguments(`${graph.filter};[${graph.output}]${envelope}[peaks]`)), "-map", "[peaks]", "-f", "null", "-"],
   }));
-}
-
-/**
- * Single FFmpeg audio-mux argument builder driven strictly by `VideoDeliveryFormatSpec`
- * (`supportsAudio`, `audioCodec`, `audioBitrateKbps`). Shared by `muxLocalVideo` and `concatMediaSegmentsLosslessly`.
- */
-export function buildFfmpegAudioMuxArgs(
-  spec: ReturnType<typeof videoDeliveryFormatSpec>,
-  audioPath: string | undefined,
-): { readonly inputArgs: readonly string[]; readonly outputArgs: readonly string[] } {
-  if (audioPath === undefined || !spec.supportsAudio) {
-    return { inputArgs: [], outputArgs: ["-an"] };
-  }
-  const codec = spec.audioCodec ?? "aac";
-  const bitrateArgs = spec.audioBitrateKbps === undefined ? [] : ["-b:a", `${spec.audioBitrateKbps}k`];
-  return {
-    inputArgs: ["-i", audioPath],
-    outputArgs: ["-map", "1:a:0", "-c:a", codec, ...bitrateArgs],
-  };
-}
-
-export async function muxLocalVideo(input: {
-  readonly visual: RenderedVisual;
-  readonly audio?: RenderedAudio;
-  readonly format?: PictureVideoFormat;
-  readonly destination: string;
-  readonly ffmpegPath?: string;
-  readonly signal?: AbortSignal;
-}): Promise<import("@hypit/media").MediaResource> {
-  const spec = videoDeliveryFormatSpec(input.format ?? "mp4");
-  const audioMux = buildFfmpegAudioMuxArgs(spec, input.audio?.resource.address);
-  const containerArgs = spec.faststart ? ["-movflags", "+faststart"] : [];
-  await run(input.ffmpegPath ?? "ffmpeg", [
-    "-hide_banner", "-loglevel", "error", "-y",
-    "-i", input.visual.resource.address,
-    ...audioMux.inputArgs,
-    "-map", "0:v:0",
-    ...audioMux.outputArgs,
-    "-c:v", "copy",
-    ...containerArgs,
-    input.destination,
-  ], input.signal);
-  const information = await stat(input.destination);
-  return { address: input.destination, mediaType: spec.mediaType, size: information.size };
 }

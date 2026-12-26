@@ -1,6 +1,12 @@
 import { srgbToLinearRgba } from "@hypit/media";
 import { rational } from "@hypit/temporal/algebra";
-import { compositorChildIds, type WorkingColorSpace } from "../../compositor-graph.js";
+import type { WorkingColorSpace } from "../../compositor-graph.js";
+import {
+  compositorChildIds,
+  isDirectSurfaceProducer,
+  isNodeMediaDrivenOnly,
+  isNodeShutterSubframeInvariant,
+} from "../../node-descriptors.js";
 import {
   PICTURE_GAUSSIAN_BLUR,
   type PictureSpatialEvaluation,
@@ -135,10 +141,30 @@ export function createFrameRenderer(
   let compInstanceSeq = 0;
   const space3dBspCache = createSpace3dBspCache();
 
-  function clearCaches(_destroy = false): void {
+  function clearCaches(resetFeedback = false): void {
     space3dBspCache.clear();
-    shaderFeedback.clearAll();
     compInstanceSeq += 1;
+    if (resetFeedback) {
+      shaderFeedback.clearAll();
+    }
+  }
+
+  function feedbackSubtreeFingerprint(
+    doc: PictureCompositorDocument,
+    rootId: string,
+  ): string {
+    const visited = new Set<string>();
+    const entries: [string, PictureCompositorNode | undefined][] = [];
+    const visit = (id: string) => {
+      if (visited.has(id)) return;
+      visited.add(id);
+      const n = doc.nodes[id];
+      entries.push([id, n]);
+      if (!n) return;
+      for (const cid of compositorChildIds(n)) visit(cid);
+    };
+    visit(rootId);
+    return JSON.stringify(entries);
   }
 
   function segmentAt(frame: number): PictureSegment | null {
@@ -188,8 +214,17 @@ export function createFrameRenderer(
     const { comp, compNodes, overridesByNode } = applyNodeOverrides(installed, policy?.nodeOverrides);
 
     if (lastInstalledComp !== installed) {
-      if (lastInstalledComp !== null) clearCaches(false);
-      else compInstanceSeq += 1;
+      compInstanceSeq += 1;
+      if (lastInstalledComp !== null) {
+        space3dBspCache.clear();
+        for (const [id, node] of Object.entries(installed.nodes)) {
+          if (node.kind === "shader" && node.feedback !== undefined) {
+            if (feedbackSubtreeFingerprint(lastInstalledComp, id) !== feedbackSubtreeFingerprint(installed, id)) {
+              shaderFeedback.invalidateNode(id);
+            }
+          }
+        }
+      }
       lastInstalledComp = installed;
     }
     const subtreeOverrideSigCache = new Map<string, string>();
@@ -320,67 +355,18 @@ export function createFrameRenderer(
       const node = compNodes[nodeId];
       if (!node) return true;
       runtimeInvariantVisiting.add(nodeId);
-      let inv = false;
-      switch (node.kind) {
-        case "image":
-          inv = true;
-          break;
-        case "video": {
-          const ve = videosById.get(node.sourceId);
-          inv = ve?.currentFrameSubframeVarying !== true;
-          break;
-        }
-        case "canvas-leaf": {
+      const inv = isNodeShutterSubframeInvariant(node, {
+        isChildInvariant: isRuntimeSubframeInvariant,
+        isVideoSourceDynamic: sourceId => videosById.get(sourceId)?.currentFrameSubframeVarying === true,
+        isCanvasLeafSelfInvariant: canvasNode => {
           const leaf = rendersById.get(nodeId);
-          const tm = leaf?.temporal ?? node.temporal;
+          const tm = leaf?.temporal ?? canvasNode.temporal;
           const hasAnimParams = Boolean(leaf?.animatedParams && Object.keys(leaf.animatedParams).length > 0);
-          const selfInv = node.contract?.temporal === "static"
+          return canvasNode.contract?.temporal === "static"
             || tm?.mode === "sequential"
             || (tm?.mode === "static" && !hasAnimParams);
-          inv = selfInv && (!node.inputs || Object.values(node.inputs).every(isRuntimeSubframeInvariant));
-          break;
-        }
-        case "path-mask":
-          inv = node.contract?.temporal === "static";
-          break;
-        case "box":
-          inv = node.children.every(isRuntimeSubframeInvariant);
-          break;
-        case "crop":
-        case "remap":
-          inv = isRuntimeSubframeInvariant(node.input);
-          break;
-        case "temporal":
-          inv = node.semantics === "shutter" && isRuntimeSubframeInvariant(node.input);
-          break;
-        case "spatial":
-        case "rgb-transfer":
-        case "color-space-convert":
-        case "blur":
-        case "border":
-        case "shadow":
-          inv = node.contract?.temporal === "static" && isRuntimeSubframeInvariant(node.input);
-          break;
-        case "dissolve":
-          inv = node.contract?.temporal === "static"
-            && isRuntimeSubframeInvariant(node.outgoing)
-            && isRuntimeSubframeInvariant(node.incoming);
-          break;
-        case "alpha-mix":
-          inv = node.contract?.temporal === "static"
-            && (node.content === undefined || isRuntimeSubframeInvariant(node.content))
-            && isRuntimeSubframeInvariant(node.effect)
-            && isRuntimeSubframeInvariant(node.matte);
-          break;
-        case "shader":
-          inv = (node.contract?.temporal === "static" || node.feedback !== undefined)
-            && Object.values(node.inputs).every(isRuntimeSubframeInvariant);
-          break;
-        case "space-3d":
-          inv = node.contract?.temporal === "static"
-            && Object.values(node.inputs).every(isRuntimeSubframeInvariant);
-          break;
-      }
+        },
+      });
       runtimeInvariantVisiting.delete(nodeId);
       runtimeInvariantCache.set(nodeId, inv);
       return inv;
@@ -593,7 +579,7 @@ export function createFrameRenderer(
           getFeedbackPrerollStart: (fbNodeId, targetPf, prerollFrames, clipOriginPf) =>
             shaderFeedback.planPrerollStart(fbNodeId, targetPf, prerollFrames, clipOriginPf, getSubtreeOverrideSig(fbNodeId), rootDensityKey),
           getCanvasLeafPrerollStart: (leafNodeId, targetPf, prerollFrames, clipOriginPf) =>
-            leaves.planPrerollStart(leafNodeId, targetPf, prerollFrames, clipOriginPf, getSubtreeOverrideSig(leafNodeId)),
+            leaves.planPrerollStart(leafNodeId, targetPf, prerollFrames, clipOriginPf, getSubtreeOverrideSig(leafNodeId), rootDensity),
         }).dagUseCounts;
       }
       const key = `${nodeId}|${inst.key}|${inst.shutterHost?.key ?? ""}`;
@@ -858,23 +844,6 @@ export function createFrameRenderer(
       return { feather, opacity: Math.max(0, Math.min(1, rawOpacity)) };
     }
 
-    const DIRECT_SURFACE_PRODUCER_KINDS = new Set<string>([
-      "blur",
-      "border",
-      "shadow",
-      "rgb-transfer",
-      "color-space-convert",
-      "dissolve",
-      "alpha-mix",
-      "path-mask",
-      "shader",
-      "space-3d",
-      "temporal",
-      "video",
-      "image",
-      "canvas-leaf",
-    ]);
-
     const mediaDrivenSubtreeCache = new Map<string, boolean>();
     const mediaDrivenSubtreeVisiting = new Set<string>();
     function isSubtreeDrivenSolelyByMedia(nodeId: string): boolean {
@@ -884,51 +853,15 @@ export function createFrameRenderer(
       const n = compNodes[nodeId];
       if (!n) return true;
       mediaDrivenSubtreeVisiting.add(nodeId);
-      let ok = false;
-      switch (n.kind) {
-        case "image":
-        case "video":
-          ok = true;
-          break;
-        case "box":
-          ok = n.children.every(isSubtreeDrivenSolelyByMedia);
-          break;
-        case "crop":
-        case "remap":
-        case "color-space-convert":
-          ok = isSubtreeDrivenSolelyByMedia(n.input);
-          break;
-        case "rgb-transfer": {
-          const baseTransfer = host.getRgbTransfers()[n.transfer];
-          const hasGrain = (baseTransfer?.detail?.grain ?? 0) !== 0
-            || (n.transferOverride?.detail?.grain ?? 0) !== 0;
-          ok = n.contract?.temporal === "static" && !hasGrain && isSubtreeDrivenSolelyByMedia(n.input);
-          break;
-        }
-        case "blur":
-        case "border":
-        case "shadow":
-        case "spatial":
-          ok = n.contract?.temporal === "static" && isSubtreeDrivenSolelyByMedia(n.input);
-          break;
-        case "dissolve":
-          ok = n.contract?.temporal === "static"
-            && isSubtreeDrivenSolelyByMedia(n.outgoing)
-            && isSubtreeDrivenSolelyByMedia(n.incoming);
-          break;
-        case "alpha-mix":
-          ok = n.contract?.temporal === "static"
-            && (n.content === undefined || isSubtreeDrivenSolelyByMedia(n.content))
-            && isSubtreeDrivenSolelyByMedia(n.effect)
-            && isSubtreeDrivenSolelyByMedia(n.matte);
-          break;
-        case "path-mask":
-          ok = n.contract?.temporal === "static";
-          break;
-        default:
-          ok = false;
-          break;
-      }
+      const ok = isNodeMediaDrivenOnly(n, {
+        isChildMediaDriven: isSubtreeDrivenSolelyByMedia,
+        rgbTransferHasGrain: rgbNode => {
+          const baseTransfer = host.getRgbTransfers()[rgbNode.transfer];
+          const rtNode = rgbNode as Extract<RuntimeCompositorNode, { readonly kind: "rgb-transfer" }>;
+          return (baseTransfer?.detail?.grain ?? 0) !== 0
+            || (rtNode.transferOverride?.detail?.grain ?? 0) !== 0;
+        },
+      });
       mediaDrivenSubtreeVisiting.delete(nodeId);
       mediaDrivenSubtreeCache.set(nodeId, ok);
       return ok;
@@ -981,7 +914,7 @@ export function createFrameRenderer(
       mipmapped = false,
     ): Promise<CompositorSurface> {
       const childNode = compNodes[childId];
-      if (childNode !== undefined && DIRECT_SURFACE_PRODUCER_KINDS.has(childNode.kind)) {
+      if (childNode !== undefined && isDirectSurfaceProducer(childNode.kind)) {
         const childSup = nodeSupport(childId, inst);
         const childTarget = rectIntersect(childSup, q.region);
         if (rectsApproxEqual(childTarget, q.region)) {
@@ -1234,7 +1167,7 @@ export function createFrameRenderer(
               && !hit.secondaryPlanarYuv
               && !hit.gpuCacheKey
               && packed === undefined
-              && media.videoNormalizationPlan(hit.origin, activeInterp, hit.source) === null
+              && media.videoNormalizationPlan(activeInterp, hit.source) === null
               && activeInterp?.picture?.alphaMode !== "premultiplied"
             ) {
               return { source: hit.source as CanvasImageSource, contentToken: hit.contentToken };
@@ -1495,6 +1428,27 @@ export function createFrameRenderer(
         return;
       }
 
+      const isoFormatFor = (targetFmt: string, id: string): OffscreenSurfaceFormat =>
+        (targetFmt === FLOAT16_FORMAT || surfaceFormatFor(id) === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+
+      const withOffscreenIsolation = async (
+        region: PictureRect,
+        isoDensity: number,
+        fmt: OffscreenSurfaceFormat,
+        render: (surf: CompositorSurface, sTarget: RenderTarget) => Promise<void>,
+      ): Promise<void> => {
+        if (region.width <= 0 || region.height <= 0) return;
+        const q = quantizeRegion(region, isoDensity);
+        const surf = gpu.acquireSurface(q.width, q.height, q.region, fmt);
+        try {
+          const sTarget = surfTarget(surf);
+          gpu.clearTarget(sTarget, [0, 0, 0, 0]);
+          await render(surf, sTarget);
+        } finally {
+          gpu.releaseSurface(surf);
+        }
+      };
+
       if (node.kind === "box") {
         const boxOpacity = node.opacity ?? 1;
         const blendMode = node.blendMode ?? "normal";
@@ -1542,18 +1496,12 @@ export function createFrameRenderer(
               }
             } else {
               // Preserve both box-local clip and ancestor (clipRect, clipRadius) under rotation or rounded corners.
-              const qIso = quantizeRegion(sup, density);
-              const isoSurf = gpu.acquireSurface(qIso.width, qIso.height, qIso.region, blendFmt);
-              try {
-                const isoTarget = surfTarget(isoSurf);
-                gpu.clearTarget(isoTarget, [0, 0, 0, 0]);
+              await withOffscreenIsolation(sup, density, blendFmt, async (isoSurf, isoTarget) => {
                 for (const childId of node.children) {
-                  await renderIntoTarget(childId, isoTarget, qIso.region, qIso.width, qIso.height, localMatrix, 1, node.clip ? node.reference : null, 0, childDensity, inst);
+                  await renderIntoTarget(childId, isoTarget, isoSurf.region, isoSurf.width, isoSurf.height, localMatrix, 1, node.clip ? node.reference : null, 0, childDensity, inst);
                 }
                 gpu.drawQuad(layerT, targetRegion, targetW, targetH, isoSurf.view!, isoSurf.region, worldMatrix, 1, clipRect, clipRadius);
-              } finally {
-                gpu.releaseSurface(isoSurf);
-              }
+              });
             }
             gpu.flushPendingClear(target.view);
             gpu.flushPendingClear(layer.view);
@@ -1595,7 +1543,7 @@ export function createFrameRenderer(
         const needIsolation = node.isolate === true
           || (opacity * boxOpacity < 1 && node.children.length > 1)
           || (Boolean(node.clip) && (!isAxisAligned2d(nextWorld) || clipRadius > 0));
-        const isoFmt: OffscreenSurfaceFormat = (target.format === FLOAT16_FORMAT || surfaceFormatFor(nodeId) === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+        const isoFmt = isoFormatFor(target.format, nodeId);
         if (needIsolation) {
           let childRect = node.clip
             ? rectIntersect(rectUnion(node.children.map(cid => nodeSupport(cid, inst))), node.reference)
@@ -1606,23 +1554,16 @@ export function createFrameRenderer(
           if (clipRect && isAxisAligned2d(localMatrix)) {
             childRect = rectIntersect(childRect, unmapAxisAlignedRect(clipRect, localMatrix));
           }
-          if (childRect.width <= 0 || childRect.height <= 0) return;
-          const q = quantizeRegion(childRect, childDensity);
-          const surf = gpu.acquireSurface(q.width, q.height, q.region, isoFmt);
-          try {
-            const sTarget = surfTarget(surf);
-            gpu.clearTarget(sTarget, [0, 0, 0, 0]);
+          await withOffscreenIsolation(childRect, childDensity, isoFmt, async (surf, sTarget) => {
             for (const childId of node.children) {
-              await renderIntoTarget(childId, sTarget, q.region, q.width, q.height, mat4Identity(), 1, null, 0, childDensity, inst);
+              await renderIntoTarget(childId, sTarget, surf.region, surf.width, surf.height, mat4Identity(), 1, null, 0, childDensity, inst);
             }
             drawTransformedWithClipIsolation(
               target, targetRegion, targetW, targetH,
               surf, localMatrix, worldMatrix, nextWorld,
               boxOpacity, opacity, clipRect, clipRadius, sup, density, isoFmt,
             );
-          } finally {
-            gpu.releaseSurface(surf);
-          }
+          });
           return;
         }
 
@@ -1639,18 +1580,12 @@ export function createFrameRenderer(
           childClip = unmapAxisAlignedRect(childClip, localMatrix);
           childClipRadius = childClipRadius > 0 ? (childClipRadius / localMatrix[0]!) : 0;
         } else if (childClip) {
-          const q = quantizeRegion(sup, density);
-          const surf = gpu.acquireSurface(q.width, q.height, q.region, isoFmt);
-          try {
-            const sTarget = surfTarget(surf);
-            gpu.clearTarget(sTarget, [0, 0, 0, 0]);
+          await withOffscreenIsolation(sup, density, isoFmt, async (surf, sTarget) => {
             for (const childId of node.children) {
-              await renderIntoTarget(childId, sTarget, q.region, q.width, q.height, localMatrix, 1, null, 0, childDensity, inst);
+              await renderIntoTarget(childId, sTarget, surf.region, surf.width, surf.height, localMatrix, 1, null, 0, childDensity, inst);
             }
             gpu.drawQuad(target, targetRegion, targetW, targetH, surf.view!, surf.region, worldMatrix, opacity * boxOpacity, clipRect, clipRadius);
-          } finally {
-            gpu.releaseSurface(surf);
-          }
+          });
           return;
         }
         for (const childId of node.children) {
@@ -1668,21 +1603,15 @@ export function createFrameRenderer(
         const inputNode = compNodes[node.input];
         const isGroup = inputNode?.kind === "box" && inputNode.children.length > 1;
         if (nextOpacity < 1 && isGroup) {
-          const inputRect = nodeSupport(node.input, inst);
-          if (inputRect.width <= 0 || inputRect.height <= 0) return;
-          const q = quantizeRegion(inputRect, childDensity);
-          const isoFmt: OffscreenSurfaceFormat = (target.format === FLOAT16_FORMAT || surfaceFormatFor(nodeId) === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-          const surf = gpu.acquireSurface(q.width, q.height, q.region, isoFmt);
-          try {
-            const sTarget = surfTarget(surf);
-            gpu.clearTarget(sTarget, [0, 0, 0, 0]);
-            await renderIntoTarget(node.input, sTarget, q.region, q.width, q.height, mat4Identity(), 1, null, 0, childDensity, inst);
+          const isoFmt = isoFormatFor(target.format, nodeId);
+          await withOffscreenIsolation(nodeSupport(node.input, inst), childDensity, isoFmt, async (surf, sTarget) => {
+            await renderIntoTarget(node.input, sTarget, surf.region, surf.width, surf.height, mat4Identity(), 1, null, 0, childDensity, inst);
             drawTransformedWithClipIsolation(
               target, targetRegion, targetW, targetH,
               surf, node.matrix, worldMatrix, nextWorld,
               remapOpacity, opacity, clipRect, clipRadius, sup, density, isoFmt,
             );
-          } finally { gpu.releaseSurface(surf); }
+          });
           return;
         }
         if (clipRect) {
@@ -1692,17 +1621,10 @@ export function createFrameRenderer(
             const scaledRadius = clipRadius > 0 ? (clipRadius / node.matrix[0]!) : 0;
             await renderIntoTarget(node.input, target, targetRegion, targetW, targetH, nextWorld, nextOpacity, unmapAxisAlignedRect(clipRect, node.matrix), scaledRadius, childDensity, inst);
           } else {
-            const q = quantizeRegion(sup, density);
-            const isoFmt: OffscreenSurfaceFormat = (target.format === FLOAT16_FORMAT || surfaceFormatFor(nodeId) === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-            const surf = gpu.acquireSurface(q.width, q.height, q.region, isoFmt);
-            try {
-              const sTarget = surfTarget(surf);
-              gpu.clearTarget(sTarget, [0, 0, 0, 0]);
-              await renderIntoTarget(node.input, sTarget, q.region, q.width, q.height, node.matrix, 1, null, 0, childDensity, inst);
+            await withOffscreenIsolation(sup, density, isoFormatFor(target.format, nodeId), async (surf, sTarget) => {
+              await renderIntoTarget(node.input, sTarget, surf.region, surf.width, surf.height, node.matrix, 1, null, 0, childDensity, inst);
               gpu.drawQuad(target, targetRegion, targetW, targetH, surf.view!, surf.region, worldMatrix, nextOpacity, clipRect, clipRadius);
-            } finally {
-              gpu.releaseSurface(surf);
-            }
+            });
           }
           return;
         }
@@ -1716,17 +1638,10 @@ export function createFrameRenderer(
             await renderIntoTarget(node.input, target, targetRegion, targetW, targetH, worldMatrix, opacity, clipRect, clipRadius, density, inst);
             return;
           }
-          const q = quantizeRegion(sup, density);
-          const isoFmt: OffscreenSurfaceFormat = (target.format === FLOAT16_FORMAT || surfaceFormatFor(nodeId) === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-          const surf = gpu.acquireSurface(q.width, q.height, q.region, isoFmt);
-          try {
-            const sTarget = surfTarget(surf);
-            gpu.clearTarget(sTarget, [0, 0, 0, 0]);
-            await renderIntoTarget(node.input, sTarget, q.region, q.width, q.height, mat4Identity(), 1, node.rect, 0, density, inst);
+          await withOffscreenIsolation(sup, density, isoFormatFor(target.format, nodeId), async (surf, sTarget) => {
+            await renderIntoTarget(node.input, sTarget, surf.region, surf.width, surf.height, mat4Identity(), 1, node.rect, 0, density, inst);
             gpu.drawQuad(target, targetRegion, targetW, targetH, surf.view!, surf.region, worldMatrix, opacity, clipRect, clipRadius);
-          } finally {
-            gpu.releaseSurface(surf);
-          }
+          });
           return;
         }
         const nextClip = clipRect ? rectIntersect(clipRect, node.rect) : node.rect;
@@ -1753,22 +1668,15 @@ export function createFrameRenderer(
         if (needIsolation) {
           let inputRect = nodeSupport(node.input, inst);
           if (localClip) inputRect = rectIntersect(inputRect, localClip);
-          if (inputRect.width <= 0 || inputRect.height <= 0) return;
-          const q = quantizeRegion(inputRect, childDensity);
-          const isoFmt: OffscreenSurfaceFormat = (target.format === FLOAT16_FORMAT || surfaceFormatFor(nodeId) === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-          const surf = gpu.acquireSurface(q.width, q.height, q.region, isoFmt);
-          try {
-            const sTarget = surfTarget(surf);
-            gpu.clearTarget(sTarget, [0, 0, 0, 0]);
-            await renderIntoTarget(node.input, sTarget, q.region, q.width, q.height, mat4Identity(), 1, localClip, localClipRadius, childDensity, inst);
+          const isoFmt = isoFormatFor(target.format, nodeId);
+          await withOffscreenIsolation(inputRect, childDensity, isoFmt, async (surf, sTarget) => {
+            await renderIntoTarget(node.input, sTarget, surf.region, surf.width, surf.height, mat4Identity(), 1, localClip, localClipRadius, childDensity, inst);
             drawTransformedWithClipIsolation(
               target, targetRegion, targetW, targetH,
               surf, m, worldMatrix, nextWorld,
               op, opacity, clipRect, clipRadius, sup, density, isoFmt,
             );
-          } finally {
-            gpu.releaseSurface(surf);
-          }
+          });
           return;
         }
         let nextClip = localClip;
@@ -1866,26 +1774,19 @@ export function createFrameRenderer(
         readonly gpuCacheKey?: string | null;
         readonly planarYuv?: { readonly width: number; readonly height: number } | null;
         readonly source: unknown;
-        readonly origin: "coded" | "normalized";
       }): boolean => {
         if (hit.gpuCacheKey) return true;
         if (hit.planarYuv) return hit.planarYuv.width > 0 && hit.planarYuv.height > 0;
         const src = hit.source;
         if (!src) return false;
-        const isCoded = hit.origin === "coded";
         const s = src as {
           readonly visibleRect?: { readonly width: number; readonly height: number };
           readonly codedWidth?: number; readonly codedHeight?: number;
           readonly displayWidth?: number; readonly displayHeight?: number;
-          readonly naturalWidth?: number; readonly naturalHeight?: number;
           readonly width?: number; readonly height?: number;
         };
-        const w = isCoded
-          ? (s.visibleRect?.width || s.codedWidth || s.displayWidth || s.width || 0)
-          : (s.displayWidth || s.codedWidth || s.naturalWidth || s.width || 0);
-        const h = isCoded
-          ? (s.visibleRect?.height || s.codedHeight || s.displayHeight || s.height || 0)
-          : (s.displayHeight || s.codedHeight || s.naturalHeight || s.height || 0);
+        const w = s.visibleRect?.width || s.codedWidth || s.displayWidth || s.width || 0;
+        const h = s.visibleRect?.height || s.codedHeight || s.displayHeight || s.height || 0;
         return w > 0 && h > 0;
       };
       const seen = new Set<string>();
@@ -1917,31 +1818,15 @@ export function createFrameRenderer(
           }
           return true;
         }
-        if (node.kind === "temporal") {
-          return hasUnreadyDirectMedia(node.input, true);
+        const childTemporal = underTemporal
+          || node.kind === "temporal"
+          || (node.kind === "shader" && (
+            node.temporalInputs !== undefined
+            || (node.aovInputs !== undefined && Object.values(node.aovInputs).some(a => a.kind === "motion"))
+          ));
+        for (const cid of compositorChildIds(node)) {
+          if (hasUnreadyDirectMedia(cid, childTemporal)) return true;
         }
-        if (node.kind === "box") {
-          for (const cid of node.children) if (hasUnreadyDirectMedia(cid, underTemporal)) return true;
-          return false;
-        }
-        if (node.kind === "dissolve") return hasUnreadyDirectMedia(node.outgoing, underTemporal) || hasUnreadyDirectMedia(node.incoming, underTemporal);
-        if (node.kind === "alpha-mix") {
-          return (node.content !== undefined && hasUnreadyDirectMedia(node.content, underTemporal))
-            || hasUnreadyDirectMedia(node.effect, underTemporal)
-            || hasUnreadyDirectMedia(node.matte, underTemporal);
-        }
-        if (node.kind === "shader" || node.kind === "space-3d") {
-          const childTemporal = underTemporal || (
-            node.kind === "shader"
-            && (
-              node.temporalInputs !== undefined
-              || (node.aovInputs !== undefined && Object.values(node.aovInputs).some(a => a.kind === "motion"))
-            )
-          );
-          for (const cid of Object.values(node.inputs)) if (hasUnreadyDirectMedia(cid, childTemporal)) return true;
-          return false;
-        }
-        if ("input" in node && typeof node.input === "string") return hasUnreadyDirectMedia(node.input, underTemporal);
         return false;
       };
       if (hasUnreadyDirectMedia(comp.root)) {

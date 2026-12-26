@@ -370,8 +370,12 @@ export function analyzeCompositorStaticBounds(
         const base = getDod(node.input);
         if (retained) {
           b = BOUND_UNBOUNDED;
+        } else if (node.outset !== undefined) {
+          b = boundExpand(base, node.outset);
+        } else if (node.radiusParam !== undefined) {
+          b = BOUND_UNBOUNDED;
         } else {
-          b = node.outset !== undefined ? boundExpand(base, node.outset) : base;
+          b = boundExpandUniform(base, gaussianSupportMargin(node.radius));
         }
         break;
       }

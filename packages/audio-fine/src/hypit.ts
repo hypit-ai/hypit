@@ -26,6 +26,7 @@ const audioGain = defineProcess({
     return {
       controls: [],
       filter: `{{input:signal}}volume=${linear.toFixed(6)}{{output}}`,
+      staticGain: linear,
     };
   },
 });

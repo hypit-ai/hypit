@@ -21,6 +21,8 @@ export type AudioAutomationKeyframe = {
 
 export type AudioAutomationTrack = {
   readonly loop?: "cycle" | "pingpong" | "offset" | "continue";
+  readonly min?: number;
+  readonly max?: number;
   readonly keyframes: readonly AudioAutomationKeyframe[];
 };
 
@@ -28,6 +30,8 @@ export type AudioFilterProgram = {
   /** One filter graph fragment using `{{input:name}}`, `{{control:name}}`, `{{sendcmd:name}}`, `{{local:name}}`, `{{sampleRate}}`, `{{instance}}` and `{{output}}`. */
   readonly filter: string;
   readonly controls: Readonly<Record<string, TemporalMap>>;
+  /** Optional declarative linear gain factor (>= 0) when this filter is a pure static scalar gain (enables direct WebAudio fast-path without parsing FFmpeg filter strings). */
+  readonly staticGain?: number;
 };
 
 export type AudioProgramNode =

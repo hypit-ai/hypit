@@ -98,10 +98,8 @@ export function buildFfmpegColorimetrySpec(input: FfmpegColorimetryInput = {}): 
     "-color_range", tagRange,
   ] as const;
 
-  const x264ColorPrim = tagPrimaries === "bt2020" ? "bt2020" : tagPrimaries === "smpte432" ? "smpte432" : "bt709";
-  const x264Transfer = tagTransfer === "iec61966-2-1" ? "iec61966-2-1" : tagTransfer;
-  const x264ColorParams = `colorprim=${x264ColorPrim}:transfer=${x264Transfer}:colormatrix=${tagMatrix}:fullrange=${fullRange === 1 ? "on" : "off"}`;
-  const x265ColorParams = `colorprim=${x264ColorPrim}:transfer=${x264Transfer}:colormatrix=${tagMatrix}:range=${range === "full" ? "full" : "limited"}`;
+  const x264ColorParams = `colorprim=${tagPrimaries}:transfer=${tagTransfer}:colormatrix=${tagMatrix}:fullrange=${fullRange === 1 ? "on" : "off"}`;
+  const x265ColorParams = `colorprim=${tagPrimaries}:transfer=${tagTransfer}:colormatrix=${tagMatrix}:range=${range === "full" ? "full" : "limited"}`;
   const h264MetadataBsf = `h264_metadata=colour_primaries=${primariesCode}:transfer_characteristics=${transferCode}:matrix_coefficients=${matrixCode}:video_full_range_flag=${fullRange}`;
 
   return {
@@ -128,10 +126,30 @@ export function localPictureRotationFilters(rotationDegrees: 0 | 90 | 180 | 270)
   return [];
 }
 
-function ffmpegScaleMatrix(matrix: PictureColorMatrix): string | undefined {
+export function ffmpegScaleMatrix(matrix: PictureColorMatrix): string | undefined {
   if (matrix === "rgb") return undefined;
   if (matrix === "bt2020nc") return "bt2020";
   return matrix;
+}
+
+/** Single authoritative 10-bit mezzanine/proxy codec args shared by Tier A transcode and HDR/Log proxy generation. */
+export function build10BitPreserveCodecArgs(
+  encoder: "libvpx-vp9" | "libsvtav1",
+  crf: number,
+): readonly string[] {
+  if (encoder === "libvpx-vp9") {
+    return [
+      "-c:v", "libvpx-vp9", "-profile:v", "2", "-pix_fmt", "yuv420p10le",
+      "-deadline", "realtime", "-cpu-used", "6", "-row-mt", "1", "-tile-columns", "2",
+      "-lag-in-frames", "0", "-auto-alt-ref", "0",
+      "-crf", String(crf), "-b:v", "0", "-g", "15",
+    ];
+  }
+  return [
+    "-c:v", "libsvtav1", "-pix_fmt", "yuv420p10le",
+    "-preset", "8", "-crf", String(crf), "-g", "15",
+    "-svtav1-params", "enable-overlays=0:lookahead=0",
+  ];
 }
 
 function escapeFfmpegFilterPath(filePath: string): string {
@@ -227,7 +245,7 @@ export function localPictureDecodeFilters(
   return filters;
 }
 
-/** Build deterministic FFmpeg filter chain converting any opaque moving source into a normalized SDR BT.709 proxy. */
+/** Build deterministic FFmpeg filter chain converting an 8-bit SDR BT.709/BT.601 opaque moving source into a normalized SDR BT.709 stream. */
 export function localPictureProxyFilters(
   picture: PictureInterpretation,
   extent: { readonly width: number; readonly height: number },
@@ -235,27 +253,8 @@ export function localPictureProxyFilters(
 ): readonly string[] {
   const filters: string[] = [...localPictureRotationFilters(rotationDegrees)];
   const sdr = buildFfmpegColorimetrySpec();
-
   const matrix = ffmpegScaleMatrix(picture.colorMatrix);
   const inRange = picture.colorRange === "full" ? "pc" : "tv";
-  if (pictureNeedsColorSpaceTransform(picture)) {
-    const cubePath = escapeFfmpegFilterPath(ensureLocalCstCubeFile(picture.colorPrimaries, picture.colorTransfer));
-    const decodeScale = [
-      ...(matrix === undefined ? [] : [`in_color_matrix=${matrix}`]),
-      `in_range=${inRange}`,
-      "out_range=pc",
-    ].join(":");
-    filters.push(
-      `scale=${decodeScale}`,
-      "format=rgb48le",
-      `lut3d=file='${cubePath}':interp=tetrahedral`,
-      `scale=${extent.width}:${extent.height}:flags=lanczos:in_range=pc:out_color_matrix=${sdr.scaleMatrix}:out_range=${sdr.tagRange}`,
-      sdr.setparamsFilter,
-      "setsar=1",
-    );
-    return filters;
-  }
-
   const scaleArgs = [
     `${extent.width}:${extent.height}`,
     "flags=lanczos",

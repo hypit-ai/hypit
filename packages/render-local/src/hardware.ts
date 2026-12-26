@@ -1,16 +1,13 @@
-import { execFile } from "node:child_process";
 import { constants, existsSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { availableParallelism, totalmem } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { computeCanonicalVideoTiming, type PictureFrameRate, type PictureRasterRequest } from "@hypit/picture-program";
 import { computeH264TargetBitrate, videoDeliveryFormatSpec, type PictureVideoEncoder, type PictureVideoFormat, type VideoDeliveryFormatSpec } from "@hypit/picture-program/video";
 import { buildFfmpegColorimetrySpec, type FfmpegColorimetryInput } from "./media/picture-decode.js";
+import { runBoundedMediaProcess } from "./media/process.js";
 
 export { computeH264TargetBitrate };
-
-const execFileAsync = promisify(execFile);
 
 export type GpuRendererInfo = {
   readonly vendor: string;
@@ -196,7 +193,12 @@ async function testEncoder(ffmpegPath: string, encoder: PictureVideoEncoder): Pr
         "-f", "null", "-",
       ];
   try {
-    await execFileAsync(ffmpegPath, args, { timeout: 5_000, windowsHide: true });
+    await runBoundedMediaProcess({
+      executable: ffmpegPath,
+      argv: args,
+      timeoutMs: 5_000,
+      maxStdoutBytes: 256 * 1024,
+    });
     return true;
   } catch {
     return false;
@@ -244,8 +246,14 @@ export function probeLocalHevcEncoder(ffmpegPath: string): Promise<ProbedVideoEn
 export async function probeLocalFfmpegEncoderAvailable(ffmpegPath: string, encoderName: string): Promise<boolean> {
   let promise = probedAvailableEncoderSet.get(ffmpegPath);
   if (promise === undefined) {
-    promise = execFileAsync(ffmpegPath, ["-hide_banner", "-encoders"], { timeout: 10_000, windowsHide: true })
-      .then(({ stdout }) => {
+    promise = runBoundedMediaProcess({
+      executable: ffmpegPath,
+      argv: ["-hide_banner", "-encoders"],
+      timeoutMs: 10_000,
+      maxStdoutBytes: 2 * 1024 * 1024,
+    })
+      .then((bytes) => {
+        const stdout = Buffer.from(bytes).toString("utf8");
         const names = new Set<string>();
         for (const line of stdout.split(/\r?\n/u)) {
           const match = /^\s*[VASF.BDX]{6}\s+([A-Za-z0-9_-]+)/u.exec(line);
@@ -349,7 +357,7 @@ export function buildLocalH264EncoderArgs(input: {
     ...(input.faststart === false ? [] : ["-movflags", "+faststart"]),
   ];
   const colorFilter = input.vfPrefix === undefined
-    ? `scale=in_range=pc:out_range=${color.tagRange}:out_color_matrix=${color.scaleMatrix}`
+    ? color.rgbToYuvFilter
     : input.vfPrefix;
 
   switch (input.encoder) {
@@ -563,12 +571,14 @@ function buildLocalHevcEncoderArgs(input: {
  * finite `VIDEO_DELIVERY_FORMAT_SPECS` table over the unified `raw-rgba` Sink B.
  */
 export function buildLocalVideoFormatEncoderArgs(input: {
-  readonly format: Exclude<PictureVideoFormat, "mp4" | "png" | "jpg">;
+  readonly format: Exclude<PictureVideoFormat, "png" | "jpg">;
   readonly alpha: "opaque" | "straight";
   readonly quality: PictureRasterRequest["quality"];
   readonly width?: number;
   readonly height?: number;
   readonly fps?: number;
+  readonly frameRate?: PictureFrameRate;
+  readonly gopFrames?: number;
   readonly encoder?: PictureVideoEncoder;
   readonly colorimetry?: FfmpegColorimetryInput;
   readonly loop?: number;
@@ -584,17 +594,42 @@ export function buildLocalVideoFormatEncoderArgs(input: {
     ...threadArgs,
     ...color.ffmpegColorArgs,
   ];
+  const faststart = input.faststart ?? spec.faststart ?? false;
 
   switch (input.format) {
+    case "mp4": {
+      const encoder = input.encoder ?? spec.softwareFallbackEncoder ?? "libx264";
+      const built = buildLocalH264EncoderArgs({
+        encoder,
+        quality: input.quality,
+        width: input.width ?? 1920,
+        height: input.height ?? 1080,
+        fps: input.fps ?? 30,
+        ...(input.frameRate === undefined ? {} : { frameRate: input.frameRate }),
+        ...(input.gopFrames === undefined ? {} : { gopFrames: input.gopFrames }),
+        ...(input.colorimetry === undefined ? {} : { colorimetry: input.colorimetry }),
+        faststart,
+        ...(input.threads === undefined ? {} : { threads: input.threads }),
+        ...(input.videoTrackTimescale === undefined ? {} : { videoTrackTimescale: input.videoTrackTimescale }),
+      });
+      return {
+        encoder,
+        codec: spec.defaultCodec,
+        mediaType: spec.mediaType,
+        inputArgs: built.inputArgs,
+        outputArgs: built.outputArgs,
+      };
+    }
+
     case "mp4-hevc":
       return buildLocalHevcEncoderArgs({
-        encoder: input.encoder ?? "libx265",
+        encoder: input.encoder ?? spec.softwareFallbackEncoder ?? "libx265",
         quality: input.quality,
         width: input.width ?? 1920,
         height: input.height ?? 1080,
         fps: input.fps ?? 30,
         ...(input.colorimetry === undefined ? {} : { colorimetry: input.colorimetry }),
-        ...(input.faststart === undefined ? {} : { faststart: input.faststart }),
+        faststart,
         ...(input.threads === undefined ? {} : { threads: input.threads }),
         ...(input.videoTrackTimescale === undefined ? {} : { videoTrackTimescale: input.videoTrackTimescale }),
       });
@@ -602,20 +637,20 @@ export function buildLocalVideoFormatEncoderArgs(input: {
     case "mov-prores422hq": {
       const qscale = input.quality === "high" ? 4 : input.quality === "draft" ? 13 : 9;
       return {
-        encoder: "prores_ks",
-        codec: "prores_422_hq",
+        encoder: spec.defaultEncoder,
+        codec: spec.defaultCodec,
         mediaType: spec.mediaType,
         inputArgs: [],
         outputArgs: [
           "-vf", colorFilter,
           "-pix_fmt", "yuv422p10le",
-          "-c:v", "prores_ks",
+          "-c:v", spec.defaultEncoder,
           "-profile:v", "3",
           "-vendor", "apl0",
           "-qscale:v", String(qscale),
           ...(input.videoTrackTimescale === undefined ? [] : ["-video_track_timescale", String(input.videoTrackTimescale)]),
           ...colorTags,
-          ...(input.faststart === false ? [] : ["-movflags", "+faststart"]),
+          ...(faststart ? ["-movflags", "+faststart"] : []),
         ],
       };
     }
@@ -624,21 +659,21 @@ export function buildLocalVideoFormatEncoderArgs(input: {
       const qscale = input.quality === "high" ? 4 : input.quality === "draft" ? 13 : 9;
       const pixFmt = input.alpha === "straight" ? "yuva444p10le" : "yuv444p10le";
       return {
-        encoder: "prores_ks",
-        codec: "prores_4444",
+        encoder: spec.defaultEncoder,
+        codec: spec.defaultCodec,
         mediaType: spec.mediaType,
         inputArgs: [],
         outputArgs: [
           "-vf", colorFilter,
           "-pix_fmt", pixFmt,
-          "-c:v", "prores_ks",
+          "-c:v", spec.defaultEncoder,
           "-profile:v", "4444",
           "-vendor", "apl0",
           ...(input.alpha === "straight" ? ["-alpha_bits", "16"] : []),
           "-qscale:v", String(qscale),
           ...(input.videoTrackTimescale === undefined ? [] : ["-video_track_timescale", String(input.videoTrackTimescale)]),
           ...colorTags,
-          ...(input.faststart === false ? [] : ["-movflags", "+faststart"]),
+          ...(faststart ? ["-movflags", "+faststart"] : []),
         ],
       };
     }
@@ -648,14 +683,14 @@ export function buildLocalVideoFormatEncoderArgs(input: {
       const cpuUsed = input.quality === "high" ? 1 : input.quality === "draft" ? 5 : 3;
       const pixFmt = input.alpha === "straight" ? "yuva420p" : "yuv420p";
       return {
-        encoder: "libvpx-vp9",
-        codec: "vp9",
+        encoder: spec.defaultEncoder,
+        codec: spec.defaultCodec,
         mediaType: spec.mediaType,
         inputArgs: [],
         outputArgs: [
           "-vf", colorFilter,
           "-pix_fmt", pixFmt,
-          "-c:v", "libvpx-vp9",
+          "-c:v", spec.defaultEncoder,
           "-b:v", "0",
           "-crf", String(crf),
           "-row-mt", "1",
@@ -675,12 +710,13 @@ export function buildLocalVideoFormatEncoderArgs(input: {
       const paletteUse = `paletteuse=dither=${dither}${transparent ? ":alpha_threshold=128" : ""}`;
       const loopCount = input.loop ?? 0;
       return {
-        encoder: "gif",
-        codec: "gif",
+        encoder: spec.defaultEncoder,
+        codec: spec.defaultCodec,
         mediaType: spec.mediaType,
         inputArgs: [],
         outputArgs: [
           "-vf", `split[s0][s1];[s0]${paletteGen}[p];[s1][p]${paletteUse}`,
+          ...threadArgs,
           "-loop", String(loopCount),
           "-f", "gif",
         ],
@@ -693,15 +729,17 @@ export function buildLocalVideoFormatEncoderArgs(input: {
       const pixFmt = input.alpha === "straight" ? "yuva420p" : "yuv420p";
       const loopCount = input.loop ?? 0;
       return {
-        encoder: "libwebp_anim",
-        codec: "webp",
+        encoder: spec.defaultEncoder,
+        codec: spec.defaultCodec,
         mediaType: spec.mediaType,
         inputArgs: [],
         outputArgs: [
-          "-c:v", "libwebp_anim",
+          "-vf", colorFilter,
+          "-c:v", spec.defaultEncoder,
           "-pix_fmt", pixFmt,
           "-quality", String(q),
           "-compression_level", String(compression),
+          ...colorTags,
           "-loop", String(loopCount),
           "-f", "webp",
         ],

@@ -742,20 +742,23 @@ export async function renderSpace3dNode(params: {
       } else if (node.surfaces.length > 1 && !surf.pooled && surf.immutable !== true && surf.view != null) {
         // Isolate mutable non-pooled leaf textures (e.g. `canvas-leaf`) so evaluating another card
         // at a different 3D perspective density cannot overwrite an earlier card's texture in place.
-        const copyFmt = surf.format ?? OFFSCREEN_FORMAT;
-        const copy = gpu.acquireSurface(surf.width, surf.height, surf.region, copyFmt, true);
+        const origSurf = surf;
+        const copyFmt = origSurf.format ?? OFFSCREEN_FORMAT;
+        const copy = gpu.acquireSurface(origSurf.width, origSurf.height, origSurf.region, copyFmt, true);
         try {
           const copyTarget = surfTarget(copy);
           gpu.clearTarget(copyTarget, [0, 0, 0, 0]);
-          gpu.drawQuad(copyTarget, surf.region, copy.width, copy.height, surf.view, surf.region, mat4Identity(), 1, null, 0, "none");
+          gpu.drawQuad(copyTarget, origSurf.region, copy.width, copy.height, origSurf.view!, origSurf.region, mat4Identity(), 1, null, 0, "none");
           if ((copy.mipLevelCount ?? 1) > 1 && copy.tex) {
             gpu.flushPendingClear(copy.renderView ?? copy.view);
             gpu.generateMipmaps(copy.tex, copy.width, copy.height, copyFmt, copy.mipLevelCount!, copy.renderView ?? undefined);
           }
-          copy.contentToken = surf.contentToken;
+          copy.contentToken = origSurf.contentToken;
+          gpu.releaseSurface(origSurf);
           surf = copy;
         } catch (err) {
           gpu.releaseSurface(copy);
+          gpu.releaseSurface(origSurf);
           throw err;
         }
       }

@@ -155,6 +155,7 @@ export type PictureNode =
       readonly input: PictureNodeId;
       readonly transfer: PictureRgbTransfer;
       readonly builtinEvaluator?: PictureBuiltinEvaluatorId;
+      readonly animatedStages?: import("@hypit/picture-program").PictureRgbTransferAnimatedStages;
       readonly evaluate?: string;
       readonly data?: unknown;
       readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
@@ -240,6 +241,7 @@ export type AudioNode =
       readonly filter: AudioFilterProgram["filter"];
       readonly inputs: Readonly<Record<string, AudioNodeId>>;
       readonly controlMappings: Readonly<Record<string, TemporalMap>>;
+      readonly staticGain?: number;
     };
 
 export type AudioGraph = {

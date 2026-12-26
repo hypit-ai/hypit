@@ -33,14 +33,12 @@ import {
   type GpuCompilationMessage,
   type GpuComputePipeline,
   type GpuComputePipelineDescriptor,
-  type GpuError,
   type GpuRenderPipeline,
   type GpuRenderPipelineDescriptor,
-  type GpuShaderModule,
   type GpuTexture,
   type GpuTextureView,
 } from "../webgpu-types.js";
-import { surfTarget, surfView, type GpuContext, type TextureLedgerHandle } from "./gpu-context.js";
+import { surfTarget, surfView, type GpuContext, type TrackedGpuTexture } from "./gpu-context.js";
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
@@ -140,13 +138,12 @@ export type ShaderAndGradePasses = {
 };
 
 export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHostDeps): ShaderAndGradePasses {
-  const lutTexCache = new Map<LutTableEntry, { readonly tex: GpuTexture; readonly view: GpuTextureView; readonly ledger: TextureLedgerHandle }>();
+  const lutTexCache = new Map<LutTableEntry, TrackedGpuTexture>();
   function deleteLutTexture(table: LutTableEntry): void {
     const entry = lutTexCache.get(table);
     if (!entry) return;
     lutTexCache.delete(table);
-    entry.ledger.remove();
-    gpu.destroyResource(entry.tex);
+    entry.destroy();
   }
   const evaluatorCache = new Map<string, EvaluatorCacheEntry>();
   const customPipelineCache = new Map<string, CustomPipelineEntry>();
@@ -300,56 +297,26 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     const label = formatCustomPipelineLabel(shaderIndex, meta);
     const compilePromise = (async (): Promise<CustomComputePipelineEntry> => {
       gpu.assertAlive(`compile-compute-shader:${label}`);
-      const hasScopes = typeof gpu.device.pushErrorScope === "function" && typeof gpu.device.popErrorScope === "function";
-
-      let module!: GpuShaderModule;
-      let moduleScopePromise: Promise<GpuError | null> = Promise.resolve(null);
-      if (hasScopes) gpu.device.pushErrorScope!("validation");
-      try {
-        module = gpu.device.createShaderModule({ label: "custom-compute-" + shaderIndex, code: prep.code });
-      } finally {
-        if (hasScopes) moduleScopePromise = gpu.device.popErrorScope!();
-      }
-      const [moduleScopeError, compInfo] = await Promise.all([
-        moduleScopePromise,
-        typeof module.getCompilationInfo === "function" ? module.getCompilationInfo() : Promise.resolve(null),
-      ]);
-      const compErrors = compInfo?.messages.filter(m => m.type === "error") ?? [];
-      if (compErrors.length > 0) {
-        throw createFatalGpuRenderError(formatWgslCompilationMessages(compErrors, prep.headerLineCount, label));
-      }
-      if (moduleScopeError !== null) {
-        throw createFatalGpuRenderError(`${label} WebGPU compute shader validation failed: ${moduleScopeError.message}`);
-      }
-
-      let pipePromise!: Promise<GpuComputePipeline>;
-      let pipeScopePromise: Promise<GpuError | null> = Promise.resolve(null);
-      if (hasScopes) gpu.device.pushErrorScope!("validation");
-      try {
-        const desc: GpuComputePipelineDescriptor = {
-          label: "custom-compute-pipe-" + shaderIndex + ":" + prep.format,
-          layout: gpu.device.createPipelineLayout({ bindGroupLayouts: prep.bgls }),
-          compute: { module, entryPoint: "main" },
-        };
-        pipePromise = gpu.createComputePipeAsync(desc);
-      } finally {
-        if (hasScopes) pipeScopePromise = gpu.device.popErrorScope!();
-      }
-      const [pipeSettled, pipeScopeSettled] = await Promise.allSettled([pipePromise, pipeScopePromise]);
-      if (pipeSettled.status === "rejected") {
-        const reason = pipeSettled.reason;
-        if (reason && typeof reason === "object" && (reason as { readonly code?: unknown }).code === "GPU_DEVICE_LOST") {
-          throw reason;
-        }
-        const msg = reason instanceof Error ? reason.message : String(reason);
-        throw createFatalGpuRenderError(`${label} WebGPU compute pipeline creation failed: ${msg}`, { cause: reason });
-      }
-      if (pipeScopeSettled.status === "fulfilled" && pipeScopeSettled.value !== null) {
-        throw createFatalGpuRenderError(`${label} WebGPU compute pipeline validation failed: ${pipeScopeSettled.value.message}`);
-      }
+      const module = await gpu.createValidatedShaderModule({
+        label: "custom-compute-" + shaderIndex,
+        code: prep.code,
+        failurePrefix: `${label} WebGPU compute shader`,
+        formatErrors: errs => formatWgslCompilationMessages(errs, prep.headerLineCount, label),
+      });
+      const pipeline = await gpu.createValidatedPipeline({
+        failurePrefix: `${label} WebGPU compute pipeline`,
+        create: () => {
+          const desc: GpuComputePipelineDescriptor = {
+            label: "custom-compute-pipe-" + shaderIndex + ":" + prep.format,
+            layout: gpu.device.createPipelineLayout({ bindGroupLayouts: prep.bgls }),
+            compute: { module, entryPoint: "main" },
+          };
+          return gpu.createComputePipeAsync(desc);
+        },
+      });
       gpu.assertAlive(`compile-compute-shader-complete:${label}`);
       const entry: CustomComputePipelineEntry = {
-        pipeline: pipeSettled.value,
+        pipeline,
         bgl0: prep.bgl0,
         sortedNames: prep.sortedNames,
         sortedSamplerNames: prep.sortedSamplerNames,
@@ -442,60 +409,28 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     const label = formatCustomPipelineLabel(shaderIndex, meta);
     const compilePromise = (async (): Promise<CustomPipelineEntry> => {
       gpu.assertAlive(`compile-shader:${label}`);
-      const hasScopes = typeof gpu.device.pushErrorScope === "function" && typeof gpu.device.popErrorScope === "function";
-
-      // Push/pop error scope synchronously around createShaderModule so concurrent compilations never interleave scopes.
-      let module!: GpuShaderModule;
-      let moduleScopePromise: Promise<GpuError | null> = Promise.resolve(null);
-      if (hasScopes) gpu.device.pushErrorScope!("validation");
-      try {
-        module = gpu.device.createShaderModule({ label: "custom-shader-" + shaderIndex, code: prep.code });
-      } finally {
-        if (hasScopes) moduleScopePromise = gpu.device.popErrorScope!();
-      }
-      const [moduleScopeError, compInfo] = await Promise.all([
-        moduleScopePromise,
-        typeof module.getCompilationInfo === "function" ? module.getCompilationInfo() : Promise.resolve(null),
-      ]);
-      const compErrors = compInfo?.messages.filter(m => m.type === "error") ?? [];
-      if (compErrors.length > 0) {
-        throw createFatalGpuRenderError(formatWgslCompilationMessages(compErrors, prep.headerLineCount, label));
-      }
-      if (moduleScopeError !== null) {
-        throw createFatalGpuRenderError(`${label} WebGPU shader validation failed: ${moduleScopeError.message}`);
-      }
-
-      // Push/pop error scope synchronously around layout + pipeline creation dispatch.
-      let pipePromise!: Promise<GpuRenderPipeline>;
-      let pipeScopePromise: Promise<GpuError | null> = Promise.resolve(null);
-      if (hasScopes) gpu.device.pushErrorScope!("validation");
-      try {
-        const desc: GpuRenderPipelineDescriptor = {
-          label: "custom-pipe-" + shaderIndex + ":" + prep.format,
-          layout: gpu.device.createPipelineLayout({ bindGroupLayouts: prep.bgls }),
-          vertex: { module, entryPoint: "vs_full" },
-          fragment: { module, entryPoint: "main", targets: [{ format: prep.format }] },
-          primitive: { topology: "triangle-list", cullMode: "none" },
-        };
-        pipePromise = gpu.createPipeAsync(desc);
-      } finally {
-        if (hasScopes) pipeScopePromise = gpu.device.popErrorScope!();
-      }
-      const [pipeSettled, pipeScopeSettled] = await Promise.allSettled([pipePromise, pipeScopePromise]);
-      if (pipeSettled.status === "rejected") {
-        const reason = pipeSettled.reason;
-        if (reason && typeof reason === "object" && (reason as { readonly code?: unknown }).code === "GPU_DEVICE_LOST") {
-          throw reason;
-        }
-        const msg = reason instanceof Error ? reason.message : String(reason);
-        throw createFatalGpuRenderError(`${label} WebGPU render pipeline creation failed: ${msg}`, { cause: reason });
-      }
-      if (pipeScopeSettled.status === "fulfilled" && pipeScopeSettled.value !== null) {
-        throw createFatalGpuRenderError(`${label} WebGPU render pipeline validation failed: ${pipeScopeSettled.value.message}`);
-      }
+      const module = await gpu.createValidatedShaderModule({
+        label: "custom-shader-" + shaderIndex,
+        code: prep.code,
+        failurePrefix: `${label} WebGPU shader`,
+        formatErrors: errs => formatWgslCompilationMessages(errs, prep.headerLineCount, label),
+      });
+      const pipeline = await gpu.createValidatedPipeline({
+        failurePrefix: `${label} WebGPU render pipeline`,
+        create: () => {
+          const desc: GpuRenderPipelineDescriptor = {
+            label: "custom-pipe-" + shaderIndex + ":" + prep.format,
+            layout: gpu.device.createPipelineLayout({ bindGroupLayouts: prep.bgls }),
+            vertex: { module, entryPoint: "vs_full" },
+            fragment: { module, entryPoint: "main", targets: [{ format: prep.format }] },
+            primitive: { topology: "triangle-list", cullMode: "none" },
+          };
+          return gpu.createPipeAsync(desc);
+        },
+      });
       gpu.assertAlive(`compile-shader-complete:${label}`);
       const entry: CustomPipelineEntry = {
-        pipeline: pipeSettled.value,
+        pipeline,
         bgl0: prep.bgl0,
         sortedNames: prep.sortedNames,
         sortedSamplerNames: prep.sortedSamplerNames,
@@ -760,212 +695,237 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     const outFmt: OffscreenSurfaceFormat = outputFormat === FLOAT16_FORMAT ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
     const gradedFmt: OffscreenSurfaceFormat = (outFmt === FLOAT16_FORMAT || sharpen !== 0 || clarity !== 0) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
     const graded = gpu.acquireSurface(width, height, region, gradedFmt);
-    const hasValidLut = Boolean(table && table.size <= gpu.maxCubeSize);
-    let lutView = gpu.emptyLutView;
-    if (hasValidLut && table) {
-      let lutEntry = lutTexCache.get(table);
-      if (!lutEntry) {
-        const tex = gpu.device.createTexture({
-          size: [table.size, table.size, table.size],
-          dimension: "3d",
-          format: "rgba16float",
-          usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST,
-        });
-        gpu.device.queue.writeTexture(
-          { texture: tex },
-          gpu.packLutRgba16f(table.rgb as Float32Array),
-          { bytesPerRow: table.size * 8, rowsPerImage: table.size },
-          [table.size, table.size, table.size],
-        );
-        const ledger = gpu.textureLedger.register({
-          bytes: table.size * table.size * table.size * 8,
-          evict: () => deleteLutTexture(table),
-        });
-        lutEntry = { tex, view: tex.createView({ dimension: "3d" }), ledger };
-        lutTexCache.set(table, lutEntry);
-        gpu.textureLedger.enforceBudget(ledger);
-      } else {
-        lutEntry.ledger.touch();
+    let gradedReleased = false;
+    const releaseGraded = () => {
+      if (!gradedReleased) {
+        gradedReleased = true;
+        gpu.releaseSurface(graded);
       }
-      gpu.textureLedger.pinForFrame(lutEntry.ledger);
-      lutView = lutEntry.view;
-    }
-
-    const corr = gpu.resolveCorrection(prepared);
-    const { rgbTransferBuf, rgbTransferF32, rgbTransferI32, rgbTransferU32 } = gpu;
-
-    rgbTransferF32.fill(0);
-    if (hasValidLut && table) {
-      rgbTransferF32[0] = table.minimum[0]; rgbTransferF32[1] = table.minimum[1]; rgbTransferF32[2] = table.minimum[2];
-      rgbTransferF32[3] = amount;
-      rgbTransferF32[4] = table.maximum[0]; rgbTransferF32[5] = table.maximum[1]; rgbTransferF32[6] = table.maximum[2];
-    } else {
-      rgbTransferF32[3] = 0;
-      rgbTransferF32[4] = 1; rgbTransferF32[5] = 1; rgbTransferF32[6] = 1;
-    }
-    rgbTransferI32[7] = linear ? 1 : 0;
-    if (linear) {
-      rgbTransferF32[8] = linear.gains[0]; rgbTransferF32[9] = linear.gains[1]; rgbTransferF32[10] = linear.gains[2];
-      rgbTransferF32[11] = linear.contrast;
-      rgbTransferF32[12] = linear.pivot;
-      rgbTransferF32[13] = linear.saturation;
-    } else {
-      rgbTransferF32[8] = 1; rgbTransferF32[9] = 1; rgbTransferF32[10] = 1;
-      rgbTransferF32[11] = 1; rgbTransferF32[12] = 0; rgbTransferF32[13] = 1;
-    }
-    rgbTransferI32[14] = inlineDetail ? 1 : 0;
-    rgbTransferF32[15] = corr.vibrance;
-    if (inlineDetail) {
-      rgbTransferF32[16] = 0.75 * Math.abs(vignette);
-      rgbTransferF32[17] = vignette < 0 ? 1.0 : 0.0;
-      rgbTransferF32[18] = (16 / 255) * grain;
-      rgbTransferF32[19] = 1080 / Math.min(reference.width, reference.height);
-      rgbTransferF32[20] = region.x; rgbTransferF32[21] = region.y; rgbTransferF32[22] = region.width; rgbTransferF32[23] = region.height;
-      rgbTransferF32[24] = reference.x; rgbTransferF32[25] = reference.y; rgbTransferF32[26] = reference.width; rgbTransferF32[27] = reference.height;
-    }
-    rgbTransferI32[28] = corr.useCorrection;
-    rgbTransferI32[29] = corr.useChannelCurves;
-    rgbTransferI32[30] = corr.useSelective;
-    rgbTransferI32[31] = corr.useSaturationAxis;
-    rgbTransferI32[32] = corr.colorRangeCount;
-    rgbTransferU32[33] = inlineDetail ? (Math.imul((grain ? host.grainFrameAt(frame) : 0) + 1, 0x9e3779b1) >>> 0) : 0;
-    rgbTransferU32[34] = (inputSurf.format === FLOAT16_FORMAT ? 1 : 0) | (inputLinearSpace ? 2 : 0);
-    rgbTransferU32[35] = (gradedFmt === FLOAT16_FORMAT ? 1 : 0) | (isLinearSpace ? 2 : 0);
-    rgbTransferF32[36] = linear?.highlightRolloff ?? 0;
-
-    const uBinding = gpu.writeUniformBytes(new Uint8Array(rgbTransferBuf));
-    const bg = gpu.device.createBindGroup({
-      layout: gpu.bglRgbTransfer,
-      entries: [
-        { binding: 0, resource: uBinding },
-        { binding: 1, resource: gpu.linearSampler },
-        { binding: 2, resource: surfView(inputSurf)! },
-        { binding: 3, resource: lutView },
-        { binding: 4, resource: corr.rowsView },
-        { binding: 5, resource: corr.boundaryView },
-        { binding: 6, resource: corr.rangesView },
-      ],
-    });
-    gpu.flushPendingClear(inputSurf.view);
-    const enc = gpu.ensureEncoder();
-    const pass = enc.beginRenderPass({
-      colorAttachments: [{ view: graded.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
-    });
-    pass.setViewport(0, 0, width, height, 0, 1);
-    pass.setPipeline(gpu.getFullPipeline("rgbTransfer", gradedFmt));
-    pass.setBindGroup(0, bg);
-    pass.draw(3);
-    pass.end();
-
-    const tokenParts = `rgb:${inputSurf.contentToken}|t=${transferIndex}|${outFmt}|${isLinearSpace ? 1 : 0}|${inputLinearSpace ? 1 : 0}${override ? `|ov=${JSON.stringify(override)}` : ""}${grain !== 0 ? `|g=${host.grainFrameAt(frame)}` : ""}`;
-    if (sharpen === 0 && clarity === 0) {
-      graded.contentToken = tokenParts;
-      gpu.releaseSurface(inputSurf);
-      return graded;
-    }
-
-    const sx = width / region.width;
-    const sy = height / region.height;
-    const fineRadius = Math.max(0.75, Math.min(reference.width * sx, reference.height * sy) / 720);
-
-    const runDetailBlur = (srcView: GpuTextureView, radius: number, scale = 1): CompositorSurface => {
-      const bw = scale < 1 ? Math.max(2, Math.round(width * scale)) : width;
-      const bh = scale < 1 ? Math.max(2, Math.round(height * scale)) : height;
-      const effRadius = radius * (bw / width);
-      let inView = srcView;
-      let downSurf: CompositorSurface | null = null;
-      if (bw !== width || bh !== height) {
-        downSurf = gpu.acquireSurface(bw, bh, region, gradedFmt);
-        const downTarget = surfTarget(downSurf);
-        gpu.clearTarget(downTarget, [0, 0, 0, 0]);
-        gpu.drawQuad(downTarget, region, bw, bh, srcView, region, mat4Identity(), 1, null, 0, "none");
-        inView = downSurf.view!;
-      }
-      const tmp = gpu.acquireSurface(bw, bh, region, gradedFmt);
-      const dst = gpu.acquireSurface(bw, bh, region, gradedFmt);
-      const detailBlurPipe = gpu.getFullPipeline("detailBlur", gradedFmt);
-      const unclampedFlag = gradedFmt === FLOAT16_FORMAT ? 1 : 0;
-      gpu.detailBlurU[0] = effRadius / bw;
-      gpu.detailBlurU[1] = 0;
-      gpu.detailBlurU[2] = unclampedFlag;
-      gpu.detailBlurU[3] = 0;
-      const uX = gpu.writeUniformFloats(gpu.detailBlurU);
-      const bgX = gpu.device.createBindGroup({
-        layout: gpu.bglU1Tex1Samp,
-        entries: [{ binding: 0, resource: uX }, { binding: 1, resource: gpu.linearSampler }, { binding: 2, resource: inView }],
-      });
-      let pEnc = gpu.ensureEncoder();
-      const p1 = pEnc.beginRenderPass({ colorAttachments: [{ view: tmp.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-      p1.setViewport(0, 0, bw, bh, 0, 1);
-      p1.setPipeline(detailBlurPipe);
-      p1.setBindGroup(0, bgX);
-      p1.draw(3);
-      p1.end();
-
-      gpu.detailBlurU[0] = 0;
-      gpu.detailBlurU[1] = effRadius / bh;
-      gpu.detailBlurU[2] = unclampedFlag;
-      gpu.detailBlurU[3] = 0;
-      const uY = gpu.writeUniformFloats(gpu.detailBlurU);
-      const bgY = gpu.device.createBindGroup({
-        layout: gpu.bglU1Tex1Samp,
-        entries: [{ binding: 0, resource: uY }, { binding: 1, resource: gpu.linearSampler }, { binding: 2, resource: tmp.view! }],
-      });
-      pEnc = gpu.ensureEncoder();
-      const p2 = pEnc.beginRenderPass({ colorAttachments: [{ view: dst.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-      p2.setViewport(0, 0, bw, bh, 0, 1);
-      p2.setPipeline(detailBlurPipe);
-      p2.setBindGroup(0, bgY);
-      p2.draw(3);
-      p2.end();
-
-      gpu.releaseSurface(tmp);
-      if (downSurf) gpu.releaseSurface(downSurf);
-      return dst;
     };
+    try {
+      const hasValidLut = Boolean(table && table.size <= gpu.maxCubeSize);
+      let lutView = gpu.emptyLutView;
+      if (hasValidLut && table) {
+        let lutEntry = lutTexCache.get(table);
+        if (!lutEntry) {
+          lutEntry = gpu.allocTrackedTexture({
+            width: table.size,
+            height: table.size,
+            depthOrArrayLayers: table.size,
+            dimension: "3d",
+            format: "rgba16float",
+            usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST,
+            evict: () => deleteLutTexture(table),
+          });
+          gpu.device.queue.writeTexture(
+            { texture: lutEntry.tex },
+            gpu.packLutRgba16f(table.rgb as Float32Array),
+            { bytesPerRow: table.size * 8, rowsPerImage: table.size },
+            [table.size, table.size, table.size],
+          );
+          lutTexCache.set(table, lutEntry);
+        } else {
+          lutEntry.ledger.touch();
+        }
+        gpu.textureLedger.pinForFrame(lutEntry.ledger);
+        lutView = lutEntry.view;
+      }
 
-    const coarseScale = (width >= 320 && height >= 180) ? (fineRadius * 4 >= 6 ? 0.25 : 0.5) : 1;
-    const fineSurf = sharpen !== 0 ? runDetailBlur(graded.view!, fineRadius, 1) : null;
-    const coarseSurf = clarity !== 0 ? runDetailBlur(graded.view!, fineRadius * 4, coarseScale) : null;
-    const out = gpu.acquireSurface(width, height, region, outFmt);
-    const { detailBuf, detailF32, detailU32 } = gpu;
-    detailF32[0] = sharpen;
-    detailF32[1] = clarity;
-    detailF32[2] = 0.75 * Math.abs(vignette);
-    detailF32[3] = vignette < 0 ? 1.0 : 0.0;
-    detailF32[4] = (16 / 255) * grain;
-    detailF32[5] = 1080 / Math.min(reference.width, reference.height);
-    detailU32[6] = Math.imul((grain ? host.grainFrameAt(frame) : 0) + 1, 0x9e3779b1) >>> 0;
-    detailU32[7] = (gradedFmt === FLOAT16_FORMAT ? 1 : 0) | (outFmt === FLOAT16_FORMAT ? 2 : 0) | (isLinearSpace ? 4 : 0);
-    detailF32[8] = region.x; detailF32[9] = region.y; detailF32[10] = region.width; detailF32[11] = region.height;
-    detailF32[12] = reference.x; detailF32[13] = reference.y; detailF32[14] = reference.width; detailF32[15] = reference.height;
-    const uDetail = gpu.writeUniformBytes(new Uint8Array(detailBuf));
-    const bgDetail = gpu.device.createBindGroup({
-      layout: gpu.bglU1Tex3Samp,
-      entries: [
-        { binding: 0, resource: uDetail },
-        { binding: 1, resource: gpu.linearSampler },
-        { binding: 2, resource: graded.view! },
-        { binding: 3, resource: fineSurf ? fineSurf.view! : graded.view! },
-        { binding: 4, resource: coarseSurf ? coarseSurf.view! : graded.view! },
-      ],
-    });
-    const dEnc = gpu.ensureEncoder();
-    const dPass = dEnc.beginRenderPass({
-      colorAttachments: [{ view: out.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
-    });
-    dPass.setViewport(0, 0, width, height, 0, 1);
-    dPass.setPipeline(gpu.getFullPipeline("detail", outFmt));
-    dPass.setBindGroup(0, bgDetail);
-    dPass.draw(3);
-    dPass.end();
+      const corr = gpu.resolveCorrection(prepared);
+      const { rgbTransferBuf, rgbTransferF32, rgbTransferI32, rgbTransferU32 } = gpu;
 
-    gpu.releaseSurface(inputSurf);
-    gpu.releaseSurface(graded);
-    if (fineSurf) gpu.releaseSurface(fineSurf);
-    if (coarseSurf) gpu.releaseSurface(coarseSurf);
-    out.contentToken = tokenParts;
-    return out;
+      rgbTransferF32.fill(0);
+      if (hasValidLut && table) {
+        rgbTransferF32[0] = table.minimum[0]; rgbTransferF32[1] = table.minimum[1]; rgbTransferF32[2] = table.minimum[2];
+        rgbTransferF32[3] = amount;
+        rgbTransferF32[4] = table.maximum[0]; rgbTransferF32[5] = table.maximum[1]; rgbTransferF32[6] = table.maximum[2];
+      } else {
+        rgbTransferF32[3] = 0;
+        rgbTransferF32[4] = 1; rgbTransferF32[5] = 1; rgbTransferF32[6] = 1;
+      }
+      rgbTransferI32[7] = linear ? 1 : 0;
+      if (linear) {
+        rgbTransferF32[8] = linear.gains[0]; rgbTransferF32[9] = linear.gains[1]; rgbTransferF32[10] = linear.gains[2];
+        rgbTransferF32[11] = linear.contrast;
+        rgbTransferF32[12] = linear.pivot;
+        rgbTransferF32[13] = linear.saturation;
+      } else {
+        rgbTransferF32[8] = 1; rgbTransferF32[9] = 1; rgbTransferF32[10] = 1;
+        rgbTransferF32[11] = 1; rgbTransferF32[12] = 0; rgbTransferF32[13] = 1;
+      }
+      rgbTransferI32[14] = inlineDetail ? 1 : 0;
+      rgbTransferF32[15] = corr.vibrance;
+      if (inlineDetail) {
+        rgbTransferF32[16] = 0.75 * Math.abs(vignette);
+        rgbTransferF32[17] = vignette < 0 ? 1.0 : 0.0;
+        rgbTransferF32[18] = (16 / 255) * grain;
+        rgbTransferF32[19] = 1080 / Math.min(reference.width, reference.height);
+        rgbTransferF32[20] = region.x; rgbTransferF32[21] = region.y; rgbTransferF32[22] = region.width; rgbTransferF32[23] = region.height;
+        rgbTransferF32[24] = reference.x; rgbTransferF32[25] = reference.y; rgbTransferF32[26] = reference.width; rgbTransferF32[27] = reference.height;
+      }
+      rgbTransferI32[28] = corr.useCorrection;
+      rgbTransferI32[29] = corr.useChannelCurves;
+      rgbTransferI32[30] = corr.useSelective;
+      rgbTransferI32[31] = corr.useSaturationAxis;
+      rgbTransferI32[32] = corr.colorRangeCount;
+      rgbTransferU32[33] = inlineDetail ? (Math.imul((grain ? host.grainFrameAt(frame) : 0) + 1, 0x9e3779b1) >>> 0) : 0;
+      rgbTransferU32[34] = (inputSurf.format === FLOAT16_FORMAT ? 1 : 0) | (inputLinearSpace ? 2 : 0);
+      rgbTransferU32[35] = (gradedFmt === FLOAT16_FORMAT ? 1 : 0) | (isLinearSpace ? 2 : 0);
+      rgbTransferF32[36] = linear?.highlightRolloff ?? 0;
+
+      const uBinding = gpu.writeUniformBytes(new Uint8Array(rgbTransferBuf));
+      const bg = gpu.device.createBindGroup({
+        layout: gpu.bglRgbTransfer,
+        entries: [
+          { binding: 0, resource: uBinding },
+          { binding: 1, resource: gpu.linearSampler },
+          { binding: 2, resource: surfView(inputSurf)! },
+          { binding: 3, resource: lutView },
+          { binding: 4, resource: corr.rowsView },
+          { binding: 5, resource: corr.boundaryView },
+          { binding: 6, resource: corr.rangesView },
+        ],
+      });
+      gpu.flushPendingClear(inputSurf.view);
+      const enc = gpu.ensureEncoder();
+      const pass = enc.beginRenderPass({
+        colorAttachments: [{ view: graded.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
+      });
+      pass.setViewport(0, 0, width, height, 0, 1);
+      pass.setPipeline(gpu.getFullPipeline("rgbTransfer", gradedFmt));
+      pass.setBindGroup(0, bg);
+      pass.draw(3);
+      pass.end();
+
+      const tokenParts = `rgb:${inputSurf.contentToken}|t=${transferIndex}|${outFmt}|${isLinearSpace ? 1 : 0}|${inputLinearSpace ? 1 : 0}${override ? `|ov=${JSON.stringify(override)}` : ""}${grain !== 0 ? `|g=${host.grainFrameAt(frame)}` : ""}`;
+      if (sharpen === 0 && clarity === 0) {
+        graded.contentToken = tokenParts;
+        gpu.releaseSurface(inputSurf);
+        gradedReleased = true;
+        return graded;
+      }
+
+      const sx = width / region.width;
+      const sy = height / region.height;
+      const fineRadius = Math.max(0.75, Math.min(reference.width * sx, reference.height * sy) / 720);
+
+      const runDetailBlur = (srcView: GpuTextureView, radius: number, scale = 1): CompositorSurface => {
+        const bw = scale < 1 ? Math.max(2, Math.round(width * scale)) : width;
+        const bh = scale < 1 ? Math.max(2, Math.round(height * scale)) : height;
+        const effRadius = radius * (bw / width);
+        let inView = srcView;
+        let downSurf: CompositorSurface | null = null;
+        let tmp: CompositorSurface | null = null;
+        let dst: CompositorSurface | null = null;
+        try {
+          if (bw !== width || bh !== height) {
+            downSurf = gpu.acquireSurface(bw, bh, region, gradedFmt);
+            const downTarget = surfTarget(downSurf);
+            gpu.clearTarget(downTarget, [0, 0, 0, 0]);
+            gpu.drawQuad(downTarget, region, bw, bh, srcView, region, mat4Identity(), 1, null, 0, "none");
+            inView = downSurf.view!;
+          }
+          tmp = gpu.acquireSurface(bw, bh, region, gradedFmt);
+          dst = gpu.acquireSurface(bw, bh, region, gradedFmt);
+          const detailBlurPipe = gpu.getFullPipeline("detailBlur", gradedFmt);
+          const unclampedFlag = gradedFmt === FLOAT16_FORMAT ? 1 : 0;
+          gpu.detailBlurU[0] = effRadius / bw;
+          gpu.detailBlurU[1] = 0;
+          gpu.detailBlurU[2] = unclampedFlag;
+          gpu.detailBlurU[3] = 0;
+          const uX = gpu.writeUniformFloats(gpu.detailBlurU);
+          const bgX = gpu.device.createBindGroup({
+            layout: gpu.bglU1Tex1Samp,
+            entries: [{ binding: 0, resource: uX }, { binding: 1, resource: gpu.linearSampler }, { binding: 2, resource: inView }],
+          });
+          let pEnc = gpu.ensureEncoder();
+          const p1 = pEnc.beginRenderPass({ colorAttachments: [{ view: tmp.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
+          p1.setViewport(0, 0, bw, bh, 0, 1);
+          p1.setPipeline(detailBlurPipe);
+          p1.setBindGroup(0, bgX);
+          p1.draw(3);
+          p1.end();
+
+          gpu.detailBlurU[0] = 0;
+          gpu.detailBlurU[1] = effRadius / bh;
+          gpu.detailBlurU[2] = unclampedFlag;
+          gpu.detailBlurU[3] = 0;
+          const uY = gpu.writeUniformFloats(gpu.detailBlurU);
+          const bgY = gpu.device.createBindGroup({
+            layout: gpu.bglU1Tex1Samp,
+            entries: [{ binding: 0, resource: uY }, { binding: 1, resource: gpu.linearSampler }, { binding: 2, resource: tmp.view! }],
+          });
+          pEnc = gpu.ensureEncoder();
+          const p2 = pEnc.beginRenderPass({ colorAttachments: [{ view: dst.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
+          p2.setViewport(0, 0, bw, bh, 0, 1);
+          p2.setPipeline(detailBlurPipe);
+          p2.setBindGroup(0, bgY);
+          p2.draw(3);
+          p2.end();
+
+          return dst;
+        } catch (err) {
+          if (dst) gpu.releaseSurface(dst);
+          throw err;
+        } finally {
+          if (tmp) gpu.releaseSurface(tmp);
+          if (downSurf) gpu.releaseSurface(downSurf);
+        }
+      };
+
+      const coarseScale = (width >= 320 && height >= 180) ? (fineRadius * 4 >= 6 ? 0.25 : 0.5) : 1;
+      let fineSurf: CompositorSurface | null = null;
+      let coarseSurf: CompositorSurface | null = null;
+      let out: CompositorSurface | null = null;
+      try {
+        fineSurf = sharpen !== 0 ? runDetailBlur(graded.view!, fineRadius, 1) : null;
+        coarseSurf = clarity !== 0 ? runDetailBlur(graded.view!, fineRadius * 4, coarseScale) : null;
+        out = gpu.acquireSurface(width, height, region, outFmt);
+        const { detailBuf, detailF32, detailU32 } = gpu;
+        detailF32[0] = sharpen;
+        detailF32[1] = clarity;
+        detailF32[2] = 0.75 * Math.abs(vignette);
+        detailF32[3] = vignette < 0 ? 1.0 : 0.0;
+        detailF32[4] = (16 / 255) * grain;
+        detailF32[5] = 1080 / Math.min(reference.width, reference.height);
+        detailU32[6] = Math.imul((grain ? host.grainFrameAt(frame) : 0) + 1, 0x9e3779b1) >>> 0;
+        detailU32[7] = (gradedFmt === FLOAT16_FORMAT ? 1 : 0) | (outFmt === FLOAT16_FORMAT ? 2 : 0) | (isLinearSpace ? 4 : 0);
+        detailF32[8] = region.x; detailF32[9] = region.y; detailF32[10] = region.width; detailF32[11] = region.height;
+        detailF32[12] = reference.x; detailF32[13] = reference.y; detailF32[14] = reference.width; detailF32[15] = reference.height;
+        const uDetail = gpu.writeUniformBytes(new Uint8Array(detailBuf));
+        const bgDetail = gpu.device.createBindGroup({
+          layout: gpu.bglU1Tex3Samp,
+          entries: [
+            { binding: 0, resource: uDetail },
+            { binding: 1, resource: gpu.linearSampler },
+            { binding: 2, resource: graded.view! },
+            { binding: 3, resource: fineSurf ? fineSurf.view! : graded.view! },
+            { binding: 4, resource: coarseSurf ? coarseSurf.view! : graded.view! },
+          ],
+        });
+        const dEnc = gpu.ensureEncoder();
+        const dPass = dEnc.beginRenderPass({
+          colorAttachments: [{ view: out.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
+        });
+        dPass.setViewport(0, 0, width, height, 0, 1);
+        dPass.setPipeline(gpu.getFullPipeline("detail", outFmt));
+        dPass.setBindGroup(0, bgDetail);
+        dPass.draw(3);
+        dPass.end();
+
+        gpu.releaseSurface(inputSurf);
+        out.contentToken = tokenParts;
+        const result = out;
+        out = null;
+        return result;
+      } finally {
+        if (out) gpu.releaseSurface(out);
+        if (fineSurf) gpu.releaseSurface(fineSurf);
+        if (coarseSurf) gpu.releaseSurface(coarseSurf);
+      }
+    } finally {
+      releaseGraded();
+    }
   }
 
   return {

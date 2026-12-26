@@ -244,7 +244,7 @@ type RenderStageController = {
  * byte-range staged artifacts, and compressed chunk/still upload sinks under any mounted prefix.
  */
 export function createRenderStageHandler(
-  root: string,
+  root: string | null,
   options: Pick<RenderStageOptions, "getState" | "referencedArtifacts">,
 ): RenderStageController {
   const exportStreams = new Map<string, ActiveExportStream>();
@@ -435,8 +435,9 @@ export function createRenderStageHandler(
         return;
       }
 
-      const path = options.referencedArtifacts?.get(pathname) ?? stagedPath(root, `.${pathname}`);
-      if (path === undefined) { response.writeHead(403, CORS_HEADERS).end(); return; }
+      const path = options.referencedArtifacts?.get(pathname)
+        ?? (root === null ? undefined : stagedPath(root, `.${pathname}`));
+      if (path === undefined) { response.writeHead(root === null ? 404 : 403, CORS_HEADERS).end(); return; }
       const information = await stat(path);
       if (!information.isFile()) { response.writeHead(404, CORS_HEADERS).end(); return; }
       const type = httpContentTypeForPath(path);
@@ -661,7 +662,7 @@ export class RenderStageRegistry {
     }
     const stageId = randomBytes(16).toString("hex");
     const token = randomBytes(16).toString("hex");
-    const controller = createRenderStageHandler(".", {
+    const controller = createRenderStageHandler(null, {
       getState: () => {
         throw new Error("Upload-only RenderStage does not serve programme state.");
       },

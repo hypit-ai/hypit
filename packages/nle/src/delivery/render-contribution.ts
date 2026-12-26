@@ -16,6 +16,7 @@ import type {
   PictureTemporalProgram,
   PictureShaderVisual,
   PictureBuiltinEvaluatorId,
+  PictureRgbTransferAnimatedStages,
 } from "@hypit/picture-program";
 import type { ResolvedMedia } from "@hypit/media";
 import type { ResolvedProjectAsset } from "@hypit/media/asset/service";
@@ -189,7 +190,12 @@ export type NlePictureDissolveEffect = {
   readonly controls?: readonly string[];
 };
 
+export type NlePicturePassthroughEffect = {
+  readonly passthrough: true;
+};
+
 export type NlePictureProcessEffect =
+  | NlePicturePassthroughEffect
   | NlePictureSpatialEffect
   | NlePictureShaderEffect
   | NlePictureCanvasEffect
@@ -211,6 +217,8 @@ export type NlePictureProcessEffect =
       readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
       /** Built-in native TypeScript evaluator ID (zero `new Function` overhead). */
       readonly builtinEvaluator?: PictureBuiltinEvaluatorId;
+      /** Declarative stages overridden dynamically by the evaluator (used for live scrubbing without inspecting opaque `data`). */
+      readonly animatedStages?: PictureRgbTransferAnimatedStages;
       /** Optional synchronous JS evaluator `(data, context) => (frame) => { linear?, lutAmount?, detail? }`. */
       readonly evaluate?: string;
       readonly data?: unknown;
@@ -291,6 +299,8 @@ export type NleComponentPicture = {
 export type NleAudioEffect = {
   readonly filter: AudioFilterProgram["filter"];
   readonly controls?: readonly string[];
+  /** Optional declarative linear gain factor (>= 0) when this effect is a pure static scalar gain. */
+  readonly staticGain?: number;
 };
 
 type RenderImplementation<Value, Context, Output> = {

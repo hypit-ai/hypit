@@ -1,4 +1,4 @@
-import type { PictureCanvasVisual, PictureOutset } from "@hypit/picture-program";
+import { gaussianBlurSupportRadius, type PictureCanvasVisual, type PictureOutset } from "@hypit/picture-program";
 import type { NlePictureFrame } from "@hypit/nle";
 import { assertNleTextTypography, type NleTextTypography, type ResolveNleTextFont } from "@hypit/nle/delivery";
 import { textFineCanvasEngineRuntime } from "../canvas-engine.js";
@@ -494,7 +494,7 @@ export function compileCaptionFine(
   const expandBox = (b: typeof cueBox, enabled: boolean, overshootPx = 0) => {
     if (!enabled) return;
     const s = b.shadow.opacity > 0 ? b.shadow : undefined;
-    const sb = s ? s.blur * 2 + s.spread : 0;
+    const sb = s ? gaussianBlurSupportRadius(s.blur) + s.spread : 0;
     const sxL = s ? Math.max(0, sb - s.offsetX) : 0;
     const sxR = s ? Math.max(0, sb + s.offsetX) : 0;
     const syT = s ? Math.max(0, sb - s.offsetY) : 0;
@@ -529,11 +529,11 @@ export function compileCaptionFine(
       expand(paint.widthPx, paint.widthPx, paint.widthPx, paint.widthPx);
       expandPaint(paint.widthPx, paint.widthPx, paint.widthPx, paint.widthPx);
     } else if (paint.kind === "shadow") {
-      const r = paint.blurPx * 2 + (paint.spreadPx ?? 0);
+      const r = gaussianBlurSupportRadius(paint.blurPx) + (paint.spreadPx ?? 0);
       expand(r - paint.offsetX, r + paint.offsetX, r - paint.offsetY, r + paint.offsetY);
       expandPaint(r - paint.offsetX, r + paint.offsetX, r - paint.offsetY, r + paint.offsetY);
     } else if (paint.kind === "glow") {
-      const r = paint.blurPx * 2 + (paint.spreadPx ?? 0);
+      const r = gaussianBlurSupportRadius(paint.blurPx) + (paint.spreadPx ?? 0);
       expand(r, r, r, r);
       expandPaint(r, r, r, r);
     } else if (paint.kind === "long-shadow") {
@@ -556,7 +556,7 @@ export function compileCaptionFine(
   const responseBleed = activeResponse.kind === "none" ? 0
     : Math.max(motionOvershoot(activeResponse.kind), Math.max(0, activeResponse.scale - 1) * fontSizePx);
   const loopBleed = loop.kind === "none" ? 0
-    : loop.kind === "glow-pulse" ? Math.max(glow.blur, activeGlow.blur, 8) * 2 * loop.intensity
+    : loop.kind === "glow-pulse" ? gaussianBlurSupportRadius(Math.max(glow.blur, activeGlow.blur, 8)) * loop.intensity
     : Math.max(8, fontSizePx * 0.15) * loop.intensity;
   const extraBleed = Math.max(atomBleed, responseBleed, loopBleed);
   if (extraBleed > 0) expand(extraBleed, extraBleed, extraBleed, extraBleed);

@@ -466,9 +466,9 @@ async function prepareCompositionGraph(input: NleCompilationInput, outputs: NleC
         return [...base, ...procMedia];
       });
       const assetReferences = located.flatMap(({ item }) => {
-        if (item.kind === "adjust") return item.processes.flatMap(process => Object.values(process.assets ?? {}));
+        if (item.kind === "adjust") return item.processes.flatMap(process => !process.enabled ? [] : Object.values(process.assets ?? {}));
         const base = item.source === "component" ? Object.values(item.assets ?? {}) : [];
-        const procAssets = (item.picture.processes ?? []).flatMap(process => Object.values(process.assets ?? {}));
+        const procAssets = (item.picture.processes ?? []).flatMap(process => !process.enabled ? [] : Object.values(process.assets ?? {}));
         return [...base, ...procAssets];
       });
       const { resolver, assetCatalog } = await prepareRenderResolver(input, files, project, mediaReferences, assetReferences, components, false);
@@ -763,7 +763,7 @@ export async function prepareNleCompilation(input: NleCompilationInput): Promise
           : range !== undefined
             ? { range }
             : {}),
-      });
+      }, input.cache?.picture);
       const scope = projectRenderCacheScope(input.host);
       let cacheSegments: readonly { readonly startFrame: number; readonly endFrameExclusive: number; readonly signature: string }[] = [];
       if (format === "mp4" && alpha === "opaque") {

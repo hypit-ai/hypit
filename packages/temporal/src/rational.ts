@@ -62,25 +62,10 @@ export function minimum(left: Rational, right: Rational): Rational {
   return compare(left, right) <= 0 ? left : right;
 }
 
-/** Nearest frame boundary; an exact half lands on the later boundary. Input must be non-negative. */
-export function quantizeBoundary(value: Rational): number {
-  if (value.numerator < 0n) throw new Error("Cannot quantize a negative clipped frame boundary.");
-  const rounded = (value.numerator * 2n + value.denominator) / (value.denominator * 2n);
-  if (rounded > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("Temporal boundary exceeds safe frame arithmetic.");
-  return Number(rounded);
-}
-
-export function floorBoundary(value: Rational): number {
-  if (value.numerator < 0n) throw new Error("Cannot resolve a negative temporal boundary.");
-  const result = value.numerator / value.denominator;
-  if (result > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("Temporal boundary exceeds safe frame arithmetic.");
-  return Number(result);
-}
-
 export function ceilBoundary(value: Rational): number {
   if (value.numerator < 0n) throw new Error("Cannot resolve a negative temporal boundary.");
   const result = (value.numerator + value.denominator - 1n) / value.denominator;
-  if (result > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("Temporal boundary exceeds safe frame arithmetic.");
+  if (result > MAX_SAFE_BIGINT) throw new Error("Temporal boundary exceeds safe frame arithmetic.");
   return Number(result);
 }
 

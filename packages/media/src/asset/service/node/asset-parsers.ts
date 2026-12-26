@@ -1,4 +1,5 @@
 import { basename, extname } from "node:path";
+import { inferResourceMediaType } from "../../../media-types.js";
 import type {
   ProjectDataAssetMetadata,
   ProjectFontAssetMetadata,
@@ -14,19 +15,19 @@ export type ProductionAssetTypeInfo = {
   readonly extension: string;
 };
 
-const productionExtensions: Readonly<Record<string, { readonly kind: ProjectProductionAssetKind; readonly mediaType: string }>> = {
-  ".cube": { kind: "lut", mediaType: "application/x-cube-lut" },
-  ".woff2": { kind: "font", mediaType: "font/woff2" },
-  ".woff": { kind: "font", mediaType: "font/woff" },
-  ".ttf": { kind: "font", mediaType: "font/ttf" },
-  ".otf": { kind: "font", mediaType: "font/otf" },
-  ".lottie": { kind: "lottie", mediaType: "application/json" },
-  ".glb": { kind: "model-3d", mediaType: "model/gltf-binary" },
-  ".gltf": { kind: "model-3d", mediaType: "model/gltf+json" },
-  ".json": { kind: "data", mediaType: "application/json" },
-  ".csv": { kind: "data", mediaType: "text/csv" },
-  ".srt": { kind: "data", mediaType: "application/x-subrip" },
-  ".vtt": { kind: "data", mediaType: "text/vtt" },
+const productionAssetKindByExtension: Readonly<Record<string, ProjectProductionAssetKind>> = {
+  ".cube": "lut",
+  ".woff2": "font",
+  ".woff": "font",
+  ".ttf": "font",
+  ".otf": "font",
+  ".lottie": "lottie",
+  ".glb": "model-3d",
+  ".gltf": "model-3d",
+  ".json": "data",
+  ".csv": "data",
+  ".srt": "data",
+  ".vtt": "data",
 };
 
 export function splitAssetExtension(fileName: string): { readonly stem: string; readonly extension: string } {
@@ -42,12 +43,12 @@ export function classifyProductionAssetFile(filePath: string): ProductionAssetTy
   const name = basename(filePath).toLowerCase();
   if (name.startsWith(".")) return undefined;
   if (name.endsWith(".lottie.json")) {
-    return { kind: "lottie", mediaType: "application/json", extension: ".lottie.json" };
+    return { kind: "lottie", mediaType: inferResourceMediaType(".json") ?? "application/json", extension: ".lottie.json" };
   }
   const ext = extname(name);
-  const matched = productionExtensions[ext];
-  if (matched === undefined) return undefined;
-  return { ...matched, extension: ext };
+  const kind = productionAssetKindByExtension[ext];
+  if (kind === undefined) return undefined;
+  return { kind, mediaType: inferResourceMediaType(name) ?? "application/octet-stream", extension: ext };
 }
 
 export function parseLutAssetMetadata(bytes: Uint8Array): ProjectLutAssetMetadata {

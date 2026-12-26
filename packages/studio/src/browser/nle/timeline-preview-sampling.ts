@@ -5,6 +5,7 @@ import { evaluatePictureTimeMap } from "@hypit/picture-program";
 import {
   compareExactTemporalValues,
   compareRational,
+  decimalToRational,
   exactTemporalRational,
   exactTemporalZero,
   isAffineTemporalMapPiece,
@@ -103,6 +104,12 @@ export function computeWaveformSpans(
   const offset = basis === undefined ? 0 : mediaSeconds(firstWindowPiece!.sourceAtStart);
   const activeStage = basis ?? windowStage;
   if (activeStage.pieces.length === 0) return [];
+  const hasPosterize = clock.stages.some(stage => stage.posterize !== undefined);
+  const evalClockSeconds = (timeSec: number): number => {
+    const mapped = evaluatePictureTimeMap(clock, decimalToRational(Math.max(0, timeSec)), "after");
+    if (mapped === undefined) return 0;
+    return Math.max(0, Math.min(duration, rationalToNumber(mapped.position)));
+  };
   const spans: WaveformSpan[] = [];
   for (const piece of activeStage.pieces) {
     const itemStart = mediaSeconds(piece.target.start) - offset;
@@ -111,11 +118,11 @@ export function computeWaveformSpans(
     let start = Math.max(0, fromPx / pixelsPerSecond, itemStart);
     let end = Math.min(mediaSeconds(windowStage.target.duration), untilPx / pixelsPerSecond, itemEnd);
     let at: (time: number) => number;
-    let curved = false;
+    let curved = hasPosterize;
     if (isAffineTemporalMapPiece(piece)) {
       if (piece.rate.numerator === 0) continue;
       const rate = piece.rate.numerator / piece.rate.denominator;
-      if (piece.wrap !== undefined) {
+      if (piece.wrap !== undefined && !hasPosterize) {
         if (!(end > start)) continue;
         const w0 = mediaSeconds(piece.wrap.start);
         const w1 = mediaSeconds(piece.wrap.end);
@@ -170,22 +177,20 @@ export function computeWaveformSpans(
         }
         continue;
       }
-      const zeroAt = itemStart - sourceStart / rate;
-      const endAt = itemStart + (duration - sourceStart) / rate;
-      start = Math.max(start, Math.min(zeroAt, endAt));
-      end = Math.min(end, Math.max(zeroAt, endAt));
-      at = time => sourceStart + (time - itemStart) * rate;
+      if (piece.wrap === undefined && !hasPosterize) {
+        const zeroAt = itemStart - sourceStart / rate;
+        const endAt = itemStart + (duration - sourceStart) / rate;
+        start = Math.max(start, Math.min(zeroAt, endAt));
+        end = Math.min(end, Math.max(zeroAt, endAt));
+        at = time => sourceStart + (time - itemStart) * rate;
+      } else {
+        curved = true;
+        at = evalClockSeconds;
+      }
     } else {
       if (!(itemEnd > itemStart)) continue;
-      const first = mediaSeconds(piece.sourceControl1);
-      const second = mediaSeconds(piece.sourceControl2);
-      const last = mediaSeconds(piece.sourceAtEnd);
       curved = true;
-      at = time => {
-        const t = (time - itemStart) / (itemEnd - itemStart);
-        const u = 1 - t;
-        return u ** 3 * sourceStart + 3 * u * t * (u * first + t * second) + t ** 3 * last;
-      };
+      at = evalClockSeconds;
     }
     if (!(end > start)) continue;
     const sample = (fraction: number) => Math.max(0, Math.min(duration, at(start + (end - start) * fraction)));

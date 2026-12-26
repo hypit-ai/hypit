@@ -18,7 +18,7 @@ import type {
   PictureVideoFormat,
 } from "@hypit/picture-program/video";
 import type { GpuRendererInfo, RenderClientProfile } from "./hardware.js";
-import type { indexLocalVideoFrames } from "./media/index.js";
+import type { ContainerMuxer } from "./ports.js";
 import type {
   ExportStreamHandle,
   ExportStreamTarget,
@@ -32,10 +32,6 @@ export type PictureRenderProgress = {
   readonly completedFrames: number;
   readonly totalFrames: number;
 };
-
-export type PictureSourceFrameIndexReader = (
-  input: Parameters<typeof indexLocalVideoFrames>[0], sourceVersion?: string,
-) => ReturnType<typeof indexLocalVideoFrames>;
 
 export type PictureVisualExecutionTelemetry = {
   readonly capture: PictureVideoCaptureMode;
@@ -83,7 +79,8 @@ export type LocalPictureRenderOptions = {
   readonly audioPathPromise?: Promise<string | undefined>;
   /** Invoked when visual delivery already muxed `audioPathPromise` into `destination`. */
   readonly onAudioMuxed?: () => void;
-  readonly indexVideoFrames?: PictureSourceFrameIndexReader;
+  /** Optional Stage 4 ContainerMuxer port (remux/extract/concat/mux) injected by LocalRenderRuntime. */
+  readonly muxer?: ContainerMuxer;
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: PictureRenderProgress) => void;
   readonly onGpuObserved?: (info: GpuRendererInfo) => void;

@@ -174,10 +174,8 @@ export class LocalRenderRuntime {
       tools.onGpuObserved?.(info);
     };
 
-    const initialClientId = tools.backend?.clientProfile()?.clientId
-      ?? (tools.disableLocalBrowser === true ? "remote" : "local");
     this.#ownsGpuGate = tools.gpuGate === undefined;
-    this.gpuGate = tools.gpuGate ?? new RenderClientGpuGate(initialClientId);
+    this.gpuGate = tools.gpuGate ?? new RenderClientGpuGate();
 
     this.#ownsRemoteBridge = tools.remoteBridge === undefined;
     this.remoteBridge = tools.remoteBridge ?? createRemoteBrowserBridge({
@@ -204,12 +202,17 @@ export class LocalRenderRuntime {
     }
 
     // Port 1–3: pure Host CPU / FFmpeg ports (zero browser/GPU coupling).
+    const allowHevcDirectForClient = (): boolean => {
+      const profile = this.#backend.clientProfile();
+      return profile?.platform !== undefined ? profile.platform === "darwin" : process.platform === "darwin";
+    };
     this.media = createLocalMediaToolchain({
       ...(tools.ffmpegPath === undefined ? {} : { ffmpegPath: tools.ffmpegPath }),
       ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),
       ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
       ...(this.mediaProxyCacheRoot === undefined ? {} : { proxyCacheRoot: this.mediaProxyCacheRoot }),
       cpuGate: this.cpuGate,
+      allowHevcDirect: allowHevcDirectForClient,
       onRemuxWrite: () => this.diskCacheQuota.notifyWrite("render-remux"),
       onProxyWrite: () => this.diskCacheQuota.notifyWrite("media-proxies"),
       onSourcePreviewWrite: () => this.diskCacheQuota.notifyWrite("source-previews"),
@@ -247,7 +250,6 @@ export class LocalRenderRuntime {
       ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),
       ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
       onRemuxWrite: () => this.diskCacheQuota.notifyWrite("render-remux"),
-      indexVideoFrames: this.media.indexVideoFrames,
       onGpuObserved: recordObservedGpu,
     });
 
@@ -281,7 +283,6 @@ export class LocalRenderRuntime {
         stageRegistry: this.stageRegistry,
         warmWorker: this.#warmWorker,
         diskCacheQuota: this.diskCacheQuota,
-        indexVideoFrames: this.media.indexVideoFrames,
         ...(tools.maxSegmentCacheBytes === undefined ? {} : { maxBytes: tools.maxSegmentCacheBytes }),
         ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
         onRemuxWrite: () => this.diskCacheQuota.notifyWrite("render-remux"),
@@ -299,6 +300,9 @@ export class LocalRenderRuntime {
     this.#unsubTopology = this.#backend.onTopologyChanged?.(() => {
       const profile = this.#backend.clientProfile();
       this.#segmentStoreImpl?.setSoftwareGpu(profile?.hardwareGpu === false);
+      if (this.#backend.locality !== "loopback" || this.gpuGate.canRunBackground(profile?.clientId)) {
+        this.cpuGate.setExternalBusy(false);
+      }
     });
 
     // Port 4: transport-agnostic GPU PictureExecutor over dynamic PictureWorkerBackend.

@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, rename, stat, unlink, utimes } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import {
   evenDimension,
   isIsoBmffVideoContainer,
@@ -19,21 +17,18 @@ import { computeCanonicalVideoTiming } from "@hypit/picture-program";
 import { exactTemporalZero, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import { buildLocalH264EncoderArgs, probeLocalVideoEncoder } from "./hardware.js";
 import {
+  build10BitPreserveCodecArgs,
   buildFfmpegColorimetrySpec,
-  indexLocalVideoFrames,
+  ffmpegScaleMatrix,
   localPictureDecodeFilters,
   localPictureDecoderInputArgs,
   localPicturePreserve10BitFilters,
   localPictureProxyFilters,
   localPictureRotationFilters,
   probeLocalVideoStreamSummary,
-  type LocalVideoFrameIndex,
+  runBoundedMediaProcess,
   type LocalVideoStreamSummary,
 } from "./media/index.js";
-import type { PictureSourceFrameIndexReader } from "./types.js";
-
-const maximumCachedVideos = 16;
-const maximumCachedTimestamps = 1_000_000;
 
 // Chromium ships software decoders for H.264/VP9/AV1 on all platforms, whereas HEVC relies on
 // OS/GPU hardware decoders (always present via VideoToolbox on macOS, frequently absent on Linux
@@ -93,8 +88,6 @@ function classifyVideoIngestion(input: {
   return preserve10Bit ? "transcode-10bit-preserve" : "transcode-8bit-sdr";
 }
 
-const execFileAsync = promisify(execFile);
-
 const inFlightTierAPreparations = new Map<string, Promise<TierAVideoPrepared | undefined>>();
 
 export type TierAVideoPrepared = {
@@ -107,33 +100,6 @@ export type TierAVideoPrepared = {
 
 export async function localVideoSourceVersion(address: string): Promise<string | undefined> {
   return await tryReadFileVersion(address, { includeAddress: true, requireFile: false });
-}
-
-/** Reuse completed indexes of unchanged videos across renders by one local Executor. */
-export function createPictureSourceFrameIndexReader(): PictureSourceFrameIndexReader {
-  const cache = new Map<string, LocalVideoFrameIndex>();
-  let timestamps = 0;
-  return async (input, sourceVersion) => {
-    input.signal?.throwIfAborted();
-    if (sourceVersion === undefined) return await indexLocalVideoFrames(input);
-    const key = JSON.stringify([input.ffprobePath, input.stream, sourceVersion]);
-    const cached = cache.get(key);
-    if (cached !== undefined) {
-      cache.delete(key);
-      cache.set(key, cached);
-      return cached;
-    }
-    const indexed = await indexLocalVideoFrames(input);
-    if (indexed.timestamps.length > maximumCachedTimestamps || cache.has(key)) return indexed;
-    while (cache.size >= maximumCachedVideos || timestamps + indexed.timestamps.length > maximumCachedTimestamps) {
-      const oldest = cache.entries().next().value!;
-      cache.delete(oldest[0]);
-      timestamps -= oldest[1].timestamps.length;
-    }
-    cache.set(key, indexed);
-    timestamps += indexed.timestamps.length;
-    return indexed;
-  };
 }
 
 function normalizedDisplayExtent(interpretation: VideoPictureInterpretation): { readonly width: number; readonly height: number } {
@@ -161,11 +127,7 @@ function normalizedTierAInterpretation(
   };
 }
 
-/**
- * Tier B lossless container remux: when a source video is in a non-MP4 container (e.g. MKV/TS/FLV/WebM)
- * carrying a WebCodecs-compatible stream, remux `-c:v copy` into a faststart MP4 in ~30ms.
- */
-export async function maybeRemuxVideoSourceToMp4(input: {
+async function remuxVideoSourcePrepared(input: {
   readonly sourcePath: string;
   readonly mediaType?: string;
   readonly streamIndex: number;
@@ -175,7 +137,7 @@ export async function maybeRemuxVideoSourceToMp4(input: {
   readonly ffmpegPath: string;
   readonly ffprobePath?: string;
   readonly signal?: AbortSignal;
-}): Promise<string | undefined> {
+}): Promise<TierAVideoPrepared | undefined> {
   if (!isRemuxableVideoContainer(input.sourcePath, input.mediaType)) return undefined;
 
   let finalPath = input.destinationPath;
@@ -188,10 +150,18 @@ export async function maybeRemuxVideoSourceToMp4(input: {
       if (existing !== undefined && existing.isFile() && existing.size > 0) {
         const now = new Date();
         void utimes(finalPath, now, now).catch(() => undefined);
-        return finalPath;
+        const remuxVersion = await localVideoSourceVersion(finalPath);
+        const remuxProbe = await probeLocalVideoStreamSummary({
+          sourcePath: finalPath,
+          streamIndex: 0,
+          ...(remuxVersion === undefined ? {} : { sourceVersion: remuxVersion }),
+          ...(input.ffprobePath === undefined ? {} : { ffprobePath: input.ffprobePath }),
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+        });
+        return { path: finalPath, origin: "remux", presentationStart: remuxProbe.presentationStart ?? exactTemporalZero() };
       }
       const pending = inFlightTierAPreparations.get(finalPath);
-      if (pending !== undefined) return (await pending)?.path;
+      if (pending !== undefined) return await pending;
     }
   }
 
@@ -209,27 +179,31 @@ export async function maybeRemuxVideoSourceToMp4(input: {
         "-c:v", "copy", "-an", "-sn", "-dn",
       ];
       try {
-        await execFileAsync(input.ffmpegPath, [
-          ...remuxBaseArgs,
-          "-bsf:v", "setts=pts=PTS-STARTPTS:dts=DTS-STARTPTS",
-          "-movflags", "+faststart",
-          tempPath,
-        ], {
-          timeout: 30_000,
-          windowsHide: true,
+        await runBoundedMediaProcess({
+          executable: input.ffmpegPath,
+          argv: [
+            ...remuxBaseArgs,
+            "-bsf:v", "setts=pts=PTS-STARTPTS:dts=DTS-STARTPTS",
+            "-movflags", "+faststart",
+            tempPath,
+          ],
+          timeoutMs: 30_000,
+          maxStdoutBytes: 1024 * 1024,
           ...(input.signal === undefined ? {} : { signal: input.signal }),
         });
       } catch (primaryErr) {
         if (input.signal?.aborted) throw primaryErr;
         await unlink(tempPath).catch(() => undefined);
-        await execFileAsync(input.ffmpegPath, [
-          ...remuxBaseArgs,
-          "-avoid_negative_ts", "make_zero",
-          "-movflags", "+faststart",
-          tempPath,
-        ], {
-          timeout: 30_000,
-          windowsHide: true,
+        await runBoundedMediaProcess({
+          executable: input.ffmpegPath,
+          argv: [
+            ...remuxBaseArgs,
+            "-avoid_negative_ts", "make_zero",
+            "-movflags", "+faststart",
+            tempPath,
+          ],
+          timeoutMs: 30_000,
+          maxStdoutBytes: 1024 * 1024,
           ...(input.signal === undefined ? {} : { signal: input.signal }),
         });
       }
@@ -251,8 +225,9 @@ export async function maybeRemuxVideoSourceToMp4(input: {
         ...(input.signal === undefined ? {} : { signal: input.signal }),
       });
       return { path: finalPath, origin: "remux", presentationStart: remuxProbe.presentationStart ?? exactTemporalZero() };
-    } catch {
+    } catch (error) {
       await unlink(tempPath).catch(() => undefined);
+      if (input.signal?.aborted) throw error;
       return undefined;
     }
   };
@@ -262,9 +237,17 @@ export async function maybeRemuxVideoSourceToMp4(input: {
       if (inFlightTierAPreparations.get(finalPath) === task) inFlightTierAPreparations.delete(finalPath);
     });
     inFlightTierAPreparations.set(finalPath, task);
-    return (await task)?.path;
+    return await task;
   }
-  return (await runRemux())?.path;
+  return await runRemux();
+}
+
+/**
+ * Tier B lossless container remux: when a source video is in a non-MP4 container (e.g. MKV/TS/FLV/WebM)
+ * carrying a WebCodecs-compatible stream, remux `-c:v copy` into a faststart MP4 in ~30ms.
+ */
+export async function maybeRemuxVideoSourceToMp4(input: Parameters<typeof remuxVideoSourcePrepared>[0]): Promise<string | undefined> {
+  return (await remuxVideoSourcePrepared(input))?.path;
 }
 
 function normalizedTierA10BitInterpretation(
@@ -339,7 +322,7 @@ export async function ensureTierAVideoMp4(input: {
   }
 
   if (route === "remux") {
-    const remuxed = await maybeRemuxVideoSourceToMp4({
+    const remuxed = await remuxVideoSourcePrepared({
       sourcePath: input.sourcePath,
       ...(input.mediaType === undefined ? {} : { mediaType: input.mediaType }),
       streamIndex: input.streamIndex,
@@ -351,15 +334,7 @@ export async function ensureTierAVideoMp4(input: {
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     });
     if (remuxed !== undefined) {
-      const remuxVersion = await localVideoSourceVersion(remuxed);
-      const remuxProbe = await probeLocalVideoStreamSummary({
-        sourcePath: remuxed,
-        streamIndex: 0,
-        ...(remuxVersion === undefined ? {} : { sourceVersion: remuxVersion }),
-        ffprobePath,
-        ...(input.signal === undefined ? {} : { signal: input.signal }),
-      });
-      return { path: remuxed, origin: "remux", presentationStart: remuxProbe.presentationStart ?? exactTemporalZero() };
+      return remuxed;
     }
   }
 
@@ -386,7 +361,7 @@ export async function ensureTierAVideoMp4(input: {
   const useCacheDir = input.cacheDir !== undefined && input.cacheDir.trim().length > 0 && version !== undefined;
   if (useCacheDir) {
     const key = createHash("sha256").update(JSON.stringify([
-      "tier-a-v3",
+      "tier-a-v4",
       route,
       version,
       input.streamIndex,
@@ -428,26 +403,13 @@ export async function ensureTierAVideoMp4(input: {
     };
 
     const build10BitEncodeArgs = (encoder: "libvpx-vp9" | "libsvtav1"): string[] => {
-      const codecArgs = encoder === "libvpx-vp9"
-        ? [
-            "-c:v", "libvpx-vp9", "-profile:v", "2", "-pix_fmt", "yuv420p10le",
-            "-deadline", "realtime", "-cpu-used", "6", "-row-mt", "1", "-tile-columns", "2",
-            "-lag-in-frames", "0", "-auto-alt-ref", "0",
-            "-crf", "8", "-b:v", "0", "-g", "15",
-          ]
-        : [
-            "-c:v", "libsvtav1", "-pix_fmt", "yuv420p10le",
-            "-preset", "8", "-crf", "14", "-g", "15",
-            "-svtav1-params", "enable-overlays=0:lookahead=0",
-          ];
+      const codecArgs = build10BitPreserveCodecArgs(encoder, encoder === "libvpx-vp9" ? 8 : 14);
       const color = preservePlan?.colorimetry ?? sdrColor;
 
       if (hasAlpha && interpretation !== undefined && extent !== undefined && preservePlan !== undefined) {
         const rotation = rotationPrefix(interpretation.rotationDegrees);
         const inRange = interpretation.picture.colorRange === "full" ? "pc" : "tv";
-        const inMatrix = interpretation.picture.colorMatrix === "rgb"
-          ? undefined
-          : (interpretation.picture.colorMatrix === "bt2020nc" ? "bt2020" : interpretation.picture.colorMatrix);
+        const inMatrix = ffmpegScaleMatrix(interpretation.picture.colorMatrix);
         const colorScale = [
           `${extent.width}:${extent.height}`,
           "flags=lanczos",
@@ -457,7 +419,7 @@ export async function ensureTierAVideoMp4(input: {
           `out_range=${color.tagRange}`,
         ].join(":");
         const filterComplex = [
-          `[0:${input.streamIndex}]${rotation}split[c][a]`,
+          `[0:${input.streamIndex}]setpts=PTS-STARTPTS,${rotation}split[c][a]`,
           `[c]scale=${colorScale},format=yuv420p10le[top]`,
           `[a]alphaextract,scale=${extent.width}:${extent.height}:flags=lanczos:in_range=pc:out_color_matrix=${color.scaleMatrix}:out_range=${color.tagRange},format=yuv420p10le[bot]`,
           `[top][bot]vstack=inputs=2,${color.setparamsFilter},setsar=1[out]`,
@@ -480,8 +442,8 @@ export async function ensureTierAVideoMp4(input: {
       }
 
       const vf = preservePlan !== undefined
-        ? preservePlan.filters.join(",")
-        : "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p10le,setsar=1";
+        ? `setpts=PTS-STARTPTS,${preservePlan.filters.join(",")}`
+        : "setpts=PTS-STARTPTS,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p10le,setsar=1";
       return [
         "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
         ...decoderInputArgs,
@@ -509,7 +471,7 @@ export async function ensureTierAVideoMp4(input: {
           { alphaOutput: "preserve" },
         ).join(",");
         const filterComplex = [
-          `[0:${input.streamIndex}]${decodeChain},split[c][a]`,
+          `[0:${input.streamIndex}]setpts=PTS-STARTPTS,${decodeChain},split[c][a]`,
           `[c]format=rgb24,scale=in_range=pc:out_color_matrix=${sdrColor.scaleMatrix}:out_range=${sdrColor.tagRange},format=yuv420p[top]`,
           `[a]alphaextract,scale=in_range=pc:out_color_matrix=${sdrColor.scaleMatrix}:out_range=${sdrColor.tagRange},format=yuv420p[bot]`,
           `[top][bot]vstack=inputs=2,${sdrColor.setparamsFilter},setsar=1[out]`,
@@ -534,8 +496,8 @@ export async function ensureTierAVideoMp4(input: {
       }
 
       const vf = interpretation !== undefined && extent !== undefined
-        ? localPictureProxyFilters(interpretation.picture, extent, interpretation.rotationDegrees).join(",")
-        : `scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=${sdrColor.scaleMatrix}:out_range=${sdrColor.tagRange},${sdrColor.setparamsFilter},setsar=1`;
+        ? `setpts=PTS-STARTPTS,${localPictureProxyFilters(interpretation.picture, extent, interpretation.rotationDegrees).join(",")}`
+        : `setpts=PTS-STARTPTS,scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=${sdrColor.scaleMatrix}:out_range=${sdrColor.tagRange},${sdrColor.setparamsFilter},setsar=1`;
       return [
         "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
         ...decoderInputArgs,
@@ -556,9 +518,11 @@ export async function ensureTierAVideoMp4(input: {
     };
 
     const runFfmpeg = async (argv: readonly string[]): Promise<void> => {
-      await execFileAsync(input.ffmpegPath, [...argv], {
-        timeout: 10 * 60_000,
-        windowsHide: true,
+      await runBoundedMediaProcess({
+        executable: input.ffmpegPath,
+        argv,
+        timeoutMs: 10 * 60_000,
+        maxStdoutBytes: 1024 * 1024,
         ...(input.signal === undefined ? {} : { signal: input.signal }),
       });
     };
@@ -576,13 +540,13 @@ export async function ensureTierAVideoMp4(input: {
         try {
           await runFfmpeg(build8BitEncodeArgs());
         } catch (primaryErr) {
-          if (input.signal?.aborted) throw primaryErr;
+          if (input.signal?.aborted || hasAlpha) throw primaryErr;
           // Fallback when host FFmpeg lacks libx264 (e.g. hardware-only build).
           await unlink(tempPath).catch(() => undefined);
           const probed = await probeLocalVideoEncoder(input.ffmpegPath);
           if (probed.encoder === "libx264") throw primaryErr;
           const w = extent?.width ?? 1280;
-          const h = (extent?.height ?? 720) * (hasAlpha ? 2 : 1);
+          const h = extent?.height ?? 720;
           const built = buildLocalH264EncoderArgs({
             encoder: probed.encoder,
             quality: "high",
@@ -591,13 +555,10 @@ export async function ensureTierAVideoMp4(input: {
             fps: probe.avgFrameRate === undefined ? 30 : probe.avgFrameRate.numerator / probe.avgFrameRate.denominator,
             ...(probe.avgFrameRate === undefined ? {} : { frameRate: probe.avgFrameRate }),
             gopFrames: 15,
-            ...(hasAlpha ? {} : {
-              vfPrefix: interpretation !== undefined && extent !== undefined
-                ? localPictureProxyFilters(interpretation.picture, extent, interpretation.rotationDegrees).join(",")
-                : `scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=${sdrColor.scaleMatrix}:out_range=${sdrColor.tagRange},${sdrColor.setparamsFilter},setsar=1`,
-            }),
+            vfPrefix: interpretation !== undefined && extent !== undefined
+              ? `setpts=PTS-STARTPTS,${localPictureProxyFilters(interpretation.picture, extent, interpretation.rotationDegrees).join(",")}`
+              : `setpts=PTS-STARTPTS,scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=${sdrColor.scaleMatrix}:out_range=${sdrColor.tagRange},${sdrColor.setparamsFilter},setsar=1`,
           });
-          if (hasAlpha) throw primaryErr;
           await runFfmpeg([
             "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
             ...built.inputArgs,
@@ -650,6 +611,7 @@ export async function remuxVideoResourceToMp4(input: {
   readonly interpretation?: VideoPictureInterpretation;
   readonly cacheDir: string;
   readonly onCacheWrite?: () => void;
+  readonly allowHevcDirect?: boolean;
   readonly ffmpegPath: string;
   readonly ffprobePath?: string;
   readonly signal?: AbortSignal;
@@ -663,6 +625,7 @@ export async function remuxVideoResourceToMp4(input: {
     destinationPath: fallbackTarget,
     cacheDir: input.cacheDir,
     ...(input.onCacheWrite === undefined ? {} : { onCacheWrite: input.onCacheWrite }),
+    ...(input.allowHevcDirect === undefined ? {} : { allowHevcDirect: input.allowHevcDirect }),
     ffmpegPath: input.ffmpegPath,
     ...(input.ffprobePath === undefined ? {} : { ffprobePath: input.ffprobePath }),
     ...(input.signal === undefined ? {} : { signal: input.signal }),

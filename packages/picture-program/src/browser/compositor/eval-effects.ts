@@ -114,11 +114,15 @@ function prepareMatteSurface(
   const bw = Math.max(1, Math.min(gpu.maxTexSize, Math.round(q.width * blurScale)));
   const bh = Math.max(1, Math.min(gpu.maxTexSize, Math.round(q.height * blurScale)));
   const blurX = gpu.acquireSurface(bw, bh, q.region, rawMatteSurf.format);
-  const blurY = gpu.acquireSurface(bw, bh, q.region, rawMatteSurf.format);
+  let blurY: CompositorSurface | null = null;
   try {
+    blurY = gpu.acquireSurface(bw, bh, q.region, rawMatteSurf.format);
     gpu.runGaussianBlurPass(blurX, rawMatteSurf.view!, 1, 0, q.region.width, q.region.height, feather, density * blurScale, 1, mode === "luma" ? 2 : 1);
     gpu.runGaussianBlurPass(blurY, blurX.view!, 0, 1, q.region.width, q.region.height, feather, density * blurScale, opacity, 1);
     return { surf: blurY, owned: true, effectiveMode: 0, effectiveOpacity: 1 };
+  } catch (err) {
+    if (blurY) gpu.releaseSurface(blurY);
+    throw err;
   } finally {
     gpu.releaseSurface(blurX);
   }
@@ -529,33 +533,38 @@ export async function evalBuiltinEffectNode(
       gpu.flushPendingClear(rawMatteSurf.view);
       preparedMatte = prepareMatteSurface(gpu, rawMatteSurf, node.mode, feather, matteOp, q, density);
       const out = gpu.acquireSurface(q.width, q.height, q.region, fmt);
-      gpu.matteU[0] = preparedMatte.effectiveMode;
-      gpu.matteU[1] = node.invert ? 1 : 0;
-      gpu.matteU[2] = preparedMatte.effectiveOpacity;
-      gpu.matteU[3] = hasContent ? 1 : 0;
-      const uBinding = gpu.writeUniformFloats(gpu.matteU);
-      const bg = gpu.device.createBindGroup({
-        layout: gpu.bglU1Tex3Samp,
-        entries: [
-          { binding: 0, resource: uBinding },
-          { binding: 1, resource: gpu.linearSampler },
-          { binding: 2, resource: contentSurf ? contentSurf.view! : gpu.empty2dView },
-          { binding: 3, resource: effectSurf.view! },
-          { binding: 4, resource: preparedMatte.surf.view! },
-        ],
-      });
-      gpu.flushPendingClear(contentSurf?.view);
-      gpu.flushPendingClear(effectSurf.view);
-      gpu.flushPendingClear(preparedMatte.surf.view);
-      const enc = gpu.ensureEncoder();
-      const pass = enc.beginRenderPass({ colorAttachments: [{ view: out.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-      pass.setViewport(0, 0, q.width, q.height, 0, 1);
-      pass.setPipeline(gpu.getFullPipeline("alphaMix", fmt));
-      pass.setBindGroup(0, bg);
-      pass.draw(3);
-      pass.end();
-      out.contentToken = `amix:${contentSurf?.contentToken ?? ""}\0${effectSurf.contentToken}\0${rawMatteSurf.contentToken}|f=${feather.toFixed(3)}|o=${matteOp.toFixed(3)}|${node.mode ?? "alpha"}|${node.invert ? 1 : 0}|${q.width}x${q.height}|${fmt}`;
-      return out;
+      try {
+        gpu.matteU[0] = preparedMatte.effectiveMode;
+        gpu.matteU[1] = node.invert ? 1 : 0;
+        gpu.matteU[2] = preparedMatte.effectiveOpacity;
+        gpu.matteU[3] = hasContent ? 1 : 0;
+        const uBinding = gpu.writeUniformFloats(gpu.matteU);
+        const bg = gpu.device.createBindGroup({
+          layout: gpu.bglU1Tex3Samp,
+          entries: [
+            { binding: 0, resource: uBinding },
+            { binding: 1, resource: gpu.linearSampler },
+            { binding: 2, resource: contentSurf ? contentSurf.view! : gpu.empty2dView },
+            { binding: 3, resource: effectSurf.view! },
+            { binding: 4, resource: preparedMatte.surf.view! },
+          ],
+        });
+        gpu.flushPendingClear(contentSurf?.view);
+        gpu.flushPendingClear(effectSurf.view);
+        gpu.flushPendingClear(preparedMatte.surf.view);
+        const enc = gpu.ensureEncoder();
+        const pass = enc.beginRenderPass({ colorAttachments: [{ view: out.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
+        pass.setViewport(0, 0, q.width, q.height, 0, 1);
+        pass.setPipeline(gpu.getFullPipeline("alphaMix", fmt));
+        pass.setBindGroup(0, bg);
+        pass.draw(3);
+        pass.end();
+        out.contentToken = `amix:${contentSurf?.contentToken ?? ""}\0${effectSurf.contentToken}\0${rawMatteSurf.contentToken}|f=${feather.toFixed(3)}|o=${matteOp.toFixed(3)}|${node.mode ?? "alpha"}|${node.invert ? 1 : 0}|${q.width}x${q.height}|${fmt}`;
+        return out;
+      } catch (err) {
+        gpu.releaseSurface(out);
+        throw err;
+      }
     } finally {
       if (preparedMatte && preparedMatte.owned) gpu.releaseSurface(preparedMatte.surf);
       if (contentSurf) gpu.releaseSurface(contentSurf);

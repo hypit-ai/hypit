@@ -188,7 +188,7 @@ export function createSequentialHistoryEngine<TCheckpoint>(
     densityKey: number,
   ): SequentialNodeHistory<TCheckpoint> {
     let st = states.get(nodeId);
-    if (st && st.historyKey !== historyKey) {
+    if (st && (st.historyKey !== historyKey || st.overrideSig !== overrideSig || st.densityKey !== densityKey)) {
       clearCheckpoints(nodeId, st, false);
       st.historyKey = historyKey;
       st.overrideSig = overrideSig;

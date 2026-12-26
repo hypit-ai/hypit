@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { copyFile, open, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { promisify } from "node:util";
 import {
   computeCanonicalVideoTiming,
   evaluateVideoSourceAtFrame,
@@ -31,14 +29,12 @@ import {
   rationalToNumber,
 } from "@hypit/temporal/algebra";
 import {
-  buildFfmpegAudioMuxArgs,
   localVideoFrameOrdinal,
   probeLocalH264PassthroughStream,
+  runBoundedMediaProcess,
   type LocalH264PassthroughProbe,
 } from "./media/index.js";
-import type { PictureSourceFrameIndexReader } from "./types.js";
-
-const execFileAsync = promisify(execFile);
+import { buildFfmpegAudioMuxArgs } from "./ports/muxer-port.js";
 
 export type DeliveryExecutionSegment =
   | {
@@ -91,12 +87,11 @@ export type PlanDeliveryExecutionInput = {
   readonly cache?: PictureVideoDeliveryCacheHint;
   /** Materialize `client-opfs` cached segments onto host disk via on-demand upload (defaults to true for Host delivery; false for client-side local muxing). */
   readonly materializeClientOpfs?: boolean;
-  readonly indexVideoFrames?: PictureSourceFrameIndexReader;
   readonly ffprobePath?: string;
   readonly signal?: AbortSignal;
 };
 
-function colorimetryKey(value: PictureOutputColorimetry | undefined): string {
+export function colorimetryKey(value: PictureOutputColorimetry | undefined): string {
   if (value === undefined) return "default";
   return `${value.primaries}:${value.transfer}:${value.matrix}:${value.range}`;
 }
@@ -369,8 +364,9 @@ export async function extractPassthroughMp4Segment(input: {
     args.push("-ss", seekSec);
   }
   args.push("-i", segment.sourceAddress);
-  if (audioPath !== undefined) {
-    args.push("-i", audioPath, "-map", `0:${segment.streamIndex}`, "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac");
+  const mp4AudioMux = buildFfmpegAudioMuxArgs(videoDeliveryFormatSpec("mp4"), audioPath);
+  if (mp4AudioMux.inputArgs.length > 0) {
+    args.push(...mp4AudioMux.inputArgs, "-map", `0:${segment.streamIndex}`, ...mp4AudioMux.outputArgs, "-c:v", "copy");
   } else {
     args.push("-map", `0:${segment.streamIndex}`, "-an", "-c:v", "copy");
   }
@@ -385,9 +381,11 @@ export async function extractPassthroughMp4Segment(input: {
     args.push("-movflags", "+faststart");
   }
   args.push(destination);
-  await execFileAsync(ffmpegPath, args, {
-    timeout: 120_000,
-    windowsHide: true,
+  await runBoundedMediaProcess({
+    executable: ffmpegPath,
+    argv: args,
+    timeoutMs: 120_000,
+    maxStdoutBytes: 1024 * 1024,
     ...(signal === undefined ? {} : { signal }),
   });
 }
@@ -477,23 +475,25 @@ export async function concatMediaSegmentsLosslessly(input: {
   if (input.segmentPaths.length === 1) {
     const singlePath = input.segmentPaths[0]!;
     if (input.audioPath === undefined) {
-      const needsRemux = spec.usesCanonicalVideoTimescale && input.format === "mp4" && canonicalTimescale !== undefined
+      const needsRemux = spec.usesCanonicalVideoTimescale && canonicalTimescale !== undefined
         && (await readMp4FileVideoTimescale(singlePath)) !== canonicalTimescale;
       if (!needsRemux) {
         await copyFile(singlePath, input.destination);
         return;
       }
     }
-    await execFileAsync(input.ffmpegPath, [
-      "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-      "-i", singlePath,
-      ...audioArgs,
-      ...timescaleArgs,
-      ...containerArgs,
-      input.destination,
-    ], {
-      timeout: 180_000,
-      windowsHide: true,
+    await runBoundedMediaProcess({
+      executable: input.ffmpegPath,
+      argv: [
+        "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+        "-i", singlePath,
+        ...audioArgs,
+        ...timescaleArgs,
+        ...containerArgs,
+        input.destination,
+      ],
+      timeoutMs: 180_000,
+      maxStdoutBytes: 1024 * 1024,
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     });
     return;
@@ -502,7 +502,7 @@ export async function concatMediaSegmentsLosslessly(input: {
   let effectiveSegmentPaths: readonly string[] = input.segmentPaths;
   const normalizedTempPaths: string[] = [];
   let targetTimescale = canonicalTimescale;
-  if (input.format === "mp4") {
+  if (spec.usesCanonicalVideoTimescale) {
     const timescales = await Promise.all(input.segmentPaths.map((p) => readMp4FileVideoTimescale(p)));
     if (targetTimescale === undefined) {
       targetTimescale = timescales.find((ts) => ts !== undefined);
@@ -515,17 +515,19 @@ export async function concatMediaSegmentsLosslessly(input: {
         const ts = timescales[idx];
         if (ts === undefined || ts === targetTimescale) return;
         input.signal?.throwIfAborted();
-        const normPath = join(baseDir, `.concat-ts-${batchId}-${idx}.mp4`);
+        const normPath = join(baseDir, `.concat-ts-${batchId}-${idx}${spec.extension}`);
         normalizedTempPaths.push(normPath);
-        await execFileAsync(input.ffmpegPath, [
-          "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-          "-i", srcPath,
-          "-an", "-c:v", "copy",
-          "-video_track_timescale", String(targetTimescale),
-          normPath,
-        ], {
-          timeout: 120_000,
-          windowsHide: true,
+        await runBoundedMediaProcess({
+          executable: input.ffmpegPath,
+          argv: [
+            "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            "-i", srcPath,
+            "-an", "-c:v", "copy",
+            "-video_track_timescale", String(targetTimescale),
+            normPath,
+          ],
+          timeoutMs: 120_000,
+          maxStdoutBytes: 1024 * 1024,
           ...(input.signal === undefined ? {} : { signal: input.signal }),
         });
         resolvedPaths[idx] = normPath;
@@ -538,7 +540,7 @@ export async function concatMediaSegmentsLosslessly(input: {
   const body = effectiveSegmentPaths.map(filePath => `file '${escapeConcatPath(filePath)}'`).join("\n") + "\n";
   await writeFile(listPath, body, "utf8");
   try {
-    const finalTimescaleArgs = input.format === "mp4" && targetTimescale !== undefined
+    const finalTimescaleArgs = spec.usesCanonicalVideoTimescale && targetTimescale !== undefined
       ? ["-video_track_timescale", String(targetTimescale)]
       : timescaleArgs;
     const args = [
@@ -550,9 +552,11 @@ export async function concatMediaSegmentsLosslessly(input: {
       ...containerArgs,
       input.destination,
     ];
-    await execFileAsync(input.ffmpegPath, args, {
-      timeout: 180_000,
-      windowsHide: true,
+    await runBoundedMediaProcess({
+      executable: input.ffmpegPath,
+      argv: args,
+      timeoutMs: 180_000,
+      maxStdoutBytes: 1024 * 1024,
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     });
   } finally {
@@ -588,7 +592,10 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
       range,
       ffprobePath: input.ffprobePath ?? "ffprobe",
       ...(signal === undefined ? {} : { signal }),
-    }).catch(() => undefined);
+    }).catch((error) => {
+      if (signal?.aborted) throw error;
+      return undefined;
+    });
     if (passthrough !== undefined && passthrough.length > 0) {
       return {
         range,

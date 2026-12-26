@@ -1162,22 +1162,27 @@ export function bakeCompiledNleNumberTrack(
   const isSpatialSource = compiled.sourceType === "vec2" || compiled.sourceType === "vec3";
   const isCurvedSpatial = isSpatialSource && kfs.some(kf => kf.rv === true || kf.it !== undefined || kf.ot !== undefined);
 
-  if (!isCurvedSpatial && !hasClamp) {
+  const preserveBounds = compiled.loop === "offset" || compiled.loop === "continue";
+  const applyValue = (v: number): number => (preserveBounds ? v : clampNum(v));
+
+  if (!isCurvedSpatial && (!hasClamp || preserveBounds)) {
     return {
       type: "number",
       ...(compiled.loop === undefined ? {} : { loop: compiled.loop }),
+      ...(preserveBounds && compiled.min !== undefined ? { min: compiled.min } : {}),
+      ...(preserveBounds && compiled.max !== undefined ? { max: compiled.max } : {}),
       keyframes: kfs.map((kf, idx) => {
         const shiftedR = shiftRat.numerator === 0n ? rats[idx]! : addRational(rats[idx]!, shiftRat);
         return {
           t: formatExactRationalWire(shiftedR),
-          v: extract(kf.v),
+          v: applyValue(extract(kf.v)),
           ...(kf.e === undefined ? {} : { e: kf.e }),
         };
       }),
     };
   }
 
-  // Piecewise sample segments that are curved spatial or touch min/max clamp bounds.
+  // Piecewise sample segments that are curved spatial or touch min/max clamp bounds (non-accumulating loops only).
   const out: CompiledNleAnimatedKeyframe<number>[] = [];
   const outRats: Rational[] = [];
   const shiftRatAt = (r: Rational): Rational => (shiftRat.numerator === 0n ? r : addRational(r, shiftRat));
@@ -1197,9 +1202,10 @@ export function bakeCompiledNleNumberTrack(
     outRats.push(tRat);
   };
   if (kfs.length === 1) {
-    push(shiftRatAt(rats[0]!), clampNum(extract(kfs[0]!.v)));
+    push(shiftRatAt(rats[0]!), applyValue(extract(kfs[0]!.v)));
   } else {
-    const { loop: _loop, ...noLoop } = compiled;
+    const { loop: _loop, min: _min, max: _max, ...unclampedNoLoop } = compiled;
+    const evalBase = preserveBounds ? unclampedNoLoop : { ...unclampedNoLoop, ...(compiled.min === undefined ? {} : { min: compiled.min }), ...(compiled.max === undefined ? {} : { max: compiled.max }) };
     for (let i = 0; i < kfs.length - 1; i += 1) {
       const left = kfs[i]!;
       const right = kfs[i + 1]!;
@@ -1207,26 +1213,28 @@ export function bakeCompiledNleNumberTrack(
       const rightRat = rats[i + 1]!;
       if (compareRational(rightRat, leftRat) <= 0) {
         if (i === kfs.length - 2) {
-          push(shiftRatAt(rightRat), evaluateCompiledNleAnimatedTrack(noLoop, rightRat));
+          push(shiftRatAt(rightRat), evaluateCompiledNleAnimatedTrack(evalBase, rightRat));
         }
         continue;
       }
       if (left.e === "hold") {
-        push(shiftRatAt(leftRat), clampNum(extract(left.v)), "hold");
+        push(shiftRatAt(leftRat), applyValue(extract(left.v)), "hold");
         if (i === kfs.length - 2) {
-          push(shiftRatAt(rightRat), clampNum(extract(right.v)));
+          push(shiftRatAt(rightRat), applyValue(extract(right.v)));
         }
         continue;
       }
       const v0 = extract(left.v);
       const v1 = extract(right.v);
       const needsSample = isCurvedSpatial
-        || (compiled.min !== undefined && (v0 < compiled.min || v1 < compiled.min || left.e !== undefined))
-        || (compiled.max !== undefined && (v0 > compiled.max || v1 > compiled.max || left.e !== undefined));
+        || (!preserveBounds && (
+          (compiled.min !== undefined && (v0 < compiled.min || v1 < compiled.min || left.e !== undefined))
+          || (compiled.max !== undefined && (v0 > compiled.max || v1 > compiled.max || left.e !== undefined))
+        ));
       if (!needsSample) {
-        push(shiftRatAt(leftRat), clampNum(v0), left.e);
+        push(shiftRatAt(leftRat), applyValue(v0), left.e);
         if (i === kfs.length - 2) {
-          push(shiftRatAt(rightRat), clampNum(v1));
+          push(shiftRatAt(rightRat), applyValue(v1));
         }
       } else {
         const steps = 12;
@@ -1235,15 +1243,14 @@ export function bakeCompiledNleNumberTrack(
           const tStepRat = step === 0
             ? leftRat
             : addRational(leftRat, multiplyRational(spanRat, rational(BigInt(step), BigInt(steps))));
-          push(shiftRatAt(tStepRat), evaluateCompiledNleAnimatedTrack(noLoop, tStepRat));
+          push(shiftRatAt(tStepRat), evaluateCompiledNleAnimatedTrack(evalBase, tStepRat));
         }
         if (i === kfs.length - 2) {
-          push(shiftRatAt(rightRat), evaluateCompiledNleAnimatedTrack(noLoop, rightRat));
+          push(shiftRatAt(rightRat), evaluateCompiledNleAnimatedTrack(evalBase, rightRat));
         }
       }
     }
   }
-  const preserveBounds = compiled.loop === "offset" || compiled.loop === "continue";
   return {
     type: "number",
     ...(compiled.loop === undefined ? {} : { loop: compiled.loop }),

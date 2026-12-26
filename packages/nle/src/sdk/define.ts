@@ -160,8 +160,14 @@ function compileNumberTrackToAudioExpression(
   controlName: string,
   target: "volume" | "sendcmd" = "volume",
 ): string {
+  const wrapClamp = (expr: string): string => {
+    let out = expr;
+    if (compiled.min !== undefined) out = `max(${formatFfmpegNum(compiled.min)}${comma}${out})`;
+    if (compiled.max !== undefined) out = `min(${formatFfmpegNum(compiled.max)}${comma}${out})`;
+    return out;
+  };
   const kfs = compiled.keyframes;
-  if (kfs.length === 1) return formatFfmpegNum(kfs[0]!.v);
+  if (kfs.length === 1) return formatFfmpegNum(Math.max(compiled.min ?? -Infinity, Math.min(compiled.max ?? Infinity, kfs[0]!.v)));
   const times = kfs.map(kf => rationalToNumber(parseExactRationalWire(kf.t)));
   const first = kfs[0]!;
   const last = kfs[kfs.length - 1]!;
@@ -217,16 +223,16 @@ function compileNumberTrackToAudioExpression(
   const piecewise = buildPiecewise();
   const storeRaw = `st(7${comma}${controlRef})`;
   if (compiled.loop === undefined || span <= 0) {
-    return `(${storeRaw}*0+(${piecewise}))`;
+    return wrapClamp(`(${storeRaw}*0+(${piecewise}))`);
   }
   if (compiled.loop === "cycle") {
     const wrapped = `st(8${comma}if(lte(ld(7)${comma}${formatFfmpegNum(lastT)})${comma}ld(7)${comma}${formatFfmpegNum(firstT)}+mod(ld(7)-${formatFfmpegNum(firstT)}${comma}${formatFfmpegNum(span)})))`;
-    return `(${storeRaw}*0+${wrapped}*0+(${piecewise}))`;
+    return wrapClamp(`(${storeRaw}*0+${wrapped}*0+(${piecewise}))`);
   }
   if (compiled.loop === "pingpong") {
     const phase = `st(9${comma}mod(ld(7)-${formatFfmpegNum(firstT)}${comma}${formatFfmpegNum(2 * span)}))`;
     const wrapped = `st(8${comma}if(lte(ld(7)${comma}${formatFfmpegNum(lastT)})${comma}ld(7)${comma}if(lte(ld(9)${comma}${formatFfmpegNum(span)})${comma}${formatFfmpegNum(firstT)}+ld(9)${comma}${formatFfmpegNum(lastT)}-(ld(9)-${formatFfmpegNum(span)}))))`;
-    return `(${storeRaw}*0+${phase}*0+${wrapped}*0+(${piecewise}))`;
+    return wrapClamp(`(${storeRaw}*0+${phase}*0+${wrapped}*0+(${piecewise}))`);
   }
   if (compiled.loop === "offset") {
     const wrapped = `st(8${comma}if(lte(ld(7)${comma}${formatFfmpegNum(lastT)})${comma}ld(7)${comma}${formatFfmpegNum(firstT)}+mod(ld(7)-${formatFfmpegNum(firstT)}${comma}${formatFfmpegNum(span)})))`;
@@ -234,15 +240,16 @@ function compileNumberTrackToAudioExpression(
     const offsetTerm = delta === 0
       ? "0"
       : `if(gt(ld(7)${comma}${formatFfmpegNum(lastT)})${comma}floor((ld(7)-${formatFfmpegNum(firstT)})/${formatFfmpegNum(span)})*(${formatFfmpegNum(delta)})${comma}0)`;
-    return `(${storeRaw}*0+${wrapped}*0+(${piecewise})+(${offsetTerm}))`;
+    return wrapClamp(`(${storeRaw}*0+${wrapped}*0+(${piecewise})+(${offsetTerm}))`);
   }
   // continue
   const lastRat = parseExactRationalWire(last.t);
-  const slope = evaluateCompiledNleAnimatedTrack(compiled, addRational(lastRat, rational(1n))) - last.v;
+  const { min: _min, max: _max, ...unclamped } = compiled;
+  const slope = evaluateCompiledNleAnimatedTrack(unclamped, addRational(lastRat, rational(1n))) - last.v;
   const contExpr = slope === 0
     ? formatFfmpegNum(last.v)
     : `(${formatFfmpegNum(last.v)}+(${formatFfmpegNum(slope)})*(ld(7)-${formatFfmpegNum(lastT)}))`;
-  return `(${storeRaw}*0+if(gt(ld(7)${comma}${formatFfmpegNum(lastT)})${comma}${contExpr}${comma}${piecewise}))`;
+  return wrapClamp(`(${storeRaw}*0+if(gt(ld(7)${comma}${formatFfmpegNum(lastT)})${comma}${contExpr}${comma}${piecewise}))`);
 }
 
 function createSdkAnimatedContextFromCompiled(
@@ -288,6 +295,8 @@ function createSdkAnimatedContextFromCompiled(
     const baked = bakeCompiledNleNumberTrack(compiled as CompiledNleAnimatedTrack<number>);
     return {
       ...(baked.loop === undefined ? {} : { loop: baked.loop }),
+      ...(baked.min === undefined ? {} : { min: baked.min }),
+      ...(baked.max === undefined ? {} : { max: baked.max }),
       keyframes: baked.keyframes.map(kf => ({
         time: kf.t,
         value: kf.v,

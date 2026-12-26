@@ -1,4 +1,4 @@
-import { pictureNeedsColorSpaceTransform, type PictureInterpretation, type VideoPackedAlpha } from "@hypit/media";
+import type { VideoPackedAlpha } from "@hypit/media";
 import { isOpfsUrl } from "./opfs-cache.js";
 import {
   addRational,
@@ -51,12 +51,12 @@ import {
   type VideoSourceLike,
 } from "./compositor/index.js";
 import { createDisplaySurface, type DisplaySurfaceMode } from "./display-surface.js";
+import { createImageAndFontCatalog } from "./image-font-catalog.js";
+import { maybeExtractPlanarYuvFrame } from "./png16-decoder.js";
 import { createTimeMapEvaluator } from "./time-map-eval.js";
 import { createBrowserVisualExporter } from "./visual-exporter.js";
 import {
   videoSlotKey,
-  type DecodedImage16,
-  type LoadedImageSource,
   type PlanarYuvFrame,
   type VideoFrameSlot,
 } from "./compositor/types.js";
@@ -74,8 +74,8 @@ type WorkerVisualRuntime = RuntimeVisualEntry & {
   lastUsedFrame?: number;
   canvasContextKind?: string;
   sourceTime?: number;
-  controls?: Readonly<Record<string, number>>;
-  animatedParams?: Readonly<Record<string, import("../gpu-compositor.js").PictureAnimatedTrack>>;
+  controls?: Readonly<Record<string, number>> | undefined;
+  animatedParams?: Readonly<Record<string, import("../gpu-compositor.js").PictureAnimatedTrack>> | undefined;
 };
 
 type WorkerVideoEntry = RuntimeVideoEntry;
@@ -89,232 +89,6 @@ type AcquiredVideoSample = {
   readonly subframeVarying: boolean;
   readonly needsL2: boolean;
   readonly release: () => void;
-};
-
-type ImageNodeRecord = {
-  readonly url: string;
-  readonly needsCst: boolean;
-  spans: FrameSpanPair[];
-  started: boolean;
-  disposed: boolean;
-  bitmap: ImageBitmap | null;
-  image16: DecodedImage16 | null;
-  promise: Promise<void> | null;
-};
-
-const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
-
-function paethPredictor(a: number, b: number, c: number): number {
-  const p = a + b - c;
-  const pa = Math.abs(p - a);
-  const pb = Math.abs(p - b);
-  const pc = Math.abs(p - c);
-  if (pa <= pb && pa <= pc) return a;
-  if (pb <= pc) return b;
-  return c;
-}
-
-/** Decode standard non-interlaced 16-bit PNGs into exact RGBA16 straight samples using built-in `DecompressionStream`. */
-async function tryDecode16BitPng(bytes: Uint8Array): Promise<DecodedImage16 | null> {
-  if (bytes.byteLength < 33) return null;
-  for (let i = 0; i < 8; i++) {
-    if (bytes[i] !== PNG_MAGIC[i]) return null;
-  }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (view.getUint32(8) !== 13 || view.getUint32(12) !== 0x49484452) return null; // "IHDR"
-  const width = view.getUint32(16);
-  const height = view.getUint32(20);
-  const bitDepth = bytes[24]!;
-  const colorType = bytes[25]!;
-  const compression = bytes[26]!;
-  const filterMethod = bytes[27]!;
-  const interlace = bytes[28]!;
-  if (
-    bitDepth !== 16
-    || compression !== 0
-    || filterMethod !== 0
-    || interlace !== 0
-    || width <= 0
-    || height <= 0
-    || width > 16384
-    || height > 16384
-    || (colorType !== 0 && colorType !== 2 && colorType !== 4 && colorType !== 6)
-  ) {
-    return null;
-  }
-  if (typeof DecompressionStream !== "function") return null;
-
-  const idatChunks: Uint8Array[] = [];
-  let pos = 8;
-  while (pos + 12 <= bytes.byteLength) {
-    const len = view.getUint32(pos);
-    const type = view.getUint32(pos + 4);
-    const dataStart = pos + 8;
-    const dataEnd = dataStart + len;
-    if (dataEnd + 4 > bytes.byteLength) break;
-    if (type === 0x49444154) { // "IDAT"
-      idatChunks.push(bytes.subarray(dataStart, dataEnd));
-    } else if (type === 0x49454e44) { // "IEND"
-      break;
-    }
-    pos = dataEnd + 4;
-  }
-  if (idatChunks.length === 0) return null;
-
-  const totalIdat = idatChunks.reduce((sum, c) => sum + c.byteLength, 0);
-  const compressed = new Uint8Array(totalIdat);
-  let writeOff = 0;
-  for (const chunk of idatChunks) {
-    compressed.set(chunk, writeOff);
-    writeOff += chunk.byteLength;
-  }
-
-  let inflated: Uint8Array;
-  try {
-    const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate"));
-    inflated = new Uint8Array(await new Response(stream).arrayBuffer());
-  } catch {
-    return null;
-  }
-
-  const channels = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 4 ? 2 : 4;
-  const bpp = channels * 2;
-  const rowBytes = width * bpp;
-  if (inflated.byteLength < height * (rowBytes + 1)) return null;
-
-  const recon = new Uint8Array(height * rowBytes);
-  for (let y = 0; y < height; y++) {
-    const srcRow = y * (rowBytes + 1);
-    const filter = inflated[srcRow]!;
-    const dstRow = y * rowBytes;
-    const prevRow = (y - 1) * rowBytes;
-    for (let x = 0; x < rowBytes; x++) {
-      const raw = inflated[srcRow + 1 + x]!;
-      const a = x >= bpp ? recon[dstRow + x - bpp]! : 0;
-      const b = y > 0 ? recon[prevRow + x]! : 0;
-      const c = (x >= bpp && y > 0) ? recon[prevRow + x - bpp]! : 0;
-      let val = raw;
-      if (filter === 1) val = (raw + a) & 0xff;
-      else if (filter === 2) val = (raw + b) & 0xff;
-      else if (filter === 3) val = (raw + ((a + b) >> 1)) & 0xff;
-      else if (filter === 4) val = (raw + paethPredictor(a, b, c)) & 0xff;
-      recon[dstRow + x] = val;
-    }
-  }
-
-  const out = new Uint16Array(width * height * 4);
-  const readBe16 = (off: number): number => (recon[off]! << 8) | recon[off + 1]!;
-  let dst = 0;
-  for (let y = 0; y < height; y++) {
-    let src = y * rowBytes;
-    for (let x = 0; x < width; x++) {
-      if (colorType === 6) {
-        out[dst++] = readBe16(src);
-        out[dst++] = readBe16(src + 2);
-        out[dst++] = readBe16(src + 4);
-        out[dst++] = readBe16(src + 6);
-        src += 8;
-      } else if (colorType === 2) {
-        out[dst++] = readBe16(src);
-        out[dst++] = readBe16(src + 2);
-        out[dst++] = readBe16(src + 4);
-        out[dst++] = 65535;
-        src += 6;
-      } else if (colorType === 4) {
-        const g = readBe16(src);
-        out[dst++] = g;
-        out[dst++] = g;
-        out[dst++] = g;
-        out[dst++] = readBe16(src + 2);
-        src += 4;
-      } else {
-        const g = readBe16(src);
-        out[dst++] = g;
-        out[dst++] = g;
-        out[dst++] = g;
-        out[dst++] = 65535;
-        src += 2;
-      }
-    }
-  }
-  return { width, height, data: out };
-}
-
-type PlanarYuvFormatSpec = {
-  readonly format: PlanarYuvFrame["format"];
-  readonly bitDepth: 8 | 10 | 12;
-  readonly bitShift: 0 | 6;
-  readonly biplanar: boolean;
-  readonly subX: 1 | 2;
-  readonly subY: 1 | 2;
-  readonly bytesPerSample: 1 | 2;
-  readonly highBitDepth: boolean;
-};
-
-const PLANAR_YUV_FORMAT_SPECS: Readonly<Record<string, PlanarYuvFormatSpec>> = {
-  I420P10: { format: "I420P10", bitDepth: 10, bitShift: 0, biplanar: false, subX: 2, subY: 2, bytesPerSample: 2, highBitDepth: true },
-  I420P12: { format: "I420P12", bitDepth: 12, bitShift: 0, biplanar: false, subX: 2, subY: 2, bytesPerSample: 2, highBitDepth: true },
-  I422P10: { format: "I422P10", bitDepth: 10, bitShift: 0, biplanar: false, subX: 2, subY: 1, bytesPerSample: 2, highBitDepth: true },
-  I422P12: { format: "I422P12", bitDepth: 12, bitShift: 0, biplanar: false, subX: 2, subY: 1, bytesPerSample: 2, highBitDepth: true },
-  I444P10: { format: "I444P10", bitDepth: 10, bitShift: 0, biplanar: false, subX: 1, subY: 1, bytesPerSample: 2, highBitDepth: true },
-  I444P12: { format: "I444P12", bitDepth: 12, bitShift: 0, biplanar: false, subX: 1, subY: 1, bytesPerSample: 2, highBitDepth: true },
-  P010: { format: "P010", bitDepth: 10, bitShift: 6, biplanar: true, subX: 2, subY: 2, bytesPerSample: 2, highBitDepth: true },
-  I420: { format: "I420", bitDepth: 8, bitShift: 0, biplanar: false, subX: 2, subY: 2, bytesPerSample: 1, highBitDepth: false },
-  I422: { format: "I422", bitDepth: 8, bitShift: 0, biplanar: false, subX: 2, subY: 1, bytesPerSample: 1, highBitDepth: false },
-  I444: { format: "I444", bitDepth: 8, bitShift: 0, biplanar: false, subX: 1, subY: 1, bytesPerSample: 1, highBitDepth: false },
-  NV12: { format: "NV12", bitDepth: 8, bitShift: 0, biplanar: true, subX: 2, subY: 2, bytesPerSample: 1, highBitDepth: false },
-};
-
-async function maybeExtractPlanarYuvFrame(
-  frame: VideoFrame,
-  interpretation: PictureProgramVideoSourceState["interpretation"] | undefined,
-): Promise<PlanarYuvFrame | null> {
-  const fmt = frame.format;
-  if (typeof fmt !== "string") return null;
-  const spec = PLANAR_YUV_FORMAT_SPECS[fmt];
-  if (!spec) return null;
-  const pic = interpretation?.picture;
-  const isHdrTransfer = pic?.colorTransfer === "smpte2084" || pic?.colorTransfer === "arib-std-b67";
-  // Keep 8-bit SDR/Log on zero-copy `importExternalTexture`; extract raw planes for all 10/12-bit YUV and HDR transfers.
-  if (!spec.highBitDepth && !isHdrTransfer) return null;
-  const vis = frame.visibleRect;
-  const width = vis ? vis.width : frame.codedWidth;
-  const height = vis ? vis.height : frame.codedHeight;
-  if (width <= 0 || height <= 0) return null;
-  try {
-    const alloc = frame.allocationSize();
-    if (alloc <= 0) return null;
-    const buffer = new Uint8Array(alloc);
-    const layouts = await frame.copyTo(buffer);
-    if (!layouts || layouts.length < (spec.biplanar ? 2 : 3)) return null;
-    return {
-      format: spec.format,
-      bitDepth: spec.bitDepth,
-      bitShift: spec.bitShift,
-      biplanar: spec.biplanar,
-      width,
-      height,
-      chromaWidth: Math.max(1, Math.ceil(width / spec.subX)),
-      chromaHeight: Math.max(1, Math.ceil(height / spec.subY)),
-      bytesPerSample: spec.bytesPerSample,
-      buffer,
-      planes: layouts.map(l => ({ offset: l.offset, stride: l.stride })),
-    };
-  } catch {
-    return null;
-  }
-}
-
-type MutableFontFaceSet = FontFaceSet & {
-  add?(font: FontFace): unknown;
-  delete?(font: FontFace): unknown;
-};
-
-type LoadedFontRecord = {
-  readonly key: string;
-  readonly family: string;
-  readonly face: FontFace;
-  readonly loadPromise: Promise<FontFace>;
 };
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
@@ -748,15 +522,15 @@ function createPictureRuntime(input: {
     entry: WorkerVideoEntry,
     startFrame: number,
     step: -1 | 1,
-    originSec: number,
-  ): { readonly frame: number; readonly sec: number } | null {
+    originPos: Rational,
+  ): { readonly frame: number; readonly pos: Rational } | null {
     const maxScan = 128;
     for (let i = 1; i <= maxScan; i++) {
       const f = startFrame + step * i;
       const sample = evalVideoAtDiscreteFrame(entry, f);
       if (sample === null) break;
-      if (Math.abs(sample.sec - originSec) > 1e-6) {
-        return { frame: f, sec: sample.sec };
+      if (compareRational(sample.pos, originPos) !== 0) {
+        return { frame: f, pos: sample.pos };
       }
     }
     return null;
@@ -779,18 +553,16 @@ function createPictureRuntime(input: {
     const fromSample = evalVideoAtDiscreteFrame(entry, fromFrame);
     const toSample = evalVideoAtDiscreteFrame(entry, toFrame);
     if (fromSample === null || toSample === null) return false;
-    const fromSec = fromSample.sec;
-    const toSec = toSample.sec;
-    const stepDir = toSec > fromSec + 1e-6 ? 1 : toSec < fromSec - 1e-6 ? -1 : 0;
+    const stepDir = compareRational(toSample.pos, fromSample.pos);
     if (stepDir === 0) return false;
-    const after = findAdjacentDistinctFrame(entry, toFrame, 1, toSec);
+    const after = findAdjacentDistinctFrame(entry, toFrame, 1, toSample.pos);
     if (after !== null) {
-      const afterDir = after.sec > toSec + 1e-6 ? 1 : after.sec < toSec - 1e-6 ? -1 : 0;
+      const afterDir = compareRational(after.pos, toSample.pos);
       if (afterDir !== 0) return afterDir === -stepDir;
     }
-    const before = findAdjacentDistinctFrame(entry, fromFrame, -1, fromSec);
+    const before = findAdjacentDistinctFrame(entry, fromFrame, -1, fromSample.pos);
     if (before !== null) {
-      const beforeDir = fromSec > before.sec + 1e-6 ? 1 : fromSec < before.sec - 1e-6 ? -1 : 0;
+      const beforeDir = compareRational(fromSample.pos, before.pos);
       if (beforeDir !== 0) return beforeDir === -stepDir;
     }
     return false;
@@ -840,204 +612,21 @@ function createPictureRuntime(input: {
             getFeedbackPrerollStart: (nodeId, targetPf, prerollFrames, clipOriginPf) =>
               liveComp.getFeedbackPrerollStart(nodeId, targetPf, prerollFrames, clipOriginPf, policy, density),
             getCanvasLeafPrerollStart: (nodeId, targetPf, prerollFrames, clipOriginPf) =>
-              liveComp.getCanvasLeafPrerollStart(nodeId, targetPf, prerollFrames, clipOriginPf, policy),
+              liveComp.getCanvasLeafPrerollStart(nodeId, targetPf, prerollFrames, clipOriginPf, policy, density),
           }
         : {}),
     });
   }
 
-  const spansOverlap = (values: readonly FrameSpanPair[], selection: readonly PictureFrameSpan[] | undefined): boolean =>
-    selection === undefined || values.some(left => selection.some(right => left.start < right.endFrameExclusive && right.startFrame < left.end));
-
-  const imageNodes = new Map<string, ImageNodeRecord>();
-
-  function disposeImageRecord(rec: ImageNodeRecord): void {
-    rec.disposed = true;
-    if (rec.bitmap) {
-      try { rec.bitmap.close(); } catch {}
-      rec.bitmap = null;
-    }
-    rec.image16 = null;
-    rec.promise = null;
-  }
-
-  function startImageLoad(rec: ImageNodeRecord): Promise<void> {
-    if (rec.promise) return rec.promise;
-    rec.started = true;
-    const url = resolveRuntimeUrl(rec.url);
-    const load = (async (): Promise<void> => {
-      const response = await fetch(url);
-      if (!response.ok) throw new Error("Cannot load image " + url + " (" + response.status + ").");
-      const rawBuf = await response.arrayBuffer();
-      const rawBytes = new Uint8Array(rawBuf);
-      const decoded16 = await tryDecode16BitPng(rawBytes);
-      if (rec.disposed) {
-        throw new DOMException("Image load cancelled.", "AbortError");
-      }
-      if (decoded16 !== null) {
-        rec.image16 = decoded16;
-        return;
-      }
-      const mime = response.headers.get("content-type") || undefined;
-      const blob = mime ? new Blob([rawBytes], { type: mime }) : new Blob([rawBytes]);
-      const bitmap = rec.needsCst
-        ? await createImageBitmap(blob, { colorSpaceConversion: "none" })
-        : await createImageBitmap(blob);
-      if (rec.disposed) {
-        try { bitmap.close(); } catch {}
-        throw new DOMException("Image load cancelled.", "AbortError");
-      }
-      rec.bitmap = bitmap;
-    })();
-    load.catch(() => {
-      if (rec.promise === load) {
-        rec.promise = null;
-        rec.started = false;
-      }
-    });
-    rec.promise = load;
-    return load;
-  }
-
-  function syncImageNodes(): void {
-    const compNodes = state.document?.compositor?.nodes || {};
-    const liveIds = new Set<string>();
-    for (const [id, node] of Object.entries(compNodes)) {
-      if (node.kind !== "image") continue;
-      liveIds.add(id);
-      const prev = imageNodes.get(id);
-      const nodeSpans = spansById(id);
-      const needsCst = node.picture !== undefined && pictureNeedsColorSpaceTransform(node.picture);
-      if (prev && prev.url === node.url && prev.needsCst === needsCst) {
-        prev.spans = nodeSpans;
-      } else {
-        if (prev) disposeImageRecord(prev);
-        imageNodes.set(id, {
-          url: node.url,
-          needsCst,
-          spans: nodeSpans,
-          started: false,
-          disposed: false,
-          bitmap: null,
-          image16: null,
-          promise: null,
-        });
-      }
-    }
-    for (const [id, rec] of [...imageNodes]) {
-      if (!liveIds.has(id)) {
-        disposeImageRecord(rec);
-        imageNodes.delete(id);
-      }
-    }
-  }
-
-  function getImageBitmap(
-    nodeId: string,
-    node: { readonly url: string; readonly picture?: PictureInterpretation },
-  ): LoadedImageSource | null {
-    const needsCst = node.picture !== undefined && pictureNeedsColorSpaceTransform(node.picture);
-    let rec = imageNodes.get(nodeId);
-    if (!rec || rec.url !== node.url || rec.needsCst !== needsCst) {
-      if (rec) disposeImageRecord(rec);
-      rec = {
-        url: node.url,
-        needsCst,
-        spans: spansById(nodeId),
-        started: false,
-        disposed: false,
-        bitmap: null,
-        image16: null,
-        promise: null,
-      };
-      imageNodes.set(nodeId, rec);
-    }
-    if (!rec.started) void startImageLoad(rec);
-    if (rec.image16) return { kind: "rgba16", image16: rec.image16, url: rec.url };
-    if (rec.bitmap) return { kind: "bitmap", bitmap: rec.bitmap, url: rec.url };
-    return null;
-  }
-
-  syncImageNodes();
-
-  function activate(selection: readonly PictureFrameSpan[] | undefined): void {
-    for (const rec of imageNodes.values()) {
-      if (!rec.started && spansOverlap(rec.spans, selection)) {
-        void startImageLoad(rec);
-      }
-    }
-  }
-
-  const loadedFonts = new Map<string, LoadedFontRecord>();
-  let fontCatalogKey = "";
+  const catalog = createImageAndFontCatalog({
+    getDocument: () => state.document,
+    getFrameCount: () => state.frameCount,
+    resolveRuntimeUrl,
+    spansById,
+    inFrame: (frameSpans, frame) => inFrame(frameSpans, frame),
+    waitForFrame,
+  });
   let captureSequentialMode = false;
-  let fontsDirty = false;
-
-  function getFontSet(): MutableFontFaceSet | undefined {
-    const g = globalThis as { readonly fonts?: MutableFontFaceSet };
-    return g.fonts;
-  }
-
-  function syncFonts(): boolean {
-    const fontSet = getFontSet();
-    const desired = new Map<string, { readonly font: PictureDocument["fonts"][number]; readonly url: string }>();
-    const keyParts: string[] = [];
-    for (const font of state.document.fonts) {
-      const url = resolveRuntimeUrl(font.url);
-      const key = font.id + "|" + url + "|" + font.family + "|" + (font.weight ?? "") + "|" + (font.style ?? "") + "|" + (font.unicodeRange ?? "");
-      desired.set(key, { font, url });
-      keyParts.push(key);
-    }
-    let changed = false;
-    for (const [key, rec] of [...loadedFonts]) {
-      if (!desired.has(key)) {
-        try { fontSet?.delete?.(rec.face); } catch {}
-        loadedFonts.delete(key);
-        changed = true;
-      }
-    }
-    for (const [key, { font, url }] of desired) {
-      if (loadedFonts.has(key)) continue;
-      const descriptors: FontFaceDescriptors = {};
-      if (font.weight !== undefined) descriptors.weight = font.weight;
-      if (font.style !== undefined) descriptors.style = font.style;
-      if (font.unicodeRange !== undefined) descriptors.unicodeRange = font.unicodeRange;
-      const face = new FontFace(font.family, "url(" + JSON.stringify(url) + ")", descriptors);
-      fontSet?.add?.(face);
-      const loadPromise = face.load();
-      loadPromise.catch(() => {});
-      loadedFonts.set(key, { key, family: font.family, face, loadPromise });
-      changed = true;
-    }
-    fontCatalogKey = keyParts.join(";");
-    if (changed) fontsDirty = true;
-    return changed;
-  }
-
-  function getFontCatalogKey(): string {
-    return fontCatalogKey;
-  }
-
-  async function ensureFontsReady(signal?: AbortSignal): Promise<void> {
-    if (!fontsDirty) return;
-    const pending = [...loadedFonts.values()].map(rec => rec.loadPromise.catch(err => {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new Error("Cannot load font " + rec.family + ": " + msg, { cause: err });
-    }));
-    if (pending.length > 0) {
-      await waitForFrame(Promise.all(pending), signal);
-    }
-    const fontSet = getFontSet();
-    if (fontSet) {
-      await waitForFrame(fontSet.ready, signal);
-    }
-    for (const rec of loadedFonts.values()) {
-      if (rec.face.status === "error") throw new Error("Cannot load font " + rec.family);
-    }
-    fontsDirty = false;
-  }
-
-  syncFonts();
 
   function effectiveVideoRendition(entry: WorkerVideoEntry, options?: PictureWorkerPresentOptions) {
     const override: PictureProgramVideoSourceOverride | undefined = options?.sourceRenditions?.[entry.id];
@@ -1054,7 +643,6 @@ function createPictureRuntime(input: {
   function videoL2CacheKey(
     url: string,
     decodeIndex: number,
-    origin: "coded" | "normalized",
     rendition: {
       readonly interpretation: PictureProgramVideoSourceState["interpretation"];
       readonly packedAlpha: VideoPackedAlpha | undefined;
@@ -1064,7 +652,7 @@ function createPictureRuntime(input: {
     const interp = rendition.interpretation;
     const pic = interp?.picture;
     const sar = interp?.sampleAspectRatio;
-    return `${url}\u0000${decodeIndex}\u0000${origin}\u0000${outputLinear ? "1" : "0"}\u0000${rendition.packedAlpha ?? ""}\u0000${interp?.rotationDegrees ?? 0}\u0000${sar ? `${sar.numerator}/${sar.denominator}` : "1/1"}\u0000${pic ? `${pic.colorPrimaries}:${pic.colorTransfer}:${pic.colorMatrix}:${pic.colorRange}:${pic.bitDepth}:${pic.alphaMode}` : ""}`;
+    return `${url}\u0000${decodeIndex}\u0000${outputLinear ? "1" : "0"}\u0000${rendition.packedAlpha ?? ""}\u0000${interp?.rotationDegrees ?? 0}\u0000${sar ? `${sar.numerator}/${sar.denominator}` : "1/1"}\u0000${pic ? `${pic.colorPrimaries}:${pic.colorTransfer}:${pic.colorMatrix}:${pic.colorRange}:${pic.bitDepth}:${pic.alphaMode}` : ""}`;
   }
 
   function isHighPrecisionOrHdrRendition(rendition: {
@@ -1078,14 +666,13 @@ function createPictureRuntime(input: {
   function isReverseVideoFrame(entry: WorkerVideoEntry, frame: number): boolean {
     const cur = evalVideoAtDiscreteFrame(entry, frame);
     if (cur === null) return false;
-    const curSec = cur.sec;
-    const next = findAdjacentDistinctFrame(entry, frame, 1, curSec);
+    const next = findAdjacentDistinctFrame(entry, frame, 1, cur.pos);
     if (next !== null) {
-      if (next.sec > curSec + 1e-6) return false;
+      if (compareRational(next.pos, cur.pos) > 0) return false;
       return !isTrajectoryDiscontinuity(entry, frame, next.frame);
     }
-    const prev = findAdjacentDistinctFrame(entry, frame, -1, curSec);
-    if (prev !== null && prev.sec > curSec + 1e-6) {
+    const prev = findAdjacentDistinctFrame(entry, frame, -1, cur.pos);
+    if (prev !== null && compareRational(prev.pos, cur.pos) > 0) {
       return !isTrajectoryDiscontinuity(entry, prev.frame, frame);
     }
     return false;
@@ -1328,7 +915,7 @@ function createPictureRuntime(input: {
       for (const req of reqByDecodeIndex.values()) {
         for (const outputLinear of req.colorSpaces) {
           if (canReadL2) {
-            const key = videoL2CacheKey(rendition.url, req.decodeIndex, "coded", rendition, outputLinear);
+            const key = videoL2CacheKey(rendition.url, req.decodeIndex, rendition, outputLinear);
             const hit = comp!.acquireCachedVideoFrame(key);
             if (hit !== null) {
               resolvedParts.set(partKey(req.decodeIndex, outputLinear), {
@@ -1363,14 +950,14 @@ function createPictureRuntime(input: {
           }
           let prevF = frame;
           const curDiscrete = evalVideoAtDiscreteFrame(entry, frame);
-          let prevSec = curDiscrete ? curDiscrete.sec : 0;
+          let prevPos = curDiscrete ? curDiscrete.pos : rational(0n);
           const expandFutureTemporal = hasShutterQueries || hasNonShutterTemporal;
           for (let f = frame + 1; f < state.frameCount && blockByDecodeIndex.size < maxBlock; f++) {
             const s = evalVideoAtDiscreteFrame(entry, f);
             if (s === null) break;
-            if (s.sec > prevSec + 1e-6 || isTrajectoryDiscontinuity(entry, prevF, f)) break;
+            if (compareRational(s.pos, prevPos) > 0 || isTrajectoryDiscontinuity(entry, prevF, f)) break;
             prevF = f;
-            prevSec = s.sec;
+            prevPos = s.pos;
             const delta = f - frame;
             const addFutureIndex = (idx: number, ptsUs: number, linear: boolean): boolean => {
               const existing = blockByDecodeIndex.get(idx);
@@ -1428,7 +1015,7 @@ function createPictureRuntime(input: {
                 const neededNow = uncachedByDecodeIndex.get(idx);
                 const toBake: boolean[] = [];
                 for (const linear of info.colorSpaces) {
-                  const k = videoL2CacheKey(rendition.url, idx, "coded", rendition, linear);
+                  const k = videoL2CacheKey(rendition.url, idx, rendition, linear);
                   const existing = comp!.acquireCachedVideoFrame(k);
                   if (existing !== null) {
                     if (neededNow?.colorSpaces.has(linear)) {
@@ -1460,7 +1047,7 @@ function createPictureRuntime(input: {
                 };
                 try {
                   for (const linear of toBake) {
-                    const k = videoL2CacheKey(rendition.url, idx, "coded", rendition, linear);
+                    const k = videoL2CacheKey(rendition.url, idx, rendition, linear);
                     const isCurrentNeed = Boolean(neededNow?.colorSpaces.has(linear));
                     const baked = comp!.isAlive()
                       ? comp!.bakeVideoFrameToCache({
@@ -1468,7 +1055,6 @@ function createPictureRuntime(input: {
                           url: rendition.url,
                           source: planarYuv ? null : acq.frame,
                           ...(planarYuv ? { planarYuv } : {}),
-                          origin: "coded",
                           interpretation: rendition.interpretation,
                           packedAlpha: rendition.packedAlpha,
                           outputLinear: linear,
@@ -1595,14 +1181,13 @@ function createPictureRuntime(input: {
             try {
               for (const linear of remainingLinear) {
                 if (canBakeL2 && comp!.isAlive()) {
-                  const key = videoL2CacheKey(rendition.url, decodeIndex, "coded", rendition, linear);
+                  const key = videoL2CacheKey(rendition.url, decodeIndex, rendition, linear);
                   try {
                     const baked = comp!.bakeVideoFrameToCache({
                       key,
                       url: rendition.url,
                       source: planarYuv ? null : acquired.frame,
                       ...(planarYuv ? { planarYuv } : {}),
-                      origin: "coded",
                       interpretation: rendition.interpretation,
                       packedAlpha: rendition.packedAlpha,
                       outputLinear: linear,
@@ -1668,9 +1253,9 @@ function createPictureRuntime(input: {
         const refB = hasSecondary ? (resolvedParts.get(partKey(p.secondaryDecodeIndex!, p.outputLinear)) ?? null) : null;
         if (refB !== null) refB.refs += 1;
 
-        const primaryToken = videoL2CacheKey(rendition.url, p.primaryDecodeIndex, "coded", rendition, p.outputLinear);
+        const primaryToken = videoL2CacheKey(rendition.url, p.primaryDecodeIndex, rendition, p.outputLinear);
         const secondaryToken = refB !== null && p.secondaryDecodeIndex !== undefined
-          ? videoL2CacheKey(rendition.url, p.secondaryDecodeIndex, "coded", rendition, p.outputLinear)
+          ? videoL2CacheKey(rendition.url, p.secondaryDecodeIndex, rendition, p.outputLinear)
           : undefined;
         const contentToken = secondaryToken !== undefined
           ? `${reconstruction}:${primaryToken}\u0000${secondaryToken}@${Math.round(p.blendAlpha * 1_000_000)}`
@@ -1687,7 +1272,6 @@ function createPictureRuntime(input: {
           gpuCacheKey: refA.part.gpuCacheKey,
           secondaryGpuCacheKey: refB ? refB.part.gpuCacheKey : null,
           blendAlpha: refB ? p.blendAlpha : 0,
-          origin: "coded",
           interpretation: rendition.interpretation,
           ...(rendition.packedAlpha === undefined ? {} : { packedAlpha: rendition.packedAlpha }),
           contentToken,
@@ -1769,7 +1353,7 @@ function createPictureRuntime(input: {
       let bakedAny = false;
 
       if (hasPrimaryRaw && val.primaryDecodeIndex !== undefined) {
-        const key = videoL2CacheKey(val.renditionUrl, val.primaryDecodeIndex, slot.origin, {
+        const key = videoL2CacheKey(val.renditionUrl, val.primaryDecodeIndex, {
           interpretation: slot.interpretation,
           packedAlpha: slot.packedAlpha,
         }, outputLinear);
@@ -1779,7 +1363,6 @@ function createPictureRuntime(input: {
             url: val.renditionUrl,
             source: nextPlanarYuv ? null : slot.source,
             ...(nextPlanarYuv ? { planarYuv: nextPlanarYuv } : {}),
-            origin: slot.origin,
             interpretation: slot.interpretation,
             packedAlpha: slot.packedAlpha,
             outputLinear,
@@ -1794,7 +1377,7 @@ function createPictureRuntime(input: {
         } catch { /* leave original source intact */ }
       }
       if (hasSecondaryRaw && val.secondaryDecodeIndex !== undefined) {
-        const key = videoL2CacheKey(val.renditionUrl, val.secondaryDecodeIndex, slot.origin, {
+        const key = videoL2CacheKey(val.renditionUrl, val.secondaryDecodeIndex, {
           interpretation: slot.interpretation,
           packedAlpha: slot.packedAlpha,
         }, outputLinear);
@@ -1804,7 +1387,6 @@ function createPictureRuntime(input: {
             url: val.renditionUrl,
             source: nextSecondaryPlanarYuv ? null : nextSecondarySource,
             ...(nextSecondaryPlanarYuv ? { planarYuv: nextSecondaryPlanarYuv } : {}),
-            origin: slot.origin,
             interpretation: slot.interpretation,
             packedAlpha: slot.packedAlpha,
             outputLinear,
@@ -1958,34 +1540,11 @@ function createPictureRuntime(input: {
     return active;
   }
 
-  function decodeImages(
-    frame: number,
-    signal: AbortSignal,
-    extraImageIds?: ReadonlySet<string>,
-  ): Promise<unknown> | null {
-    if (imageNodes.size === 0) return null;
-    const pending: Promise<void>[] = [];
-    for (const [id, rec] of imageNodes) {
-      if (!inFrame(rec.spans, frame) && !extraImageIds?.has(id)) continue;
-      if ((rec.bitmap && rec.bitmap.width > 0) || (rec.image16 && rec.image16.width > 0)) continue;
-      pending.push(waitForFrame(startImageLoad(rec), signal));
-    }
-    return pending.length ? Promise.all(pending) : null;
-  }
-
-  function warmUpcomingImages(frame: number, horizon: number): void {
-    const end = Math.min(state.frameCount, frame + horizon + 1);
-    for (const rec of imageNodes.values()) {
-      if (rec.started) continue;
-      if (rec.spans.some(span => span.end > frame && span.start < end)) {
-        void startImageLoad(rec);
-      }
-    }
-  }
+  const decodeImages = catalog.decodeImages;
 
   function warmDecoder(frame: number, options?: PictureWorkerPresentOptions): void {
     const horizon = Math.max(options?.lookAhead || 0, 60);
-    warmUpcomingImages(frame, Math.max(horizon, 90));
+    catalog.warmUpcomingImages(frame, Math.max(horizon, 90));
     const limit = Math.min(state.frameCount, frame + horizon + 1);
     const upcoming: { readonly entry: WorkerVideoEntry; readonly nextFrame: number }[] = [];
     for (const entry of videos) {
@@ -2030,8 +1589,8 @@ function createPictureRuntime(input: {
     getLutTables: () => lutTables,
     getVideosById: () => videosById,
     getRendersById: () => rendersById as Map<string, RuntimeVisualEntry>,
-    getImageBitmap,
-    getFontCatalogKey,
+    getImageBitmap: catalog.getImageBitmap,
+    getFontCatalogKey: catalog.getFontCatalogKey,
     waitForFrame,
     grainFrameAt,
     timeEval,
@@ -2104,16 +1663,12 @@ function createPictureRuntime(input: {
     const firstFootprint = hasFrames && firstFrame >= 0 && firstFrame < state.frameCount
       ? collectFrameFootprint(firstFrame, undefined)
       : EMPTY_FOOTPRINT;
-    activate(selection);
+    catalog.activateImages(selection);
     for (const id of firstFootprint.activeImageIds) {
-      const rec = imageNodes.get(id);
-      if (rec && !rec.started) void startImageLoad(rec);
+      catalog.ensureImageStarted(id);
     }
-    const pendingImages = [...imageNodes.values()]
-      .filter(rec => rec.started && rec.bitmap === null && rec.image16 === null && rec.promise !== null)
-      .map(rec => waitForFrame(rec.promise!, signal));
-    if (pendingImages.length > 0) await Promise.all(pendingImages);
-    await ensureFontsReady(signal);
+    await catalog.waitStartedImages(signal);
+    await catalog.ensureFontsReady(signal);
     if (hasFrames) {
       const active = activeRenders(firstFrame, firstFootprint.activeCanvasIds);
       await waitForFrame(Promise.all(active.filter(entry => !entry.ready).map(entry => entry.readyPromise)), signal);
@@ -2228,7 +1783,7 @@ function createPictureRuntime(input: {
       }
       checkActiveEntries(activeEntries);
       if (warmPlaybackDecoder) warmDecoder(frame, options);
-      if (fontsDirty) await ensureFontsReady(signal);
+      if (catalog.isFontsDirty()) await catalog.ensureFontsReady(signal);
       signal.throwIfAborted();
       checkVisual();
       return { values: prepared, dagUseCounts: footprint.dagUseCounts, release: releaseAll };
@@ -2245,7 +1800,7 @@ function createPictureRuntime(input: {
     playing: boolean,
   ): Promise<RenderFrameResult> {
     assertFrame(frame);
-    if (fontsDirty) await ensureFontsReady(signal);
+    if (catalog.isFontsDirty()) await catalog.ensureFontsReady(signal);
     signal.throwIfAborted();
     const footprint = collectFrameFootprint(frame, options);
     const activeEntries = activeRenders(frame, footprint.activeCanvasIds);
@@ -2337,13 +1892,33 @@ function createPictureRuntime(input: {
     const transfersChanged = update.transfers.changes.length > 0
       || update.transfers.length !== state.document.transfers.length;
 
+    const canFastPathCompositor = (): boolean => {
+      if (update.document.compositor === undefined) return true;
+      for (const [id, leaf] of rendersById) {
+        if (!leaf) continue;
+        const oldNode = state.document.compositor.nodes[id];
+        const nextNode = update.document.compositor.nodes[id];
+        if (oldNode?.kind !== "canvas-leaf" || nextNode?.kind !== "canvas-leaf") return false;
+        if (
+          !same(oldNode.reference, nextNode.reference)
+          || !same(oldNode.outset, nextNode.outset)
+          || !same(oldNode.temporal, nextNode.temporal)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    };
+
     if (
       Object.keys(update.state).length === 0
       && Object.keys(update.spans.upsert).length === 0
       && update.spans.remove.length === 0
       && Object.keys(update.document).every(key => key === "lutTables" || key === "compositor" || key === "segments" || key === "fonts")
       && !fontsChanged
+      && canFastPathCompositor()
     ) {
+      const prevCompNodes = state.document.compositor.nodes;
       state = { ...state, document: { ...state.document, ...update.document, spans: nodeSpans, transfers: typedTransfers } };
       rgbTransfers = state.document.transfers;
       if (update.document.lutTables !== undefined || transfersChanged) {
@@ -2352,9 +1927,22 @@ function createPictureRuntime(input: {
       if (update.document.lutTables !== undefined) {
         lutTables = structuredClone(state.document.lutTables) as LutTableEntry[];
       }
-      syncImageNodes();
+      catalog.syncImageNodes();
       if (update.document.compositor !== undefined) {
-        gpuDevice.getCurrentCompositor()?.pruneLive(
+        const comp = gpuDevice.getCurrentCompositor();
+        for (const [id, leaf] of rendersById) {
+          if (!leaf) continue;
+          const prevNode = prevCompNodes[id];
+          const nextNode = state.document.compositor.nodes[id];
+          if (prevNode?.kind === "canvas-leaf" && nextNode?.kind === "canvas-leaf") {
+            if (!same(prevNode.controls, nextNode.controls) || !same(prevNode.animatedParams, nextNode.animatedParams)) {
+              leaf.controls = nextNode.controls;
+              leaf.animatedParams = nextNode.animatedParams;
+              comp?.invalidateLeaf(id);
+            }
+          }
+        }
+        comp?.pruneLive(
           new Set(Object.keys(state.document.compositor.nodes)),
           new Set(videos.map(entry => entry.id)),
         );
@@ -2467,8 +2055,8 @@ function createPictureRuntime(input: {
       videoPool.clear();
       getCurrentCompositor()?.clearVideoFrameCache();
     }
-    const didFontsChange = syncFonts() || fontsChanged;
-    syncImageNodes();
+    const didFontsChange = catalog.syncFonts() || fontsChanged;
+    catalog.syncImageNodes();
     entriesById = new Map(entries.map(entry => [entry.id, entry]));
     renderEntries = entries.map(entry => ({ entry, spans: spansById(entry.id) }));
     renderAt = indexFrameWork(renderEntries);
@@ -2506,8 +2094,8 @@ function createPictureRuntime(input: {
         lutTables = prevLutTables;
         videos = sourcePlans.map(plan => createVideo(plan));
         videosById = new Map(videos.map(entry => [entry.id, entry]));
-        syncFonts();
-        syncImageNodes();
+        catalog.syncFonts();
+        catalog.syncImageNodes();
         entriesById = new Map(entries.map(entry => [entry.id, entry]));
         renderEntries = entries.map(entry => ({ entry, spans: spansById(entry.id) }));
         renderAt = indexFrameWork(renderEntries);
@@ -2614,7 +2202,7 @@ function createPictureRuntime(input: {
     signal: AbortSignal,
   ): Promise<{ readonly release: () => void; readonly dagUseCounts: ReadonlyMap<string, number> }> {
     signal.throwIfAborted();
-    if (fontsDirty) await ensureFontsReady(signal);
+    if (catalog.isFontsDirty()) await catalog.ensureFontsReady(signal);
     signal.throwIfAborted();
     const footprint = collectFrameFootprint(frame, undefined);
     const assets = await prepareFrameAssets({
@@ -2872,13 +2460,7 @@ function createPictureRuntime(input: {
     releaseInteractiveFrame();
     clearCapturePrefetch();
     disposeCanvasLeaves();
-    for (const rec of imageNodes.values()) disposeImageRecord(rec);
-    imageNodes.clear();
-    const fontSet = getFontSet();
-    for (const rec of loadedFonts.values()) {
-      try { fontSet?.delete?.(rec.face); } catch {}
-    }
-    loadedFonts.clear();
+    catalog.dispose();
     videoPool.clear();
     gpuDevice.dispose();
   }
@@ -2888,23 +2470,35 @@ function createPictureRuntime(input: {
     dispose();
   }
 
+  function runSerializedOp<T>(task: () => Promise<T> | T): Promise<T> {
+    const next = presentSerial.then(() => task(), () => task());
+    presentSerial = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
   return {
     get frameCount() { return state.frameCount; },
     get revision() { return installedRevision; },
     get supportsSegmentDecode() { return videoPool.supported; },
-    prepare,
+    prepare: (selection?: readonly PictureFrameSpan[], signal?: AbortSignal) =>
+      signal !== undefined
+        ? runSerializedPresent(signal, () => prepare(selection, signal))
+        : runSerializedOp(() => prepare(selection, signal)),
     update: updateProgram,
     precompileShaders: () => gpuDevice.getCurrentCompositor()?.precompileShaders?.() ?? Promise.resolve(),
     getGpuInfo: () => gpuDevice.getCurrentCompositor()?.getGpuInfo() ?? null,
-    async ensureGpuReady(signal?: AbortSignal) {
-      const prevMode = gpuDevice.getMode();
-      gpuDevice.setMode("headless");
-      try {
-        const comp = await gpuDevice.ensureReady(signal);
-        return comp.getGpuInfo();
-      } finally {
-        gpuDevice.setMode(prevMode);
-      }
+    ensureGpuReady(signal?: AbortSignal) {
+      const task = async () => {
+        const prevMode = gpuDevice.getMode();
+        gpuDevice.setMode("headless");
+        try {
+          const comp = await gpuDevice.ensureReady(signal);
+          return comp.getGpuInfo();
+        } finally {
+          gpuDevice.setMode(prevMode);
+        }
+      };
+      return signal !== undefined ? runSerializedPresent(signal, task) : runSerializedOp(task);
     },
     getDeviceState: () => gpuDevice.getState(),
     warmFrame(frame: number, options?: PictureWorkerPresentOptions) {
@@ -2923,10 +2517,10 @@ function createPictureRuntime(input: {
         releaseInteractiveFrame();
         return videoPool.presentAtIndex(resolveRuntimeUrl(url), localFrame, 1, signal);
       }),
-    clearSegmentDecoders: () => {
+    clearSegmentDecoders: () => runSerializedOp(() => {
       videoPool.clear();
       getCurrentCompositor()?.clearVideoFrameCache();
-    },
+    }),
     captureFrame: (
       frame: number,
       transparent: boolean,
@@ -2939,7 +2533,13 @@ function createPictureRuntime(input: {
     exportStills: (request: PictureWorkerStillExportRequest, signal: AbortSignal) =>
       runSerializedPresent(signal, () => exportStills(request, signal)),
     isSafeToHibernate,
-    hibernateIdleResources,
+    hibernateIdleResources: () => {
+      void runSerializedOp(() => {
+        if (backgroundPaused && isSafeToHibernate()) {
+          hibernateIdleResources();
+        }
+      });
+    },
     dispose,
     disposeAsync,
   };
@@ -3162,7 +2762,7 @@ workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcReq
           return;
         }
         case "clearSegmentDecoders":
-          runtime.clearSegmentDecoders();
+          await runtime.clearSegmentDecoders();
           postWorkerMessage({ kind: "result", id: req.id, value: true });
           return;
         case "captureFrame": {

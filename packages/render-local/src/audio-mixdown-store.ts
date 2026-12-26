@@ -28,6 +28,8 @@ import {
   withAudioGraph,
 } from "./media/delivery.js";
 import { pcmSampleIndex } from "./media/pcm-clock.js";
+import { runBoundedMediaProcess } from "./media/process.js";
+import { mediaProcessEnv } from "./media/process-env.js";
 import { resolveLocalMediaToolchain, type LocalMediaToolchainOptions } from "./media/toolchain.js";
 import { terminateLocalChildGracefully } from "./process-tree.js";
 
@@ -253,18 +255,18 @@ export async function computeAudioMixdownSignature(
 }
 
 async function probeFfmpegFingerprint(ffmpegPath: string): Promise<string> {
-  return await new Promise<string>((resolve) => {
-    let output = "";
-    const child = spawn(ffmpegPath, ["-version"], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
-    child.stdout.on("data", (chunk: Buffer) => {
-      if (output.length < 512) output += chunk.toString("utf8");
+  try {
+    const bytes = await runBoundedMediaProcess({
+      executable: ffmpegPath,
+      argv: ["-version"],
+      timeoutMs: 10_000,
+      maxStdoutBytes: 64 * 1024,
     });
-    child.once("error", () => resolve(`unknown:${ffmpegPath}`));
-    child.once("close", () => {
-      const firstLine = output.split(/\r?\n/u)[0]?.trim() ?? "";
-      resolve(firstLine.length > 0 ? firstLine : `unknown:${ffmpegPath}`);
-    });
-  });
+    const firstLine = Buffer.from(bytes).toString("utf8").split(/\r?\n/u)[0]?.trim() ?? "";
+    return firstLine.length > 0 ? firstLine : `unknown:${ffmpegPath}`;
+  } catch {
+    return `unknown:${ffmpegPath}`;
+  }
 }
 
 async function readExactFromHandle(
@@ -517,7 +519,7 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
             "-ac", String(program.channels),
             "-f", "f32le",
             "pipe:1",
-          ], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+          ], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: mediaProcessEnv() });
 
           let diagnostic = "";
           child.stderr.on("data", (chunk: Buffer) => { diagnostic += chunk.toString("utf8"); });
@@ -958,7 +960,7 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
           "-ar", String(program.sampleRate),
           "-ac", String(program.channels),
           destination,
-        ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
+        ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true, env: mediaProcessEnv() });
 
         await new Promise<void>((resolve, reject) => {
 

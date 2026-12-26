@@ -196,7 +196,10 @@ class WarmWorkerSlot {
     const picture = { alpha: "opaque" as const };
     const request = { program, picture, frames: [] };
     const currentBackendId = this.#backend.id;
-    const currentClientId = this.#backend.clientProfile()?.clientId;
+    const currentProfile = this.#backend.clientProfile();
+    const currentClientId = currentProfile?.clientId;
+    const allowHevcDirect = this.#options.allowHevcDirect
+      ?? (currentProfile?.platform !== undefined ? currentProfile.platform === "darwin" : process.platform === "darwin");
     if (
       this.#workerDirty
       || this.#worker === undefined
@@ -206,7 +209,7 @@ class WarmWorkerSlot {
       || this.#installedClientId !== currentClientId
     ) {
       await this.#resetWorker();
-      this.#stage = await openLiveStage(program, { ...this.#options, signal });
+      this.#stage = await openLiveStage(program, { ...this.#options, allowHevcDirect, signal });
       signal.throwIfAborted();
       this.#workerController = new AbortController();
       const onCallerAbort = () => { this.#workerController?.abort(signal.reason); };
@@ -214,6 +217,7 @@ class WarmWorkerSlot {
       try {
         this.#worker = await this.#backend.createWorker(request, this.#stage, {
           ...this.#options,
+          allowHevcDirect,
           signal: this.#workerController.signal,
         });
       } finally {

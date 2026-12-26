@@ -28,16 +28,54 @@ function assertRange(value: TemporalRange, domain: LocalTemporalDomain, label: s
   `${label} lies outside Programme domain ${domain.id}.`);
 }
 
+export type Stage1PictureNodeKind = PictureNode["kind"];
+export type Stage1PictureNodeOf<K extends Stage1PictureNodeKind> = Extract<PictureNode, { readonly kind: K }>;
+
+export type Stage1PictureNodeDescriptor<K extends Stage1PictureNodeKind> = {
+  readonly inputs: (node: Stage1PictureNodeOf<K>) => readonly string[];
+  readonly occurrence?: (node: Stage1PictureNodeOf<K>) => string | undefined;
+};
+
+const EMPTY_STAGE1_INPUTS: readonly string[] = [];
+const singleStage1Input = <K extends "restrict" | "crop" | "remap" | "composite" | "rgb-transfer" | "color-space-convert" | "spatial" | "temporal" | "blur" | "border" | "shadow">(): Stage1PictureNodeDescriptor<K> => ({
+  inputs: node => [(node as { readonly input: string }).input],
+});
+
+/** Single authoritative Stage-1 `PictureNode` structural descriptor table. */
+export const STAGE1_PICTURE_NODE_DESCRIPTORS: {
+  readonly [K in Stage1PictureNodeKind]: Stage1PictureNodeDescriptor<K>;
+} = {
+  transparent: { inputs: () => EMPTY_STAGE1_INPUTS },
+  use: { inputs: () => EMPTY_STAGE1_INPUTS, occurrence: node => node.occurrence },
+  composition: { inputs: () => EMPTY_STAGE1_INPUTS },
+  "path-mask": { inputs: () => EMPTY_STAGE1_INPUTS },
+  restrict: singleStage1Input<"restrict">(),
+  crop: singleStage1Input<"crop">(),
+  remap: singleStage1Input<"remap">(),
+  composite: singleStage1Input<"composite">(),
+  "rgb-transfer": singleStage1Input<"rgb-transfer">(),
+  "color-space-convert": singleStage1Input<"color-space-convert">(),
+  spatial: singleStage1Input<"spatial">(),
+  temporal: singleStage1Input<"temporal">(),
+  blur: singleStage1Input<"blur">(),
+  border: singleStage1Input<"border">(),
+  shadow: singleStage1Input<"shadow">(),
+  dissolve: { inputs: node => [node.outgoing, node.incoming] },
+  over: { inputs: node => node.inputs },
+  "alpha-mix": { inputs: node => (node.input === undefined ? [node.effect, node.matte] : [node.input, node.effect, node.matte]) },
+  shader: { inputs: node => Object.values(node.inputs), occurrence: node => node.sourceOccurrence },
+  canvas: { inputs: node => Object.values(node.inputs), occurrence: node => node.sourceOccurrence },
+  "space-3d": { inputs: node => Object.values(node.inputs) },
+};
+
 export function pictureInputs(node: PictureNode): readonly string[] {
-  switch (node.kind) {
-    case "transparent": case "use": case "composition": case "path-mask": return [];
-    case "restrict": case "crop": case "remap": case "composite": case "rgb-transfer": case "color-space-convert": case "spatial": case "temporal":
-    case "blur": case "border": case "shadow": return [node.input];
-    case "dissolve": return [node.outgoing, node.incoming];
-    case "over": return node.inputs;
-    case "alpha-mix": return node.input === undefined ? [node.effect, node.matte] : [node.input, node.effect, node.matte];
-    case "shader": case "canvas": case "space-3d": return Object.values(node.inputs);
-  }
+  return STAGE1_PICTURE_NODE_DESCRIPTORS[node.kind].inputs(node as never);
+}
+
+export function pictureNodeOccurrence(node: PictureNode | undefined): string | undefined {
+  if (node === undefined) return undefined;
+  const fn = STAGE1_PICTURE_NODE_DESCRIPTORS[node.kind].occurrence;
+  return fn === undefined ? undefined : fn(node as never);
 }
 
 function assertNode(id: string, node: PictureNode, value: PictureGraph, program: CompilationGraph): void {
@@ -163,11 +201,10 @@ export function assertPictureGraph(value: PictureGraph, program: CompilationGrap
 }
 
 export function pictureGraphUses(value: PictureGraph): Set<string> {
-  return new Set(Object.values(value.nodes).flatMap(node => {
-    if (node.kind === "use") return [node.occurrence];
-    if ((node.kind === "shader" || node.kind === "canvas") && node.sourceOccurrence !== undefined) {
-      return [node.sourceOccurrence];
-    }
-    return [];
-  }));
+  const uses = new Set<string>();
+  for (const node of Object.values(value.nodes)) {
+    const occ = pictureNodeOccurrence(node);
+    if (occ !== undefined) uses.add(occ);
+  }
+  return uses;
 }

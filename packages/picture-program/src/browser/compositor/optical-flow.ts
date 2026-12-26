@@ -1,5 +1,4 @@
 import type { PictureRect } from "../../picture-space.js";
-import { createFatalGpuRenderError } from "../../wgsl-params.js";
 import {
   wgslCutCombineSource,
   wgslFlowCoarseSearchSource,
@@ -22,14 +21,13 @@ import {
   type GpuBindGroupLayoutEntry,
   type GpuComputePassEncoder,
   type GpuComputePipeline,
-  type GpuError,
   type GpuRenderPipeline,
   type GpuShaderModule,
   type GpuTexture,
   type GpuTextureFormat,
   type GpuTextureView,
 } from "../webgpu-types.js";
-import type { GpuContext, TextureLedgerHandle } from "./gpu-context.js";
+import type { GpuContext, TrackedGpuTexture } from "./gpu-context.js";
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
@@ -50,20 +48,14 @@ const FLOW_MAX_PYRAMID_LEVELS = 6;
 const FLOW_REFINE_ITERS_COARSE = 2;
 const FLOW_REFINE_ITERS_FINE = 2;
 const FLOW_TILE_SIZE = 16;
-const MAX_CACHED_FLOW_PAIRS = 8;
 
 type CachedFlowEntry = {
   readonly key: string;
-  readonly flowTex: GpuTexture;
-  readonly flowView: GpuTextureView;
-  readonly cutTex: GpuTexture;
-  readonly cutView: GpuTextureView;
+  readonly flow: TrackedGpuTexture;
+  readonly cut: TrackedGpuTexture;
   readonly flowW: number;
   readonly flowH: number;
-  readonly bytes: number;
-  readonly ledger: TextureLedgerHandle;
   pinCount: number;
-  lastAccessSeq: number;
 };
 
 type FlowPipeSet = {
@@ -206,102 +198,47 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
     return module;
   }
 
-  async function createValidatedModule(label: string, code: string): Promise<GpuShaderModule> {
-    const hasScopes = typeof gpu.device.pushErrorScope === "function" && typeof gpu.device.popErrorScope === "function";
-    let module!: GpuShaderModule;
-    let scopePromise: Promise<GpuError | null> = Promise.resolve(null);
-    if (hasScopes) gpu.device.pushErrorScope!("validation");
-    try {
-      module = gpu.device.createShaderModule({ label, code });
-    } finally {
-      if (hasScopes) scopePromise = gpu.device.popErrorScope!();
-    }
-    const [scopeError, info] = await Promise.all([
-      scopePromise,
-      typeof module.getCompilationInfo === "function" ? module.getCompilationInfo() : Promise.resolve(null),
-    ]);
-    const errors = info?.messages?.filter(m => m.type === "error") ?? [];
-    if (errors.length > 0) {
-      const detail = errors
-        .map(e => `${e.lineNum > 0 ? `L${e.lineNum}:${e.linePos} ` : ""}${e.message}`)
-        .join("; ");
-      throw createFatalGpuRenderError(`Built-in optical-flow shader '${label}' failed WGSL compilation: ${detail}`);
-    }
-    if (scopeError !== null) {
-      throw createFatalGpuRenderError(`Built-in optical-flow shader '${label}' WebGPU validation failed: ${scopeError.message}`);
-    }
-    return module;
+  function createValidatedModule(label: string, code: string): Promise<GpuShaderModule> {
+    return gpu.createValidatedShaderModule({
+      label,
+      code,
+      failurePrefix: `Built-in optical-flow shader '${label}' WebGPU`,
+    });
   }
 
-  async function createValidatedComputePipeline(
+  function createValidatedComputePipeline(
     label: string,
     module: GpuShaderModule,
     entryPoint: string,
     bgl: GpuBindGroupLayout,
   ): Promise<GpuComputePipeline> {
-    const hasScopes = typeof gpu.device.pushErrorScope === "function" && typeof gpu.device.popErrorScope === "function";
-    let pipePromise!: Promise<GpuComputePipeline>;
-    let scopePromise: Promise<GpuError | null> = Promise.resolve(null);
-    if (hasScopes) gpu.device.pushErrorScope!("validation");
-    try {
-      pipePromise = gpu.createComputePipeAsync({
+    return gpu.createValidatedPipeline({
+      failurePrefix: `Built-in optical-flow compute pipeline '${label}'`,
+      create: () => gpu.createComputePipeAsync({
         label,
         layout: gpu.device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
         compute: { module, entryPoint },
-      });
-    } finally {
-      if (hasScopes) scopePromise = gpu.device.popErrorScope!();
-    }
-    const [pipeSettled, scopeSettled] = await Promise.allSettled([pipePromise, scopePromise]);
-    if (pipeSettled.status === "rejected") {
-      const reason = pipeSettled.reason;
-      if (reason && typeof reason === "object" && (reason as { readonly code?: unknown }).code === "GPU_DEVICE_LOST") {
-        throw reason;
-      }
-      const msg = reason instanceof Error ? reason.message : String(reason);
-      throw createFatalGpuRenderError(`Built-in optical-flow compute pipeline '${label}' creation failed: ${msg}`, { cause: reason });
-    }
-    if (scopeSettled.status === "fulfilled" && scopeSettled.value !== null) {
-      throw createFatalGpuRenderError(`Built-in optical-flow compute pipeline '${label}' validation failed: ${scopeSettled.value.message}`);
-    }
-    return pipeSettled.value;
+      }),
+    });
   }
 
-  async function createValidatedRenderPipeline(
+  function createValidatedRenderPipeline(
     label: string,
     module: GpuShaderModule,
     entryPoint: string,
     bgl: GpuBindGroupLayout,
     format: GpuTextureFormat = FLOAT16_FORMAT,
   ): Promise<GpuRenderPipeline> {
-    const hasScopes = typeof gpu.device.pushErrorScope === "function" && typeof gpu.device.popErrorScope === "function";
-    let pipePromise!: Promise<GpuRenderPipeline>;
-    let scopePromise: Promise<GpuError | null> = Promise.resolve(null);
-    if (hasScopes) gpu.device.pushErrorScope!("validation");
-    try {
-      pipePromise = gpu.createPipeAsync({
+    return gpu.createValidatedPipeline({
+      failurePrefix: `Built-in optical-flow pipeline '${label}'`,
+      create: () => gpu.createPipeAsync({
         label,
         layout: gpu.device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
         vertex: { module, entryPoint: "vs_full" },
         fragment: { module, entryPoint, targets: [{ format }] },
         primitive: { topology: "triangle-list", cullMode: "none" },
-      });
-    } finally {
-      if (hasScopes) scopePromise = gpu.device.popErrorScope!();
-    }
-    const [pipeSettled, scopeSettled] = await Promise.allSettled([pipePromise, scopePromise]);
-    if (pipeSettled.status === "rejected") {
-      const reason = pipeSettled.reason;
-      if (reason && typeof reason === "object" && (reason as { readonly code?: unknown }).code === "GPU_DEVICE_LOST") {
-        throw reason;
-      }
-      const msg = reason instanceof Error ? reason.message : String(reason);
-      throw createFatalGpuRenderError(`Built-in optical-flow pipeline '${label}' creation failed: ${msg}`, { cause: reason });
-    }
-    if (scopeSettled.status === "fulfilled" && scopeSettled.value !== null) {
-      throw createFatalGpuRenderError(`Built-in optical-flow pipeline '${label}' validation failed: ${scopeSettled.value.message}`);
-    }
-    return pipeSettled.value;
+      }),
+    });
   }
 
   async function precompile(formats: readonly OffscreenSurfaceFormat[] = [OFFSCREEN_FORMAT]): Promise<void> {
@@ -518,38 +455,27 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
     const existing = flowCache.get(key);
     if (!existing) return;
     flowCache.delete(key);
-    existing.ledger.remove();
-    gpu.destroyResource(existing.flowTex);
-    gpu.destroyResource(existing.cutTex);
+    existing.flow.destroy();
+    existing.cut.destroy();
   }
 
   function pinFlowEntry(entry: CachedFlowEntry): () => void {
     entry.pinCount += 1;
-    entry.ledger.setPinned(true);
-    gpu.textureLedger.pinForFrame(entry.ledger);
+    entry.flow.ledger.setPinned(true);
+    entry.cut.ledger.setPinned(true);
+    gpu.textureLedger.pinForFrame(entry.flow.ledger);
+    gpu.textureLedger.pinForFrame(entry.cut.ledger);
     let released = false;
     return () => {
       if (released) return;
       released = true;
       entry.pinCount = Math.max(0, entry.pinCount - 1);
       if (entry.pinCount === 0) {
-        entry.ledger.setPinned(false);
-        evictFlowCacheOverflow();
+        entry.flow.ledger.setPinned(false);
+        entry.cut.ledger.setPinned(false);
         gpu.textureLedger.enforceBudget();
       }
     };
-  }
-
-  function evictFlowCacheOverflow(): void {
-    while (flowCache.size > MAX_CACHED_FLOW_PAIRS) {
-      let oldest: CachedFlowEntry | undefined;
-      for (const entry of flowCache.values()) {
-        if (entry.pinCount > 0) continue;
-        if (!oldest || entry.lastAccessSeq < oldest.lastAccessSeq) oldest = entry;
-      }
-      if (!oldest) break;
-      deleteFlowEntry(oldest.key);
-    }
   }
 
   function computeBidirectionalFlow(
@@ -570,13 +496,13 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
     if (cacheKey !== null) {
       const hit = flowCache.get(cacheKey);
       if (hit !== undefined) {
-        hit.lastAccessSeq = gpu.textureLedger.nextAccessSeq();
-        hit.ledger.touch();
+        hit.flow.ledger.touch();
+        hit.cut.ledger.touch();
         const release = pinFlowEntry(hit);
         return {
-          flowView: hit.flowView,
-          cutTex: hit.cutTex,
-          cutView: hit.cutView,
+          flowView: hit.flow.view,
+          cutTex: hit.cut.tex,
+          cutView: hit.cut.view,
           flowW: hit.flowW,
           flowH: hit.flowH,
           release,
@@ -592,8 +518,8 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
     const pyrB: CompositorSurface[] = [];
     let currentFlow: CompositorSurface | null = null;
     let tempFlow: CompositorSurface | null = null;
-    let cachedFlowTex: GpuTexture | null = null;
-    let cachedCutTex: GpuTexture | null = null;
+    let cachedFlow: TrackedGpuTexture | null = null;
+    let cachedCut: TrackedGpuTexture | null = null;
     let cutSurf: CompositorSurface | null = null;
     let cPass: GpuComputePassEncoder | null = null;
 
@@ -602,17 +528,23 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
       // runs inside ONE continuous GPUComputePassEncoder.
       let cutDstView: GpuTextureView;
       if (cacheKey !== null) {
-        cachedFlowTex = gpu.device.createTexture({
-          size: [flowW, flowH, 1],
+        cachedFlow = gpu.allocTrackedTexture({
+          width: flowW,
+          height: flowH,
           format: FLOAT16_FORMAT,
           usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST,
+          pinned: true,
+          evict: () => deleteFlowEntry(cacheKey),
         });
-        cachedCutTex = gpu.device.createTexture({
-          size: [1, 1, 1],
+        cachedCut = gpu.allocTrackedTexture({
+          width: 1,
+          height: 1,
           format: FLOAT16_FORMAT,
           usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.STORAGE_BINDING | GPU_TEXTURE_USAGE.COPY_SRC,
+          pinned: true,
+          evict: () => deleteFlowEntry(cacheKey),
         });
-        cutDstView = cachedCutTex.createView();
+        cutDstView = cachedCut.view;
       } else {
         cutSurf = gpu.acquireSurface(1, 1, { x: 0, y: 0, width: 1, height: 1 }, FLOAT16_FORMAT, false, true);
         cutDstView = cutSurf.view!;
@@ -707,42 +639,28 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
       cPass = null;
 
       // 6. Materialize final cached or transient flow handle
-      if (cacheKey !== null && cachedFlowTex !== null && cachedCutTex !== null) {
-        const flowView = cachedFlowTex.createView();
+      if (cacheKey !== null && cachedFlow !== null && cachedCut !== null) {
         enc.copyTextureToTexture(
           { texture: currentFlow.tex! },
-          { texture: cachedFlowTex },
+          { texture: cachedFlow.tex },
           [flowW, flowH, 1],
         );
-        const bytes = flowW * flowH * 8 + 8;
-        const ledger = gpu.textureLedger.register({
-          bytes,
-          pinned: true,
-          evict: () => deleteFlowEntry(cacheKey),
-        });
         const cached: CachedFlowEntry = {
           key: cacheKey,
-          flowTex: cachedFlowTex,
-          flowView,
-          cutTex: cachedCutTex,
-          cutView: cutDstView,
+          flow: cachedFlow,
+          cut: cachedCut,
           flowW,
           flowH,
-          bytes,
-          ledger,
           pinCount: 0,
-          lastAccessSeq: gpu.textureLedger.nextAccessSeq(),
         };
-        cachedFlowTex = null;
-        cachedCutTex = null;
+        cachedFlow = null;
+        cachedCut = null;
         const release = pinFlowEntry(cached);
         flowCache.set(cacheKey, cached);
-        evictFlowCacheOverflow();
-        gpu.textureLedger.enforceBudget(ledger);
         return {
-          flowView,
-          cutTex: cached.cutTex,
-          cutView: cutDstView,
+          flowView: cached.flow.view,
+          cutTex: cached.cut.tex,
+          cutView: cached.cut.view,
           flowW,
           flowH,
           release,
@@ -766,8 +684,8 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
       };
     } catch (err) {
       if (cPass) { try { cPass.end(); } catch {} }
-      if (cachedFlowTex) gpu.destroyResource(cachedFlowTex);
-      if (cachedCutTex) gpu.destroyResource(cachedCutTex);
+      cachedFlow?.destroy();
+      cachedCut?.destroy();
       if (cutSurf) gpu.releaseSurface(cutSurf);
       throw err;
     } finally {

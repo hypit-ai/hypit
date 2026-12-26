@@ -175,21 +175,6 @@ export function selectPictureArtifacts(program: PictureProgram, selection?: read
   return program.artifacts.filter((artifact) => overlaps(artifact.usage, expanded));
 }
 
-/** Authoritative temporal execution mode for a compiled Picture Programme over an optional frame range. */
-export function programTemporalMode(program: PictureProgram, range?: PictureFrameSpan): PictureNodeTemporalMode {
-  const segments = program.document.segments;
-  if (segments === undefined || segments.length === 0) return program.document.compositor.temporal;
-  let mode: PictureNodeTemporalMode = "static";
-  for (const seg of segments) {
-    if (range !== undefined && (seg.endFrameExclusive <= range.startFrame || seg.startFrame >= range.endFrameExclusive)) {
-      continue;
-    }
-    mode = joinPictureTemporalMode(mode, seg.temporal);
-    if (mode === "sequential") return mode;
-  }
-  return mode;
-}
-
 export type PictureProgramVideoSourceState = {
   readonly id: string;
   readonly url: string;

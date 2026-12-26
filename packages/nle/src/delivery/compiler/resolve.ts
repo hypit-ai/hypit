@@ -15,6 +15,7 @@ import {
   assertPictureSpatialProgram,
   assertPictureTemporalProgram,
   assertPictureRgbTransfer,
+  assertPictureRgbTransferAnimatedStages,
   assertPictureBuiltinEvaluatorId,
   assertPictureShaderVisual,
   type PictureLut3d,
@@ -140,6 +141,9 @@ export function createNleRenderResolver(
     if (effect.builtinEvaluator !== undefined) {
       assertPictureBuiltinEvaluatorId(effect.builtinEvaluator, "Picture RGB transfer builtinEvaluator");
     }
+    if (effect.animatedStages !== undefined) {
+      assertPictureRgbTransferAnimatedStages(effect.animatedStages, "Picture RGB transfer animatedStages");
+    }
     if (effect.evaluate !== undefined && (typeof effect.evaluate !== "string" || effect.evaluate.trim().length === 0)) {
       throw new Error(`Picture RGB transfer evaluator must be a non-empty string.`);
     }
@@ -150,6 +154,7 @@ export function createNleRenderResolver(
       rgbTransfer,
       ...(effect.controls === undefined ? {} : { controls: effect.controls }),
       ...(effect.builtinEvaluator === undefined ? {} : { builtinEvaluator: effect.builtinEvaluator }),
+      ...(effect.animatedStages === undefined ? {} : { animatedStages: effect.animatedStages }),
       ...(effect.evaluate === undefined ? {} : { evaluate: effect.evaluate }),
       ...(effect.data === undefined ? {} : { data: effect.data }),
       ...(effect.animatedParams === undefined ? {} : { animatedParams: effect.animatedParams }),
@@ -174,6 +179,7 @@ export function createNleRenderResolver(
     }
   };
   const validatePictureEffect = (effect: NlePictureProcessEffect, ownerPackage: string, label: string) => {
+    if ("passthrough" in effect && effect.passthrough === true) return effect;
     if ("rgbTransfer" in effect) return resolveRgbTransfer(effect, ownerPackage);
     if ("spatial" in effect) {
       assertPictureSpatialProgram(effect.spatial);
@@ -542,8 +548,9 @@ export function createNleRenderResolver(
             assertPictureShadowProgram(rendered.shadow, `Process ${process.id} shadow`);
             return rendered;
           }
+          if ("passthrough" in rendered && rendered.passthrough === true) return rendered;
           if ("rgbTransfer" in rendered) return rendered;
-          throw new Error(`Process ${process.id} must return a GPU picture effect (rgbTransfer, spatial, blur, border, shadow, mediaMatte, pathMask, shader, canvas, or temporal).`);
+          throw new Error(`Process ${process.id} must return a GPU picture effect (passthrough, rgbTransfer, spatial, blur, border, shadow, mediaMatte, pathMask, shader, canvas, or temporal).`);
         });
         return "rgbTransfer" in effect ? resolveRgbTransfer(effect, process.operator.package) : effect;
       } catch (cause) {

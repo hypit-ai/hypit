@@ -3,6 +3,7 @@ import {
   defineProcess,
   msg,
   p,
+  rational,
 } from "@hypit/nle/sdk";
 
 const chromaticFragment = `
@@ -417,9 +418,12 @@ export const pixelateEffect = defineProcess({
   },
   render: ({ props, animated }) => {
     const isAnimated = animated.has("cellSize");
+    const maxCell = Math.max(1, Math.min(128, animated.numberBounds("cellSize", props.cellSize).max));
+    const pad = maxCell > 1 ? Math.ceil(maxCell) : 0;
     return {
       ...(isAnimated ? { controls: ["time"] } : {}),
       shader: {
+        inputMargin: { top: pad, right: pad, bottom: pad, left: pad },
         passes: [{ id: "pixelate", fragment: pixelateFragment, inputs: { u_signal: "signal" } }],
         uniforms: { u_cellSize: props.cellSize },
         ...(isAnimated ? {
@@ -436,33 +440,17 @@ function secondsToExactDuration(seconds: number): {
   readonly timeBase: { readonly numerator: number; readonly denominator: number };
 } {
   const clamped = Math.max(0.001, Math.min(10, Number.isFinite(seconds) ? seconds : 0.2));
-  const scale = 10_000;
-  const num = Math.max(1, Math.round(clamped * scale));
-  let a = num;
-  let b = scale;
-  while (b !== 0) {
-    const r = a % b;
-    a = b;
-    b = r;
-  }
+  const reduced = rational(BigInt(Math.max(1, Math.round(clamped * 10_000))), 10_000n);
   return {
-    ticks: String(num / a),
-    timeBase: { numerator: 1, denominator: scale / a },
+    ticks: reduced.numerator.toString(),
+    timeBase: { numerator: 1, denominator: Number(reduced.denominator) },
   };
 }
 
 function framesToExactWire(frames: number): readonly [string, string] {
   const clamped = Math.max(0.1, Math.min(60, Number.isFinite(frames) ? frames : 6));
-  const scale = 10_000;
-  const num = Math.max(1, Math.round(clamped * scale));
-  let a = num;
-  let b = scale;
-  while (b !== 0) {
-    const r = a % b;
-    a = b;
-    b = r;
-  }
-  return [String(num / a), String(scale / a)];
+  const reduced = rational(BigInt(Math.max(1, Math.round(clamped * 10_000))), 10_000n);
+  return [reduced.numerator.toString(), reduced.denominator.toString()];
 }
 
 /** Temporal echo / motion trail effect supporting both items and adjust layers. */
@@ -577,7 +565,7 @@ export const pixelMotionBlurEffect = defineProcess({
   render: ({ props, animated }) => {
     const maxAngle = Math.max(0, Math.min(720, animated.numberBounds("shutterAngle", props.shutterAngle).max));
     const maxSens = Math.max(0, Math.min(4, animated.numberBounds("sensitivity", props.sensitivity).max));
-    const maxR = Math.max(0, Math.min(256, animated.numberBounds("maxRadius", props.maxRadius).max));
+    const maxR = Math.max(0, Math.min(192, animated.numberBounds("maxRadius", props.maxRadius).max));
     const pad = maxAngle > 1e-4 && maxSens > 1e-4 ? Math.ceil(maxR) : 0;
     const outset = pad > 0 ? { top: pad, right: pad, bottom: pad, left: pad } : undefined;
     const bindings: Record<string, string> = {};
@@ -587,7 +575,8 @@ export const pixelMotionBlurEffect = defineProcess({
     return {
       ...(animated.any ? { controls: ["time"] } : {}),
       shader: {
-        ...(outset === undefined ? {} : { inputMargin: outset, spatial: { outset } }),
+        inputMargin: outset ?? { top: 0, right: 0, bottom: 0, left: 0 },
+        ...(outset === undefined ? {} : { spatial: { outset } }),
         aovInputs: {
           velocity: {
             kind: "motion",
@@ -607,7 +596,7 @@ export const pixelMotionBlurEffect = defineProcess({
         uniforms: {
           u_shutterAngle: Math.max(0, Math.min(720, props.shutterAngle)),
           u_sensitivity: Math.max(0, Math.min(4, props.sensitivity)),
-          u_maxRadius: Math.max(0, Math.min(256, props.maxRadius)),
+          u_maxRadius: Math.max(0, Math.min(192, props.maxRadius)),
         },
         ...(animated.any ? { animatedParams: animated.compilePictureParams() } : {}),
         ...(Object.keys(bindings).length > 0 ? { uniformBindings: bindings } : {}),
@@ -796,6 +785,7 @@ export const trailFeedbackEffect = defineProcess({
       ...(animated.any ? { controls: ["time"] } : {}),
       shader: {
         spatial: { includeReference: true },
+        inputMargin: { top: 0, right: 0, bottom: 0, left: 0 },
         precision: "rgba16f",
         feedback: {
           buffers: {
@@ -842,12 +832,12 @@ export const bokehBlurEffect = defineProcess({
     if (animated.has("highlightBoost")) bindings.u_highlightBoost = "highlightBoost";
     const maxR = Math.max(0, Math.min(64, animated.numberBounds("maxRadius", props.maxRadius).max));
     const pad = Math.ceil(maxR);
-    const margin = pad > 0 ? { top: pad, right: pad, bottom: pad, left: pad } : undefined;
     return {
       ...(animated.any ? { controls: ["time"] } : {}),
       shader: {
+        workingColorSpace: "linear-srgb",
         spatial: { includeReference: true },
-        ...(margin === undefined ? {} : { inputMargin: margin }),
+        inputMargin: { top: pad, right: pad, bottom: pad, left: pad },
         precision: "rgba16f",
         aovInputs: {
           depth: { kind: "depth", input: "signal" },

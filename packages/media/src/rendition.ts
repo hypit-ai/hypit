@@ -1,4 +1,5 @@
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
+import { inferAudiovisualMediaType, normalizeMediaType } from "./media-types.js";
 import type { MediaRational, MediaResource, PictureInterpretation } from "./types.js";
 
 /** Explicit browser-side video transport contract: ISO-BMFF WebCodecs HTTP Range container stream. */
@@ -37,8 +38,6 @@ export type ResolvedVideoRendition = {
 };
 
 const isoBmffMediaTypes = new Set(["video/mp4", "video/quicktime"]);
-const isoBmffExtensions = new Set([".mp4", ".m4v", ".mov"]);
-const remuxableVideoExtensions = new Set([".mkv", ".ts", ".mts", ".m2ts", ".flv", ".avi", ".mpg", ".mpeg", ".webm"]);
 const remuxableVideoMediaTypes = new Set([
   "video/x-matroska",
   "video/mp2t",
@@ -48,23 +47,23 @@ const remuxableVideoMediaTypes = new Set([
   "video/webm",
 ]);
 
-function fileExtension(address: string): string {
-  const clean = address.split(/[?#]/u, 1)[0] ?? "";
-  const slash = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
-  const base = slash >= 0 ? clean.slice(slash + 1) : clean;
-  const dot = base.lastIndexOf(".");
-  return dot > 0 ? base.slice(dot).toLowerCase() : "";
+function resolveContainerMediaType(address: string, mediaType?: string): string | undefined {
+  const cleanPath = address.split(/[?#]/u, 1)[0] ?? "";
+  const inferred = inferAudiovisualMediaType(cleanPath);
+  if (inferred !== undefined) return inferred;
+  return mediaType === undefined ? undefined : normalizeMediaType(mediaType);
 }
 
 /** Whether a video resource uses an ISO-BMFF container readable by browser WebCodecs demuxing. */
 export function isIsoBmffVideoContainer(address: string, mediaType?: string): boolean {
-  if (isoBmffExtensions.has(fileExtension(address))) return true;
-  return mediaType !== undefined && isoBmffMediaTypes.has(mediaType.toLowerCase());
+  const resolved = resolveContainerMediaType(address, mediaType);
+  if (resolved !== undefined && isoBmffMediaTypes.has(resolved)) return true;
+  return mediaType !== undefined && isoBmffMediaTypes.has(normalizeMediaType(mediaType));
 }
 
 /** Whether a video container is eligible for lossless `-c:v copy` faststart MP4 remuxing. */
 export function isRemuxableVideoContainer(address: string, mediaType?: string): boolean {
-  const ext = fileExtension(address);
-  if (remuxableVideoExtensions.has(ext)) return true;
-  return mediaType !== undefined && remuxableVideoMediaTypes.has(mediaType.toLowerCase());
+  const resolved = resolveContainerMediaType(address, mediaType);
+  if (resolved !== undefined && remuxableVideoMediaTypes.has(resolved)) return true;
+  return mediaType !== undefined && remuxableVideoMediaTypes.has(normalizeMediaType(mediaType));
 }

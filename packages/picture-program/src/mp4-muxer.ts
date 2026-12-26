@@ -1248,22 +1248,6 @@ export class Mp4Muxer {
     this.#sink = options.sink;
   }
 
-  get videoTimescale(): number {
-    return this.#videoTimescale;
-  }
-
-  get videoFrameDurationTicks(): number {
-    return this.#videoFrameDurationTicks;
-  }
-
-  get videoSampleCount(): number {
-    return this.#videoSamples.length;
-  }
-
-  get audioSampleCount(): number {
-    return this.#audioSamples.length;
-  }
-
   /** Register an `avcC` decoder configuration record and return its 1-based `stsd` description index. */
   registerAvcC(avcC: Uint8Array, colorimetry?: PictureOutputColorimetry): number {
     const effectiveColorimetry = colorimetry ?? this.#colorimetry;
@@ -1352,23 +1336,6 @@ export class Mp4Muxer {
     });
   }
 
-  /** Split and append a multi-frame Annex-B H.264 byte stream (e.g. one encoded GOP chunk). */
-  async addAnnexBVideoStream(annexB: Uint8Array): Promise<number> {
-    const split = splitAnnexBStreamToAvccFrames(annexB);
-    let descIndex: number | undefined;
-    if (split.sps.length > 0 && split.pps.length > 0) {
-      descIndex = this.registerAvcC(buildAvcDecoderConfigRecord(split.sps, split.pps));
-    }
-    for (const frame of split.frames) {
-      await this.addAvccVideoSample({
-        data: frame.avccData,
-        isKey: frame.isKey,
-        ...(descIndex === undefined ? {} : { descIndex }),
-      });
-    }
-    return split.frames.length;
-  }
-
   /**
    * Losslessly splice samples from an existing MP4 buffer (e.g. an OPFS cached segment or
    * passthrough source clip) directly into this muxer without re-encoding.
@@ -1438,15 +1405,6 @@ export class Mp4Muxer {
       isKey: true,
       descIndex: 1,
     });
-  }
-
-  /** Parse and append an entire ADTS `.aac` stream. */
-  async addAdtsAudioStream(adtsBytes: Uint8Array): Promise<number> {
-    const parsed = parseAdtsStream(adtsBytes);
-    for (const frame of parsed.frames) {
-      await this.addAacAudioFrame(frame);
-    }
-    return parsed.frames.length;
   }
 
   #buildMoov(mdatDataStartOffset: number): Uint8Array {

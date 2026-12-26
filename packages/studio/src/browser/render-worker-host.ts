@@ -7,7 +7,6 @@ import {
   RENDER_WORKER_BRIDGE_PROTOCOL_VERSION,
   writeOpfsMeta,
   type OpfsSegmentMetaWire,
-  type PictureWorkerRpcMessage,
   type RemoteRenderClientProfileWire,
   type RemoteWorkerGpuInfoWire,
   type RenderWorkerBytesWire,
@@ -15,67 +14,19 @@ import {
   type RenderWorkerHostMessage,
 } from "@hypit/picture-program";
 import { getTabSurfaceId } from "./api.js";
+import {
+  createPictureWorkerRpcClient,
+  terminatePictureWorkerGracefully,
+  type PictureWorkerRpcClient,
+} from "./picture-worker-rpc.js";
 
-type PendingWorkerRpc = {
-  readonly resolve: (value: unknown) => void;
-  readonly reject: (reason: unknown) => void;
-};
+export { terminatePictureWorkerGracefully };
 
 type ManagedWorker = {
   readonly workerId: string;
-  readonly worker: Worker;
-  nextRpcId: number;
-  readonly pending: Map<number, PendingWorkerRpc>;
-  readonly hostRequestToRpcId: Map<string, number>;
+  readonly rpc: PictureWorkerRpcClient;
   disposed: boolean;
 };
-
-const WORKER_GRACEFUL_DISPOSE_TIMEOUT_MS = 2_000;
-
-/**
- * Gracefully shut down a Picture Worker by letting its `dispose` RPC drain any in-flight
- * VideoEncoder/VideoDecoder/GPUQueue work before calling `worker.terminate()`.
- * Pass `immediate = true` only when the worker has already crashed or lost its GPU device.
- */
-export function terminatePictureWorkerGracefully(
-  worker: Worker,
-  disposeRpcId: number,
-  immediate = false,
-): void {
-  if (immediate) {
-    try { worker.terminate(); } catch { /* ignore */ }
-    return;
-  }
-  let finished = false;
-  let timer: number | undefined;
-  const finish = () => {
-    if (finished) return;
-    finished = true;
-    if (timer !== undefined) {
-      window.clearTimeout(timer);
-      timer = undefined;
-    }
-    worker.removeEventListener("message", onMessage);
-    worker.removeEventListener("error", onError);
-    try { worker.terminate(); } catch { /* ignore */ }
-  };
-  const onMessage = (event: MessageEvent<PictureWorkerRpcMessage>) => {
-    const data = event.data;
-    if (!data || typeof data !== "object") return;
-    if ((data.kind === "result" || data.kind === "error") && data.id === disposeRpcId) {
-      finish();
-    }
-  };
-  const onError = () => finish();
-  worker.addEventListener("message", onMessage);
-  worker.addEventListener("error", onError);
-  timer = window.setTimeout(finish, WORKER_GRACEFUL_DISPOSE_TIMEOUT_MS);
-  try {
-    worker.postMessage({ id: disposeRpcId, kind: "dispose" });
-  } catch {
-    finish();
-  }
-}
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -365,9 +316,7 @@ export function startStudioRenderWorkerHost(options: {
   const syncPauseToWorkers = (paused: boolean) => {
     for (const entry of workers.values()) {
       if (entry.disposed) continue;
-      try {
-        entry.worker.postMessage({ id: entry.nextRpcId++, kind: "setPaused", paused });
-      } catch { /* ignore */ }
+      entry.rpc.post("setPaused", { paused });
     }
   };
 
@@ -380,23 +329,7 @@ export function startStudioRenderWorkerHost(options: {
     if (entry.disposed) {
       return Promise.reject(new DOMException("Remote render worker disposed.", "AbortError"));
     }
-    const id = entry.nextRpcId++;
-    if (hostRequestId !== undefined) {
-      entry.hostRequestToRpcId.set(hostRequestId, id);
-    }
-    return new Promise<T>((resolve, reject) => {
-      entry.pending.set(id, {
-        resolve: (value) => {
-          if (hostRequestId !== undefined) entry.hostRequestToRpcId.delete(hostRequestId);
-          resolve(value as T);
-        },
-        reject: (err) => {
-          if (hostRequestId !== undefined) entry.hostRequestToRpcId.delete(hostRequestId);
-          reject(err);
-        },
-      });
-      entry.worker.postMessage({ id, kind, ...payload });
-    });
+    return entry.rpc.call<T>(kind, payload, hostRequestId === undefined ? undefined : { requestTag: hostRequestId });
   };
 
   const disposeWorker = (
@@ -414,13 +347,8 @@ export function startStudioRenderWorkerHost(options: {
     if (entry === undefined) return;
     workers.delete(workerId);
     entry.disposed = true;
-    const err = new DOMException(notifyHostReason ?? "Remote render worker closed.", "AbortError");
-    for (const pending of entry.pending.values()) pending.reject(err);
-    entry.pending.clear();
-    entry.hostRequestToRpcId.clear();
-    terminatePictureWorkerGracefully(
-      entry.worker,
-      entry.nextRpcId++,
+    entry.rpc.dispose(
+      notifyHostReason ?? "Remote render worker closed.",
       immediate || notifyHostCode === "GPU_DEVICE_LOST",
     );
     syncKeepaliveLock();
@@ -459,58 +387,36 @@ export function startStudioRenderWorkerHost(options: {
       const state = await stateRes.json();
       if (disposed || openController.signal.aborted) return;
 
-      const worker = new Worker(workerUrl, { type: "module" });
+      const rpc = createPictureWorkerRpcClient({
+        workerUrl,
+        label: "Picture Worker",
+        onDeviceState(detail) {
+          if (detail.state === "recovering" || detail.state === "failed") {
+            // Immediately terminate headless background workers whose GPU device was lost so
+            // zombie workers do not keep hammering a rebooting GPU process; Host owns re-opening.
+            disposeWorker(
+              workerId,
+              detail.reason || detail.message || "WebGPU device lost in render worker.",
+              "GPU_DEVICE_LOST",
+            );
+          }
+        },
+        onError(error) {
+          disposeWorker(workerId, error.message || "Picture Worker crashed.", undefined, true);
+        },
+      });
       const entry: ManagedWorker = {
         workerId,
-        worker,
-        nextRpcId: 1,
-        pending: new Map(),
-        hostRequestToRpcId: new Map(),
+        rpc,
         disposed: false,
       };
       pendingOpens.delete(workerId);
       workers.set(workerId, entry);
       syncKeepaliveLock();
 
-      worker.addEventListener("message", (event: MessageEvent<PictureWorkerRpcMessage>) => {
-        const data = event.data;
-        if (!data || typeof data !== "object") return;
-        if (data.kind === "device-state") {
-          if (data.detail.state === "recovering" || data.detail.state === "failed") {
-            // Immediately terminate headless background workers whose GPU device was lost so
-            // zombie workers do not keep hammering a rebooting GPU process; Host owns re-opening.
-            disposeWorker(
-              workerId,
-              data.detail.reason || data.detail.message || "WebGPU device lost in render worker.",
-              "GPU_DEVICE_LOST",
-            );
-          }
-          return;
-        }
-        const pending = entry.pending.get(data.id);
-        if (pending === undefined) return;
-        entry.pending.delete(data.id);
-        if (data.kind === "error") {
-          const err = data.name === "AbortError"
-            ? new DOMException(data.message || "Picture Worker request aborted.", "AbortError")
-            : new Error(data.message || "Picture Worker request failed.");
-          if (data.name && err.name !== data.name) {
-            try { (err as { name: string }).name = data.name; } catch { /* ignore */ }
-          }
-          if (data.code) (err as { code?: string }).code = data.code;
-          pending.reject(err);
-        } else {
-          pending.resolve(data.value);
-        }
-      });
-
-      worker.addEventListener("error", (event) => {
-        disposeWorker(workerId, event.message || "Picture Worker crashed.", undefined, true);
-      });
-
       await callManagedWorker(entry, "init", { state, baseUrl, mode: "headless" });
       if (backgroundPausedApplied && !entry.disposed) {
-        try { entry.worker.postMessage({ id: entry.nextRpcId++, kind: "setPaused", paused: true }); } catch { /* ignore */ }
+        entry.rpc.post("setPaused", { paused: true });
       }
       await callManagedWorker(entry, "prepare", { selection });
       const rawGpuInfo = await callManagedWorker<unknown>(entry, "ensureGpuReady", {}).catch(() => undefined);
@@ -715,12 +621,7 @@ export function startStudioRenderWorkerHost(options: {
       case "worker.cancel": {
         const entry = workers.get(msg.workerId);
         if (entry === undefined || entry.disposed) return;
-        const targetId = msg.requestId !== undefined ? entry.hostRequestToRpcId.get(msg.requestId) : undefined;
-        entry.worker.postMessage({
-          id: entry.nextRpcId++,
-          kind: "cancel",
-          ...(targetId === undefined ? {} : { targetId }),
-        });
+        entry.rpc.cancelTag(msg.requestId);
         return;
       }
       case "worker.close":

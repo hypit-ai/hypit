@@ -66,8 +66,16 @@ export function compileAudio(input: {
         return [id, { kind: "media", id, media: occurrence.content.media, targetStart: occurrence.placement.start,
           targetRange: occurrence.placement.active, mapping: occurrence.audio }];
       }
-      return [id, { kind: "process", id, inputs: { ...node.inputs },
-        program: { filter: node.filter, controls: node.controlMappings } }];
+      return [id, {
+        kind: "process",
+        id,
+        inputs: { ...node.inputs },
+        program: {
+          filter: node.filter,
+          controls: node.controlMappings,
+          ...(node.staticGain === undefined ? {} : { staticGain: node.staticGain }),
+        },
+      }];
     }));
     const result = { domain: program.domain, sampleRate: input.sampleRate, channels: input.channels, nodes, root };
     compiled.set(key, result);

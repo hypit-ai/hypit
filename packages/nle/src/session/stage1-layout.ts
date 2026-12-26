@@ -28,6 +28,7 @@ import {
   type NleValueChannelRefTrack,
 } from "../animated.js";
 import {
+  DEFAULT_NLE_CAMERA_FAR,
   DEFAULT_NLE_CAMERA_NEAR,
   DEFAULT_NLE_PERSPECTIVE,
   mat4Identity,
@@ -230,10 +231,18 @@ function collectSpaces(
   }
 }
 
-function isActiveAt(at: ExactTemporalValue, item: NleTimelineItemBase): boolean {
-  return item.enabled
-    && compareExactTemporalValues(at, item.start) >= 0
-    && compareExactTemporalValues(at, nleItemEnd(item)) < 0;
+function isActiveAt(
+  at: ExactTemporalValue,
+  item: NleTimelineItemBase,
+  compositionDuration?: ExactTemporalValue,
+): boolean {
+  if (!item.enabled) return false;
+  if (compareExactTemporalValues(at, item.start) < 0) return false;
+  const end = nleItemEnd(item);
+  if (compareExactTemporalValues(at, end) < 0) return true;
+  return compositionDuration !== undefined
+    && compareExactTemporalValues(at, compositionDuration) === 0
+    && compareExactTemporalValues(end, compositionDuration) === 0;
 }
 
 /**
@@ -241,11 +250,12 @@ function isActiveAt(at: ExactTemporalValue, item: NleTimelineItemBase): boolean 
  * Evaluates local keyframes, Composition `<val>` refs, `<rig>`/`<stack>` chains, `<space>` 3D cameras,
  * and `project-space` 3D->2D point projections synchronously from memory with zero GPU/browser startup.
  */
-export function evaluateNleCompositionLayoutAt(
+function createStage1Evaluator(
   composition: NleComposition,
   at: ExactTemporalValue,
   compositionDuration: ExactTemporalValue,
-): NleStage1LayoutAtResult {
+  allowProjectionAutoOrient = true,
+) {
   const canvas = composition.picture.canvas;
   const canvasW = canvas.width;
   const canvasH = canvas.height;
@@ -253,6 +263,7 @@ export function evaluateNleCompositionLayoutAt(
   const atRat = exactTemporalRational(at);
 
   // 1. Evaluate Composition `<val>` channels once at `atRat`.
+  const valTracksById = new Map((composition.values ?? []).map(v => [v.id, v]));
   const valValues = new Map<string, unknown>();
   for (const val of composition.values ?? []) {
     try {
@@ -360,14 +371,45 @@ export function evaluateNleCompositionLayoutAt(
   ): number => {
     if (
       positionTrack === undefined
-      || isNleValueChannelRefTrack(positionTrack)
-      || isNlePointProjection3dTrack(positionTrack)
       || !("autoOrient" in positionTrack)
       || positionTrack.autoOrient !== true
     ) {
       return 0;
     }
     try {
+      if (isNleValueChannelRefTrack(positionTrack)) {
+        const ch = valTracksById.get(positionTrack.ref);
+        if (ch === undefined || (ch.track.type !== "vec2" && ch.track.type !== "vec3")) return 0;
+        const tan = evaluateNleAnimatedTrackTangent(ch.track, atRat, compositionDuration);
+        if (tan !== null) {
+          const s = positionTrack.scale;
+          const sx = Array.isArray(s) ? Number(s[0] ?? 1) : (typeof s === "number" ? s : 1);
+          const sy = Array.isArray(s) ? Number(s[1] ?? 1) : (typeof s === "number" ? s : 1);
+          const tx = tan[0] * sx;
+          const ty = tan[1] * sy;
+          if (tx !== 0 || ty !== 0) return (Math.atan2(ty, tx) * 180) / Math.PI;
+        }
+        return 0;
+      }
+      if (isNlePointProjection3dTrack(positionTrack)) {
+        if (!allowProjectionAutoOrient) return 0;
+        // Evaluate centered finite-difference tangent in screen space matching GPU evaluator.
+        const dtSec = 1e-3;
+        const dtVal: ExactTemporalValue = { ticks: "1", timeBase: { numerator: 1, denominator: 1000 } };
+        const tMinus = subtractExactTemporalValues(at, dtVal);
+        const tPlus: ExactTemporalValue = {
+          ticks: String(BigInt(at.ticks) * 1000n + BigInt(at.timeBase.denominator)),
+          timeBase: { numerator: at.timeBase.numerator, denominator: at.timeBase.denominator * 1000 },
+        };
+        const p0 = evalPointProjection3d(positionTrack, tMinus);
+        const p1 = evalPointProjection3d(positionTrack, tPlus);
+        if (Array.isArray(p0) && Array.isArray(p1)) {
+          const tx = (Number(p1[0]) - Number(p0[0])) / (2 * dtSec);
+          const ty = (Number(p1[1]) - Number(p0[1])) / (2 * dtSec);
+          if (tx !== 0 || ty !== 0) return (Math.atan2(ty, tx) * 180) / Math.PI;
+        }
+        return 0;
+      }
       const tan = evaluateNleAnimatedTrackTangent(
         positionTrack as Extract<NleAnimatedTrack, { readonly type?: "vec2" | "vec3" }>,
         localRat,
@@ -391,7 +433,8 @@ export function evaluateNleCompositionLayoutAt(
     const rigTrack = rigTracksById.get(rigId);
     let result: Mat4 = mat4Identity();
     if (rigTrack !== undefined && rigTrack.enabled) {
-      const activeItem: NlePictureRigItem | undefined = rigTrack.items.find(item => isActiveAt(at, item));
+      const sortedRigItems = [...rigTrack.items].sort((a, b) => compareExactTemporalValues(a.start, b.start));
+      const activeItem: NlePictureRigItem | undefined = sortedRigItems.find(item => isActiveAt(at, item, compositionDuration));
       if (activeItem !== undefined) {
         const localRat = exactTemporalRational(subtractExactTemporalValues(at, activeItem.start));
         const dur = activeItem.duration;
@@ -439,13 +482,14 @@ export function evaluateNleCompositionLayoutAt(
       forward: [0, 0, -1] as [number, number, number],
       fov: defaultFov,
       near: DEFAULT_NLE_CAMERA_NEAR,
-      far: 1e6,
+      far: DEFAULT_NLE_CAMERA_FAR,
     };
 
     const camTrack = space.camera;
-    const activeShot = camTrack !== undefined && camTrack.enabled
-      ? camTrack.items.find(shot => isActiveAt(at, shot))
-      : undefined;
+    const sortedShots = camTrack !== undefined && camTrack.enabled
+      ? [...camTrack.items].sort((a, b) => compareExactTemporalValues(a.start, b.start))
+      : [];
+    const activeShot = sortedShots.find(shot => isActiveAt(at, shot, compositionDuration));
     if (activeShot !== undefined) {
       const localRat = exactTemporalRational(subtractExactTemporalValues(at, activeShot.start));
       const dur = activeShot.duration;
@@ -457,6 +501,7 @@ export function evaluateNleCompositionLayoutAt(
       const cz = cpos !== undefined && cpos.length >= 3 ? cpos[2]! : evalNumberTrack(a?.z, localRat, dur, c.z);
       const fov = evalNumberTrack(a?.fov, localRat, dur, c.fov ?? defaultFov);
       const near = Math.max(1e-3, c.near ?? DEFAULT_NLE_CAMERA_NEAR);
+      const far = Math.max(near + 1, c.far ?? DEFAULT_NLE_CAMERA_FAR);
       const rollDeg = evalNumberTrack(a?.roll, localRat, dur, c.roll ?? 0);
       const parentMatrix = c.parent !== undefined ? evalRig(c.parent) : null;
       const hasLookAt = c.targetX !== undefined || c.targetY !== undefined || c.targetZ !== undefined
@@ -464,7 +509,7 @@ export function evaluateNleCompositionLayoutAt(
       if (hasLookAt) {
         const ctgt = evalVecTrack(a?.target, localRat, dur);
         pose = evaluateCameraPose({
-          cx, cy, cz, fov, near, far: 1e6, rollDeg, parentMatrix,
+          cx, cy, cz, fov, near, far, rollDeg, parentMatrix,
           orientation: {
             kind: "lookAt",
             tx: ctgt !== undefined ? ctgt[0]! : evalNumberTrack(a?.targetX, localRat, dur, c.targetX ?? canvasW * 0.5),
@@ -474,7 +519,7 @@ export function evaluateNleCompositionLayoutAt(
         });
       } else {
         pose = evaluateCameraPose({
-          cx, cy, cz, fov, near, far: 1e6, rollDeg, parentMatrix,
+          cx, cy, cz, fov, near, far, rollDeg, parentMatrix,
           orientation: {
             kind: "euler",
             rotationX: evalNumberTrack(a?.rotationX, localRat, dur, c.rotationX ?? 0),
@@ -589,7 +634,10 @@ export function evaluateNleCompositionLayoutAt(
     return evalPointProjection3d(track) !== undefined;
   }
 
-  function evalPointProjection3d(track: NlePointProjection3dTrack): unknown {
+  function evalPointProjection3d(track: NlePointProjection3dTrack, overrideAt?: ExactTemporalValue): unknown {
+    if (overrideAt !== undefined) {
+      return createStage1Evaluator(composition, overrideAt, compositionDuration, false).evalPointProjection3d(track);
+    }
     const spaceEntry = spacesById.get(track.projectSpace);
     if (spaceEntry === undefined) return undefined;
     const { space, outerStacks } = spaceEntry;
@@ -673,8 +721,9 @@ export function evaluateNleCompositionLayoutAt(
     return { matrix: mat, opacity, perspective };
   };
 
-  // 4. Evaluate all active Picture Present items in Z-order.
-  const activeTracks: TrackPlacementContext[] = [];
+  const evaluateLayout = (): NleStage1LayoutAtResult => {
+    // 4. Evaluate all active Picture Present items in Z-order.
+    const activeTracks: TrackPlacementContext[] = [];
   collectActiveTracks(composition.picture.tracks, true, undefined, [], activeTracks, { value: 0 });
 
   const byItemId = new Map<string, NleStage1ItemLayout>();
@@ -683,9 +732,11 @@ export function evaluateNleCompositionLayoutAt(
   for (const ctx of activeTracks) {
     let ancestorOpacity = 1;
     let ancestorMat: Mat4 = mat4Identity();
+    let ancestorPersp = DEFAULT_NLE_PERSPECTIVE;
     // Apply stacks innermost -> outermost.
     for (let i = ctx.ancestorStacks.length - 1; i >= 0; i -= 1) {
       const st = evalStackState(ctx.ancestorStacks[i]!);
+      if (i === ctx.ancestorStacks.length - 1) ancestorPersp = st.perspective;
       ancestorOpacity *= st.opacity;
       ancestorMat = mat4Multiply(st.matrix, ancestorMat);
     }
@@ -698,7 +749,7 @@ export function evaluateNleCompositionLayoutAt(
     }
 
     for (const item of ctx.track.items) {
-      if (item.kind !== "present" || !isActiveAt(at, item)) continue;
+      if (item.kind !== "present" || !isActiveAt(at, item, compositionDuration)) continue;
       const pose = evalItemPose(item);
       const effectiveOpacity = round3(pose.opacity * ancestorOpacity);
       let backfaceCulled = false;
@@ -715,7 +766,10 @@ export function evaluateNleCompositionLayoutAt(
             pose.mirrored,
           );
         }
-        const mvp = mat4Multiply(ancestorMat, mat4Multiply(cam.screenFromWorld, world));
+        const outerStackMat = ctx.ancestorStacks.length > 0
+          ? nleProject25dAboutCenter(ancestorMat, canvas, ancestorPersp)
+          : ancestorMat;
+        const mvp = mat4Multiply(outerStackMat, mat4Multiply(cam.screenFromWorld, world));
         projected = backfaceCulled
           ? { x: 0, y: 0, width: 0, height: 0 }
           : projectPicture({ x: 0, y: 0, width: pose.width, height: pose.height }, mvp);
@@ -846,4 +900,15 @@ export function evaluateNleCompositionLayoutAt(
       overlaps,
     },
   };
+  };
+
+  return { evalPointProjection3d, evaluateLayout };
+}
+
+export function evaluateNleCompositionLayoutAt(
+  composition: NleComposition,
+  at: ExactTemporalValue,
+  compositionDuration: ExactTemporalValue,
+): NleStage1LayoutAtResult {
+  return createStage1Evaluator(composition, at, compositionDuration).evaluateLayout();
 }
