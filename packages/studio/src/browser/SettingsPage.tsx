@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   Coins,
+  Copy,
   ExternalLink,
   Boxes,
   LogIn,
@@ -36,7 +37,13 @@ import {
 import { HypitGuestAvatar } from "./brand.js";
 import { useI18n, type StudioMessageKey } from "./shared/i18n.js";
 import { LanguageMenu } from "./shared/LanguageMenu.js";
+import {
+  copyRenderDiagnosticsSnapshot,
+  probeBrowserGraphicsCapabilities,
+  type BrowserGraphicsCapabilities,
+} from "./shared/render-diagnostics.js";
 import { StudioDialog } from "./shared/StudioDialog.js";
+import { useSurfaceBridge } from "./surface-bridge.js";
 import { Topbar } from "./Topbar.js";
 
 export type SettingsPageProps = {
@@ -82,7 +89,9 @@ const PROTOCOL_LABEL_KEYS: Readonly<Record<CapabilityProtocolId, StudioMessageKe
 
 export function SettingsPage(props: SettingsPageProps) {
   const { locale, t } = useI18n();
+  const bridge = useSurfaceBridge();
   const { settings, capabilities, account } = props.app;
+  const managedAccount = account.mode === "managed";
   const signedIn = account.status === "signed-in" || account.status === "needs-refresh";
   const creditsLabel = account.balance?.credits !== undefined
     ? new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(account.balance.credits)
@@ -129,6 +138,32 @@ export function SettingsPage(props: SettingsPageProps) {
     setProjectsDir(settings.defaultProjectsDir);
   }, [settings.defaultProjectsDir]);
   const dirDirty = projectsDir.trim() !== settings.defaultProjectsDir;
+
+  const [gpuCaps, setGpuCaps] = useState<BrowserGraphicsCapabilities | undefined>();
+  const [diagCopyState, setDiagCopyState] = useState<"idle" | "copying" | "copied" | "failed">("idle");
+  const diagCopyTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (activePane !== "general") return;
+    let cancelled = false;
+    void probeBrowserGraphicsCapabilities().then((caps) => {
+      if (!cancelled) setGpuCaps(caps);
+    });
+    return () => { cancelled = true; };
+  }, [activePane]);
+  useEffect(() => () => {
+    if (diagCopyTimerRef.current !== undefined) window.clearTimeout(diagCopyTimerRef.current);
+  }, []);
+  const handleCopyRenderDiagnostics = async () => {
+    if (diagCopyState === "copying") return;
+    setDiagCopyState("copying");
+    const result = await copyRenderDiagnosticsSnapshot();
+    setDiagCopyState(result.ok ? "copied" : "failed");
+    if (diagCopyTimerRef.current !== undefined) window.clearTimeout(diagCopyTimerRef.current);
+    diagCopyTimerRef.current = window.setTimeout(() => {
+      diagCopyTimerRef.current = undefined;
+      setDiagCopyState("idle");
+    }, 2_200);
+  };
 
   const [authBusy, setAuthBusy] = useState(false);
   const [refreshingAccount, setRefreshingAccount] = useState(false);
@@ -261,6 +296,10 @@ export function SettingsPage(props: SettingsPageProps) {
   };
 
   const handleLogin = async () => {
+    if (managedAccount) {
+      bridge.requestAccountAction("signIn");
+      return;
+    }
     if (authBusy) return;
     setAuthBusy(true);
     setAuthError("");
@@ -380,7 +419,7 @@ export function SettingsPage(props: SettingsPageProps) {
             ))}
           </nav>
 
-          {signedIn && (
+          {signedIn && !managedAccount && (
             <div className="settings-rail-footer">
               <button
                 type="button"
@@ -450,7 +489,7 @@ export function SettingsPage(props: SettingsPageProps) {
                       >
                         <RefreshCw size={14} strokeWidth={1.75} className={refreshingAccount ? "spin" : undefined} aria-hidden="true" />
                       </button>
-                    ) : (
+                    ) : (!managedAccount || bridge.embedded) && (
                       <div className="settings-row-actions">
                         <button
                           type="button"
@@ -477,7 +516,7 @@ export function SettingsPage(props: SettingsPageProps) {
                     </div>
                   )}
 
-                  {account.pendingLogin && (
+                  {!managedAccount && account.pendingLogin && (
                     <div className="settings-card-row settings-card-row--stack">
                       <div className="settings-row-copy">
                         <strong>{t("settings.account.pendingTitle")}</strong>
@@ -546,15 +585,26 @@ export function SettingsPage(props: SettingsPageProps) {
                       <strong>{t("settings.account.manageBilling")}</strong>
                       <p>{t("settings.account.manageBillingDescription")}</p>
                     </div>
-                    <a
-                      className={`${signedIn ? "studio-btn-primary" : "studio-btn-secondary"} settings-ext-link`}
-                      href={billingUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      <span>hypit.ai</span>
-                      <ExternalLink size={13} strokeWidth={2} aria-hidden="true" />
-                    </a>
+                    {managedAccount && bridge.embedded ? (
+                      <button
+                        type="button"
+                        className={`${signedIn ? "studio-btn-primary" : "studio-btn-secondary"} settings-ext-link`}
+                        onClick={() => bridge.requestAccountAction("billing")}
+                      >
+                        <span>hypit.ai</span>
+                        <ExternalLink size={13} strokeWidth={2} aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <a
+                        className={`${signedIn ? "studio-btn-primary" : "studio-btn-secondary"} settings-ext-link`}
+                        href={billingUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <span>hypit.ai</span>
+                        <ExternalLink size={13} strokeWidth={2} aria-hidden="true" />
+                      </a>
+                    )}
                   </div>
                 </section>
               </>
@@ -566,41 +616,31 @@ export function SettingsPage(props: SettingsPageProps) {
                   <h1>{t("settings.nav.general")}</h1>
                 </header>
 
-                <section className="settings-card">
-                  <div className="settings-card-block">
-                    <div className="settings-row-copy">
-                      <strong>{t("settings.theme.title")}</strong>
-                    </div>
+                {!bridge.embedded && (
+                  <section className="settings-card">
+                    <div className="settings-card-block">
+                      <div className="settings-row-copy">
+                        <strong>{t("settings.theme.title")}</strong>
+                      </div>
 
-                    <div className="settings-theme-grid" role="group" aria-label={t("settings.theme.title")}>
-                      {([
-                        { id: "light", label: t("theme.light"), Icon: Sun },
-                        { id: "dark", label: t("theme.dark"), Icon: Moon },
-                        { id: "system", label: t("theme.system"), Icon: Monitor },
-                      ] as const).map((option) => {
-                        const selected = settings.theme === option.id;
-                        const OptionIcon = option.Icon;
-                        return (
-                          <button
-                            key={option.id}
-                            type="button"
-                            className={`settings-theme-card${selected ? " is-selected" : ""}`}
-                            aria-pressed={selected}
-                            onClick={() => props.onSetTheme(option.id)}
-                          >
-                            <span className="settings-theme-swatch" data-preview={option.id} aria-hidden="true">
-                              <span className="settings-swatch-layer" data-tone={option.id === "dark" ? "dark" : "light"}>
-                                <span className="settings-swatch-bar" />
-                                <span className="settings-swatch-body">
-                                  <span className="settings-swatch-rail" />
-                                  <span className="settings-swatch-stage">
-                                    <span className="settings-swatch-card" />
-                                    <span className="settings-swatch-card settings-swatch-card--short" />
-                                  </span>
-                                </span>
-                              </span>
-                              {option.id === "system" && (
-                                <span className="settings-swatch-layer settings-swatch-layer--split" data-tone="dark">
+                      <div className="settings-theme-grid" role="group" aria-label={t("settings.theme.title")}>
+                        {([
+                          { id: "light", label: t("theme.light"), Icon: Sun },
+                          { id: "dark", label: t("theme.dark"), Icon: Moon },
+                          { id: "system", label: t("theme.system"), Icon: Monitor },
+                        ] as const).map((option) => {
+                          const selected = settings.theme === option.id;
+                          const OptionIcon = option.Icon;
+                          return (
+                            <button
+                              key={option.id}
+                              type="button"
+                              className={`settings-theme-card${selected ? " is-selected" : ""}`}
+                              aria-pressed={selected}
+                              onClick={() => props.onSetTheme(option.id)}
+                            >
+                              <span className="settings-theme-swatch" data-preview={option.id} aria-hidden="true">
+                                <span className="settings-swatch-layer" data-tone={option.id === "dark" ? "dark" : "light"}>
                                   <span className="settings-swatch-bar" />
                                   <span className="settings-swatch-body">
                                     <span className="settings-swatch-rail" />
@@ -610,32 +650,44 @@ export function SettingsPage(props: SettingsPageProps) {
                                     </span>
                                   </span>
                                 </span>
-                              )}
-                            </span>
-                            <span className="settings-theme-meta">
-                              <span className="settings-theme-label">
-                                <OptionIcon size={13} strokeWidth={1.8} aria-hidden="true" />
-                                <span>{option.label}</span>
+                                {option.id === "system" && (
+                                  <span className="settings-swatch-layer settings-swatch-layer--split" data-tone="dark">
+                                    <span className="settings-swatch-bar" />
+                                    <span className="settings-swatch-body">
+                                      <span className="settings-swatch-rail" />
+                                      <span className="settings-swatch-stage">
+                                        <span className="settings-swatch-card" />
+                                        <span className="settings-swatch-card settings-swatch-card--short" />
+                                      </span>
+                                    </span>
+                                  </span>
+                                )}
                               </span>
-                              {selected && (
-                                <span className="settings-theme-check" aria-hidden="true">
-                                  <Check size={11} strokeWidth={2.5} />
+                              <span className="settings-theme-meta">
+                                <span className="settings-theme-label">
+                                  <OptionIcon size={13} strokeWidth={1.8} aria-hidden="true" />
+                                  <span>{option.label}</span>
                                 </span>
-                              )}
-                            </span>
-                          </button>
-                        );
-                      })}
+                                {selected && (
+                                  <span className="settings-theme-check" aria-hidden="true">
+                                    <Check size={11} strokeWidth={2.5} />
+                                  </span>
+                                )}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
 
-                  <div className="settings-card-row">
-                    <div className="settings-row-copy">
-                      <strong>{t("settings.language.title")}</strong>
+                    <div className="settings-card-row">
+                      <div className="settings-row-copy">
+                        <strong>{t("settings.language.title")}</strong>
+                      </div>
+                      <LanguageMenu variant="button" />
                     </div>
-                    <LanguageMenu variant="button" />
-                  </div>
-                </section>
+                  </section>
+                )}
 
                 {capabilities.localFilesystem && (
                   <section className="settings-card">
@@ -687,6 +739,56 @@ export function SettingsPage(props: SettingsPageProps) {
                     </form>
                   </section>
                 )}
+
+                <section className="settings-card">
+                  <div className="settings-card-row">
+                    <div className="settings-row-copy">
+                      <div className="settings-identity-title">
+                        <strong>{t("settings.diagnostics.title")}</strong>
+                        {gpuCaps !== undefined && (
+                          <span
+                            className="settings-status-tag"
+                            data-warn={!gpuCaps.hardwareGpu ? "true" : undefined}
+                          >
+                            {gpuCaps.hardwareGpu
+                              ? t("settings.diagnostics.hardwareGpu")
+                              : gpuCaps.gpuRenderer !== undefined
+                                ? t("settings.diagnostics.softwareGpu")
+                                : t("settings.diagnostics.gpuUnavailable")}
+                          </span>
+                        )}
+                      </div>
+                      <p>
+                        {gpuCaps === undefined
+                          ? t("settings.diagnostics.description")
+                          : gpuCaps.gpuRenderer !== undefined
+                            ? (gpuCaps.hardwareGpu
+                                ? gpuCaps.gpuRenderer
+                                : `${gpuCaps.gpuRenderer} · ${t("settings.diagnostics.softwareFallbackHint")}`)
+                            : t("settings.diagnostics.gpuUnavailableHint")}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="studio-btn-secondary"
+                      disabled={diagCopyState === "copying"}
+                      onClick={() => void handleCopyRenderDiagnostics()}
+                    >
+                      {diagCopyState === "copied" ? (
+                        <Check size={13} strokeWidth={2} aria-hidden="true" />
+                      ) : (
+                        <Copy size={13} strokeWidth={1.8} aria-hidden="true" />
+                      )}
+                      <span>
+                        {diagCopyState === "copied"
+                          ? t("settings.diagnostics.copied")
+                          : diagCopyState === "failed"
+                            ? t("settings.diagnostics.copyFailed")
+                            : t("settings.diagnostics.copyButton")}
+                      </span>
+                    </button>
+                  </div>
+                </section>
               </>
             )}
 

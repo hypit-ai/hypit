@@ -27,6 +27,8 @@ import { isFrameInUsage, nextFrameInUsage } from "../time-map.js";
 import type { PictureFrameSpan } from "../types.js";
 import type {
   PictureWorkerDeviceStateEvent,
+  PictureWorkerDiagnosticEvent,
+  PictureWorkerDiagnosticsSnapshot,
   PictureWorkerExportRequest,
   PictureWorkerPresentOptions,
   PictureWorkerRpcMessage,
@@ -882,7 +884,8 @@ function createPictureRuntime(input: {
     let uniqueColorPairs = 0;
     for (const req of reqByDecodeIndex.values()) uniqueColorPairs += req.colorSpaces.size;
     const needsL2 = (
-      l2Options.isInteractiveOverride
+      mode === "scrub"
+      || l2Options.isInteractiveOverride
       || isReverse
       || uniqueColorPairs > 1
       || hasNonShutterTemporal
@@ -1151,6 +1154,13 @@ function createPictureRuntime(input: {
             ? Math.min(8_000_000, Math.max(0, Math.ceil(maxSegmentSpanUs) + 300_000))
             : Math.ceil(maxSegmentSpanUs);
           const spanRetainUs = Math.max(dynamicRetainUs, budget?.maxRetainBehindUs ?? 0);
+          // When baking into ledger-governed L2 GPUTextures, or during concurrent capture prefetch
+          // (`allowL2Bake === false`), never hoard historical raw VideoFrames in L1.
+          const l1RetainBehindUs = canBakeL2
+            ? 0
+            : (!l2Options.allowL2Bake
+                ? (orderedDecodeIndices.length > 1 ? Math.min(250_000, Math.ceil(maxSegmentSpanUs)) : 0)
+                : spanRetainUs);
 
           for (const decodeIndex of orderedDecodeIndices) {
             signal.throwIfAborted();
@@ -1167,7 +1177,7 @@ function createPictureRuntime(input: {
               signal,
               entry.id,
               mode,
-              spanRetainUs,
+              l1RetainBehindUs,
             );
             if (acquired === null) {
               throw new Error("WebCodecs decoder cannot decode video source " + entry.id + " (" + rendition.url + ").");
@@ -1541,22 +1551,40 @@ function createPictureRuntime(input: {
 
   const decodeImages = catalog.decodeImages;
 
-  function warmDecoder(frame: number, options?: PictureWorkerPresentOptions): void {
+  function warmDecoder(
+    frame: number,
+    options?: PictureWorkerPresentOptions,
+    includeCurrent = false,
+  ): void {
+    videoPool.cancelPrefetches();
     const horizon = Math.max(options?.lookAhead || 0, 60);
     catalog.warmUpcomingImages(frame, Math.max(horizon, 90));
     const limit = Math.min(state.frameCount, frame + horizon + 1);
     const upcoming: { readonly entry: WorkerVideoEntry; readonly nextFrame: number }[] = [];
     for (const entry of videos) {
-      if (isFrameInUsage(entry.usage, frame)) continue;
+      if (isFrameInUsage(entry.usage, frame)) {
+        if (includeCurrent) upcoming.push({ entry, nextFrame: frame });
+        continue;
+      }
       const next = nextFrameInUsage(entry.usage, frame, limit);
       if (next !== null) upcoming.push({ entry, nextFrame: next });
     }
     upcoming.sort((a, b) => a.nextFrame - b.nextFrame);
+    const zeroRat = rational(0n, 1n);
     for (const item of upcoming.slice(0, 3)) {
       const rendition = effectiveVideoRendition(item.entry, options);
-      if (videoPool.supported && rendition.url) {
-        videoPool.prefetch(rendition.url);
-      }
+      if (!videoPool.supported || !rendition.url) continue;
+      const sample = evalVideoAtDiscreteFrame(item.entry, item.nextFrame);
+      if (sample === null) continue;
+      const targetTime = compareRational(sample.pos, zeroRat) < 0 ? zeroRat : sample.pos;
+      const reverse = isReverseVideoFrame(item.entry, item.nextFrame);
+      videoPool.prefetch(rendition.url, {
+        targetTime,
+        side: sample.side,
+        reconstruction: item.entry.reconstruction ?? "sided",
+        streamKey: item.entry.id,
+        mode: reverse ? "scrub" : "sequential",
+      });
     }
   }
 
@@ -1598,6 +1626,37 @@ function createPictureRuntime(input: {
     formatComponentError,
   };
 
+  const MAX_DIAGNOSTIC_EVENTS = 50;
+  const diagnosticEvents: PictureWorkerDiagnosticEvent[] = [];
+
+  function sanitizeDiagnosticDetail(raw: unknown): string | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    const text = raw instanceof Error ? (raw.message || raw.name) : String(raw);
+    const cleaned = text
+      .replace(/(?:https?|blob|data|file|hypit-opfs):\/\/\S+/giu, "<url>")
+      .replace(/[A-Za-z]:\\[^\s)'"]+|\/(?:Users|home|var|tmp|opt|mnt)\/[^\s)'"]+/gu, "<path>")
+      .trim()
+      .slice(0, 240);
+    return cleaned.length > 0 ? cleaned : undefined;
+  }
+
+  function pushDiagnostic(
+    kind: PictureWorkerDiagnosticEvent["kind"],
+    detail?: unknown,
+    data?: Readonly<Record<string, string | number | boolean>>,
+  ): void {
+    const cleanDetail = sanitizeDiagnosticDetail(detail);
+    diagnosticEvents.push({
+      at: new Date().toISOString(),
+      kind,
+      ...(cleanDetail === undefined ? {} : { detail: cleanDetail }),
+      ...(data === undefined ? {} : { data }),
+    });
+    if (diagnosticEvents.length > MAX_DIAGNOSTIC_EVENTS) {
+      diagnosticEvents.splice(0, diagnosticEvents.length - MAX_DIAGNOSTIC_EVENTS);
+    }
+  }
+
   let videoPool!: WebCodecsVideoPool;
   let prefetchedCapture: {
     readonly frame: number;
@@ -1619,17 +1678,44 @@ function createPictureRuntime(input: {
     },
   });
 
-  if (input.onDeviceState) {
-    gpuDevice.subscribe((event) => {
-      const gpuInfo = event.state === "ready"
-        ? (gpuDevice.getCurrentCompositor()?.getGpuInfo() as { readonly hardwareAccelerated?: boolean } | undefined)
-        : undefined;
-      input.onDeviceState!({
-        ...event,
-        ...(typeof gpuInfo?.hardwareAccelerated === "boolean" ? { hardwareGpu: gpuInfo.hardwareAccelerated } : {}),
+  gpuDevice.subscribe((event) => {
+    const gpuInfo = event.state === "ready"
+      ? gpuDevice.getCurrentCompositor()?.getGpuInfo()
+      : undefined;
+    if (event.state === "ready") {
+      pushDiagnostic("device-ready", gpuInfo?.renderer, {
+        epoch: event.epoch,
+        ...(gpuInfo === undefined ? {} : {
+          hardwareAccelerated: gpuInfo.hardwareAccelerated,
+          isFallbackAdapter: gpuInfo.isFallbackAdapter,
+          vendor: gpuInfo.vendor,
+          architecture: gpuInfo.architecture,
+        }),
       });
-    });
-  }
+    } else if (event.state === "recovering" || event.state === "failed") {
+      pushDiagnostic(
+        event.failureKind === "device-lost" ? "device-lost" : "device-failed",
+        event.reason ?? event.message,
+        {
+          epoch: event.epoch,
+          state: event.state,
+          ...(event.failureKind === undefined ? {} : { failureKind: event.failureKind }),
+        },
+      );
+    }
+    if (input.onDeviceState) {
+      input.onDeviceState({
+        ...event,
+        ...(gpuInfo === undefined ? {} : {
+          hardwareGpu: gpuInfo.hardwareAccelerated,
+          gpuVendor: gpuInfo.vendor,
+          gpuArchitecture: gpuInfo.architecture,
+          gpuRenderer: gpuInfo.renderer,
+          isFallbackAdapter: gpuInfo.isFallbackAdapter,
+        }),
+      });
+    }
+  });
 
   const getCurrentCompositor = (): PictureCompositor | undefined =>
     gpuDevice.getCurrentCompositor() as PictureCompositor | undefined;
@@ -1641,6 +1727,9 @@ function createPictureRuntime(input: {
     presentExternalFrame: (source, density) => gpuDevice.presentExternalFrame(source, density),
     maxActiveDecoders: input.mode === "headless" ? 4 : 6,
     preferSoftware: isSoftwareGpu,
+    onDiagnostic: (event) => {
+      pushDiagnostic(event.kind, event.detail, event.data);
+    },
   });
 
   // Serialize frame presentation so aborted rapid-scrub requests never interleave
@@ -1823,6 +1912,7 @@ function createPictureRuntime(input: {
         return await comp.renderFrame(frame, signal, density, framePolicy, true, null, footprint.dagUseCounts);
       }
       releaseInteractiveFrame();
+      videoPool.cancelPrefetches();
       const assets = await prepareFrameAssets({
         frame,
         signal,
@@ -1855,6 +1945,13 @@ function createPictureRuntime(input: {
       releaseInteractiveFrame();
       if (error && typeof error === "object" && (error as { code?: string }).code === "GPU_DEVICE_LOST") {
         gpuDevice.markLost((error as Error).message || "present");
+      } else if (!(error instanceof Error && error.name === "AbortError")) {
+        const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+        pushDiagnostic(
+          code === "FATAL_GPU_RENDER_ERROR" ? "gpu-error" : "render-error",
+          error,
+          { stage: playing ? "playFrame" : "seekFrame", frame },
+        );
       }
       throw error;
     }
@@ -2127,6 +2224,7 @@ function createPictureRuntime(input: {
   }
 
   function clearCapturePrefetch(): void {
+    videoPool.cancelPrefetches();
     const pending = prefetchedCapture;
     prefetchedCapture = null;
     if (!pending) return;
@@ -2227,25 +2325,22 @@ function createPictureRuntime(input: {
     density: number,
     presentToScreen: boolean | undefined,
     packOutput: { readonly alpha: "opaque" | "straight"; readonly bitDepth: 8 | 16; readonly background?: string; readonly readbackSlot: 0 | 1 } | null = null,
-    allowRecover = true,
+    _allowRecover = true,
     dagUseCounts?: ReadonlyMap<string, number>,
   ): Promise<void> {
     const prevMode = gpuDevice.getMode();
     gpuDevice.setMode("headless");
     try {
-      const maxAttempts = allowRecover ? 2 : 1;
-      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-        const comp = (await gpuDevice.ensureReady(signal)) as PictureCompositor;
-        try {
-          await comp.renderFrame(frame, signal, density, null, presentToScreen, packOutput, dagUseCounts ?? null);
-          return;
-        } catch (error) {
-          if (error && typeof error === "object" && (error as { code?: string }).code === "GPU_DEVICE_LOST" && attempt === 0 && allowRecover) {
-            gpuDevice.markLost((error as Error).message || "capture-render");
-            continue;
-          }
-          throw error;
+      const comp = (await gpuDevice.ensureReady(signal)) as PictureCompositor;
+      try {
+        await comp.renderFrame(frame, signal, density, null, presentToScreen, packOutput, dagUseCounts ?? null);
+      } catch (error) {
+        if (error && typeof error === "object" && (error as { code?: string }).code === "GPU_DEVICE_LOST") {
+          // Never silently retry against a brand-new GPUDevice without re-baking prepared frame inputs
+          // (which would miss L2 and emit silent black frames with exit code 0). Fail honestly instead.
+          gpuDevice.markLost((error as Error).message || "capture-render");
         }
+        throw error;
       }
     } finally {
       gpuDevice.setMode(prevMode);
@@ -2392,15 +2487,23 @@ function createPictureRuntime(input: {
     } catch (error) {
       if (error && typeof error === "object" && (error as { code?: string }).code === "GPU_DEVICE_LOST") {
         gpuDevice.markLost((error as Error).message || "exportVisualRange");
+      } else if (!(error instanceof Error && error.name === "AbortError")) {
+        const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+        pushDiagnostic(
+          code === "FATAL_GPU_RENDER_ERROR" ? "gpu-error" : "render-error",
+          error,
+          { stage: "exportVisualRange", sink: request.sink },
+        );
       }
       throw error;
     } finally {
       clearCapturePrefetch();
       captureSequentialMode = false;
       activeCaptureCount -= 1;
-      if (activeCaptureCount === 0 && pendingBackgroundHibernate && backgroundPaused) {
+      if (activeCaptureCount === 0 && pendingBackgroundHibernate) {
         pendingBackgroundHibernate = false;
         hibernateIdleResources();
+        flushPendingHibernateWaiters();
       }
     }
   }
@@ -2419,9 +2522,10 @@ function createPictureRuntime(input: {
       clearCapturePrefetch();
       captureSequentialMode = false;
       activeCaptureCount -= 1;
-      if (activeCaptureCount === 0 && pendingBackgroundHibernate && backgroundPaused) {
+      if (activeCaptureCount === 0 && pendingBackgroundHibernate) {
         pendingBackgroundHibernate = false;
         hibernateIdleResources();
+        flushPendingHibernateWaiters();
       }
     }
   }
@@ -2436,6 +2540,7 @@ function createPictureRuntime(input: {
    * yield 100% hardware decoder slots & texture VRAM during sustained foreground editing.
    */
   function hibernateIdleResources(): void {
+    releaseInteractiveFrame();
     clearCapturePrefetch();
     videoPool.resetDecoders();
     disposeCanvasLeaves();
@@ -2490,6 +2595,42 @@ function createPictureRuntime(input: {
     update: updateProgram,
     precompileShaders: () => gpuDevice.getCurrentCompositor()?.precompileShaders?.() ?? Promise.resolve(),
     getGpuInfo: () => gpuDevice.getCurrentCompositor()?.getGpuInfo() ?? null,
+    getDiagnostics(): PictureWorkerDiagnosticsSnapshot {
+      const comp = gpuDevice.getCurrentCompositor();
+      const gpuInfo = comp?.getGpuInfo() ?? null;
+      const ledger = comp?.getLedgerStats() ?? null;
+      const pool = videoPool.getStats();
+      return {
+        mode: gpuDevice.getMode(),
+        deviceState: gpuDevice.getState(),
+        epoch: gpuDevice.getEpoch(),
+        gpu: gpuInfo === null
+          ? null
+          : {
+              backend: gpuInfo.backend,
+              vendor: gpuInfo.vendor,
+              architecture: gpuInfo.architecture,
+              renderer: gpuInfo.renderer,
+              hardwareAccelerated: gpuInfo.hardwareAccelerated,
+              isFallbackAdapter: gpuInfo.isFallbackAdapter,
+            },
+        ledger,
+        videoPool: {
+          maxActiveDecoders: videoPool.maxActiveDecoders,
+          activeDecoders: pool.activeDecoders,
+          l1Frames: pool.l1Frames,
+          peakL1Frames: pool.peakL1Frames,
+          peakInFlightSurfaces: pool.peakInFlightSurfaces,
+          decoderResets: pool.decoderResets,
+          decoderMode: pool.decoderMode,
+        },
+        canvasLeaves: {
+          activeCount: rendersById.size,
+          peakWebGlContexts: Math.max(peakWebGlCanvasContexts, countLiveWebGlCanvasContexts()),
+        },
+        recentEvents: [...diagnosticEvents],
+      };
+    },
     ensureGpuReady(signal?: AbortSignal) {
       const task = async () => {
         const prevMode = gpuDevice.getMode();
@@ -2506,7 +2647,7 @@ function createPictureRuntime(input: {
     getDeviceState: () => gpuDevice.getState(),
     warmFrame(frame: number, options?: PictureWorkerPresentOptions) {
       if (!Number.isSafeInteger(frame) || frame < 0 || frame >= state.frameCount) return;
-      warmDecoder(Math.max(0, frame - 1), options);
+      warmDecoder(frame, options, true);
     },
     seekFrame: (frame: number, options: PictureWorkerPresentOptions | undefined, signal: AbortSignal) =>
       runSerializedPresent(signal, () => presentFrame(frame, options, signal, false)),
@@ -2551,6 +2692,29 @@ function createPictureRuntime(input: {
         }
       });
     },
+    hibernateNow: async (): Promise<boolean> => {
+      const perform = async (): Promise<boolean> => {
+        releaseInteractiveFrame();
+        hibernateIdleResources();
+        await waitGpuQueueIdle(400);
+        return true;
+      };
+      if (backgroundPauseWaiters.size > 0) {
+        return await perform();
+      }
+      if (backgroundPaused && activeCaptureCount > 0) {
+        // Export/capture is mid-frame holding `presentSerial` and will park in
+        // `waitIfBackgroundPaused` at the next frame boundary (or finish and reset
+        // `activeCaptureCount` to 0). Never queue behind `presentSerial` or we deadlock.
+        pendingBackgroundHibernate = true;
+        await new Promise<void>((resolve) => {
+          pendingHibernateWaiters.add(resolve);
+        });
+        await waitGpuQueueIdle(400);
+        return true;
+      }
+      return await runSerializedOp(perform);
+    },
     dispose,
     disposeAsync,
   };
@@ -2573,6 +2737,13 @@ let backgroundPaused = false;
 let pendingBackgroundHibernate = false;
 let backgroundHibernateTimer: ReturnType<typeof setTimeout> | null = null;
 const backgroundPauseWaiters = new Set<() => void>();
+const pendingHibernateWaiters = new Set<() => void>();
+
+function flushPendingHibernateWaiters(): void {
+  if (pendingHibernateWaiters.size === 0) return;
+  for (const resolve of [...pendingHibernateWaiters]) resolve();
+  pendingHibernateWaiters.clear();
+}
 
 function clearBackgroundHibernateTimer(): void {
   if (backgroundHibernateTimer !== null) {
@@ -2591,6 +2762,7 @@ function setBackgroundPaused(paused: boolean): void {
       if (!backgroundPaused || runtime === null) return;
       if (runtime.isSafeToHibernate()) {
         runtime.hibernateIdleResources();
+        flushPendingHibernateWaiters();
       } else {
         pendingBackgroundHibernate = true;
       }
@@ -2598,6 +2770,7 @@ function setBackgroundPaused(paused: boolean): void {
   } else {
     clearBackgroundHibernateTimer();
     pendingBackgroundHibernate = false;
+    flushPendingHibernateWaiters();
     for (const wake of backgroundPauseWaiters) wake();
     backgroundPauseWaiters.clear();
   }
@@ -2620,6 +2793,7 @@ async function waitIfBackgroundPaused(signal: AbortSignal): Promise<void> {
       if (pendingBackgroundHibernate && runtime !== null) {
         pendingBackgroundHibernate = false;
         runtime.hibernateIdleResources();
+        flushPendingHibernateWaiters();
       }
     });
   }
@@ -2658,6 +2832,11 @@ workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcReq
   if (req.kind === "setPaused") {
     setBackgroundPaused(req.paused === true);
     postWorkerMessage({ kind: "result", id: req.id, value: true });
+    return;
+  }
+
+  if (req.kind === "getDiagnostics") {
+    postWorkerMessage({ kind: "result", id: req.id, value: runtime?.getDiagnostics() ?? null });
     return;
   }
 
@@ -2715,6 +2894,14 @@ workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcReq
         if (runtime !== null) {
           await runtime.disposeAsync();
           runtime = null;
+        }
+        postWorkerMessage({ kind: "result", id: req.id, value: true });
+        return;
+      }
+
+      if (req.kind === "hibernate") {
+        if (runtime !== null) {
+          await runtime.hibernateNow();
         }
         postWorkerMessage({ kind: "result", id: req.id, value: true });
         return;

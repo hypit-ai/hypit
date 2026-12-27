@@ -3,13 +3,16 @@ import {
   type HypiHubAuthentication,
   type HypiHubContentGrantRequest,
   type HypiHubContentGrantResponse,
+  type HypiHubCredentialSource,
 } from "@hypit/provider-hypihub";
 import type { PackContentGrantResolver } from "@hypit/application/node";
 import { openNodeHypiHubOAuthConnection, type OpenNodeHypiHubOAuthConnectionOptions } from "./hypihub-auth-node.js";
+import { openManagedHypiHubCredentialSource } from "./hypihub-managed-credential.js";
 
 export type NodeContentGrantOptions = {
   readonly baseUrl?: string;
   readonly apiKey?: string;
+  readonly credential?: HypiHubCredentialSource;
   readonly oauth?: OpenNodeHypiHubOAuthConnectionOptions;
   readonly fetch?: typeof globalThis.fetch;
 };
@@ -18,6 +21,24 @@ async function resolveNodeHypiHubAuth(options: NodeContentGrantOptions = {}): Pr
   readonly baseUrl: string;
   readonly auth?: HypiHubAuthentication;
 }> {
+  if (options.credential !== undefined) {
+    const access = await options.credential.inspectAccess?.().catch(() => undefined);
+    if (access?.status === "connected") {
+      return { baseUrl: options.baseUrl?.trim() || options.credential.origin, auth: { credential: options.credential } };
+    }
+    return { baseUrl: options.baseUrl?.trim() || options.credential.origin };
+  }
+  const managedFile = process.env.HYPIT_CREDENTIAL_FILE?.trim();
+  if (managedFile !== undefined && managedFile.length > 0) {
+    const managed = openManagedHypiHubCredentialSource(managedFile, {
+      ...(options.baseUrl?.trim() ? { fallbackOrigin: options.baseUrl.trim() } : {}),
+    });
+    const access = await managed.inspectAccess?.().catch(() => undefined);
+    if (access?.status === "connected") {
+      return { baseUrl: options.baseUrl?.trim() || managed.origin, auth: { credential: managed } };
+    }
+    return { baseUrl: options.baseUrl?.trim() || managed.origin };
+  }
   const baseUrl = options.baseUrl?.trim()
     || process.env.HYPIHUB_BASE_URL?.trim()
     || options.oauth?.baseUrl?.trim()

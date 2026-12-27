@@ -33,6 +33,7 @@ const ja: CanvasMessages = {
   // Draft field recovery
   "draft.apply": "下書きを適用",
   "draft.useCurrent": "現在の値を使用",
+  "draft.externalChanged": "編集中に外部から更新されました。",
 
   // Media categories & run phases
   "media.image": "画像",

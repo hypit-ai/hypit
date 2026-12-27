@@ -15,7 +15,7 @@ import {
   parseCdnPointer,
   type CdnChannelPointer,
   type CdnChannelSyncer,
-} from "@hypit/project/node";
+} from "@hypit/application/node";
 import { nodeHypitDataRoot } from "./node-data-root.js";
 
 export const bundledModelDirectory = fileURLToPath(new URL("../models/", import.meta.url));

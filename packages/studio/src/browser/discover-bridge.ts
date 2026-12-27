@@ -19,23 +19,8 @@ export type DiscoverTarget = {
 
 export type DiscoverPromptMode = "copy" | "use";
 
-export type HypitDesktopBridge = {
-  readonly insertPrompt: (text: string) => Promise<void> | void;
-};
-
-export function getHypitDesktopBridge(): HypitDesktopBridge | undefined {
-  if (typeof window === "undefined") return undefined;
-  const candidate = (window as Window & { hypitDesktop?: unknown }).hypitDesktop;
-  if (candidate === null || typeof candidate !== "object") return undefined;
-  const insertPrompt = (candidate as { readonly insertPrompt?: unknown }).insertPrompt;
-  if (typeof insertPrompt !== "function") return undefined;
-  return {
-    insertPrompt: (text: string) => (insertPrompt as (value: string) => Promise<void> | void).call(candidate, text),
-  };
-}
-
-export function resolveDiscoverPromptMode(): DiscoverPromptMode {
-  return getHypitDesktopBridge() ? "use" : "copy";
+export function resolveDiscoverPromptMode(embedded: boolean): DiscoverPromptMode {
+  return embedded ? "use" : "copy";
 }
 
 export type DiscoverThemeTransition = {

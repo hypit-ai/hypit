@@ -135,6 +135,16 @@ export const en = {
   "settings.concurrency.description": "Maximum number of concurrent generation jobs. Rate-limited requests back off and retry automatically.",
   "settings.concurrency.decrease": "Decrease generation concurrency",
   "settings.concurrency.increase": "Increase generation concurrency",
+  "settings.diagnostics.title": "Graphics & Render Diagnostics",
+  "settings.diagnostics.description": "Inspect detected WebGPU hardware status and copy privacy-safe render diagnostics.",
+  "settings.diagnostics.hardwareGpu": "Hardware GPU",
+  "settings.diagnostics.softwareGpu": "Software fallback",
+  "settings.diagnostics.gpuUnavailable": "WebGPU unavailable",
+  "settings.diagnostics.softwareFallbackHint": "Hardware GPU acceleration is inactive. Enable browser hardware acceleration, update GPU drivers, or assign Hypit to your discrete GPU.",
+  "settings.diagnostics.gpuUnavailableHint": "No WebGPU adapter detected. Check browser hardware acceleration settings or use a modern WebGPU-capable browser.",
+  "settings.diagnostics.copyButton": "Copy render diagnostics",
+  "settings.diagnostics.copied": "Copied",
+  "settings.diagnostics.copyFailed": "Copy failed",
 } as const;
 
 export type StudioMessageKey = keyof typeof en;

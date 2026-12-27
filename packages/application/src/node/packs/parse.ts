@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
-import { assertPackId } from "@hypit/project";
 import {
+  assertPackId,
+  isValidRemotePackId,
   packEntitlements,
   packManifestFormat,
   packsIndexFormat,
@@ -91,15 +92,17 @@ function resolveMaybeUrl(raw: string, baseUrl: string | undefined): string {
     trimmed.startsWith("http://")
     || trimmed.startsWith("https://")
     || trimmed.startsWith("file://")
-    || isAbsolute(trimmed)
   ) {
     return trimmed;
   }
   if (baseUrl !== undefined) {
-    try {
-      return new URL(trimmed, baseUrl).href;
-    } catch {
-      // Keep relative path when baseUrl is not a valid URL.
+    const isHttpBase = baseUrl.startsWith("http://") || baseUrl.startsWith("https://");
+    if (isHttpBase || !isAbsolute(trimmed)) {
+      try {
+        return new URL(trimmed, baseUrl).href;
+      } catch {
+        // Keep raw path when baseUrl is not a valid URL.
+      }
     }
   }
   return trimmed;
@@ -197,8 +200,8 @@ export function parsePacksIndex(
       if (!isPlainObject(entry)) throw new Error(`packs[${i}] must be an object.`);
       assertPackId(entry.id, `packs[${i}].id`);
       const id = entry.id;
-      if (id.startsWith("my.") || id.startsWith("local.")) {
-        throw new Error(`Remote packs index must not contain private namespace "${id}".`);
+      if (!isValidRemotePackId(id)) {
+        throw new Error(`Remote packs index must not contain reserved or local-only namespace "${id}".`);
       }
       if (seenIds.has(id)) throw new Error(`Duplicate pack id "${id}" in packs index.`);
       if (typeof entry.version !== "string" || entry.version.trim().length === 0) {

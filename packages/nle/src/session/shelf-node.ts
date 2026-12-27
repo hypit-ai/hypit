@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { parsePackPackageName } from "@hypit/project";
+import { parsePackPackageName } from "@hypit/application";
 import {
   createCdnChannelSyncer,
   defaultOfficialCdnOrigin,
   normalizeCdnChannelUrl,
-} from "@hypit/project/node";
+} from "@hypit/application/node";
 import {
   shelfFormat,
   type NleShelfCatalog,

@@ -792,18 +792,23 @@ async function executeDeliveryPlan(input: {
       && (backend === options.warmWorker.backend || backend.id === options.warmWorker.backend.id);
     let webcodecsUnavailableReason: string | undefined;
     if (canUseWarmWorker) {
-      await options.warmWorker!.run(request.program, signal, async ({ worker, stage }) => {
-        try {
-          await runTasksOnWorker(worker, stage);
-        } catch (error) {
-          if (sink.kind === "encoded-h264" && !signal.aborted && isWebCodecsOnlyError(error)) {
-            // Preserve the healthy warm Chromium/WebGPU tab for immediate raw-rgba fallback.
-            webcodecsUnavailableReason = error instanceof Error ? error.message : String(error);
-            return;
+      await options.warmWorker!.run(
+        request.program,
+        signal,
+        async ({ worker, stage }) => {
+          try {
+            await runTasksOnWorker(worker, stage);
+          } catch (error) {
+            if (sink.kind === "encoded-h264" && !signal.aborted && isWebCodecsOnlyError(error)) {
+              // Preserve the healthy warm Chromium/WebGPU tab for immediate raw-rgba fallback.
+              webcodecsUnavailableReason = error instanceof Error ? error.message : String(error);
+              return;
+            }
+            throw error;
           }
-          throw error;
-        }
-      });
+        },
+        options.targetClientId === undefined ? undefined : { targetClientId: options.targetClientId },
+      );
     } else {
       await staged(request.program, gpuSelections, options, async (files) => {
         const primaryWorker = await backend.createWorker({ ...request, range: plan.range }, files, { ...options, signal });
@@ -1095,9 +1100,14 @@ export async function renderPictureStillDeliveryLocally(input: {
   const canUseWarmWorker = baseOptions.warmWorker !== undefined
     && (input.backend === baseOptions.warmWorker.backend || input.backend.id === baseOptions.warmWorker.backend.id);
   if (canUseWarmWorker) {
-    await baseOptions.warmWorker!.run(effectiveRequest.program, signal, async ({ worker, stage }) => {
-      await runOnWorker(worker, stage);
-    });
+    await baseOptions.warmWorker!.run(
+      effectiveRequest.program,
+      signal,
+      async ({ worker, stage }) => {
+        await runOnWorker(worker, stage);
+      },
+      baseOptions.targetClientId === undefined ? undefined : { targetClientId: baseOptions.targetClientId },
+    );
   } else {
     const stillSelection = exportFrames !== undefined
       ? exportFrames.map(frame => ({ startFrame: frame, endFrameExclusive: frame + 1 }))

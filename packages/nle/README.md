@@ -69,8 +69,8 @@ For a project with the grading package installed and an existing item named `sho
 options, parameter fields, and the current item's animation targets:
 
 ```sh
-hypit component inspect '@hypit/color-fine#grade' --compact --json
-hypit component inspect '@hypit/color-fine#grade' --json
+hypit component inspect '@hypit.core/color-fine#grade' --compact --json
+hypit component inspect '@hypit.core/color-fine#grade' --json
 hypit nle inspect --item shot --compact --json
 hypit nle inspect --item shot --json
 ```

@@ -7,10 +7,9 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
-import { homedir, tmpdir, userInfo } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { tmpdir, userInfo } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { nodeHypitDataRoot } from "./node-data-root.js";
 import { hypitRelease } from "./release.js";
 
 export type LocalService = "application" | "execution";
@@ -37,33 +36,45 @@ export type LocalServiceEndpointLease<Service extends LocalService = LocalServic
   close(): Promise<void>;
 };
 
-function defaultStateDirectory(): string {
-  if (process.platform === "darwin" || process.platform === "win32") return join(nodeHypitDataRoot(), "runtime");
-  const runtime = process.env.XDG_RUNTIME_DIR;
-  if (runtime !== undefined && runtime.length > 0) return join(runtime, "hypit");
-  return join(homedir(), ".local", "state", "hypit", "runtime");
+function runtimeUserTag(): string {
+  try {
+    const identity = typeof process.getuid === "function" ? String(process.getuid()) : userInfo().username;
+    return identity.replace(/[^a-zA-Z0-9_-]/gu, "_") || "user";
+  } catch {
+    return "user";
+  }
+}
+
+/**
+ * Ephemeral OS runtime directory for process-scoped control sockets, lock files, and default endpoints.
+ * Strictly isolated from durable `HYPIT_DATA_ROOT` so runtime artifacts never leak into workspace archives.
+ */
+function defaultRuntimeDirectory(): string {
+  if (process.platform === "linux") {
+    const runtime = process.env.XDG_RUNTIME_DIR?.trim();
+    if (runtime !== undefined && runtime.length > 0) return join(runtime, "hypit");
+  }
+  return join(tmpdir(), `hypit-runtime-${runtimeUserTag()}`);
 }
 
 export function localServiceEndpointPath(
   service: LocalService, options: LocalServiceEndpointOptions = {},
 ): string {
-  return options.path ?? join(defaultStateDirectory(), service + ".json");
+  return options.path ?? join(defaultRuntimeDirectory(), service + ".json");
 }
 
 /**
- * Derive a short per-user local control socket path for an endpoint file.
- * On macOS/Linux keeps the path within the 104-byte Unix `sun_path` limit;
+ * Derive a short per-user local control socket path in the OS runtime directory.
+ * Always stays decoupled from `HYPIT_DATA_ROOT` and within the 104-byte Unix `sun_path` limit;
  * on Windows returns a user-scoped Named Pipe.
  */
 export function localControlSocketPath(endpointFile: string): string {
-  const shortTag = createHash("sha256").update(endpointFile).digest("hex").slice(0, 12);
+  const shortTag = createHash("sha256").update(resolve(endpointFile)).digest("hex").slice(0, 12);
   if (process.platform === "win32") {
-    const user = userInfo().username.replace(/[^a-zA-Z0-9_-]/gu, "_");
+    const user = runtimeUserTag();
     return `\\\\.\\pipe\\hypit-engine-${user}-${shortTag}`;
   }
-  const dir = dirname(endpointFile);
-  const preferredBase = basename(dir) === "runtime" ? dirname(dir) : dir;
-  const preferred = join(preferredBase, "e.sock");
+  const preferred = join(defaultRuntimeDirectory(), `h-${shortTag}.sock`);
   if (Buffer.byteLength(preferred) <= 96) return preferred;
   return join(tmpdir(), `hypit-${shortTag}.sock`);
 }
@@ -244,11 +255,15 @@ export async function reserveLocalServiceEndpoint<Service extends LocalService>(
   service: Service, options: LocalServiceEndpointOptions = {},
 ) {
   const path = localServiceEndpointPath(service, options);
+  const runtimeDir = defaultRuntimeDirectory();
+  await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const lockTag = createHash("sha256").update(resolve(path)).digest("hex").slice(0, 16);
+  const lockPath = join(runtimeDir, `${service}-${lockTag}.lock.sqlite`);
   const { DatabaseSync } = await import("node:sqlite");
   let lock;
   try {
-    lock = new DatabaseSync(`${path}.sqlite`);
+    lock = new DatabaseSync(lockPath);
     lock.exec("BEGIN EXCLUSIVE");
   } catch (error) {
     lock?.close();

@@ -97,6 +97,9 @@ export function verifyMediaInspection(value: unknown): asserts value is MediaIns
       if (stream.averageFrameRate !== undefined) {
         verifyRational(stream.averageFrameRate, `${subject}.averageFrameRate`);
       }
+      if (stream.maxGopFrames !== undefined) {
+        integer(stream.maxGopFrames, `${subject}.maxGopFrames`, true);
+      }
       const picture = object(stream.picture, `${subject}.picture`);
       for (const key of ["colorPrimaries", "colorTransfer", "colorMatrix", "colorRange"]) {
         const tag = picture[key];
@@ -163,6 +166,9 @@ export function verifyMediaInterpretation(value: unknown): asserts value is Medi
       verifyTimestamp(picture.presentationStart, "MediaInterpretation.picture.presentationStart");
       if (picture.averageFrameRate !== undefined) {
         verifyRational(picture.averageFrameRate, "MediaInterpretation.picture.averageFrameRate");
+      }
+      if (picture.maxGopFrames !== undefined) {
+        integer(picture.maxGopFrames, "MediaInterpretation.picture.maxGopFrames", true);
       }
     } else assert(picture.kind === "constant", "MediaInterpretation.picture.kind is invalid.");
   }

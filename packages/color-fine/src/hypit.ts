@@ -14,7 +14,7 @@ import { colorFineParameterGroup, editColorFine, projectColorFine } from "./insp
 import { colorFineLocalization } from "./localization.js";
 import { bloomEffect, halationEffect } from "./optics.js";
 
-const packageName = "@hypit/color-fine";
+const packageName = "@hypit.core/color-fine";
 const duration = { ticks: "5", timeBase: { numerator: 1, denominator: 1 } };
 const gradeSymbol = { package: packageName, symbol: "grade" };
 

@@ -70,6 +70,7 @@ class WarmWorkerSlot {
     program: PictureProgram,
     signal: AbortSignal,
     operation: (lease: WarmRenderWorkerLease) => Promise<T>,
+    runOptions?: { readonly targetClientId?: string },
   ): Promise<T> {
     if (this.#closed) {
       return Promise.reject(new DOMException("Warm render worker is closed.", "AbortError"));
@@ -82,7 +83,7 @@ class WarmWorkerSlot {
           throw new DOMException("Warm render worker is closed.", "AbortError");
         }
         signal.throwIfAborted();
-        const lease = await this.#ensureWarmWorker(program, signal);
+        const lease = await this.#ensureWarmWorker(program, signal, runOptions?.targetClientId);
         signal.throwIfAborted();
         try {
           return await operation(lease);
@@ -121,11 +122,15 @@ class WarmWorkerSlot {
     return next;
   }
 
-  async prepareInsideLock(program: PictureProgram, signal: AbortSignal): Promise<WarmRenderWorkerLease> {
+  async prepareInsideLock(
+    program: PictureProgram,
+    signal: AbortSignal,
+    targetClientId?: string,
+  ): Promise<WarmRenderWorkerLease> {
     if (this.#closed) {
       throw new DOMException("Warm render worker is closed.", "AbortError");
     }
-    return await this.#ensureWarmWorker(program, signal);
+    return await this.#ensureWarmWorker(program, signal, targetClientId);
   }
 
   async resetInsideLock(): Promise<void> {
@@ -191,13 +196,20 @@ class WarmWorkerSlot {
     }
   }
 
-  async #ensureWarmWorker(program: PictureProgram, signal: AbortSignal): Promise<WarmRenderWorkerLease> {
+  async #ensureWarmWorker(
+    program: PictureProgram,
+    signal: AbortSignal,
+    targetClientId?: string,
+  ): Promise<WarmRenderWorkerLease> {
     signal.throwIfAborted();
     const picture = { alpha: "opaque" as const };
     const request = { program, picture, frames: [] };
     const currentBackendId = this.#backend.id;
-    const currentProfile = this.#backend.clientProfile();
-    const currentClientId = this.#options.targetClientId ?? currentProfile?.clientId;
+    const requestedClientId = targetClientId ?? this.#options.targetClientId;
+    const currentProfile = requestedClientId !== undefined
+      ? (this.#backend.clientProfileFor?.(requestedClientId) ?? this.#backend.clientProfile())
+      : this.#backend.clientProfile();
+    const currentClientId = requestedClientId ?? currentProfile?.clientId;
     const allowHevcDirect = this.#options.allowHevcDirect
       ?? (currentProfile?.platform !== undefined ? currentProfile.platform === "darwin" : process.platform === "darwin");
     if (
@@ -247,7 +259,7 @@ class WarmWorkerSlot {
     } catch {
       await this.#resetWorker();
       signal.throwIfAborted();
-      return await this.#ensureWarmWorker(program, signal);
+      return await this.#ensureWarmWorker(program, signal, targetClientId);
     }
     this.#installedState = next.state;
     this.#installedRevision = update.revision;
@@ -324,11 +336,12 @@ export class LocalWarmRenderWorker {
     program: PictureProgram,
     signal: AbortSignal,
     operation: (lease: WarmRenderWorkerLease) => Promise<T>,
+    runOptions?: { readonly targetClientId?: string },
   ): Promise<T> {
     if (this.#closed) {
       return Promise.reject(new DOMException("Warm render worker is closed.", "AbortError"));
     }
-    return this.#slot.run(program, signal, operation);
+    return this.#slot.run(program, signal, operation, runOptions);
   }
 
   /** Acquire the warm worker lock without preparing a program. */
@@ -340,11 +353,15 @@ export class LocalWarmRenderWorker {
   }
 
   /** Prepare or update the warm worker inside an existing `serialize(...)` critical section. */
-  prepareInsideLock(program: PictureProgram, signal: AbortSignal): Promise<WarmRenderWorkerLease> {
+  prepareInsideLock(
+    program: PictureProgram,
+    signal: AbortSignal,
+    targetClientId?: string,
+  ): Promise<WarmRenderWorkerLease> {
     if (this.#closed) {
       return Promise.reject(new DOMException("Warm render worker is closed.", "AbortError"));
     }
-    return this.#slot.prepareInsideLock(program, signal);
+    return this.#slot.prepareInsideLock(program, signal, targetClientId);
   }
 
   /** Reset the warm worker after a non-abort failure inside an existing `serialize(...)` section. */

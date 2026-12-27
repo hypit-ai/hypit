@@ -199,7 +199,8 @@ export async function doctorCommand(
   const explicitFfmpeg = process.env.HYPIT_FFMPEG_PATH?.trim() || undefined;
   const explicitFfprobe = process.env.HYPIT_FFPROBE_PATH?.trim() || undefined;
   const explicitChrome = process.env.HYPIT_CHROME_PATH?.trim() || undefined;
-  const managedByDesktop = process.env.HYPIT_DESKTOP_MANAGED_HOST === "1";
+  const remoteDeployment = process.env.HYPIT_DEPLOYMENT?.trim().toLowerCase() === "remote";
+  const managedHost = process.env.HYPIT_HOST_MANAGED === "1" || remoteDeployment;
 
   const toolchain = resolveLocalMediaToolchain({
     ...(explicitFfmpeg === undefined ? {} : { ffmpegPath: explicitFfmpeg }),
@@ -212,13 +213,17 @@ export async function doctorCommand(
   const endpointFile = localServiceEndpointPath("application", endpoint);
 
   type ChromiumDoctorResult =
-    | { readonly ok: true; readonly path: string; readonly managedByDesktop: boolean }
+    | { readonly ok: true; readonly path: string; readonly managedHost: boolean }
     | { readonly ok: false; readonly diagnostic: string };
 
-  const chromiumPromise: Promise<ChromiumDoctorResult> = managedByDesktop && explicitChrome === undefined
-    ? Promise.resolve({ ok: true as const, path: "electron-builtin", managedByDesktop: true })
+  const chromiumPromise: Promise<ChromiumDoctorResult> = managedHost && explicitChrome === undefined
+    ? Promise.resolve({
+        ok: true as const,
+        path: remoteDeployment ? "remote-browser" : "host-managed",
+        managedHost: true,
+      })
     : inspectChromiumExecutable(explicitChrome).then(
-        (path) => ({ ok: true as const, path, managedByDesktop: false }),
+        (path) => ({ ok: true as const, path, managedHost: false }),
         (error) => ({ ok: false as const, diagnostic: error instanceof Error ? error.message : String(error) }),
       );
 
@@ -297,7 +302,7 @@ export async function doctorCommand(
             ok: true,
             path: chromiumResult.path,
             explicit: explicitChrome !== undefined,
-            ...(chromiumResult.managedByDesktop ? { managedByDesktop: true } : {}),
+            ...(chromiumResult.managedHost ? { managedHost: true } : {}),
           }
         : {
             ok: false,
@@ -344,8 +349,8 @@ export async function doctorCommand(
       ? `OK   media     ${mediaInspection.ffmpegVersion}`
       : `FAIL media     ${mediaInspection.diagnostic}\n               ${ffmpegInstallHint(platform)}`,
     chromiumResult.ok
-      ? (chromiumResult.managedByDesktop
-          ? "OK   chromium  built into Hypit Desktop (Electron)"
+      ? (chromiumResult.managedHost
+          ? `OK   chromium  ${chromiumResult.path}`
           : `OK   chromium  ${chromiumResult.path}`)
       : `FAIL chromium  ${chromiumResult.diagnostic}\n               ${chromiumInstallHint(platform)}`,
     storageOk

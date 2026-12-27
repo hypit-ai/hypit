@@ -1,5 +1,6 @@
 import { randomInt } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import type { ApplicationCapabilitiesInput } from "@hypit/application";
 import { openNodeApplicationStateStore } from "@hypit/application/node";
 import type { PictureWorkerBackend } from "@hypit/render-local";
 import { openNodeHypitApplication, openNodeHypitApplicationServer } from "./application-node.js";
@@ -17,7 +18,33 @@ import {
 import { nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
 import { openLocalExecutionBinding, type LocalExecutionBinding } from "./node-execution-binding.js";
 
-function resolveIdleTimeoutMs(explicit?: number): number | undefined {
+function resolveHostRuntimePolicy(explicit?: {
+  readonly capabilities?: ApplicationCapabilitiesInput;
+  readonly trustedProxy?: boolean;
+  readonly frameAncestors?: string;
+  readonly credentialFile?: string;
+}) {
+  const envRemote = process.env.HYPIT_DEPLOYMENT?.trim().toLowerCase() === "remote";
+  const deployment = explicit?.capabilities?.deployment ?? (envRemote ? "remote" : "local");
+  const localFilesystem = explicit?.capabilities?.localFilesystem ?? (deployment !== "remote");
+  const managedHost = explicit?.capabilities?.managedHost
+    ?? (process.env.HYPIT_HOST_MANAGED === "1" || deployment === "remote");
+  const trustedProxy = explicit?.trustedProxy ?? (process.env.HYPIT_TRUSTED_PROXY === "1");
+  const frameAncestors = explicit?.frameAncestors ?? process.env.HYPIT_FRAME_ANCESTORS;
+  const credentialFile = explicit?.credentialFile?.trim()
+    || process.env.HYPIT_CREDENTIAL_FILE?.trim()
+    || undefined;
+  return {
+    capabilities: { deployment, localFilesystem, managedHost },
+    disableLocalBrowser: deployment === "remote",
+    trustedProxy,
+    frameAncestors,
+    credentialFile,
+  };
+}
+
+function resolveIdleTimeoutMs(explicit: number | undefined, managedHost: boolean): number | undefined {
+  if (managedHost) return undefined;
   if (explicit !== undefined) return explicit > 0 ? explicit : undefined;
   const raw = process.env.HYPIT_IDLE_TIMEOUT_MS?.trim();
   if (raw !== undefined && raw.length > 0) {
@@ -37,6 +64,10 @@ export async function startLocalApplication(
     readonly executionEndpointFile?: string;
     readonly oauth?: OpenNodeHypiHubOAuthConnectionOptions;
     readonly localPictureBackend?: PictureWorkerBackend;
+    readonly capabilities?: ApplicationCapabilitiesInput;
+    readonly trustedProxy?: boolean;
+    readonly frameAncestors?: string;
+    readonly credentialFile?: string;
   },
 ) {
   const deadline = Date.now() + 8_000;
@@ -58,12 +89,19 @@ export async function startLocalApplication(
   let server: ReturnType<typeof openNodeHypitApplicationServer> | undefined;
   const lifetime = new AbortController();
   try {
+    const policy = resolveHostRuntimePolicy({
+      ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
+      ...(options.trustedProxy === undefined ? {} : { trustedProxy: options.trustedProxy }),
+      ...(options.frameAncestors === undefined ? {} : { frameAncestors: options.frameAncestors }),
+      ...(options.credentialFile === undefined ? {} : { credentialFile: options.credentialFile }),
+    });
     const state = openNodeApplicationStateStore({
       dataRoot: nodeHypitDataRoot(),
       defaultProjectsDir: nodeHypitDefaultProjectsDir(),
     });
     const initialConcurrency = resolveEnvExecutionConcurrency() ?? state.settings().executionConcurrency;
     binding = await openLocalExecutionBinding({
+      ...(policy.credentialFile === undefined ? {} : { credentialFile: policy.credentialFile }),
       ...(options.oauth === undefined ? {} : { oauth: options.oauth }),
       ...(options.executionEndpointFile === undefined ? {} : { executionEndpointFile: options.executionEndpointFile }),
       accountConcurrency: initialConcurrency,
@@ -79,9 +117,12 @@ export async function startLocalApplication(
     };
     application = openNodeHypitApplication({
       state,
+      capabilities: policy.capabilities,
+      disableLocalBrowser: policy.disableLocalBrowser,
       localPictureVideo,
       ...(options.localPictureBackend === undefined ? {} : { localPictureBackend: options.localPictureBackend }),
       account: binding.account,
+      credential: binding.credential,
       execution: binding.execution,
       closeExecution: true,
     });
@@ -89,13 +130,15 @@ export async function startLocalApplication(
     const port = options.port ?? application.settings().preferredPort;
     const endpointFile = localServiceEndpointPath("application", options);
     const socketPath = options.socketPath ?? localControlSocketPath(endpointFile);
-    const idleTimeoutMs = resolveIdleTimeoutMs(options.idleTimeoutMs);
+    const idleTimeoutMs = resolveIdleTimeoutMs(options.idleTimeoutMs, policy.capabilities.managedHost);
     let closeHost: (() => Promise<void>) | undefined;
     server = openNodeHypitApplicationServer({
       application,
       port,
       allowPortFallback: !explicitPort,
       socketPath,
+      trustedProxy: policy.trustedProxy,
+      ...(policy.frameAncestors === undefined ? {} : { frameAncestors: policy.frameAncestors }),
       ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
       onShutdownRequested: (reason) => {
         void closeHost?.().catch(() => undefined).finally(() => {

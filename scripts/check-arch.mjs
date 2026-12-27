@@ -69,7 +69,7 @@ function checkRegexForbidden(rule, files, regex, describe) {
 
 // 1. Core packages must never reference official fine/content packages (D8 boundary).
 const CORE_PACKAGES = ["temporal", "media", "project", "picture-program", "render-local", "nle"];
-const FINE_PKG_RE = /@hypit\/(?:color-fine|motion-fine|text-fine|audio-fine|picture-elements|ranking-board)\b/;
+const FINE_PKG_RE = /@hypit(?:\.core)?\/(?:color-fine|motion-fine|text-fine|audio-fine|picture-elements|ranking-board)\b/;
 for (const pkg of CORE_PACKAGES) {
   const files = walkTsFiles(join(repoRoot, "packages", pkg, "src"));
   checkRegexForbidden(
@@ -165,23 +165,44 @@ checkRegexForbidden(
   m => `Forbidden opaque operator snooping in @hypit/nle ("${m.slice(0, 60)}"). Use declarative IR fields (staticGain / animatedStages).`,
 );
 
-// 8. Every CASE_CATALOG entry in scripts/verify-render.mjs must have both a `shouldRun(...)` block and a `results.push(...)` record.
+// 8. Every DIMENSION_CATALOG entry in scripts/verify-render.mjs must map to a modular dimension file under
+//    scripts/verify-render/<file> whose exported DIMENSION.checks all have `shouldRunCheck(...)` & `recordResult(...)`.
 const verifyPath = join(repoRoot, "scripts", "verify-render.mjs");
 const verifySrc = readFileSync(verifyPath, "utf8");
-const catalogMatch = /const CASE_CATALOG = \[([\s\S]*?)\n\];/u.exec(verifySrc);
+const catalogMatch = /const DIMENSION_CATALOG = \[([\s\S]*?)\n\];/u.exec(verifySrc);
 if (catalogMatch === null) {
-  report("verify-matrix-complete", verifyPath, "Could not locate CASE_CATALOG in scripts/verify-render.mjs.");
+  report("verify-matrix-complete", verifyPath, "Could not locate DIMENSION_CATALOG in scripts/verify-render.mjs.");
 } else {
-  const caseIds = [...catalogMatch[1].matchAll(/id:\s*"([^"]+)"/gu)].map(m => m[1]);
-  for (const id of caseIds) {
-    if (!verifySrc.includes(`shouldRun("${id}")`)) {
-      report("verify-matrix-complete", verifyPath, `CASE_CATALOG entry "${id}" has no shouldRun("${id}") block.`);
+  const dimFiles = [...catalogMatch[1].matchAll(/file:\s*"([^"]+)"/gu)].map(m => m[1]);
+  if (dimFiles.length === 0) {
+    report("verify-matrix-complete", verifyPath, "DIMENSION_CATALOG declares zero dimension modules.");
+  }
+  for (const fileName of dimFiles) {
+    const dimPath = join(repoRoot, "scripts", "verify-render", fileName);
+    let dimSrc;
+    try {
+      dimSrc = readFileSync(dimPath, "utf8");
+    } catch {
+      report("verify-matrix-complete", verifyPath, `Missing dimension module scripts/verify-render/${fileName}.`);
+      continue;
     }
-    const numPrefix = /^(\d+)-/u.exec(id)?.[1];
-    const subCasePattern = numPrefix === undefined ? "" : `|name:\\s*"${numPrefix}[a-z]-`;
-    const resultRe = new RegExp(`(?:name:\\s*"${id}"|recordCaseResult\\(\\s*"${id}"${subCasePattern})`, "u");
-    if (!resultRe.test(verifySrc)) {
-      report("verify-matrix-complete", verifyPath, `CASE_CATALOG entry "${id}" does not record a summary entry in results.`);
+    const idMatch = /export const DIMENSION = \{[\s\S]*?id:\s*"([^"]+)"[\s\S]*?checks:\s*\[([\s\S]*?)\]/u.exec(dimSrc);
+    if (idMatch === null) {
+      report("verify-matrix-complete", dimPath, `Dimension module must export DIMENSION with id and checks[].`);
+      continue;
+    }
+    const dimId = idMatch[1];
+    const checks = [...idMatch[2].matchAll(/"([^"]+)"/gu)].map(m => m[1]);
+    if (checks.length === 0) {
+      report("verify-matrix-complete", dimPath, `Dimension "${dimId}" declares zero checks.`);
+    }
+    for (const checkId of checks) {
+      if (!dimSrc.includes(`shouldRunCheck("${dimId}", "${checkId}")`)) {
+        report("verify-matrix-complete", dimPath, `Check "${dimId}.${checkId}" has no shouldRunCheck("${dimId}", "${checkId}") block.`);
+      }
+      if (!dimSrc.includes(`recordResult("${dimId}.${checkId}"`)) {
+        report("verify-matrix-complete", dimPath, `Check "${dimId}.${checkId}" does not record a summary entry via recordResult("${dimId}.${checkId}", ...).`);
+      }
     }
   }
 }
@@ -219,6 +240,46 @@ checkRegexForbidden(
   m => `Forbidden erased M1c Studio symbol "${m}".`,
 );
 
+// 10. HB-1 Host Bridge v1 purity, product-agnostic ApplicationHost, and zero-ghost-code guards.
+checkRegexForbidden(
+  "hb1-project-pure-no-ui-pack-cdn",
+  walkTsFiles(join(repoRoot, "packages", "project", "src")),
+  /\b(?:ProjectWorkspaceMode|defaultProjectWorkspaceMode|ProjectCanonicalFiles|canonicalFiles|observeNodeCanonicalFiles|notifyFeedbackChanged|corePackId|reservedPackNamespaces|assertRemotePackId|isValidRemotePackId|copyPackComponentIntoProject|adoptPackComponent|createCdnChannelSyncer|CdnChannelName)\b|"feedback\.changed"/,
+  m => `Forbidden UI/Pack/CDN or asymmetric feedback symbol "${m}" inside pure @hypit/project.`,
+);
+checkRegexForbidden(
+  "hb1-application-pure-and-no-legacy-tracks",
+  walkTsFiles(join(repoRoot, "packages", "application", "src")),
+  /\b(?:AgentHandoff\w*|ApplicationHandoffError|retainWhenDisconnected)\b|\/api\/application\/(?:handoffs|events)\b|project\.feedback\.changed|hypit\.(?:nle|canvas)-studio/,
+  m => `Forbidden erased HB-1 track or concrete product hardcoding "${m}" inside @hypit/application.`,
+);
+checkRegexForbidden(
+  "hb1-no-erased-legacy-identifiers",
+  [
+    ...walkTsFiles(join(repoRoot, "packages")),
+    ...walkTsFiles(join(repoRoot, "src")),
+  ],
+  /\b(?:HYPIT_DESKTOP_MANAGED_HOST|studio_handoff|resolveExistingProject)\b|studio\.handoff|project-not-registered|managed-project-unregister|external-project-trash/,
+  m => `Forbidden erased HB-1 legacy identifier "${m}".`,
+);
+
+// 11. HB-2 SurfaceRegistry decoupling, hypit.surface.v1 isomorphism, and zero legacy focus/desktop/window.open hacks.
+checkRegexForbidden(
+  "hb2-no-legacy-surface-focus-or-desktop-bridge",
+  [
+    ...walkTsFiles(join(repoRoot, "packages")),
+    ...walkTsFiles(join(repoRoot, "src")),
+  ],
+  /\b(?:hypitDesktop|HypitDesktopBridge|getHypitDesktopBridge|focusProductSession|focusSurface|SurfaceContextAnchors)\b|\/sessions\/[^/\s"'`]+\/focus\b/,
+  m => `Forbidden erased HB-2 legacy surface focus or desktop bridge symbol "${m}". Use SurfaceRegistry over WS and hypit.surface.v1.`,
+);
+checkRegexForbidden(
+  "hb2-studio-no-window-open",
+  walkTsFiles(join(repoRoot, "packages", "studio", "src", "browser")),
+  /\bwindow\.open\s*\(/,
+  m => `Forbidden JS "${m}" in Studio browser code. Use standard <a target="_blank" rel="noopener noreferrer"> (or openExternalUrl) instead.`,
+);
+
 if (violations.length > 0) {
   console.error(`check:arch FAILED with ${violations.length} violation(s):\n`);
   for (const v of violations) {
@@ -229,5 +290,5 @@ if (violations.length > 0) {
 }
 
 console.log(
-  `check:arch PASSED (9 architecture invariants verified across ${CORE_PACKAGES.length} core packages + fine packages + browser runtime + render-local + application + studio).`,
+  `check:arch PASSED (11 architecture invariants verified across ${CORE_PACKAGES.length} core packages + fine packages + browser runtime + render-local + application + studio).`,
 );

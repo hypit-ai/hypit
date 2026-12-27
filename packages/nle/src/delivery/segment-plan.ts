@@ -323,11 +323,43 @@ function normalizeRangeRelative(range: TemporalRange, origin: Rational): unknown
   };
 }
 
+function normalizeTemporalWrap(wrap: { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue }): unknown {
+  return {
+    start: rationalKey(exactTemporalRational(wrap.start)),
+    end: rationalKey(exactTemporalRational(wrap.end)),
+  };
+}
+
+function normalizeTemporalPiece(piece: TemporalMap["stages"][number]["pieces"][number]): unknown {
+  if ("rate" in piece) {
+    return {
+      kind: "affine",
+      start: rationalKey(exactTemporalRational(piece.target.start)),
+      end: rationalKey(exactTemporalRational(piece.target.end)),
+      sourceAtStart: rationalKey(exactTemporalRational(piece.sourceAtStart)),
+      rate: rationalKey(rational(BigInt(piece.rate.numerator), BigInt(piece.rate.denominator))),
+      ...(piece.wrap === undefined ? {} : { wrap: normalizeTemporalWrap(piece.wrap) }),
+      ...(piece.holdSide === undefined ? {} : { holdSide: piece.holdSide }),
+    };
+  }
+  return {
+    kind: "cubic",
+    start: rationalKey(exactTemporalRational(piece.target.start)),
+    end: rationalKey(exactTemporalRational(piece.target.end)),
+    sourceAtStart: rationalKey(exactTemporalRational(piece.sourceAtStart)),
+    sourceControl1: rationalKey(exactTemporalRational(piece.sourceControl1)),
+    sourceControl2: rationalKey(exactTemporalRational(piece.sourceControl2)),
+    sourceAtEnd: rationalKey(exactTemporalRational(piece.sourceAtEnd)),
+  };
+}
+
 function normalizeTemporalMap(map: TemporalMap): unknown {
   return map.stages.map(stage => ({
     duration: rationalKey(exactTemporalRational(stage.target.duration)),
-    pieces: stage.pieces,
-    ...(stage.posterize === undefined ? {} : { posterize: stage.posterize }),
+    pieces: stage.pieces.map(normalizeTemporalPiece),
+    ...(stage.posterize === undefined
+      ? {}
+      : { posterize: rationalKey(rational(BigInt(stage.posterize.numerator), BigInt(stage.posterize.denominator))) }),
   }));
 }
 
@@ -353,7 +385,10 @@ function normalizeControlTemporalMap(
         const rem = ((prod.numerator % prod.denominator) + prod.denominator) % prod.denominator;
         phase = rationalKey(rational(rem, prod.denominator));
       }
-      posterize = { posterize: stage.posterize, ...(phase === undefined ? {} : { posterizePhase: phase }) };
+      posterize = {
+        posterize: rationalKey(rational(BigInt(stage.posterize.numerator), BigInt(stage.posterize.denominator))),
+        ...(phase === undefined ? {} : { posterizePhase: phase }),
+      };
     }
     if (stageIndex === 0 && origin !== undefined && activeStart !== undefined && activeEnd !== undefined) {
       const pieces = stage.pieces.flatMap((piece): unknown[] => {
@@ -375,22 +410,22 @@ function normalizeControlTemporalMap(
             end: rationalKey(subtractRational(cEnd, origin)),
             sourceAtStart: rationalKey(sourceAtStart),
             rate: rationalKey(rateRat),
-            ...(piece.wrap === undefined ? {} : { wrap: piece.wrap }),
+            ...(piece.wrap === undefined ? {} : { wrap: normalizeTemporalWrap(piece.wrap) }),
             ...(piece.holdSide === undefined ? {} : { holdSide: piece.holdSide }),
           }];
         }
         return [{
           kind: "cubic",
           target: normalizeRangeRelative(piece.target, origin),
-          sourceAtStart: piece.sourceAtStart,
-          sourceControl1: piece.sourceControl1,
-          sourceControl2: piece.sourceControl2,
-          sourceAtEnd: piece.sourceAtEnd,
+          sourceAtStart: rationalKey(exactTemporalRational(piece.sourceAtStart)),
+          sourceControl1: rationalKey(exactTemporalRational(piece.sourceControl1)),
+          sourceControl2: rationalKey(exactTemporalRational(piece.sourceControl2)),
+          sourceAtEnd: rationalKey(exactTemporalRational(piece.sourceAtEnd)),
         }];
       });
       return { pieces, ...posterize };
     }
-    return { pieces: stage.pieces, ...posterize };
+    return { pieces: stage.pieces.map(normalizeTemporalPiece), ...posterize };
   });
 }
 

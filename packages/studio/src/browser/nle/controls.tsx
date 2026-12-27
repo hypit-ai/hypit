@@ -4,6 +4,7 @@ import { Slider } from "@base-ui/react/slider";
 import type { NleInspectorSlider, NleInspectorTextEdit, NleInspectorTextReplacement } from "@hypit/nle/surface";
 import { Check as CheckIcon, ChevronDown, ChevronUp, Triangle } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
+import { useNleT } from "./i18n.js";
 import { enterMotion, expandMotion } from "./motion.js";
 import { compactFieldUnit, decimalParts, formatWithUnit, inspectorNumberFormat, isTightUnit, stepDecimal } from "./number-format.js";
 import { blurPointerEditFocus, trackPointerGesture } from "./pointer-gesture.js";
@@ -58,30 +59,109 @@ export function TextField({ label, value, placeholder, size = "long", disabled, 
   readonly onPreview?: ((value: string | undefined) => void) | undefined;
   readonly onCommit: (value: string) => void;
 }) {
+  const t = useNleT();
   const [draft, setDraft] = useState<string>();
+  const baseValue = useRef<string | undefined>(undefined);
+  const pendingCommit = useRef<string | undefined>(undefined);
   const cancelled = useRef(false);
-  const input = <input className="nle-text-field" data-field-size={size} aria-label={label} placeholder={placeholder} disabled={disabled} value={draft ?? value}
+  const callbacks = useRef({ onCommit, onPreview });
+  callbacks.current = { onCommit, onPreview };
+  const externalConflict = draft !== undefined && baseValue.current !== undefined && value !== baseValue.current;
+
+  useEffect(() => {
+    if (disabled || pendingCommit.current === undefined) return;
+    if (externalConflict) {
+      pendingCommit.current = undefined;
+      return;
+    }
+    const next = pendingCommit.current;
+    pendingCommit.current = undefined;
+    baseValue.current = undefined;
+    setDraft(undefined);
+    if (next !== value || commitEqualInput) callbacks.current.onCommit(next);
+    else callbacks.current.onPreview?.(undefined);
+  }, [disabled, externalConflict, value, commitEqualInput]);
+
+  const inputDisabled = disabled === true && draft === undefined;
+  const input = <input className="nle-text-field" data-field-size={size} aria-label={label} placeholder={placeholder} disabled={inputDisabled} value={draft ?? value}
     title={title} aria-invalid={invalid} aria-describedby={describedBy}
-    onFocus={() => { cancelled.current = false; }} onChange={event => { setDraft(event.target.value); onPreview?.(event.target.value); }}
+    onFocus={() => {
+      cancelled.current = false;
+      pendingCommit.current = undefined;
+      if (draft === undefined) baseValue.current = value;
+    }}
+    onChange={event => {
+      if (draft === undefined && baseValue.current === undefined) baseValue.current = value;
+      pendingCommit.current = undefined;
+      setDraft(event.target.value);
+      onPreview?.(event.target.value);
+    }}
     onBlur={event => {
       const next = event.target.value;
+      if (cancelled.current) {
+        pendingCommit.current = undefined;
+        baseValue.current = undefined;
+        setDraft(undefined);
+        onPreview?.(undefined);
+        return;
+      }
+      if (draft === undefined) {
+        baseValue.current = undefined;
+        return;
+      }
+      if (baseValue.current !== undefined && value !== baseValue.current) {
+        // Same field changed externally while editing; keep draft visible for explicit recovery.
+        pendingCommit.current = undefined;
+        return;
+      }
+      if (disabled) {
+        // Inspector revision is transiently catching up; preserve draft and flush once ready.
+        pendingCommit.current = next;
+        return;
+      }
+      pendingCommit.current = undefined;
+      baseValue.current = undefined;
       setDraft(undefined);
-      if (!disabled && !cancelled.current && (next !== value || commitEqualInput && draft !== undefined)) onCommit(next);
+      if (next !== value || commitEqualInput) onCommit(next);
       else onPreview?.(undefined);
     }}
     onKeyDown={event => {
       if (event.nativeEvent.isComposing) return;
-      if (event.key === "Escape") { cancelled.current = true; setDraft(undefined); onCancel?.(); onPreview?.(undefined); }
-      else if (event.key !== "Enter") return;
+      if (event.key === "Escape") {
+        cancelled.current = true;
+        pendingCommit.current = undefined;
+        baseValue.current = undefined;
+        setDraft(undefined);
+        onCancel?.();
+        onPreview?.(undefined);
+      } else if (event.key !== "Enter") return;
       event.currentTarget.blur();
     }}/>;
+  const conflictBar = externalConflict && (
+    <div className="nle-draft-conflict" role="alert">
+      <span>{t("draft.externalChanged")}</span>
+      <button type="button" disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={() => {
+        const next = draft;
+        pendingCommit.current = undefined;
+        baseValue.current = undefined;
+        setDraft(undefined);
+        if (next !== undefined) onCommit(next);
+      }}>{t("draft.apply")}</button>
+      <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => {
+        pendingCommit.current = undefined;
+        baseValue.current = undefined;
+        setDraft(undefined);
+        onPreview?.(undefined);
+      }}>{t("draft.useCurrent")}</button>
+    </div>
+  );
   const displayUnit = compactFieldUnit(unit);
-  if (displayUnit === undefined) return input;
-  return <span className={`nle-number${disabled ? " disabled" : ""}`} data-invalid={invalid || undefined}>
+  if (displayUnit === undefined) return <>{input}{conflictBar}</>;
+  return <><span className={`nle-number${inputDisabled ? " disabled" : ""}`} data-invalid={invalid || undefined}>
     <span className="nle-number-value" data-unit={displayUnit} data-unit-tight={isTightUnit(displayUnit) ? "" : undefined}>
       {input}<span className="nle-field-unit" aria-hidden="true">{displayUnit}</span>
     </span>
-  </span>;
+  </span>{conflictBar}</>;
 }
 
 type TextSelection = { readonly start: number; readonly end: number; readonly inputType: string };
@@ -118,10 +198,16 @@ export function MultilineField({ label, value, disabled, compact, labelAction, o
   readonly onPreview?: ((edit: NleInspectorTextEdit | undefined) => void) | undefined;
   readonly onCommit?: ((edit: NleInspectorTextEdit) => void) | undefined;
 }) {
+  const t = useNleT();
   const input = useRef<HTMLTextAreaElement>(null);
   const selection = useRef<TextSelection | undefined>(undefined);
   const edit = useRef<{ before: string; current: string; replacements: NleInspectorTextReplacement[] } | undefined>(undefined);
+  const pendingCommit = useRef(false);
+  const callbacks = useRef({ onCommit, onPreview });
+  callbacks.current = { onCommit, onPreview };
   const [draft, setDraft] = useState<string>();
+  const externalConflict = draft !== undefined && edit.current !== undefined && value !== edit.current.before;
+
   useLayoutEffect(() => {
     const element = input.current!;
     const beforeInput = (event: InputEvent) => {
@@ -130,15 +216,35 @@ export function MultilineField({ label, value, disabled, compact, labelAction, o
     element.addEventListener("beforeinput", beforeInput);
     return () => element.removeEventListener("beforeinput", beforeInput);
   }, []);
+
   const reset = () => {
     edit.current = undefined;
     selection.current = undefined;
+    pendingCommit.current = false;
     setDraft(undefined);
   };
-  return <label className="nle-multiline-field" data-compact={compact || undefined}>{!compact && <span className="nle-multiline-header"><span>{label}</span>{labelAction}</span>}
-    <textarea className="nle-multiline-input" ref={input} rows={compact ? 1 : 3} aria-label={label} value={draft ?? value} disabled={disabled} readOnly={onCommit === undefined}
+
+  useEffect(() => {
+    if (disabled || !pendingCommit.current) return;
+    if (externalConflict) {
+      pendingCommit.current = false;
+      return;
+    }
+    const state = edit.current;
+    reset();
+    if (state !== undefined && state.current !== state.before) {
+      callbacks.current.onCommit?.({ before: state.before, replacements: state.replacements });
+    } else {
+      callbacks.current.onPreview?.(undefined);
+    }
+  }, [disabled, externalConflict]);
+
+  const inputDisabled = disabled && draft === undefined;
+  return <div className="nle-multiline-field" data-compact={compact || undefined}>{!compact && <span className="nle-multiline-header"><span>{label}</span>{labelAction}</span>}
+    <textarea className="nle-multiline-input" ref={input} rows={compact ? 1 : 3} aria-label={label} value={draft ?? value} disabled={inputDisabled} readOnly={onCommit === undefined}
       onChange={event => {
         const next = event.currentTarget.value;
+        pendingCommit.current = false;
         const state = edit.current ??= { before: value, current: value, replacements: [] };
         if (state.current !== next) state.replacements.push(textReplacement(state.current, next, selection.current));
         state.current = next;
@@ -147,8 +253,18 @@ export function MultilineField({ label, value, disabled, compact, labelAction, o
         onPreview?.({ before: state.before, replacements: [...state.replacements] });
       }} onBlur={() => {
         const state = edit.current;
+        if (state === undefined) return;
+        if (value !== state.before) {
+          // Preserve uncommitted draft when the same field changed externally.
+          pendingCommit.current = false;
+          return;
+        }
+        if (disabled) {
+          pendingCommit.current = true;
+          return;
+        }
         reset();
-        if (!disabled && state !== undefined && state.current !== state.before) {
+        if (state.current !== state.before) {
           onCommit?.({ before: state.before, replacements: state.replacements });
         } else onPreview?.(undefined);
       }} onKeyDown={event => {
@@ -162,7 +278,25 @@ export function MultilineField({ label, value, disabled, compact, labelAction, o
           event.preventDefault();
           event.currentTarget.blur();
         }
-      }}/></label>;
+      }}/>
+    {externalConflict && (
+      <div className="nle-draft-conflict" role="alert">
+        <span>{t("draft.externalChanged")}</span>
+        <button type="button" disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={() => {
+          const next = draft;
+          reset();
+          if (next !== undefined && next !== value) {
+            onCommit?.({ before: value, replacements: [textReplacement(value, next, undefined)] });
+          } else {
+            onPreview?.(undefined);
+          }
+        }}>{t("draft.apply")}</button>
+        <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => {
+          reset();
+          onPreview?.(undefined);
+        }}>{t("draft.useCurrent")}</button>
+      </div>
+    )}</div>;
 }
 
 export function SelectField({ label, options, value, size = "short", showHintInTrigger = false, disabled, onChange, menuClassName }: {
@@ -227,6 +361,10 @@ export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, 
   const [draft, setDraft] = useState<string>();
   const [focused, setFocused] = useState(false);
   const pointerFocus = useRef(false);
+  const baseValue = useRef<number | undefined>(undefined);
+  const pendingCommit = useRef<number | undefined>(undefined);
+  const callbacks = useRef({ onCommit, onPreview });
+  callbacks.current = { onCommit, onPreview };
   const unitId = useId();
   const format = inspectorNumberFormat();
   const displayUnit = compactFieldUnit(unit);
@@ -234,14 +372,46 @@ export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, 
   const compactValue = format.display(value, precision);
   const fullValue = format.display(value);
   const clamp = (next: number) => Math.max(min, Math.min(max, next));
-  const commit = (parsed: number | undefined, source: "input" | "step" = "input") => {
+
+  useEffect(() => {
+    if (disabled || pendingCommit.current === undefined) return;
+    const next = pendingCommit.current;
+    pendingCommit.current = undefined;
+    const sameFieldChanged = baseValue.current !== undefined && value !== baseValue.current;
+    baseValue.current = undefined;
     setDraft(undefined);
-    if (disabled || onCommit === undefined || parsed === undefined || !Number.isFinite(parsed)
+    if (sameFieldChanged) {
+      callbacks.current.onPreview?.(undefined);
+      return;
+    }
+    if (callbacks.current.onCommit !== undefined && (next !== value || commitEqualInput)) {
+      callbacks.current.onCommit(next, "input");
+    } else {
+      callbacks.current.onPreview?.(undefined);
+    }
+  }, [disabled, value, commitEqualInput]);
+
+  const commit = (parsed: number | undefined, source: "input" | "step" = "input") => {
+    if (disabled) {
+      if (source === "input" && parsed !== undefined && Number.isFinite(parsed) && (!whole || Number.isSafeInteger(parsed))) {
+        pendingCommit.current = clamp(parsed);
+      } else {
+        pendingCommit.current = undefined;
+        baseValue.current = undefined;
+        setDraft(undefined);
+      }
+      return;
+    }
+    pendingCommit.current = undefined;
+    baseValue.current = undefined;
+    setDraft(undefined);
+    if (onCommit === undefined || parsed === undefined || !Number.isFinite(parsed)
       || (whole && !Number.isSafeInteger(parsed))) return;
     const next = clamp(parsed);
     if (next !== value || (source === "input" && commitEqualInput)) onCommit(next, source);
     else onPreview?.(undefined);
   };
+  const inputDisabled = disabled === true && draft === undefined;
   const base = (draft === undefined ? undefined : format.parse(draft)) ?? value;
   const nudge = (direction: -1 | 1) => {
     const next = whole
@@ -249,7 +419,7 @@ export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, 
       : stepDecimal(base, direction * step);
     commit(clamp(next), "step");
   };
-  return <span className={`nle-number${disabled ? " disabled" : ""}`} data-prefix={prefix || undefined}
+  return <span className={`nle-number${inputDisabled ? " disabled" : ""}`} data-prefix={prefix || undefined}
     data-wide-prefix={prefix !== undefined && prefix.length > 1 || undefined}
     data-driven={suffix !== undefined || undefined}>
     {prefix && <span className="nle-field-prefix" title={label} aria-hidden="true">{prefix}</span>}
@@ -259,9 +429,11 @@ export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, 
         aria-valuemin={onCommit && Number.isFinite(min) ? min : undefined}
         aria-valuemax={onCommit && Number.isFinite(max) ? max : undefined}
         aria-valuenow={onCommit ? value : undefined}
-        title={fullValue} disabled={disabled} readOnly={onCommit === undefined} value={draft ?? (focused ? fullValue : compactValue)}
+        title={fullValue} disabled={inputDisabled} readOnly={onCommit === undefined} value={draft ?? (focused ? fullValue : compactValue)}
         onFocus={event => {
           setFocused(true);
+          pendingCommit.current = undefined;
+          if (draft === undefined) baseValue.current = value;
           const byPointer = pointerFocus.current;
           pointerFocus.current = false;
           if (onCommit === undefined || byPointer) return;
@@ -273,6 +445,8 @@ export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, 
         }}
         onPointerCancel={() => { pointerFocus.current = false; }}
         onChange={event => {
+          if (draft === undefined && baseValue.current === undefined) baseValue.current = value;
+          pendingCommit.current = undefined;
           setDraft(event.target.value);
           const parsed = format.parse(event.target.value);
           onPreview?.(parsed !== undefined && Number.isFinite(parsed) && (!whole || Number.isSafeInteger(parsed)) ? clamp(parsed) : undefined);
@@ -289,8 +463,12 @@ export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, 
             nudge(event.key === "ArrowUp" ? 1 : -1);
           } else if (event.key === "Escape" || event.key === "Enter") {
             event.preventDefault();
-            if (event.key === "Escape") { setDraft(undefined); onPreview?.(undefined); }
-            else commit(draft === undefined ? undefined : format.parse(draft));
+            if (event.key === "Escape") {
+              pendingCommit.current = undefined;
+              baseValue.current = undefined;
+              setDraft(undefined);
+              onPreview?.(undefined);
+            } else commit(draft === undefined ? undefined : format.parse(draft));
           }
         }}/>
       {displayUnit && <span className="nle-field-unit" id={unitId} title={displayUnit}>{displayUnit}</span>}

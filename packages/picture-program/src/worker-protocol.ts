@@ -132,14 +132,73 @@ export type PictureWorkerStillExportResult = {
   readonly timings: PictureWorkerTimings;
 };
 
+export type PictureWorkerDeviceFailureKind =
+  | "secure-context"
+  | "adapter-unavailable"
+  | "device-lost"
+  | "unknown";
+
 export type PictureWorkerDeviceStateEvent = {
   readonly state: "idle" | "ready" | "recovering" | "failed";
   readonly epoch: number;
   readonly silent?: boolean;
   readonly gpuBusy?: boolean;
   readonly reason?: string;
+  readonly failureKind?: PictureWorkerDeviceFailureKind;
   readonly message?: string;
   readonly hardwareGpu?: boolean;
+  readonly gpuVendor?: string;
+  readonly gpuArchitecture?: string;
+  readonly gpuRenderer?: string;
+  readonly isFallbackAdapter?: boolean;
+};
+
+export type PictureWorkerDiagnosticEvent = {
+  readonly at: string;
+  readonly kind:
+    | "device-ready"
+    | "device-lost"
+    | "device-failed"
+    | "gpu-error"
+    | "decoder-stall"
+    | "decoder-reset"
+    | "decoder-fallback-sw"
+    | "render-error";
+  readonly detail?: string;
+  readonly data?: Readonly<Record<string, string | number | boolean>>;
+};
+
+export type PictureWorkerDiagnosticsSnapshot = {
+  readonly mode: "interactive" | "headless";
+  readonly deviceState: "idle" | "ready" | "recovering" | "failed";
+  readonly epoch: number;
+  readonly gpu: {
+    readonly backend: "webgpu";
+    readonly vendor: string;
+    readonly architecture: string;
+    readonly renderer: string;
+    readonly hardwareAccelerated: boolean;
+    readonly isFallbackAdapter: boolean;
+  } | null;
+  readonly ledger: {
+    readonly totalBytes: number;
+    readonly budgetBytes: number;
+    readonly peakBytes: number;
+  } | null;
+  readonly videoPool: {
+    readonly maxActiveDecoders: number;
+    readonly activeDecoders: number;
+    readonly l1Frames: number;
+    readonly peakL1Frames: number;
+    readonly peakInFlightSurfaces: number;
+    readonly decoderResets: number;
+    readonly decoderMode: "hw" | "sw" | "mixed" | "none";
+  };
+  readonly canvasLeaves: {
+    readonly activeCount: number;
+    readonly peakWebGlContexts: number;
+  };
+  readonly recentEvents: readonly PictureWorkerDiagnosticEvent[];
 };
 
 export type PictureWorkerRpcRequest =
@@ -149,6 +208,7 @@ export type PictureWorkerRpcRequest =
   | { readonly id: number; readonly kind: "ensureGpuReady" }
   | { readonly id: number; readonly kind: "getGpuInfo" }
   | { readonly id: number; readonly kind: "getDeviceState" }
+  | { readonly id: number; readonly kind: "getDiagnostics" }
   | { readonly id: number; readonly kind: "warmFrame"; readonly frame: number; readonly options?: PictureWorkerPresentOptions }
   | { readonly id: number; readonly kind: "seekFrame"; readonly frame: number; readonly options?: PictureWorkerPresentOptions }
   | { readonly id: number; readonly kind: "playFrame"; readonly frame: number; readonly options?: PictureWorkerPresentOptions }
@@ -159,6 +219,7 @@ export type PictureWorkerRpcRequest =
   | { readonly id: number; readonly kind: "exportVisualRange"; readonly request: PictureWorkerExportRequest }
   | { readonly id: number; readonly kind: "exportStills"; readonly request: PictureWorkerStillExportRequest }
   | { readonly id: number; readonly kind: "setPaused"; readonly paused: boolean }
+  | { readonly id: number; readonly kind: "hibernate" }
   | { readonly id: number; readonly kind: "cancel"; readonly targetId?: number }
   | { readonly id: number; readonly kind: "dispose" };
 
@@ -178,11 +239,14 @@ export type RemoteRenderClientProfileWire = {
   readonly platform?: string;
   readonly arch?: string;
   readonly gpuVendor?: string;
+  readonly gpuArchitecture?: string;
   readonly gpuRenderer?: string;
   readonly hardwareGpu?: boolean;
+  readonly isFallbackAdapter?: boolean;
   readonly hardwareConcurrency?: number;
   readonly deviceMemoryGiB?: number;
   readonly supportedVideoEncoders?: readonly string[];
+  readonly supportedVideoDecoders?: readonly string[];
   readonly opfsAvailable?: boolean;
 };
 
@@ -266,6 +330,10 @@ export type RenderWorkerClientMessage =
   | {
       readonly type: "opfs.inventory";
       readonly segments: readonly OpfsSegmentMetaWire[];
+    }
+  | {
+      readonly type: "gpu.lease.ack";
+      readonly requestId: string;
     };
 
 /** Messages sent from Host (`RemoteBrowserBridge`) to Browser (`StudioRenderWorkerHost`). */
@@ -321,4 +389,12 @@ export type RenderWorkerHostMessage =
       readonly type: "opfs.meta";
       readonly opfsKey: string;
       readonly meta: OpfsSegmentMetaWire;
+    }
+  | {
+      readonly type: "gpu.lease";
+      readonly requestId?: string;
+      readonly active: boolean;
+      readonly reason?: string;
+      /** True when the high-priority job executes on a worker hosted by this client (hibernate preview & idle workers only). */
+      readonly runningOnClient?: boolean;
     };

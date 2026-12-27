@@ -1,8 +1,7 @@
-import { realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { ApplicationProjection } from "@hypit/application";
 import { HypitError } from "@hypit/project";
-import { resolveExistingProject, resolveProjectRoot, resolveRegisteredProject } from "../nle-helpers.js";
+import { resolveProjectRoot, withProjectLease } from "../nle-helpers.js";
 import { s } from "../schema.js";
 import {
   defineAction,
@@ -50,35 +49,10 @@ export const projectActions: readonly ActionDefinition[] = [
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const target = typeof input.target === "string" && input.target.length > 0 ? input.target : undefined;
-      if (ctx.readOnly) {
-        const existing = await resolveExistingProject(host, target, ctx.signal);
-        const value = await host.request(`/api/application/projects/${encodeURIComponent(existing.id)}`, { signal: ctx.signal });
+      return await withProjectLease(host, target, ctx.signal, async ({ handle }) => {
+        const value = await host.request(`/api/application/project-leases/${encodeURIComponent(handle)}`, { signal: ctx.signal });
         return { value };
-      }
-      let root: string;
-      if (target === undefined) {
-        root = await resolveProjectRoot(undefined);
-      } else {
-        const candidatePath = resolve(target);
-        const pathExists = await stat(candidatePath).then(() => true, () => false);
-        if (pathExists) {
-          root = await resolveProjectRoot(await realpath(candidatePath));
-        } else {
-          const app = await host.request<ApplicationProjection>("/api/application", { signal: ctx.signal });
-          const matched = app.projects.find(item => item.id === target);
-          if (matched === undefined) {
-            throw new HypitError("not-found", "project-not-found", `Project ${target} was not found.`);
-          }
-          root = matched.root;
-        }
-      }
-      const leased = await host.openProject(root, ctx.signal);
-      try {
-        const value = await host.request(`/api/application/project-leases/${encodeURIComponent(leased.handle)}`, { signal: ctx.signal });
-        return { value };
-      } finally {
-        await host.closeProject(leased.handle);
-      }
+      });
     },
   }),
 
@@ -134,21 +108,27 @@ export const projectActions: readonly ActionDefinition[] = [
       if (name.length === 0) {
         throw new HypitError("invalid-request", "missing-name", "project.setup mode=rename requires a non-empty name.");
       }
-      const project = await resolveRegisteredProject(host, typeof input.project === "string" ? input.project : undefined, ctx.signal);
-      const updated = await host.request<{ readonly id: string; readonly name: string; readonly manifest: unknown }>(
-        `/api/projects/${encodeURIComponent(project.id)}/manifest`,
-        { method: "PATCH", body: { name }, signal: ctx.signal },
+      return await withProjectLease(
+        host,
+        typeof input.project === "string" ? input.project : undefined,
+        ctx.signal,
+        async (project) => {
+          const updated = await host.request<{ readonly id: string; readonly name: string; readonly manifest: unknown }>(
+            `/api/projects/${encodeURIComponent(project.id)}/manifest`,
+            { method: "PATCH", body: { name }, signal: ctx.signal },
+          );
+          return { value: updated, text: `${updated.id}  ${updated.name}` };
+        },
       );
-      return { value: updated, text: `${updated.id}  ${updated.name}` };
     },
   }),
 
   defineAction({
     id: "project.unregister",
     mcpName: "project_unregister",
-    title: "Unregister External Project",
+    title: "Remove Project from Hypit List",
     description:
-      "Remove a project from the local ApplicationHost registry without deleting any files on disk. Confirm with the user before unregistering.",
+      "Remove a project bookmark from the local ApplicationHost list without deleting any files on disk. Confirm with the user before removing.",
     domain: "project",
     tier: "destructive",
     annotations: DESTRUCTIVE_LOCAL_IDEMPOTENT,
@@ -182,15 +162,15 @@ export const projectActions: readonly ActionDefinition[] = [
   defineAction({
     id: "project.trash",
     mcpName: "project_trash",
-    title: "Move Managed Project to OS Trash",
+    title: "Move Project to OS Trash",
     description:
-      "Move a managed Hypit project directory (under defaultProjectsDir) to the OS Trash and clear its caches. Irreversible action: require explicit user confirmation first.",
+      "Move a local Hypit project directory to the OS Trash and clear its caches. Irreversible action: require explicit user confirmation first.",
     domain: "project",
     tier: "destructive",
     annotations: DESTRUCTIVE_LOCAL,
     cli: { group: "project", action: "trash", positional: "target" },
     inputSchema: s.object({
-      target: s.string({ minLength: 1, description: "Managed project ID or directory path (defaults to nearest ancestor project)." }),
+      target: s.string({ minLength: 1, description: "Project ID or directory path (defaults to nearest ancestor project)." }),
     }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();

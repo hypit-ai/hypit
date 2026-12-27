@@ -5,23 +5,18 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classifyProjectAssetFile } from "@hypit/media";
 import {
-  assertPackComponentSlug,
-  assertPackId,
   createProjectManifest,
   projectCanvasFile,
   projectTimelineFile,
   serializeProjectManifest,
   type ProjectPackageEnvironment,
 } from "@hypit/project";
-import {
-  copyPackComponentIntoProject,
-  createCdnChannelSyncer,
-  defaultOfficialCdnOrigin,
-  normalizeCdnChannelUrl,
-  projectManifestFile,
-} from "@hypit/project/node";
+import { projectManifestFile } from "@hypit/project/node";
 import type { ApplicationJobTracker } from "../../jobs.js";
 import {
+  assertPackComponentSlug,
+  assertPackId,
+  corePackId,
   PackNotInstalledError,
   packsIndexFormat,
   resolvePackText,
@@ -47,6 +42,20 @@ import {
   type ResolvedPackLocalAsset,
 } from "../../packs.js";
 import {
+  createCdnChannelSyncer,
+  defaultOfficialCdnOrigin,
+  normalizeCdnChannelUrl,
+} from "../cdn-channel.js";
+import {
+  copyPackComponentIntoProject,
+  packComponentBrowserEntryCandidates,
+  packComponentEntryCandidates,
+  resolveInsideDirectory,
+  resolvePackComponentEntry,
+  type CopyPackComponentIntoProjectRequest,
+  type CopyPackComponentIntoProjectResult,
+} from "./pack-component.js";
+import {
   readLocalPackDirectory,
   scanLocalPacksDirectory,
   type LocalInstalledPack,
@@ -68,12 +77,19 @@ import { extractZipSafely } from "./zip.js";
 
 export {
   compareSemver,
+  copyPackComponentIntoProject,
   extractZipSafely,
   isEngineVersionSatisfied,
   loadDefaultHypitPackManifest,
+  packComponentBrowserEntryCandidates,
+  packComponentEntryCandidates,
   parsePackManifest,
   parsePacksIndex,
+  resolveInsideDirectory,
+  resolvePackComponentEntry,
   sha256Hex,
+  type CopyPackComponentIntoProjectRequest,
+  type CopyPackComponentIntoProjectResult,
   type ParsePackOptions,
   type SeedCorePackPackage,
 };
@@ -104,9 +120,9 @@ export type OpenNodeApplicationPacksOptions = {
   readonly dataRoot: string;
   /** Disposable HTTP cache root for `packs/v1` index snapshots (defaults to `<dataRoot>/cache`). */
   readonly cacheRoot?: string;
-  /** Optional core packages seeded into `<dataRoot>/packs/hypit/` on first launch / App upgrade. */
+  /** Optional core packages seeded into `<dataRoot>/packs/hypit.core/` on first launch / App upgrade. */
   readonly corePackages?: readonly SeedCorePackPackage[];
-  /** Optional override for the seeded `hypit` core Pack manifest. */
+  /** Optional override for the seeded `hypit.core` Pack manifest. */
   readonly coreManifest?: PackManifest;
   /** Running Hypit engine semver (used to evaluate `minEngineVersion`). */
   readonly engineVersion?: string;
@@ -159,7 +175,7 @@ function defaultSlotsSummary(partial?: Partial<PackSlotsSummary>): PackSlotsSumm
 function sortProjectedPacks(packs: ProjectedPack[]): ProjectedPack[] {
   const rank = (pack: ProjectedPack): number => {
     if (pack.pinned) return 0;
-    if (pack.id === "hypit") return 1;
+    if (pack.id === corePackId) return 1;
     if (pack.id.startsWith("my.")) return 2;
     if (pack.state === "ready") return 3;
     return 4;
@@ -842,18 +858,18 @@ export function openNodeApplicationPacks(
     // Step 1: copy components into project with refresh deferred, then refresh environment once.
     const adoptedComponents: AdoptedPackComponentEntry[] = [];
     if (resolvedComponents.length > 0) {
-      if (typeof input.project.components?.adoptPackComponent !== "function") {
-        throw new Error("Project Component Service does not support Pack component adoption on this Host.");
+      if (input.project.components === undefined) {
+        throw new Error("Project Component Service is unavailable on this Host.");
       }
       let anyWritten = false;
       for (const item of resolvedComponents) {
-        const adopted = await input.project.components.adoptPackComponent({
+        const adopted = await copyPackComponentIntoProject({
+          projectRoot: input.project.boundary.root,
           packId: item.packId,
           slug: item.slug,
           sourcePath: item.sourcePath,
           ...(item.sharedDir === undefined ? {} : { sharedDir: item.sharedDir }),
           ...(input.overwrite === undefined ? {} : { overwrite: input.overwrite }),
-          refresh: false,
         });
         if (!adopted.reused) anyWritten = true;
         adoptedComponents.push({

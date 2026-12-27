@@ -5,10 +5,32 @@ import type {
   ProjectExecutionClient,
   ProjectExecutionDiscovery,
   ProjectHost,
-  ProjectWorkspaceMode,
 } from "@hypit/project";
+import type {
+  HostAccountMode,
+  HostHealthCapabilities,
+  SurfaceFocusTarget,
+} from "./bridge/index.js";
 
 export const applicationProtocolVersion = 1;
+export const defaultWorkspaceMode = "comments";
+export type ApplicationWorkspaceMode = string;
+
+export {
+  assertPackComponentSlug,
+  assertPackId,
+  assertRemotePackId,
+  corePackId,
+  isLocalOnlyPackId,
+  isValidPackComponentSlug,
+  isValidPackId,
+  isValidRemotePackId,
+  maxPackIdLength,
+  packComponentPackageName,
+  parsePackId,
+  parsePackPackageName,
+  reservedPackNamespaces,
+} from "./packs.js";
 
 export type ApplicationProjectId = string;
 export type ApplicationProjectLeaseHandle = string;
@@ -41,6 +63,7 @@ export type ApplicationAccountPendingLogin = {
 };
 
 export type ApplicationAccountProjection = {
+  readonly mode: HostAccountMode;
   readonly status: ApplicationAccountStatus;
   readonly origin: string;
   readonly profile?: ApplicationAccountProfile;
@@ -68,9 +91,11 @@ export type ApplicationAccountController = {
   close?(): void | Promise<void>;
 };
 
-export type ApplicationCapabilities = {
-  readonly deployment: "local" | "remote";
+export type ApplicationCapabilities = HostHealthCapabilities;
+export type ApplicationCapabilitiesInput = {
+  readonly deployment: HostHealthCapabilities["deployment"];
   readonly localFilesystem: boolean;
+  readonly managedHost?: boolean;
 };
 
 export type AgentModelPreferences = Readonly<Partial<Record<CapabilityProtocolId, string>>>;
@@ -125,11 +150,10 @@ export type PersistedApplicationProject = {
   readonly lastOpenedAt?: string;
 };
 
-/** A registry entry with the name read from its manifest, whether the boundary exists, whether it lives under defaultProjectsDir, and an optional cached cover version token. */
+/** A registry bookmark with the name read from its manifest, whether the boundary exists, and an optional cached cover version token. */
 export type ListedApplicationProject = PersistedApplicationProject & {
   readonly name: string;
   readonly exists: boolean;
-  readonly managed: boolean;
   readonly coverVersion?: string;
 };
 
@@ -153,68 +177,44 @@ export type SurfaceDescriptor = {
   readonly route: string;
   readonly parent?: string;
   readonly projectId?: ApplicationProjectId;
-  readonly mode?: ProjectWorkspaceMode;
+  readonly mode?: ApplicationWorkspaceMode;
   readonly product?: string;
   readonly document?: string;
   readonly presentation: SurfacePresentation;
 };
 
-export type SurfaceContextAnchors = {
-  readonly compositionId?: string;
-  readonly playhead?: unknown;
-  readonly itemIds?: readonly string[];
-  readonly nodeIds?: readonly string[];
-  readonly timeRange?: unknown;
-  readonly details?: Readonly<Record<string, unknown>>;
+export type SurfaceStateReport = {
+  readonly surfaceId: string;
+  readonly route: string;
+  readonly projectId?: ApplicationProjectId;
+  readonly mode?: ApplicationWorkspaceMode;
+  readonly focused?: boolean;
+  readonly focus?: SurfaceFocusTarget;
 };
 
 export type SurfaceContextObservation = {
   readonly surfaceId: string;
-  readonly session: ApplicationProductSessionHandle;
-  readonly projectId: ApplicationProjectId;
-  readonly product: string;
-  readonly document?: string;
-  readonly route?: string;
+  readonly route: string;
+  readonly projectId?: ApplicationProjectId;
+  readonly mode?: ApplicationWorkspaceMode;
   readonly focused: boolean;
   readonly updatedAt: string;
-  readonly anchors?: SurfaceContextAnchors;
+  readonly focus?: SurfaceFocusTarget;
 };
 
-export type AgentHandoffKind = "selection" | "feedback" | "template" | "diagnostic" | "custom";
-export type AgentHandoffStatus = "pending" | "claimed" | "dismissed";
-
-export type AgentHandoffAnchors = {
-  readonly document?: string;
-  readonly compositionId?: string;
-  readonly playhead?: unknown;
-  readonly itemIds?: readonly string[];
-  readonly nodeIds?: readonly string[];
-  readonly feedbackIds?: readonly string[];
-  readonly templateId?: string;
-  readonly diagnosticCode?: string;
-};
-
-export type AgentHandoffInput = {
+export type OpenNavigationInput = {
+  readonly root?: string;
   readonly projectId?: ApplicationProjectId;
-  readonly surfaceId?: string;
-  readonly route: string;
-  readonly kind: AgentHandoffKind;
-  readonly prompt?: string;
-  readonly anchors?: AgentHandoffAnchors;
+  readonly mode?: ApplicationWorkspaceMode;
+  readonly route?: string;
+  readonly focus?: SurfaceFocusTarget;
 };
 
-export type AgentHandoffEntry = {
-  readonly id: string;
-  readonly createdAt: string;
-  readonly status: AgentHandoffStatus;
-  readonly claimedBy?: string;
-  readonly claimedAt?: string;
-  readonly projectId?: ApplicationProjectId;
-  readonly surfaceId?: string;
+export type OpenNavigationResult = {
   readonly route: string;
-  readonly kind: AgentHandoffKind;
-  readonly prompt?: string;
-  readonly anchors: AgentHandoffAnchors;
+  readonly projectId?: ApplicationProjectId;
+  readonly mode?: ApplicationWorkspaceMode;
+  readonly focus?: SurfaceFocusTarget;
 };
 
 export type ApplicationEvent = (
@@ -222,14 +222,27 @@ export type ApplicationEvent = (
   | { readonly kind: "product.opened" | "product.closed"; readonly project: ApplicationProjectId; readonly session: ApplicationProductSessionHandle }
   | { readonly kind: "projects.changed"; readonly project?: ApplicationProjectId }
   | { readonly kind: "project.cover.changed"; readonly project: ApplicationProjectId }
-  | { readonly kind: "project.feedback.changed"; readonly project: ApplicationProjectId }
+  | {
+      readonly kind: "project.document.changed";
+      readonly project: ApplicationProjectId;
+      readonly owner: string;
+      readonly path: string;
+      readonly revision?: string;
+      readonly savedAt: string;
+    }
   | { readonly kind: "settings.changed" }
   | { readonly kind: "account.changed" }
   | { readonly kind: "execution.changed" }
   | { readonly kind: "packs.changed"; readonly packId?: string }
   | { readonly kind: "jobs.changed" }
-  | { readonly kind: "context.changed"; readonly surfaceId: string; readonly project: ApplicationProjectId }
-  | { readonly kind: "handoff.created" | "handoff.updated"; readonly handoff: string; readonly project?: ApplicationProjectId }
+  | { readonly kind: "context.changed"; readonly surfaceId: string; readonly project?: ApplicationProjectId }
+  | {
+      readonly kind: "surface.navigate";
+      readonly route: string;
+      readonly projectId?: ApplicationProjectId;
+      readonly mode?: ApplicationWorkspaceMode;
+      readonly focus?: SurfaceFocusTarget;
+    }
 ) & { readonly invalidated: readonly ["application"] };
 export type ApplicationEventListener = (event: ApplicationEvent) => void;
 
@@ -265,10 +278,6 @@ export type ApplicationStateStore = {
 };
 
 export type ApplicationProductSession = {
-  /** Work or drafts that retain this Session when its browser connection is idle. */
-  retainWhenDisconnected?(): boolean;
-  /** Optional live interaction anchors projected for passive Surface-to-Agent context pull. */
-  context?(): SurfaceContextAnchors | undefined | Promise<SurfaceContextAnchors | undefined>;
   close(): void | Promise<void>;
 };
 
@@ -283,6 +292,7 @@ export type ApplicationProductLaunchParameter = {
 export type ApplicationProductProvider = {
   readonly product: string;
   readonly routeSegment?: string;
+  readonly defaultMode?: ApplicationWorkspaceMode;
   readonly title: string;
   readonly launchParameters?: readonly ApplicationProductLaunchParameter[];
   open(project: ProjectHost, input: unknown): ApplicationProductSession | Promise<ApplicationProductSession>;

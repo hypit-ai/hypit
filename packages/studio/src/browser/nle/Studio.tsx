@@ -1,3 +1,4 @@
+import type { SurfaceFocusTarget } from "@hypit/application/bridge";
 import { defaultNleAudioBusId } from "@hypit/nle";
 import type {
   NleStudioMediaEntry,
@@ -10,8 +11,10 @@ import type { PictureNodeOverride } from "@hypit/picture-program";
 import { exactTemporalZero, subtractExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { publishSurfaceState } from "../api.js";
 import { getActiveLocale, subscribeActiveLocale } from "../shared/i18n.js";
 import { Notice } from "../shared/Notice.js";
+import { copyRenderDiagnosticsSnapshot } from "../shared/render-diagnostics.js";
 import {
   packAssetMediaUrl,
   packCardKey,
@@ -82,6 +85,8 @@ export type StudioProps = {
   readonly previewTransport?: import("../api.js").ApplicationPreviewTransport;
   readonly onSetPreviewTransport?: (transport: import("../api.js").ApplicationPreviewTransport) => void;
   readonly active?: boolean;
+  readonly windowFocused?: boolean;
+  readonly pendingFocus?: { readonly token: number; readonly focus: SurfaceFocusTarget };
 };
 
 function isInActiveProgramme(at: number, playbackEnd: number, editEnd: number): boolean {
@@ -163,6 +168,8 @@ export function Studio({
   previewTransport = "realtime",
   onSetPreviewTransport,
   active = true,
+  windowFocused = true,
+  pendingFocus,
 }: StudioProps = {}) {
   const client = useNleClient();
   const t = useNleT();
@@ -174,6 +181,23 @@ export function Studio({
   // Shared session ref, failure banner, playhead clock, and transport state
   const sessionRef = useRef<NleStudioOpenProjection | undefined>(undefined);
   const [failure, setFailure] = useState<string>();
+  const [softwareGpuDismissed, setSoftwareGpuDismissed] = useState(false);
+  const [diagnosticsCopyState, setDiagnosticsCopyState] = useState<"idle" | "copying" | "copied" | "failed">("idle");
+  const diagnosticsCopyTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => {
+    if (diagnosticsCopyTimerRef.current !== undefined) window.clearTimeout(diagnosticsCopyTimerRef.current);
+  }, []);
+  const handleCopyRenderDiagnostics = useCallback(async () => {
+    if (diagnosticsCopyState === "copying") return;
+    setDiagnosticsCopyState("copying");
+    const result = await copyRenderDiagnosticsSnapshot();
+    setDiagnosticsCopyState(result.ok ? "copied" : "failed");
+    if (diagnosticsCopyTimerRef.current !== undefined) window.clearTimeout(diagnosticsCopyTimerRef.current);
+    diagnosticsCopyTimerRef.current = window.setTimeout(() => {
+      diagnosticsCopyTimerRef.current = undefined;
+      setDiagnosticsCopyState("idle");
+    }, 2_200);
+  }, [diagnosticsCopyState]);
   const [frame, updateFrame] = useState(0);
   const [frameGrid, setFrameGrid] = useState(() => {
     try { return localStorage.getItem("hypit:nle:frame-grid") !== "false"; } catch { return true; }
@@ -602,6 +626,96 @@ export function Studio({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [singleColumn, drawerSide]);
 
+  // Publish live SurfaceRegistry viewport context (composition, throttled playhead, selection/comment).
+  const surfaceProjectId = projectId ?? client.projectId;
+  const surfaceFps = editRate !== undefined && editRate.denominator > 0 ? editRate.numerator / editRate.denominator : 0;
+  const surfaceSelectedIds = useMemo<readonly string[]>(() => {
+    if (reviewing) return review.activeSelectedId === undefined ? [] : [review.activeSelectedId];
+    if (inspectorCtrl.selection.length > 0) return inspectorCtrl.selection;
+    if (inspectorCtrl.selectedTrack !== undefined) return [inspectorCtrl.selectedTrack];
+    return [];
+  }, [reviewing, review.activeSelectedId, inspectorCtrl.selection, inspectorCtrl.selectedTrack]);
+
+  const publishNleSurfaceRef = useRef<() => void>(() => {});
+  publishNleSurfaceRef.current = () => {
+    if (!active) return;
+    const currentComp = sessionRef.current?.timeline.scene.composition;
+    const atSeconds = surfaceFps > 0 ? Math.round((playheadClock.read() / surfaceFps) * 1000) / 1000 : undefined;
+    const focus: SurfaceFocusTarget = {
+      ...(currentComp === undefined ? {} : { scope: currentComp }),
+      ...(atSeconds === undefined ? {} : { at: Math.max(0, atSeconds) }),
+      ...(surfaceSelectedIds.length > 0 ? { ids: surfaceSelectedIds } : {}),
+    };
+    publishSurfaceState({
+      route: `/projects/${encodeURIComponent(surfaceProjectId)}/${mode}`,
+      projectId: surfaceProjectId,
+      mode,
+      focused: windowFocused,
+      ...(Object.keys(focus).length > 0 ? { focus } : {}),
+    });
+  };
+
+  useEffect(() => {
+    publishNleSurfaceRef.current();
+  }, [active, windowFocused, surfaceProjectId, mode, composition, surfaceFps, surfaceSelectedIds]);
+
+  useEffect(() => {
+    if (!active) return;
+    let timer: number | undefined;
+    const unsubscribe = playheadClock.subscribe(() => {
+      if (timer !== undefined) return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        publishNleSurfaceRef.current();
+      }, 200);
+    });
+    return () => {
+      unsubscribe();
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [active, playheadClock]);
+
+  // Apply incoming `shell.navigate` focus anchors (composition switch -> seek -> select item/comment).
+  const handledFocusTokenRef = useRef(0);
+  const switchingFocusCompRef = useRef<number>(0);
+  useEffect(() => {
+    if (!active || pendingFocus === undefined || session === undefined || timelineIndex === undefined) return;
+    if (pendingFocus.token === handledFocusTokenRef.current) return;
+    const { focus } = pendingFocus;
+    const currentScene = session.timeline.scene;
+    if (focus.scope !== undefined && focus.scope !== currentScene.composition) {
+      const targetComp = session.timeline.compositions.find(comp => comp.id === focus.scope);
+      if (targetComp !== undefined) {
+        if (switchingFocusCompRef.current !== pendingFocus.token) {
+          switchingFocusCompRef.current = pendingFocus.token;
+          void sync.navigate({
+            composition: currentScene.composition,
+            expectedRevision: session.status.revision,
+            kind: "composition.select",
+            target: targetComp.id,
+          });
+        }
+        return;
+      }
+    }
+    handledFocusTokenRef.current = pendingFocus.token;
+    const fpsNow = currentScene.editRate.denominator > 0
+      ? currentScene.editRate.numerator / currentScene.editRate.denominator
+      : 0;
+    if (focus.at !== undefined && fpsNow > 0) {
+      seekProgramme(focus.at * fpsNow, true, "commit");
+    }
+    if (focus.ids !== undefined && focus.ids.length > 0) {
+      if (reviewing) {
+        const matchedComment = review.indexedComments.find(entry => focus.ids!.includes(entry.comment.id));
+        if (matchedComment !== undefined) review.selectComment(matchedComment);
+      } else {
+        const validItems = focus.ids.filter(id => timelineIndex.items.has(id));
+        if (validItems.length > 0) sync.select(validItems);
+      }
+    }
+  }, [active, pendingFocus, session, timelineIndex, reviewing, review.indexedComments, review.selectComment, seekProgramme, sync]);
+
   if (session === undefined || timelineIndex === undefined) {
     shortcutsRef.current = undefined;
     return <div className="nle-editor nle-loading">{failure ?? t("studio.opening")}</div>;
@@ -929,6 +1043,40 @@ export function Studio({
                         />
                       ))}
                     </div>
+                    {programme.hibernated && programme.deviceStatus === undefined && programme.failure === undefined && (
+                      <div className="studio-hibernated-banner" role="status">
+                        <span className="studio-software-gpu-text">{t("studio.previewHibernated")}</span>
+                      </div>
+                    )}
+                    {layout.softwareGpu && !softwareGpuDismissed && !programme.hibernated && programme.deviceStatus === undefined && programme.failure === undefined && (
+                      <div
+                        className="studio-software-gpu-banner"
+                        role="status"
+                        title={t("studio.softwareGpuGuidance")}
+                      >
+                        <span className="studio-software-gpu-text">{t("studio.softwareGpuNotice")}</span>
+                        <button
+                          type="button"
+                          className="studio-software-gpu-action"
+                          disabled={diagnosticsCopyState === "copying"}
+                          onClick={() => void handleCopyRenderDiagnostics()}
+                        >
+                          {diagnosticsCopyState === "copied"
+                            ? t("studio.diagnosticsCopied")
+                            : diagnosticsCopyState === "failed"
+                              ? t("studio.diagnosticsCopyFailed")
+                              : t("studio.copyRenderDiagnostics")}
+                        </button>
+                        <button
+                          type="button"
+                          className="studio-software-gpu-dismiss"
+                          aria-label={t("studio.dismissNotice")}
+                          onClick={() => setSoftwareGpuDismissed(true)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    )}
                     {(programme.deviceStatus !== undefined || programme.failure !== undefined) && (
                       <div
                         className="studio-preview-device-overlay"
@@ -941,10 +1089,27 @@ export function Studio({
                           </span>
                         )}
                         <p>{programme.deviceStatus?.message ?? programme.failure}</p>
+                        {programme.deviceStatus?.guidance !== undefined && (
+                          <p className="studio-preview-device-guidance">{programme.deviceStatus.guidance}</p>
+                        )}
                         {(programme.deviceStatus?.state ?? "failed") === "failed" && (
-                          <button type="button" className="button" onClick={programme.recoverPreview}>
-                            {t("studio.reloadPreview")}
-                          </button>
+                          <div className="studio-preview-overlay-actions">
+                            <button type="button" className="button" onClick={programme.recoverPreview}>
+                              {t("studio.reloadPreview")}
+                            </button>
+                            <button
+                              type="button"
+                              className="button studio-preview-diag-btn"
+                              disabled={diagnosticsCopyState === "copying"}
+                              onClick={() => void handleCopyRenderDiagnostics()}
+                            >
+                              {diagnosticsCopyState === "copied"
+                                ? t("studio.diagnosticsCopied")
+                                : diagnosticsCopyState === "failed"
+                                  ? t("studio.diagnosticsCopyFailed")
+                                  : t("studio.copyRenderDiagnostics")}
+                            </button>
+                          </div>
                         )}
                       </div>
                     )}
@@ -1000,6 +1165,7 @@ export function Studio({
                       key={scene.composition}
                       playheadClock={playheadClock}
                       review={review.comments}
+                      projectId={surfaceProjectId}
                       projectName={projectName}
                       document={session.project.document}
                       composition={scene.composition}

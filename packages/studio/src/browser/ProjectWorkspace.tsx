@@ -1,11 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
+import type { SurfaceFocusTarget } from "@hypit/application/bridge";
 import {
   ApplicationApiError,
   attachProductSession,
-  focusProductSession,
   getTabSurfaceId,
   launchAccountLoginInNewTab,
+  publishSurfaceState,
   type ApplicationAccountProjection,
   type ApplicationPreviewQuality,
   type ApplicationPreviewTransport,
@@ -13,7 +14,9 @@ import {
   type ApplicationTheme,
   type WorkspaceMode,
 } from "./api.js";
+import type { PendingSurfaceFocus } from "./App.js";
 import { useI18n } from "./shared/i18n.js";
+import { useSurfaceBridge } from "./surface-bridge.js";
 import { Topbar } from "./Topbar.js";
 
 const LazyCanvasWorkspace = lazy(() => import("./canvas/CanvasWorkspace.js"));
@@ -23,6 +26,8 @@ export type ProjectWorkspaceProps = {
   readonly app: ApplicationProjection;
   readonly projectId: string;
   readonly mode: WorkspaceMode;
+  readonly windowFocused: boolean;
+  readonly pendingFocus?: PendingSurfaceFocus;
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => void | Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
@@ -49,6 +54,8 @@ function KeepAliveWorkspaceStage({
   projectId,
   surfaceId,
   mode,
+  windowFocused,
+  pendingFocus,
   locale,
   account,
   localFilesystem,
@@ -64,6 +71,8 @@ function KeepAliveWorkspaceStage({
   readonly projectId: string;
   readonly surfaceId: string;
   readonly mode: WorkspaceMode;
+  readonly windowFocused: boolean;
+  readonly pendingFocus?: { readonly token: number; readonly focus: SurfaceFocusTarget };
   readonly locale: string;
   readonly account: ApplicationAccountProjection;
   readonly localFilesystem: boolean;
@@ -167,9 +176,14 @@ function KeepAliveWorkspaceStage({
     : (nleSlot.projectId === projectId ? nleSlot.handle : undefined);
 
   useEffect(() => {
-    if (activeHandle === undefined) return;
-    void focusProductSession(activeHandle).catch(() => undefined);
-  }, [activeHandle, activeProduct]);
+    if (activeHandle !== undefined) return;
+    publishSurfaceState({
+      route: `/projects/${encodeURIComponent(projectId)}/${mode}`,
+      projectId,
+      mode,
+      focused: windowFocused,
+    });
+  }, [activeHandle, projectId, mode, windowFocused]);
 
   const renderSlot = (product: "canvas" | "nle", slot: SessionSlot, isActive: boolean) => {
     if (slot.projectId !== projectId) {
@@ -210,6 +224,8 @@ function KeepAliveWorkspaceStage({
             locale={locale}
             manageDocumentTitle={false}
             active={isActive}
+            windowFocused={windowFocused}
+            {...(isActive && pendingFocus !== undefined ? { pendingFocus } : {})}
             account={account}
             onSignIn={onSignIn}
           />
@@ -232,6 +248,8 @@ function KeepAliveWorkspaceStage({
             onSessionExpired={reconnectNle}
             locale={locale}
             active={isActive}
+            windowFocused={windowFocused}
+            {...(isActive && pendingFocus !== undefined ? { pendingFocus } : {})}
           />
         )}
       </Suspense>
@@ -266,6 +284,7 @@ function KeepAliveWorkspaceStage({
 
 export function ProjectWorkspace(props: ProjectWorkspaceProps) {
   const { locale, t } = useI18n();
+  const bridge = useSurfaceBridge();
   const project = props.app.projects.find((item) => item.id === props.projectId);
   const [displayName, setDisplayName] = useState(project?.name ?? props.projectId);
   const [verifiedMissingId, setVerifiedMissingId] = useState<string>();
@@ -302,6 +321,10 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
   }, [props.mode, props.projectId, props.onNavigate]);
 
   const handleSignIn = useCallback(() => {
+    if (props.app.account.mode === "managed") {
+      bridge.requestAccountAction("signIn");
+      return;
+    }
     void launchAccountLoginInNewTab()
       .then(() => {
         props.onRefresh();
@@ -309,7 +332,17 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       .catch(() => {
         props.onNavigate("/settings");
       });
-  }, [props.onRefresh, props.onNavigate]);
+  }, [bridge, props.app.account.mode, props.onRefresh, props.onNavigate]);
+
+  useEffect(() => {
+    if (project !== undefined) return;
+    publishSurfaceState({
+      route: `/projects/${encodeURIComponent(props.projectId)}/${props.mode}`,
+      projectId: props.projectId,
+      mode: props.mode,
+      focused: props.windowFocused,
+    });
+  }, [project, props.projectId, props.mode, props.windowFocused]);
 
   if (!project) {
     const confirmedMissing = verifiedMissingId === props.projectId;
@@ -373,6 +406,8 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
           projectId={props.projectId}
           surfaceId={surfaceId}
           mode={props.mode}
+          windowFocused={props.windowFocused}
+          {...(props.pendingFocus === undefined ? {} : { pendingFocus: props.pendingFocus })}
           locale={locale}
           account={props.app.account}
           localFilesystem={props.app.capabilities.localFilesystem}

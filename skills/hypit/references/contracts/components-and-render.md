@@ -9,22 +9,22 @@ is ordinary video production. `ProjectComponentService` discovers, bundles (via 
 ## 1. Reuse Core & Installed Packs First
 
 Before writing custom code, inspect what is already available. Under Hypit's copy-into-project rule,
-even components from the pre-seeded `hypit` core Pack must be adopted into a fresh project
-(`hypit pack adopt hypit --component audio-fine` or `hypit pack adopt hypit --component color-fine --asset luts/warm.cube`) before
+even components from the pre-seeded `hypit.core` Pack must be adopted into a fresh project
+(`hypit pack adopt hypit.core --component audio-fine` or `hypit pack adopt hypit.core --component color-fine --asset luts/warm.cube`) before
 materializing their offerings via `hypit nle place` / `hypit nle effects`:
 
-- **Pre-seeded `hypit` core Pack (`@hypit/*`)**:
-  - `@hypit/text-fine` — flow/point/path text (`fine`, `timeline: "text"`) and timed highlighted captions
+- **Pre-seeded `hypit.core` Pack (`@hypit.core/*`)**:
+  - `@hypit.core/text-fine` — flow/point/path text (`fine`, `timeline: "text"`) and timed highlighted captions
     (`caption`, `timeline: "text"`, static GPU sprite atlas + shared `<parameter-record>` style)
-  - `@hypit/picture-elements` — Hypit Logo sticker and parametric shapes (`timeline: "stamp"`, `path` morphing,
+  - `@hypit.core/picture-elements` — Hypit Logo sticker and parametric shapes (`timeline: "stamp"`, `path` morphing,
     `Trim Paths`, `Repeater`)
-  - `@hypit/color-fine` — 8-section GPU color grading (`grade`, `process` with `scopes: ["item", "adjust"]`) with `p.asset`
+  - `@hypit.core/color-fine` — 8-section GPU color grading (`grade`, `process` with `scopes: ["item", "adjust"]`) with `p.asset`
     `.cube` LUT slot
-  - `@hypit/motion-fine` — spatial styles (`rounding`, `border`, `shadow`, vector `mask`,
+  - `@hypit.core/motion-fine` — spatial styles (`rounding`, `border`, `shadow`, vector `mask`,
     `media-matte` via `p.picture()`), edge-driven enter/exit animations (`wipe`,
     `perspective-flight`, etc.), Picture `process` effects supporting `scopes: ["item", "adjust"]` (`blur`, `chromatic`, `pixelate`, `echo`), and
     Picture `transition` operators
-  - `@hypit/audio-fine` — audio DSP (`audio-gain`, `audio-highpass`/`lowpass`/`telephone`,
+  - `@hypit.core/audio-fine` — audio DSP (`audio-gain`, `audio-highpass`/`lowpass`/`telephone`,
     `audio-eq-*`, `audio-compressor-*`, `audio-limiter-*`, `audio-deesser-*`, `audio-reverb-*`,
     `audio-delay-*`, `audio-pitch-*`, `audio-denoise-*`, `audio-loudness-*`, bus sidechain
     `audio-duck`)
@@ -57,7 +57,7 @@ Import from `@hypit/sdk` (bridged automatically by `ProjectComponentService`):
     `p.time` (`unit: "frames"`, `positive`), `p.timeRange`
   - Composites: `p.vec2` (`prefixes`, `animatable`), `p.path` (cubic Bezier, `animatable`)
   - Assets, Pictures & Fonts:
-    - `p.asset({ label, kinds?, required?, defaultAsset? })` (`kinds`: `"video" | "image" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data"`) — wires SVML `<asset-input>` and resolves in `render({ assets })` as a typed `SdkBoundAsset` (`asMediaInput`, `asDependency(id?)`, `readBytes()`, `readText()`, `readJson()`, `asLut(amount?)`, `asFont(options?)`). When `defaultAsset` is declared (e.g. `"assets/palette.json"` inside a Pack), `packs.adopt` automatically closes the companion asset and `component.materialize` binds its adopted project path automatically.
+    - `p.asset({ label, kinds?, required?, defaultAsset? })` (`kinds`: `"video" | "image" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data"`) — wires SVML `<asset-input>` and resolves in `render({ assets })` as a typed `SdkBoundAsset` (`asMediaInput`, `asDependency(id?)`, `readBytes()`, `readText()`, `readJson()`, `asLut(amount?)`, `asFont(options?)`). When `defaultAsset` is declared (e.g. `"palette.json"`, referencing `assets/palette.json` inside a Pack), `packs.adopt` automatically closes the companion asset and `component.materialize` binds its adopted project path automatically.
     - `p.picture({ label, required?, defaultFit?, space?: "frame" | "source" })` — declares a named
       live timeline Picture input port (SVML `<picture-input>`), readable via `render({ pictures })`
       as `{ bound, defaultFit, space, sourceSize? }`. Not allowed on audio processes; port names

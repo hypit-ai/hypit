@@ -1,7 +1,9 @@
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
+import { parseAllowedOrigins } from "@hypit/application/bridge";
 import type { NodeApplicationHomeAdapter } from "@hypit/application/node";
+import { parseLocalePreference } from "@hypit/project";
 
 export const defaultStudioDiscoverUrl = "https://cdn.hypit.ai/discover/";
 export const defaultStudioPackOrigin = "https://cdn.hypit.ai";
@@ -15,6 +17,8 @@ export type StudioAppNodeAdapterOptions = {
   readonly packOrigins?: () => readonly (string | undefined)[];
   /** Optional resolver returning the persisted application theme so `index.html` paints the right theme on byte 0. */
   readonly theme?: () => "light" | "dark" | "system" | undefined;
+  /** Optional whitespace-separated allowed host origins for CSP `frame-ancestors` and `<meta name="hypit-host-origins">` (defaults to `HYPIT_FRAME_ANCESTORS`). */
+  readonly frameAncestors?: string;
 };
 
 function parseHttpUrl(raw: string | undefined): URL | undefined {
@@ -66,9 +70,14 @@ function resolvePackOrigins(configured?: () => readonly (string | undefined)[]):
   return [...origins];
 }
 
-function buildStudioCsp(discoverOrigin?: string, packOrigins: readonly string[] = [defaultStudioPackOrigin]): string {
+function buildStudioCsp(
+  discoverOrigin?: string,
+  packOrigins: readonly string[] = [defaultStudioPackOrigin],
+  frameAncestors: readonly string[] = [],
+): string {
   const frameSrc = discoverOrigin === undefined ? "'self'" : `'self' ${discoverOrigin}`;
   const mediaRemote = packOrigins.length > 0 ? ` ${packOrigins.join(" ")}` : "";
+  const ancestors = frameAncestors.length > 0 ? `'self' ${frameAncestors.join(" ")}` : "'self'";
   return [
     "default-src 'self'",
     `img-src 'self' blob: data:${mediaRemote}`,
@@ -80,7 +89,7 @@ function buildStudioCsp(discoverOrigin?: string, packOrigins: readonly string[] 
     `frame-src ${frameSrc}`,
     "object-src 'none'",
     "base-uri 'none'",
-    "frame-ancestors 'self'",
+    `frame-ancestors ${ancestors}`,
   ].join("; ");
 }
 
@@ -124,15 +133,31 @@ export function createStudioAppNodeAdapter(options: StudioAppNodeAdapterOptions 
       if (file === "index.html") {
         const discoverUrl = resolveDiscoverUrl(url, options.discoverUrl);
         const packOrigins = resolvePackOrigins(options.packOrigins);
+        const frameAncestors = parseAllowedOrigins(options.frameAncestors ?? process.env.HYPIT_FRAME_ANCESTORS);
         const rawHtml = await readFile(assetUrl, "utf8");
-        const configuredTheme = options.theme?.();
-        const themedHtml = (configuredTheme === "dark" || configuredTheme === "light")
-          ? rawHtml.replace("<html>", `<html data-theme="${configuredTheme}">`)
+        const queryTheme = url.searchParams.get("theme")?.trim();
+        const resolvedTheme = queryTheme === "dark" || queryTheme === "light"
+          ? queryTheme
+          : options.theme?.();
+        const queryLocaleRaw = url.searchParams.get("locale")?.trim();
+        const transientLocale = queryLocaleRaw !== undefined && queryLocaleRaw.length > 0
+          ? parseLocalePreference(queryLocaleRaw)
+          : undefined;
+        const themedHtml = (resolvedTheme === "dark" || resolvedTheme === "light")
+          ? rawHtml.replace("<html>", `<html data-theme="${resolvedTheme}">`)
           : rawHtml;
-        const metaTag = `    <meta name="hypit-discover-url" content="${escapeHtmlAttr(discoverUrl.toString())}" />\n`;
+        const metaTags = [
+          `    <meta name="hypit-discover-url" content="${escapeHtmlAttr(discoverUrl.toString())}" />\n`,
+          ...(frameAncestors.length > 0
+            ? [`    <meta name="hypit-host-origins" content="${escapeHtmlAttr(frameAncestors.join(" "))}" />\n`]
+            : []),
+          ...(transientLocale !== undefined
+            ? [`    <meta name="hypit-initial-locale" content="${escapeHtmlAttr(transientLocale)}" />\n`]
+            : []),
+        ].join("");
         const html = themedHtml.includes("</head>")
-          ? themedHtml.replace("</head>", `${metaTag}  </head>`)
-          : `${metaTag}${themedHtml}`;
+          ? themedHtml.replace("</head>", `${metaTags}  </head>`)
+          : `${metaTags}${themedHtml}`;
         const body = Buffer.from(html, "utf8");
         response.writeHead(200, {
           "content-type": mediaTypeFor(file),
@@ -140,7 +165,7 @@ export function createStudioAppNodeAdapter(options: StudioAppNodeAdapterOptions 
           "cache-control": "no-store",
           "referrer-policy": "no-referrer",
           "x-content-type-options": "nosniff",
-          "content-security-policy": buildStudioCsp(discoverUrl.origin, packOrigins),
+          "content-security-policy": buildStudioCsp(discoverUrl.origin, packOrigins, frameAncestors),
         });
         if (request.method === "HEAD") {
           response.end();

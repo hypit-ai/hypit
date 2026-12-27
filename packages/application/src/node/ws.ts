@@ -1,6 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
+import { isSemanticRoute, parseSurfaceFocusTarget } from "../bridge/index.js";
 import type { ApplicationHost } from "../host.js";
 
 const wsMagicGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -272,13 +273,37 @@ export function upgradeApplicationWebSocket(options: {
   });
   if (connection === undefined) return false;
 
+  const connectionId = randomUUID();
   const unsubscribe = application.subscribe((event) => {
     connection.send({ type: "change", generation: application.generation(), event });
   });
-  connection.onClose(unsubscribe);
+  connection.onClose(() => {
+    unsubscribe();
+    application.removeSurfacesForConnection(connectionId);
+  });
   connection.onMessage((parsed) => {
-    if (parsed !== null && typeof parsed === "object" && (parsed as { type?: unknown }).type === "ping") {
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return;
+    const message = parsed as Record<string, unknown>;
+    if (message.type === "ping") {
       connection.send({ type: "pong", generation: application.generation() });
+      return;
+    }
+    if (message.type === "surface.state") {
+      if (typeof message.surfaceId !== "string" || !isSemanticRoute(message.route)) return;
+      const focus = message.focus === undefined ? undefined : parseSurfaceFocusTarget(message.focus);
+      if (message.focus !== undefined && focus === undefined) return;
+      try {
+        application.reportSurface(connectionId, {
+          surfaceId: message.surfaceId,
+          route: message.route,
+          ...(typeof message.projectId === "string" && message.projectId.trim().length > 0 ? { projectId: message.projectId.trim() } : {}),
+          ...(typeof message.mode === "string" && message.mode.trim().length > 0 ? { mode: message.mode.trim() } : {}),
+          ...(typeof message.focused === "boolean" ? { focused: message.focused } : {}),
+          ...(focus === undefined ? {} : { focus }),
+        });
+      } catch {
+        // Ignore invalid surface state reports from client frames.
+      }
     }
   });
 

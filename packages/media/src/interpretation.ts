@@ -144,6 +144,7 @@ export function interpretMedia(input: {
       sourceDomain,
       map: memberMap(domain, authorityStart, sourceDomain, presentationStart),
       ...(signalPicture.averageFrameRate === undefined ? {} : { averageFrameRate: structuredClone(signalPicture.averageFrameRate) }),
+      ...(signalPicture.maxGopFrames === undefined ? {} : { maxGopFrames: signalPicture.maxGopFrames }),
       interpretation: {
         codedWidth: signalPicture.width,
         codedHeight: signalPicture.height,

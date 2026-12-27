@@ -28,15 +28,19 @@ function resumeControlTransitions(root: HTMLElement): void {
  */
 export function applyStudioTheme(
   value: ResolvedStudioTheme,
-  options: { readonly animate: boolean } = { animate: true },
+  options: { readonly animate: boolean; readonly durationMs?: number } = { animate: true },
 ): void {
   const root = document.documentElement;
   const current = root.dataset.theme;
   if (current === value && themeAnimation === undefined) return;
 
+  const durationMs = options.durationMs !== undefined && Number.isFinite(options.durationMs)
+    ? Math.max(0, options.durationMs)
+    : STUDIO_THEME_TRANSITION_MS;
   const reduced = typeof matchMedia === "function"
     && matchMedia("(prefers-reduced-motion: reduce)").matches;
   const smooth = options.animate
+    && durationMs > 0
     && !reduced
     && document.visibilityState === "visible"
     && typeof CSS !== "undefined"
@@ -57,7 +61,7 @@ export function applyStudioTheme(
   if (from && from !== to) {
     const animation = root.animate(
       [{ [themeWeight]: from }, { [themeWeight]: to }],
-      { duration: STUDIO_THEME_TRANSITION_MS, easing: STUDIO_THEME_TRANSITION_EASING, fill: "both" },
+      { duration: durationMs, easing: STUDIO_THEME_TRANSITION_EASING, fill: "both" },
     );
     themeAnimation = animation;
     void animation.finished.then(

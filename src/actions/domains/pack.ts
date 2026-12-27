@@ -13,7 +13,7 @@ import {
 } from "@hypit/application";
 import { HypitError } from "@hypit/project";
 import { LocalHostError, type LocalHostClient } from "../../cli/client.js";
-import { resolveRegisteredProject } from "../nle-helpers.js";
+import { withProjectLease } from "../nle-helpers.js";
 import { s } from "../schema.js";
 import {
   defineAction,
@@ -74,7 +74,7 @@ export const packActions: readonly ActionDefinition[] = [
     mcpName: "pack_list",
     title: "List Local and Remote Packs",
     description:
-      "List installed local Packs (<HYPIT_DATA_ROOT>/packs/, including core `hypit`, personal `my.*`, and linked Packs) merged with the remote cdn.hypit.ai/packs/v1 catalog.",
+      "List installed local Packs (<HYPIT_DATA_ROOT>/packs/, including pre-seeded `hypit.core`, personal `my.*`, and linked Packs) merged with the remote cdn.hypit.ai/packs/v1 catalog.",
     domain: "pack",
     tier: "core",
     annotations: READ_OPEN,
@@ -151,7 +151,7 @@ export const packActions: readonly ActionDefinition[] = [
     annotations: READ_OPEN,
     cli: { group: "pack", action: "inspect", positional: "packId" },
     inputSchema: s.object({
-      packId: s.id("Pack ID (e.g. hypit, hypit.mrbeast-style, my.vault)."),
+      packId: s.id("Pack ID (e.g. hypit.core, hypit.mrbeast-style, my.vault)."),
       refresh: s.boolean("Force refresh of the remote packs/v1 catalog."),
     }, { required: ["packId"] }),
     async execute(ctx, input) {
@@ -319,7 +319,7 @@ export const packActions: readonly ActionDefinition[] = [
     annotations: WRITE_OPEN_IDEMPOTENT,
     cli: { group: "pack", action: "adopt", positional: "packId" },
     inputSchema: s.object({
-      packId: s.id("Source Pack ID when using component or asset shorthand (e.g. hypit, my.vault)."),
+      packId: s.id("Source Pack ID when using component or asset shorthand (e.g. hypit.core, my.vault)."),
       project: s.string({ minLength: 1, description: "Target project directory path (defaults to nearest ancestor project)." }),
       component: s.string({ minLength: 1, description: "Component slug to adopt from packId (e.g. text-fine, challenge-kit)." }),
       asset: s.string({ minLength: 1, description: "Pack-relative asset path under assets/ to adopt from packId (e.g. sfx/whoosh.wav)." }),
@@ -381,52 +381,54 @@ export const packActions: readonly ActionDefinition[] = [
         );
       }
 
-      const project = await resolveRegisteredProject(
+      return await withProjectLease(
         host,
         typeof input.project === "string" ? input.project : undefined,
         ctx.signal,
+        async (project) => {
+          const body = {
+            projectId: project.id,
+            items,
+            ...(input.overwrite === true ? { overwrite: true } : {}),
+          };
+          const claimCode = typeof input.claimCode === "string" && input.claimCode.trim().length > 0
+            ? input.claimCode.trim()
+            : undefined;
+
+          let adopted: AdoptPackItemsResult;
+          try {
+            adopted = await host.request<AdoptPackItemsResult>("/api/packs/adopt", {
+              method: "POST",
+              body,
+              signal: ctx.signal,
+            });
+          } catch (error) {
+            const missing = input.install === true ? extractMissingPackIds(error) : undefined;
+            if (missing === undefined) throw error;
+            await installMissingPacks(host, missing, claimCode, ctx.signal);
+            adopted = await host.request<AdoptPackItemsResult>("/api/packs/adopt", {
+              method: "POST",
+              body,
+              signal: ctx.signal,
+            });
+          }
+
+          const lines = [
+            ...adopted.components.map(comp =>
+              `Adopted component ${comp.package} -> ${comp.adoptedPath}${comp.reused ? " (reused)" : ""}`,
+            ),
+            ...adopted.assets.map(item =>
+              `Adopted asset ${item.packId}/${item.relPath} -> ${item.adoptedPath}`
+              + `${item.companionOf ? ` (default companion of ${item.companionOf})` : ""}`
+              + `${item.reused ? " (reused)" : ""}`,
+            ),
+          ];
+          return {
+            value: adopted,
+            text: lines.join("\n"),
+          };
+        },
       );
-      const body = {
-        projectId: project.id,
-        items,
-        ...(input.overwrite === true ? { overwrite: true } : {}),
-      };
-      const claimCode = typeof input.claimCode === "string" && input.claimCode.trim().length > 0
-        ? input.claimCode.trim()
-        : undefined;
-
-      let adopted: AdoptPackItemsResult;
-      try {
-        adopted = await host.request<AdoptPackItemsResult>("/api/packs/adopt", {
-          method: "POST",
-          body,
-          signal: ctx.signal,
-        });
-      } catch (error) {
-        const missing = input.install === true ? extractMissingPackIds(error) : undefined;
-        if (missing === undefined) throw error;
-        await installMissingPacks(host, missing, claimCode, ctx.signal);
-        adopted = await host.request<AdoptPackItemsResult>("/api/packs/adopt", {
-          method: "POST",
-          body,
-          signal: ctx.signal,
-        });
-      }
-
-      const lines = [
-        ...adopted.components.map(comp =>
-          `Adopted component ${comp.package} -> ${comp.adoptedPath}${comp.reused ? " (reused)" : ""}`,
-        ),
-        ...adopted.assets.map(item =>
-          `Adopted asset ${item.packId}/${item.relPath} -> ${item.adoptedPath}`
-          + `${item.companionOf ? ` (default companion of ${item.companionOf})` : ""}`
-          + `${item.reused ? " (reused)" : ""}`,
-        ),
-      ];
-      return {
-        value: adopted,
-        text: lines.join("\n"),
-      };
     },
   }),
 

@@ -436,6 +436,7 @@ export async function createGpuContext(
     || /swiftshader|llvmpipe|softpipe|basic render|warp|cpu/i.test(desc),
   );
   const vendor = adapterInfo.vendor || "";
+  const architecture = adapterInfo.architecture || "";
   const renderer = adapterInfo.description || adapterInfo.device || adapterInfo.architecture || adapterInfo.vendor || "WebGPU";
 
   const desiredLimits: Record<string, number> = {};
@@ -2409,8 +2410,10 @@ export async function createGpuContext(
       return {
         backend: "webgpu",
         vendor,
+        architecture,
         renderer,
         hardwareAccelerated: !isFallback,
+        isFallbackAdapter: isFallback,
         brokenCanvasSwapchain,
         brokenCopyExternalImage,
       };

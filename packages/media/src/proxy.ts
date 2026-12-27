@@ -11,6 +11,8 @@ export type MediaProxyProfile = {
   readonly id: string;
   readonly maxWidth: number;
   readonly maxHeight: number;
+  /** Maximum acceptable keyframe interval (frames) before generating a short-GOP scrub proxy. */
+  readonly maxGopFrames?: number;
 };
 
 /** One generated proxy file. The executor writes `address` and returns the file's interpretation. */
@@ -41,6 +43,11 @@ export function verifyMediaProxyProfile(value: unknown): asserts value is MediaP
   }
   bound(profile.maxWidth, "Media proxy profile maxWidth");
   bound(profile.maxHeight, "Media proxy profile maxHeight");
+  if (profile.maxGopFrames !== undefined) {
+    if (!Number.isSafeInteger(profile.maxGopFrames) || profile.maxGopFrames <= 0 || profile.maxGopFrames > 10_000) {
+      throw new Error("Media proxy profile maxGopFrames must be an integer from 1 through 10000.");
+    }
+  }
 }
 
 /** The displayed picture extent a proxy encodes for this profile. */
@@ -59,13 +66,24 @@ export function mediaProxyExtent(picture: SignalPictureMember, profile: MediaPro
   };
 }
 
-/** Whether the accepted picture exceeds the profile and would benefit from a lower-resolution proxy. */
+/**
+ * Whether the accepted picture exceeds the profile's display extent or keyframe-interval bound
+ * and would benefit from a lower-resolution or short-GOP preview proxy.
+ */
 export function mediaProxyNeeded(interpretation: MediaInterpretation, profile: MediaProxyProfile): boolean {
   verifyMediaProxyProfile(profile);
   const picture = interpretation.picture;
   if (picture === undefined || picture.kind !== "signal") return false;
   const extent = mediaPictureExtent(picture);
-  return extent.widthPx > profile.maxWidth || extent.heightPx > profile.maxHeight;
+  if (extent.widthPx > profile.maxWidth || extent.heightPx > profile.maxHeight) return true;
+  if (
+    profile.maxGopFrames !== undefined
+    && picture.maxGopFrames !== undefined
+    && picture.maxGopFrames > profile.maxGopFrames
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**

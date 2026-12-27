@@ -3,19 +3,19 @@ import { lstat, readdir, readFile, stat } from "node:fs/promises";
 import { basename, extname, join, relative, sep } from "node:path";
 import { classifyProjectAssetFile } from "@hypit/media";
 import {
-  isValidPackComponentSlug,
-  isValidPackId,
-  packComponentPackageName,
   projectCanvasFile,
   projectTimelineFile,
 } from "@hypit/project";
-import { resolvePackComponentEntry } from "@hypit/project/node";
-import type {
-  PackLocalAsset,
-  PackLocalComponent,
-  PackManifest,
-  PackSlotsSummary,
+import {
+  isValidPackComponentSlug,
+  isValidPackId,
+  packComponentPackageName,
+  type PackLocalAsset,
+  type PackLocalComponent,
+  type PackManifest,
+  type PackSlotsSummary,
 } from "../../packs.js";
+import { resolvePackComponentEntry } from "./pack-component.js";
 import { parsePackManifest } from "./parse.js";
 
 const codeExtensions = new Set([".tsx", ".ts", ".mjs", ".js"]);

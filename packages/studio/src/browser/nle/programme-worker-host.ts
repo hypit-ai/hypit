@@ -2,6 +2,7 @@ import type {
   PictureProgramUpdate,
   PictureNodeOverride,
   PictureWorkerDeviceStateEvent,
+  PictureWorkerDiagnosticsSnapshot,
   PictureWorkerPresentOptions,
 } from "@hypit/picture-program";
 import type {
@@ -19,10 +20,17 @@ import type {
 import {
   acquireBackgroundPrerenderPause,
   getActiveStudioRenderClientId,
+  registerForegroundPreviewHibernator,
 } from "../render-worker-host.js";
 import { createPictureWorkerRpcClient } from "../picture-worker-rpc.js";
+import {
+  recordStudioRenderDiagnostic,
+  registerPreviewDiagnosticsProvider,
+} from "../shared/render-diagnostics.js";
 
-type FrameRequest = Extract<ParentToProgrammeMessage, { readonly kind: "programme-seek" | "programme-play" }>;
+type FrameRequest = Extract<ParentToProgrammeMessage, { readonly kind: "programme-seek" | "programme-play" }> & {
+  readonly reportPresented?: boolean;
+};
 type OverrideRequest = Extract<ParentToProgrammeMessage, { readonly kind: "programme-override" }>;
 type UpdateRequest = Extract<ParentToProgrammeMessage, { readonly kind: "programme-update" }>;
 
@@ -92,6 +100,8 @@ export function createProgrammeWorkerHost(input: {
   let active: { readonly controller: AbortController; readonly request?: FrameRequest } | undefined;
   let pendingUpdate: UpdateRequest | undefined;
   let deferredRequest: FrameRequest | undefined;
+  let deferredHibernatedRequest: FrameRequest | undefined;
+  let hibernated = false;
   let sequence = 0;
   let reportedSamples = false;
   let prefetched: number | undefined;
@@ -103,6 +113,12 @@ export function createProgrammeWorkerHost(input: {
   let pendingOverride: OverrideRequest | undefined;
   let overrideRaf: number | undefined;
   let installationConfirmed = false;
+  let lastAbortRetrySequence = -1;
+
+  function isAbortLikeError(error: unknown): boolean {
+    if (error === null || typeof error !== "object") return false;
+    return (error as { readonly name?: unknown }).name === "AbortError";
+  }
 
   const report = (message: ProgrammeToParentMessage): void => {
     if (disposed) return;
@@ -116,6 +132,7 @@ export function createProgrammeWorkerHost(input: {
       handleDeviceState(detail);
     },
     onError(err) {
+      recordStudioRenderDiagnostic("preview-worker-error", err);
       if (!disposed) {
         report({
           kind: "programme-device-state",
@@ -123,10 +140,21 @@ export function createProgrammeWorkerHost(input: {
           state: "failed",
           silent: false,
           gpuBusy: true,
+          failureKind: "unknown",
+          reason: err.message,
           message: err.message,
         });
       }
     },
+  });
+
+  const unregisterDiagnostics = registerPreviewDiagnosticsProvider(async () => {
+    if (disposed || rpc.isDisposed()) return null;
+    try {
+      return await rpc.call<PictureWorkerDiagnosticsSnapshot | null>("getDiagnostics", {});
+    } catch {
+      return null;
+    }
   });
 
   function callWorker<T>(
@@ -170,6 +198,9 @@ export function createProgrammeWorkerHost(input: {
     workerDeviceState = detail.state;
     if (detail.state === "recovering" || detail.state === "failed") pendingOverride = undefined;
     if (detail.state === "recovering") {
+      recordStudioRenderDiagnostic("preview-device-recovering", detail.reason ?? detail.message, {
+        epoch: detail.epoch,
+      });
       if (active?.request && active.request.kind === "programme-seek" && !active.request.internal) {
         deferredRequest = active.request;
       }
@@ -184,17 +215,27 @@ export function createProgrammeWorkerHost(input: {
         state: "recovering",
         silent: detail.silent ?? true,
         gpuBusy: detail.gpuBusy ?? true,
+        ...(detail.reason === undefined ? {} : { reason: detail.reason }),
         ...(detail.message === undefined ? {} : { message: detail.message }),
       });
       return;
     }
     if (detail.state === "ready") {
+      recordStudioRenderDiagnostic("preview-device-ready", detail.gpuRenderer, {
+        epoch: detail.epoch,
+        ...(typeof detail.hardwareGpu === "boolean" ? { hardwareGpu: detail.hardwareGpu } : {}),
+        ...(typeof detail.isFallbackAdapter === "boolean" ? { isFallbackAdapter: detail.isFallbackAdapter } : {}),
+      });
       report({
         kind: "programme-device-state",
         generation,
         state: "ready",
         gpuBusy: false,
         ...(typeof detail.hardwareGpu === "boolean" ? { hardwareGpu: detail.hardwareGpu } : {}),
+        ...(detail.gpuVendor === undefined ? {} : { gpuVendor: detail.gpuVendor }),
+        ...(detail.gpuArchitecture === undefined ? {} : { gpuArchitecture: detail.gpuArchitecture }),
+        ...(detail.gpuRenderer === undefined ? {} : { gpuRenderer: detail.gpuRenderer }),
+        ...(typeof detail.isFallbackAdapter === "boolean" ? { isFallbackAdapter: detail.isFallbackAdapter } : {}),
       });
       if (deferredRequest) {
         const resume = deferredRequest;
@@ -207,6 +248,10 @@ export function createProgrammeWorkerHost(input: {
       return;
     }
     if (detail.state === "failed") {
+      recordStudioRenderDiagnostic("preview-device-failed", detail.reason ?? detail.message, {
+        epoch: detail.epoch,
+        ...(detail.failureKind === undefined ? {} : { failureKind: detail.failureKind }),
+      });
       if (active) active.controller.abort();
       const message = detail.message ?? "Preview interrupted; click Reload preview.";
       if (deferredRequest) {
@@ -226,6 +271,8 @@ export function createProgrammeWorkerHost(input: {
         state: "failed",
         silent: false,
         gpuBusy: true,
+        ...(detail.failureKind === undefined ? {} : { failureKind: detail.failureKind }),
+        ...(detail.reason === undefined ? {} : { reason: detail.reason }),
         message,
       });
     }
@@ -444,6 +491,7 @@ export function createProgrammeWorkerHost(input: {
     workerFrameCount = updated.frameCount;
     generation = next.generation;
     base = targetBase;
+    pendingOverride = undefined;
     applyPresentation(next.presentation, generationChanged);
     installationConfirmed = false;
     await confirmInstallation(signal);
@@ -464,8 +512,81 @@ export function createProgrammeWorkerHost(input: {
     } catch { /* ignore transient rendition refresh failures */ }
   }
 
+  const unregisterHibernator = registerForegroundPreviewHibernator({
+    async setHibernated(nextHibernated: boolean, reason?: string): Promise<void> {
+      if (disposed) return;
+      if (nextHibernated) {
+        const wasHibernated = hibernated;
+        hibernated = true;
+        if (overrideRaf !== undefined) {
+          cancelAnimationFrame(overrideRaf);
+          overrideRaf = undefined;
+        }
+        pendingOverride = undefined;
+        const candidate = pending ?? active?.request;
+        if (candidate !== undefined && candidate.kind === "programme-seek") {
+          deferredHibernatedRequest = candidate;
+        } else if (deferredHibernatedRequest === undefined && lastPresentedFrame !== undefined) {
+          deferredHibernatedRequest = {
+            kind: "programme-seek",
+            generation,
+            frame: lastPresentedFrame,
+            sequence,
+            internal: true,
+          };
+        }
+        pending = undefined;
+        if (active) active.controller.abort();
+        if (initialized) {
+          const timeoutController = new AbortController();
+          const timer = window.setTimeout(() => timeoutController.abort(), 900);
+          try {
+            await callWorker("hibernate", {}, timeoutController.signal);
+          } catch {
+            // Best-effort hibernation if worker is recovering or uninitialized.
+          } finally {
+            window.clearTimeout(timer);
+          }
+        }
+        if (!wasHibernated) {
+          recordStudioRenderDiagnostic("preview-hibernated", reason);
+        }
+        return;
+      }
+      if (!hibernated) return;
+      hibernated = false;
+      recordStudioRenderDiagnostic("preview-resumed");
+      if (!initialized || workerDeviceState === "failed") return;
+      const restore = deferredHibernatedRequest ?? (
+        lastPresentedFrame !== undefined
+          ? {
+              kind: "programme-seek" as const,
+              generation,
+              frame: lastPresentedFrame,
+              sequence,
+              internal: true,
+            }
+          : undefined
+      );
+      deferredHibernatedRequest = undefined;
+      if (restore !== undefined && pending === undefined) {
+        pending = restore;
+      }
+      if (pending !== undefined || pendingUpdate !== undefined) {
+        void presentLatest();
+      }
+    },
+  });
+
   async function presentLatest(): Promise<void> {
     if (disposed || !initialized || active) return;
+    if (hibernated) {
+      if (pending !== undefined && pending.kind === "programme-seek") {
+        deferredHibernatedRequest = pending;
+      }
+      pending = undefined;
+      return;
+    }
     if (pendingUpdate) {
       const next = pendingUpdate;
       pendingUpdate = undefined;
@@ -476,7 +597,7 @@ export function createProgrammeWorkerHost(input: {
         await install(next.generation, next.base, next.frame, controller.signal);
         report({ kind: "programme-installed", generation, revision: workerRevision });
       } catch (error) {
-        if (!controller.signal.aborted && !disposed) {
+        if (!controller.signal.aborted && !disposed && !isAbortLikeError(error) && pendingUpdate === undefined) {
           const message = error instanceof Error ? error.message : String(error);
           report({ kind: "programme-install-error", generation, target: next.generation, message });
         }
@@ -535,21 +656,19 @@ export function createProgrammeWorkerHost(input: {
       let didPresent = presentedBySegment;
       if (!presentedBySegment) {
         if (lastWasPlaying && seg) prefetchUpcomingSegment(frame, seg);
+        let installedWindowDuringSeek = false;
         if (frame < coverage.start || frame >= coverage.end) {
           await install(generation, base, frame, controller.signal);
+          installedWindowDuringSeek = true;
         }
         let nodeOverrides: PictureNodeOverride[] | undefined;
-        if (request.transforms !== undefined || request.nodeOverrides !== undefined) {
+        if (
+          !installedWindowDuringSeek
+          && request.generation === generation
+          && (request.transforms !== undefined || request.nodeOverrides !== undefined)
+        ) {
           const resolved = overridesFor(request.transforms, request.nodeOverrides);
-          if (resolved !== undefined) nodeOverrides = resolved;
-          else {
-            report({
-              kind: "programme-override-error",
-              generation,
-              sequence: request.sequence,
-              message: "Picture placement changed during preview.",
-            });
-          }
+          if (resolved !== undefined && resolved.length > 0) nodeOverrides = resolved;
         }
         const callOpts = presentOptions({
           ...(request.policyMode === undefined ? {} : { policyMode: request.policyMode }),
@@ -578,7 +697,7 @@ export function createProgrammeWorkerHost(input: {
         lastPresentedFrame = frame;
         lastPresentedSegmentSignature = presentedBySegment ? seg?.signature : undefined;
       }
-      if (request.kind === "programme-seek" && !controller.signal.aborted && !request.internal) {
+      if (request.kind === "programme-seek" && !controller.signal.aborted && (!request.internal || request.reportPresented === true)) {
         report({
           kind: "programme-presented",
           generation,
@@ -642,11 +761,48 @@ export function createProgrammeWorkerHost(input: {
         if (stateNow === "recovering" && request.kind === "programme-seek" && !request.internal) {
           deferredRequest = request;
         }
-      } else if (!controller.signal.aborted && request.internal && (request.transforms !== undefined || request.nodeOverrides !== undefined)) {
+      } else if (
+        controller.signal.aborted
+        || isAbortLikeError(error)
+        || disposed
+        || hibernated
+        || request.generation !== generation
+      ) {
+        // Normal preemption, cancellation, hibernation, or stale revision control flow:
+        // never surface as a fatal preview error overlay. If a worker-internal AbortError
+        // interrupted an active user seek with no newer request pending, retry once cleanly.
+        if (
+          !disposed
+          && !hibernated
+          && !controller.signal.aborted
+          && request.kind === "programme-seek"
+          && !request.internal
+          && request.generation === generation
+          && request.sequence === sequence
+          && pending === undefined
+          && pendingUpdate === undefined
+          && lastAbortRetrySequence !== request.sequence
+        ) {
+          lastAbortRetrySequence = request.sequence;
+          pending = {
+            kind: "programme-seek",
+            generation,
+            frame: request.frame,
+            sequence,
+            ...(request.transport === undefined ? {} : { transport: request.transport }),
+            internal: true,
+            reportPresented: true,
+          };
+        }
+      } else if (request.internal && (request.transforms !== undefined || request.nodeOverrides !== undefined)) {
         pendingOverride = undefined;
         report({ kind: "programme-override-error", generation, sequence: request.sequence, message: String(err?.message ?? error) });
         pending ??= { kind: "programme-seek", generation, frame: request.frame, sequence, internal: true };
-      } else if (!controller.signal.aborted && !request.internal) {
+      } else if (!request.internal) {
+        recordStudioRenderDiagnostic("preview-frame-error", error, {
+          frame: request.frame,
+          kind: request.kind,
+        });
         report({
           kind: "programme-error",
           generation,
@@ -747,6 +903,8 @@ export function createProgrammeWorkerHost(input: {
     dispose() {
       if (disposed) return;
       disposed = true;
+      unregisterDiagnostics();
+      unregisterHibernator();
       initController.abort();
       active?.controller.abort();
       prefetchController?.abort();

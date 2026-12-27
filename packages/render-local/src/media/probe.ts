@@ -45,6 +45,8 @@ export type MediaInspectionCollectorOptions = {
   readonly timingSource: MediaInspectionTimingSource;
   /** The caller's file type declares one constant Picture rather than a timed signal. */
   readonly constantPicture?: boolean;
+  /** Optional container-index measured maximum keyframe interval (frames) per video stream index. */
+  readonly maxGopFramesByStream?: ReadonlyMap<number, number>;
 };
 
 type FfprobePixelFormat = {
@@ -61,6 +63,8 @@ type FfprobeFrame = {
   readonly duration?: unknown;
   readonly pkt_duration?: unknown;
   readonly nb_samples?: unknown;
+  readonly key_frame?: unknown;
+  readonly flags?: unknown;
 };
 
 type TimingState = {
@@ -70,6 +74,8 @@ type TimingState = {
   readonly timeBase: MediaRational | undefined;
   decodedUnitCount: number;
   decodedSampleFrames: number;
+  lastKeyUnitIndex: number;
+  maxGopFrames: number;
   firstPts: bigint | undefined;
   lastEndPts: bigint | undefined;
   firstPtsRat: Rational | undefined;
@@ -203,6 +209,8 @@ function timingState(
     stream, kind, index, timeBase,
     decodedUnitCount: 0,
     decodedSampleFrames: 0,
+    lastKeyUnitIndex: -1,
+    maxGopFrames: 0,
     firstPts: undefined,
     lastEndPts: undefined,
     firstPtsRat: undefined,
@@ -235,7 +243,21 @@ function indexedTimingState(
 function observeFrame(state: TimingState, frame: FfprobeFrame): void {
   if (integer(frame.stream_index) !== state.index
     || (state.kind !== "other" && frame.media_type !== state.kind)) return;
+  const unitIndex = state.decodedUnitCount;
   state.decodedUnitCount += 1;
+  if (state.kind === "video") {
+    const isKey = integer(frame.key_frame) === 1
+      || (typeof frame.flags === "string" && frame.flags.includes("K"));
+    if (isKey) {
+      if (state.lastKeyUnitIndex >= 0) {
+        const gap = unitIndex - state.lastKeyUnitIndex;
+        if (gap > state.maxGopFrames) state.maxGopFrames = gap;
+      } else if (unitIndex > 0 && unitIndex > state.maxGopFrames) {
+        state.maxGopFrames = unitIndex;
+      }
+      state.lastKeyUnitIndex = unitIndex;
+    }
+  }
   const samples = positiveInteger(frame.nb_samples) ?? 0;
   state.decodedSampleFrames += samples;
   if (state.timeBase === undefined) return;
@@ -353,6 +375,14 @@ export function createMediaInspectionCollector(
       const width = positiveInteger(stream.width);
       const height = positiveInteger(stream.height);
       if (width === undefined || height === undefined) throw new Error(`video stream ${index} dimensions are invalid`);
+      const indexMaxGop = options.maxGopFramesByStream?.get(index);
+      const decodedMaxGop = options.timingSource === "decoded-frames" && state.decodedUnitCount > 0
+        ? Math.max(
+            state.maxGopFrames,
+            state.lastKeyUnitIndex >= 0 ? state.decodedUnitCount - state.lastKeyUnitIndex : state.decodedUnitCount,
+          )
+        : undefined;
+      const maxGopFrames = indexMaxGop ?? decodedMaxGop;
       return {
         kind: "picture",
         index,
@@ -366,6 +396,9 @@ export function createMediaInspectionCollector(
         rotationDegrees: ffprobeDisplayRotation(stream, `video stream ${index}`),
         picture: pictureObservation(stream, formats),
         ...(rational(stream.avg_frame_rate) === undefined ? {} : { averageFrameRate: rational(stream.avg_frame_rate)! }),
+        ...(maxGopFrames !== undefined && Number.isSafeInteger(maxGopFrames) && maxGopFrames >= 1
+          ? { maxGopFrames }
+          : {}),
       };
     }
     if (codecType === "audio") {
@@ -412,12 +445,16 @@ export function createMediaInspectionCollector(
 /** Parse only exact integer timing declared by the container index. It never observes decoded frames. */
 export function parseMediaContainerIndex(
   value: unknown,
-  options: { readonly constantPicture?: boolean } = {},
+  options: {
+    readonly constantPicture?: boolean;
+    readonly maxGopFramesByStream?: ReadonlyMap<number, number>;
+  } = {},
 ): MediaInspection {
   const root = object(value);
   if (root === undefined) throw new Error("ffprobe output must be an object");
   return createMediaInspectionCollector(root, {
     timingSource: "container-index",
     ...(options.constantPicture === undefined ? {} : { constantPicture: options.constantPicture }),
+    ...(options.maxGopFramesByStream === undefined ? {} : { maxGopFramesByStream: options.maxGopFramesByStream }),
   }).finish();
 }

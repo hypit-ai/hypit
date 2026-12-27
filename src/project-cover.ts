@@ -580,6 +580,14 @@ export function createProjectCoverCoordinator(
       await cancelSlot(slot);
     },
 
+    activeCount() {
+      let active = 0;
+      for (const slot of slots.values()) {
+        if (slot.inFlight !== undefined) active += 1;
+      }
+      return active;
+    },
+
     async close() {
       closed = true;
       const all = [...slots.values()];

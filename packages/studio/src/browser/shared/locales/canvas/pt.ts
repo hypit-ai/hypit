@@ -33,6 +33,7 @@ const pt: CanvasMessages = {
   // Draft field recovery
   "draft.apply": "Aplicar rascunho",
   "draft.useCurrent": "Usar valor atual",
+  "draft.externalChanged": "Atualizado externamente durante a edição.",
 
   // Media categories & run phases
   "media.image": "Imagem",

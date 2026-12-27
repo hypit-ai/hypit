@@ -168,6 +168,16 @@ export type PictureWorkerBackendAvailability =
   | { readonly available: true }
   | { readonly available: false; readonly diagnostic: string; readonly code?: string };
 
+export type GpuHibernationLeaseRequest = {
+  /** `"loopback"` covers every co-located loopback client on this host; `"client"` targets one remote client ID. */
+  readonly scope: "loopback" | "client";
+  readonly targetClientId?: string;
+  /** Client ID hosting the high-priority export worker (exempts its active bridge worker from pause). */
+  readonly executingClientId?: string;
+  readonly reason: string;
+  readonly signal?: AbortSignal;
+};
+
 /**
  * Transport-agnostic GPU picture worker backend (local loopback headless Chromium,
  * remote browser WebSocket bridge, or a dynamic composite router over both).
@@ -180,6 +190,8 @@ export type PictureWorkerBackend = {
   readonly activeSupportsRawRgba?: boolean;
   observeAvailability(): Promise<PictureWorkerBackendAvailability>;
   clientProfile(): RenderClientProfile | undefined;
+  /** Optional profile lookup for a specific connected client ID (multi-client / W6 locality checks). */
+  clientProfileFor?(clientId: string): RenderClientProfile | undefined;
   /**
    * Optional capability resolver returning a loopback backend capable of streaming
    * uncompressed `raw-rgba` frames (HEVC, ProRes, VP9, GIF/WebP, straight alpha, and
@@ -217,6 +229,11 @@ export type PictureWorkerBackend = {
     readonly opfsKey: string;
     readonly meta: OpfsSegmentMetaWire;
   }): void;
+  /**
+   * Acquire a physical-GPU hibernation lease over connected browser clients sharing the executing GPU.
+   * Resolves once targeted clients acknowledge hibernation (or timeout) and returns an idempotent release fn.
+   */
+  acquireGpuHibernationLease?(request: GpuHibernationLeaseRequest): Promise<() => void>;
   onTopologyChanged?(listener: () => void): () => void;
   close?(): Promise<void>;
 };

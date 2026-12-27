@@ -374,10 +374,19 @@ export type PictureAudioStemsDeliveryPlan = {
   readonly cache?: { readonly scope: string };
 };
 
+export type PictureFrameCaptureRequest = Pick<PictureRasterRequest, "program" | "picture"> & {
+  /**
+   * `"exclusive"` (default): acquires full GPU execution gates / hibernation lease for explicit CLI/export capture.
+   * `"background"`: low-priority Studio thumbnail/preview sampling that yields to active exports via `gpuGate`
+   * without acquiring an exclusive `gpu.lease` that would hibernate Studio's foreground preview.
+   */
+  readonly priority?: "exclusive" | "background";
+};
+
 export interface PictureFrameExecutor {
   capture(request: PictureFrameRequest, signal?: AbortSignal): Promise<Uint8Array>;
   captureFrames?(request: PictureFrameRequest, signal?: AbortSignal): Promise<readonly Uint8Array[]>;
-  openCapture?(request: Pick<PictureRasterRequest, "program" | "picture">, signal?: AbortSignal): Promise<PictureFrameCapture>;
+  openCapture?(request: PictureFrameCaptureRequest, signal?: AbortSignal): Promise<PictureFrameCapture>;
 }
 
 export interface PictureFrameCapture {

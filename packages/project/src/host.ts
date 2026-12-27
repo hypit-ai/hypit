@@ -5,7 +5,7 @@ import type { ProjectPackageEnvironment } from "./package-environment.js";
 import type { ProjectFiles } from "./files.js";
 import { sealProjectManifest } from "./manifest.js";
 import type { ProjectResourceGateway } from "./resources.js";
-import type { ProjectBoundary, ProjectCanonicalFiles, ProjectExecutionClient, ProjectManifest } from "./types.js";
+import type { ProjectBoundary, ProjectExecutionClient, ProjectManifest } from "./types.js";
 
 export type ProjectHostContext = {
   readonly boundary: ProjectBoundary;
@@ -18,8 +18,7 @@ export type ProjectHostContext = {
   readonly resources: ProjectResourceGateway;
   readonly executionClients: readonly ProjectExecutionClient[];
   refreshExecutionClients(): Promise<readonly ProjectExecutionClient[]>;
-  readonly notifyFeedbackChanged?: () => void;
-  readonly notifyDocumentSaved?: (owner: string, path: string) => void;
+  readonly notifyDocumentSaved?: (owner: string, path: string, metadata?: { readonly revision?: string; readonly savedAt?: string }) => void;
   readonly notifyCoverChanged?: () => void;
 };
 
@@ -28,11 +27,8 @@ export type ProjectExecutionDiscovery = (known: ReadonlySet<string>, signal: Abo
   readonly clients: readonly ProjectExecutionClient[];
 }>;
 
-export type ProjectCanonicalFileObserver = () => Promise<ProjectCanonicalFiles>;
-
 export type OpenProjectHostOptions = Omit<ProjectHostContext, "refreshExecutionClients"> & {
   readonly discoverExecutionClients?: ProjectExecutionDiscovery;
-  readonly observeCanonicalFiles?: ProjectCanonicalFileObserver;
   /** Optional persistence writer invoked by `updateManifest()` before committing in-memory manifest changes. */
   readonly persistManifest?: (manifest: ProjectManifest) => Promise<void>;
 };
@@ -46,8 +42,14 @@ export type ProjectHostEvent =
   | { readonly kind: "components.changed"; readonly generation: number; readonly invalidated: readonly ["components"] }
   | { readonly kind: "manifest.changed"; readonly manifest: ProjectManifest; readonly invalidated: readonly ["manifest"] }
   | { readonly kind: "documents.changed"; readonly invalidated: readonly ["documents"] }
-  | { readonly kind: "document.saved"; readonly owner: string; readonly path: string; readonly invalidated: readonly ["documents"] }
-  | { readonly kind: "feedback.changed"; readonly invalidated: readonly ["feedback"] }
+  | {
+      readonly kind: "document.saved";
+      readonly owner: string;
+      readonly path: string;
+      readonly revision?: string;
+      readonly savedAt: string;
+      readonly invalidated: readonly ["documents"];
+    }
   | { readonly kind: "cover.changed"; readonly invalidated: readonly ["cover"] };
 
 export type ProjectHostEventListener = (event: ProjectHostEvent) => void;
@@ -58,7 +60,6 @@ export type ProjectHostProjection = {
   readonly executionEnvironments: readonly string[];
   readonly catalog: readonly { readonly package: string; readonly id: string; readonly kind: string; readonly title: string }[];
   readonly documents: readonly OpenProjectDocumentObservation[];
-  readonly canonicalFiles: ProjectCanonicalFiles;
   readonly media: ProjectAssetCatalog;
 };
 
@@ -73,7 +74,6 @@ export class ProjectHost {
   readonly #initialExecutionClients: readonly ProjectExecutionClient[];
   readonly #executionClients = new Map<string, ProjectExecutionClient>();
   readonly #discoverExecutionClients: ProjectExecutionDiscovery | undefined;
-  readonly #observeCanonicalFiles: ProjectCanonicalFileObserver | undefined;
   readonly #persistManifest: ((manifest: ProjectManifest) => Promise<void>) | undefined;
   #manifestWriteChain: Promise<unknown> = Promise.resolve();
   readonly #lifetime = new AbortController();
@@ -108,7 +108,6 @@ export class ProjectHost {
     this.resources = options.resources;
     this.#initialExecutionClients = [...options.executionClients];
     this.#discoverExecutionClients = options.discoverExecutionClients;
-    this.#observeCanonicalFiles = options.observeCanonicalFiles;
     this.#persistManifest = options.persistManifest;
     this.documents = new ProjectDocumentRegistry<ProjectHostContext>(this);
     let catalogEntries: ReadonlyMap<string, string> | undefined;
@@ -184,18 +183,16 @@ export class ProjectHost {
   }
 
   async observe(): Promise<ProjectHostProjection> {
-    const [media, canonicalFiles] = await Promise.all([
+    const [media, documents] = await Promise.all([
       this.assets.observe(),
-      this.#observeCanonicalFiles?.() ?? Promise.resolve({ timeline: false, canvas: false, comments: false }),
+      this.documents.observeStates(),
     ]);
-    const documents = this.documents.observe();
     return {
       name: this.boundary.manifest.name,
       packages: this.packages.packages(),
       executionEnvironments: this.executionClients.map(entry => entry.environment),
       catalog: this.packages.catalog().map(({ package: name, id, kind, title }) => ({ package: name, id, kind, title })),
       documents,
-      canonicalFiles,
       media,
     };
   }
@@ -205,14 +202,16 @@ export class ProjectHost {
     return this.#executionClients.get(environment);
   }
 
-  notifyFeedbackChanged(): void {
+  notifyDocumentSaved(owner: string, path: string, metadata?: { readonly revision?: string; readonly savedAt?: string }): void {
     if (this.#closePromise !== undefined) return;
-    this.#emit({ kind: "feedback.changed", invalidated: ["feedback"] });
-  }
-
-  notifyDocumentSaved(owner: string, path: string): void {
-    if (this.#closePromise !== undefined) return;
-    this.#emit({ kind: "document.saved", owner, path, invalidated: ["documents"] });
+    this.#emit({
+      kind: "document.saved",
+      owner,
+      path,
+      ...(metadata?.revision === undefined ? {} : { revision: metadata.revision }),
+      savedAt: metadata?.savedAt ?? new Date().toISOString(),
+      invalidated: ["documents"],
+    });
   }
 
   notifyCoverChanged(): void {

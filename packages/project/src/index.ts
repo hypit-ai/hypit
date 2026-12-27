@@ -1,6 +1,5 @@
 export type * from "./types.js";
 export {
-  defaultProjectWorkspaceMode,
   projectCanvasFile,
   projectCommentsFile,
   projectManifestFormat,
@@ -9,23 +8,15 @@ export {
 export * from "./errors.js";
 export {
   assertNpmPackageName,
-  assertPackComponentSlug,
-  assertPackId,
   assertProjectIdentity,
   assertProjectManifest,
   createProjectManifest,
   isLocalComponentPackage,
-  isValidPackComponentSlug,
-  isValidPackId,
-  packComponentPackageName,
-  parsePackPackageName,
   parseProjectManifest,
   sealProjectManifest,
   serializeProjectManifest,
 } from "./manifest.js";
 export type {
-  AdoptPackComponentRequest,
-  AdoptPackComponentResult,
   ProjectComponentChange,
   ProjectComponentDiagnostic,
   ProjectComponentListener,
@@ -45,13 +36,13 @@ export {
   assertProjectRelativePath,
   type OpenProjectDocumentObservation,
   type ProjectDocumentLease,
+  type ProjectDocumentStateObservation,
   type ProjectOwnerProvider,
 } from "./document-registry.js";
 export {
   ProjectHost,
   openProjectHost,
   type OpenProjectHostOptions,
-  type ProjectCanonicalFileObserver,
   type ProjectHostContext,
   type ProjectHostEvent,
   type ProjectHostEventListener,

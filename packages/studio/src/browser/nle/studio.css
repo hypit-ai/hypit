@@ -16,6 +16,15 @@
   margin: 0; max-width: 520px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
   -webkit-user-select: text; user-select: text;
 }
+.studio-preview-device-guidance {
+  font-size: 11px; opacity: 0.78;
+}
+.studio-preview-overlay-actions {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; margin-top: 2px;
+}
+.studio-preview-diag-btn {
+  opacity: 0.88;
+}
 .studio-preview-error-frame {
   font-variant-numeric: tabular-nums; font-family: var(--font-mono, monospace); font-size: 11px; opacity: 0.78;
   -webkit-user-select: text; user-select: text;
@@ -26,6 +35,32 @@
   color: var(--media-scrim-selection-ink);
 }
 .studio-preview-device-overlay[data-state="recovering"] { pointer-events: none; }
+.studio-software-gpu-banner,
+.studio-hibernated-banner {
+  position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 5;
+  display: inline-flex; align-items: center; gap: 8px; max-width: calc(100% - 20px);
+  padding: 4px 10px; border-radius: 999px; border: 1px solid rgb(255 255 255 / 14%);
+  background: var(--media-scrim); backdrop-filter: blur(6px); color: var(--media-scrim-text);
+  font-size: 11px; line-height: 1.3;
+}
+.studio-hibernated-banner {
+  pointer-events: none;
+}
+.studio-software-gpu-text {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.9;
+}
+.studio-software-gpu-action,
+.studio-software-gpu-dismiss {
+  flex: none; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; padding: 0 2px;
+}
+.studio-software-gpu-action {
+  text-decoration: underline; text-underline-offset: 2px; opacity: 0.92;
+}
+.studio-software-gpu-action:hover,
+.studio-software-gpu-dismiss:hover { opacity: 1; }
+.studio-software-gpu-dismiss {
+  font-size: 14px; line-height: 1; opacity: 0.72;
+}
 
 .nle-stage { position: relative; }
 .nle-programme-stage, .nle-source-stage { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; min-width: 0; min-height: 0; }

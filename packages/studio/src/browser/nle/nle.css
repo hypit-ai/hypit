@@ -1551,6 +1551,28 @@
 }
 .nle-speed-summary > .nle-speed-anchor { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nle-exact-time-error { color: var(--pink); font-size: var(--font-size-caption); }
+.nle-draft-conflict {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--pink);
+  font-size: var(--font-size-caption);
+  padding-top: 2px;
+}
+.nle-draft-conflict button {
+  border: 0;
+  background: var(--control-recessed);
+  color: var(--text);
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: var(--font-size-badge);
+  cursor: pointer;
+}
+.nle-draft-conflict button:hover:not(:disabled) {
+  background: var(--control-recessed-hover);
+}
 .nle-toggle { position: relative; width: 28px; height: 16px; flex: none; padding: 0; border: 0; border-radius: 8px; background: var(--nle-check-off); transition: background-color .2s; }
 .nle-toggle > span { position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; transition: transform .2s cubic-bezier(.4,0,.2,1), background-color .2s; }
 .nle-toggle.on { background: var(--nle-control-active-bg); }

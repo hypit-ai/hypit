@@ -1,6 +1,5 @@
 import { HypitError } from "@hypit/project";
 import { commentsCommand } from "../../cli/comments.js";
-import { resolveExistingProject } from "../nle-helpers.js";
 import { s } from "../schema.js";
 import {
   defineAction,
@@ -62,12 +61,8 @@ export const commentActions: readonly ActionDefinition[] = [
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const project = typeof input.project === "string" ? input.project : undefined;
-      const projectId = ctx.readOnly
-        ? (await resolveExistingProject(host, project, ctx.signal)).id
-        : undefined;
       return await commentsCommand(host, "list", undefined, {
         ...(project === undefined ? {} : { project }),
-        ...(projectId === undefined ? {} : { projectId }),
         ...(typeof input.status === "string" ? { status: input.status } : {}),
         ...(typeof input.composition === "string" ? { composition: input.composition } : {}),
       }, ctx.signal);

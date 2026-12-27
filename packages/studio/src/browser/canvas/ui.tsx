@@ -42,14 +42,20 @@ export function DraftField({ value, revision, label, placeholder, multiline, num
   const [error, setError] = useState("");
   const base = useRef({ value, revision });
   const pending = useRef<string | undefined>(undefined);
+  const externalChanged = draft !== base.current.value && value !== base.current.value;
   useEffect(() => {
     if (draft === base.current.value) {
       base.current = { value, revision };
       setDraft(value);
+      setError("");
+    } else if (value === base.current.value && revision !== base.current.revision) {
+      // External edit touched another field; silently rebase revision so blur commits cleanly.
+      base.current = { value: base.current.value, revision };
     }
   }, [draft, value, revision]);
-  async function save(expected = base.current.revision) {
+  async function save(expected = base.current.revision, forceConflict = false) {
     if (disabled || pending.current !== undefined || draft === base.current.value) return;
+    if (!forceConflict && value !== base.current.value) return;
     pending.current = draft;
     try {
       await onSave(draft, expected);
@@ -58,16 +64,17 @@ export function DraftField({ value, revision, label, placeholder, multiline, num
     } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
     finally { pending.current = undefined; }
   }
+  const conflictMessage = error || (externalChanged ? t("draft.externalChanged") : "");
   const props = {
-    "aria-label": label, placeholder, value: draft, disabled,
+    "aria-label": label, placeholder, value: draft, disabled: disabled && draft === base.current.value,
     onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setDraft(event.currentTarget.value),
     onBlur: () => void save(),
   };
   return <div className="graph-draft">
     {multiline ? <textarea {...props}/> : <input type={numeric ? "number" : "text"} step={numeric ? "any" : undefined} {...props}
       onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}/>}
-    {error && <div className="graph-draft-error" role="alert"><span>{error}</span>
-      <button type="button" onClick={() => void save(revision)}>{t("draft.apply")}</button>
+    {conflictMessage && <div className="graph-draft-error" role="alert"><span>{conflictMessage}</span>
+      <button type="button" onClick={() => void save(revision, true)}>{t("draft.apply")}</button>
       <button type="button" onClick={() => { base.current = { value, revision }; setDraft(value); setError(""); }}>{t("draft.useCurrent")}</button>
     </div>}
   </div>;

@@ -20,6 +20,7 @@ import { COMMUNITY_LINKS } from "./shared/community.js";
 import { useI18n, type StudioMessageKey } from "./shared/i18n.js";
 import { LanguageMenu } from "./shared/LanguageMenu.js";
 import { Notice } from "./shared/Notice.js";
+import { useSurfaceBridge } from "./surface-bridge.js";
 
 export type TopbarHomeProps = {
   readonly tabs: readonly DiscoverTab[];
@@ -336,8 +337,10 @@ function accountSummary(
 
 export function Topbar(props: TopbarProps) {
   const { t } = useI18n();
+  const bridge = useSurfaceBridge();
+  const managedAccount = props.account.mode === "managed";
   const summary = accountSummary(props.account, t);
-  const pendingLogin = props.account.pendingLogin;
+  const pendingLogin = managedAccount ? undefined : props.account.pendingLogin;
   const workspace = props.workspace;
 
   const [accountOpen, setAccountOpen] = useState(false);
@@ -444,6 +447,12 @@ export function Topbar(props: TopbarProps) {
   };
 
   const handleStartLogin = async () => {
+    if (managedAccount) {
+      if (bridge.requestAccountAction("signIn")) {
+        setAccountOpen(false);
+      }
+      return;
+    }
     if (authBusy) return;
     setAuthBusy(true);
     setAuthError("");
@@ -631,7 +640,7 @@ export function Topbar(props: TopbarProps) {
         </div>
 
         <div className="studio-topbar-right">
-          {showPreferences && <>
+          {showPreferences && (!bridge.embedded || (!isWorkspace && showCommunity)) && <>
             <div className="studio-topbar-icons">
               {!isWorkspace && showCommunity && COMMUNITY_LINKS.map(({ label, href, Icon }) => (
                 <a
@@ -647,23 +656,27 @@ export function Topbar(props: TopbarProps) {
                 </a>
               ))}
 
-              <LanguageMenu
-                variant="icon"
-                onOpenChange={setLanguageOpen}
-                iconSize={chromeIconSize}
-              />
+              {!bridge.embedded && (
+                <>
+                  <LanguageMenu
+                    variant="icon"
+                    onOpenChange={setLanguageOpen}
+                    iconSize={chromeIconSize}
+                  />
 
-              <button
-                type="button"
-                className="studio-chrome-btn"
-                aria-label={resolvedDark ? t("theme.switchToLight") : t("theme.switchToDark")}
-                title={resolvedDark ? t("theme.light") : t("theme.dark")}
-                onClick={() => props.onSetTheme(resolvedDark ? "light" : "dark")}
-              >
-                {resolvedDark
-                  ? <Sun size={chromeIconSize} strokeWidth={1.75} aria-hidden="true" />
-                  : <Moon size={chromeIconSize} strokeWidth={1.75} aria-hidden="true" />}
-              </button>
+                  <button
+                    type="button"
+                    className="studio-chrome-btn"
+                    aria-label={resolvedDark ? t("theme.switchToLight") : t("theme.switchToDark")}
+                    title={resolvedDark ? t("theme.light") : t("theme.dark")}
+                    onClick={() => props.onSetTheme(resolvedDark ? "light" : "dark")}
+                  >
+                    {resolvedDark
+                      ? <Sun size={chromeIconSize} strokeWidth={1.75} aria-hidden="true" />
+                      : <Moon size={chromeIconSize} strokeWidth={1.75} aria-hidden="true" />}
+                  </button>
+                </>
+              )}
             </div>
           </>}
           <div className="studio-topbar-personal">
@@ -721,7 +734,7 @@ export function Topbar(props: TopbarProps) {
                       )}
                     </div>
 
-                    {!summary.signedIn && !pendingLogin && (
+                    {!summary.signedIn && !pendingLogin && (!managedAccount || bridge.embedded) && (
                       <button
                         type="button"
                         className="studio-btn-primary studio-account-cta"
@@ -789,7 +802,7 @@ export function Topbar(props: TopbarProps) {
                     <Settings size={15} strokeWidth={1.75} aria-hidden="true" />
                     <span>{t("nav.settings")}</span>
                   </a>
-                  {!showPreferences && <>
+                  {!showPreferences && !bridge.embedded && <>
                     <div className="dropdown-separator" aria-hidden="true" />
                     <LanguageMenu variant="row" />
                     <ThemeMenu themeSetting={props.themeSetting} onSetTheme={props.onSetTheme} />

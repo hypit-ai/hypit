@@ -33,6 +33,7 @@ const fr: CanvasMessages = {
   // Draft field recovery
   "draft.apply": "Appliquer le brouillon",
   "draft.useCurrent": "Utiliser la valeur actuelle",
+  "draft.externalChanged": "Mis à jour en externe pendant la saisie.",
 
   // Media categories & run phases
   "media.image": "Image",

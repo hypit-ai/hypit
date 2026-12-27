@@ -33,6 +33,7 @@ const zhCN: CanvasMessages = {
   // Draft field recovery
   "draft.apply": "应用草稿",
   "draft.useCurrent": "使用当前值",
+  "draft.externalChanged": "编辑期间该项已在外部更新。",
 
   // Media categories & run phases
   "media.image": "图片",

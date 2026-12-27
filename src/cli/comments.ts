@@ -71,16 +71,23 @@ function secondsToExact(raw: string): FeedbackComment["at"] {
   };
 }
 
-async function resolveProject(
+async function openLeaseIfNeeded(
   host: LocalHostClient,
-  projectOption: string | undefined,
+  options: CommentsOptions,
   signal: AbortSignal,
-): Promise<{ readonly id: string; readonly root: string }> {
-  const root = projectOption === undefined
+): Promise<{ readonly id: string; readonly root: string; readonly release?: () => Promise<void> }> {
+  if (options.projectId !== undefined) {
+    return { id: options.projectId, root: options.project ?? "" };
+  }
+  const root = options.project === undefined
     ? await projectRoot(process.cwd())
-    : await projectRoot(await realpath(resolve(projectOption)));
-  const registered = await host.registerProject(root, signal);
-  return { id: registered.id, root };
+    : await projectRoot(await realpath(resolve(options.project)));
+  const lease = await host.openProject(root, signal);
+  return {
+    id: lease.project,
+    root,
+    release: () => host.closeProject(lease.handle).catch(() => undefined),
+  };
 }
 
 const nleStudioProduct = "hypit.nle-studio";
@@ -95,7 +102,7 @@ async function resolveDefaultComposition(
   try {
     session = await host.request("/api/application/sessions", {
       method: "POST",
-      body: { project: project.handle, product: nleStudioProduct, input: { document: projectTimelineFile }, browser: false },
+      body: { project: project.handle, product: nleStudioProduct, input: { document: projectTimelineFile, headless: true }, browser: false },
       signal,
     });
     const routes = new URL("api/", session!.url).pathname;
@@ -123,9 +130,22 @@ export async function commentsCommand(
   options: CommentsOptions,
   signal: AbortSignal,
 ): Promise<CliResult> {
-  const project = options.projectId !== undefined
-    ? { id: options.projectId, root: options.project ?? "" }
-    : await resolveProject(host, options.project, signal);
+  const project = await openLeaseIfNeeded(host, options, signal);
+  try {
+    return await executeCommentsCommand(host, action, subject, options, project, signal);
+  } finally {
+    await project.release?.();
+  }
+}
+
+async function executeCommentsCommand(
+  host: LocalHostClient,
+  action: string,
+  subject: string | undefined,
+  options: CommentsOptions,
+  project: { readonly id: string; readonly root: string },
+  signal: AbortSignal,
+): Promise<CliResult> {
   const encodedId = encodeURIComponent(project.id);
 
   if (action === "list") {

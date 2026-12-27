@@ -25,7 +25,7 @@ export type ProjectCommentsState = {
 };
 
 const emptyComments: readonly FeedbackComment[] = [];
-const feedbackEventKinds: ReadonlySet<string> = new Set(["project.feedback.changed"]);
+const feedbackEventKinds: ReadonlySet<string> = new Set(["project.document.changed"]);
 
 async function parseCommentsResponse(response: Response): Promise<readonly FeedbackComment[]> {
   const payload = await response.json().catch(() => undefined) as
@@ -42,7 +42,7 @@ async function parseCommentsResponse(response: Response): Promise<readonly Feedb
 
 /**
  * Standalone project-scoped client for the Feedback owner (`GET/POST /api/projects/:id/comments`)
- * with live change notifications over ApplicationHost WS (`project.feedback.changed`).
+ * with live change notifications over ApplicationHost WS (`project.document.changed`).
  */
 export function createProjectCommentsClient(projectId: string): ProjectCommentsClient {
   const basePath = `/api/projects/${encodeURIComponent(projectId)}/comments`;
@@ -75,7 +75,11 @@ export function createProjectCommentsClient(projectId: string): ProjectCommentsC
       return await parseCommentsResponse(response);
     },
     subscribe(onChange: () => void): () => void {
-      return subscribeApplicationEvents(onChange, { kinds: feedbackEventKinds, projectId });
+      return subscribeApplicationEvents(onChange, {
+        kinds: feedbackEventKinds,
+        projectId,
+        owner: "hypit.feedback",
+      });
     },
   };
 }

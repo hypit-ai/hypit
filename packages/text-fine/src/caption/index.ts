@@ -23,7 +23,7 @@ import {
 } from "./content.js";
 import { validateCaptionSegmentTime, type CaptionSegmentTiming } from "./timing.js";
 
-export const captionComponent = { package: "@hypit/text-fine", symbol: "caption" } satisfies PackageSymbol;
+export const captionComponent = { package: "@hypit.core/text-fine", symbol: "caption" } satisfies PackageSymbol;
 export const captionStyleGroup = { id: "style" } as const;
 const captionDuration = { ticks: "2", timeBase: { numerator: 1, denominator: 1 } } as const;
 

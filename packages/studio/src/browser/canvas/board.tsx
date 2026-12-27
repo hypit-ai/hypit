@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   ArrowLeft, ArrowLeftRight, BringToFront, CircleOff, ClipboardPaste, Copy, Expand, GitBranch, Hand, History, Images, Maximize, MousePointer2, Pencil, Plus, Search, SendToBack, Trash2, Unlink, Upload, X,
 } from "lucide-react";
+import type { SurfaceFocusTarget } from "@hypit/application/bridge";
 import type { CanvasDocument, CanvasNode, CanvasPlacement } from "@hypit/canvas";
 import {
   activeFields,
@@ -42,6 +43,7 @@ import type {
   CanvasNodeCreateSpec,
   CanvasStudioObservation,
 } from "@hypit/canvas/session/protocol";
+import { publishSurfaceState } from "../api.js";
 import { CanvasCameraContext, CanvasCameraStore, viewportCommands } from "./canvas-camera.js";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage.js";
 import { AddNodeMenu, type AddNodeItem } from "./CanvasOverlays.js";
@@ -69,6 +71,8 @@ type BoardProps = {
   catalog: Catalog;
   busy: boolean;
   active?: boolean;
+  windowFocused?: boolean;
+  pendingFocus?: { readonly token: number; readonly focus: SurfaceFocusTarget };
 };
 
 const defaultViewport: CanvasViewport = { x: 0, y: 0, zoom: 1 };
@@ -137,7 +141,7 @@ export function CanvasBoard(props: BoardProps) {
   return <Canvas {...props}/>;
 }
 
-function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
+function Canvas({ board, catalog, revision, busy, active = true, windowFocused = true, pendingFocus }: BoardProps) {
   const t = useCanvasT();
   const session = useCanvasSessionClient();
   const reduced = useReducedMotion();
@@ -672,6 +676,36 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     return rectangle ? pointOf(rectangle.left + rectangle.width / 2, rectangle.top + rectangle.height / 2) : { x: 160, y: 160 };
   };
   const selectedIds = picked.filter(id => byId.has(id));
+  const selectedIdsKey = selectedIds.join("\u0000");
+  const handledFocusTokenRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!active) return;
+    publishSurfaceState({
+      route: `/projects/${encodeURIComponent(session.projectId)}/canvas`,
+      projectId: session.projectId,
+      mode: "canvas",
+      focused: windowFocused,
+      ...(selectedIds.length > 0 ? { focus: { ids: selectedIds } } : {}),
+    });
+  }, [active, windowFocused, session.projectId, selectedIdsKey]);
+
+  useEffect(() => {
+    if (!active || !surfaceReady || pendingFocus === undefined) return;
+    if (pendingFocus.token === handledFocusTokenRef.current) return;
+    const targetIds = (pendingFocus.focus.ids ?? []).filter(id => byId.has(id));
+    handledFocusTokenRef.current = pendingFocus.token;
+    if (targetIds.length === 1) {
+      focus(targetIds[0]!);
+    } else if (targetIds.length > 1) {
+      setPicked(targetIds);
+      bringToFront(targetIds);
+      setInspecting(undefined);
+      setWire(undefined);
+      setHistoryNode(undefined);
+      setLocating({ ids: targetIds });
+    }
+  }, [active, surfaceReady, pendingFocus, byId]);
 
   const recipeSpec = (model: Catalog["models"][number], mode?: string): CanvasNodeCreateSpec => ({
     kind: "recipe",

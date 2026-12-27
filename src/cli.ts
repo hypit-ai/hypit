@@ -350,7 +350,9 @@ async function runDaemonStartOrStop(
       process.off("SIGINT", shutdown);
       process.off("SIGTERM", shutdown);
     };
-    if (service === "application" && endpoint.path !== undefined) {
+    const managedHost = process.env.HYPIT_HOST_MANAGED === "1"
+      || process.env.HYPIT_DEPLOYMENT?.trim().toLowerCase() === "remote";
+    if (service === "application" && endpoint.path !== undefined && !managedHost) {
       const instance = started.endpoint.instance;
       watch = setInterval(() => {
         void readLocalServiceEndpoint(service, endpoint).then(current => {

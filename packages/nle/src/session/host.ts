@@ -8,7 +8,7 @@ import { inputField, NleOperationError } from "./input-error.js";
 import type { DefinedKind, DefinedOperation, DefinedResult } from "./operations.js";
 import { createHash, randomUUID } from "node:crypto";
 import { posix, relative, sep } from "node:path";
-import type { ApplicationProductProvider } from "@hypit/application";
+import { parsePackPackageName, type ApplicationProductProvider } from "@hypit/application";
 import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
 import type {
   PictureClientDownloadPlan,
@@ -135,7 +135,6 @@ import {
 } from "../surface/index.js";
 import {
   HypitError,
-  parsePackPackageName,
   type ProjectHost,
   type ProjectHostContext,
   type ProjectHostResource,
@@ -177,7 +176,7 @@ import { renderedPreviewVersion, timelinePreviewSources } from "./timeline-media
 import { RenderedPicturePreviews } from "./rendered-picture-previews.js";
 import { RenderedAudioPreviews } from "./rendered-audio-previews.js";
 import { createNestedSourceEndGuard, indexCutRelations, planTrimEdge, prepareOrdinaryTrims, prepareRoll, projectControlItemTrimRange, projectCrossfadeAudioRoom, projectRollRange, projectTrimRange, trimTrackNeighborLimits } from "./trim-planning.js";
-import { NleStudioProgramme } from "./programme.js";
+import { NleStudioProgramme, previewMediaProfile } from "./programme.js";
 import type {
   NleStudioActionObservation,
   NleStudioActionRequest,
@@ -794,7 +793,7 @@ export class NleStudioProductSession {
     const project = this.#projectLease.service.snapshot().project;
     const composition = findNleComposition(project, this.#editing.activeComposition);
     const { width, height } = composition.picture.canvas;
-    const profile = { id: `preview-${width}x${height}`, maxWidth: width, maxHeight: height };
+    const profile = previewMediaProfile({ width, height });
     const resolved = await renditions.resolveVideo({
       reference: { path: mediaPath },
       intent: "interactive",
@@ -5323,10 +5322,6 @@ export class NleStudioProductSession {
     });
   }
 
-  retainWhenDisconnected(): boolean {
-    return this.#deliverySubscriptions.size > 0;
-  }
-
   observeSegments(): NleStudioRenderSegmentsProjection {
     this.#assertOpen();
     const composition = this.#editing.activeComposition;
@@ -5450,6 +5445,8 @@ export function createNleStudioProductProvider(
 ): ApplicationProductProvider {
   return {
     product: nleStudioProduct,
+    routeSegment: "nle",
+    defaultMode: "comments",
     title: "NLE Studio",
     launchParameters: [
       {

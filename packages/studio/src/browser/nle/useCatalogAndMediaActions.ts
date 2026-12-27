@@ -19,7 +19,7 @@ import {
   trackHasRoom,
   type TimelineIndex,
 } from "@hypit/nle/timeline";
-import { parsePackPackageName } from "@hypit/project";
+import { parsePackPackageName } from "@hypit/application/projection";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {

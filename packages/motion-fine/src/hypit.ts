@@ -7,7 +7,7 @@ import { styleEntries } from "./styles.js";
 import { transitionEntries } from "./transitions.js";
 
 export const hypitPackage = definePackage({
-  package: "@hypit/motion-fine",
+  package: "@hypit.core/motion-fine",
   localization: motionFineLocalization,
   entries: [
     ...styleEntries,

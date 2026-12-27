@@ -136,18 +136,20 @@ export function ffmpegScaleMatrix(matrix: PictureColorMatrix): string | undefine
 export function build10BitPreserveCodecArgs(
   encoder: "libvpx-vp9" | "libsvtav1",
   crf: number,
+  gopFrames = 15,
 ): readonly string[] {
+  const gop = String(Math.max(1, Math.round(gopFrames)));
   if (encoder === "libvpx-vp9") {
     return [
       "-c:v", "libvpx-vp9", "-profile:v", "2", "-pix_fmt", "yuv420p10le",
       "-deadline", "realtime", "-cpu-used", "6", "-row-mt", "1", "-tile-columns", "2",
       "-lag-in-frames", "0", "-auto-alt-ref", "0",
-      "-crf", String(crf), "-b:v", "0", "-g", "15",
+      "-crf", String(crf), "-b:v", "0", "-g", gop,
     ];
   }
   return [
     "-c:v", "libsvtav1", "-pix_fmt", "yuv420p10le",
-    "-preset", "8", "-crf", String(crf), "-g", "15",
+    "-preset", "8", "-crf", String(crf), "-g", gop,
     "-svtav1-params", "enable-overlays=0:lookahead=0",
   ];
 }

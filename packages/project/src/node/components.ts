@@ -1,20 +1,13 @@
 import { build as esbuild } from "esbuild";
-import { createHash, randomUUID } from "node:crypto";
-import { watch, type FSWatcher, existsSync, realpathSync } from "node:fs";
-import { copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { watch, type FSWatcher, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  assertPackComponentSlug,
-  assertPackId,
   createProjectPackageEnvironment,
   defineHypitPackage,
   isLocalComponentPackage,
-  isValidPackComponentSlug,
-  isValidPackId,
-  packComponentPackageName,
-  type AdoptPackComponentRequest,
-  type AdoptPackComponentResult,
   type HypitPackageModule,
   type ProjectComponentChange,
   type ProjectComponentDiagnostic,
@@ -29,17 +22,104 @@ import {
   discoverDefaultHypitModuleBridge,
   loadNodeProjectNpmPackages,
 } from "./packages.js";
-import {
-  packComponentBrowserEntryCandidates,
-  resolveInsideDirectory,
-  resolvePackComponentEntry,
-} from "./pack-component.js";
-
-export { resolvePackComponentEntry };
 
 const codeExtensions = [".tsx", ".ts", ".mjs", ".js"] as const;
 const entryBasenames = ["index.tsx", "index.ts", "index.mjs", "index.js"] as const;
 const browserEntryBasenames = ["scene.tsx", "scene.ts", "scene.mjs", "scene.js", "client.tsx", "client.ts", "client.mjs", "client.js"] as const;
+const scopedComponentEntryCandidates = [
+  "src/hypit.tsx",
+  "src/hypit.ts",
+  "hypit.tsx",
+  "hypit.ts",
+  "dist/hypit.js",
+  "dist/hypit.mjs",
+  "hypit.js",
+  "hypit.mjs",
+  "index.tsx",
+  "index.ts",
+  "index.mjs",
+  "index.js",
+] as const;
+const scopedComponentBrowserEntryCandidates = [
+  "src/scene.tsx",
+  "src/scene.ts",
+  "scene.tsx",
+  "scene.ts",
+  "scene.mjs",
+  "scene.js",
+  "src/client.tsx",
+  "src/client.ts",
+  "dist/client.mjs",
+  "dist/client.js",
+  "client.tsx",
+  "client.ts",
+  "client.mjs",
+  "client.js",
+] as const;
+
+const scopedNamespacePattern = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])$/u;
+const scopedDirSlugPattern = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])$/u;
+const scopedComponentSlugPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
+
+function isValidScopedNamespaceDir(value: string): boolean {
+  if (value.length === 0 || value.length > 64) return false;
+  const dot = value.indexOf(".");
+  if (dot <= 0 || dot !== value.lastIndexOf(".")) return false;
+  const ns = value.slice(0, dot);
+  const slug = value.slice(dot + 1);
+  if (!scopedNamespacePattern.test(ns) || !scopedDirSlugPattern.test(slug)) return false;
+  return !ns.includes("--") && !slug.includes("--");
+}
+
+function isValidScopedComponentSlug(value: string): boolean {
+  return scopedComponentSlugPattern.test(value);
+}
+
+function resolveInsideDirectory(dirReal: string, relPath: string): string | undefined {
+  const candidate = resolve(dirReal, relPath);
+  if (!existsSync(candidate)) return undefined;
+  const real = realpathSync(candidate);
+  const rel = relative(dirReal, real);
+  if (rel === "" || isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) return undefined;
+  return real;
+}
+
+function resolveLocalComponentEntry(dirReal: string): string | undefined {
+  const pkgJsonPath = join(dirReal, "package.json");
+  let parsedPkg: Readonly<Record<string, unknown>> | undefined;
+  if (existsSync(pkgJsonPath)) {
+    try {
+      const raw = JSON.parse(statSync(pkgJsonPath).isFile() ? readFileSync(pkgJsonPath, "utf8") : "{}") as unknown;
+      if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+        parsedPkg = raw as Readonly<Record<string, unknown>>;
+      }
+    } catch {
+      // Fall through to conventional entry filenames.
+    }
+  }
+  const exportsField = parsedPkg?.exports;
+  if (exportsField !== null && typeof exportsField === "object" && !Array.isArray(exportsField)) {
+    const hypitExport = (exportsField as Readonly<Record<string, unknown>>)["./hypit"];
+    if (typeof hypitExport === "string") {
+      const found = resolveInsideDirectory(dirReal, hypitExport);
+      if (found !== undefined) return found;
+    } else if (hypitExport !== null && typeof hypitExport === "object" && !Array.isArray(hypitExport)) {
+      const record = hypitExport as Readonly<Record<string, unknown>>;
+      for (const key of ["hypit-source", "default", "import"]) {
+        const value = record[key];
+        if (typeof value === "string") {
+          const found = resolveInsideDirectory(dirReal, value);
+          if (found !== undefined) return found;
+        }
+      }
+    }
+  }
+  for (const rel of scopedComponentEntryCandidates) {
+    const found = resolveInsideDirectory(dirReal, rel);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
 
 export type OpenNodeProjectComponentServiceOptions = {
   readonly root: string;
@@ -70,7 +150,7 @@ function extractHypitModule(packageName: string, imported: Readonly<Record<strin
   );
 }
 
-function shouldCopyPackComponentPath(sourceRoot: string, sourcePath: string): boolean {
+function shouldTrackComponentPath(sourceRoot: string, sourcePath: string): boolean {
   if (sourcePath === sourceRoot) return true;
   const name = basename(sourcePath);
   if (
@@ -95,7 +175,7 @@ async function listTrackedFiles(rootDir: string, currentDir = rootDir, out: stri
     .sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of entries) {
     const full = join(currentDir, entry.name);
-    if (!shouldCopyPackComponentPath(rootDir, full)) continue;
+    if (!shouldTrackComponentPath(rootDir, full)) continue;
     if (entry.isDirectory()) {
       await listTrackedFiles(rootDir, full, out);
     } else if (entry.isFile()) {
@@ -256,98 +336,6 @@ async function writeFileIfChanged(filePath: string, bytes: Uint8Array): Promise<
   await writeFile(filePath, bytes);
 }
 
-export type CopyPackComponentIntoProjectRequest = {
-  readonly projectRoot: string;
-  readonly packId: string;
-  readonly slug: string;
-  /** Source component directory or single `.ts`/`.tsx`/`.js`/`.mjs` file inside the Pack. */
-  readonly sourcePath: string;
-  /** Optional sibling `_shared/` directory inside `<pack>/components/_shared/`. */
-  readonly sharedDir?: string;
-  readonly overwrite?: boolean;
-};
-
-export type CopyPackComponentIntoProjectResult = {
-  readonly package: string;
-  readonly adoptedPath: string;
-  readonly reused: boolean;
-};
-
-async function copyDirectoryAtomic(sourceDir: string, targetDir: string, parentDir: string, label: string): Promise<void> {
-  await mkdir(parentDir, { recursive: true });
-  const tmpDir = join(parentDir, `.${label}.${randomUUID()}.tmp`);
-  try {
-    await cp(sourceDir, tmpDir, {
-      recursive: true,
-      filter: src => shouldCopyPackComponentPath(sourceDir, src),
-    });
-    await rm(targetDir, { recursive: true, force: true });
-    await rename(tmpDir, targetDir);
-  } catch (error) {
-    await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
-    throw error;
-  }
-}
-
-/**
- * Copy a Pack component (directory or single file) into `<projectRoot>/components/packs/<packId>/<slug>`.
- * If target already exists and `overwrite !== true`, reuses the existing local copy without touching it.
- */
-export async function copyPackComponentIntoProject(
-  request: CopyPackComponentIntoProjectRequest,
-): Promise<CopyPackComponentIntoProjectResult> {
-  assertPackId(request.packId, "Pack id");
-  assertPackComponentSlug(request.slug, "Pack component slug");
-  const packageName = packComponentPackageName(request.packId, request.slug);
-  const sourceReal = realpathSync(resolve(request.sourcePath));
-  const sourceInfo = await stat(sourceReal);
-  const packParent = join(request.projectRoot, "components", "packs", request.packId);
-
-  const isSingleFile = sourceInfo.isFile();
-  if (!isSingleFile && !sourceInfo.isDirectory()) {
-    throw new Error(`Pack component source ${request.sourcePath} must be a file or directory.`);
-  }
-  const fileExt = isSingleFile ? extname(sourceReal) : "";
-  if (isSingleFile && !(codeExtensions as readonly string[]).includes(fileExt)) {
-    throw new Error(`Unsupported single-file Pack component extension "${fileExt}" at ${request.sourcePath}.`);
-  }
-
-  const targetName = isSingleFile ? `${request.slug}${fileExt}` : request.slug;
-  const targetPath = join(packParent, targetName);
-  const adoptedPath = `components/packs/${request.packId}/${targetName}`;
-
-  if (existsSync(targetPath) && request.overwrite !== true) {
-    return { package: packageName, adoptedPath, reused: true };
-  }
-
-  await mkdir(packParent, { recursive: true });
-
-  if (request.sharedDir !== undefined && existsSync(request.sharedDir)) {
-    const sharedTarget = join(packParent, "_shared");
-    if (!existsSync(sharedTarget) || request.overwrite === true) {
-      await copyDirectoryAtomic(realpathSync(resolve(request.sharedDir)), sharedTarget, packParent, "_shared");
-    }
-  }
-
-  if (isSingleFile) {
-    const tmpFile = join(packParent, `.${targetName}.${randomUUID()}.tmp`);
-    try {
-      await copyFile(sourceReal, tmpFile);
-      await rename(tmpFile, targetPath);
-    } catch (error) {
-      await rm(tmpFile, { force: true }).catch(() => undefined);
-      throw error;
-    }
-  } else {
-    if (resolvePackComponentEntry(sourceReal) === undefined) {
-      throw new Error(`Pack component ${packageName} (${request.sourcePath}) has no loadable Hypit entry.`);
-    }
-    await copyDirectoryAtomic(sourceReal, targetPath, packParent, request.slug);
-  }
-
-  return { package: packageName, adoptedPath, reused: false };
-}
-
 class NodeProjectComponentServiceImpl implements ProjectComponentService {
   readonly #root: string;
   #manifest: ProjectManifest;
@@ -358,7 +346,6 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
   #localRecords: readonly ProjectLocalComponentRecord[] = [];
   #packageDirectories = new Map<string, string>();
   #clientBundles = new Map<string, string>();
-  readonly #adoptions = new Map<string, Promise<AdoptPackComponentResult>>();
   readonly #listeners = new Set<ProjectComponentListener>();
   readonly #watchEnabled: boolean;
   #componentsWatcher: FSWatcher | undefined;
@@ -419,35 +406,6 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
     if (this.#closed) throw new Error("ProjectComponentService is closed.");
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
-  }
-
-  async adoptPackComponent(request: AdoptPackComponentRequest): Promise<AdoptPackComponentResult> {
-    if (this.#closed) throw new Error("ProjectComponentService is closed.");
-    const packageName = packComponentPackageName(request.packId, request.slug);
-    const flightKey = `${packageName}::${request.overwrite === true ? "overwrite" : "reuse"}`;
-    const existingFlight = this.#adoptions.get(flightKey);
-    if (existingFlight !== undefined) return await existingFlight;
-
-    const run = (async (): Promise<AdoptPackComponentResult> => {
-      const copied = await copyPackComponentIntoProject({
-        projectRoot: this.#root,
-        packId: request.packId,
-        slug: request.slug,
-        sourcePath: request.sourcePath,
-        ...(request.sharedDir === undefined ? {} : { sharedDir: request.sharedDir }),
-        ...(request.overwrite === undefined ? {} : { overwrite: request.overwrite }),
-      });
-
-      if (request.refresh !== false && (!copied.reused || this.#environment.module(packageName) === undefined)) {
-        await this.refresh();
-      }
-      return copied;
-    })().finally(() => {
-      this.#adoptions.delete(flightKey);
-    });
-
-    this.#adoptions.set(flightKey, run);
-    return await run;
   }
 
   async updateManifest(manifest: ProjectManifest): Promise<void> {
@@ -729,10 +687,10 @@ async function scanAndLoadComponents(options: {
   const componentsRoot = join(options.root, "components");
   const rootInfo = await stat(componentsRoot).catch(() => undefined);
 
-  // 1. Adopted Pack components under `<project>/components/packs/<packId>/<slug>` -> `@<packId>/<slug>`.
-  const packsRoot = join(componentsRoot, "packs");
-  const packsInfo = await stat(packsRoot).catch(() => undefined);
-  if (packsInfo !== undefined && packsInfo.isDirectory()) {
+  // 1. Scoped local component packages under `<project>/components/packs/<scope>/<slug>` -> `@<scope>/<slug>`.
+  const scopedRoot = join(componentsRoot, "packs");
+  const scopedInfo = await stat(scopedRoot).catch(() => undefined);
+  if (scopedInfo !== undefined && scopedInfo.isDirectory()) {
     const readDirSafe = async (dir: string) => {
       try {
         return await readdir(dir, { withFileTypes: true });
@@ -741,22 +699,22 @@ async function scanAndLoadComponents(options: {
         throw err;
       }
     };
-    const packDirs = (await readDirSafe(packsRoot))
+    const scopeDirs = (await readDirSafe(scopedRoot))
       .sort((a, b) => a.name.localeCompare(b.name));
-    for (const packEntry of packDirs) {
-      if (!packEntry.isDirectory() || packEntry.name.startsWith(".") || packEntry.name.startsWith("_")) continue;
-      const packId = packEntry.name;
-      const packDirPath = join(packsRoot, packId);
-      if (!isValidPackId(packId)) {
+    for (const scopeEntry of scopeDirs) {
+      if (!scopeEntry.isDirectory() || scopeEntry.name.startsWith(".") || scopeEntry.name.startsWith("_")) continue;
+      const scopeId = scopeEntry.name;
+      const scopeDirPath = join(scopedRoot, scopeId);
+      if (!isValidScopedNamespaceDir(scopeId)) {
         diagnostics.push({
-          id: packId,
-          package: `@${packId}`,
-          path: `components/packs/${packId}`,
-          message: `Invalid Pack directory name "${packId}" under components/packs/.`,
+          id: scopeId,
+          package: `@${scopeId}`,
+          path: `components/packs/${scopeId}`,
+          message: `Invalid scoped component directory name "${scopeId}" under components/packs/.`,
         });
         continue;
       }
-      const componentEntries = (await readDirSafe(packDirPath))
+      const componentEntries = (await readDirSafe(scopeDirPath))
         .sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of componentEntries) {
         if (entry.name.startsWith(".") || entry.name.startsWith("_")) continue;
@@ -765,31 +723,31 @@ async function scanAndLoadComponents(options: {
           const ext = extname(entry.name);
           if (!(codeExtensions as readonly string[]).includes(ext)) continue;
           const slug = basename(entry.name, ext);
-          const relativePath = `components/packs/${packId}/${entry.name}`;
-          if (!isValidPackComponentSlug(slug)) {
+          const relativePath = `components/packs/${scopeId}/${entry.name}`;
+          if (!isValidScopedComponentSlug(slug)) {
             diagnostics.push({
-              id: `${packId}/${slug}`,
-              package: `@${packId}/${slug}`,
+              id: `${scopeId}/${slug}`,
+              package: `@${scopeId}/${slug}`,
               path: relativePath,
-              message: `Invalid Pack component filename ${entry.name}.`,
+              message: `Invalid component filename ${entry.name}.`,
             });
             continue;
           }
-          const packageName = packComponentPackageName(packId, slug);
+          const packageName = `@${scopeId}/${slug}`;
           if (loadedPackageNames.has(packageName)) {
             diagnostics.push({
-              id: `${packId}/${slug}`,
+              id: `${scopeId}/${slug}`,
               package: packageName,
               path: relativePath,
-              message: `Duplicate Pack component package ${packageName}.`,
+              message: `Duplicate component package ${packageName}.`,
             });
             continue;
           }
           try {
-            const entryFile = realpathSync(join(packDirPath, entry.name));
-            const dirReal = realpathSync(packDirPath);
+            const entryFile = realpathSync(join(scopeDirPath, entry.name));
+            const dirReal = realpathSync(scopeDirPath);
             const { module } = await loadCachedOrCompile({
-              cacheSubpath: join("packs", packId, slug),
+              cacheSubpath: join("packs", scopeId, slug),
               packageName,
               sourcePath: entryFile,
               isSingleFile: true,
@@ -799,7 +757,7 @@ async function scanAndLoadComponents(options: {
             loadedPackageNames.add(packageName);
             packageDirectories.set(packageName, dirReal);
             localRecords.push({
-              id: `${packId}/${slug}`,
+              id: `${scopeId}/${slug}`,
               package: packageName,
               path: relativePath,
               directory: dirReal,
@@ -807,7 +765,7 @@ async function scanAndLoadComponents(options: {
             });
           } catch (error) {
             diagnostics.push({
-              id: `${packId}/${slug}`,
+              id: `${scopeId}/${slug}`,
               package: packageName,
               path: relativePath,
               message: error instanceof Error ? error.message : String(error),
@@ -817,44 +775,44 @@ async function scanAndLoadComponents(options: {
         }
         if (entry.isDirectory()) {
           const slug = entry.name;
-          const dirPath = join(packDirPath, slug);
-          const relativePath = `components/packs/${packId}/${slug}`;
-          if (!isValidPackComponentSlug(slug)) {
+          const dirPath = join(scopeDirPath, slug);
+          const relativePath = `components/packs/${scopeId}/${slug}`;
+          if (!isValidScopedComponentSlug(slug)) {
             diagnostics.push({
-              id: `${packId}/${slug}`,
-              package: `@${packId}/${slug}`,
+              id: `${scopeId}/${slug}`,
+              package: `@${scopeId}/${slug}`,
               path: relativePath,
-              message: `Invalid Pack component directory ${slug}.`,
+              message: `Invalid component directory ${slug}.`,
             });
             continue;
           }
-          const packageName = packComponentPackageName(packId, slug);
+          const packageName = `@${scopeId}/${slug}`;
           if (loadedPackageNames.has(packageName)) {
             diagnostics.push({
-              id: `${packId}/${slug}`,
+              id: `${scopeId}/${slug}`,
               package: packageName,
               path: relativePath,
-              message: `Duplicate Pack component package ${packageName}.`,
+              message: `Duplicate component package ${packageName}.`,
             });
             continue;
           }
           try {
             const dirReal = realpathSync(dirPath);
-            const codeEntry = resolvePackComponentEntry(dirReal);
+            const codeEntry = resolveLocalComponentEntry(dirReal);
             if (codeEntry === undefined) {
               diagnostics.push({
-                id: `${packId}/${slug}`,
+                id: `${scopeId}/${slug}`,
                 package: packageName,
                 path: relativePath,
-                message: `Pack component ${packageName} (${relativePath}) has no loadable Hypit entry.`,
+                message: `Component ${packageName} (${relativePath}) has no loadable Hypit entry.`,
               });
               continue;
             }
-            const browserEntry = packComponentBrowserEntryCandidates
+            const browserEntry = scopedComponentBrowserEntryCandidates
               .map(rel => resolveInsideDirectory(dirReal, rel))
               .find((found): found is string => found !== undefined);
             const { module, clientBundlePath } = await loadCachedOrCompile({
-              cacheSubpath: join("packs", packId, slug),
+              cacheSubpath: join("packs", scopeId, slug),
               packageName,
               sourcePath: dirReal,
               isSingleFile: false,
@@ -866,7 +824,7 @@ async function scanAndLoadComponents(options: {
             packageDirectories.set(packageName, dirReal);
             if (clientBundlePath !== undefined) clientBundles.set(packageName, clientBundlePath);
             localRecords.push({
-              id: `${packId}/${slug}`,
+              id: `${scopeId}/${slug}`,
               package: packageName,
               path: relativePath,
               directory: dirReal,
@@ -875,7 +833,7 @@ async function scanAndLoadComponents(options: {
             });
           } catch (error) {
             diagnostics.push({
-              id: `${packId}/${slug}`,
+              id: `${scopeId}/${slug}`,
               package: packageName,
               path: relativePath,
               message: error instanceof Error ? error.message : String(error),
@@ -1027,7 +985,6 @@ async function scanAndLoadComponents(options: {
 
 export type NodeProjectComponentService = ProjectComponentService & {
   updateManifest(manifest: ProjectManifest): Promise<void>;
-  adoptPackComponent(request: AdoptPackComponentRequest): Promise<AdoptPackComponentResult>;
 };
 
 export async function openNodeProjectComponentService(

@@ -1,6 +1,8 @@
+import type { PictureWorkerDeviceFailureKind } from "../worker-protocol.js";
 import type { PictureCompositor } from "./compositor/types.js";
 
 export type DisplaySurfaceState = "idle" | "ready" | "recovering" | "failed";
+export type DisplaySurfaceFailureKind = PictureWorkerDeviceFailureKind;
 export const MIN_RENDER_DENSITY = 0.25;
 export const MAX_RENDER_DENSITY = 4;
 
@@ -12,6 +14,7 @@ export type DisplaySurfaceEvent = {
   readonly silent?: boolean;
   readonly gpuBusy?: boolean;
   readonly reason?: string;
+  readonly failureKind?: DisplaySurfaceFailureKind;
   readonly message?: string;
 };
 
@@ -85,15 +88,31 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     deps.onInvalidate();
   }
 
-  function formatUnavailableMessage(error: unknown): string {
+  function classifyUnavailableError(error: unknown): {
+    readonly failureKind: DisplaySurfaceFailureKind;
+    readonly reason: string;
+    readonly message: string;
+  } {
     const text = error instanceof Error ? error.message : String(error ?? "");
     if (/secure context|navigator\.gpu/i.test(text)) {
-      return "当前浏览器上下文不支持 WebGPU（请使用 localhost / HTTPS 及支持 WebGPU 的现代浏览器）。";
+      return {
+        failureKind: "secure-context",
+        reason: text || "webgpu-secure-context",
+        message: "WebGPU is unavailable in this browser context. Open Studio over localhost or HTTPS in a modern WebGPU-capable browser.",
+      };
     }
     if (/adapter/i.test(text)) {
-      return "无法初始化 WebGPU 图形适配器，请检查浏览器硬件加速设置。";
+      return {
+        failureKind: "adapter-unavailable",
+        reason: text || "webgpu-adapter-unavailable",
+        message: "Unable to initialize a WebGPU graphics adapter. Check browser hardware acceleration, update GPU drivers, or switch to a discrete GPU.",
+      };
     }
-    return "预览画面暂时中断，请点击重新加载预览。";
+    return {
+      failureKind: "unknown",
+      reason: text || "webgpu-init-failed",
+      message: "Preview interrupted; click Reload preview.",
+    };
   }
 
   function tryRebuild(replaceCanvas: boolean): Promise<PictureCompositor | null> {
@@ -122,10 +141,18 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
           lastError = error instanceof Error ? error.message : String(error ?? "");
           return null;
         }
-        const message = formatUnavailableMessage(error);
+        const classified = classifyUnavailableError(error);
         deviceState = "failed";
-        lastError = message;
-        notify({ state: "failed", silent: false, gpuBusy: true, epoch, message });
+        lastError = classified.message;
+        notify({
+          state: "failed",
+          silent: false,
+          gpuBusy: true,
+          epoch,
+          reason: classified.reason,
+          failureKind: classified.failureKind,
+          message: classified.message,
+        });
         return null;
       }
     })();
@@ -146,13 +173,21 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
       return;
     }
     deviceState = "failed";
-    lastError = "预览画面暂时中断，请点击重新加载预览。";
-    notify({ state: "failed", silent: false, gpuBusy: true, epoch, reason, message: lastError });
+    lastError = "Preview interrupted; click Reload preview.";
+    notify({
+      state: "failed",
+      silent: false,
+      gpuBusy: true,
+      epoch,
+      reason,
+      failureKind: "device-lost",
+      message: lastError,
+    });
   }
 
   function ensureCompositor(): PictureCompositor {
     if (deviceState === "recovering") throw deps.createDeviceLostError("recovering");
-    if (deviceState === "failed") throw new Error(lastError || "预览画面暂时中断。");
+    if (deviceState === "failed") throw new Error(lastError || "Preview interrupted.");
     if (compositor) {
       if (!compositor.isAlive()) {
         markLost("detected-stale");
@@ -175,7 +210,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     signal?.throwIfAborted();
     if (compositor && compositor.isAlive()) return compositor;
     if (deviceState === "failed" && mode !== "headless") {
-      throw new Error(lastError || "预览画面暂时不可用，请点击重新加载预览。");
+      throw new Error(lastError || "Preview unavailable; click Reload preview.");
     }
     const deadline = Date.now() + Math.max(200, timeoutMs);
     let replaceCanvas = false;
@@ -185,7 +220,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
       signal?.throwIfAborted();
       if (rebuilt && rebuilt.isAlive()) return rebuilt;
       if (deviceState === "failed" && mode !== "headless") {
-        throw new Error(lastError || "预览画面暂时不可用，请点击重新加载预览。");
+        throw new Error(lastError || "Preview unavailable; click Reload preview.");
       }
       replaceCanvas = true;
       const remaining = deadline - Date.now();

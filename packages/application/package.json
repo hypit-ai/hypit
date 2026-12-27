@@ -20,6 +20,11 @@
       "hypit-source": "./src/node/index.ts",
       "types": "./dist/node/index.d.ts",
       "import": "./dist/node/index.js"
+    },
+    "./bridge": {
+      "hypit-source": "./src/bridge/index.ts",
+      "types": "./dist/bridge/index.d.ts",
+      "import": "./dist/bridge/index.js"
     }
   },
   "files": ["dist", "packs", "README.md"],

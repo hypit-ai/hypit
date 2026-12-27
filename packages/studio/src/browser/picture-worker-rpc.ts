@@ -80,6 +80,7 @@ export function createPictureWorkerRpcClient(input: {
 }): PictureWorkerRpcClient {
   const worker = new Worker(input.workerUrl, { type: "module" });
   let disposed = false;
+  let fatalError: Error | undefined;
   let nextRpcId = 1;
   const pending = new Map<number, { readonly resolve: (value: unknown) => void; readonly reject: (reason: unknown) => void }>();
   const tagToRpcId = new Map<string, number>();
@@ -110,6 +111,7 @@ export function createPictureWorkerRpcClient(input: {
 
   worker.addEventListener("error", (event: ErrorEvent) => {
     const err = new Error(event.message || `${input.label} terminated unexpectedly.`);
+    fatalError ??= err;
     for (const entry of pending.values()) entry.reject(err);
     pending.clear();
     tagToRpcId.clear();
@@ -133,7 +135,7 @@ export function createPictureWorkerRpcClient(input: {
     },
   ): Promise<T> => {
     if (disposed) {
-      return Promise.reject(new DOMException(`${input.label} disposed.`, "AbortError"));
+      return Promise.reject(fatalError ?? new DOMException(`${input.label} disposed.`, "AbortError"));
     }
     const signal = options?.signal;
     if (signal?.aborted) {
@@ -183,7 +185,7 @@ export function createPictureWorkerRpcClient(input: {
   const dispose = (reason?: string, immediate = false): void => {
     if (disposed) return;
     disposed = true;
-    const err = new DOMException(reason ?? `${input.label} disposed.`, "AbortError");
+    const err = fatalError ?? new DOMException(reason ?? `${input.label} disposed.`, "AbortError");
     for (const entry of pending.values()) entry.reject(err);
     pending.clear();
     tagToRpcId.clear();

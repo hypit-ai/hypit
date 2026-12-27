@@ -279,10 +279,18 @@ export type RenderFrameResult = {
 export type GpuInfo = {
   readonly backend: "webgpu";
   readonly vendor: string;
+  readonly architecture: string;
   readonly renderer: string;
   readonly hardwareAccelerated: boolean;
+  readonly isFallbackAdapter: boolean;
   readonly brokenCanvasSwapchain: boolean;
   readonly brokenCopyExternalImage: boolean;
+};
+
+export type GpuLedgerStats = {
+  readonly totalBytes: number;
+  readonly budgetBytes: number;
+  readonly peakBytes: number;
 };
 
 export type CompositorRenderStats = {
@@ -340,6 +348,7 @@ export type PictureCompositor = {
   isAlive(): boolean;
   dispose(): void;
   getGpuInfo(): GpuInfo;
+  getLedgerStats(): GpuLedgerStats;
   clearTables(): void;
   invalidateLeaf(nodeId: string, preserveCheckpoints?: boolean): void;
   invalidateAllLeaves(): void;

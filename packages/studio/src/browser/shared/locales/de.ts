@@ -128,6 +128,16 @@ const de: StudioMessages = {
   "settings.concurrency.description": "Maximale Anzahl gleichzeitiger Generierungsaufträge. Bei Ratenlimits wird automatisch verzögert wiederholt.",
   "settings.concurrency.decrease": "Generierungs-Parallelität verringern",
   "settings.concurrency.increase": "Generierungs-Parallelität erhöhen",
+  "settings.diagnostics.title": "Grafik- & Render-Diagnose",
+  "settings.diagnostics.description": "Erkannten WebGPU-Status prüfen und datenschutzfreundliche Render-Diagnosedaten kopieren.",
+  "settings.diagnostics.hardwareGpu": "Hardware-GPU",
+  "settings.diagnostics.softwareGpu": "Software-Fallback",
+  "settings.diagnostics.gpuUnavailable": "WebGPU nicht verfügbar",
+  "settings.diagnostics.softwareFallbackHint": "Hardware-GPU-Beschleunigung ist inaktiv. Browser-Hardwarebeschleunigung aktivieren, GPU-Treiber aktualisieren oder dedizierte GPU zuweisen.",
+  "settings.diagnostics.gpuUnavailableHint": "Kein WebGPU-Adapter erkannt. Browser-Hardwarebeschleunigung prüfen oder einen modernen WebGPU-fähigen Browser verwenden.",
+  "settings.diagnostics.copyButton": "Render-Diagnose kopieren",
+  "settings.diagnostics.copied": "Kopiert",
+  "settings.diagnostics.copyFailed": "Kopieren fehlgeschlagen",
 };
 
 export default de;

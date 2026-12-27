@@ -1,9 +1,37 @@
 import { randomUUID } from "node:crypto";
 import type { CapabilityProtocolId } from "@hypit/execution/model";
 import type { ExecutionAuthorizationAttempt, ExecutionAuthorization, NodeExecutionDeployment } from "@hypit/execution/node";
+import { HypitError } from "@hypit/project";
+import type { HypiHubCredentialSource, HypiHubOAuthConnection } from "@hypit/provider-hypihub";
 import { openNodeHypiHubEnvironment } from "./execution-node.js";
 import { beginNodeHypiHubAuthorization, openNodeHypiHubOAuthConnection, type NodeHypiHubAuthorization } from "./hypihub-auth-node.js";
-import type { HypiHubOAuthConnection } from "@hypit/provider-hypihub";
+
+function isOAuthConnection(credential: HypiHubCredentialSource): credential is HypiHubOAuthConnection {
+  return "disconnect" in credential && "status" in credential && "beginAuthorization" in credential;
+}
+
+function managedAuthorization(credential: HypiHubCredentialSource): ExecutionAuthorization {
+  const managedError = () => new HypitError(
+    "conflict",
+    "managed-account",
+    "Execution credentials are managed by the external host.",
+  );
+  return {
+    async status() {
+      const inspected = await credential.inspectAccess?.().catch(() => undefined);
+      if (inspected?.status === "connected") {
+        return { status: "connected", expiresAt: Date.now() + 3_600_000 };
+      }
+      return { status: "disconnected" };
+    },
+    async disconnect() { throw managedError(); },
+    async begin() { throw managedError(); },
+    observe() { throw managedError(); },
+    async complete() { throw managedError(); },
+    cancel() {},
+    close() {},
+  };
+}
 
 function authorization(connection: HypiHubOAuthConnection, onAuthorizationChanged?: () => void): ExecutionAuthorization {
   let attempt: { readonly transport: NodeHypiHubAuthorization; observation: ExecutionAuthorizationAttempt } | undefined;
@@ -60,7 +88,7 @@ export async function openLocalHypiHubDeployment({
   onCatalogUpdated,
   ...options
 }: {
-  readonly credential?: HypiHubOAuthConnection;
+  readonly credential?: HypiHubOAuthConnection | HypiHubCredentialSource;
   readonly dataRoot?: string;
   readonly spoolRoot?: string | ((environmentId: string) => string);
   readonly cacheRoot?: string;
@@ -99,7 +127,9 @@ export async function openLocalHypiHubDeployment({
   };
   return {
     environment,
-    authorization: authorization(credential, handleAuthChange),
+    authorization: isOAuthConnection(credential)
+      ? authorization(credential, handleAuthChange)
+      : managedAuthorization(credential),
     invalidateModels: () => invalidateModels(),
     checkCatalog: () => checkCatalog(),
     setAccountConcurrency: limit => environment.setAccountConcurrency(limit),

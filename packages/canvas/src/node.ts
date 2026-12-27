@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { stat } from "node:fs/promises";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { InvocationAddress } from "@hypit/execution";
-import { projectCanvasFile, type ProjectHost, type ProjectHostContext, type ProjectOwnerProvider } from "@hypit/project";
+import {
+  projectCanvasFile,
+  type ProjectDocumentStateObservation,
+  type ProjectHost,
+  type ProjectHostContext,
+  type ProjectOwnerProvider,
+} from "@hypit/project";
 import { CanvasError, encodeCanvas, readAddress, record, identity, text } from "./document.js";
 import { mediaReaders } from "./dependencies.js";
 import { canvasFileStore, canvasPath, prepareProjectDestination, writeNewDocument } from "./node-files.js";
@@ -71,12 +79,20 @@ export const canvasOwnerProvider: ProjectOwnerProvider<OpenCanvas, ProjectHostCo
   owner: "canvas.document",
   closeWhenUnused: true,
   async open(context, path) {
+    let serviceRef: CanvasService | undefined;
     const store = canvasFileStore(context.boundary.root, path, {
-      onSaved: () => context.notifyDocumentSaved?.("canvas.document", path),
+      onSaved: () => {
+        const rev = serviceRef?.snapshot().revision;
+        context.notifyDocumentSaved?.("canvas.document", path, {
+          ...(rev === undefined ? {} : { revision: rev }),
+          savedAt: new Date().toISOString(),
+        });
+      },
     });
     const operations = new CanvasOperations(context);
     const initial = await store.read();
     const service = new CanvasService(store, initial, (before, after, commands) => operations.validate(before, after, commands));
+    serviceRef = service;
     const retainKey = `${context.boundary.root}\0${path}`;
     const meta: CanvasMeta = { retainDocKey: retainKey, retainedKeys: new Set() };
     canvasMeta.set(service, meta);
@@ -279,6 +295,16 @@ export const canvasOwnerProvider: ProjectOwnerProvider<OpenCanvas, ProjectHostCo
           else retainedSessionHistories.delete(retainKey);
         }
       },
+    };
+  },
+  async observeState(canvas, context, path): Promise<ProjectDocumentStateObservation> {
+    const info = await stat(join(context.boundary.root, path)).catch(() => undefined);
+    const revision = canvas.service.snapshot().revision;
+    if (info === undefined || !info.isFile()) return { exists: false, revision };
+    return {
+      exists: true,
+      revision,
+      savedAt: info.mtime.toISOString(),
     };
   },
   close(canvas) { return canvas.close(); },

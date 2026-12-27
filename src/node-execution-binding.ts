@@ -18,6 +18,7 @@ import {
   type NodeExecutionDeployment,
   type NodeExecutionRouter,
 } from "@hypit/execution/node";
+import type { HypiHubCredentialSource } from "@hypit/provider-hypihub";
 import type { OpenNodeHypiHubOAuthConnectionOptions } from "./hypihub-auth-node.js";
 import { findLocalServiceEndpoint, type LocalServiceEndpointOptions } from "./local-endpoint.js";
 import { discoverLocalExecution } from "./local-execution.js";
@@ -156,6 +157,7 @@ function createExternalExecutionObserver(options: LocalServiceEndpointOptions): 
 
 export type LocalExecutionBinding = {
   readonly account: ApplicationAccountController;
+  readonly credential: HypiHubCredentialSource;
   readonly execution: ApplicationExecutionDirectory;
   readonly executionAdapter?: NodeApplicationExecutionAdapter;
   closeDeployments(): Promise<void>;
@@ -164,9 +166,11 @@ export type LocalExecutionBinding = {
 /**
  * Assembles the system Hypit Account controller together with either the embedded local
  * HypiHub Execution Environment (default) or an external ExecutionHost endpoint.
- * Account changes flow unidirectionally through ApplicationHost's `account.changed` subscription.
+ * When `credentialFile` (`HYPIT_CREDENTIAL_FILE`) is supplied, AccountController and embedded
+ * Execution share one file-backed `HypiHubCredentialSource` without touching local OAuth stores.
  */
 export async function openLocalExecutionBinding(options: {
+  readonly credentialFile?: string;
   readonly oauth?: OpenNodeHypiHubOAuthConnectionOptions;
   readonly executionEndpointFile?: string;
   readonly cacheRoot?: string;
@@ -175,14 +179,29 @@ export async function openLocalExecutionBinding(options: {
   readonly protocolConcurrency?: Readonly<Partial<Record<CapabilityProtocolId, number>>>;
   readonly modelConcurrency?: Readonly<Record<string, number>>;
 }): Promise<LocalExecutionBinding> {
-  const { openNodeHypiHubOAuthConnection } = await import("./hypihub-auth-node.js");
-  const { createNodeHypitAccountController } = await import("./hypit-account-node.js");
-  const systemCredential = openNodeHypiHubOAuthConnection(options.oauth);
-
+  const { createManagedHypitAccountController, createNodeHypitAccountController } = await import("./hypit-account-node.js");
   let invalidateModels: () => void = () => {};
-  const account = createNodeHypitAccountController(systemCredential, {
-    onChanged: () => invalidateModels(),
-  });
+  let systemCredential: HypiHubCredentialSource;
+  let account: ApplicationAccountController;
+
+  if (options.credentialFile !== undefined && options.credentialFile.trim().length > 0) {
+    const { openManagedHypiHubCredentialSource } = await import("./hypihub-managed-credential.js");
+    const managed = openManagedHypiHubCredentialSource(options.credentialFile, {
+      ...(process.env.HYPIHUB_BASE_URL?.trim() ? { fallbackOrigin: process.env.HYPIHUB_BASE_URL.trim() } : {}),
+    });
+    await managed.readSnapshot(true).catch(() => undefined);
+    systemCredential = managed;
+    account = createManagedHypitAccountController(managed, {
+      onChanged: () => invalidateModels(),
+    });
+  } else {
+    const { openNodeHypiHubOAuthConnection } = await import("./hypihub-auth-node.js");
+    const oauthConnection = openNodeHypiHubOAuthConnection(options.oauth);
+    systemCredential = oauthConnection;
+    account = createNodeHypitAccountController(oauthConnection, {
+      onChanged: () => invalidateModels(),
+    });
+  }
 
   if (options.executionEndpointFile !== undefined) {
     const execOptions: LocalServiceEndpointOptions = { path: options.executionEndpointFile };
@@ -191,6 +210,7 @@ export async function openLocalExecutionBinding(options: {
     const execution = openApplicationExecutionDirectory([], () => discover, observer);
     return {
       account,
+      credential: systemCredential,
       execution,
       closeDeployments: async () => {},
     };
@@ -232,6 +252,7 @@ export async function openLocalExecutionBinding(options: {
     const router = executionRouter;
     return {
       account,
+      credential: systemCredential,
       execution,
       executionAdapter: router,
       closeDeployments: () => router.closeDeployments(),

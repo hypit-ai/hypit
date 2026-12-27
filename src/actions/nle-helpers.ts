@@ -1,4 +1,4 @@
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { ApplicationProjection } from "@hypit/application";
 import { definedKind, operationInput } from "@hypit/nle/session/operations";
@@ -26,49 +26,43 @@ export async function resolveProjectRoot(projectOption?: string): Promise<string
     : await resolveNodeProjectBoundary(await realpath(resolve(projectOption)));
 }
 
-export async function resolveRegisteredProject(
-  host: LocalHostClient,
-  projectOption: string | undefined,
-  signal: AbortSignal,
-): Promise<{ readonly id: string; readonly root: string }> {
-  const root = await resolveProjectRoot(projectOption);
-  const registered = await host.registerProject(root, signal);
-  return { id: registered.id, root };
-}
-
 /**
- * Side-effect-free lookup for read-only tools: matches an already-registered project
- * via GET /api/application without calling POST /api/application/projects/register.
+ * Side-effect-free project lease helper: opens any valid on-disk Project Boundary
+ * (or bookmarked project ID) via an ephemeral lease without writing `projects.json`,
+ * and releases the lease on exit.
  */
-export async function resolveExistingProject(
+export async function withProjectLease<Result>(
   host: LocalHostClient,
   projectOption: string | undefined,
   signal: AbortSignal,
-): Promise<{ readonly id: string; readonly root: string }> {
-  const app = await host.request<ApplicationProjection>("/api/application", { signal });
-  if (projectOption !== undefined && projectOption.length > 0) {
-    const byId = app.projects.find(item => item.id === projectOption);
-    if (byId !== undefined) return { id: byId.id, root: byId.root };
-  }
-  const root = await resolveProjectRoot(projectOption);
-  let matched = app.projects.find(item => item.root === root);
-  if (matched === undefined) {
-    for (const item of app.projects) {
-      const canonical = await realpath(item.root).catch(() => undefined);
-      if (canonical === root) {
-        matched = item;
-        break;
+  run: (project: { readonly id: string; readonly handle: string; readonly root: string }) => Promise<Result>,
+): Promise<Result> {
+  let leased: { readonly handle: string; readonly project: string };
+  let root: string;
+  if (projectOption === undefined || projectOption.length === 0) {
+    root = await resolveProjectRoot(undefined);
+    leased = await host.openProject(root, signal);
+  } else {
+    const candidatePath = resolve(projectOption);
+    const existsOnDisk = await stat(candidatePath).then(() => true, () => false);
+    if (existsOnDisk) {
+      root = await resolveProjectRoot(await realpath(candidatePath));
+      leased = await host.openProject(root, signal);
+    } else {
+      const app = await host.request<ApplicationProjection>("/api/application", { signal });
+      const matched = app.projects.find(item => item.id === projectOption);
+      if (matched === undefined) {
+        throw new HypitError("not-found", "project-not-found", `Project ${projectOption} was not found.`);
       }
+      root = matched.root;
+      leased = await host.openProjectById(matched.id, signal);
     }
   }
-  if (matched === undefined) {
-    throw new HypitError(
-      "not-found",
-      "project-not-registered",
-      `Project at ${root} is not registered with Hypit Host yet. Register it first via studio_open (with noOpen: true) or project_setup.`,
-    );
+  try {
+    return await run({ id: leased.project, handle: leased.handle, root });
+  } finally {
+    await host.closeProject(leased.handle).catch(() => undefined);
   }
-  return { id: matched.id, root: matched.root };
 }
 
 export function resolveProjectRelativePath(root: string, rawPath: string): string {
@@ -280,45 +274,36 @@ export async function withNleSession<Result>(
     readonly observeDocument: (composition?: string) => Promise<NleDocumentObservation>;
   }) => Promise<Result>,
 ): Promise<Result> {
-  const existing = options.readOnly === true
-    ? await resolveExistingProject(host, options.project, signal)
-    : undefined;
-  const root = existing === undefined ? await resolveProjectRoot(options.project) : existing.root;
-  const project = existing === undefined
-    ? await host.openProject(root, signal)
-    : await host.openProjectById(existing.id, signal);
-  let session: { readonly handle: string; readonly project: string; readonly url: string } | undefined;
-  try {
-    session = await host.request("/api/application/sessions", {
-      method: "POST",
-      body: {
-        project: project.handle,
-        product: nleStudioProduct,
-        input: {
-          document: projectTimelineFile,
-          headless: true,
-          ...(options.historyKey === undefined ? {} : { historyKey: options.historyKey }),
-        },
-        browser: false,
-      },
-      signal,
-    });
-    const routes = new URL("api/", session!.url).pathname;
-    const observeDocument = (composition?: string) => host.request<NleDocumentObservation>(routes + "inspect", {
-      method: "POST",
-      signal,
-      body: { mode: "document", ...(composition === undefined ? {} : { composition }) },
-    });
-    return await run({ root, routes, observeDocument });
-  } finally {
+  return await withProjectLease(host, options.project, signal, async ({ handle, root }) => {
+    let session: { readonly handle: string; readonly project: string; readonly url: string } | undefined;
     try {
+      session = await host.request("/api/application/sessions", {
+        method: "POST",
+        body: {
+          project: handle,
+          product: nleStudioProduct,
+          input: {
+            document: projectTimelineFile,
+            headless: true,
+            ...(options.historyKey === undefined ? {} : { historyKey: options.historyKey }),
+          },
+          browser: false,
+        },
+        signal,
+      });
+      const routes = new URL("api/", session!.url).pathname;
+      const observeDocument = (composition?: string) => host.request<NleDocumentObservation>(routes + "inspect", {
+        method: "POST",
+        signal,
+        body: { mode: "document", ...(composition === undefined ? {} : { composition }) },
+      });
+      return await run({ root, routes, observeDocument });
+    } finally {
       if (session !== undefined) {
         await host.request(`/api/application/sessions/${encodeURIComponent(session.handle)}`, { method: "DELETE" });
       }
-    } finally {
-      await host.closeProject(project.handle);
     }
-  }
+  });
 }
 
 export async function applyNleOperations(

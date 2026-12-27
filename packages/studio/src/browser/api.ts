@@ -6,6 +6,7 @@ import type {
   ApplicationSettings,
   ApplicationSettingsPatch,
 } from "@hypit/application";
+import type { SurfaceFocusTarget } from "@hypit/application/bridge";
 import type { MediaAssetReference } from "@hypit/media/asset";
 import type { ProjectAssetEdit, ProjectAssetEditResult } from "@hypit/media/asset/service";
 import type { LocalePreference } from "@hypit/project";
@@ -18,6 +19,7 @@ export type WorkspaceMode = "canvas" | "timeline" | "comments";
 export type ApplicationCapabilities = {
   readonly deployment: "local" | "remote";
   readonly localFilesystem: boolean;
+  readonly managedHost?: boolean;
 };
 
 export type RegisteredProject = {
@@ -27,7 +29,6 @@ export type RegisteredProject = {
   readonly pinned: boolean;
   readonly lastOpenedAt?: string;
   readonly exists: boolean;
-  readonly managed: boolean;
   readonly coverVersion?: string;
   readonly open: boolean;
   readonly leases: number;
@@ -64,6 +65,7 @@ export type ApplicationAccountPendingLogin = {
 };
 
 export type ApplicationAccountProjection = {
+  readonly mode?: "oauth" | "managed";
   readonly status: ApplicationAccountStatus;
   readonly origin: string;
   readonly profile?: ApplicationAccountProfile;
@@ -276,11 +278,20 @@ export function attachProductSession(input: {
   });
 }
 
-export function focusProductSession(handle: string): Promise<unknown> {
-  return fetchJson<unknown>(`/api/application/sessions/${encodeURIComponent(handle)}/focus`, {
-    method: "POST",
-    body: JSON.stringify({}),
-  });
+/**
+ * Open an external HTTP(S) URL via a standard `<a target="_blank" rel="noopener noreferrer">`.
+ * Web browsers follow default tab-opening rules and Desktop Electron intercepts via `setWindowOpenHandler`.
+ */
+export function openExternalUrl(url: string): void {
+  if (typeof document === "undefined") return;
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.target = "_blank";
+  anchor.rel = "noopener noreferrer";
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
 }
 
 export function refreshAccount(): Promise<{ readonly account: ApplicationAccountProjection }> {
@@ -300,28 +311,14 @@ export function beginAccountLogin(options?: { readonly manual?: boolean }): Prom
   });
 }
 
-/**
- * Starts OAuth sign-in while opening the browser tab synchronously within the user gesture so
- * Safari and strict popup blockers never silently swallow the authorization window.
- */
+/** Starts local OAuth sign-in and opens the authorization URL via a standard external anchor. */
 export async function launchAccountLoginInNewTab(options?: { readonly manual?: boolean }): Promise<{
   readonly attempt: ApplicationAccountPendingLogin;
   readonly account: ApplicationAccountProjection;
 }> {
-  const popup = typeof window !== "undefined" ? window.open("", "_blank") : null;
-  try {
-    const result = await beginAccountLogin(options);
-    if (popup && !popup.closed) {
-      try { popup.opener = null; } catch { /* ignore cross-context restrictions */ }
-      popup.location.href = result.attempt.authorizationUrl;
-    } else if (typeof window !== "undefined") {
-      window.open(result.attempt.authorizationUrl, "_blank", "noopener,noreferrer");
-    }
-    return result;
-  } catch (error) {
-    if (popup && !popup.closed) popup.close();
-    throw error;
-  }
+  const result = await beginAccountLogin(options);
+  openExternalUrl(result.attempt.authorizationUrl);
+  return result;
 }
 
 export function completeAccountLogin(id: string, code: string): Promise<{ readonly account: ApplicationAccountProjection }> {
@@ -355,36 +352,87 @@ const refreshKinds = new Set([
   "product.closed",
 ]);
 
-export function subscribeApplicationEvents(
-  onChange: () => void,
-  options?: {
-    readonly kinds?: ReadonlySet<string>;
-    readonly projectId?: string;
-  },
-): () => void {
-  const acceptedKinds = options?.kinds ?? refreshKinds;
-  const targetProjectId = options?.projectId;
-  let closed = false;
-  let socket: WebSocket | undefined;
-  let generation = 0;
-  let reconnectTimer: number | undefined;
-  let debounceTimer: number | undefined;
+export type StudioSurfaceStatePayload = {
+  readonly route: string;
+  readonly projectId?: string;
+  readonly mode?: WorkspaceMode;
+  readonly focused: boolean;
+  readonly focus?: SurfaceFocusTarget;
+};
 
-  const scheduleRefresh = () => {
-    if (closed || debounceTimer !== undefined) return;
-    debounceTimer = window.setTimeout(() => {
-      debounceTimer = undefined;
-      if (!closed) onChange();
-    }, 150);
-  };
+type ApplicationEventSubscriber = {
+  readonly acceptedKinds: ReadonlySet<string>;
+  readonly projectId?: string;
+  readonly owner?: string;
+  readonly scheduleRefresh: () => void;
+  readonly dispose: () => void;
+};
 
-  let useTicket = false;
-  const connect = async () => {
-    if (closed) return;
+type ApplicationWsClient = {
+  socket: WebSocket | undefined;
+  connecting: boolean;
+  generation: number;
+  useTicket: boolean;
+  reconnectTimer: number | undefined;
+  readonly subscribers: Set<ApplicationEventSubscriber>;
+  surfaceActive: boolean;
+  latestSurfaceJson: string | undefined;
+  lastSentSurfaceJson: string | undefined;
+};
+
+const sharedWs: ApplicationWsClient = {
+  socket: undefined,
+  connecting: false,
+  generation: 0,
+  useTicket: false,
+  reconnectTimer: undefined,
+  subscribers: new Set(),
+  surfaceActive: false,
+  latestSurfaceJson: undefined,
+  lastSentSurfaceJson: undefined,
+};
+
+function flushSurfaceStateToSocket(ws: WebSocket): void {
+  if (ws.readyState !== WebSocket.OPEN || sharedWs.latestSurfaceJson === undefined) return;
+  if (sharedWs.lastSentSurfaceJson === sharedWs.latestSurfaceJson) return;
+  try {
+    ws.send(sharedWs.latestSurfaceJson);
+    sharedWs.lastSentSurfaceJson = sharedWs.latestSurfaceJson;
+  } catch {
+    // Reconnect will resend latest surface state.
+  }
+}
+
+function shouldKeepSharedWsOpen(): boolean {
+  return sharedWs.subscribers.size > 0 || sharedWs.surfaceActive;
+}
+
+function disconnectSharedWsIfUnused(): void {
+  if (shouldKeepSharedWsOpen()) return;
+  if (sharedWs.reconnectTimer !== undefined) {
+    window.clearTimeout(sharedWs.reconnectTimer);
+    sharedWs.reconnectTimer = undefined;
+  }
+  sharedWs.lastSentSurfaceJson = undefined;
+  const active = sharedWs.socket;
+  sharedWs.socket = undefined;
+  sharedWs.connecting = false;
+  active?.close();
+}
+
+function ensureSharedWsConnected(): void {
+  if (typeof window === "undefined" || !shouldKeepSharedWsOpen()) return;
+  if (sharedWs.socket !== undefined || sharedWs.connecting) return;
+  if (sharedWs.reconnectTimer !== undefined) {
+    window.clearTimeout(sharedWs.reconnectTimer);
+    sharedWs.reconnectTimer = undefined;
+  }
+  sharedWs.connecting = true;
+  void (async () => {
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const params = new URLSearchParams();
-    if (generation > 0) params.set("since", String(generation));
-    if (useTicket) {
+    if (sharedWs.generation > 0) params.set("since", String(sharedWs.generation));
+    if (sharedWs.useTicket) {
       try {
         const res = await fetch("/api/auth/ws-ticket", { method: "POST", credentials: "same-origin" });
         if (res.ok) {
@@ -393,13 +441,16 @@ export function subscribeApplicationEvents(
         }
       } catch { /* retry without ticket */ }
     }
-    if (closed) return;
+    sharedWs.connecting = false;
+    if (!shouldKeepSharedWsOpen() || sharedWs.socket !== undefined) return;
     const qs = params.toString();
     let opened = false;
     const ws = new WebSocket(`${protocol}//${location.host}/api/application/ws${qs ? `?${qs}` : ""}`);
-    socket = ws;
+    sharedWs.socket = ws;
     ws.addEventListener("open", () => {
       opened = true;
+      sharedWs.lastSentSurfaceJson = undefined;
+      flushSurfaceStateToSocket(ws);
     });
     ws.addEventListener("message", (event) => {
       try {
@@ -407,36 +458,108 @@ export function subscribeApplicationEvents(
           readonly type?: string;
           readonly generation?: number;
           readonly resync?: boolean;
-          readonly event?: { readonly kind?: string; readonly project?: string };
+          readonly event?: { readonly kind?: string; readonly project?: string; readonly owner?: string };
         };
-        if (typeof message.generation === "number") generation = message.generation;
+        if (typeof message.generation === "number") sharedWs.generation = message.generation;
         if (message.type === "resync" || (message.type === "ready" && message.resync === true)) {
-          scheduleRefresh();
+          for (const subscriber of sharedWs.subscribers) subscriber.scheduleRefresh();
           return;
         }
-        if (message.type === "change" && message.event?.kind && acceptedKinds.has(message.event.kind)) {
-          if (targetProjectId !== undefined && message.event.project !== undefined && message.event.project !== targetProjectId) {
-            return;
+        if (message.type === "change" && message.event?.kind) {
+          const kind = message.event.kind;
+          for (const subscriber of sharedWs.subscribers) {
+            if (!subscriber.acceptedKinds.has(kind)) continue;
+            if (subscriber.projectId !== undefined && message.event.project !== undefined && message.event.project !== subscriber.projectId) {
+              continue;
+            }
+            if (subscriber.owner !== undefined && message.event.owner !== undefined && message.event.owner !== subscriber.owner) {
+              continue;
+            }
+            subscriber.scheduleRefresh();
           }
-          scheduleRefresh();
         }
       } catch { /* ignore malformed frames */ }
     });
     ws.addEventListener("close", () => {
-      if (closed) return;
-      if (!opened) useTicket = true;
-      reconnectTimer = window.setTimeout(() => void connect(), 2000);
+      if (sharedWs.socket === ws) sharedWs.socket = undefined;
+      sharedWs.lastSentSurfaceJson = undefined;
+      if (!shouldKeepSharedWsOpen()) return;
+      if (!opened) sharedWs.useTicket = true;
+      if (sharedWs.reconnectTimer === undefined) {
+        sharedWs.reconnectTimer = window.setTimeout(() => {
+          sharedWs.reconnectTimer = undefined;
+          ensureSharedWsConnected();
+        }, 2000);
+      }
     });
     ws.addEventListener("error", () => {
       ws.close();
     });
+  })();
+}
+
+/**
+ * Publish this tab's live UI viewport state to `ApplicationHost`'s `SurfaceRegistry`
+ * over the shared `/api/application/ws` connection. Automatically re-sent on reconnect
+ * and cleaned up by the server when the tab closes.
+ */
+export function publishSurfaceState(state: StudioSurfaceStatePayload): void {
+  if (typeof window === "undefined") return;
+  const serialized = JSON.stringify({
+    type: "surface.state",
+    surfaceId: getTabSurfaceId(),
+    route: state.route,
+    ...(state.projectId === undefined ? {} : { projectId: state.projectId }),
+    ...(state.mode === undefined ? {} : { mode: state.mode }),
+    focused: state.focused,
+    ...(state.focus === undefined ? {} : { focus: state.focus }),
+  });
+  sharedWs.surfaceActive = true;
+  sharedWs.latestSurfaceJson = serialized;
+  if (sharedWs.socket !== undefined && sharedWs.socket.readyState === WebSocket.OPEN) {
+    flushSurfaceStateToSocket(sharedWs.socket);
+  } else {
+    ensureSharedWsConnected();
+  }
+}
+
+export function subscribeApplicationEvents(
+  onChange: () => void,
+  options?: {
+    readonly kinds?: ReadonlySet<string>;
+    readonly projectId?: string;
+    readonly owner?: string;
+  },
+): () => void {
+  let closed = false;
+  let debounceTimer: number | undefined;
+
+  const subscriber: ApplicationEventSubscriber = {
+    acceptedKinds: options?.kinds ?? refreshKinds,
+    ...(options?.projectId === undefined ? {} : { projectId: options.projectId }),
+    ...(options?.owner === undefined ? {} : { owner: options.owner }),
+    scheduleRefresh: () => {
+      if (closed || debounceTimer !== undefined) return;
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = undefined;
+        if (!closed) onChange();
+      }, 150);
+    },
+    dispose: () => {
+      closed = true;
+      if (debounceTimer !== undefined) {
+        window.clearTimeout(debounceTimer);
+        debounceTimer = undefined;
+      }
+    },
   };
 
-  void connect();
+  sharedWs.subscribers.add(subscriber);
+  ensureSharedWsConnected();
+
   return () => {
-    closed = true;
-    if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
-    if (debounceTimer !== undefined) window.clearTimeout(debounceTimer);
-    socket?.close();
+    subscriber.dispose();
+    sharedWs.subscribers.delete(subscriber);
+    disconnectSharedWsIfUnused();
   };
 }

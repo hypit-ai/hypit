@@ -128,6 +128,16 @@ const es: StudioMessages = {
   "settings.concurrency.description": "Número máximo de tareas de generación simultáneas. Las solicitudes limitadas esperan y se reintentan automáticamente.",
   "settings.concurrency.decrease": "Reducir concurrencia de generación",
   "settings.concurrency.increase": "Aumentar concurrencia de generación",
+  "settings.diagnostics.title": "Gráficos y diagnóstico de renderizado",
+  "settings.diagnostics.description": "Revisa el estado de hardware WebGPU detectado y copia un diagnóstico de renderizado sin datos privados.",
+  "settings.diagnostics.hardwareGpu": "GPU por hardware",
+  "settings.diagnostics.softwareGpu": "Modo software",
+  "settings.diagnostics.gpuUnavailable": "WebGPU no disponible",
+  "settings.diagnostics.softwareFallbackHint": "La aceleración por GPU está inactiva. Activa la aceleración de hardware del navegador, actualiza los controladores de GPU o usa la GPU dedicada.",
+  "settings.diagnostics.gpuUnavailableHint": "No se detectó ningún adaptador WebGPU. Comprueba la aceleración por hardware o usa un navegador compatible con WebGPU.",
+  "settings.diagnostics.copyButton": "Copiar diagnóstico de render",
+  "settings.diagnostics.copied": "Copiado",
+  "settings.diagnostics.copyFailed": "Error al copiar",
 };
 
 export default es;

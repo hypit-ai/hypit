@@ -3,6 +3,115 @@ import { HypitError, type ProjectHost } from "@hypit/project";
 export const packManifestFormat = "hypit.pack.v1" as const;
 export const packsIndexFormat = "hypit.packs-index.v1" as const;
 
+/** Official pre-installed core Pack ID (an ordinary `hypit.<slug>` Pack seeded on startup). */
+export const corePackId = "hypit.core" as const;
+
+export const maxPackIdLength = 64 as const;
+
+/** Platform / route / local-only namespaces forbidden from remote Pack registration. */
+export const reservedPackNamespaces: ReadonlySet<string> = new Set([
+  "local",
+  "my",
+  "core",
+  "official",
+  "system",
+  "admin",
+  "api",
+  "cdn",
+  "app",
+  "studio",
+  "packs",
+  "shelf",
+  "discover",
+  "models",
+  "install",
+  "adopt",
+  "link",
+  "unlink",
+  "assets",
+  "components",
+  "public",
+  "private",
+  "protected",
+  "hypihub",
+  "hypit-ai",
+  "hypit-library",
+]);
+
+const packNamespacePattern = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])$/u;
+const packSlugPattern = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])$/u;
+const packComponentSlugPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
+
+function assertPackValid(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new HypitError("invalid-request", "invalid-pack-id", message);
+}
+
+export function parsePackId(value: string): { readonly namespace: string; readonly slug: string } | undefined {
+  if (value.length === 0 || value.length > maxPackIdLength) return undefined;
+  const dot = value.indexOf(".");
+  if (dot <= 0 || dot !== value.lastIndexOf(".")) return undefined;
+  const namespace = value.slice(0, dot);
+  const slug = value.slice(dot + 1);
+  if (!packNamespacePattern.test(namespace) || !packSlugPattern.test(slug)) return undefined;
+  if (namespace.includes("--") || slug.includes("--")) return undefined;
+  return { namespace, slug };
+}
+
+export function isValidPackId(value: string): boolean {
+  return parsePackId(value) !== undefined;
+}
+
+export function isLocalOnlyPackId(value: string): boolean {
+  const parsed = parsePackId(value);
+  return parsed !== undefined && parsed.namespace === "my";
+}
+
+export function isValidRemotePackId(value: string): boolean {
+  const parsed = parsePackId(value);
+  return parsed !== undefined && !reservedPackNamespaces.has(parsed.namespace);
+}
+
+export function assertPackId(value: unknown, label = "Pack id"): asserts value is string {
+  assertPackValid(
+    typeof value === "string" && isValidPackId(value),
+    `${label} must be a valid "<namespace>.<slug>" Pack ID (max ${maxPackIdLength} chars).`,
+  );
+}
+
+export function assertRemotePackId(value: unknown, label = "Pack id"): asserts value is string {
+  assertPackId(value, label);
+  assertPackValid(
+    isValidRemotePackId(value),
+    `${label} "${value}" uses a reserved or local-only namespace.`,
+  );
+}
+
+export function isValidPackComponentSlug(value: string): boolean {
+  return packComponentSlugPattern.test(value);
+}
+
+export function assertPackComponentSlug(value: unknown, label = "Pack component slug"): asserts value is string {
+  assertPackValid(typeof value === "string" && isValidPackComponentSlug(value), `${label} is invalid.`);
+}
+
+export function packComponentPackageName(packId: string, slug: string): string {
+  assertPackId(packId, "Pack id");
+  assertPackComponentSlug(slug, "Pack component slug");
+  return `@${packId}/${slug}`;
+}
+
+export function parsePackPackageName(
+  packageName: string,
+): { readonly packId: string; readonly slug: string } | undefined {
+  if (!packageName.startsWith("@")) return undefined;
+  const slash = packageName.indexOf("/");
+  if (slash <= 1 || slash === packageName.length - 1) return undefined;
+  const packId = packageName.slice(1, slash);
+  const slug = packageName.slice(slash + 1);
+  if (!isValidPackId(packId) || !isValidPackComponentSlug(slug)) return undefined;
+  return { packId, slug };
+}
+
 export const packAssetKinds = [
   "video",
   "image",
@@ -231,7 +340,7 @@ export type ResolvedPackLocalAsset = {
 
 /**
  * Unified local Pack store + remote `packs/v1` catalog syncer + pure-local idempotent batch project adopter.
- * `<HYPIT_DATA_ROOT>/packs/<packId>/` is the sole local truth (including the pre-seeded `hypit` core Pack).
+ * `<HYPIT_DATA_ROOT>/packs/<packId>/` is the sole local truth (including the pre-seeded `hypit.core` Pack).
  */
 export interface ApplicationPacksService {
   observe(options?: { readonly refresh?: boolean }): Promise<PacksProjection>;

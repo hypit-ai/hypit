@@ -1,11 +1,12 @@
 import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { PictureFrameRequest, PictureRasterRequest } from "@hypit/picture-program";
+import type { PictureFrameRequest } from "@hypit/picture-program";
 import {
   videoDeliveryFormatSpec,
   type PictureClientDownloadSession,
   type PictureDeliveryOutputFile,
   type PictureFrameCapture,
+  type PictureFrameCaptureRequest,
   type PictureRenderSegmentStore,
   type PictureVideoCapabilities,
   type PictureVideoDeliveryPlan,
@@ -71,7 +72,7 @@ export type PictureExecutor = {
   ): Promise<Uint8Array>;
   captureFrames(request: PictureFrameRequest, signal?: AbortSignal): Promise<readonly Uint8Array[]>;
   openCapture(
-    request: Pick<PictureRasterRequest, "program" | "picture">,
+    request: PictureFrameCaptureRequest,
     signal?: AbortSignal,
   ): Promise<PictureFrameCapture>;
   prepareClientDownload(
@@ -161,6 +162,49 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
       : process.platform === "darwin";
   };
 
+  const acquireGpuExecutionGates = async (input: {
+    readonly targetBackend: PictureWorkerBackend | undefined;
+    readonly reason: string;
+    readonly forceLocalHeadless?: boolean;
+    readonly signal?: AbortSignal;
+  }): Promise<{ readonly targetClientId?: string; readonly release: () => void }> => {
+    const activeBackend = input.targetBackend;
+    const profile = activeBackend?.clientProfile();
+    const isLocalHeadless = input.forceLocalHeadless === true
+      || activeBackend?.id === "hypit.picture.chromium-local";
+    const isLoopback = isLocalHeadless || activeBackend?.locality === "loopback";
+    const targetClientId = isLocalHeadless ? undefined : profile?.clientId;
+    const releaseCpu = cpuGate.beginPriorityWork(input.reason);
+    const releaseGpu = gpuGate.beginExport(input.reason, isLoopback ? undefined : targetClientId);
+    let releaseLease: (() => void) | undefined;
+    try {
+      if (backend?.acquireGpuHibernationLease !== undefined && (isLoopback || targetClientId !== undefined)) {
+        releaseLease = await backend.acquireGpuHibernationLease({
+          scope: isLoopback ? "loopback" : "client",
+          ...(targetClientId === undefined ? {} : { targetClientId }),
+          ...(isLocalHeadless || targetClientId === undefined ? {} : { executingClientId: targetClientId }),
+          reason: input.reason,
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+        });
+      }
+    } catch (error) {
+      releaseGpu();
+      releaseCpu();
+      throw error;
+    }
+    let released = false;
+    return {
+      ...(targetClientId === undefined ? {} : { targetClientId }),
+      release: () => {
+        if (released) return;
+        released = true;
+        releaseLease?.();
+        releaseGpu();
+        releaseCpu();
+      },
+    };
+  };
+
   const executeStill = async (
     renderer: PictureVideoRenderer,
     plan: PictureVideoDeliveryPlan,
@@ -229,16 +273,18 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     const parentDir = destIsDir ? execOptions.destination : dirname(execOptions.destination);
     await mkdir(parentDir, { recursive: true });
     const directory = await mkdtemp(join(parentDir, ".hypit-picture-still-"));
-    const releaseCpu = cpuGate.beginPriorityWork("Preempted by still-image export.");
-    const targetClientId = activeBackend.clientProfile()?.clientId;
-    const releaseGpu = gpuGate.beginExport(
-      "Preempted by still-image export.",
-      targetClientId,
-    );
     const exportStartedAt = performance.now();
     const publishedPaths: string[] = [];
     let detail: PictureVisualExecutionTelemetry | undefined;
+    let releaseGates: (() => void) | undefined;
     try {
+      const gates = await acquireGpuExecutionGates({
+        targetBackend: activeBackend,
+        reason: "Preempted by still-image export.",
+        ...(execOptions.signal === undefined ? {} : { signal: execOptions.signal }),
+      });
+      releaseGates = gates.release;
+      const targetClientId = gates.targetClientId;
       const onProgress = (frames: { completedFrames: number; totalFrames: number }) =>
         execOptions.onProgress?.({ phase: "visual", attempt: "initial", ...frames });
       onProgress({ completedFrames: 0, totalFrames });
@@ -318,8 +364,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
       await Promise.allSettled(publishedPaths.map(path => rm(path, { force: true })));
       throw error;
     } finally {
-      releaseGpu();
-      releaseCpu();
+      releaseGates?.();
       await rm(directory, { recursive: true, force: true });
     }
   };
@@ -376,16 +421,14 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           audioPending = false;
           return value;
         });
-    const releaseCpu = cpuGate.beginPriorityWork("Preempted by active video export.");
-    const targetClientId = backend?.clientProfile()?.clientId;
-    const releaseGpu = gpuGate.beginExport(
-      "Preempted by active video export.",
-      targetClientId,
-    );
+    const forceLocalHeadless = format !== "mp4" || plan.visual.picture.alpha === "straight";
     const audioPathPromise = effectiveAudio !== undefined
       ? audioTask.then(value => value?.resource.address)
       : undefined;
     void audioPathPromise?.catch(() => undefined);
+
+    let releaseGates: (() => void) | undefined;
+    let targetClientId: string | undefined;
 
     const renderVisual = async () => {
       const range = plan.visual.range;
@@ -453,6 +496,14 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     };
 
     try {
+      const gates = await acquireGpuExecutionGates({
+        targetBackend: backend,
+        reason: "Preempted by active video export.",
+        forceLocalHeadless,
+        signal: combinedSignal,
+      });
+      releaseGates = gates.release;
+      targetClientId = gates.targetClientId;
       const [{ visual, execution }, audioResult] = await Promise.all([
         renderVisual().then(value => {
           if (audioPending) execOptions.onProgress?.({ phase: "audio" });
@@ -485,8 +536,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
       throw error;
     } finally {
       await audioTask.catch(() => undefined);
-      releaseGpu();
-      releaseCpu();
+      releaseGates?.();
       await rm(directory, { recursive: true, force: true });
     }
   };
@@ -582,9 +632,14 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           ? preemptController.signal
           : AbortSignal.any([callerSignal, preemptController.signal]);
         try {
-          return await warmWorker.run(request.program, attemptSignal, async ({ worker }) => {
-            return await worker.capture(frame, request.picture.alpha === "straight", attemptSignal, { format, quality });
-          });
+          return await warmWorker.run(
+            request.program,
+            attemptSignal,
+            async ({ worker }) => {
+              return await worker.capture(frame, request.picture.alpha === "straight", attemptSignal, { format, quality });
+            },
+            clientId === undefined ? undefined : { targetClientId: clientId },
+          );
         } catch (error) {
           if (preempted && !callerSignal?.aborted) {
             continue;
@@ -598,36 +653,115 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     async captureFrames(request, signal) {
       const activeBackend = requireBackend();
       if (request.program.videoSources.length > 0) await media.checkReady();
-      return await capturePictureFramesLocally({
-        backend: activeBackend,
-        request,
-        options: {
-          ffmpegPath: media.paths.ffmpegPath,
-          ffprobePath: media.paths.ffprobePath,
-          stageRegistry,
-          ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
-          ...(media.onRemuxWrite === undefined ? {} : { onRemuxWrite: media.onRemuxWrite }),
-          allowHevcDirect: allowHevcDirectForClient(),
-          ...(signal === undefined ? {} : { signal }),
-        },
+      const gates = await acquireGpuExecutionGates({
+        targetBackend: activeBackend,
+        reason: "Preempted by picture frame capture.",
+        ...(signal === undefined ? {} : { signal }),
       });
+      try {
+        return await capturePictureFramesLocally({
+          backend: activeBackend,
+          request,
+          options: {
+            ffmpegPath: media.paths.ffmpegPath,
+            ffprobePath: media.paths.ffprobePath,
+            stageRegistry,
+            ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
+            ...(media.onRemuxWrite === undefined ? {} : { onRemuxWrite: media.onRemuxWrite }),
+            allowHevcDirect: allowHevcDirectForClient(),
+            ...(gates.targetClientId === undefined ? {} : { targetClientId: gates.targetClientId }),
+            ...(signal === undefined ? {} : { signal }),
+          },
+        });
+      } finally {
+        gates.release();
+      }
     },
     async openCapture(request, signal) {
       const activeBackend = requireBackend();
       if (request.program.videoSources.length > 0) await media.checkReady();
-      return await openPictureFrameCaptureLocally({
-        backend: activeBackend,
-        request,
-        options: {
-          ffmpegPath: media.paths.ffmpegPath,
-          ffprobePath: media.paths.ffprobePath,
-          stageRegistry,
-          allowHevcDirect: allowHevcDirectForClient(),
-          ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
-          ...(media.onRemuxWrite === undefined ? {} : { onRemuxWrite: media.onRemuxWrite }),
-          ...(signal === undefined ? {} : { signal }),
-        },
+      if (request.priority === "background") {
+        // Low-priority Studio timeline/component thumbnail capture: never acquire `gpu.lease`
+        // (which would hibernate Studio's own foreground preview for the 15s idle window),
+        // and yield cleanly to active exports via `gpuGate.waitForBackgroundWindow`.
+        const targetClientId = activeBackend.clientProfile()?.clientId;
+        await gpuGate.waitForBackgroundWindow(signal, targetClientId);
+        signal?.throwIfAborted();
+        const opened = await openPictureFrameCaptureLocally({
+          backend: activeBackend,
+          request,
+          options: {
+            ffmpegPath: media.paths.ffmpegPath,
+            ffprobePath: media.paths.ffprobePath,
+            stageRegistry,
+            allowHevcDirect: allowHevcDirectForClient(),
+            ...(targetClientId === undefined ? {} : { targetClientId }),
+            ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
+            ...(media.onRemuxWrite === undefined ? {} : { onRemuxWrite: media.onRemuxWrite }),
+            ...(signal === undefined ? {} : { signal }),
+          },
+        });
+        return {
+          async captureFrames(frames, batchSignal) {
+            const callSignal = signal === undefined
+              ? batchSignal
+              : batchSignal === undefined
+                ? signal
+                : AbortSignal.any([signal, batchSignal]);
+            await gpuGate.waitForBackgroundWindow(callSignal, targetClientId);
+            callSignal?.throwIfAborted();
+            return await opened.captureFrames(frames, batchSignal);
+          },
+          close: opened.close,
+        };
+      }
+
+      const gates = await acquireGpuExecutionGates({
+        targetBackend: activeBackend,
+        reason: "Preempted by picture capture session.",
+        ...(signal === undefined ? {} : { signal }),
       });
+      const onSignalAbort = () => {
+        gates.release();
+      };
+      signal?.addEventListener("abort", onSignalAbort, { once: true });
+      const releaseAll = () => {
+        signal?.removeEventListener("abort", onSignalAbort);
+        gates.release();
+      };
+      if (signal?.aborted) {
+        releaseAll();
+        signal.throwIfAborted();
+      }
+      try {
+        const opened = await openPictureFrameCaptureLocally({
+          backend: activeBackend,
+          request,
+          options: {
+            ffmpegPath: media.paths.ffmpegPath,
+            ffprobePath: media.paths.ffprobePath,
+            stageRegistry,
+            allowHevcDirect: allowHevcDirectForClient(),
+            ...(gates.targetClientId === undefined ? {} : { targetClientId: gates.targetClientId }),
+            ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
+            ...(media.onRemuxWrite === undefined ? {} : { onRemuxWrite: media.onRemuxWrite }),
+            ...(signal === undefined ? {} : { signal }),
+          },
+        });
+        return {
+          captureFrames: opened.captureFrames,
+          async close() {
+            try {
+              await opened.close();
+            } finally {
+              releaseAll();
+            }
+          },
+        };
+      } catch (error) {
+        releaseAll();
+        throw error;
+      }
     },
     prepareClientDownload(plan, dlOptions) {
       return prepareClientDownloadSession(

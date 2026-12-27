@@ -1,6 +1,6 @@
 {
   "format": "hypit.pack.v1",
-  "id": "hypit",
+  "id": "hypit.core",
   "version": "1.0.0",
   "title": {
     "en": "Hypit Core",

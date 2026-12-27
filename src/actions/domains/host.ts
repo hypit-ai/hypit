@@ -1,19 +1,19 @@
 import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import {
-  workspaceRoute,
-  type AgentHandoffEntry,
+  defaultWorkspaceMode,
   type ApplicationHardwareProfile,
   type ApplicationJobEntry,
   type ApplicationProjection,
+  type ApplicationWorkspaceMode,
+  type OpenNavigationResult,
   type SurfaceContextObservation,
+  type SurfaceFocusTarget,
 } from "@hypit/application";
 import {
-  defaultProjectWorkspaceMode,
   HypitError,
   projectCanvasFile,
   projectCommentsFile,
-  type ProjectWorkspaceMode,
 } from "@hypit/project";
 import { doctorCommand } from "../../cli/doctor.js";
 import { openBrowser } from "../../cli/terminal.js";
@@ -177,7 +177,7 @@ export const hostActions: readonly ActionDefinition[] = [
     mcpName: "studio_open",
     title: "Open Project in Hypit Studio",
     description:
-      "Open a project in Hypit Studio at comments (default), canvas, or timeline view for interactive playback and review (launches the local system browser unless noOpen is true), or return its semantic URL when noOpen is true.",
+      "Ensure a project is registered, emit a surface.navigate intent to connected shells, and open Hypit Studio at comments (default), canvas, or timeline view (launches the local system browser unless noOpen is true or browser launch is disabled by host environment).",
     domain: "host",
     tier: "core",
     annotations: WRITE_LOCAL_IDEMPOTENT,
@@ -185,17 +185,24 @@ export const hostActions: readonly ActionDefinition[] = [
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Optional project directory or document path. Defaults to nearest ancestor project of cwd, or opens Studio home when outside any project." }),
       mode: s.enum(["comments", "canvas", "timeline"], "Workspace mode to open (defaults to comments, or inferred when passing a specific document file)."),
-      noOpen: s.boolean("When true, return the Studio URL without launching a browser window."),
+      focus: s.object({
+        scope: s.string({ minLength: 1, description: "Optional domain-local scope (for example an NLE composition ID)." }),
+        at: s.number({ minimum: 0, description: "Optional playhead time anchor in seconds." }),
+        ids: s.array(s.string({ minLength: 1 }), { description: "Optional focused or selected item, node, or comment IDs." }),
+      }, { description: "Optional initial focus target forwarded to connected external shells via surface.navigate." }),
+      noOpen: s.boolean("When true, emit surface.navigate and return the Studio URL without launching a browser window."),
     }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
-      let route = "/new-tab";
-      const requestedMode = input.mode as ProjectWorkspaceMode | undefined;
+      const requestedMode = input.mode as ApplicationWorkspaceMode | undefined;
+      const focus = input.focus as SurfaceFocusTarget | undefined;
+      let root: string | undefined;
+      let effectiveMode: ApplicationWorkspaceMode | undefined = requestedMode;
+
       if (typeof input.project === "string" && input.project.length > 0) {
         const resolvedTarget = await realpath(resolve(input.project));
         const info = await stat(resolvedTarget);
-        let root: string;
-        let inferredMode: ProjectWorkspaceMode | undefined;
+        let inferredMode: ApplicationWorkspaceMode | undefined;
         if (info.isDirectory()) {
           root = resolvedTarget;
         } else if (info.isFile()) {
@@ -211,13 +218,12 @@ export const hostActions: readonly ActionDefinition[] = [
         } else {
           throw new HypitError("invalid-request", "unsupported-target", `Unsupported target ${input.project}.`);
         }
-        const registered = await host.registerProject(root, ctx.signal);
-        route = workspaceRoute(registered.id, requestedMode ?? inferredMode ?? defaultProjectWorkspaceMode);
+        effectiveMode = requestedMode ?? inferredMode ?? defaultWorkspaceMode;
       } else {
         const cwdRoot = await resolveProjectRoot(undefined).catch(() => undefined);
         if (cwdRoot !== undefined) {
-          const registered = await host.registerProject(cwdRoot, ctx.signal);
-          route = workspaceRoute(registered.id, requestedMode ?? defaultProjectWorkspaceMode);
+          root = cwdRoot;
+          effectiveMode = requestedMode ?? defaultWorkspaceMode;
         } else if (requestedMode !== undefined) {
           throw new HypitError(
             "not-found",
@@ -226,18 +232,33 @@ export const hostActions: readonly ActionDefinition[] = [
           );
         }
       }
-      const url = new URL(route, host.endpoint.origin).href;
+
+      const opened = await host.request<OpenNavigationResult & { readonly url?: string }>(
+        "/api/application/open",
+        {
+          method: "POST",
+          body: {
+            ...(root === undefined ? {} : { root }),
+            ...(effectiveMode === undefined ? {} : { mode: effectiveMode }),
+            ...(focus === undefined ? {} : { focus }),
+          },
+          signal: ctx.signal,
+        },
+      );
+      const url = typeof opened.url === "string" && /^https?:\/\//u.test(opened.url)
+        ? opened.url
+        : new URL(opened.route, host.endpoint.origin).href;
       if (input.noOpen !== true) openBrowser(url);
-      return { value: { route, url }, text: url };
+      return { value: { ...opened, url }, text: url };
     },
   }),
 
   defineAction({
     id: "studio.context",
     mcpName: "studio_context",
-    title: "Read Live Studio Context & Handoffs",
+    title: "Read Live Studio Context",
     description:
-      "Inspect what the user is currently viewing in open Hypit Studio tabs (active surface, playhead, selected items/nodes) together with queued Studio inbox handoffs.",
+      "Inspect what the user is currently viewing in open Hypit Studio surfaces (focused tab, route, workspace mode, playhead, and selected items/nodes/comments).",
     domain: "host",
     tier: "core",
     annotations: READ_LOCAL,
@@ -245,13 +266,10 @@ export const hostActions: readonly ActionDefinition[] = [
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Optional project directory or registered project ID filter." }),
       surface: s.string({ minLength: 1, description: "Optional Studio surface ID filter." }),
-      includeAllHandoffs: s.boolean("Include claimed/dismissed handoffs in addition to pending ones."),
     }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const contextParams = new URLSearchParams();
-      const handoffParams = new URLSearchParams();
-      if (input.includeAllHandoffs === true) handoffParams.set("status", "all");
       if (typeof input.project === "string" && input.project.length > 0) {
         const root = await resolveProjectRoot(input.project).catch(() => undefined);
         const app = await host.request<ApplicationProjection>("/api/application", { signal: ctx.signal });
@@ -260,72 +278,35 @@ export const hostActions: readonly ActionDefinition[] = [
           : app.projects.find(item => item.root === root);
         const projectId = matched?.id ?? input.project;
         contextParams.set("projectId", projectId);
-        handoffParams.set("projectId", projectId);
       }
       if (typeof input.surface === "string" && input.surface.length > 0) {
         contextParams.set("surfaceId", input.surface);
       }
       const contextQuery = contextParams.size > 0 ? `?${contextParams.toString()}` : "";
-      const handoffQuery = handoffParams.size > 0 ? `?${handoffParams.toString()}` : "";
-      const [ctxResp, handoffResp] = await Promise.all([
-        host.request<{ readonly contexts: readonly SurfaceContextObservation[] }>(`/api/application/context${contextQuery}`, { signal: ctx.signal }),
-        host.request<{ readonly handoffs: readonly AgentHandoffEntry[] }>(`/api/application/handoffs${handoffQuery}`, { signal: ctx.signal }),
-      ]);
+      const ctxResp = await host.request<{ readonly contexts: readonly SurfaceContextObservation[] }>(
+        `/api/application/context${contextQuery}`,
+        { signal: ctx.signal },
+      );
       const lines: string[] = [];
       if (ctxResp.contexts.length === 0) {
         lines.push("No active Studio surfaces.");
       } else {
         for (const c of ctxResp.contexts) {
-          lines.push(`${c.focused ? "*" : " "} ${c.surfaceId}  ${c.projectId} · ${c.product}${c.document ? ` (${c.document})` : ""}`);
-        }
-      }
-      if (handoffResp.handoffs.length > 0) {
-        lines.push("", `Handoffs (${handoffResp.handoffs.length}):`);
-        for (const item of handoffResp.handoffs) {
-          lines.push(`  ${item.id}  [${item.status}] ${item.kind}  ${item.route}${item.prompt ? ` — ${item.prompt}` : ""}`);
+          const location = c.projectId !== undefined
+            ? `${c.projectId}${c.mode ? ` · ${c.mode}` : ""} (${c.route})`
+            : c.route;
+          const focusParts: string[] = [];
+          if (c.focus?.scope !== undefined) focusParts.push(`scope=${c.focus.scope}`);
+          if (c.focus?.at !== undefined) focusParts.push(`at=${c.focus.at.toFixed(2)}s`);
+          if (c.focus?.ids !== undefined && c.focus.ids.length > 0) focusParts.push(`ids=[${c.focus.ids.join(",")}]`);
+          const focusSummary = focusParts.length > 0 ? `  ${focusParts.join(" ")}` : "";
+          lines.push(`${c.focused ? "*" : " "} ${c.surfaceId}  ${location}${focusSummary}`);
         }
       }
       return {
-        value: { contexts: ctxResp.contexts, handoffs: handoffResp.handoffs },
+        value: { contexts: ctxResp.contexts },
         text: lines.join("\n"),
       };
-    },
-  }),
-
-  defineAction({
-    id: "studio.handoff",
-    mcpName: "studio_handoff",
-    title: "Claim or Dismiss Studio Handoff",
-    description:
-      "Claim or dismiss a queued handoff entry created from Hypit Studio.",
-    domain: "host",
-    tier: "core",
-    annotations: WRITE_LOCAL_IDEMPOTENT,
-    cli: { group: "studio", action: "handoff", positional: "handoffId" },
-    inputSchema: s.object({
-      handoffId: s.id("Handoff ID returned by studio_context."),
-      action: s.enum(["claim", "dismiss"], "Whether to claim or dismiss the handoff."),
-      claimedBy: s.string({ minLength: 1, description: "Optional caller label recorded when claiming." }),
-    }, { required: ["handoffId", "action"] }),
-    async execute(ctx, input) {
-      const host = await ctx.connectHost();
-      const handoffId = String(input.handoffId);
-      if (input.action === "claim") {
-        const claimed = await host.request<AgentHandoffEntry>(
-          `/api/application/handoffs/${encodeURIComponent(handoffId)}/claim`,
-          {
-            method: "POST",
-            body: typeof input.claimedBy === "string" ? { claimedBy: input.claimedBy } : {},
-            signal: ctx.signal,
-          },
-        );
-        return { value: claimed, text: `${claimed.id}  [claimed] ${claimed.kind}  ${claimed.route}` };
-      }
-      const dismissed = await host.request<AgentHandoffEntry>(
-        `/api/application/handoffs/${encodeURIComponent(handoffId)}`,
-        { method: "DELETE", signal: ctx.signal },
-      );
-      return { value: dismissed, text: `${dismissed.id}  [dismissed]` };
     },
   }),
 ];

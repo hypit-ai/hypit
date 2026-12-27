@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
+import type { SurfaceFocusTarget } from "@hypit/application/bridge";
+import { parseLocalePreference } from "@hypit/project";
 import {
   fetchApplication,
+  publishSurfaceState,
   subscribeApplicationEvents,
   updateSettings,
   type ApplicationLocale,
@@ -18,6 +21,7 @@ import { SettingsPage } from "./SettingsPage.js";
 import { I18nProvider, useI18n } from "./shared/i18n.js";
 import { applyStudioTheme, type ResolvedStudioTheme } from "./shared/theme.js";
 import { startStudioRenderWorkerHost } from "./render-worker-host.js";
+import { SurfaceBridgeProvider, useSurfaceBridge } from "./surface-bridge.js";
 import { useDisableBrowserZoom } from "./useDisableBrowserZoom.js";
 
 type ParsedRoute =
@@ -25,6 +29,12 @@ type ParsedRoute =
   | { readonly kind: "projects" }
   | { readonly kind: "settings" }
   | { readonly kind: "workspace"; readonly projectId: string; readonly mode: WorkspaceMode };
+
+export type PendingSurfaceFocus = {
+  readonly token: number;
+  readonly route: string;
+  readonly focus: SurfaceFocusTarget;
+};
 
 function parseRoute(pathname: string): ParsedRoute {
   if (pathname === "/settings" || pathname === "/settings/") return { kind: "settings" };
@@ -40,6 +50,31 @@ function parseRoute(pathname: string): ParsedRoute {
   return { kind: "home" };
 }
 
+function readInitialTransientTheme(): ResolvedStudioTheme | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    const raw = new URLSearchParams(window.location.search).get("theme")?.trim();
+    if (raw === "light" || raw === "dark") return raw;
+  } catch { /* ignore malformed search */ }
+  return undefined;
+}
+
+function readInitialTransientLocale(): ApplicationLocale | undefined {
+  if (typeof document !== "undefined") {
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="hypit-initial-locale"]')?.content?.trim();
+    const parsedMeta = parseLocalePreference(meta);
+    if (parsedMeta !== undefined) return parsedMeta;
+  }
+  if (typeof window !== "undefined") {
+    try {
+      const raw = new URLSearchParams(window.location.search).get("locale")?.trim();
+      const parsedQuery = parseLocalePreference(raw);
+      if (parsedQuery !== undefined) return parsedQuery;
+    } catch { /* ignore malformed search */ }
+  }
+  return undefined;
+}
+
 function resolveTheme(theme: ApplicationTheme, prefersDark: boolean): "light" | "dark" {
   if (theme === "light" || theme === "dark") return theme;
   return prefersDark ? "dark" : "light";
@@ -48,8 +83,11 @@ function resolveTheme(theme: ApplicationTheme, prefersDark: boolean): "light" | 
 function AppContent({
   app,
   loadError,
+  pathname,
   route,
   resolvedTheme,
+  windowFocused,
+  pendingFocus,
   onNavigate,
   onRefresh,
   onSetTheme,
@@ -59,8 +97,11 @@ function AppContent({
 }: {
   readonly app: ApplicationProjection | undefined;
   readonly loadError: string | undefined;
+  readonly pathname: string;
   readonly route: ParsedRoute;
   readonly resolvedTheme: ResolvedStudioTheme;
+  readonly windowFocused: boolean;
+  readonly pendingFocus: PendingSurfaceFocus | undefined;
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
@@ -69,12 +110,46 @@ function AppContent({
   readonly onSetPreviewTransport: (transport: ApplicationPreviewTransport) => void;
 }) {
   const { t } = useI18n();
+  const bridge = useSurfaceBridge();
+
+  const workspaceProjectName = route.kind === "workspace"
+    ? (app?.projects.find((item) => item.id === route.projectId)?.name ?? route.projectId)
+    : undefined;
+
+  const pageTitle = useMemo(() => {
+    if (route.kind === "projects") return t("app.title.projects");
+    if (route.kind === "settings") return t("app.title.settings");
+    if (route.kind === "workspace") {
+      const modeLabel = route.mode === "canvas"
+        ? t("nav.mode.canvas")
+        : route.mode === "comments"
+          ? t("nav.mode.comments")
+          : t("nav.mode.timeline");
+      return `${workspaceProjectName ?? route.projectId} / ${modeLabel} - Hypit`;
+    }
+    return "Hypit";
+  }, [route, workspaceProjectName, t]);
 
   useEffect(() => {
-    if (route.kind === "home") document.title = "Hypit";
-    else if (route.kind === "projects") document.title = t("app.title.projects");
-    else if (route.kind === "settings") document.title = t("app.title.settings");
-  }, [route.kind, t]);
+    if (route.kind !== "workspace") document.title = pageTitle;
+  }, [route.kind, pageTitle]);
+
+  useEffect(() => {
+    if (!bridge.embedded) return;
+    bridge.reportRoute({
+      route: pathname,
+      title: pageTitle,
+      ...(route.kind === "workspace" ? { projectId: route.projectId, mode: route.mode } : {}),
+    });
+  }, [bridge, pathname, pageTitle, route]);
+
+  useEffect(() => {
+    if (app === undefined || route.kind === "workspace") return;
+    publishSurfaceState({
+      route: pathname,
+      focused: windowFocused,
+    });
+  }, [app !== undefined, pathname, route.kind, windowFocused]);
 
   if (!app) {
     return (
@@ -114,11 +189,14 @@ function AppContent({
   }
 
   if (route.kind === "workspace") {
+    const activeFocus = pendingFocus !== undefined && pendingFocus.route === pathname ? pendingFocus : undefined;
     return (
       <ProjectWorkspace
         app={app}
         projectId={route.projectId}
         mode={route.mode}
+        windowFocused={windowFocused}
+        {...(activeFocus === undefined ? {} : { pendingFocus: activeFocus })}
         onNavigate={onNavigate}
         onRefresh={onRefresh}
         onSetTheme={onSetTheme}
@@ -140,12 +218,20 @@ function AppContent({
   );
 }
 
-export function App() {
+function StudioAppShell() {
   useDisableBrowserZoom();
+  const bridge = useSurfaceBridge();
   const [pathname, setPathname] = useState(() => location.pathname);
   const [app, setApp] = useState<ApplicationProjection>();
   const [loadError, setLoadError] = useState<string>();
   const [prefersDark, setPrefersDark] = useState(() => matchMedia("(prefers-color-scheme: dark)").matches);
+  const [windowFocused, setWindowFocused] = useState(() =>
+    typeof document !== "undefined" ? document.hasFocus() && document.visibilityState === "visible" : true,
+  );
+  const [pendingFocus, setPendingFocus] = useState<PendingSurfaceFocus>();
+  const focusTokenRef = useRef(0);
+  const [initialTransientTheme] = useState<ResolvedStudioTheme | undefined>(() => readInitialTransientTheme());
+  const [initialTransientLocale] = useState<ApplicationLocale | undefined>(() => readInitialTransientLocale());
 
   const route = useMemo(() => parseRoute(pathname), [pathname]);
 
@@ -188,23 +274,23 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const syncFocus = () => setWindowFocused(document.hasFocus() && document.visibilityState === "visible");
+    window.addEventListener("focus", syncFocus);
+    window.addEventListener("blur", syncFocus);
+    document.addEventListener("visibilitychange", syncFocus);
+    return () => {
+      window.removeEventListener("focus", syncFocus);
+      window.removeEventListener("blur", syncFocus);
+      document.removeEventListener("visibilitychange", syncFocus);
+    };
+  }, []);
+
+  useEffect(() => {
     const media = matchMedia("(prefers-color-scheme: dark)");
     const listener = () => setPrefersDark(media.matches);
     media.addEventListener("change", listener);
     return () => media.removeEventListener("change", listener);
   }, []);
-
-  const themeSetting: ApplicationTheme = app?.settings.theme ?? "system";
-  const localePreference: ApplicationLocale = app?.settings.locale ?? "system";
-  const resolvedTheme = resolveTheme(themeSetting, prefersDark);
-  const themeHydratedRef = useRef(false);
-
-  useLayoutEffect(() => {
-    if (app === undefined) return;
-    const animate = themeHydratedRef.current;
-    themeHydratedRef.current = true;
-    applyStudioTheme(resolvedTheme, { animate });
-  }, [app !== undefined, resolvedTheme]);
 
   const navigate = useCallback((nextRoute: string) => {
     if (nextRoute === location.pathname) return;
@@ -212,15 +298,56 @@ export function App() {
     setPathname(nextRoute);
   }, []);
 
+  useEffect(() => {
+    return bridge.subscribeNavigate((message) => {
+      const targetUrl = new URL(message.route, window.location.origin);
+      const nextPath = targetUrl.pathname;
+      const fullRoute = `${targetUrl.pathname}${targetUrl.search}${targetUrl.hash}`;
+      if (fullRoute !== `${location.pathname}${location.search}${location.hash}`) {
+        history.pushState(null, "", fullRoute);
+      }
+      setPathname(nextPath);
+      if (message.focus !== undefined) {
+        setPendingFocus({
+          token: ++focusTokenRef.current,
+          route: nextPath,
+          focus: message.focus,
+        });
+      }
+    });
+  }, [bridge]);
+
+  const shellLocalePreference = useMemo<ApplicationLocale | undefined>(
+    () => (bridge.shellLocale !== undefined ? parseLocalePreference(bridge.shellLocale) : undefined),
+    [bridge.shellLocale],
+  );
+  const themeSetting: ApplicationTheme = bridge.shellTheme ?? initialTransientTheme ?? app?.settings.theme ?? "system";
+  const localePreference: ApplicationLocale = shellLocalePreference ?? initialTransientLocale ?? app?.settings.locale ?? "system";
+  const resolvedTheme = resolveTheme(themeSetting, prefersDark);
+  const themeReady = app !== undefined || bridge.shellTheme !== undefined || initialTransientTheme !== undefined;
+  const themeHydratedRef = useRef(false);
+
+  useLayoutEffect(() => {
+    if (!themeReady) return;
+    const animate = themeHydratedRef.current;
+    themeHydratedRef.current = true;
+    applyStudioTheme(resolvedTheme, {
+      animate,
+      ...(bridge.shellThemeTransition?.durationMs === undefined ? {} : { durationMs: bridge.shellThemeTransition.durationMs }),
+    });
+  }, [themeReady, resolvedTheme, bridge.shellThemeTransition?.durationMs]);
+
   const setTheme = useCallback((nextTheme: ApplicationTheme) => {
+    if (bridge.embedded) return;
     setApp((prev) => prev ? { ...prev, settings: { ...prev.settings, theme: nextTheme } } : prev);
     void updateSettings({ theme: nextTheme }).catch(() => reload());
-  }, [reload]);
+  }, [bridge.embedded, reload]);
 
   const setLocale = useCallback((nextLocale: ApplicationLocale) => {
+    if (bridge.embedded) return;
     setApp((prev) => prev ? { ...prev, settings: { ...prev.settings, locale: nextLocale } } : prev);
     void updateSettings({ locale: nextLocale }).catch(() => reload());
-  }, [reload]);
+  }, [bridge.embedded, reload]);
 
   const setPrerender = useCallback((enabled: boolean) => {
     setApp((prev) => prev ? { ...prev, settings: { ...prev.settings, prerender: enabled } } : prev);
@@ -242,8 +369,11 @@ export function App() {
       <AppContent
         app={app}
         loadError={loadError}
+        pathname={pathname}
         route={route}
         resolvedTheme={resolvedTheme}
+        windowFocused={windowFocused}
+        pendingFocus={pendingFocus}
         onNavigate={navigate}
         onRefresh={reload}
         onSetTheme={setTheme}
@@ -252,5 +382,13 @@ export function App() {
         onSetPreviewTransport={setPreviewTransport}
       />
     </I18nProvider>
+  );
+}
+
+export function App() {
+  return (
+    <SurfaceBridgeProvider>
+      <StudioAppShell />
+    </SurfaceBridgeProvider>
   );
 }

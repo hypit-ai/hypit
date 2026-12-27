@@ -9,7 +9,6 @@ export {
   type ApplicationExecutionObserver,
 } from "./execution.js";
 export {
-  ApplicationHandoffError,
   ApplicationHost,
   defaultApplicationPort,
   openApplicationHost,
@@ -27,13 +26,26 @@ export {
   MIN_EXECUTION_CONCURRENCY,
   isValidExecutionConcurrency,
 } from "./settings.js";
-export { applicationProtocolVersion } from "./types.js";
+export { applicationProtocolVersion, defaultWorkspaceMode } from "./types.js";
 export {
+  assertPackComponentSlug,
+  assertPackId,
+  assertRemotePackId,
+  corePackId,
+  isLocalOnlyPackId,
+  isValidPackComponentSlug,
+  isValidPackId,
+  isValidRemotePackId,
+  maxPackIdLength,
   packAssetKinds,
+  packComponentPackageName,
   packEntitlements,
   packManifestFormat,
   PackNotInstalledError,
   packsIndexFormat,
+  parsePackId,
+  parsePackPackageName,
+  reservedPackNamespaces,
   resolvePackText,
   type AdoptedPackAssetEntry,
   type AdoptedPackComponentEntry,
@@ -77,11 +89,6 @@ export type {
   ApplicationMediaRuntime,
 } from "./runtime.js";
 export type {
-  AgentHandoffAnchors,
-  AgentHandoffEntry,
-  AgentHandoffInput,
-  AgentHandoffKind,
-  AgentHandoffStatus,
   ApplicationAccountAvatar,
   ApplicationAccountBalance,
   ApplicationAccountController,
@@ -90,6 +97,7 @@ export type {
   ApplicationAccountProjection,
   ApplicationAccountStatus,
   ApplicationCapabilities,
+  ApplicationCapabilitiesInput,
   ApplicationEvent,
   ApplicationEventListener,
   ApplicationExecutionDefaults,
@@ -113,15 +121,19 @@ export type {
   ApplicationSettingsPatch,
   ApplicationStateStore,
   ApplicationTheme,
+  ApplicationWorkspaceMode,
   CreateApplicationProjectInput,
   EffectiveDefaultModel,
   IdentifiedApplicationProject,
   ListedApplicationProject,
+  OpenNavigationInput,
+  OpenNavigationResult,
   PersistedApplicationProject,
   RegisteredApplicationProject,
-  SurfaceContextAnchors,
   SurfaceContextObservation,
   SurfaceDescriptor,
   SurfaceKind,
   SurfacePresentation,
+  SurfaceStateReport,
 } from "./types.js";
+export type { SurfaceFocusTarget } from "./bridge/index.js";

@@ -295,6 +295,12 @@ export type ProgrammeToParentMessage =
       readonly silent?: boolean;
       readonly gpuBusy?: boolean;
       readonly hardwareGpu?: boolean;
+      readonly gpuVendor?: string;
+      readonly gpuArchitecture?: string;
+      readonly gpuRenderer?: string;
+      readonly isFallbackAdapter?: boolean;
+      readonly failureKind?: "secure-context" | "adapter-unavailable" | "device-lost" | "unknown";
+      readonly reason?: string;
       readonly message?: string;
     }
   | {

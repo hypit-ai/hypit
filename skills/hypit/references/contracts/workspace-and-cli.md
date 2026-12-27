@@ -21,8 +21,8 @@ hypit project setup create --name "Product Launch" [--dir ~/Documents/Hypit/Proj
 hypit project setup init [--directory <dir>] [--name "Product Launch"]
 hypit project inspect [directory-or-id] --json
 hypit project setup rename --name "Product Launch v2" [--project <directory>]
-hypit project unregister [directory-or-id]   # External projects only: removes from registry, keeps files
-hypit project trash [directory-or-id]        # Managed projects (under defaultProjectsDir): moves to OS Trash & clears caches
+hypit project unregister [directory-or-id]   # Removes from registry and clears project caches, keeps files on disk
+hypit project trash [directory-or-id]        # Moves project folder to OS Trash & clears caches (requires localFilesystem)
 ```
 
 To create a project in an exact custom directory path outside `defaultProjectsDir`, create the
@@ -86,17 +86,15 @@ Studio interface preferences (theme, language, default projects directory) live 
 Open a project directly in Hypit Studio at the right workspace mode:
 
 ```sh
-hypit studio open [project] [--mode timeline|canvas|comments] [--no-open]
+hypit studio open [project] [--mode timeline|canvas|comments] [--focus '{"scope":"main","at":12.5,"ids":["item-1"]}'] [--no-open]
 ```
 
-### Live Context, Inbox & Review Comments
+### Live Context & Review Comments
 
-When collaborating alongside an open Studio session, inspect what the user is currently viewing or
-handed off before making assumptions:
+When collaborating alongside an open Studio session, inspect what the user is currently viewing before making assumptions:
 
 ```sh
-hypit studio context [--project <dir>] [--surface <id>] [--include-all-handoffs] --json
-hypit studio handoff <handoff-id> --action claim|dismiss [--claimed-by <label>] --json
+hypit studio context [--project <dir>] [--surface <id>] --json
 hypit comments list [--status open|resolved|all] [--composition <id>] --json
 hypit comments write add --at 12.5 --text "Check framing" [--marks '<json|file|->'] [--composition <id>]
 hypit comments write resolve|reopen --comment-id <id> [--text "Fixed"]
@@ -115,7 +113,7 @@ hypit comments remove <comment-id>
 
 `ProjectAssetService` (`assets/`) and `ProjectComponentService` (`components/`) follow one uniform
 **copy-into-project** rule: `ApplicationHost.packs` installs Packs globally under
-`<HYPIT_DATA_ROOT>/packs/<packId>/` (the pre-seeded `hypit` core Pack is an ordinary Pack in that
+`<HYPIT_DATA_ROOT>/packs/<packId>/` (the pre-seeded `hypit.core` Pack is an ordinary official Pack in that
 exact same directory) and copies selected components or assets idempotently into
 `<project>/components/packs/<packId>/<slug>` and `<project>/assets/packs/<packId>/<relPath>` on
 adoption. After adoption, the project directory is the sole runtime truth.
@@ -126,9 +124,8 @@ adoption. After adoption, the project directory is the sole runtime truth.
 hypit pack list [query] [--state all|ready|available] [--refresh] [--json]
 hypit pack inspect <packId> [--json]
 hypit pack install <packId> [--update] [--force] [--claim-code <code>]
-hypit pack adopt <packId> --component <slug> [--project <dir>] [--overwrite]
-hypit pack adopt <packId> --asset <relPath> [--project <dir>] [--overwrite]
-hypit pack adopt <packId> --card <cardId> [--project <dir>] [--overwrite]
+hypit pack adopt <packId> --component <slug> [--project <dir>] [--overwrite] [--install]
+hypit pack adopt <packId> --asset <relPath> [--project <dir>] [--overwrite] [--install]
 hypit pack new-project <packId> [--name "<Name>"] [--dir <parent>] [--root <dir>]
 hypit pack link <local-pack-dir> && hypit pack unlink <packId>
 hypit pack remove <packId>
@@ -136,11 +133,12 @@ hypit pack remove <packId>
 
 - `pack install` downloads and extracts a single `.zip` into `<HYPIT_DATA_ROOT>/packs/<packId>/`
   with streaming progress in `ApplicationHost.jobs` without modifying any project.
-- `pack adopt` copies strictly the requested component (`@<packId>/<slug>`), asset, or card
-  (component + companion assets) into the target Project Boundary (installing the Pack globally
-  first if needed). Existing copies are reused idempotently unless `--overwrite` is passed.
+- `pack adopt` copies strictly the requested component (`@<packId>/<slug>`), asset, or `--items` batch
+  (auto-closing declared `defaultAsset` companion files) into the target Project Boundary. It is pure-local
+  by default (failing with `pack-not-installed` if a Pack is missing unless `--install` is passed);
+  existing copies are reused idempotently unless `--overwrite` is passed.
 - `pack new-project` copies the Pack's `timeline.svml`, `canvas.json`, `assets/`, `components/`, and
-  any referenced `@hypit/*` core components into a brand-new standalone project directory.
+  any referenced `@hypit.core/*` components into a brand-new standalone project directory.
 
 ### Project Assets (`assets/`)
 
@@ -185,7 +183,7 @@ eligibility for that asset.
 
 ```sh
 hypit component inspect [--kind component|process|transition] [--scope all|local|official] [--list-files] --json
-hypit component inspect @hypit/text-fine#caption [--compact] --json  # Uses, catalogOfferings, assetSlots, animatablePaths, defaults & schema
+hypit component inspect @hypit.core/text-fine#caption [--compact] --json  # Uses, catalogOfferings, assetSlots, animatablePaths, defaults & schema
 hypit component inspect [<slug>] --mode check                        # Compiles & validates local components with esbuild
 hypit component read components/badge.ts                             # Read UTF-8 source strictly inside <project>/components/
 hypit component write components/badge.ts --file ./badge.ts          # Write & hot-compile via esbuild inside <project>/components/
@@ -203,7 +201,7 @@ re-run without `--compact` only when you need the full default parameters or Ins
 
 | Root / Env override | Default OS path | Contents |
 | --- | --- | --- |
-| `HYPIT_DATA_ROOT` | macOS: `~/Library/Application Support/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit`<br>Linux: `~/.local/share/hypit` | `runtime/{application,execution}.json` (active Host PID, UDS/Named Pipe, loopback origin, token)<br>`application/{settings,projects}.json` (shared settings, `defaultModels`, `pinnedPacks`, project registry)<br>`credentials/` (OS-backed OAuth credential metadata, `0o600`)<br>`packs/` (installed Packs, including pre-seeded `hypit`, personal `my.*`, and `pack link` symlinks)<br>`models/official/` (verified `cdn.hypit.ai/models/v1` SWR snapshot cache)<br>`execution/hypihub/` (KB-level Invocation checkpoints, idempotency tombstones & public rate cache) + optional `capabilities/` local descriptors |
+| `HYPIT_DATA_ROOT` | macOS: `~/Library/Application Support/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit`<br>Linux: `~/.local/share/hypit` | `application/{settings,projects}.json` (shared settings, `defaultModels`, `pinnedPacks`, project registry)<br>`credentials/` (OS-backed OAuth credential metadata, `0o600`)<br>`packs/` (installed Packs, including pre-seeded `hypit.core`, personal `my.*`, and `pack link` symlinks)<br>`models/official/` (verified `cdn.hypit.ai/models/v1` SWR snapshot cache)<br>`execution/hypihub/` (KB-level Invocation checkpoints, idempotency tombstones & public rate cache) + optional `capabilities/` local descriptors (ephemeral runtime endpoint files, UDS sockets & single-instance locks live in the OS runtime temp dir, never in `HYPIT_DATA_ROOT`) |
 | `HYPIT_CACHE_ROOT` | macOS: `~/Library/Caches/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit\cache`<br>Linux: `~/.cache/hypit` | Rebuildable `media-proxies/`, `render-segments/`, `render-remux/`, thumbnails, programme preview caches, `packs/catalog/` remote index cache & ephemeral `execution-spool/` delivery buffers (safe to wipe when idle) |
 | `HYPIT_PROJECTS_DIR` | `~/Documents/Hypit/Projects` | Default parent directory for `hypit project setup create` |
 

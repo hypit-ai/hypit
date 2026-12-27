@@ -78,12 +78,20 @@ type ComponentsResponse = {
   readonly offerings: readonly ComponentOffering[];
 };
 
-async function resolveProjectId(host: LocalHostClient, projectOption: string | undefined, signal: AbortSignal): Promise<string> {
-  const root = projectOption === undefined
+async function openLeaseIfNeeded(
+  host: LocalHostClient,
+  options: ComponentOptions,
+  signal: AbortSignal,
+): Promise<{ readonly projectId: string; readonly release?: () => Promise<void> }> {
+  if (options.projectId !== undefined) return { projectId: options.projectId };
+  const root = options.project === undefined
     ? await projectRoot(process.cwd())
-    : await projectRoot(await realpath(resolve(projectOption)));
-  const registered = await host.registerProject(root, signal);
-  return registered.id;
+    : await projectRoot(await realpath(resolve(options.project)));
+  const lease = await host.openProject(root, signal);
+  return {
+    projectId: lease.project,
+    release: () => host.closeProject(lease.handle).catch(() => undefined),
+  };
 }
 
 function formatOfferingSummary(offering: ComponentOffering): string {
@@ -113,7 +121,22 @@ export async function componentCommand(
     throw new CliUsageError("component list --scope must be all, local, or official.");
   }
 
-  const projectId = options.projectId ?? await resolveProjectId(host, options.project, signal);
+  const leased = await openLeaseIfNeeded(host, options, signal);
+  try {
+    return await executeComponentCommand(host, action, subject, options, leased.projectId, signal);
+  } finally {
+    await leased.release?.();
+  }
+}
+
+async function executeComponentCommand(
+  host: LocalHostClient,
+  action: string,
+  subject: string | undefined,
+  options: ComponentOptions,
+  projectId: string,
+  signal: AbortSignal,
+): Promise<CliResult> {
   const encodedId = encodeURIComponent(projectId);
 
   const params = new URLSearchParams();

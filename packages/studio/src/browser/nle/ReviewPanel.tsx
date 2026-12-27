@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ProjectCommentsState } from "../shared/comments.js";
+import { useSurfaceBridge } from "../surface-bridge.js";
 import { IconButton } from "./common.js";
 import { useNleT } from "./i18n.js";
 import {
@@ -135,6 +136,7 @@ function InteractiveMarkChips({
 
 export function ReviewPanel({
   review,
+  projectId,
   projectName,
   document,
   composition,
@@ -169,6 +171,7 @@ export function ReviewPanel({
   onCancelEdit,
 }: {
   readonly review: ProjectCommentsState;
+  readonly projectId: string;
   readonly projectName: string;
   readonly document: string;
   readonly composition: string;
@@ -203,10 +206,12 @@ export function ReviewPanel({
   readonly onCancelEdit: () => void;
 }) {
   const t = useNleT();
+  const bridge = useSurfaceBridge();
   const itemRefs = useRef(new Map<string, HTMLLIElement>());
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string>();
   const [copied, setCopied] = useState(false);
+  const [sentToShell, setSentToShell] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const { loaded, busy, failure, refresh } = review;
 
@@ -275,8 +280,14 @@ export function ReviewPanel({
     textarea.style.height = `${Math.min(128, Math.max(44, textarea.scrollHeight))}px`;
   }, [composeText, composerRef]);
 
+  const buildOpenPromptText = () => {
+    const header = t("review.agentPrompt", { project: projectName, document, composition });
+    return formatAgentReviewPrompt({ header, openComments, fps, totalFrames: endFrame });
+  };
+
   const writeClipboard = (text: string) => {
     void navigator.clipboard?.writeText(text).then(() => {
+      setSentToShell(false);
       setCopied(true);
       if (copyTimerRef.current !== undefined) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => setCopied(false), 1600);
@@ -285,8 +296,30 @@ export function ReviewPanel({
 
   const handleCopyPrompt = () => {
     if (openComments.length === 0) return;
-    const header = t("review.agentPrompt", { project: projectName, document, composition });
-    const text = formatAgentReviewPrompt({ header, openComments, fps, totalFrames: endFrame });
+    writeClipboard(buildOpenPromptText());
+  };
+
+  const handleSendPromptToAgent = () => {
+    if (openComments.length === 0) return;
+    const text = buildOpenPromptText();
+    const sent = bridge.sendPrompt({
+      kind: "feedback",
+      text,
+      projectId,
+      route: `/projects/${encodeURIComponent(projectId)}/comments`,
+      anchors: {
+        scope: composition,
+        ...(fps > 0 ? { at: Math.round((currentFrame / fps) * 1000) / 1000 } : {}),
+        ids: openComments.map(entry => entry.comment.id),
+      },
+    });
+    if (sent) {
+      setCopied(false);
+      setSentToShell(true);
+      if (copyTimerRef.current !== undefined) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setSentToShell(false), 1600);
+      return;
+    }
     writeClipboard(text);
   };
 
@@ -316,11 +349,33 @@ export function ReviewPanel({
               type="button"
               className="nle-review-copy-prompt"
               disabled={openCount === 0}
-              onClick={handleCopyPrompt}
-              title={copied ? t("review.copied") : t("review.copyPrompt")}
+              onClick={bridge.embedded ? handleSendPromptToAgent : handleCopyPrompt}
+              title={
+                sentToShell
+                  ? t("review.sent")
+                  : copied
+                    ? t("review.copied")
+                    : bridge.embedded
+                      ? t("review.sendToAgent")
+                      : t("review.copyPrompt")
+              }
             >
-              {copied ? <Check size={13} className="nle-review-copied-icon" aria-hidden="true"/> : <Copy size={13} aria-hidden="true"/>}
-              <span>{copied ? t("review.copied") : t("review.copyPrompt")}</span>
+              {sentToShell || copied ? (
+                <Check size={13} className="nle-review-copied-icon" aria-hidden="true"/>
+              ) : bridge.embedded ? (
+                <Sparkles size={13} aria-hidden="true"/>
+              ) : (
+                <Copy size={13} aria-hidden="true"/>
+              )}
+              <span>
+                {sentToShell
+                  ? t("review.sent")
+                  : copied
+                    ? t("review.copied")
+                    : bridge.embedded
+                      ? t("review.sendToAgent")
+                      : t("review.copyPrompt")}
+              </span>
             </button>
             <Menu.Root modal={false}>
               <Menu.Trigger

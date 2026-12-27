@@ -31,6 +31,7 @@ export const canvasEn = {
   // Draft field recovery
   "draft.apply": "Apply draft",
   "draft.useCurrent": "Use current value",
+  "draft.externalChanged": "Updated externally while editing.",
 
   // Media categories & run phases
   "media.image": "Image",

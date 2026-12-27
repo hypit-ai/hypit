@@ -57,10 +57,6 @@ export class CanvasStudioProductSession {
     this.canvas.close();
   }
 
-  retainWhenDisconnected() {
-    return this.#tracking > 0 || this.canvas.hasPending();
-  }
-
   async observe(value: unknown, locale?: string): Promise<CanvasStudioObservation> {
     const result = await this.canvas.observe(value, locale);
     if (result.kind !== "catalog") return result;
@@ -203,6 +199,8 @@ export class CanvasStudioProductSession {
 export function createCanvasStudioProductProvider(options: CanvasStudioOptions = {}): ApplicationProductProvider {
   return {
     product: canvasStudioProduct,
+    routeSegment: "canvas",
+    defaultMode: "canvas",
     title: "Canvas",
     launchParameters: [{ name: "document", title: "Canvas document", required: false, initial: projectCanvasFile }],
     async open(project, value) {

@@ -11,10 +11,6 @@ import {
   HypitError,
   openProjectHost,
   openProjectResourceGateway,
-  projectCanvasFile,
-  projectCommentsFile,
-  projectTimelineFile,
-  type ProjectCanonicalFiles,
   type ProjectExecutionClient,
   type ProjectExecutionDiscovery,
   type ProjectFiles,
@@ -23,20 +19,6 @@ import {
 import { openNodeProjectComponentService, type NodeProjectComponentService } from "./components.js";
 import { readNodeProjectManifest, writeNodeProjectManifest } from "./manifest.js";
 import { createNodeProjectFiles } from "./files.js";
-
-async function filePresent(root: string, relativePath: string): Promise<boolean> {
-  const info = await stat(join(root, relativePath)).catch(() => undefined);
-  return info !== undefined && info.isFile();
-}
-
-export async function observeNodeCanonicalFiles(root: string): Promise<ProjectCanonicalFiles> {
-  const [timeline, canvas, comments] = await Promise.all([
-    filePresent(root, projectTimelineFile),
-    filePresent(root, projectCanvasFile),
-    filePresent(root, projectCommentsFile),
-  ]);
-  return { timeline, canvas, comments };
-}
 
 export type OpenNodeProjectHostOptions = {
   readonly root: string;
@@ -130,7 +112,6 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
     assets,
     files,
     resources,
-    observeCanonicalFiles: () => observeNodeCanonicalFiles(root),
     persistManifest: next => writeNodeProjectManifest(root, next),
     executionClients: options.executionClients ?? [],
     ...(options.discoverExecutionClients === undefined ? {} : { discoverExecutionClients: options.discoverExecutionClients }),

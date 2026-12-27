@@ -345,7 +345,7 @@ export class RenderedPicturePreviews {
         const opening = new AbortController();
         const abort = () => opening.abort(signal.reason);
         signal.addEventListener("abort", abort, { once: true });
-        try { page.capture = await this.openCapture({ program: page.program, picture: { alpha: "straight" } }, opening.signal); }
+        try { page.capture = await this.openCapture({ program: page.program, picture: { alpha: "straight" }, priority: "background" }, opening.signal); }
         finally { signal.removeEventListener("abort", abort); }
       }
       const images = await page.capture.captureFrames(missing, signal);

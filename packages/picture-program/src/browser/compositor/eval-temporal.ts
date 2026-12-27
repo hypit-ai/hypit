@@ -38,7 +38,7 @@ export type TemporalEvalContext = {
   readonly quantizeRegion: (rect: PictureRect, density: number) => QuantizedRegion;
   readonly getSubtreeOverrideSig: (id: string) => string;
   readonly collectSubtreeMediaTokens: (rootId: string, inst: SampleInstant) => string;
-  readonly tryCheckSpace3dShutterStationary: (
+  readonly isShutterSubtreeStationary: (
     inputId: string,
     schedule: readonly TemporalSamplePoint[],
     hostInstant: SampleInstant,
@@ -107,7 +107,7 @@ export async function evalTemporalNode(
     quantizeRegion,
     getSubtreeOverrideSig,
     collectSubtreeMediaTokens,
-    tryCheckSpace3dShutterStationary,
+    isShutterSubtreeStationary,
     tryAnalyzeShutterTransformChain,
     evalShutterTransformSample,
     shutterChainIsStationary,
@@ -128,7 +128,7 @@ export async function evalTemporalNode(
   if (isShutter && node.mode !== "max") {
     const hostInstant = inst;
     const hostDf = activeDiscreteFrame(hostInstant);
-    if (tryCheckSpace3dShutterStationary(node.input, schedule, hostInstant, density)) {
+    if (isShutterSubtreeStationary(node.input, schedule, hostInstant, density)) {
       gpu.stats.temporalShutterBypassed += 1;
       return await evalToSurface(node.input, density, requestedRegion, hostInstant);
     }
@@ -203,6 +203,7 @@ export async function evalTemporalNode(
   try {
     return await withSubframeInvariantCache(isShutter, async () => {
       gpu.clearTarget(accTarget, [0, 0, 0, 0]);
+      let renderedSubframes = 0;
       for (const { instant: sampleInstant, weight } of schedule) {
         signal?.throwIfAborted();
         if (weight <= 0) continue;
@@ -225,6 +226,11 @@ export async function evalTemporalNode(
           gpu.clearTarget(sampleTarget!, [0, 0, 0, 0]);
           await renderIntoTarget(node.input, sampleTarget!, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, sampleInstant);
           gpu.drawQuad(accTarget, q.region, q.width, q.height, sampleSurf!.view!, q.region, mat4Identity(), sampleOpacity, null, 0, blend);
+        }
+        renderedSubframes += 1;
+        // Submit in bounded batches so 11–17 subframe temporal accumulations never trip Windows WDDM 2s TDR.
+        if (renderedSubframes % 4 === 0) {
+          gpu.flushEncoder();
         }
       }
       const subOv = getSubtreeOverrideSig(nodeId);

@@ -424,6 +424,28 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     };
     signal.addEventListener("abort", abortListener, { once: true });
 
+    const ENCODER_BACKPRESSURE_TIMEOUT_MS = 20_000;
+    const ENCODER_FLUSH_TIMEOUT_MS = 30_000;
+    const waitForNotify = (timeoutMs?: number, timeoutMessage?: string): Promise<void> =>
+      new Promise<void>((resolve, reject) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const wake = (): void => {
+          if (timer !== undefined) clearTimeout(timer);
+          resolve();
+        };
+        waiters.add(wake);
+        if (timeoutMs !== undefined && timeoutMessage !== undefined) {
+          timer = setTimeout(() => {
+            waiters.delete(wake);
+            const stallErr = tagEncoderError(new Error(timeoutMessage));
+            if (failure === null) failure = stallErr;
+            try { if (encoder.state !== "closed") encoder.close(); } catch { /* ignore */ }
+            notify();
+            reject(stallErr);
+          }, timeoutMs);
+        }
+      });
+
     const isBackground = input.pacing === "background";
     const maxEncodeQueue = isBackground ? 2 : MAX_ENCODE_QUEUE;
     const maxDoubleBuffer = isBackground ? 1 : MAX_DOUBLE_BUFFER;
@@ -436,7 +458,11 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       while (failure === null && !signal.aborted
         && (encoder.encodeQueueSize >= (isRealtimeMode && encodedCount === 0 ? 1 : maxEncodeQueue)
           || inFlightUploadBytes >= MAX_INFLIGHT_H264_BYTES)) {
-        await new Promise<void>((resolve) => waiters.add(resolve));
+        const encoderBusy = encoder.encodeQueueSize >= (isRealtimeMode && encodedCount === 0 ? 1 : maxEncodeQueue);
+        await waitForNotify(
+          encoderBusy ? ENCODER_BACKPRESSURE_TIMEOUT_MS : undefined,
+          encoderBusy ? `WebCodecs encoder stalled under backpressure (queue=${encoder.encodeQueueSize}).` : undefined,
+        );
       }
       if (failure !== null) throw failure;
       signal.throwIfAborted();
@@ -470,7 +496,11 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
           && (pendingEncode.length > 0 || inFlightSubmit || encoder.encodeQueueSize >= 1);
         const bufferFull = pendingEncode.length >= maxDoubleBuffer;
         if (!coldStartBlocked && !bufferFull) break;
-        await new Promise<void>((resolve) => waiters.add(resolve));
+        const encoderBusy = coldStartBlocked || encoder.encodeQueueSize > 0;
+        await waitForNotify(
+          encoderBusy ? ENCODER_BACKPRESSURE_TIMEOUT_MS : undefined,
+          encoderBusy ? `WebCodecs encoder stalled waiting for producer slot (queue=${encoder.encodeQueueSize}).` : undefined,
+        );
       }
       if (failure !== null) throw failure;
       if (pumpError !== null) throw pumpError;
@@ -580,23 +610,38 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       const flushStart = performance.now();
       if (encoderConfigured) {
         await new Promise<void>((resolveFlush, rejectFlush) => {
+          let settled = false;
+          let flushTimer: ReturnType<typeof setTimeout> | undefined;
+          const finish = (cb: () => void) => {
+            if (settled) return;
+            settled = true;
+            if (flushTimer !== undefined) clearTimeout(flushTimer);
+            signal.removeEventListener("abort", onFlushAbort);
+            cb();
+          };
           const onFlushAbort = () => {
-            try { if (encoder.state !== "closed") encoder.close(); } catch { /* ignore */ }
-            rejectFlush(signal.reason ?? new DOMException("Export aborted during encoder flush.", "AbortError"));
+            finish(() => {
+              try { if (encoder.state !== "closed") encoder.close(); } catch { /* ignore */ }
+              rejectFlush(signal.reason ?? new DOMException("Export aborted during encoder flush.", "AbortError"));
+            });
           };
           if (signal.aborted) {
             onFlushAbort();
             return;
           }
           signal.addEventListener("abort", onFlushAbort, { once: true });
+          flushTimer = setTimeout(() => {
+            finish(() => {
+              try { if (encoder.state !== "closed") encoder.close(); } catch { /* ignore */ }
+              rejectFlush(tagEncoderError(new Error(`WebCodecs encoder flush timed out after ${ENCODER_FLUSH_TIMEOUT_MS}ms.`)));
+            });
+          }, ENCODER_FLUSH_TIMEOUT_MS);
           encoder.flush().then(
             () => {
-              signal.removeEventListener("abort", onFlushAbort);
-              resolveFlush();
+              finish(() => resolveFlush());
             },
             (err: unknown) => {
-              signal.removeEventListener("abort", onFlushAbort);
-              rejectFlush(signal.aborted ? (signal.reason ?? err) : tagEncoderError(err));
+              finish(() => rejectFlush(signal.aborted ? (signal.reason ?? err) : tagEncoderError(err)));
             },
           );
         });
@@ -1081,7 +1126,8 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
             && (error.name === "WebCodecsUnavailableError" || error.name === "WebCodecsEncoderError");
           if (signal.aborted || isFatalGpuRenderError(error) || !isEncoderError) throw error;
           if (candidate.config.latencyMode === "quality"
-            && error instanceof Error && error.name === "WebCodecsUnavailableError") {
+            && error instanceof Error
+            && (error.name === "WebCodecsUnavailableError" || error.name === "WebCodecsEncoderError")) {
             rejectedStrategies.add(candidate.strategyKey);
           }
           lastError = error;

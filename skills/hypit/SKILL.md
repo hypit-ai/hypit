@@ -50,16 +50,15 @@ Every Hypit project is a flat, self-contained local directory anchored by `hypit
 Core constitutional seams to respect at all times:
 
 - **One single-writer `ApplicationHost` + Unified Action Catalog**: `hypit` CLI and `hypit-mcp` (or
-  `hypit mcp`) project the exact same 67 typed Actions (`45` in `--profile core`) over the same local
+  `hypit mcp`) project the exact same 66 typed Actions (`44` in `--profile core`) over the same local
   Engine as Hypit Studio (over UDS / Named Pipe, or loopback HTTP for browsers), keeping open tabs
   live via SSE/WS with write-through persistence and per-session isolated Undo/Redo stacks (`"cli"`,
   `"mcp:<instanceId>"`, and each Studio browser tab).
   - **MCP read-only tools are strictly side-effect free**: they never auto-start `ApplicationHost`
-    and never register an unregistered project. If `host_status` reports `stopped` or a read-only
-    MCP tool returns `host-not-running`, **start the Host yourself by running `hypit host start`**
-    (if `hypit` is not installed yet, follow [Install & Machine Setup](references/contracts/install-and-setup.md)).
-    If a read-only tool returns `project-not-registered` for an existing project folder, register it
-    first via `studio_open` (`noOpen: true`) or `project_setup`, then retry the read.
+    and never mutate `projects.json` (any valid on-disk project boundary opens via an ephemeral
+    in-memory lease). If `host_status` reports `stopped` or a read-only MCP tool returns
+    `host-not-running`, **start the Host yourself by running `hypit host start`** (if `hypit` is not
+    installed yet, follow [Install & Machine Setup](references/contracts/install-and-setup.md)).
 - **Explicit Adoption & Materialization (Zero Global Media Warehouse)**: AIGC, transcription, and
   matting run in an Executor (`hypit execution` / `hypit canvas`) and stage completed outputs in an
   ephemeral **Delivery Spool** until consumed. Direct Execution outputs intended as project assets
@@ -93,7 +92,7 @@ live Host (add `--json` when scripting or verifying, or call the equivalent MCP 
 | Need | Live CLI command (`hypit ...`) / MCP tool |
 | --- | --- |
 | Verify local prerequisites, Host status & GPU/encoder | `hypit host status [--no-include-hardware]` / `host_status` (updates: `hypit host check-updates` / `host_check_updates`) |
-| Check active Studio surfaces, handoffs, comments, or jobs | `hypit studio context`, `hypit comments list`, `hypit jobs list` / `studio_context`, `comments_list`, `jobs_list` |
+| Check active Studio surfaces, comments, or jobs | `hypit studio context`, `hypit comments list`, `hypit jobs list` / `studio_context`, `comments_list`, `jobs_list` |
 | Inspect project, accepted assets, or media metadata | `hypit project inspect`, `hypit asset inspect [path]` / `project_inspect`, `asset_inspect` |
 | List, inspect, install, adopt, or start a project from Packs | `hypit pack list`, `hypit pack inspect <id>`, `hypit pack install <id>`, `hypit pack adopt <id> --component\|--asset\|--card <x>`, `hypit pack new-project <id>` / `pack_*` |
 | Inspect, read, or check project components | `hypit component inspect [pkg#offering\|--mode check]` / `component_inspect`, `component_read` |
@@ -119,9 +118,9 @@ live Host (add `--json` when scripting or verifying, or call the equivalent MCP 
    - **WebGPU Kernels & WGSL Operators**: `process` / `adjust` / `transition` — prefer built-in primitives
      first, or author WGSL passes (`precision: "rgba16f"` when needed).
 
-2. **Reuse before authoring.** Check the pre-seeded `hypit` core Pack (`@hypit/text-fine`,
-   `@hypit/picture-elements`, `@hypit/color-fine`, `@hypit/motion-fine`, `@hypit/audio-fine`) and
-   installed/remote Packs (`hypit pack list`, `hypit pack adopt <packId> --component|--asset|--card <x>`) before writing custom code. Create a
+2. **Reuse before authoring.** Check the pre-seeded `hypit.core` Pack (`@hypit.core/text-fine`,
+   `@hypit.core/picture-elements`, `@hypit.core/color-fine`, `@hypit.core/motion-fine`, `@hypit.core/audio-fine`) and
+   installed/remote Packs (`hypit pack list`, `hypit pack adopt <packId> --component|--asset <x>`) before writing custom code. Create a
    project component in `components/<slug>/` (via `hypit component write` / `component_write` or direct
    files) when the piece needs a distinct visual role, coordinated multi-element motion, or reusable
    editorial structure — a one-off bespoke scene is ordinary video production.

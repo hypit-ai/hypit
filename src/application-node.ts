@@ -5,14 +5,16 @@ import { fileURLToPath } from "node:url";
 import {
   createApplicationJobTracker,
   openApplicationHost,
+  parsePackPackageName,
   type ApplicationAccountController,
-  type ApplicationCapabilities,
+  type ApplicationCapabilitiesInput,
   type ApplicationExecutionDirectory,
   type ApplicationHost,
   type ApplicationJobTracker,
   type ApplicationProductProvider,
   type ApplicationStateStore,
 } from "@hypit/application";
+import type { HypiHubCredentialSource } from "@hypit/provider-hypihub";
 import {
   createNodeApplicationProjectProvider,
   openNodeApplicationPacks,
@@ -33,7 +35,7 @@ import { createCanvasStudioProductProvider } from "@hypit/canvas/session";
 import { canvasStudioNodeProductAdapter } from "@hypit/canvas/session/node";
 import { collectNleProjectPackageSymbols, createNleProject, readNleProject, serializeNleProject } from "@hypit/nle";
 import { projectRenderCacheScope } from "@hypit/nle/delivery";
-import { parsePackPackageName, projectCanvasFile, projectTimelineFile, type ProjectHost } from "@hypit/project";
+import { projectCanvasFile, projectTimelineFile, type ProjectHost } from "@hypit/project";
 import {
   createNleStudioProductProvider,
 } from "@hypit/nle/session";
@@ -71,9 +73,10 @@ export {
 export type OpenNodeHypitApplicationOptions = {
   readonly dataRoot?: string;
   readonly cacheRoot?: string;
-  readonly capabilities?: ApplicationCapabilities;
+  readonly capabilities?: ApplicationCapabilitiesInput;
   readonly state?: ApplicationStateStore;
   readonly account?: ApplicationAccountController;
+  readonly credential?: HypiHubCredentialSource;
   readonly packs?: NodeApplicationPacksService;
   readonly shelf?: NleShelfCatalog;
   readonly jobs?: ApplicationJobTracker;
@@ -104,6 +107,8 @@ export type OpenNodeHypitApplicationServerOptions = OpenNodeHypitApplicationOpti
   readonly onShutdownRequested?: (reason: "handover" | "stop" | "idle") => void;
   readonly token?: string;
   readonly requireAuth?: boolean;
+  readonly trustedProxy?: boolean;
+  readonly frameAncestors?: string;
 };
 
 function slugifyId(name: string, fallback: string): string {
@@ -227,7 +232,9 @@ export function openNodeHypitApplication(
     engineVersion: hypitRelease,
     jobs,
     pinnedPacks: () => state.settings().pinnedPacks ?? [],
-    resolveGrant: createNodePackContentGrantResolver(),
+    resolveGrant: createNodePackContentGrantResolver(
+      options.credential === undefined ? {} : { credential: options.credential },
+    ),
     collectExternalPackComponents,
   });
   const ownsShelf = options.shelf === undefined;
@@ -442,6 +449,7 @@ export function openNodeHypitApplicationServer(
   const home = createStudioAppNodeAdapter({
     packOrigins: () => [process.env.HYPIT_PACKS_CATALOG_URL, process.env.HYPIT_SHELF_CATALOG_URL],
     theme: () => application.settings().theme,
+    ...(options.frameAncestors === undefined ? {} : { frameAncestors: options.frameAncestors }),
   });
   return openNodeApplicationServer({
     application,
@@ -463,5 +471,6 @@ export function openNodeHypitApplicationServer(
     ...(options.onShutdownRequested === undefined ? {} : { onShutdownRequested: options.onShutdownRequested }),
     ...(options.token === undefined ? {} : { token: options.token }),
     ...(options.requireAuth === undefined ? {} : { requireAuth: options.requireAuth }),
+    ...(options.trustedProxy === undefined ? {} : { trustedProxy: options.trustedProxy }),
   });
 }

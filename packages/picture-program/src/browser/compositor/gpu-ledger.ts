@@ -34,6 +34,7 @@ export type TextureLedgerHandle = {
 export type GpuTextureLedger = {
   readonly totalBytes: number;
   readonly budgetBytes: number;
+  readonly peakBytes: number;
   nextAccessSeq(): number;
   register(input: {
     readonly bytes: number;
@@ -159,6 +160,7 @@ export function createGpuResourceAllocator(deps: {
   const framePinnedEntries = new Set<LedgerEntry>();
   const ledgerHandleToEntry = new WeakMap<TextureLedgerHandle, LedgerEntry>();
   let ledgerTotalBytes = 0;
+  let ledgerPeakBytes = 0;
   let ledgerAccessSeq = 0;
   let ledgerEvicting = false;
   let curFrameSerial = 0;
@@ -186,6 +188,9 @@ export function createGpuResourceAllocator(deps: {
     get budgetBytes(): number {
       return getBudgetBytes();
     },
+    get peakBytes(): number {
+      return ledgerPeakBytes;
+    },
     nextAccessSeq(): number {
       return ++ledgerAccessSeq;
     },
@@ -200,6 +205,7 @@ export function createGpuResourceAllocator(deps: {
       };
       ledgerEntries.add(entry);
       ledgerTotalBytes += entry.bytes;
+      if (ledgerTotalBytes > ledgerPeakBytes) ledgerPeakBytes = ledgerTotalBytes;
       const handle: TextureLedgerHandle = {
         touch(retainFrames = 0): void {
           if (entry.removed) return;
@@ -216,6 +222,7 @@ export function createGpuResourceAllocator(deps: {
           if (entry.removed) return;
           const next = Math.max(0, bytes | 0);
           ledgerTotalBytes = Math.max(0, ledgerTotalBytes - entry.bytes + next);
+          if (ledgerTotalBytes > ledgerPeakBytes) ledgerPeakBytes = ledgerTotalBytes;
           entry.bytes = next;
           entry.lastAccessSeq = ++ledgerAccessSeq;
           entry.lastUsedFrame = activeFrameSerial();
@@ -379,6 +386,7 @@ export function createGpuResourceAllocator(deps: {
       framePinnedEntries.clear();
       ledgerEntries.clear();
       ledgerTotalBytes = 0;
+      ledgerPeakBytes = 0;
     },
   };
 }

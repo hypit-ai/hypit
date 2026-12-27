@@ -207,7 +207,6 @@ export function applyNodeOverrides(
   readonly compNodes: Record<string, RuntimeCompositorNode>;
   readonly overridesByNode: ReadonlyMap<string, readonly PictureNodeOverride[]> | null;
 } {
-  const overridesByNode = indexOverridesByNode(overrides);
   if (!overrides || overrides.length === 0) {
     return {
       comp: installed,
@@ -217,21 +216,32 @@ export function applyNodeOverrides(
   }
   const flags = { usesBackdropBlend: false };
   const nodes = Object.create(installed.nodes) as Record<string, RuntimeCompositorNode>;
+  const applied: PictureNodeOverride[] = [];
   for (const change of overrides) {
     const node = nodes[change.node] ?? (installed.nodes[change.node] as RuntimeCompositorNode | undefined);
+    // Ignore stale interactive overrides whose target node disappeared or changed kind across a
+    // concurrent `updateProgram`, rendering the newly installed authoritative graph cleanly.
     if (!node || node.kind !== change.kind) {
-      throw new Error("Unavailable Picture node override for " + change.node);
+      continue;
     }
     const apply = OVERRIDE_APPLIERS[change.kind] as OverrideApplier<OverrideKind> | undefined;
     if (apply === undefined) {
-      throw new Error("Unsupported Picture node override for " + change.node);
+      continue;
     }
     nodes[change.node] = apply(node as never, change as never, flags);
+    applied.push(change);
+  }
+  if (applied.length === 0) {
+    return {
+      comp: installed,
+      compNodes: installed.nodes as Record<string, RuntimeCompositorNode>,
+      overridesByNode: null,
+    };
   }
   const comp: PictureCompositorDocument = {
     ...installed,
     nodes,
     ...(flags.usesBackdropBlend ? { usesBackdropBlend: true, canRenderDirectToScreen: false } : {}),
   };
-  return { comp, compNodes: nodes, overridesByNode };
+  return { comp, compNodes: nodes, overridesByNode: indexOverridesByNode(applied) };
 }

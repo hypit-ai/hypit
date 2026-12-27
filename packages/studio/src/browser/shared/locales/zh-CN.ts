@@ -128,6 +128,16 @@ const zhCN: StudioMessages = {
   "settings.concurrency.description": "本地同时运行的最大生成任务数。触发服务端限流时会自动退避重试。",
   "settings.concurrency.decrease": "减少生成并发数",
   "settings.concurrency.increase": "增加生成并发数",
+  "settings.diagnostics.title": "显卡与渲染诊断",
+  "settings.diagnostics.description": "查看当前检测到的 WebGPU 硬件状态，并一键复制不含项目素材隐私的渲染诊断信息。",
+  "settings.diagnostics.hardwareGpu": "硬件 GPU",
+  "settings.diagnostics.softwareGpu": "软件渲染回退",
+  "settings.diagnostics.gpuUnavailable": "WebGPU 不可用",
+  "settings.diagnostics.softwareFallbackHint": "当前未启用硬件 GPU 加速。请检查浏览器硬件加速设置、更新显卡驱动，或在双显卡设备上指定使用独立显卡。",
+  "settings.diagnostics.gpuUnavailableHint": "未检测到可用 WebGPU 图形适配器。请检查浏览器硬件加速设置，或使用支持 WebGPU 的现代浏览器。",
+  "settings.diagnostics.copyButton": "复制渲染诊断信息",
+  "settings.diagnostics.copied": "已复制",
+  "settings.diagnostics.copyFailed": "复制失败",
 };
 
 export default zhCN;

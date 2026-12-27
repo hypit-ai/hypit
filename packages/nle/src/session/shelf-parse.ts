@@ -1,7 +1,8 @@
 import { isAbsolute } from "node:path";
 import type { PackLocalizedText } from "@hypit/application";
 import { classifyProjectAssetFile } from "@hypit/media";
-import { assertNpmPackageName, assertPackId, parsePackPackageName } from "@hypit/project";
+import { assertPackId, corePackId, parsePackPackageName } from "@hypit/application";
+import { assertNpmPackageName } from "@hypit/project";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import type { NleComponentTimelineAppearance, NleProcessScope } from "../index.js";
 import {
@@ -60,15 +61,17 @@ function resolveMaybeUrl(raw: string, baseUrl: string | undefined): string {
     trimmed.startsWith("http://")
     || trimmed.startsWith("https://")
     || trimmed.startsWith("file://")
-    || isAbsolute(trimmed)
   ) {
     return trimmed;
   }
   if (baseUrl !== undefined) {
-    try {
-      return new URL(trimmed, baseUrl).href;
-    } catch {
-      // Keep relative path when baseUrl is not a valid URL.
+    const isHttpBase = baseUrl.startsWith("http://") || baseUrl.startsWith("https://");
+    if (isHttpBase || !isAbsolute(trimmed)) {
+      try {
+        return new URL(trimmed, baseUrl).href;
+      } catch {
+        // Keep raw path when baseUrl is not a valid URL.
+      }
     }
   }
   return trimmed;
@@ -292,9 +295,9 @@ function parseShelfCard(raw: unknown, index: number, baseUrl: string | undefined
   const pkg = raw.package.trim();
   assertNpmPackageName(pkg, `Shelf card "${id}".package`);
   const parsedPkg = parsePackPackageName(pkg);
-  if (parsedPkg === undefined || (parsedPkg.packId !== packId && parsedPkg.packId !== "hypit")) {
+  if (parsedPkg === undefined || (parsedPkg.packId !== packId && parsedPkg.packId !== corePackId)) {
     throw new Error(
-      `Shelf card "${id}" violates single-Pack ownership: package "${pkg}" must belong to "@${packId}/*" or "@hypit/*".`,
+      `Shelf card "${id}" violates single-Pack ownership: package "${pkg}" must belong to "@${packId}/*" or "@${corePackId}/*".`,
     );
   }
   if (typeof raw.offering !== "string" || raw.offering.trim().length === 0) {

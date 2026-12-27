@@ -11,16 +11,37 @@ export {
 } from "./project-provider.js";
 export { serveApplicationEventStream, type ApplicationEventStreamOptions } from "./event-stream.js";
 export {
+  cdnPointerFormat,
+  createCdnChannelSyncer,
+  defaultOfficialCdnOrigin,
+  isLocalCdnUrl,
+  normalizeCdnChannelUrl,
+  parseCdnPointer,
+  type CdnChannelName,
+  type CdnChannelParseContext,
+  type CdnChannelPointer,
+  type CdnChannelSnapshot,
+  type CdnChannelSyncer,
+  type CreateCdnChannelSyncerOptions,
+} from "./cdn-channel.js";
+export {
   compareSemver,
+  copyPackComponentIntoProject,
   defaultOfficialPacksCatalogUrl,
   extractZipSafely,
   isEngineVersionSatisfied,
   isProtectedCdnUrl,
   loadDefaultHypitPackManifest,
   openNodeApplicationPacks,
+  packComponentBrowserEntryCandidates,
+  packComponentEntryCandidates,
   parsePackManifest,
   parsePacksIndex,
+  resolveInsideDirectory,
+  resolvePackComponentEntry,
   sha256Hex,
+  type CopyPackComponentIntoProjectRequest,
+  type CopyPackComponentIntoProjectResult,
   type ExternalPackComponentReference,
   type NodeApplicationPacksService,
   type OpenNodeApplicationPacksOptions,
@@ -47,5 +68,5 @@ export {
   type NodeApplicationRenderWorkerAdapter,
   type NodeApplicationServerAddress,
   type OpenNodeApplicationServerOptions,
-} from "./server.js";
+} from "./http/server.js";
 export type { JsonWebSocketConnection } from "./ws.js";

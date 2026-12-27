@@ -21,6 +21,7 @@ import {
   NoRenderClientError,
   RemoteRawRgbaDisallowedError,
   resolveRawRgbaPictureBackend,
+  type GpuHibernationLeaseRequest,
   type PictureFrameCaptureWorker,
   type LocalPictureRenderOptions,
   type PictureWorkerBackend,
@@ -65,6 +66,15 @@ const HEARTBEAT_INTERVAL_MS = 15_000;
 const HEARTBEAT_STALE_MS = 45_000;
 const WORKER_OPEN_TIMEOUT_MS = 30_000;
 const CANCEL_SETTLE_TIMEOUT_MS = 5_000;
+const GPU_LEASE_ACK_TIMEOUT_MS = 1_500;
+
+type ActiveGpuLease = {
+  readonly id: string;
+  readonly scope: "loopback" | "client";
+  readonly targetClientId?: string;
+  readonly executingClientId?: string;
+  readonly reason: string;
+};
 
 function extractStagePath(stageUrl: string): string {
   const parsed = new URL(stageUrl);
@@ -168,6 +178,7 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
   readonly #allowLoopbackClients: boolean;
   #onOpfsInventory: ((clientId: string, segments: readonly OpfsSegmentMetaWire[]) => void) | undefined;
   readonly #clients = new Map<string, ConnectedRemoteClient>();
+  readonly #activeGpuLeases = new Map<string, ActiveGpuLease>();
   readonly #topologyListeners = new Set<() => void>();
   #closed = false;
 
@@ -205,6 +216,146 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
       if (client.socket.isOpen && client.profile.clientId === clientId) return client;
     }
     return undefined;
+  }
+
+  #leaseMatchesClient(lease: ActiveGpuLease, client: ConnectedRemoteClient): boolean {
+    if (lease.scope === "loopback") return client.profile.locality === "loopback";
+    return lease.targetClientId !== undefined && client.profile.clientId === lease.targetClientId;
+  }
+
+  #effectiveLeaseForClient(client: ConnectedRemoteClient): {
+    readonly active: boolean;
+    readonly reason?: string;
+    readonly runningOnClient: boolean;
+  } {
+    let reason: string | undefined;
+    let matched = false;
+    let runningOnClient = false;
+    for (const lease of this.#activeGpuLeases.values()) {
+      if (!this.#leaseMatchesClient(lease, client)) continue;
+      matched = true;
+      reason ??= lease.reason;
+      if (lease.executingClientId !== undefined && lease.executingClientId === client.profile.clientId) {
+        runningOnClient = true;
+      }
+    }
+    return {
+      active: matched,
+      ...(reason === undefined ? {} : { reason }),
+      runningOnClient,
+    };
+  }
+
+  async acquireGpuHibernationLease(request: GpuHibernationLeaseRequest): Promise<() => void> {
+    request.signal?.throwIfAborted();
+    if (this.#closed) return () => {};
+    const lease: ActiveGpuLease = {
+      id: randomUUID(),
+      scope: request.scope,
+      ...(request.targetClientId === undefined ? {} : { targetClientId: request.targetClientId }),
+      ...(request.executingClientId === undefined ? {} : { executingClientId: request.executingClientId }),
+      reason: request.reason,
+    };
+    this.#activeGpuLeases.set(lease.id, lease);
+
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      if (!this.#activeGpuLeases.delete(lease.id)) return;
+      for (const client of this.#clients.values()) {
+        if (!client.socket.isOpen || !this.#leaseMatchesClient(lease, client)) continue;
+        const next = this.#effectiveLeaseForClient(client);
+        const msg: RenderWorkerHostMessage = next.active
+          ? {
+              type: "gpu.lease",
+              active: true,
+              ...(next.reason === undefined ? {} : { reason: next.reason }),
+              runningOnClient: next.runningOnClient,
+            }
+          : {
+              type: "gpu.lease",
+              active: false,
+            };
+        try {
+          client.socket.send(msg);
+        } catch {
+          // Ignore send failures on closing sockets.
+        }
+      }
+    };
+
+    const ackPromises: Promise<void>[] = [];
+    for (const client of [...this.#clients.values()]) {
+      if (!client.socket.isOpen || !this.#leaseMatchesClient(lease, client)) continue;
+      const effective = this.#effectiveLeaseForClient(client);
+      const requestId = randomUUID();
+      ackPromises.push(new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const cleanup = () => {
+          clearTimeout(timer);
+          request.signal?.removeEventListener("abort", onAbort);
+        };
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          client.pending.delete(requestId);
+          cleanup();
+          // Bounded fallback: never deadlock an export if a background tab is throttled.
+          resolve();
+        }, GPU_LEASE_ACK_TIMEOUT_MS);
+        timer.unref();
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          client.pending.delete(requestId);
+          cleanup();
+          reject(request.signal?.reason ?? new DOMException("Aborted", "AbortError"));
+        };
+        request.signal?.addEventListener("abort", onAbort, { once: true });
+        client.pending.set(requestId, {
+          workerId: "__gpu_lease__",
+          resolve: () => {
+            if (settled) return;
+            settled = true;
+            resolve();
+          },
+          reject: () => {
+            // Client disconnect releases its GPU resources anyway; never block export on disconnect.
+            if (settled) return;
+            settled = true;
+            resolve();
+          },
+          cleanup,
+        });
+        const msg: RenderWorkerHostMessage = {
+          type: "gpu.lease",
+          requestId,
+          active: true,
+          ...(effective.reason === undefined ? {} : { reason: effective.reason }),
+          runningOnClient: effective.runningOnClient,
+        };
+        try {
+          client.socket.send(msg);
+        } catch {
+          if (!settled) {
+            settled = true;
+            client.pending.delete(requestId);
+            cleanup();
+            resolve();
+          }
+        }
+      }));
+    }
+
+    try {
+      if (ackPromises.length > 0) await Promise.all(ackPromises);
+      request.signal?.throwIfAborted();
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
   }
 
   deleteOpfs(input: {
@@ -311,6 +462,10 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
     }
   }
 
+  activeClientCount(): number {
+    return this.#clients.size;
+  }
+
   onTopologyChanged(listener: () => void): () => void {
     this.#topologyListeners.add(listener);
     return () => { this.#topologyListeners.delete(listener); };
@@ -358,6 +513,21 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
       }
       target.pending.clear();
       target.activeWorkers.clear();
+      // Reclaim any client-scoped GPU hibernation leases targeting the disconnected client so
+      // an abruptly closed remote tab never leaves a stale lease hanging until session timeout.
+      const stillConnectedSameId = [...this.#clients.values()].some(
+        (other) => other.profile.clientId === target.profile.clientId && other.socket.isOpen,
+      );
+      if (!stillConnectedSameId) {
+        for (const [leaseId, lease] of [...this.#activeGpuLeases.entries()]) {
+          if (
+            lease.scope === "client"
+            && (lease.targetClientId === target.profile.clientId || lease.executingClientId === target.profile.clientId)
+          ) {
+            this.#activeGpuLeases.delete(leaseId);
+          }
+        }
+      }
       this.#notifyTopologyChanged();
     };
 
@@ -425,6 +595,16 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
           clientId: profile.clientId,
         };
         socket.send(welcome);
+        const activeLease = this.#effectiveLeaseForClient(client);
+        if (activeLease.active) {
+          const leaseMsg: RenderWorkerHostMessage = {
+            type: "gpu.lease",
+            active: true,
+            ...(activeLease.reason === undefined ? {} : { reason: activeLease.reason }),
+            runningOnClient: activeLease.runningOnClient,
+          };
+          socket.send(leaseMsg);
+        }
         this.#notifyTopologyChanged();
         return;
       }
@@ -565,6 +745,15 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
           }
           return;
         }
+        case "gpu.lease.ack": {
+          if (typeof msg.requestId !== "string") return;
+          const pending = client.pending.get(msg.requestId);
+          if (pending === undefined) return;
+          client.pending.delete(msg.requestId);
+          pending.cleanup?.();
+          pending.resolve(true);
+          return;
+        }
         default:
           return;
       }
@@ -617,6 +806,11 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
     return this.#selectClient()?.profile;
   }
 
+  clientProfileFor(clientId: string): RenderClientProfile | undefined {
+    const client = this.#findClientById(clientId);
+    return client !== undefined && client.socket.isOpen ? client.profile : undefined;
+  }
+
   async createWorker(
     request: PictureRasterRequest | PictureFrameRequest,
     staged: StagedPictureProgram,
@@ -625,7 +819,7 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
     options.signal?.throwIfAborted();
     let client: ConnectedRemoteClient | undefined;
     if (options.targetClientId !== undefined) {
-      const pinned = this.#clients.get(options.targetClientId);
+      const pinned = this.#findClientById(options.targetClientId);
       if (pinned !== undefined && pinned.socket.isOpen) {
         client = pinned;
       }
@@ -904,6 +1098,7 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
       client.socket.close(1001);
     }
     this.#clients.clear();
+    this.#activeGpuLeases.clear();
     this.#topologyListeners.clear();
   }
 }
@@ -962,6 +1157,12 @@ export function createRoutingPictureBackend(options: {
     clientProfile(): RenderClientProfile | undefined {
       return active()?.clientProfile();
     },
+    clientProfileFor(clientId: string): RenderClientProfile | undefined {
+      const remoteProfile = options.remote.clientProfileFor(clientId);
+      if (remoteProfile !== undefined) return remoteProfile;
+      const localProfile = options.local?.clientProfile();
+      return localProfile?.clientId === clientId ? localProfile : undefined;
+    },
     async createWorker(request, staged, renderOptions): Promise<PictureFrameCaptureWorker> {
       const target = active();
       if (target === undefined) {
@@ -981,6 +1182,9 @@ export function createRoutingPictureBackend(options: {
     },
     writeOpfsMeta(input) {
       options.remote.writeOpfsMeta(input);
+    },
+    acquireGpuHibernationLease(request) {
+      return options.remote.acquireGpuHibernationLease(request);
     },
     onTopologyChanged(listener: () => void): () => void {
       const unsubRemote = options.remote.onTopologyChanged(listener);

@@ -1,6 +1,6 @@
 import { HypitError } from "@hypit/project";
 import { assetCommand } from "../../cli/asset.js";
-import { resolveExistingProject, resolveRegisteredProject } from "../nle-helpers.js";
+import { withProjectLease } from "../nle-helpers.js";
 import { s } from "../schema.js";
 import {
   defineAction,
@@ -59,18 +59,13 @@ export const assetActions: readonly ActionDefinition[] = [
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const project = typeof input.project === "string" ? input.project : undefined;
-      const projectId = ctx.readOnly
-        ? (await resolveExistingProject(host, project, ctx.signal)).id
-        : undefined;
       if (typeof input.path === "string" && input.path.length > 0) {
         return await assetCommand(host, "inspect", input.path, {
           ...(project === undefined ? {} : { project }),
-          ...(projectId === undefined ? {} : { projectId }),
         }, ctx.signal);
       }
       return await assetCommand(host, "list", undefined, {
         ...(project === undefined ? {} : { project }),
-        ...(projectId === undefined ? {} : { projectId }),
         ...(typeof input.kind === "string" ? { kind: input.kind } : {}),
       }, ctx.signal);
     },
@@ -207,38 +202,40 @@ export const assetActions: readonly ActionDefinition[] = [
       }
 
       if (hasRename && assetPath !== undefined) {
-        const project = await resolveRegisteredProject(host, projectOpt, ctx.signal);
-        const renamed = await host.request<{ readonly entry?: { readonly reference: { readonly path: string } } }>(
-          `/api/projects/${encodeURIComponent(project.id)}/assets/rename`,
-          {
-            method: "POST",
-            body: { path: assetPath, name: String(input.name).trim() },
-            signal: ctx.signal,
-          },
-        );
-        result.rename = renamed;
-        const nextPath = renamed.entry?.reference.path ?? String(input.name).trim();
-        lines.push(`Renamed ${assetPath} -> ${nextPath}`);
+        await withProjectLease(host, projectOpt, ctx.signal, async (project) => {
+          const renamed = await host.request<{ readonly entry?: { readonly reference: { readonly path: string } } }>(
+            `/api/projects/${encodeURIComponent(project.id)}/assets/rename`,
+            {
+              method: "POST",
+              body: { path: assetPath, name: String(input.name).trim() },
+              signal: ctx.signal,
+            },
+          );
+          result.rename = renamed;
+          const nextPath = renamed.entry?.reference.path ?? String(input.name).trim();
+          lines.push(`Renamed ${assetPath} -> ${nextPath}`);
+        });
       }
 
       if (hasFolderEdit) {
-        const project = await resolveRegisteredProject(host, projectOpt, ctx.signal);
-        const edit = input.folderEdit as Record<string, unknown>;
-        let expectedGeneration = typeof edit.expectedGeneration === "number" ? edit.expectedGeneration : undefined;
-        if (expectedGeneration === undefined) {
-          const catalog = await host.request<{ readonly generation: number }>(
-            `/api/projects/${encodeURIComponent(project.id)}/assets?refresh=1`,
-            { signal: ctx.signal },
-          );
-          expectedGeneration = catalog.generation;
-        }
-        const edited = await host.request(`/api/projects/${encodeURIComponent(project.id)}/assets/asset`, {
-          method: "POST",
-          body: { ...edit, expectedGeneration },
-          signal: ctx.signal,
+        await withProjectLease(host, projectOpt, ctx.signal, async (project) => {
+          const edit = input.folderEdit as Record<string, unknown>;
+          let expectedGeneration = typeof edit.expectedGeneration === "number" ? edit.expectedGeneration : undefined;
+          if (expectedGeneration === undefined) {
+            const catalog = await host.request<{ readonly generation: number }>(
+              `/api/projects/${encodeURIComponent(project.id)}/assets?refresh=1`,
+              { signal: ctx.signal },
+            );
+            expectedGeneration = catalog.generation;
+          }
+          const edited = await host.request(`/api/projects/${encodeURIComponent(project.id)}/assets/asset`, {
+            method: "POST",
+            body: { ...edit, expectedGeneration },
+            signal: ctx.signal,
+          });
+          result.folderEdit = edited;
+          lines.push("Updated project asset folder organization.");
         });
-        result.folderEdit = edited;
-        lines.push("Updated project asset folder organization.");
       }
 
       return { value: result, text: lines.join("\n") };
@@ -262,25 +259,31 @@ export const assetActions: readonly ActionDefinition[] = [
     }, { required: ["folder"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
-      const project = await resolveRegisteredProject(host, typeof input.project === "string" ? input.project : undefined, ctx.signal);
-      let expectedGeneration = typeof input.expectedGeneration === "number" ? input.expectedGeneration : undefined;
-      if (expectedGeneration === undefined) {
-        const catalog = await host.request<{ readonly generation: number }>(
-          `/api/projects/${encodeURIComponent(project.id)}/assets?refresh=1`,
-          { signal: ctx.signal },
-        );
-        expectedGeneration = catalog.generation;
-      }
-      const updated = await host.request(`/api/projects/${encodeURIComponent(project.id)}/assets/asset`, {
-        method: "POST",
-        body: {
-          kind: "folder.remove",
-          expectedGeneration,
-          folder: String(input.folder),
+      return await withProjectLease(
+        host,
+        typeof input.project === "string" ? input.project : undefined,
+        ctx.signal,
+        async (project) => {
+          let expectedGeneration = typeof input.expectedGeneration === "number" ? input.expectedGeneration : undefined;
+          if (expectedGeneration === undefined) {
+            const catalog = await host.request<{ readonly generation: number }>(
+              `/api/projects/${encodeURIComponent(project.id)}/assets?refresh=1`,
+              { signal: ctx.signal },
+            );
+            expectedGeneration = catalog.generation;
+          }
+          const updated = await host.request(`/api/projects/${encodeURIComponent(project.id)}/assets/asset`, {
+            method: "POST",
+            body: {
+              kind: "folder.remove",
+              expectedGeneration,
+              folder: String(input.folder),
+            },
+            signal: ctx.signal,
+          });
+          return { value: updated, text: `Removed folder assets/${String(input.folder)}.` };
         },
-        signal: ctx.signal,
-      });
-      return { value: updated, text: `Removed folder assets/${String(input.folder)}.` };
+      );
     },
   }),
 

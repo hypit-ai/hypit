@@ -29,7 +29,7 @@ import {
 
 export type * from "./types.js";
 
-const packageName = "@hypit/text-fine";
+const packageName = "@hypit.core/text-fine";
 const component = { package: packageName, symbol: "fine" } satisfies PackageSymbol;
 const textStyleGroup = { id: "style" } as const;
 const textStyleFontSlots = [{ slot: "style.font", kinds: ["font"] }] as const;

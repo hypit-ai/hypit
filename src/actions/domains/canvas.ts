@@ -4,7 +4,7 @@ import {
 } from "@hypit/canvas/session/protocol";
 import { HypitError, projectCanvasFile } from "@hypit/project";
 import { canvasCommand } from "../../cli/canvas.js";
-import { resolveExistingProject, resolveProjectRoot } from "../nle-helpers.js";
+import { resolveProjectRoot } from "../nle-helpers.js";
 import { s } from "../schema.js";
 import {
   defineAction,
@@ -201,15 +201,11 @@ export const canvasActions: readonly ActionDefinition[] = [
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const project = typeof input.project === "string" ? input.project : undefined;
-      const projectId = ctx.readOnly
-        ? (await resolveExistingProject(host, project, ctx.signal)).id
-        : undefined;
       const node = typeof input.node === "string" && input.node.length > 0 ? input.node : undefined;
       const view = (input.view as "board" | "catalog" | "node" | "history" | undefined) ?? (node === undefined ? "board" : "node");
       const action = view === "board" ? "inspect" : view;
       return await canvasCommand(host, action, {
         ...(project === undefined ? {} : { project }),
-        ...(projectId === undefined ? {} : { projectId }),
         historyKey: ctx.historyKey,
         ...(node === undefined ? {} : { node }),
       }, ctx.signal);
@@ -389,12 +385,8 @@ export const canvasActions: readonly ActionDefinition[] = [
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const project = typeof input.project === "string" ? input.project : undefined;
-      const projectId = ctx.readOnly
-        ? (await resolveExistingProject(host, project, ctx.signal)).id
-        : undefined;
       return await canvasCommand(host, "quote", {
         ...(project === undefined ? {} : { project }),
-        ...(projectId === undefined ? {} : { projectId }),
         historyKey: ctx.historyKey,
         node: String(input.node),
         ...(typeof input.environment === "string" ? { environment: input.environment } : {}),
@@ -462,12 +454,8 @@ export const canvasActions: readonly ActionDefinition[] = [
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const project = typeof input.project === "string" ? input.project : undefined;
-      const projectId = ctx.readOnly
-        ? (await resolveExistingProject(host, project, ctx.signal)).id
-        : undefined;
       return await canvasCommand(host, "wait", {
         ...(project === undefined ? {} : { project }),
-        ...(projectId === undefined ? {} : { projectId }),
         historyKey: ctx.historyKey,
         node: String(input.node),
         ...(typeof input.invocationId === "string" ? { invocation: input.invocationId } : {}),

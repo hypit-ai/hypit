@@ -43,12 +43,14 @@ export async function generateLocalMediaProxy(
   const canonicalTimescale = rate === undefined ? undefined : computeCanonicalVideoTiming(rate).timescale;
   const timescaleArgs = canonicalTimescale === undefined ? [] : ["-video_track_timescale", String(canonicalTimescale)];
 
+  const targetGopFrames = Math.max(1, Math.min(15, generation.profile.maxGopFrames ?? 15));
+
   await mkdir(dirname(generation.address), { recursive: true });
   const tempAddress = `${generation.address}.tmp-${process.pid}-${Date.now()}.mp4`;
 
   const encode10Bit = async (encoder: "libvpx-vp9" | "libsvtav1") => {
     const plan = preservePlan!;
-    const codecArgs = build10BitPreserveCodecArgs(encoder, encoder === "libvpx-vp9" ? 16 : 22);
+    const codecArgs = build10BitPreserveCodecArgs(encoder, encoder === "libvpx-vp9" ? 16 : 22, targetGopFrames);
     await runBoundedMediaProcess({
       executable: tools.ffmpegPath,
       argv: [
@@ -80,7 +82,7 @@ export async function generateLocalMediaProxy(
       height: extent.height,
       fps: rate === undefined ? 30 : rate.numerator / rate.denominator,
       ...(rate === undefined ? {} : { frameRate: rate }),
-      gopFrames: 15,
+      gopFrames: targetGopFrames,
       vfPrefix,
     });
     await runBoundedMediaProcess({

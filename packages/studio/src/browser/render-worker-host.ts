@@ -7,6 +7,7 @@ import {
   RENDER_WORKER_BRIDGE_PROTOCOL_VERSION,
   writeOpfsMeta,
   type OpfsSegmentMetaWire,
+  type PictureWorkerDiagnosticsSnapshot,
   type RemoteRenderClientProfileWire,
   type RemoteWorkerGpuInfoWire,
   type RenderWorkerBytesWire,
@@ -19,12 +20,18 @@ import {
   terminatePictureWorkerGracefully,
   type PictureWorkerRpcClient,
 } from "./picture-worker-rpc.js";
+import {
+  probeBrowserGraphicsCapabilities,
+  recordStudioRenderDiagnostic,
+  registerBridgeDiagnosticsProvider,
+} from "./shared/render-diagnostics.js";
 
 export { terminatePictureWorkerGracefully };
 
 type ManagedWorker = {
   readonly workerId: string;
   readonly rpc: PictureWorkerRpcClient;
+  inFlightCalls: number;
   disposed: boolean;
 };
 
@@ -62,136 +69,42 @@ function normalizeErrorPayload(error: unknown): {
   return { message: String(error) };
 }
 
-async function detectPlatformAndArch(gpuRenderer: string | undefined): Promise<{
-  readonly platform?: string;
-  readonly arch?: string;
-}> {
-  const nav = navigator as Navigator & {
-    readonly userAgentData?: {
-      readonly platform?: string;
-      getHighEntropyValues?(hints: readonly string[]): Promise<{ readonly architecture?: string; readonly platform?: string }>;
-    };
-  };
-  let rawPlatform = nav.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent;
-  let arch: string | undefined;
-  try {
-    const high = await nav.userAgentData?.getHighEntropyValues?.(["architecture", "platform"]);
-    if (typeof high?.platform === "string" && high.platform.length > 0) rawPlatform = high.platform;
-    if (typeof high?.architecture === "string" && high.architecture.length > 0) {
-      const lowerArch = high.architecture.toLowerCase();
-      arch = lowerArch === "arm" || lowerArch === "arm64" ? "arm64" : lowerArch === "x86" ? "x64" : lowerArch;
-    }
-  } catch {
-    // High-entropy UA hints are optional.
-  }
-  const lower = rawPlatform.toLowerCase();
-  const platform = lower.includes("mac") || lower.includes("darwin")
-    ? "darwin"
-    : lower.includes("win")
-      ? "win32"
-      : lower.includes("linux")
-        ? "linux"
-        : undefined;
-  if (arch === undefined && platform === "darwin" && gpuRenderer !== undefined && /apple|metal/iu.test(gpuRenderer)) {
-    arch = "arm64";
-  }
-  return {
-    ...(platform === undefined ? {} : { platform }),
-    ...(arch === undefined ? {} : { arch }),
-  };
-}
-
-async function probeSupportedVideoEncoders(): Promise<readonly string[]> {
-  if (typeof VideoEncoder === "undefined" || typeof VideoEncoder.isConfigSupported !== "function") return [];
-  const candidates = ["avc1.4d4028", "avc1.640028", "vp09.00.31.08", "hvc1.1.6.L120.90"] as const;
-  const supported: string[] = [];
-  for (const codec of candidates) {
-    try {
-      const check = await VideoEncoder.isConfigSupported({
-        codec,
-        width: 1280,
-        height: 720,
-        framerate: 30,
-        bitrate: 6_000_000,
-      });
-      if (check?.supported === true) supported.push(codec);
-    } catch {
-      // Ignore unsupported codec configs.
-    }
-  }
-  return supported;
-}
-
 /** Probe this browser tab's real WebGPU, WebCodecs, CPU, and memory capabilities. */
 export async function probeBrowserRenderClientProfile(
   clientId = `studio_${getTabSurfaceId()}`,
 ): Promise<RemoteRenderClientProfileWire> {
-  let gpuVendor: string | undefined;
-  let gpuRenderer: string | undefined;
-  let hardwareGpu: boolean | undefined;
-
-  const gpu = (navigator as Navigator & {
-    readonly gpu?: {
-      requestAdapter(options?: { readonly powerPreference?: "high-performance" | "low-power" }): Promise<{
-        readonly info?: { readonly vendor?: string; readonly description?: string; readonly architecture?: string };
-        readonly isFallbackAdapter?: boolean;
-      } | null>;
-    };
-  }).gpu;
-
-  if (gpu !== undefined) {
-    try {
-      const adapter = await gpu.requestAdapter({ powerPreference: "high-performance" });
-      if (adapter !== null) {
-        const info = adapter.info;
-        gpuVendor = info?.vendor && info.vendor.length > 0 ? info.vendor : undefined;
-        const parts = [info?.description, info?.architecture, info?.vendor].filter(
-          (part): part is string => typeof part === "string" && part.trim().length > 0,
-        );
-        gpuRenderer = parts.length > 0 ? parts.join(" ") : "webgpu";
-        const isSoftware = adapter.isFallbackAdapter === true
-          || /(swiftshader|llvmpipe|softpipe|software|basic render)/iu.test(gpuRenderer);
-        hardwareGpu = !isSoftware;
-      } else {
-        hardwareGpu = false;
-      }
-    } catch {
-      hardwareGpu = false;
-    }
-  } else {
-    hardwareGpu = false;
-  }
-
-  const [{ platform, arch }, supportedVideoEncoders] = await Promise.all([
-    detectPlatformAndArch(gpuRenderer),
-    probeSupportedVideoEncoders(),
-  ]);
-
-  const hardwareConcurrency = typeof navigator.hardwareConcurrency === "number" && navigator.hardwareConcurrency > 0
-    ? Math.floor(navigator.hardwareConcurrency)
-    : undefined;
-  const rawMem = (navigator as Navigator & { readonly deviceMemory?: number }).deviceMemory;
-  const deviceMemoryGiB = typeof rawMem === "number" && Number.isFinite(rawMem) && rawMem > 0
-    ? rawMem
-    : undefined;
-
+  const caps = await probeBrowserGraphicsCapabilities();
   return {
     clientId,
-    ...(platform === undefined ? {} : { platform }),
-    ...(arch === undefined ? {} : { arch }),
-    ...(gpuVendor === undefined ? {} : { gpuVendor }),
-    ...(gpuRenderer === undefined ? {} : { gpuRenderer }),
-    ...(hardwareGpu === undefined ? {} : { hardwareGpu }),
-    ...(hardwareConcurrency === undefined ? {} : { hardwareConcurrency }),
-    ...(deviceMemoryGiB === undefined ? {} : { deviceMemoryGiB }),
-    ...(supportedVideoEncoders.length === 0 ? {} : { supportedVideoEncoders }),
-    opfsAvailable: isOpfsAvailable(),
+    ...(caps.platform === undefined ? {} : { platform: caps.platform }),
+    ...(caps.arch === undefined ? {} : { arch: caps.arch }),
+    ...(caps.gpuVendor === undefined ? {} : { gpuVendor: caps.gpuVendor }),
+    ...(caps.gpuArchitecture === undefined ? {} : { gpuArchitecture: caps.gpuArchitecture }),
+    ...(caps.gpuRenderer === undefined ? {} : { gpuRenderer: caps.gpuRenderer }),
+    hardwareGpu: caps.hardwareGpu,
+    ...(caps.isFallbackAdapter === undefined ? {} : { isFallbackAdapter: caps.isFallbackAdapter }),
+    ...(caps.hardwareConcurrency === undefined ? {} : { hardwareConcurrency: caps.hardwareConcurrency }),
+    ...(caps.deviceMemoryGiB === undefined ? {} : { deviceMemoryGiB: caps.deviceMemoryGiB }),
+    ...(caps.supportedVideoEncoders.length === 0 ? {} : { supportedVideoEncoders: caps.supportedVideoEncoders }),
+    ...(caps.supportedVideoDecoders.length === 0 ? {} : { supportedVideoDecoders: caps.supportedVideoDecoders }),
+    opfsAvailable: caps.opfsAvailable,
   };
 }
+
+export type GpuHibernationState = {
+  readonly hibernated: boolean;
+  readonly reason?: string;
+};
+
+export type ForegroundPreviewHibernator = {
+  setHibernated(hibernated: boolean, reason?: string): Promise<void>;
+};
 
 export type StudioRenderWorkerHost = {
   readonly clientId: string;
   setBackgroundPaused(paused: boolean): void;
+  syncGpuLeaseState(): void;
+  hibernateBridgeWorkers(idleOnly: boolean): Promise<void>;
   dispose(): void;
 };
 
@@ -200,6 +113,94 @@ let backgroundPauseHolders = 0;
 let backgroundPausedApplied = false;
 let backgroundResumeRaf: number | undefined;
 let backgroundResumeTimer: ReturnType<typeof setTimeout> | undefined;
+
+let hostGpuLeaseActive = false;
+let hostGpuLeaseRunningOnClient = false;
+let hostGpuLeaseReason: string | undefined;
+let localExportLeaseHolders = 0;
+let localExportLeaseReason: string | undefined;
+
+const foregroundHibernators = new Set<ForegroundPreviewHibernator>();
+const hibernationStateListeners = new Set<(state: GpuHibernationState) => void>();
+let lastBroadcastHibernated = false;
+let lastBroadcastReason: string | undefined;
+
+export function getGpuHibernationState(): GpuHibernationState {
+  const hibernated = hostGpuLeaseActive || localExportLeaseHolders > 0;
+  const reason = localExportLeaseHolders > 0 ? localExportLeaseReason : hostGpuLeaseReason;
+  return {
+    hibernated,
+    ...(hibernated && reason !== undefined ? { reason } : {}),
+  };
+}
+
+export function subscribeGpuHibernationState(
+  listener: (state: GpuHibernationState) => void,
+): () => void {
+  hibernationStateListeners.add(listener);
+  return () => {
+    hibernationStateListeners.delete(listener);
+  };
+}
+
+function broadcastHibernationState(): void {
+  const next = getGpuHibernationState();
+  if (next.hibernated === lastBroadcastHibernated && next.reason === lastBroadcastReason) return;
+  lastBroadcastHibernated = next.hibernated;
+  lastBroadcastReason = next.reason;
+  for (const listener of [...hibernationStateListeners]) {
+    try { listener(next); } catch { /* ignore listener errors */ }
+  }
+}
+
+async function applyForegroundHibernation(hibernated: boolean, reason?: string): Promise<void> {
+  const tasks: Promise<void>[] = [];
+  for (const target of [...foregroundHibernators]) {
+    tasks.push(target.setHibernated(hibernated, reason).catch(() => undefined));
+  }
+  if (tasks.length > 0) await Promise.all(tasks);
+}
+
+/** Register an active Studio foreground preview worker so high-priority exports can hibernate it deterministically. */
+export function registerForegroundPreviewHibernator(target: ForegroundPreviewHibernator): () => void {
+  foregroundHibernators.add(target);
+  const current = getGpuHibernationState();
+  if (current.hibernated) {
+    void target.setHibernated(true, current.reason).catch(() => undefined);
+  }
+  return () => {
+    foregroundHibernators.delete(target);
+  };
+}
+
+/**
+ * Acquire a tab-local high-priority GPU export lease (used by browser-direct MP4 download).
+ * Immediately hibernates foreground preview workers and pauses/hibernates background bridge workers
+ * so the downloading worker owns 100% of this tab's hardware decoder and WebGPU budget.
+ */
+export async function acquireLocalExportGpuLease(reason = "Local browser video export."): Promise<() => void> {
+  localExportLeaseHolders += 1;
+  localExportLeaseReason = reason;
+  broadcastHibernationState();
+  activeStudioRenderWorkerHost?.syncGpuLeaseState();
+  await Promise.all([
+    applyForegroundHibernation(true, reason),
+    activeStudioRenderWorkerHost?.hibernateBridgeWorkers(false).catch(() => undefined) ?? Promise.resolve(),
+  ]);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    localExportLeaseHolders = Math.max(0, localExportLeaseHolders - 1);
+    if (localExportLeaseHolders === 0) localExportLeaseReason = undefined;
+    broadcastHibernationState();
+    activeStudioRenderWorkerHost?.syncGpuLeaseState();
+    const state = getGpuHibernationState();
+    if (!state.hibernated) {
+      void applyForegroundHibernation(false);
+    }
+  };
+}
 
 function cancelScheduledBackgroundResume(): void {
   if (backgroundResumeRaf !== undefined) {
@@ -269,6 +270,8 @@ export function startStudioRenderWorkerHost(options: {
   const noopHandle: StudioRenderWorkerHost = {
     clientId: options.clientId ?? `studio_${getTabSurfaceId()}`,
     setBackgroundPaused() {},
+    syncGpuLeaseState() {},
+    async hibernateBridgeWorkers() {},
     dispose() {},
   };
   if (typeof window === "undefined" || typeof Worker === "undefined" || typeof WebSocket === "undefined") {
@@ -327,10 +330,76 @@ export function startStudioRenderWorkerHost(options: {
     return true;
   };
 
-  const syncPauseToWorkers = (paused: boolean) => {
+  const effectiveBridgePaused = (): boolean => {
+    // When a Host-dispatched high-priority export runs on THIS client's bridge worker,
+    // never let foreground activity accidentally pause the active export worker.
+    if (hostGpuLeaseActive && hostGpuLeaseRunningOnClient) return false;
+    if (hostGpuLeaseActive && !hostGpuLeaseRunningOnClient) return true;
+    return backgroundPausedApplied || localExportLeaseHolders > 0;
+  };
+
+  const syncPauseToWorkers = () => {
+    const paused = effectiveBridgePaused();
     for (const entry of workers.values()) {
       if (entry.disposed) continue;
       entry.rpc.post("setPaused", { paused });
+    }
+  };
+
+  const hibernateBridgeWorkers = async (idleOnly: boolean): Promise<void> => {
+    const tasks: Promise<void>[] = [];
+    for (const entry of [...workers.values()]) {
+      if (entry.disposed) continue;
+      if (idleOnly && entry.inFlightCalls > 0) continue;
+      tasks.push(
+        Promise.race([
+          entry.rpc.call("hibernate", {}).then(() => undefined, () => undefined),
+          new Promise<void>((resolve) => { setTimeout(resolve, 900); }),
+        ]),
+      );
+    }
+    if (tasks.length > 0) await Promise.all(tasks);
+  };
+
+  const updateHostGpuLease = (active: boolean, runningOnClient: boolean, reason?: string): void => {
+    hostGpuLeaseActive = active;
+    hostGpuLeaseRunningOnClient = active && runningOnClient;
+    hostGpuLeaseReason = active ? reason : undefined;
+    broadcastHibernationState();
+    syncPauseToWorkers();
+  };
+
+  let gpuLeaseSerial: Promise<void> = Promise.resolve();
+
+  const enqueueGpuLease = (msg: Extract<RenderWorkerHostMessage, { readonly type: "gpu.lease" }>): void => {
+    const next = gpuLeaseSerial.then(
+      () => handleGpuLease(msg),
+      () => handleGpuLease(msg),
+    );
+    gpuLeaseSerial = next.then(() => undefined, () => undefined);
+  };
+
+  const handleGpuLease = async (msg: Extract<RenderWorkerHostMessage, { readonly type: "gpu.lease" }>) => {
+    const runningOnClient = msg.runningOnClient === true;
+    if (msg.active) {
+      updateHostGpuLease(true, runningOnClient, msg.reason);
+      recordStudioRenderDiagnostic("gpu-lease-acquired", msg.reason, { runningOnClient });
+      await Promise.race([
+        Promise.all([
+          applyForegroundHibernation(true, msg.reason),
+          hibernateBridgeWorkers(runningOnClient),
+        ]),
+        new Promise<void>((resolve) => { setTimeout(resolve, 1_100); }),
+      ]);
+      if (msg.requestId !== undefined) {
+        sendMessage({ type: "gpu.lease.ack", requestId: msg.requestId });
+      }
+      return;
+    }
+    updateHostGpuLease(false, false);
+    recordStudioRenderDiagnostic("gpu-lease-released");
+    if (!getGpuHibernationState().hibernated) {
+      void applyForegroundHibernation(false);
     }
   };
 
@@ -406,6 +475,10 @@ export function startStudioRenderWorkerHost(options: {
         label: "Picture Worker",
         onDeviceState(detail) {
           if (detail.state === "recovering" || detail.state === "failed") {
+            recordStudioRenderDiagnostic("bridge-worker-device-lost", detail.reason || detail.message, {
+              state: detail.state,
+              ...(detail.failureKind === undefined ? {} : { failureKind: detail.failureKind }),
+            });
             // Immediately terminate headless background workers whose GPU device was lost so
             // zombie workers do not keep hammering a rebooting GPU process; Host owns re-opening.
             disposeWorker(
@@ -416,12 +489,14 @@ export function startStudioRenderWorkerHost(options: {
           }
         },
         onError(error) {
+          recordStudioRenderDiagnostic("bridge-worker-error", error);
           disposeWorker(workerId, error.message || "Picture Worker crashed.", undefined, true);
         },
       });
       const entry: ManagedWorker = {
         workerId,
         rpc,
+        inFlightCalls: 0,
         disposed: false,
       };
       pendingOpens.delete(workerId);
@@ -429,11 +504,18 @@ export function startStudioRenderWorkerHost(options: {
       syncKeepaliveLock();
 
       await callManagedWorker(entry, "init", { state, baseUrl, mode: "headless" });
-      if (backgroundPausedApplied && !entry.disposed) {
+      if (effectiveBridgePaused() && !entry.disposed) {
         entry.rpc.post("setPaused", { paused: true });
       }
       await callManagedWorker(entry, "prepare", { selection });
-      const rawGpuInfo = await callManagedWorker<unknown>(entry, "ensureGpuReady", {}).catch(() => undefined);
+      const leasedAway = hostGpuLeaseActive && !hostGpuLeaseRunningOnClient;
+      const rawGpuInfo = leasedAway
+        ? undefined
+        : await callManagedWorker<unknown>(entry, "ensureGpuReady", {}).catch(() => undefined);
+      if (leasedAway && !entry.disposed) {
+        entry.rpc.post("setPaused", { paused: true });
+        void entry.rpc.call("hibernate", {}).catch(() => undefined);
+      }
       const gpuInfo: RemoteWorkerGpuInfoWire | undefined =
         rawGpuInfo !== null
         && typeof rawGpuInfo === "object"
@@ -516,7 +598,13 @@ export function startStudioRenderWorkerHost(options: {
         };
       }
 
-      const rawValue = await callManagedWorker<unknown>(entry, kind, effectivePayload, requestId);
+      entry.inFlightCalls += 1;
+      let rawValue: unknown;
+      try {
+        rawValue = await callManagedWorker<unknown>(entry, kind, effectivePayload, requestId);
+      } finally {
+        entry.inFlightCalls = Math.max(0, entry.inFlightCalls - 1);
+      }
       let wireValue: unknown = rawValue;
       if (kind === "captureFrame" && rawValue instanceof ArrayBuffer) {
         const bytesWire: RenderWorkerBytesWire = {
@@ -656,6 +744,9 @@ export function startStudioRenderWorkerHost(options: {
           void writeOpfsMeta(msg.opfsKey, msg.meta).catch(() => undefined);
         }
         return;
+      case "gpu.lease":
+        enqueueGpuLease(msg);
+        return;
     }
   };
 
@@ -721,6 +812,12 @@ export function startStudioRenderWorkerHost(options: {
       if (socket === ws) socket = undefined;
       if (!opened) useWsTicket = true;
       disposeAllWorkers();
+      if (hostGpuLeaseActive) {
+        updateHostGpuLease(false, false);
+        if (!getGpuHibernationState().hibernated) {
+          void applyForegroundHibernation(false);
+        }
+      }
       scheduleReconnect();
     });
 
@@ -729,19 +826,53 @@ export function startStudioRenderWorkerHost(options: {
     });
   };
 
+  const unregisterDiagnostics = registerBridgeDiagnosticsProvider(async () => {
+    const snapshots = await Promise.all(
+      [...workers.values()]
+        .filter(entry => !entry.disposed)
+        .map(async (entry) => {
+          const snapshot = await entry.rpc
+            .call<PictureWorkerDiagnosticsSnapshot | null>("getDiagnostics", {})
+            .catch(() => null);
+          return { workerId: entry.workerId, snapshot };
+        }),
+    );
+    return {
+      connected: socket !== undefined && socket.readyState === WebSocket.OPEN,
+      clientId: lockClientId,
+      activeWorkerCount: workers.size,
+      backgroundPaused: effectiveBridgePaused(),
+      gpuLeaseActive: hostGpuLeaseActive || localExportLeaseHolders > 0,
+      workerSnapshots: snapshots,
+    };
+  });
+
   void connect();
 
   const handle: StudioRenderWorkerHost = {
     get clientId(): string {
       return lockClientId;
     },
-    setBackgroundPaused(paused: boolean): void {
-      syncPauseToWorkers(paused);
+    setBackgroundPaused(_paused: boolean): void {
+      syncPauseToWorkers();
+    },
+    syncGpuLeaseState(): void {
+      syncPauseToWorkers();
+    },
+    hibernateBridgeWorkers(idleOnly: boolean): Promise<void> {
+      return hibernateBridgeWorkers(idleOnly);
     },
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      unregisterDiagnostics();
       if (activeStudioRenderWorkerHost === handle) activeStudioRenderWorkerHost = undefined;
+      if (hostGpuLeaseActive) {
+        updateHostGpuLease(false, false);
+        if (!getGpuHibernationState().hibernated) {
+          void applyForegroundHibernation(false);
+        }
+      }
       if (reconnectTimer !== undefined) {
         window.clearTimeout(reconnectTimer);
         reconnectTimer = undefined;

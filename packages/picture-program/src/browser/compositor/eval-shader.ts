@@ -925,8 +925,14 @@ export async function evalShaderNode(
         const out = await runShaderStep(stepInst, stepPf, isTarget, clipOriginPf, readableFb);
         if (isTarget) {
           resultSurf = out;
-        } else if ((stepPf - plan.startPf) % 4 === 3) {
-          gpu.flushEncoder();
+        } else {
+          const stepOffset = stepPf - plan.startPf;
+          if (stepOffset % 16 === 15) {
+            gpu.flushEncoder();
+            await gpu.waitSubmittedWorkDone();
+          } else if (stepOffset % 4 === 3) {
+            gpu.flushEncoder();
+          }
         }
       }
       return resultSurf;

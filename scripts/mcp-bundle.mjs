@@ -275,6 +275,7 @@ for (const rel of [
   "src/execution-node.ts",
   "src/hypihub-auth-node.ts",
   "src/hypihub-credential-node.ts",
+  "src/hypihub-managed-credential.ts",
   "src/hypit-account-node.ts",
   "src/local-endpoint.ts",
   "src/local-application.ts",
@@ -290,7 +291,7 @@ for (const rel of [
   "scripts/mcp-bundle.mjs",
   "packages/application/src/node/adopt-execution.ts",
   "packages/application/src/node/project-inspect.ts",
-  "packages/application/src/node/server.ts",
+  "packages/application/src/node/http",
   "packages/media/src/asset/service/service.ts",
   "packages/nle/src/session/operations.ts",
   "packages/nle/src/session/operations",
@@ -329,6 +330,10 @@ await rm(bundlePath, { force: true });
 async function startSimulatedHost(options) {
   const requests = [];
   let registeredProjects = options.projects ?? [];
+  const activeLeases = new Map();
+  let nextLease = 1;
+  let nextSession = 1;
+  let origin = "";
   const token = "sim-host-token";
   const server = createServer((req, res) => {
     const chunks = [];
@@ -347,6 +352,94 @@ async function startSimulatedHost(options) {
       }
       if (req.method === "GET" && url.pathname === "/api/application") {
         send(200, { projects: registeredProjects });
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/api/application/projects") {
+        const body = rawBody ? JSON.parse(rawBody) : {};
+        const matched = body.id
+          ? registeredProjects.find(p => p.id === body.id)
+          : registeredProjects.find(p => p.root === body.root);
+        const handle = `project-lease_sim_${nextLease++}`;
+        const projectId = matched?.id ?? "dir-sim-1";
+        const root = matched?.root ?? body.root ?? "";
+        activeLeases.set(handle, { id: projectId, root });
+        send(201, { handle, project: projectId });
+        return;
+      }
+      if (req.method === "GET" && /^\/api\/application\/project-leases\/[^/]+$/u.test(url.pathname)) {
+        const handle = decodeURIComponent(url.pathname.split("/").pop());
+        const lease = activeLeases.get(handle);
+        if (!lease) { send(404, { error: "lease not found", code: "project-lease-not-found" }); return; }
+        send(200, { boundary: { root: lease.root, manifest: { format: "hypit.project", name: "Sim Project" } }, documents: [] });
+        return;
+      }
+      if (req.method === "DELETE" && /^\/api\/application\/project-leases\/[^/]+$/u.test(url.pathname)) {
+        const handle = decodeURIComponent(url.pathname.split("/").pop());
+        activeLeases.delete(handle);
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/api/application/sessions") {
+        const body = rawBody ? JSON.parse(rawBody) : {};
+        const handle = `session_sim_${nextSession++}`;
+        send(201, { handle, project: "dir-sim-1", product: body.product, url: `${origin}/sessions/${handle}/` });
+        return;
+      }
+      if (req.method === "DELETE" && /^\/api\/application\/sessions\/[^/]+$/u.test(url.pathname)) {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.method === "POST" && /^\/sessions\/[^/]+\/api\/inspect$/u.test(url.pathname)) {
+        send(200, {
+          mode: "overview",
+          document: "timeline.svml",
+          revision: "rev-1",
+          composition: {
+            id: "main",
+            name: "Main",
+            canvas: { width: 1920, height: 1080 },
+            editRate: { numerator: 24, denominator: 1 },
+            durationSeconds: 1,
+            totalFrames: 24,
+          },
+          tracks: [],
+          audioBuses: [],
+          transitions: [],
+          crossfades: [],
+          compositions: [{ id: "main", name: "Main", root: true }],
+        });
+        return;
+      }
+      if (req.method === "POST" && /^\/sessions\/[^/]+\/api\/validate$/u.test(url.pathname)) {
+        send(200, {
+          ok: true,
+          document: "timeline.svml",
+          revision: "rev-1",
+          composition: "main",
+          canvas: { width: 1920, height: 1080 },
+          editRate: { numerator: 24, denominator: 1 },
+          tracks: 0,
+          items: 0,
+          transitions: 0,
+          crossfades: 0,
+          durationSeconds: 1,
+          totalFrames: 24,
+          diagnostics: [],
+        });
+        return;
+      }
+      if (req.method === "POST" && /^\/sessions\/[^/]+\/api\/observe$/u.test(url.pathname)) {
+        send(200, { kind: "board", revision: "rev-1", document: { format: "hypit.canvas", name: "Sim", nodes: [], edges: [], layout: {}, results: {} } });
+        return;
+      }
+      if (req.method === "POST" && /^\/sessions\/[^/]+\/api\/quote$/u.test(url.pathname)) {
+        send(200, { revision: "rev-1", quoteId: "q-sim-1", needs: [] });
+        return;
+      }
+      if (req.method === "POST" && /^\/sessions\/[^/]+\/api\/invocations\/wait$/u.test(url.pathname)) {
+        send(200, { revision: "rev-1", runs: [], outputs: [] });
         return;
       }
       if (req.method === "GET" && /^\/api\/application\/projects\/[^/]+$/u.test(url.pathname)) {
@@ -378,7 +471,7 @@ async function startSimulatedHost(options) {
 
   await new Promise(resolveListen => server.listen(0, "127.0.0.1", resolveListen));
   const address = server.address();
-  const origin = `http://127.0.0.1:${address.port}`;
+  origin = `http://127.0.0.1:${address.port}`;
   const endpointFile = join(options.dir, "sim-host-endpoint.json");
   await writeFile(endpointFile, JSON.stringify({
     format: "hypit.application-endpoint",
@@ -515,8 +608,16 @@ try {
     }
   }
 
-  // TEST B: Simulated Host read-only test (unregistered project -> ZERO register/open POSTs)
+  // TEST B: Simulated Host read-only test (unregistered disk project -> succeeds via ephemeral lease with ZERO register/persistent mutations)
   simHost = await startSimulatedHost({ dir: simDir, projects: [] });
+  const isPersistentMutation = (r) =>
+    r.pathname === "/api/application/projects/register"
+    || r.pathname === "/api/application/projects/create"
+    || r.pathname === "/api/application/projects/initialize"
+    || r.method === "PATCH"
+    || (r.method === "POST" && /^\/api\/projects\/[^/]+\//u.test(r.pathname))
+    || (r.method === "DELETE" && /^\/api\/projects\/[^/]+\//u.test(r.pathname))
+    || (r.method === "POST" && /^\/sessions\/[^/]+\/api\/(?:apply|operate|history\/)/u.test(r.pathname));
   const projectScopedReads = [
     { name: "asset_inspect", arguments: { project: projectDir } },
     { name: "comments_list", arguments: { project: projectDir } },
@@ -536,14 +637,13 @@ try {
     endpointFile: simHost.endpointFile,
     callTools: projectScopedReads,
   });
-  const unregMutations = simHost.requests.filter(r => r.method !== "GET");
-  if (unregMutations.length > 0) {
-    throw new Error(`Read-only tools sent mutating requests for unregistered project: ${JSON.stringify(unregMutations)}`);
+  const unregPersistentWrites = simHost.requests.filter(isPersistentMutation);
+  if (unregPersistentWrites.length > 0) {
+    throw new Error(`Read-only tools sent persistent mutation requests for unregistered project: ${JSON.stringify(unregPersistentWrites)}`);
   }
   for (const call of unregRun.toolCalls) {
-    const text = call.resp?.result?.content?.[0]?.text ?? "";
-    if (!call.resp?.result?.isError || !text.includes("project-not-registered")) {
-      throw new Error(`Unregistered-project read tool ${call.name} did not return project-not-registered: ${text.slice(0, 300)}`);
+    if (call.resp?.result?.isError) {
+      throw new Error(`Unregistered-project read tool ${call.name} unexpectedly failed: ${call.resp?.result?.content?.[0]?.text}`);
     }
   }
 
@@ -563,9 +663,9 @@ try {
       { name: "project_inspect", arguments: { target: projectDir } },
     ],
   });
-  const regMutations = simHost.requests.filter(r => r.method !== "GET");
-  if (regMutations.length > 0) {
-    throw new Error(`Read-only tools sent mutating requests for registered project: ${JSON.stringify(regMutations)}`);
+  const regPersistentWrites = simHost.requests.filter(isPersistentMutation);
+  if (regPersistentWrites.length > 0) {
+    throw new Error(`Read-only tools sent persistent mutation requests for registered project: ${JSON.stringify(regPersistentWrites)}`);
   }
   for (const call of regRun.toolCalls) {
     if (call.resp?.result?.isError) {

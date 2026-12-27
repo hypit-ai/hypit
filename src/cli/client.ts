@@ -116,6 +116,11 @@ function siblingCliEntry(): string | undefined {
   return existsSync(candidate) ? candidate : undefined;
 }
 
+function isManagedHostEnv(): boolean {
+  return process.env.HYPIT_HOST_MANAGED === "1"
+    || process.env.HYPIT_DEPLOYMENT?.trim().toLowerCase() === "remote";
+}
+
 export type ConnectLocalHostOptions = {
   readonly autoStart?: boolean;
 };
@@ -145,13 +150,13 @@ async function ensureCompatibleRelease(
     );
   }
 
-  // Read-only callers and standalone bundles without a sibling cli.js must never stop/hand over a running Host.
-  if (options.autoStart === false || siblingCliEntry() === undefined) {
+  // Read-only callers, externally managed hosts, and standalone bundles must never stop/hand over a running Host.
+  if (options.autoStart === false || isManagedHostEnv() || siblingCliEntry() === undefined) {
     if (protocolCompatible) return found;
     throw new Error(
       `Running Hypit Host (release ${found.release}, protocol v${hostProtocol}, process ${found.process}) `
       + `is incompatible with this client (release ${hypitRelease}, protocol v${applicationProtocolVersion}). `
-      + `Upgrade/restart Hypit Desktop or run \`hypit host stop --force && hypit host start\`.`,
+      + `Restart the managing host or run \`hypit host stop --force && hypit host start\`.`,
     );
   }
 
@@ -161,20 +166,12 @@ async function ensureCompatibleRelease(
     await waitForShutdown(found, signal);
     return undefined;
   } catch (error) {
-    if (error instanceof LocalHostError && error.code === "handover-blocked") {
+    if (error instanceof LocalHostError && (error.code === "handover-blocked" || error.code === "host-managed")) {
       if (protocolCompatible) return found;
       throw new Error(
         `Running Hypit Host (release ${found.release}, protocol v${hostProtocol}, process ${found.process}) `
         + `cannot hand over to ${hypitRelease} (protocol v${applicationProtocolVersion}): ${error.message}`,
       );
-    }
-    if (error instanceof LocalHostError && (error.status === 404 || error.status === 405 || error.code === "operation-unavailable")) {
-      // Older Host releases lacked /api/application/handover; fall back to clean SIGTERM handover.
-      const stopped = await terminateProcessGracefully(found.process, 5_000);
-      if (stopped) {
-        await cleanupStaleLocalServiceEndpoint("application", options);
-        return undefined;
-      }
     }
     if (protocolCompatible && await endpointIsLive(found, "application")) {
       return found;
@@ -206,9 +203,10 @@ export async function stopLocalHost(
     await waitForShutdown(found, signal);
     return found;
   } catch (error) {
-    const unsupported = error instanceof LocalHostError
-      && (error.status === 404 || error.status === 405 || error.code === "operation-unavailable");
-    if (unsupported || options.force === true) {
+    if (error instanceof LocalHostError && error.code === "host-managed") {
+      throw error;
+    }
+    if (options.force === true) {
       const stopped = await terminateProcessGracefully(found.process, 5_000);
       if (stopped) {
         await cleanupStaleLocalServiceEndpoint("application", options);
@@ -229,11 +227,13 @@ export async function connectLocalHost(
     const compatible = await ensureCompatibleRelease(found, options, signal);
     if (compatible !== undefined) return new LocalHostClient(compatible);
   } else {
-    if (options.autoStart === false) {
+    if (options.autoStart === false || isManagedHostEnv()) {
       throw new HypitError(
         "unavailable",
         "host-not-running",
-        "Hypit ApplicationHost is not running. Run `hypit host start` (or run a write/setup tool such as studio_open or project_setup) before calling read-only tools.",
+        isManagedHostEnv()
+          ? "Hypit ApplicationHost is managed externally and is not currently running."
+          : "Hypit ApplicationHost is not running. Run `hypit host start` (or run a write/setup tool such as studio_open or project_setup) before calling read-only tools.",
       );
     }
     await cleanupStaleLocalServiceEndpoint("application", options);

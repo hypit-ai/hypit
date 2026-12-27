@@ -444,9 +444,19 @@ function previewCanvasAtScale(source: { readonly width: number; readonly height:
   };
 }
 
-/** Preview Media never displays larger than the Composition canvas, so the canvas is the proxy profile. */
-function previewMediaProfile(canvas: { readonly width: number; readonly height: number }): MediaProxyProfile {
-  return { id: `preview-${canvas.width}x${canvas.height}`, maxWidth: canvas.width, maxHeight: canvas.height };
+const PREVIEW_PROXY_MAX_GOP_FRAMES = 60;
+
+/**
+ * Preview Media never displays larger than the Composition canvas and stays rapidly scrubbable,
+ * so the canvas extent plus a bounded keyframe interval define the preview proxy profile.
+ */
+export function previewMediaProfile(canvas: { readonly width: number; readonly height: number }): MediaProxyProfile {
+  return {
+    id: `preview-${canvas.width}x${canvas.height}`,
+    maxWidth: canvas.width,
+    maxHeight: canvas.height,
+    maxGopFrames: PREVIEW_PROXY_MAX_GOP_FRAMES,
+  };
 }
 
 type ResolvedRenditions = {
@@ -883,7 +893,8 @@ export class NleStudioProgramme {
     for (const change of changes) {
       if (change.profile.id !== expectedProfile.id
         || change.profile.maxWidth !== expectedProfile.maxWidth
-        || change.profile.maxHeight !== expectedProfile.maxHeight) continue;
+        || change.profile.maxHeight !== expectedProfile.maxHeight
+        || change.profile.maxGopFrames !== expectedProfile.maxGopFrames) continue;
       if (!value.usedMedia.has(change.reference.path)) continue;
       const observation = proxies.observe(change.reference, change.profile);
       if (observation.state !== "ready") continue;

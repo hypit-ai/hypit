@@ -105,6 +105,8 @@ export type MediaPictureStream = MediaStreamBase & {
   readonly sampleAspectRatio: MediaRational;
   readonly rotationDegrees: 0 | 90 | 180 | 270;
   readonly averageFrameRate?: MediaRational;
+  /** Maximum observed keyframe interval in frames (derived from container sync-sample/packet index). */
+  readonly maxGopFrames?: number;
   readonly picture: PictureObservation;
 };
 
@@ -178,6 +180,8 @@ export type SignalPictureMember = {
   readonly sourceDomain: LocalTemporalDomain;
   readonly map: TemporalMap;
   readonly averageFrameRate?: MediaRational;
+  /** Maximum observed keyframe interval in frames (derived from container sync-sample/packet index). */
+  readonly maxGopFrames?: number;
   readonly interpretation: InterpretedPicture;
 };
 

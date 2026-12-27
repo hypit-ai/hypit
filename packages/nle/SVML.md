@@ -133,7 +133,7 @@ one `<source-time>`, one Stage-1 `<frame>`, optional Stage-3 `<transform>`, and 
          start="0/1" duration="10/1" enabled="true"
          opacity="0.85" blend-mode="screen">
   <media path="assets/take.mp4">
-    <reconstruction package="@hypit/motion-fine" symbol="frame-blend">
+    <reconstruction package="@hypit.core/motion-fine" symbol="frame-blend">
       <parameters>{}</parameters>
     </reconstruction>
   </media>
@@ -405,7 +405,7 @@ Each `<keyframe>` carries exact rational `at`, typed `value`, optional `edge` (`
 A Process is ordered, occurrence-local use of one package Operator:
 
 ```xml
-<process id="glow" package="@hypit/motion-fine" symbol="blur" enabled="true"
+<process id="glow" package="@hypit.core/motion-fine" symbol="blur" enabled="true"
          active-start="1/1" active-end="4/1">
   <parameters>{"radius":12}</parameters>
   <parameter-ref ref="shared-blur" />
@@ -449,10 +449,10 @@ animatable via `<animate property="opacity">`), and optional whole-Adjust `<mask
     <keyframe at="0/1" value="0" />
     <keyframe at="2/1" value="0.35" />
   </animate>
-  <process id="p-blur" package="@hypit/motion-fine" symbol="blur" enabled="true">
+  <process id="p-blur" package="@hypit.core/motion-fine" symbol="blur" enabled="true">
     <parameters>{"radius":18}</parameters>
   </process>
-  <process id="p-grade" package="@hypit/color-fine" symbol="grade" enabled="true">
+  <process id="p-grade" package="@hypit.core/color-fine" symbol="grade" enabled="true">
     <parameters>{"grade":{"exposure":1.2,"saturation":-0.05}}</parameters>
   </process>
 </adjust>
@@ -496,7 +496,7 @@ children (declared in SDK via `p.picture({ label, required?, defaultFit?, space?
 ```
 
 ```xml
-<process id="clip-matte" package="@hypit/motion-fine" symbol="media-matte" enabled="true">
+<process id="clip-matte" package="@hypit.core/motion-fine" symbol="media-matte" enabled="true">
   <parameters>{"channel":"luma","invert":false,"feather":4,"opacity":100}</parameters>
   <picture-input name="matte" source="signal" signal="matte-sig" fit="fill" />
 </process>
@@ -533,7 +533,7 @@ through the mask weight. Audio Processes cannot carry `<mask>`.
       <keyframe at="5/1" value="0.1,0.1;0.9,0.1;0.9,0.9;0.1,0.9;Z" />
     </animate>
   </mask>
-  <process id="p-grade" package="@hypit/color-fine" symbol="grade" enabled="true">
+  <process id="p-grade" package="@hypit.core/color-fine" symbol="grade" enabled="true">
     <parameters>{"grade":{"exposure":1.2,"saturation":-0.5}}</parameters>
   </process>
 </adjust>
@@ -602,7 +602,7 @@ layers on the same Composition clock:
   <transform x="60" />
   <clip x="0" y="0" width="640" height="360" />
   <motion-blur shutter-angle="180" />
-  <process id="grp-blur" package="@hypit/motion-fine" symbol="blur" enabled="true">
+  <process id="grp-blur" package="@hypit.core/motion-fine" symbol="blur" enabled="true">
     <parameters>{"radius":8}</parameters>
   </process>
   <track id="card-bg" enabled="true">...</track>
@@ -638,7 +638,7 @@ back to the default straight-on camera at `(canvasWidth / 2, canvasHeight / 2, 1
 
 ```xml
 <transition id="cut" name="Soft dissolve" outgoing="a" incoming="b" duration="1/5"
-            package="@hypit/motion-fine" symbol="dissolve">
+            package="@hypit.core/motion-fine" symbol="dissolve">
   <parameters>{}</parameters>
   <parameter-ref ref="shared-dissolve" />
   <asset-input name="luma" path="assets/wipes/luma.png" />
@@ -681,7 +681,7 @@ Audio mixing is Composition-local and independent of Track order. Inside `<audio
 <audio>
   <track id="a1" name="Dialogue" enabled="true" bus="dialogue" gain="0.9">
     <send to="reverb" gain="0.25" />
-    <process id="a1-hp" package="@hypit/audio-fine" symbol="filter" enabled="true">
+    <process id="a1-hp" package="@hypit.core/audio-fine" symbol="filter" enabled="true">
       <parameters>{"mode":"highpass","frequency":120,"width":1200}</parameters>
     </process>
     <present id="voice-a" source="media" start="0/1" duration="4/1" enabled="true">
@@ -700,7 +700,7 @@ Audio mixing is Composition-local and independent of Track order. Inside `<audio
 
   <bus id="dialogue" name="Dialogue" enabled="true" />
   <bus id="music" name="Music" enabled="true" gain="0.5">
-    <process id="duck" package="@hypit/audio-fine" symbol="duck" enabled="true">
+    <process id="duck" package="@hypit.core/audio-fine" symbol="duck" enabled="true">
       <parameters>{"thresholdDb":-36,"ratio":10,"attackMs":30,"releaseMs":500}</parameters>
       <bus-input name="sidechain" bus="dialogue" />
     </process>

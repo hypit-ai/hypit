@@ -1,8 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { projectCommentsFile, type ProjectHost, type ProjectHostContext, type ProjectOwnerProvider } from "../index.js";
+import {
+  projectCommentsFile,
+  type ProjectDocumentStateObservation,
+  type ProjectHost,
+  type ProjectHostContext,
+  type ProjectOwnerProvider,
+} from "../index.js";
 import { prepareNodeProjectFile } from "../node/index.js";
 import { readFeedbackDocument, readFeedbackEdit, type FeedbackComment, type FeedbackSubject } from "./index.js";
 
@@ -86,11 +92,27 @@ class NodeFeedbackService {
       } finally {
         await rm(stage, { recursive: true, force: true });
       }
-      this.project.notifyFeedbackChanged?.();
+      const savedAt = new Date().toISOString();
+      const updatedVersion = this.#read().version;
+      this.project.notifyDocumentSaved?.("hypit.feedback", this.path, {
+        ...(updatedVersion === undefined ? {} : { revision: updatedVersion }),
+        savedAt,
+      });
       return document.comments.filter(comment => comment.document === subject.document && comment.composition === subject.composition);
     });
     this.#pending = saved.catch(() => undefined);
     return saved;
+  }
+
+  async observeState(): Promise<ProjectDocumentStateObservation> {
+    const info = await stat(join(this.project.boundary.root, this.path)).catch(() => undefined);
+    if (info === undefined || !info.isFile()) return { exists: false };
+    const { version } = this.#read();
+    return {
+      exists: true,
+      ...(version === undefined ? {} : { revision: version }),
+      savedAt: info.mtime.toISOString(),
+    };
   }
 
   async close(): Promise<void> { await this.#pending; }
@@ -99,6 +121,7 @@ class NodeFeedbackService {
 const feedbackProvider: ProjectOwnerProvider<NodeFeedbackService, ProjectHostContext> = {
   owner: "hypit.feedback",
   open: (project, path) => new NodeFeedbackService(project, path),
+  observeState: service => service.observeState(),
   close: service => service.close(),
 };
 

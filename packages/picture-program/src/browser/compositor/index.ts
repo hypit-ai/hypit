@@ -105,6 +105,11 @@ export async function createPictureCompositor(
     readPackedSlot: (slotIndex, dst, signal) => gpu.readPackedSlot(slotIndex, dst, signal),
     discardPackedSlot: slotIndex => gpu.discardPackedSlot(slotIndex),
     getGpuInfo: () => gpu.getGpuInfo(),
+    getLedgerStats: () => ({
+      totalBytes: gpu.textureLedger.totalBytes,
+      budgetBytes: gpu.textureLedger.budgetBytes,
+      peakBytes: gpu.textureLedger.peakBytes,
+    }),
     staticSignatureAt: frame => frameRenderer.staticSignatureAt(frame),
     presentExternalSource: (source, outputDensity) => gpu.presentExternalSource(source, outputDensity),
     acquireCachedVideoFrame: key => media.acquireCachedVideoFrame(key),

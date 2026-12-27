@@ -1,5 +1,5 @@
 import { componentCommand } from "../../cli/component.js";
-import { resolveExistingProject, resolveRegisteredProject } from "../nle-helpers.js";
+import { withProjectLease } from "../nle-helpers.js";
 import { s } from "../schema.js";
 import {
   defineAction,
@@ -34,94 +34,90 @@ export const componentActions: readonly ActionDefinition[] = [
       const projectOpt = typeof input.project === "string" ? input.project : undefined;
       const target = typeof input.target === "string" && input.target.length > 0 ? input.target : undefined;
       const mode = (input.mode as "list" | "inspect" | "check" | undefined) ?? (target === undefined ? "list" : "inspect");
-      const resolveProject = () => ctx.readOnly
-        ? resolveExistingProject(host, projectOpt, ctx.signal)
-        : resolveRegisteredProject(host, projectOpt, ctx.signal);
 
-      if (mode === "check" || mode === "inspect") {
-        const project = ctx.readOnly ? await resolveProject() : undefined;
-        const res = await componentCommand(host, mode, target, {
-          ...(projectOpt === undefined ? {} : { project: projectOpt }),
-          ...(project === undefined ? {} : { projectId: project.id }),
-          ...(input.compact === true ? { compact: true } : {}),
-          ...(typeof input.kind === "string" ? { kind: input.kind } : {}),
-          ...(typeof input.scope === "string" ? { scope: input.scope } : {}),
-        }, ctx.signal);
+      return await withProjectLease(host, projectOpt, ctx.signal, async (project) => {
+        if (mode === "check" || mode === "inspect") {
+          const res = await componentCommand(host, mode, target, {
+            ...(projectOpt === undefined ? {} : { project: projectOpt }),
+            projectId: project.id,
+            ...(input.compact === true ? { compact: true } : {}),
+            ...(typeof input.kind === "string" ? { kind: input.kind } : {}),
+            ...(typeof input.scope === "string" ? { scope: input.scope } : {}),
+          }, ctx.signal);
+          if (input.listFiles === true) {
+            const slug = target?.replace(/^local\//u, "").split("#")[0];
+            const params = new URLSearchParams();
+            if (slug) params.set("slug", slug);
+            const listed = await host.request<{ readonly files: readonly { readonly path: string; readonly size: number }[] }>(
+              `/api/projects/${encodeURIComponent(project.id)}/components/files${params.size > 0 ? `?${params.toString()}` : ""}`,
+              { signal: ctx.signal },
+            );
+            return {
+              ...res,
+              value: { ...(res.value as Record<string, unknown>), files: listed.files },
+            };
+          }
+          return res;
+        }
+
+        const params = new URLSearchParams({ refresh: "1" });
+        if (typeof input.kind === "string") params.set("kind", input.kind);
+        if (typeof input.scope === "string") params.set("scope", input.scope);
+        const response = await host.request<{
+          readonly id: string;
+          readonly root: string;
+          readonly local: readonly unknown[];
+          readonly diagnostics: readonly { readonly package: string; readonly path: string; readonly message: string }[];
+          readonly offerings: readonly {
+            readonly key: string;
+            readonly scope: string;
+            readonly kind: string;
+            readonly timeline?: string;
+            readonly medium?: string;
+            readonly title: string;
+            readonly id: string;
+            readonly symbol: string;
+          }[];
+          readonly reconstructions?: readonly { readonly key: string; readonly scope: string }[];
+        }>(`/api/projects/${encodeURIComponent(project.id)}/components?${params.toString()}`, { signal: ctx.signal });
+
+        let files: readonly { readonly path: string; readonly size: number }[] | undefined;
         if (input.listFiles === true) {
-          const resolved = project ?? await resolveProject();
-          const slug = target?.replace(/^local\//u, "").split("#")[0];
-          const params = new URLSearchParams();
-          if (slug) params.set("slug", slug);
           const listed = await host.request<{ readonly files: readonly { readonly path: string; readonly size: number }[] }>(
-            `/api/projects/${encodeURIComponent(resolved.id)}/components/files${params.size > 0 ? `?${params.toString()}` : ""}`,
+            `/api/projects/${encodeURIComponent(project.id)}/components/files`,
             { signal: ctx.signal },
           );
-          return {
-            ...res,
-            value: { ...(res.value as Record<string, unknown>), files: listed.files },
-          };
+          files = listed.files;
         }
-        return res;
-      }
 
-      const project = await resolveProject();
-      const params = new URLSearchParams({ refresh: "1" });
-      if (typeof input.kind === "string") params.set("kind", input.kind);
-      if (typeof input.scope === "string") params.set("scope", input.scope);
-      const response = await host.request<{
-        readonly id: string;
-        readonly root: string;
-        readonly local: readonly unknown[];
-        readonly diagnostics: readonly { readonly package: string; readonly path: string; readonly message: string }[];
-        readonly offerings: readonly {
-          readonly key: string;
-          readonly scope: string;
-          readonly kind: string;
-          readonly timeline?: string;
-          readonly medium?: string;
-          readonly title: string;
-          readonly id: string;
-          readonly symbol: string;
-        }[];
-        readonly reconstructions?: readonly { readonly key: string; readonly scope: string }[];
-      }>(`/api/projects/${encodeURIComponent(project.id)}/components?${params.toString()}`, { signal: ctx.signal });
-
-      let files: readonly { readonly path: string; readonly size: number }[] | undefined;
-      if (input.listFiles === true) {
-        const listed = await host.request<{ readonly files: readonly { readonly path: string; readonly size: number }[] }>(
-          `/api/projects/${encodeURIComponent(project.id)}/components/files`,
-          { signal: ctx.signal },
-        );
-        files = listed.files;
-      }
-
-      const lines = response.offerings.length === 0
-        ? ["No matching components."]
-        : response.offerings.map(o => {
-            const preset = o.id !== o.symbol ? `  [symbol ${o.symbol}]` : "";
-            const detail = o.timeline ?? o.medium ?? "";
-            return `${o.key.padEnd(36)} ${o.scope.padEnd(8)} ${(detail ? `${o.kind}/${detail}` : o.kind).padEnd(20)} ${o.title}${preset}`;
-          });
-      if (response.reconstructions && response.reconstructions.length > 0) {
-        lines.push("", `Reconstructions (${response.reconstructions.length}): `
-          + response.reconstructions.map(r => r.key).join(", "));
-      }
-      if (response.diagnostics.length > 0) {
-        lines.push("", `Diagnostics (${response.diagnostics.length}):`,
-          ...response.diagnostics.map(d => `  ERROR ${d.package} (${d.path}): ${d.message}`));
-      }
-      return {
-        value: {
-          project: response.id,
-          root: response.root,
-          offerings: response.offerings,
-          reconstructions: response.reconstructions ?? [],
-          local: response.local,
-          diagnostics: response.diagnostics,
-          ...(files === undefined ? {} : { files }),
-        },
-        text: lines.join("\n"),
-      };
+        const lines = response.offerings.length === 0
+          ? ["No matching components."]
+          : response.offerings.map(o => {
+              const preset = o.id !== o.symbol ? `  [symbol ${o.symbol}]` : "";
+              const detail = o.timeline ?? o.medium ?? "";
+              return `${o.key.padEnd(36)} ${o.scope.padEnd(8)} ${(detail ? `${o.kind}/${detail}` : o.kind).padEnd(20)} ${o.title}${preset}`;
+            });
+        if (response.reconstructions && response.reconstructions.length > 0) {
+          lines.push("", `Reconstructions (${response.reconstructions.length}): `
+            + response.reconstructions.map(r => r.key).join(", "));
+        }
+        if (response.diagnostics.length > 0) {
+          lines.push("", `Diagnostics (${response.diagnostics.length}):`,
+            ...response.diagnostics.map(d => `  ERROR ${d.package} (${d.path}): ${d.message}`));
+        }
+        return {
+          value: {
+            project: response.id,
+            root: response.root,
+            offerings: response.offerings,
+            reconstructions: response.reconstructions ?? [],
+            local: response.local,
+            diagnostics: response.diagnostics,
+            ...(files === undefined ? {} : { files }),
+          },
+          text: lines.join("\n"),
+        };
+      });
     },
   }),
 
@@ -142,15 +138,14 @@ export const componentActions: readonly ActionDefinition[] = [
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const projectOpt = typeof input.project === "string" ? input.project : undefined;
-      const project = ctx.readOnly
-        ? await resolveExistingProject(host, projectOpt, ctx.signal)
-        : await resolveRegisteredProject(host, projectOpt, ctx.signal);
-      const params = new URLSearchParams({ path: String(input.path) });
-      const file = await host.request<{ readonly id: string; readonly path: string; readonly size: number; readonly content: string }>(
-        `/api/projects/${encodeURIComponent(project.id)}/components/file?${params.toString()}`,
-        { signal: ctx.signal },
-      );
-      return { value: file, text: file.content };
+      return await withProjectLease(host, projectOpt, ctx.signal, async (project) => {
+        const params = new URLSearchParams({ path: String(input.path) });
+        const file = await host.request<{ readonly id: string; readonly path: string; readonly size: number; readonly content: string }>(
+          `/api/projects/${encodeURIComponent(project.id)}/components/file?${params.toString()}`,
+          { signal: ctx.signal },
+        );
+        return { value: file, text: file.content };
+      });
     },
   }),
 
@@ -171,26 +166,32 @@ export const componentActions: readonly ActionDefinition[] = [
     }, { required: ["path", "content"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
-      const project = await resolveRegisteredProject(host, typeof input.project === "string" ? input.project : undefined, ctx.signal);
-      const written = await host.request<{
-        readonly id: string;
-        readonly path: string;
-        readonly size: number;
-        readonly local: readonly unknown[];
-        readonly diagnostics: readonly { readonly package: string; readonly path: string; readonly message: string }[];
-        readonly offerings: readonly unknown[];
-        readonly reconstructions: readonly unknown[];
-      }>(`/api/projects/${encodeURIComponent(project.id)}/components/file`, {
-        method: "POST",
-        body: { path: String(input.path), content: String(input.content) },
-        signal: ctx.signal,
-      });
-      const ok = written.diagnostics.length === 0;
-      const lines = [
-        `${ok ? "OK" : "ERROR"} Wrote ${written.path} (${written.size} bytes) · ${written.offerings.length} offering(s)`,
-        ...written.diagnostics.map(d => `  ERROR ${d.package} (${d.path}): ${d.message}`),
-      ];
-      return { value: written, text: lines.join("\n"), failed: !ok };
+      return await withProjectLease(
+        host,
+        typeof input.project === "string" ? input.project : undefined,
+        ctx.signal,
+        async (project) => {
+          const written = await host.request<{
+            readonly id: string;
+            readonly path: string;
+            readonly size: number;
+            readonly local: readonly unknown[];
+            readonly diagnostics: readonly { readonly package: string; readonly path: string; readonly message: string }[];
+            readonly offerings: readonly unknown[];
+            readonly reconstructions: readonly unknown[];
+          }>(`/api/projects/${encodeURIComponent(project.id)}/components/file`, {
+            method: "POST",
+            body: { path: String(input.path), content: String(input.content) },
+            signal: ctx.signal,
+          });
+          const ok = written.diagnostics.length === 0;
+          const lines = [
+            `${ok ? "OK" : "ERROR"} Wrote ${written.path} (${written.size} bytes) · ${written.offerings.length} offering(s)`,
+            ...written.diagnostics.map(d => `  ERROR ${d.package} (${d.path}): ${d.message}`),
+          ];
+          return { value: written, text: lines.join("\n"), failed: !ok };
+        },
+      );
     },
   }),
 
@@ -211,15 +212,14 @@ export const componentActions: readonly ActionDefinition[] = [
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const projectOpt = typeof input.project === "string" ? input.project : undefined;
-      const project = ctx.readOnly
-        ? await resolveExistingProject(host, projectOpt, ctx.signal)
-        : await resolveRegisteredProject(host, projectOpt, ctx.signal);
-      const params = new URLSearchParams({ path: String(input.path) });
-      const removed = await host.request<{ readonly id: string; readonly removed: string; readonly diagnostics: readonly unknown[] }>(
-        `/api/projects/${encodeURIComponent(project.id)}/components/file?${params.toString()}`,
-        { method: "DELETE", signal: ctx.signal },
-      );
-      return { value: removed, text: `Removed ${removed.removed}` };
+      return await withProjectLease(host, projectOpt, ctx.signal, async (project) => {
+        const params = new URLSearchParams({ path: String(input.path) });
+        const removed = await host.request<{ readonly id: string; readonly removed: string; readonly diagnostics: readonly unknown[] }>(
+          `/api/projects/${encodeURIComponent(project.id)}/components/file?${params.toString()}`,
+          { method: "DELETE", signal: ctx.signal },
+        );
+        return { value: removed, text: `Removed ${removed.removed}` };
+      });
     },
   }),
 ];

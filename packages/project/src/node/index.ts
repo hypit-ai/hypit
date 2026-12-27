@@ -20,11 +20,7 @@ export {
   loadNodeProjectNpmPackages,
 } from "./packages.js";
 export {
-  copyPackComponentIntoProject,
   openNodeProjectComponentService,
-  resolvePackComponentEntry,
-  type CopyPackComponentIntoProjectRequest,
-  type CopyPackComponentIntoProjectResult,
   type NodeProjectComponentService,
   type OpenNodeProjectComponentServiceOptions,
 } from "./components.js";
@@ -35,24 +31,9 @@ export {
   resolveNodeProjectBoundary,
 } from "./boundary.js";
 export {
-  observeNodeCanonicalFiles,
   openNodeProjectHost,
   type NodeProjectHost,
   type OpenNodeProjectHostOptions,
 } from "./host.js";
 export { createNodeProjectFiles, prepareNodeProjectDirectory, prepareNodeProjectFile, resolveNodeProjectFile, type NodeProjectFile } from "./files.js";
 export { observeSystemFontFamilies } from "./fonts.js";
-export {
-  cdnPointerFormat,
-  createCdnChannelSyncer,
-  defaultOfficialCdnOrigin,
-  isLocalCdnUrl,
-  normalizeCdnChannelUrl,
-  parseCdnPointer,
-  type CdnChannelName,
-  type CdnChannelParseContext,
-  type CdnChannelPointer,
-  type CdnChannelSnapshot,
-  type CdnChannelSyncer,
-  type CreateCdnChannelSyncerOptions,
-} from "./cdn-channel.js";

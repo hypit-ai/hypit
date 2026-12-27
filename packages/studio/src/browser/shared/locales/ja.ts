@@ -128,6 +128,16 @@ const ja: StudioMessages = {
   "settings.concurrency.description": "同時に実行できる生成ジョブの最大数。レート制限時は自動で待機して再試行します。",
   "settings.concurrency.decrease": "生成の同時実行数を減らす",
   "settings.concurrency.increase": "生成の同時実行数を増やす",
+  "settings.diagnostics.title": "グラフィックスとレンダー診断",
+  "settings.diagnostics.description": "検出された WebGPU ハードウェア状態を確認し、素材情報を含まないレンダー診断をコピーします。",
+  "settings.diagnostics.hardwareGpu": "ハードウェア GPU",
+  "settings.diagnostics.softwareGpu": "ソフトウェアフォールバック",
+  "settings.diagnostics.gpuUnavailable": "WebGPU 利用不可",
+  "settings.diagnostics.softwareFallbackHint": "ハードウェア GPU アクセラレーションが無効です。ブラウザのハードウェアアクセラレーションを有効化し、GPU ドライバを更新するか、専用 GPU を割り当ててください。",
+  "settings.diagnostics.gpuUnavailableHint": "WebGPU アダプタが検出されませんでした。ブラウザのハードウェアアクセラレーション設定を確認してください。",
+  "settings.diagnostics.copyButton": "レンダー診断をコピー",
+  "settings.diagnostics.copied": "コピーしました",
+  "settings.diagnostics.copyFailed": "コピー失敗",
 };
 
 export default ja;

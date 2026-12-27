@@ -28,6 +28,7 @@ function sourcePictureInterpretationKey(source: ResolvedMedia): string {
   return JSON.stringify(picture === undefined ? null : {
     streamIndex: picture.streamIndex,
     interpretation: picture.interpretation,
+    ...(picture.kind === "signal" && picture.maxGopFrames !== undefined ? { maxGopFrames: picture.maxGopFrames } : {}),
   });
 }
 
@@ -51,7 +52,10 @@ function sameDomain(source: MediaInterpretation, proxy: MediaInterpretation): bo
 }
 
 function sameProfile(left: MediaProxyProfile, right: MediaProxyProfile): boolean {
-  return left.id === right.id && left.maxWidth === right.maxWidth && left.maxHeight === right.maxHeight;
+  return left.id === right.id
+    && left.maxWidth === right.maxWidth
+    && left.maxHeight === right.maxHeight
+    && left.maxGopFrames === right.maxGopFrames;
 }
 
 /** Rebuildable preview proxies owned by one open Project Media Service. */
@@ -80,12 +84,13 @@ export class NodeProjectMediaProxies implements ProjectMediaProxies {
   }
 
   #key(reference: MediaAssetReference, profile: MediaProxyProfile): string {
-    return `${reference.path}\u0000${profile.id}\u0000${profile.maxWidth}x${profile.maxHeight}`;
+    return `${reference.path}\u0000${profile.id}\u0000${profile.maxWidth}x${profile.maxHeight}\u0000g${profile.maxGopFrames ?? ""}`;
   }
 
   #assetDirectory(reference: MediaAssetReference, profile: MediaProxyProfile): string {
     const segments = reference.path.split("/").map(segment => encodeURIComponent(segment));
-    return join(this.#directory, ...segments.slice(0, -1), `${segments.at(-1)!}.${profile.id}`);
+    const gopSuffix = profile.maxGopFrames === undefined ? "" : `.g${profile.maxGopFrames}`;
+    return join(this.#directory, ...segments.slice(0, -1), `${segments.at(-1)!}.${profile.id}${gopSuffix}`);
   }
 
   async #acquireGenerationSlot(signal: AbortSignal): Promise<void> {

@@ -2,13 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { RefreshCw, WifiOff } from "lucide-react";
 import {
   createProject,
+  openExternalUrl,
   type ApplicationProjection,
   type ApplicationTheme,
 } from "./api.js";
 import {
   buildDiscoverIframeUrl,
   DISCOVER_READY_TIMEOUT_MS,
-  getHypitDesktopBridge,
   parseDiscoverMessage,
   readCachedDiscoverTabs,
   readDiscoverTabFromSearch,
@@ -28,6 +28,7 @@ import {
   STUDIO_THEME_TRANSITION_MS,
   type ResolvedStudioTheme,
 } from "./shared/theme.js";
+import { useSurfaceBridge } from "./surface-bridge.js";
 import { Topbar } from "./Topbar.js";
 
 export type DiscoverPageProps = {
@@ -78,8 +79,9 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 
 export function DiscoverPage(props: DiscoverPageProps) {
   const { locale, t } = useI18n();
+  const bridge = useSurfaceBridge();
   const target = useMemo(() => resolveClientDiscoverTarget(), []);
-  const promptMode = useMemo(() => resolveDiscoverPromptMode(), []);
+  const promptMode = resolveDiscoverPromptMode(bridge.embedded);
 
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<DiscoverStatus>(initialStatus);
@@ -103,11 +105,16 @@ export function DiscoverPage(props: DiscoverPageProps) {
   const creatingProjectRef = useRef(false);
   const readySyncedRef = useRef(false);
   const lastPostedThemeRef = useRef<ResolvedStudioTheme>(props.resolvedTheme);
-  const latestContextRef = useRef<{ readonly theme: ResolvedStudioTheme; readonly locale: string }>({
+  const latestContextRef = useRef<{
+    readonly theme: ResolvedStudioTheme;
+    readonly locale: string;
+    readonly promptMode: "copy" | "use";
+  }>({
     theme: props.resolvedTheme,
     locale,
+    promptMode,
   });
-  latestContextRef.current = { theme: props.resolvedTheme, locale };
+  latestContextRef.current = { theme: props.resolvedTheme, locale, promptMode };
 
   const initialIframeSrc = useMemo(() => {
     const bg = resolveStudioBgHex(latestContextRef.current.theme);
@@ -116,11 +123,11 @@ export function DiscoverPage(props: DiscoverPageProps) {
       locale: latestContextRef.current.locale,
       bg,
       tab: initialTabRef.current,
-      promptMode,
+      promptMode: latestContextRef.current.promptMode,
     });
     // Intentionally recomputed only when target URL or retry attempt changes;
-    // subsequent theme/locale/tab updates sync live over postMessage without reloading the iframe.
-  }, [target.url, attempt, promptMode]);
+    // subsequent theme/locale/tab/promptMode updates sync live over postMessage without reloading the iframe.
+  }, [target.url, attempt]);
 
   const postToEmbed = useCallback((message: ShellToDiscoverMessage) => {
     const contentWindow = iframeRef.current?.contentWindow;
@@ -228,12 +235,13 @@ export function DiscoverPage(props: DiscoverPageProps) {
         case "hypit:action": {
           switch (message.action) {
             case "copyPrompt": {
-              const desktopBridge = getHypitDesktopBridge();
-              if (desktopBridge) {
-                void Promise.resolve(desktopBridge.insertPrompt(message.text))
-                  .catch((error) => showNotice(error instanceof Error ? error.message : String(error), "error"));
-              } else if (!message.copied) {
-                // Only fall back to host clipboard + Notice when the embed did not copy & present its own handoff dock.
+              const sentToShell = bridge.sendPrompt({
+                kind: "prompt",
+                text: message.text,
+                route: "/new-tab",
+              });
+              if (!sentToShell && !message.copied) {
+                // Only fall back to host clipboard + Notice when standalone and the embed did not copy & present its own handoff dock.
                 void copyTextToClipboard(message.text)
                   .then((ok) => {
                     if (ok) showNotice(t("discover.copiedPrompt"), "success");
@@ -243,7 +251,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
               break;
             }
             case "openExternal": {
-              window.open(message.url, "_blank", "noopener,noreferrer");
+              openExternalUrl(message.url);
               break;
             }
             case "createProject": {
@@ -276,7 +284,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [target.origin, postToEmbed, props.onNavigate, props.onRefresh, showNotice, t]);
+  }, [target.origin, postToEmbed, props.onNavigate, props.onRefresh, showNotice, t, bridge]);
 
   const handleSelectTab = useCallback((tab: string | null) => {
     setActiveTab(tab);

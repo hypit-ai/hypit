@@ -109,24 +109,36 @@ export async function resolveDefaultChromiumPath(explicitPath?: string): Promise
 
 /** Platform-tuned WebGPU and WebCodecs hardware acceleration flags for headless Chromium rendering. */
 export function chromiumGpuLaunchArgs(): readonly string[] {
-  const base = [
-    "--ignore-gpu-blocklist",
-    "--disable-domain-blocking-for-3d-apis",
-    "--enable-accelerated-video-decode",
-    "--enable-accelerated-video-encode",
+  const headlessPacing = [
     "--disable-gpu-vsync",
     "--disable-frame-rate-limit",
   ];
   if (process.platform === "darwin") {
-    return ["--use-gl=angle", "--use-angle=metal", ...base];
+    return [
+      "--use-gl=angle",
+      "--use-angle=metal",
+      "--enable-accelerated-video-decode",
+      "--enable-accelerated-video-encode",
+      ...headlessPacing,
+    ];
   }
   if (process.platform === "win32") {
+    // Respect Chromium's native gpu_driver_bug_list and domain-blocking safeguards on Windows:
+    // never pass `--ignore-gpu-blocklist`, `--disable-domain-blocking-for-3d-apis`, or experimental
+    // encode overrides that force unsupported/discontinued WDDM drivers onto WebGPU D3D12.
     return [
       "--use-gl=angle",
       "--use-angle=d3d11",
-      ...base,
+      ...headlessPacing,
     ];
   }
+  const linuxBase = [
+    "--ignore-gpu-blocklist",
+    "--disable-domain-blocking-for-3d-apis",
+    "--enable-accelerated-video-decode",
+    "--enable-accelerated-video-encode",
+    ...headlessPacing,
+  ];
   const hasLinuxGpu = existsSync("/dev/dri/renderD128") || existsSync("/dev/nvidia0");
   if (!hasLinuxGpu) {
     return [
@@ -137,14 +149,14 @@ export function chromiumGpuLaunchArgs(): readonly string[] {
       "--use-webgpu-adapter=swiftshader",
       "--disable-vulkan-surface",
       "--disable-dev-shm-usage",
-      ...base,
+      ...linuxBase,
     ];
   }
   return [
     "--enable-unsafe-webgpu",
     "--enable-features=Vulkan,VaapiVideoDecoder,VaapiVideoEncoder",
     "--disable-dev-shm-usage",
-    ...base,
+    ...linuxBase,
   ];
 }
 

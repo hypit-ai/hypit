@@ -64,7 +64,6 @@ export function ProjectCard({
   const renameInput = useRef<HTMLInputElement>(null);
   const projectHref = `/projects/${encodeURIComponent(project.id)}/comments`;
   const pinLabel = project.pinned ? t("home.project.unpin") : t("home.project.pin");
-  const canTrashManaged = project.managed && project.exists;
   const showCover = project.exists && project.coverVersion !== undefined && failedCoverVersion !== project.coverVersion;
   const coverSrc = showCover
     ? `/api/projects/${encodeURIComponent(project.id)}/cover?v=${encodeURIComponent(project.coverVersion!)}`
@@ -205,19 +204,18 @@ export function ProjectCard({
                   <span>{pinLabel}</span>
                 </Menu.Item>
                 <Menu.Separator className="dropdown-separator" />
-                {canTrashManaged ? (
+                <Menu.Item
+                  className="dropdown-item"
+                  title={t("home.project.removeTitle")}
+                  onClick={onRemove}
+                >
+                  <FolderMinus size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{t("home.project.remove")}</span>
+                </Menu.Item>
+                {project.exists && (
                   <Menu.Item className="dropdown-item danger" onClick={onDelete}>
                     <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
                     <span>{t("home.project.delete")}</span>
-                  </Menu.Item>
-                ) : (
-                  <Menu.Item
-                    className="dropdown-item danger"
-                    title={t("home.project.removeTitle")}
-                    onClick={onRemove}
-                  >
-                    <FolderMinus size={13} strokeWidth={1.75} aria-hidden="true" />
-                    <span>{t("home.project.remove")}</span>
                   </Menu.Item>
                 )}
               </Menu.Popup>

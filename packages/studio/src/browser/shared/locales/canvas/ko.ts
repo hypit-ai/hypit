@@ -33,6 +33,7 @@ const ko: CanvasMessages = {
   // Draft field recovery
   "draft.apply": "초안 적용",
   "draft.useCurrent": "현재 값 사용",
+  "draft.externalChanged": "편집 중 외부에서 변경되었습니다.",
 
   // Media categories & run phases
   "media.image": "이미지",

@@ -6,15 +6,6 @@ export const projectTimelineFile = "timeline.svml";
 export const projectCanvasFile = "canvas.json";
 export const projectCommentsFile = "comments.json";
 
-export type ProjectWorkspaceMode = "canvas" | "timeline" | "comments";
-export const defaultProjectWorkspaceMode: ProjectWorkspaceMode = "comments";
-
-export type ProjectCanonicalFiles = {
-  readonly timeline: boolean;
-  readonly canvas: boolean;
-  readonly comments: boolean;
-};
-
 export type ProjectManifest = {
   readonly format: typeof projectManifestFormat;
   readonly name: string;

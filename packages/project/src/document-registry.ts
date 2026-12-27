@@ -15,11 +15,19 @@ export function assertProjectRelativePath(value: string, label = "Project docume
     `${label} contains an invalid path segment.`);
 }
 
+export type ProjectDocumentStateObservation = {
+  readonly exists: boolean;
+  readonly revision?: string;
+  readonly savedAt?: string;
+};
+
 export type ProjectOwnerProvider<Service, Context> = {
   readonly owner: string;
   /** The owner keeps nothing unsaved in an open Service, so the Service closes a while after its last lease ends. */
   readonly closeWhenUnused?: boolean;
   open(context: Context, path: string): Service | Promise<Service>;
+  /** Optional read-only state probe reporting file presence, revision, and last save timestamp. */
+  observeState?(service: Service, context: Context, path: string): ProjectDocumentStateObservation | Promise<ProjectDocumentStateObservation>;
   close(service: Service): void | Promise<void>;
 };
 
@@ -34,6 +42,7 @@ export type OpenProjectDocumentObservation = {
   readonly owner: string;
   readonly path: string;
   readonly leases: number;
+  readonly state?: ProjectDocumentStateObservation;
 };
 
 type Entry<Context> = {
@@ -123,6 +132,29 @@ export class ProjectDocumentRegistry<Context> {
       const separator = key.indexOf("\u0000");
       return { owner: key.slice(0, separator), path: key.slice(separator + 1), leases: entry.leases };
     });
+  }
+
+  async observeStates(): Promise<readonly OpenProjectDocumentObservation[]> {
+    const entries = [...this.#entries.entries()];
+    return await Promise.all(entries.map(async ([key, entry]): Promise<OpenProjectDocumentObservation> => {
+      const separator = key.indexOf("\u0000");
+      const owner = key.slice(0, separator);
+      const path = key.slice(separator + 1);
+      let state: ProjectDocumentStateObservation | undefined;
+      if (entry.provider.observeState !== undefined) {
+        try {
+          state = await entry.provider.observeState(entry.service, this.#context, path);
+        } catch {
+          // A failing read-only state hook must not prevent observing other documents.
+        }
+      }
+      return {
+        owner,
+        path,
+        leases: entry.leases,
+        ...(state === undefined ? {} : { state }),
+      };
+    }));
   }
 
   current<Service>(provider: ProjectOwnerProvider<Service, Context>, path: string): Service | undefined {

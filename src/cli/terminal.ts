@@ -2,6 +2,9 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
 export function openBrowser(value: string) {
+  if (process.env.HYPIT_NO_OPEN_BROWSER === "1" || process.env.HYPIT_DEPLOYMENT?.trim().toLowerCase() === "remote") {
+    return;
+  }
   const url = new URL(value).href;
   const windows = process.platform === "win32";
   const command = windows ? process.env.ComSpec ?? "cmd.exe" : process.platform === "darwin" ? "open" : "xdg-open";

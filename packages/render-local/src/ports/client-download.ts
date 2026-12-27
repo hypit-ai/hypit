@@ -57,6 +57,8 @@ export async function prepareClientDownloadSession(
   const workDir = await mkdtemp(join(tmpdir(), "hypit-client-dl-"));
   let mounted: Awaited<ReturnType<RenderStageRegistry["mount"]>> | undefined;
   let releaseGpu: (() => void) | undefined;
+  let releaseLease: (() => void) | undefined;
+  let unsubDisconnect: (() => void) | undefined;
   let releaseCachePins: (() => void) | undefined;
   const activityListeners = new Set<() => void>();
   const notifyActivity = () => {
@@ -243,10 +245,37 @@ export async function prepareClientDownloadSession(
       .filter((seg) => seg.kind === "gpu-render")
       .reduce((sum, seg) => sum + (seg.endFrameExclusive - seg.startFrame), 0);
     if (gpuFrames > 0) {
+      const targetClientId = dlOptions.clientId ?? backend?.clientProfile()?.clientId;
+      const targetProfile = targetClientId !== undefined
+        ? (backend?.clientProfileFor?.(targetClientId) ?? backend?.clientProfile())
+        : backend?.clientProfile();
+      const isLoopback = targetProfile !== undefined
+        ? targetProfile.locality === "loopback"
+        : backend?.locality === "loopback";
       releaseGpu = gpuGate.beginExport(
         "Paused for client browser download GPU export.",
-        dlOptions.clientId ?? backend?.clientProfile()?.clientId,
+        isLoopback ? undefined : targetClientId,
       );
+      if (backend?.acquireGpuHibernationLease !== undefined && (isLoopback || targetClientId !== undefined)) {
+        releaseLease = await backend.acquireGpuHibernationLease({
+          scope: isLoopback ? "loopback" : "client",
+          ...(targetClientId === undefined ? {} : { targetClientId, executingClientId: targetClientId }),
+          reason: "Paused for client browser download GPU export.",
+          ...(signal === undefined ? {} : { signal }),
+        });
+      }
+      if (targetClientId !== undefined && backend?.onTopologyChanged !== undefined) {
+        unsubDisconnect = backend.onTopologyChanged(() => {
+          if (backend.isClientConnected?.(targetClientId) === false) {
+            unsubDisconnect?.();
+            unsubDisconnect = undefined;
+            releaseLease?.();
+            releaseLease = undefined;
+            releaseGpu?.();
+            releaseGpu = undefined;
+          }
+        });
+      }
     }
 
     const downloadPlan: PictureClientDownloadPlan = {
@@ -278,6 +307,10 @@ export async function prepareClientDownloadSession(
         if (closed) return;
         closed = true;
         activityListeners.clear();
+        unsubDisconnect?.();
+        unsubDisconnect = undefined;
+        releaseLease?.();
+        releaseLease = undefined;
         releaseGpu?.();
         releaseGpu = undefined;
         releaseCachePins?.();
@@ -288,6 +321,10 @@ export async function prepareClientDownloadSession(
     };
   } catch (error) {
     activityListeners.clear();
+    unsubDisconnect?.();
+    unsubDisconnect = undefined;
+    releaseLease?.();
+    releaseLease = undefined;
     releaseGpu?.();
     releaseGpu = undefined;
     releaseCachePins?.();

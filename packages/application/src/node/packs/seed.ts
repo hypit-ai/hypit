@@ -6,7 +6,7 @@ import type { PackManifest } from "../../packs.js";
 import { compareSemver, parsePackManifest } from "./parse.js";
 
 export type SeedCorePackPackage = {
-  /** Component slug under `<packsDir>/hypit/components/<slug>` (e.g. `text-fine` -> `@hypit/text-fine`). */
+  /** Component slug under `<packsDir>/hypit.core/components/<slug>` (e.g. `text-fine` -> `@hypit.core/text-fine`). */
   readonly slug: string;
   /** Source directory of the core package inside the App / CLI installation. */
   readonly directory: string;
@@ -18,7 +18,7 @@ export type SeedCoreHypitPackOptions = {
   readonly packages: readonly SeedCorePackPackage[];
 };
 
-const defaultHypitPackJsonUrl = new URL("../../../packs/hypit/pack.json", import.meta.url);
+const defaultHypitPackJsonUrl = new URL("../../../packs/hypit.core/pack.json", import.meta.url);
 
 export function loadDefaultHypitPackManifest(): PackManifest {
   const raw = JSON.parse(readFileSync(defaultHypitPackJsonUrl, "utf8")) as unknown;
@@ -45,8 +45,8 @@ function shouldCopySeedPackagePath(sourceRoot: string, sourcePath: string): bool
 }
 
 /**
- * Ensure the standard `hypit` core Pack is present inside `<dataRoot>/packs/hypit/`.
- * Once seeded on disk, `hypit` behaves 100% identically to every other installed Pack —
+ * Ensure the standard `hypit.core` Pack is present inside `<dataRoot>/packs/hypit.core/`.
+ * Once seeded on disk, `hypit.core` behaves 100% identically to every other installed Pack —
  * zero `bundled` runtime special-casing, and CDN updates with a higher semver are never downgraded.
  */
 export async function seedCoreHypitPack(options: SeedCoreHypitPackOptions): Promise<boolean> {

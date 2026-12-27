@@ -625,36 +625,223 @@ export function createFrameRenderer(
       return true;
     }
 
-    function tryCheckSpace3dShutterStationary(
-      inputId: string,
+    function dynamicValuesClose(a: unknown, b: unknown, depth = 0): boolean {
+      if (Object.is(a, b)) return true;
+      if (depth > 4) return false;
+      if (typeof a === "number" && typeof b === "number") {
+        return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-4;
+      }
+      if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+      if (Array.isArray(a) || Array.isArray(b)) {
+        if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i += 1) {
+          if (!dynamicValuesClose(a[i], b[i], depth + 1)) return false;
+        }
+        return true;
+      }
+      const recA = a as Record<string, unknown>;
+      const recB = b as Record<string, unknown>;
+      const keysA = Object.keys(recA);
+      const keysB = Object.keys(recB);
+      if (keysA.length !== keysB.length) return false;
+      for (let i = 0; i < keysA.length; i += 1) {
+        const key = keysA[i]!;
+        if (!Object.prototype.hasOwnProperty.call(recB, key)) return false;
+        if (!dynamicValuesClose(recA[key], recB[key], depth + 1)) return false;
+      }
+      return true;
+    }
+
+    /**
+     * Table-driven general subtree stationary predicate for physical rotary shutters:
+     * reuses `isRuntimeSubframeInvariant` (`node-descriptors.ts`) and `compositorChildIds`
+     * to prove when `f(t_i) === f(t_0)` for every shutter sample `t_i`, collapsing N-sample
+     * accumulation identically to 1× `hostInstant` without extra cache state.
+     */
+    function isShutterSubtreeStationary(
+      rootId: string,
       schedule: readonly TemporalSamplePoint[],
       hostInstant: SampleInstant,
       density: number,
     ): boolean {
-      const s3d = compNodes[inputId];
-      if (!s3d || s3d.kind !== "space-3d") return false;
       const hostDf = activeDiscreteFrame(hostInstant);
-      const evaluations: (Space3dEvaluation | null)[] = [];
-      for (const cid of Object.values(s3d.inputs)) {
-        if (!isNodeActive(cid, hostDf)) continue;
-        if (isRuntimeSubframeInvariant(cid)) continue;
-        const analyzed = tryAnalyzeShutterTransformChain(cid, hostDf);
-        if (!analyzed) return false;
-        const evaluated: { readonly mat: Mat4; readonly op: number }[] = [];
-        for (let i = 0; i < schedule.length; i++) {
-          const ev = evalShutterTransformSample(analyzed.chain, schedule[i]!.instant);
-          if (!ev) return false;
-          evaluated.push(ev);
+      const memo = new Map<string, boolean>();
+      const visiting = new Set<string>();
+
+      const visit = (id: string): boolean => {
+        const cached = memo.get(id);
+        if (cached !== undefined) return cached;
+        if (visiting.has(id)) return false;
+        const node = compNodes[id];
+        if (!node) return true;
+
+        const hostActive = isNodeActive(id, hostDf);
+        for (let i = 0; i < schedule.length; i += 1) {
+          if (isNodeActive(id, activeDiscreteFrame(schedule[i]!.instant)) !== hostActive) {
+            memo.set(id, false);
+            return false;
+          }
         }
-        const baseSup = nodeSupport(analyzed.baseId, hostInstant);
-        if (baseSup.width > 0 && baseSup.height > 0 && !shutterChainIsStationary(baseSup, evaluated)) {
-          return false;
+        if (!hostActive) {
+          memo.set(id, true);
+          return true;
         }
-      }
-      for (let i = 0; i < schedule.length; i++) {
-        evaluations.push(evalDynamic(inputId, s3d, schedule[i]!.instant) as Space3dEvaluation | null);
-      }
-      return space3dShutterIsStationary(s3d, evaluations, density);
+        if (isRuntimeSubframeInvariant(id)) {
+          memo.set(id, true);
+          return true;
+        }
+
+        visiting.add(id);
+        let stationary = false;
+        try {
+          switch (node.kind) {
+            case "box":
+            case "crop":
+            case "remap":
+              stationary = compositorChildIds(node).every(visit);
+              break;
+            case "spatial": {
+              const refEv = (evalDynamic(id, node, hostInstant) as PictureSpatialEvaluation | null) ?? {};
+              const evaluated: { readonly mat: Mat4; readonly op: number }[] = [];
+              let clipMatches = true;
+              let allZeroOp = (refEv.opacity ?? 1) <= 1e-5;
+              for (let i = 0; i < schedule.length; i += 1) {
+                const ev = (evalDynamic(id, node, schedule[i]!.instant) as PictureSpatialEvaluation | null) ?? {};
+                const op = ev.opacity ?? 1;
+                if (op > 1e-5) allZeroOp = false;
+                if (
+                  !dynamicValuesClose(ev.clip ?? null, refEv.clip ?? null)
+                  || !dynamicValuesClose(ev.clipInset ?? null, refEv.clipInset ?? null)
+                  || Math.abs((ev.clipRadius ?? 0) - (refEv.clipRadius ?? 0)) > 0.1
+                ) {
+                  clipMatches = false;
+                  break;
+                }
+                evaluated.push({ mat: ev.transform ?? mat4Identity(), op });
+              }
+              if (clipMatches) {
+                if (allZeroOp) {
+                  stationary = true;
+                } else {
+                  const childSup = nodeSupport(node.input, hostInstant);
+                  const testSup = childSup.width > 0 && childSup.height > 0
+                    ? childSup
+                    : { x: 0, y: 0, width: state.canvas.width, height: state.canvas.height };
+                  stationary = shutterChainIsStationary(testSup, evaluated) && visit(node.input);
+                }
+              }
+              break;
+            }
+            case "space-3d": {
+              const evaluations: (Space3dEvaluation | null)[] = [];
+              for (let i = 0; i < schedule.length; i += 1) {
+                evaluations.push(evalDynamic(id, node, schedule[i]!.instant) as Space3dEvaluation | null);
+              }
+              stationary = space3dShutterIsStationary(node, evaluations, density)
+                && compositorChildIds(node).every(visit);
+              break;
+            }
+            case "shader":
+              // Non-static shaders may read `b.u_time` in WGSL; fold only self-invariant/feedback shaders.
+              stationary = (node.contract.temporal === "static" || node.feedback !== undefined)
+                && compositorChildIds(node).every(visit);
+              break;
+            case "rgb-transfer": {
+              let selfStationary = node.contract.temporal === "static";
+              if (!selfStationary) {
+                const refEv = evalDynamic(id, node, hostInstant);
+                if (refEv !== null) {
+                  selfStationary = true;
+                  for (let i = 0; i < schedule.length; i += 1) {
+                    if (!dynamicValuesClose(evalDynamic(id, node, schedule[i]!.instant), refEv)) {
+                      selfStationary = false;
+                      break;
+                    }
+                  }
+                }
+              }
+              stationary = selfStationary && compositorChildIds(node).every(visit);
+              break;
+            }
+            case "blur":
+            case "border":
+            case "shadow":
+            case "alpha-mix":
+            case "path-mask": {
+              let selfStationary = node.contract.temporal === "static";
+              if (!selfStationary) {
+                const animKeys = node.animatedParams ? Object.keys(node.animatedParams) : [];
+                if (animKeys.length > 0) {
+                  selfStationary = true;
+                  for (let k = 0; k < animKeys.length && selfStationary; k += 1) {
+                    const paramName = animKeys[k]!;
+                    const refVal = evalAnimatedParamOn(host.timeEval, node, paramName, hostInstant, undefined);
+                    for (let i = 0; i < schedule.length; i += 1) {
+                      const val = evalAnimatedParamOn(host.timeEval, node, paramName, schedule[i]!.instant, undefined);
+                      if (!dynamicValuesClose(val, refVal)) {
+                        selfStationary = false;
+                        break;
+                      }
+                    }
+                  }
+                }
+              }
+              stationary = selfStationary && compositorChildIds(node).every(visit);
+              break;
+            }
+            case "dissolve": {
+              let selfStationary = node.contract.temporal === "static";
+              if (!selfStationary) {
+                if (node.progressParam) {
+                  const refVal = evalAnimatedParamOn<number>(host.timeEval, node, node.progressParam, hostInstant, node.progress ?? 1);
+                  selfStationary = true;
+                  for (let i = 0; i < schedule.length; i += 1) {
+                    const val = evalAnimatedParamOn<number>(host.timeEval, node, node.progressParam, schedule[i]!.instant, node.progress ?? 1);
+                    if (!dynamicValuesClose(val, refVal)) {
+                      selfStationary = false;
+                      break;
+                    }
+                  }
+                } else if (typeof node.progress === "number") {
+                  selfStationary = true;
+                } else {
+                  const ctrlName = node.progressControl ?? "progress";
+                  const refRat = host.timeEval.readControlTimeRat(node.controls, ctrlName, hostInstant);
+                  selfStationary = true;
+                  for (let i = 0; i < schedule.length; i += 1) {
+                    const rat = host.timeEval.readControlTimeRat(node.controls, ctrlName, schedule[i]!.instant);
+                    if (rat.numerator * refRat.denominator !== refRat.numerator * rat.denominator) {
+                      selfStationary = false;
+                      break;
+                    }
+                  }
+                }
+              }
+              stationary = selfStationary && compositorChildIds(node).every(visit);
+              break;
+            }
+            case "color-space-convert":
+              stationary = node.contract.temporal === "static" && compositorChildIds(node).every(visit);
+              break;
+            case "temporal":
+              stationary = node.semantics === "shutter" && visit(node.input);
+              break;
+            case "image":
+              stationary = true;
+              break;
+            case "video":
+            case "canvas-leaf":
+              stationary = false;
+              break;
+          }
+        } finally {
+          visiting.delete(id);
+        }
+        memo.set(id, stationary);
+        return stationary;
+      };
+
+      return visit(rootId);
     }
 
     function isDirectSurfaceTemporalInput(inputId: string): boolean {
@@ -1169,7 +1356,7 @@ export function createFrameRenderer(
       quantizeRegion,
       getSubtreeOverrideSig,
       collectSubtreeMediaTokens,
-      tryCheckSpace3dShutterStationary,
+      isShutterSubtreeStationary,
       tryAnalyzeShutterTransformChain,
       evalShutterTransformSample,
       shutterChainIsStationary,
@@ -1491,30 +1678,10 @@ export function createFrameRenderer(
         }
         if (node.mode !== "max") {
           const hostInstant = inst;
-          const hostDf = activeDiscreteFrame(hostInstant);
-          if (tryCheckSpace3dShutterStationary(node.input, schedule, hostInstant, density)) {
+          if (isShutterSubtreeStationary(node.input, schedule, hostInstant, density)) {
             gpu.stats.temporalShutterBypassed += 1;
             await renderIntoTarget(node.input, target, targetRegion, targetW, targetH, worldMatrix, opacity, clipRect, clipRadius, density, hostInstant, bypassShared);
             return;
-          }
-          const analyzed = tryAnalyzeShutterTransformChain(node.input, hostDf);
-          if (analyzed) {
-            const evaluated: { readonly mat: Mat4; readonly op: number }[] = [];
-            let chainOk = true;
-            for (let i = 0; i < schedule.length; i++) {
-              const ev = evalShutterTransformSample(analyzed.chain, schedule[i]!.instant);
-              if (!ev) { chainOk = false; break; }
-              evaluated.push({ mat: ev.mat, op: ev.op });
-            }
-            if (chainOk) {
-              const baseSup = nodeSupport(analyzed.baseId, hostInstant);
-              if (baseSup.width <= 0 || baseSup.height <= 0) return;
-              if (shutterChainIsStationary(baseSup, evaluated)) {
-                gpu.stats.temporalShutterBypassed += 1;
-                await renderIntoTarget(node.input, target, targetRegion, targetW, targetH, worldMatrix, opacity, clipRect, clipRadius, density, hostInstant, bypassShared);
-                return;
-              }
-            }
           }
         }
       }

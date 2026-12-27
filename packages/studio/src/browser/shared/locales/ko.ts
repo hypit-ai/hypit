@@ -128,6 +128,16 @@ const ko: StudioMessages = {
   "settings.concurrency.description": "동시에 실행할 최대 생성 작업 수입니다. 속도 제한 시 자동으로 대기 후 재시도합니다.",
   "settings.concurrency.decrease": "생성 동시 실행 수 줄이기",
   "settings.concurrency.increase": "생성 동시 실행 수 늘리기",
+  "settings.diagnostics.title": "그래픽 및 렌더 진단",
+  "settings.diagnostics.description": "감지된 WebGPU 하드웨어 상태를 확인하고 프로젝트 미디어 정보가 포함되지 않은 렌더 진단을 복사합니다.",
+  "settings.diagnostics.hardwareGpu": "하드웨어 GPU",
+  "settings.diagnostics.softwareGpu": "소프트웨어 폴백",
+  "settings.diagnostics.gpuUnavailable": "WebGPU 사용 불가",
+  "settings.diagnostics.softwareFallbackHint": "하드웨어 GPU 가속이 비활성 상태입니다. 브라우저 하드웨어 가속을 켜고 GPU 드라이버를 업데이트하거나 외장 GPU를 지정하세요.",
+  "settings.diagnostics.gpuUnavailableHint": "WebGPU 어댑터를 감지하지 못했습니다. 브라우저 하드웨어 가속 설정을 확인하거나 WebGPU 지원 브라우저를 사용하세요.",
+  "settings.diagnostics.copyButton": "렌더 진단 복사",
+  "settings.diagnostics.copied": "복사됨",
+  "settings.diagnostics.copyFailed": "복사 실패",
 };
 
 export default ko;

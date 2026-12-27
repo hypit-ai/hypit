@@ -22,6 +22,7 @@ import { runRawRgbaExportChunk } from "./render.js";
 import { RefCountedSingleFlight } from "./single-flight.js";
 import {
   activeBackendSupportsRawRgba,
+  NO_RENDER_CLIENT_CONNECTED_CODE,
   type PictureFrameCaptureWorker,
   type LocalPictureRenderOptions,
   type PictureWorkerBackend,
@@ -81,6 +82,15 @@ function isAbortError(error: unknown): boolean {
   return error instanceof DOMException
     ? error.name === "AbortError"
     : error instanceof Error && error.name === "AbortError";
+}
+
+function isTransientDisconnectError(error: unknown): boolean {
+  if (error === null || typeof error !== "object") return false;
+  const code = (error as { readonly code?: unknown }).code;
+  if (code === NO_RENDER_CLIENT_CONNECTED_CODE || code === "GPU_DEVICE_LOST") return true;
+  const message = (error as { readonly message?: unknown }).message;
+  if (typeof message !== "string") return false;
+  return /remote render client disconnected|remote render worker (?:closed|is closed)|render worker bridge disconnected/iu.test(message);
 }
 
 export type LocalRenderSegmentStoreOptions = LocalPictureRenderOptions & {
@@ -160,6 +170,9 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       this.#pruneDisconnectedOpfsEntries();
       for (const listener of this.#topologyListeners) {
         try { listener(); } catch { /* ignore */ }
+      }
+      if (this.#canRunBackground() && this.#queued.size > 0) {
+        this.#pump();
       }
     });
     this.#unsubscribeQuotaEvict = this.#diskCacheQuota.onEvict((event) => {
@@ -866,7 +879,9 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
             this.#emitJobStatus(entry.job, "queued", undefined, entry.publishedSignatures);
           } else {
             this.#settleError(entry, error);
-            if (isAbortError(error) || entry.controller.signal.aborted) {
+            if (isAbortError(error) || entry.controller.signal.aborted || isTransientDisconnectError(error)) {
+              // Preemption, cancellation, tab disconnect, or transient GPU recovery:
+              // return segment to `dirty` rather than latching a permanent `failed` error bar.
               this.#emitJobStatus(entry.job, "dirty", undefined, entry.publishedSignatures);
             } else {
               this.#emitJobStatus(

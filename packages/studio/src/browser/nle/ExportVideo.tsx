@@ -11,7 +11,7 @@ import type { NleStudioActionObservation, NleStudioDeliveryActionObservation, Nl
 import { useNleClient } from "./api.js";
 import { revealProjectPath } from "../api.js";
 import {
-  acquireBackgroundPrerenderPause,
+  acquireLocalExportGpuLease,
   getActiveStudioRenderClientId,
 } from "../render-worker-host.js";
 import {
@@ -265,6 +265,10 @@ export function ExportVideo({
     }
   }, [action?.state, submittedRevision, session.status.revision]);
 
+  useEffect(() => () => {
+    localDownloadAbortRef.current?.abort(new DOMException("Export closed.", "AbortError"));
+  }, []);
+
   const delivery = session.delivery;
   if (delivery.state !== "available") return null;
 
@@ -507,13 +511,13 @@ export function ExportVideo({
 
     const controller = new AbortController();
     localDownloadAbortRef.current = controller;
-    const releaseBackgroundPause = acquireBackgroundPrerenderPause();
     setLocalDownloadBusy(true);
     setLocalDownloadCancelling(false);
     setLocalDownloadDone(undefined);
     setLocalDownloadProgress({ phase: "prepare", completedFrames: 0, totalFrames: 0 });
     setAction(undefined);
     setFailure("");
+    const releaseGpuLease = await acquireLocalExportGpuLease("Local browser video export.");
     let sessionId: string | undefined;
     try {
       const profile: PictureVideoDeliveryProfile = {
@@ -544,11 +548,11 @@ export function ExportVideo({
       });
       setLocalDownloadDone({ filename: fileHandle?.name || filename, bytes: result.bytesWritten });
     } catch (error) {
-      if (!(error instanceof DOMException && error.name === "AbortError")) {
+      if (!(controller.signal.aborted && error instanceof DOMException && error.name === "AbortError")) {
         setFailure(error instanceof Error ? error.message : String(error));
       }
     } finally {
-      releaseBackgroundPause();
+      releaseGpuLease();
       if (sessionId !== undefined) void client.releaseClientDownload(sessionId);
       localDownloadAbortRef.current = null;
       setLocalDownloadBusy(false);

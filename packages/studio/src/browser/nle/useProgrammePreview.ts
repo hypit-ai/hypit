@@ -14,7 +14,11 @@ import type {
   ParentToProgrammeMessage,
   ProgrammeToParentMessage,
 } from "@hypit/nle/session/protocol";
-import { acquireBackgroundPrerenderPause } from "../render-worker-host.js";
+import {
+  acquireBackgroundPrerenderPause,
+  getGpuHibernationState,
+  subscribeGpuHibernationState,
+} from "../render-worker-host.js";
 import { notifyGpuContextRestored } from "../shared/gpu-context-recovery.js";
 import { useNleClient } from "./api.js";
 import { nleT } from "./i18n.js";
@@ -29,7 +33,47 @@ function clampPreviewTarget(raw: number, playbackEnd: number): number {
 export type ProgrammeDeviceStatus = {
   readonly state: "recovering" | "failed";
   readonly message: string;
+  readonly guidance?: string;
+  readonly failureKind?: "secure-context" | "adapter-unavailable" | "device-lost" | "unknown";
 };
+
+function localizedDeviceFailureCopy(data: {
+  readonly state: "recovering" | "failed";
+  readonly failureKind?: "secure-context" | "adapter-unavailable" | "device-lost" | "unknown";
+  readonly message?: string;
+}): { readonly message: string; readonly guidance?: string } {
+  if (data.state === "recovering") {
+    return {
+      message: typeof data.message === "string" && data.message.length > 0
+        ? data.message
+        : nleT("error.previewRecovering"),
+    };
+  }
+  switch (data.failureKind) {
+    case "secure-context":
+      return {
+        message: nleT("error.previewSecureContext"),
+        guidance: nleT("error.previewSecureContextGuide"),
+      };
+    case "adapter-unavailable":
+      return {
+        message: nleT("error.previewAdapterUnavailable"),
+        guidance: nleT("error.previewAdapterUnavailableGuide"),
+      };
+    case "device-lost":
+      return {
+        message: nleT("error.previewDeviceLost"),
+        guidance: nleT("error.previewDeviceLostGuide"),
+      };
+    default:
+      return {
+        message: typeof data.message === "string" && data.message.length > 0
+          ? data.message
+          : nleT("error.previewInterrupted"),
+        guidance: nleT("error.previewDeviceLostGuide"),
+      };
+  }
+}
 
 type Mounted = {
   readonly host: ProgrammeWorkerHost;
@@ -73,8 +117,15 @@ export function useProgrammePreview(
   const [error, setError] = useState<{ generation: string; frame: number; message: string }>();
   const errorRef = useRef<{ generation: string; frame: number; message: string }>(undefined);
   errorRef.current = error;
-  const [deviceStatus, setDeviceStatus] = useState<{ generation: string; state: "recovering" | "failed"; message: string }>();
+  const [deviceStatus, setDeviceStatus] = useState<{
+    generation: string;
+    state: "recovering" | "failed";
+    message: string;
+    guidance?: string;
+    failureKind?: "secure-context" | "adapter-unavailable" | "device-lost" | "unknown";
+  }>();
   const [gpuBusyGeneration, setGpuBusyGeneration] = useState<string>();
+  const [hibernated, setHibernated] = useState<boolean>(() => getGpuHibernationState().hibernated);
   const mounted = useRef<Mounted>(undefined);
   const sequence = useRef(0);
   const interaction = useRef<{
@@ -354,10 +405,18 @@ export function useProgrammePreview(
               waiters.current.clear();
               run.stop();
             }
-            const message = typeof data.message === "string" && data.message.length > 0
-              ? data.message
-              : (data.state === "recovering" ? nleT("error.previewRecovering") : nleT("error.previewInterrupted"));
-            setDeviceStatus({ generation: data.generation, state: data.state, message });
+            const copy = localizedDeviceFailureCopy({
+              state: data.state,
+              ...(data.failureKind === undefined ? {} : { failureKind: data.failureKind }),
+              ...(data.message === undefined ? {} : { message: data.message }),
+            });
+            setDeviceStatus({
+              generation: data.generation,
+              state: data.state,
+              message: copy.message,
+              ...(copy.guidance === undefined ? {} : { guidance: copy.guidance }),
+              ...(data.failureKind === undefined ? {} : { failureKind: data.failureKind }),
+            });
           }
           return;
         }
@@ -686,17 +745,36 @@ export function useProgrammePreview(
   const workerUrl = client.resolveUrl("api/programme-runtime/picture-worker.js");
 
   const activeDeviceStatus: ProgrammeDeviceStatus | undefined = deviceStatus !== undefined && deviceStatus.generation === generation
-    ? { state: deviceStatus.state, message: deviceStatus.message }
+    ? {
+        state: deviceStatus.state,
+        message: deviceStatus.message,
+        ...(deviceStatus.guidance === undefined ? {} : { guidance: deviceStatus.guidance }),
+        ...(deviceStatus.failureKind === undefined ? {} : { failureKind: deviceStatus.failureKind }),
+      }
     : undefined;
   const activeError = error?.generation === generation && error?.frame === target ? error : undefined;
   const failure = activeError?.message;
   const failureFrame = activeError?.frame;
   const waiting = seeking
     && !scrubbing
+    && !hibernated
     && generation !== undefined
     && !ready
     && activeDeviceStatus === undefined
     && failure === undefined;
+  useEffect(() => {
+    const sync = (state: { readonly hibernated: boolean }) => {
+      setHibernated(state.hibernated);
+      if (state.hibernated && running.current !== undefined) {
+        const run = running.current;
+        running.current = undefined;
+        run.stop();
+        callbacks.current.onEnd();
+      }
+    };
+    sync(getGpuHibernationState());
+    return subscribeGpuHibernationState(sync);
+  }, []);
   useEffect(() => {
     if (!waiting || generation === undefined) return;
     const timer = window.setTimeout(() => setError({ generation, frame: target, message: nleT("error.previewPrepTimeout") }), 15_000);
@@ -725,7 +803,7 @@ export function useProgrammePreview(
   const clearSegmentCache = useCallback(() => client.clearPreviewCache(), [client]);
 
   return {
-    visible, loaded, receiveMessage, workerUrl, unlockAudio, failure, failureFrame, deviceStatus: activeDeviceStatus, recoverPreview, sourceExtent,
+    visible, loaded, receiveMessage, workerUrl, unlockAudio, failure, failureFrame, deviceStatus: activeDeviceStatus, hibernated, recoverPreview, sourceExtent,
     previewPlacements, previewOpacity, previewNodeOverrides,
     clearSegmentCache,
     mountRevision,

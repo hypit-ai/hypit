@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { MotionConfig } from "motion/react";
 import { LoaderCircle } from "lucide-react";
+import type { SurfaceFocusTarget } from "@hypit/application/bridge";
 import type { ApplicationAccountProjection } from "../api.js";
 import { CanvasAppContext } from "./appContext.js";
 import { CanvasBoard } from "./board.js";
@@ -21,6 +22,10 @@ export type CanvasWorkspaceProps = {
   readonly manageDocumentTitle?: boolean;
   /** Whether this keep-alive workspace pane is currently active/visible. */
   readonly active?: boolean;
+  /** Whether the browser tab / embedded surface currently holds window focus. */
+  readonly windowFocused?: boolean;
+  /** Optional navigation focus target from `shell.navigate`. */
+  readonly pendingFocus?: { readonly token: number; readonly focus: SurfaceFocusTarget };
   /** Current system Hypit Account projection from ApplicationHost. */
   readonly account?: ApplicationAccountProjection;
   /** Trigger system Hypit Account sign-in directly from Canvas generation controls. */
@@ -33,6 +38,8 @@ export function CanvasWorkspace({
   locale: localeProp,
   manageDocumentTitle = false,
   active = true,
+  windowFocused = true,
+  pendingFocus,
   account,
   onSignIn,
 }: CanvasWorkspaceProps) {
@@ -89,6 +96,8 @@ export function CanvasWorkspace({
                 catalog={catalog}
                 busy={busy}
                 active={active}
+                windowFocused={windowFocused}
+                {...(pendingFocus === undefined ? {} : { pendingFocus })}
               />
             ) : !notice.problem && (
               <div className="canvas-loading" role="status" aria-label={t("workspace.opening")}>

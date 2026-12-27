@@ -1,15 +1,13 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import { isCapabilityProtocolId, type CapabilityProtocolId } from "@hypit/execution/model";
 import { applySettingsPatch, DEFAULT_EXECUTION_CONCURRENCY, InvalidDefaultModel } from "./settings.js";
 import {
   createProjectManifest,
-  defaultProjectWorkspaceMode,
   HypitError,
   parseLocalePreference,
   type ProjectHost,
   type ProjectManifest,
-  type ProjectWorkspaceMode,
 } from "@hypit/project";
 import {
   ApplicationExecutionDirectory,
@@ -19,41 +17,45 @@ import type { InvocationObservation } from "@hypit/execution";
 import { ApplicationJobTracker, createApplicationJobTracker, type ApplicationJobHandle, type BeginApplicationJobInput } from "./jobs.js";
 import type { ApplicationPacksService } from "./packs.js";
 import type { ApplicationHardwareProfile, ApplicationMediaRuntime } from "./runtime.js";
-import type {
-  AgentHandoffEntry,
-  AgentHandoffInput,
-  AgentHandoffStatus,
-  AgentModelCatalog,
-  AgentModelOption,
-  AgentModelPreferences,
-  ApplicationAccountAvatar,
-  ApplicationAccountController,
-  ApplicationAccountPendingLogin,
-  ApplicationAccountProjection,
-  ApplicationCapabilities,
-  ApplicationEvent,
-  ApplicationEventListener,
-  ApplicationExecutionDefaults,
-  ApplicationProductProvider,
-  ApplicationProductSession,
-  ApplicationProductSessionHandle,
-  ApplicationProductSessionLease,
-  ApplicationProjectId,
-  ApplicationProjectLease,
-  ApplicationProjectLeaseHandle,
-  ApplicationProjectProvider,
-  ApplicationProjection,
-  ApplicationSettings,
-  ApplicationSettingsPatch,
-  ApplicationStateStore,
-  CreateApplicationProjectInput,
-  EffectiveDefaultModel,
-  IdentifiedApplicationProject,
-  ListedApplicationProject,
-  PersistedApplicationProject,
-  RegisteredApplicationProject,
-  SurfaceContextObservation,
-  SurfaceDescriptor,
+import { isSemanticRoute, parseSurfaceFocusTarget, type SurfaceFocusTarget } from "./bridge/index.js";
+import {
+  defaultWorkspaceMode,
+  type AgentModelCatalog,
+  type AgentModelOption,
+  type AgentModelPreferences,
+  type ApplicationAccountAvatar,
+  type ApplicationAccountController,
+  type ApplicationAccountPendingLogin,
+  type ApplicationAccountProjection,
+  type ApplicationCapabilities,
+  type ApplicationCapabilitiesInput,
+  type ApplicationEvent,
+  type ApplicationEventListener,
+  type ApplicationExecutionDefaults,
+  type ApplicationProductProvider,
+  type ApplicationProductSession,
+  type ApplicationProductSessionHandle,
+  type ApplicationProductSessionLease,
+  type ApplicationProjectId,
+  type ApplicationProjectLease,
+  type ApplicationProjectLeaseHandle,
+  type ApplicationProjectProvider,
+  type ApplicationProjection,
+  type ApplicationSettings,
+  type ApplicationSettingsPatch,
+  type ApplicationStateStore,
+  type ApplicationWorkspaceMode,
+  type CreateApplicationProjectInput,
+  type EffectiveDefaultModel,
+  type IdentifiedApplicationProject,
+  type ListedApplicationProject,
+  type OpenNavigationInput,
+  type OpenNavigationResult,
+  type PersistedApplicationProject,
+  type RegisteredApplicationProject,
+  type SurfaceContextObservation,
+  type SurfaceDescriptor,
+  type SurfaceStateReport,
 } from "./types.js";
 
 type ProjectEntry = {
@@ -77,19 +79,22 @@ type SessionEntry = {
   readonly surface?: SurfaceDescriptor;
   readonly semanticKey?: string;
   readonly browser?: { connections: number; timer?: ReturnType<typeof setTimeout> };
-  focused: boolean;
   updatedAt: string;
   closing?: Promise<void>;
 };
 
-const browserReconnectMs = 60_000;
-const maxHandoffEntries = 200;
+type SurfaceEntry = {
+  readonly surfaceId: string;
+  connectionId: string;
+  route: string;
+  projectId?: ApplicationProjectId;
+  mode?: ApplicationWorkspaceMode;
+  focused: boolean;
+  focus?: SurfaceFocusTarget;
+  updatedAt: string;
+};
 
-export class ApplicationHandoffError extends HypitError {
-  constructor(message: string, readonly kind: "not-found" | "conflict") {
-    super(kind, `handoff-${kind}`, message);
-  }
-}
+const browserReconnectMs = 60_000;
 
 export const defaultApplicationPort = 41730;
 
@@ -98,6 +103,8 @@ export type ApplicationProjectCoverHooks = {
   readonly onProjectOpened?: (projectId: ApplicationProjectId, host: ProjectHost) => void | (() => void);
   /** Immediately cancel and drain pending/in-flight cover generation before unregistering or trashing a project. */
   readonly cancelProject?: (projectId: ApplicationProjectId, root: string) => Promise<void> | void;
+  /** Number of currently in-flight cover renders (reported in Host health activeWork). */
+  readonly activeCount?: () => number;
   /** Abort and drain all cover generation work when ApplicationHost closes. */
   readonly close?: () => Promise<void> | void;
 };
@@ -118,7 +125,7 @@ export type OpenApplicationHostOptions = {
   /** Fallback local model catalog (active options + official defaults) when no Execution Environment is connected. */
   readonly agentModelCatalog?: () => Promise<AgentModelCatalog>;
   readonly account?: ApplicationAccountController;
-  readonly capabilities?: ApplicationCapabilities;
+  readonly capabilities?: ApplicationCapabilitiesInput;
   /** Optional lazy initializer invoked before launching a Product Session over a canonical document. */
   readonly ensureDocument?: (project: ProjectHost, product: string, document: string) => Promise<void>;
   /** Optional internal project cover producer hooks wired by the host composition root. */
@@ -135,8 +142,6 @@ export function productRouteSegment(provider: Pick<ApplicationProductProvider, "
   if (provider.routeSegment !== undefined && /^[a-z][a-z0-9-]{0,63}$/u.test(provider.routeSegment)) {
     return provider.routeSegment;
   }
-  if (provider.product === "hypit.nle-studio") return "nle";
-  if (provider.product === "hypit.canvas-studio") return "canvas";
   const tail = provider.product.split(".").at(-1) ?? provider.product;
   return tail.replace(/-studio$/u, "");
 }
@@ -187,11 +192,11 @@ function createMemoryStateStore(): ApplicationStateStore {
   const projects = new Map<string, PersistedApplicationProject>();
   const names = new Map<string, string>();
   const byRoot = new Map<string, string>();
-  const listed = (entry: PersistedApplicationProject): ListedApplicationProject => {
-    const base = currentSettings.defaultProjectsDir.trim().replace(/\/+$/u, "");
-    const managed = base.length > 0 && entry.root.startsWith(`${base}/`);
-    return { ...entry, name: names.get(entry.id) ?? basename(entry.root), exists: true, managed };
-  };
+  const listed = (entry: PersistedApplicationProject): ListedApplicationProject => ({
+    ...entry,
+    name: names.get(entry.id) ?? basename(entry.root),
+    exists: true,
+  });
 
   function allocateId(name: string, root: string): string {
     const base = slugifyId(name, root);
@@ -261,14 +266,14 @@ function extractDocumentInput(input: unknown): string | undefined {
   return typeof doc === "string" && doc.trim().length > 0 ? doc.trim() : undefined;
 }
 
-export function workspaceRoute(projectId: ApplicationProjectId, mode?: ProjectWorkspaceMode): string {
+export function workspaceRoute(projectId: ApplicationProjectId, mode?: ApplicationWorkspaceMode): string {
   const base = `/projects/${encodeURIComponent(projectId)}`;
-  return mode === undefined ? base : `${base}/${mode}`;
+  return mode === undefined ? base : `${base}/${encodeURIComponent(mode)}`;
 }
 
 export function workspaceSurfaceDescriptor(
   projectId: ApplicationProjectId,
-  mode: ProjectWorkspaceMode = defaultProjectWorkspaceMode,
+  mode: ApplicationWorkspaceMode = defaultWorkspaceMode,
   product?: string,
   document?: string,
 ): SurfaceDescriptor {
@@ -306,6 +311,7 @@ function semanticSessionKey(
 
 function createSignedOutAccountController(): ApplicationAccountController {
   const projection: ApplicationAccountProjection = {
+    mode: "oauth",
     status: "signed-out",
     origin: "https://hypit.ai",
   };
@@ -344,17 +350,19 @@ export class ApplicationHost {
   readonly #productsBySegment = new Map<string, ApplicationProductProvider>();
   readonly #projects = new Map<string, ProjectEntry>();
   readonly #projectsById = new Map<ApplicationProjectId, ProjectEntry>();
+  readonly #ephemeralProjects = new Map<ApplicationProjectId, string>();
+  readonly #ephemeralByRoot = new Map<string, ApplicationProjectId>();
   readonly #projectLeases = new Map<ApplicationProjectLeaseHandle, ProjectEntry>();
   readonly #openingProjects = new Map<string, Promise<ProjectEntry>>();
   readonly #closingProjects = new Map<string, Promise<void>>();
   readonly #sessions = new Map<ApplicationProductSessionHandle, SessionEntry>();
+  readonly #surfaces = new Map<string, SurfaceEntry>();
   readonly #semanticSessions = new Map<string, ApplicationProductSessionHandle>();
   readonly #attachingSessions = new Map<string, Promise<ApplicationProductSessionLease>>();
   readonly #closingSessions = new Map<ApplicationProductSessionHandle, Promise<void>>();
   readonly #backgroundTaskIds = new Set<string>();
   readonly #backgroundTasks = new Set<Promise<void>>();
   readonly #backgroundAbort = new AbortController();
-  readonly #handoffs = new Map<string, AgentHandoffEntry>();
   readonly #invocationJobs = new Map<string, ApplicationJobHandle>();
   readonly #listeners = new Set<ApplicationEventListener>();
   readonly #unsubscribeExecution: () => void;
@@ -372,7 +380,12 @@ export class ApplicationHost {
     this.#agentModelOptions = options.agentModelOptions;
     this.#agentModelCatalog = options.agentModelCatalog;
     this.#account = options.account ?? createSignedOutAccountController();
-    this.#capabilities = options.capabilities ?? { deployment: "local", localFilesystem: true };
+    const rawCapabilities = options.capabilities ?? { deployment: "local", localFilesystem: true };
+    this.#capabilities = {
+      deployment: rawCapabilities.deployment,
+      localFilesystem: rawCapabilities.localFilesystem,
+      managedHost: rawCapabilities.managedHost ?? rawCapabilities.deployment === "remote",
+    };
     this.#ensureDocument = options.ensureDocument;
     this.#covers = options.covers;
     this.execution = options.execution ?? openApplicationExecutionDirectory();
@@ -470,32 +483,30 @@ export class ApplicationHost {
     }
   }
 
+  capabilities(): ApplicationCapabilities {
+    return this.#capabilities;
+  }
+
   settings(): ApplicationSettings {
     return this.#state.settings();
   }
 
-  /** Active runtime work summary used by graceful handover and idle-exit checks. */
+  /** Active runtime work summary used by health probes, graceful handover, and idle-exit checks. */
   activeWorkSummary(): {
     readonly projects: number;
     readonly projectLeases: number;
     readonly sessions: number;
-    readonly retainedSessions: number;
+    readonly surfaces: number;
     readonly jobs: number;
+    readonly activeCovers: number;
   } {
-    let retainedSessions = 0;
-    for (const entry of this.#sessions.values()) {
-      try {
-        if (entry.session.retainWhenDisconnected?.() === true) retainedSessions += 1;
-      } catch {
-        retainedSessions += 1;
-      }
-    }
     return {
       projects: this.#projects.size,
       projectLeases: this.#projectLeases.size,
       sessions: this.#sessions.size,
-      retainedSessions,
+      surfaces: this.#surfaces.size,
       jobs: this.jobs.count(),
+      activeCovers: this.#covers?.activeCount?.() ?? 0,
     };
   }
 
@@ -606,7 +617,31 @@ export class ApplicationHost {
   }
 
   resolveProjectRoot(id: ApplicationProjectId): string | undefined {
-    return this.#state.projectById(id)?.root;
+    return this.#state.projectById(id)?.root ?? this.#ephemeralProjects.get(id);
+  }
+
+  #resolveOrAllocateProjectId(root: string): ApplicationProjectId {
+    const bookmarked = this.#state.projectByRoot(root);
+    if (bookmarked !== undefined) return bookmarked.id;
+    const existing = this.#ephemeralByRoot.get(root);
+    if (existing !== undefined) return existing;
+    const digest = createHash("sha256").update(root).digest("hex").slice(0, 12);
+    const id = `dir-${digest}`;
+    this.#ephemeralProjects.set(id, root);
+    this.#ephemeralByRoot.set(root, id);
+    return id;
+  }
+
+  #promoteEphemeralAlias(root: string, bookmarkedId: ApplicationProjectId): void {
+    const ephemeralId = this.#ephemeralByRoot.get(root);
+    if (ephemeralId !== undefined && ephemeralId !== bookmarkedId) {
+      this.#ephemeralByRoot.delete(root);
+      this.#ephemeralProjects.delete(ephemeralId);
+    }
+    const live = this.#projects.get(root);
+    if (live !== undefined) {
+      this.#projectsById.set(bookmarkedId, live);
+    }
   }
 
   #toRegisteredSummary(entry: ListedApplicationProject): RegisteredApplicationProject {
@@ -634,6 +669,7 @@ export class ApplicationHost {
       name: identified.boundary.manifest.name,
       lastOpenedAt: new Date().toISOString(),
     });
+    this.#promoteEphemeralAlias(identified.boundary.root, record.id);
     this.#emit({ kind: "projects.changed", project: record.id, invalidated: ["application"] });
     return this.#toRegisteredSummary(record);
   }
@@ -674,6 +710,7 @@ export class ApplicationHost {
       name: identified.boundary.manifest.name,
       lastOpenedAt: new Date().toISOString(),
     });
+    this.#promoteEphemeralAlias(identified.boundary.root, record.id);
     this.#emit({ kind: "projects.changed", project: record.id, invalidated: ["application"] });
     return this.#toRegisteredSummary(record);
   }
@@ -692,6 +729,7 @@ export class ApplicationHost {
       name: identified.boundary.manifest.name,
       lastOpenedAt: new Date().toISOString(),
     });
+    this.#promoteEphemeralAlias(identified.boundary.root, record.id);
     this.#emit({ kind: "projects.changed", project: record.id, invalidated: ["application"] });
     return this.#toRegisteredSummary(record);
   }
@@ -716,11 +754,14 @@ export class ApplicationHost {
       const updated = await lease.host.updateManifest(() => createProjectManifest({
         name: trimmed,
       }));
-      await this.#state.upsertProject({
-        root: lease.host.boundary.root,
-        name: updated.name,
-      });
-      this.#emit({ kind: "projects.changed", project: id, invalidated: ["application"] });
+      const bookmarked = this.#state.projectById(id) ?? this.#state.projectByRoot(lease.host.boundary.root);
+      if (bookmarked !== undefined) {
+        await this.#state.upsertProject({
+          root: lease.host.boundary.root,
+          name: updated.name,
+        });
+        this.#emit({ kind: "projects.changed", project: bookmarked.id, invalidated: ["application"] });
+      }
       return updated;
     } finally {
       await lease.close().catch(() => undefined);
@@ -743,9 +784,6 @@ export class ApplicationHost {
       if (session.browser === undefined || session.browser.connections > 0) {
         throw new HypitError("conflict", "project-busy", "Close open tabs or sessions for this project before removing it.");
       }
-      if (session.session.retainWhenDisconnected?.() === true) {
-        throw new HypitError("conflict", "project-busy", "Resolve unsaved changes or running work on this project before removing it.");
-      }
       idleHandles.push(handle);
     }
     if (idleHandles.length > 0) {
@@ -760,14 +798,16 @@ export class ApplicationHost {
   async unregisterProject(id: ApplicationProjectId): Promise<void> {
     this.#assertOpen();
     const existing = this.#state.projectById(id);
-    if (existing !== undefined && existing.managed && existing.exists) {
-      throw new HypitError("invalid-request", "managed-project-unregister", "Projects inside the default projects directory must be moved to Trash rather than only removed from the list.");
-    }
-    if (existing !== undefined) {
-      await Promise.resolve(this.#covers?.cancelProject?.(id, existing.root)).catch(() => undefined);
+    const root = existing?.root ?? this.#ephemeralProjects.get(id);
+    if (root !== undefined) {
+      await Promise.resolve(this.#covers?.cancelProject?.(id, root)).catch(() => undefined);
     }
     await this.#releaseIdleProjectForRemoval(id);
     await this.#state.removeProject(id);
+    if (root !== undefined) {
+      this.#ephemeralProjects.delete(id);
+      if (this.#ephemeralByRoot.get(root) === id) this.#ephemeralByRoot.delete(root);
+    }
     await this.runtime?.clearProjectCache(id).catch(() => undefined);
     this.#emit({ kind: "projects.changed", project: id, invalidated: ["application"] });
   }
@@ -775,21 +815,21 @@ export class ApplicationHost {
   async trashProject(id: ApplicationProjectId): Promise<void> {
     this.#assertOpen();
     const existing = this.#state.projectById(id);
-    if (existing === undefined) {
-      throw new HypitError("not-found", "project-not-found", `Project ${id} is not registered.`);
+    const root = existing?.root ?? this.#ephemeralProjects.get(id);
+    if (root === undefined) {
+      throw new HypitError("not-found", "project-not-found", `Project ${id} was not found.`);
     }
-    if (!existing.managed) {
-      throw new HypitError("invalid-request", "external-project-trash", "Only projects inside the default projects directory can be moved to Trash. Remove external projects from the list instead.");
-    }
-    if (existing.exists && this.#projectProvider.trash === undefined) {
+    if (!this.#capabilities.localFilesystem || this.#projectProvider.trash === undefined) {
       throw new HypitError("unavailable", "trash-unavailable", "Moving projects to Trash is unavailable on this ApplicationHost.");
     }
-    await Promise.resolve(this.#covers?.cancelProject?.(id, existing.root)).catch(() => undefined);
+    await Promise.resolve(this.#covers?.cancelProject?.(id, root)).catch(() => undefined);
     await this.#releaseIdleProjectForRemoval(id);
-    if (existing.exists) {
-      await this.#projectProvider.trash!({ root: existing.root });
+    if (existing === undefined || existing.exists) {
+      await this.#projectProvider.trash({ root });
     }
     await this.#state.removeProject(id);
+    this.#ephemeralProjects.delete(id);
+    if (this.#ephemeralByRoot.get(root) === id) this.#ephemeralByRoot.delete(root);
     await this.runtime?.clearProjectCache(id).catch(() => undefined);
     this.#emit({ kind: "projects.changed", project: id, invalidated: ["application"] });
   }
@@ -799,21 +839,12 @@ export class ApplicationHost {
     this.#assertOpen();
     const found = this.#projects.get(identified.key);
     if (found !== undefined) {
-      await this.#state.upsertProject({
-        root: identified.boundary.root,
-        name: identified.boundary.manifest.name,
-        lastOpenedAt: new Date().toISOString(),
-      }).catch(() => undefined);
       return found;
     }
     let opening = this.#openingProjects.get(identified.key);
     if (opening === undefined) {
       opening = (async () => {
-        const persisted = await this.#state.upsertProject({
-          root: identified.boundary.root,
-          name: identified.boundary.manifest.name,
-          lastOpenedAt: new Date().toISOString(),
-        });
+        const projectId = this.#resolveOrAllocateProjectId(identified.boundary.root);
         const clients = await this.execution.openProjectClients(identified.boundary);
         let host: ProjectHost;
         try {
@@ -831,23 +862,28 @@ export class ApplicationHost {
           throw new HypitError("unavailable", "host-closed", "ApplicationHost closed while opening a Project Boundary.");
         }
         const unsubscribe = host.subscribe((event) => {
-          if (event.kind === "feedback.changed") {
+          const currentId = this.#state.projectByRoot(identified.boundary.root)?.id ?? projectId;
+          if (event.kind === "document.saved") {
             this.#emit({
-              kind: "project.feedback.changed",
-              project: persisted.id,
+              kind: "project.document.changed",
+              project: currentId,
+              owner: event.owner,
+              path: event.path,
+              ...(event.revision === undefined ? {} : { revision: event.revision }),
+              savedAt: event.savedAt,
               invalidated: ["application"],
             });
           } else if (event.kind === "cover.changed") {
             this.#emit({
               kind: "project.cover.changed",
-              project: persisted.id,
+              project: currentId,
               invalidated: ["application"],
             });
           }
         });
-        const disposeCovers = this.#covers?.onProjectOpened?.(persisted.id, host);
+        const disposeCovers = this.#covers?.onProjectOpened?.(projectId, host);
         const entry: ProjectEntry = {
-          id: persisted.id,
+          id: projectId,
           key: identified.key,
           host,
           unsubscribe,
@@ -870,8 +906,8 @@ export class ApplicationHost {
       if (typeof id !== "string" || id.trim().length === 0) {
         throw new HypitError("invalid-request", "invalid-project-id", "Application Project id must be a non-empty string.");
       }
-      const root = this.#state.projectById(id)?.root;
-      if (root === undefined) throw new HypitError("not-found", "project-not-found", `Project ${id} is not registered.`);
+      const root = this.resolveProjectRoot(id);
+      if (root === undefined) throw new HypitError("not-found", "project-not-found", `Project ${id} was not found.`);
       return { root };
     }
     return input;
@@ -924,7 +960,17 @@ export class ApplicationHost {
   async #closeUnusedProject(entry: ProjectEntry): Promise<void> {
     if (entry.leases.size > 0 || entry.sessions.size > 0 || !this.#projects.has(entry.key)) return;
     this.#projects.delete(entry.key);
-    this.#projectsById.delete(entry.id);
+    for (const [id, mapped] of [...this.#projectsById.entries()]) {
+      if (mapped === entry) {
+        this.#projectsById.delete(id);
+        if (this.#ephemeralProjects.get(id) === entry.host.boundary.root) {
+          this.#ephemeralProjects.delete(id);
+          if (this.#ephemeralByRoot.get(entry.host.boundary.root) === id) {
+            this.#ephemeralByRoot.delete(entry.host.boundary.root);
+          }
+        }
+      }
+    }
     entry.unsubscribe();
     try { entry.disposeCovers?.(); } catch { /* Ignore cover disposer errors. */ }
     const closing = entry.host.close().finally(() => {
@@ -972,7 +1018,7 @@ export class ApplicationHost {
     const handle = `session_${randomUUID()}`;
     const surfaceId = normalizedSurfaceId ?? `surface_${randomUUID()}`;
     const segment = productRouteSegment(provider);
-    const mode: ProjectWorkspaceMode = segment === "canvas" ? "canvas" : defaultProjectWorkspaceMode;
+    const mode: ApplicationWorkspaceMode = provider.defaultMode ?? segment;
     const route = workspaceRoute(project.id, mode);
     const surface = workspaceSurfaceDescriptor(project.id, mode, segment, document);
     const semanticKey = input.browser && document !== undefined
@@ -990,12 +1036,8 @@ export class ApplicationHost {
       ...(surface === undefined ? {} : { surface }),
       ...(semanticKey === undefined ? {} : { semanticKey }),
       ...(input.browser ? { browser: { connections: 0 } } : {}),
-      focused: input.browser === true,
       updatedAt: now,
     };
-    if (entry.focused) {
-      for (const other of this.#sessions.values()) other.focused = false;
-    }
     this.#sessions.set(handle, entry);
     project.sessions.add(handle);
     if (semanticKey !== undefined && !this.#semanticSessions.has(semanticKey)) {
@@ -1062,35 +1104,113 @@ export class ApplicationHost {
     return await attaching;
   }
 
-  /** Mark one open Product Session as the currently focused Surface for passive context pull. */
-  focusSurface(handle: ApplicationProductSessionHandle): SurfaceContextObservation {
-    this.#assertOpen();
-    const entry = this.#sessions.get(handle);
-    if (entry === undefined) throw new HypitError("not-found", "session-not-found", `Application Product Session ${handle} is not open.`);
-    for (const other of this.#sessions.values()) other.focused = false;
-    entry.focused = true;
-    entry.updatedAt = new Date().toISOString();
-    this.#emit({ kind: "context.changed", surfaceId: entry.surfaceId, project: entry.project.id, invalidated: ["application"] });
+  #toSurfaceObservation(entry: SurfaceEntry): SurfaceContextObservation {
     return {
       surfaceId: entry.surfaceId,
-      session: entry.handle,
-      projectId: entry.project.id,
-      product: entry.product,
-      ...(entry.document === undefined ? {} : { document: entry.document }),
-      ...(entry.route === undefined ? {} : { route: entry.route }),
+      route: entry.route,
+      ...(entry.projectId === undefined ? {} : { projectId: entry.projectId }),
+      ...(entry.mode === undefined ? {} : { mode: entry.mode }),
       focused: entry.focused,
       updatedAt: entry.updatedAt,
+      ...(entry.focus === undefined ? {} : { focus: structuredClone(entry.focus) }),
     };
   }
 
-  /** Pull passive live interaction context from open Surfaces (ordered focused-first, then most recent). */
-  async observeContext(filter: {
+  /**
+   * Register or update transient UI viewport state for a live Studio tab in `SurfaceRegistry`.
+   * Owned exclusively by the live `WS /api/application/ws` connection that reported it.
+   */
+  reportSurface(connectionId: string, report: SurfaceStateReport): SurfaceContextObservation {
+    this.#assertOpen();
+    const surfaceId = normalizeSurfaceId(report.surfaceId);
+    if (surfaceId === undefined) {
+      throw new HypitError("invalid-request", "invalid-surface-id", "Surface id is required.");
+    }
+    if (!isSemanticRoute(report.route)) {
+      throw new HypitError("invalid-request", "invalid-route", "Surface route must start with '/'.");
+    }
+    const projectId = typeof report.projectId === "string" && report.projectId.trim().length > 0
+      ? report.projectId.trim()
+      : undefined;
+    const mode = typeof report.mode === "string" && /^[a-z][a-z0-9-]{0,63}$/u.test(report.mode.trim())
+      ? report.mode.trim()
+      : undefined;
+    const focus = report.focus === undefined ? undefined : parseSurfaceFocusTarget(report.focus);
+    if (report.focus !== undefined && focus === undefined) {
+      throw new HypitError("invalid-request", "invalid-focus", "Surface focus target is invalid.");
+    }
+
+    const existing = this.#surfaces.get(surfaceId);
+    const focused = report.focused ?? existing?.focused ?? false;
+    let clearedOtherFocus = false;
+    if (focused) {
+      for (const other of this.#surfaces.values()) {
+        if (other.surfaceId !== surfaceId && other.focused) {
+          other.focused = false;
+          clearedOtherFocus = true;
+        }
+      }
+    }
+
+    const now = new Date().toISOString();
+    const changed = existing === undefined
+      || clearedOtherFocus
+      || existing.route !== report.route
+      || existing.projectId !== projectId
+      || existing.mode !== mode
+      || existing.focused !== focused
+      || JSON.stringify(existing.focus ?? null) !== JSON.stringify(focus ?? null);
+
+    const next: SurfaceEntry = {
+      surfaceId,
+      connectionId,
+      route: report.route,
+      ...(projectId === undefined ? {} : { projectId }),
+      ...(mode === undefined ? {} : { mode }),
+      focused,
+      ...(focus === undefined ? {} : { focus }),
+      updatedAt: changed ? now : existing.updatedAt,
+    };
+    this.#surfaces.set(surfaceId, next);
+    if (changed) {
+      this.#emit({
+        kind: "context.changed",
+        surfaceId,
+        ...(projectId === undefined ? {} : { project: projectId }),
+        invalidated: ["application"],
+      });
+    }
+    return this.#toSurfaceObservation(next);
+  }
+
+  /** Automatically prune any `SurfaceRegistry` entries owned by a closed WebSocket connection. */
+  removeSurfacesForConnection(connectionId: string): void {
+    const removed: SurfaceEntry[] = [];
+    for (const [surfaceId, entry] of this.#surfaces.entries()) {
+      if (entry.connectionId === connectionId) {
+        this.#surfaces.delete(surfaceId);
+        removed.push(entry);
+      }
+    }
+    if (this.#closed) return;
+    for (const entry of removed) {
+      this.#emit({
+        kind: "context.changed",
+        surfaceId: entry.surfaceId,
+        ...(entry.projectId === undefined ? {} : { project: entry.projectId }),
+        invalidated: ["application"],
+      });
+    }
+  }
+
+  /** Pull passive live interaction context from `SurfaceRegistry` (ordered focused-first, then most recent). */
+  observeContext(filter: {
     readonly projectId?: ApplicationProjectId;
     readonly surfaceId?: string;
-  } = {}): Promise<readonly SurfaceContextObservation[]> {
+  } = {}): readonly SurfaceContextObservation[] {
     this.#assertOpen();
-    const entries = [...this.#sessions.values()].filter((entry) => {
-      if (filter.projectId !== undefined && entry.project.id !== filter.projectId) return false;
+    const entries = [...this.#surfaces.values()].filter((entry) => {
+      if (filter.projectId !== undefined && entry.projectId !== filter.projectId) return false;
       if (filter.surfaceId !== undefined && entry.surfaceId !== filter.surfaceId) return false;
       return true;
     });
@@ -1098,113 +1218,71 @@ export class ApplicationHost {
       if (left.focused !== right.focused) return left.focused ? -1 : 1;
       return right.updatedAt.localeCompare(left.updatedAt);
     });
-    return await Promise.all(entries.map(async (entry): Promise<SurfaceContextObservation> => {
-      let anchors;
-      if (entry.session.context !== undefined) {
-        try {
-          anchors = await entry.session.context();
-        } catch {
-          // A failing session context hook must not block observing other Surfaces.
-        }
+    return entries.map((entry) => this.#toSurfaceObservation(entry));
+  }
+
+  /**
+   * Ensure the target project boundary is ready and broadcast a one-way `surface.navigate`
+   * intent over ApplicationHost events for connected external shells (Desktop / Web).
+   */
+  async openNavigation(input: OpenNavigationInput = {}): Promise<OpenNavigationResult> {
+    this.#assertOpen();
+    const focus = input.focus === undefined ? undefined : parseSurfaceFocusTarget(input.focus);
+    if (input.focus !== undefined && focus === undefined) {
+      throw new HypitError("invalid-request", "invalid-focus", "Navigation focus target is invalid.");
+    }
+    const requestedMode = typeof input.mode === "string" && input.mode.trim().length > 0
+      ? input.mode.trim()
+      : undefined;
+    if (requestedMode !== undefined && !/^[a-z][a-z0-9-]{0,63}$/u.test(requestedMode)) {
+      throw new HypitError("invalid-request", "invalid-mode", `Invalid workspace mode "${requestedMode}".`);
+    }
+
+    let projectId: ApplicationProjectId | undefined;
+    let mode: ApplicationWorkspaceMode | undefined = requestedMode;
+    let route: string;
+
+    if (typeof input.root === "string" && input.root.trim().length > 0) {
+      const registered = await this.registerProject(input.root.trim());
+      projectId = registered.id;
+      mode ??= defaultWorkspaceMode;
+      route = workspaceRoute(projectId, mode);
+    } else if (typeof input.projectId === "string" && input.projectId.trim().length > 0) {
+      const candidate = input.projectId.trim();
+      if (this.resolveProjectRoot(candidate) === undefined) {
+        throw new HypitError("not-found", "project-not-found", `Project ${candidate} was not found.`);
       }
-      return {
-        surfaceId: entry.surfaceId,
-        session: entry.handle,
-        projectId: entry.project.id,
-        product: entry.product,
-        ...(entry.document === undefined ? {} : { document: entry.document }),
-        ...(entry.route === undefined ? {} : { route: entry.route }),
-        focused: entry.focused,
-        updatedAt: entry.updatedAt,
-        ...(anchors === undefined ? {} : { anchors: structuredClone(anchors) }),
-      };
-    }));
-  }
+      projectId = candidate;
+      mode ??= defaultWorkspaceMode;
+      route = workspaceRoute(projectId, mode);
+    } else if (input.route !== undefined) {
+      if (!isSemanticRoute(input.route)) {
+        throw new HypitError("invalid-request", "invalid-route", "Navigation route must start with '/'.");
+      }
+      route = input.route;
+      const match = /^\/projects\/([^/]+)(?:\/([a-z][a-z0-9-]*))?\/?$/u.exec(route);
+      if (match !== null) {
+        projectId = decodeURIComponent(match[1]!);
+        mode = match[2] ?? defaultWorkspaceMode;
+      }
+    } else {
+      route = "/new-tab";
+    }
 
-  /** Record an explicit Surface-to-Agent Handoff in Engine runtime state and broadcast to shells. */
-  createHandoff(input: AgentHandoffInput): AgentHandoffEntry {
-    this.#assertOpen();
-    const route = input.route.trim();
-    if (!route.startsWith("/")) throw new Error("Handoff route must be a hostless semantic path starting with '/'.");
-    const entry: AgentHandoffEntry = {
-      id: `handoff_${randomUUID()}`,
-      createdAt: new Date().toISOString(),
-      status: "pending",
-      ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
-      ...(input.surfaceId === undefined ? {} : { surfaceId: normalizeSurfaceId(input.surfaceId)! }),
+    this.#emit({
+      kind: "surface.navigate",
       route,
-      kind: input.kind,
-      ...(input.prompt !== undefined && input.prompt.trim().length > 0 ? { prompt: input.prompt.trim() } : {}),
-      anchors: structuredClone(input.anchors ?? {}),
+      ...(projectId === undefined ? {} : { projectId }),
+      ...(mode === undefined ? {} : { mode }),
+      ...(focus === undefined ? {} : { focus }),
+      invalidated: ["application"],
+    });
+    return {
+      route,
+      ...(projectId === undefined ? {} : { projectId }),
+      ...(mode === undefined ? {} : { mode }),
+      ...(focus === undefined ? {} : { focus }),
     };
-    this.#handoffs.set(entry.id, entry);
-    while (this.#handoffs.size > maxHandoffEntries) {
-      const oldest = this.#handoffs.keys().next().value;
-      if (oldest === undefined) break;
-      this.#handoffs.delete(oldest);
-    }
-    this.#emit({
-      kind: "handoff.created",
-      handoff: entry.id,
-      ...(entry.projectId === undefined ? {} : { project: entry.projectId }),
-      invalidated: ["application"],
-    });
-    return structuredClone(entry);
-  }
-
-  listHandoffs(filter: {
-    readonly status?: AgentHandoffStatus | "all";
-    readonly projectId?: ApplicationProjectId;
-  } = {}): readonly AgentHandoffEntry[] {
-    this.#assertOpen();
-    const desired = filter.status ?? "pending";
-    return [...this.#handoffs.values()]
-      .filter((entry) => {
-        if (desired !== "all" && entry.status !== desired) return false;
-        if (filter.projectId !== undefined && entry.projectId !== filter.projectId) return false;
-        return true;
-      })
-      .reverse()
-      .map((entry) => structuredClone(entry));
-  }
-
-  claimHandoff(id: string, claimedBy?: string): AgentHandoffEntry {
-    this.#assertOpen();
-    const existing = this.#handoffs.get(id);
-    if (existing === undefined) throw new ApplicationHandoffError(`Handoff ${id} was not found.`, "not-found");
-    if (existing.status !== "pending") {
-      throw new ApplicationHandoffError(`Handoff ${id} is already ${existing.status}.`, "conflict");
-    }
-    const updated: AgentHandoffEntry = {
-      ...existing,
-      status: "claimed",
-      claimedAt: new Date().toISOString(),
-      ...(claimedBy !== undefined && claimedBy.trim().length > 0 ? { claimedBy: claimedBy.trim() } : {}),
-    };
-    this.#handoffs.set(id, updated);
-    this.#emit({
-      kind: "handoff.updated",
-      handoff: id,
-      ...(updated.projectId === undefined ? {} : { project: updated.projectId }),
-      invalidated: ["application"],
-    });
-    return structuredClone(updated);
-  }
-
-  dismissHandoff(id: string): AgentHandoffEntry {
-    this.#assertOpen();
-    const existing = this.#handoffs.get(id);
-    if (existing === undefined) throw new ApplicationHandoffError(`Handoff ${id} was not found.`, "not-found");
-    if (existing.status === "dismissed") return structuredClone(existing);
-    const updated: AgentHandoffEntry = { ...existing, status: "dismissed" };
-    this.#handoffs.set(id, updated);
-    this.#emit({
-      kind: "handoff.updated",
-      handoff: id,
-      ...(updated.projectId === undefined ? {} : { project: updated.projectId }),
-      invalidated: ["application"],
-    });
-    return structuredClone(updated);
   }
 
   #scheduleBrowserRelease(entry: SessionEntry): void {
@@ -1212,7 +1290,8 @@ export class ApplicationHost {
     if (browser === undefined || browser.connections !== 0 || browser.timer !== undefined || !this.#sessions.has(entry.handle)) return;
     browser.timer = setTimeout(() => {
       delete browser.timer;
-      if (entry.session.retainWhenDisconnected?.()) this.#scheduleBrowserRelease(entry);
+      const hasProjectJob = this.jobs.observe().some(job => job.projectId === entry.project.id);
+      if (hasProjectJob) this.#scheduleBrowserRelease(entry);
       else void this.closeProduct(entry.handle).catch(() => undefined);
     }, browserReconnectMs).unref();
   }
@@ -1253,16 +1332,27 @@ export class ApplicationHost {
     };
   }
 
-  /** Find an already-open Product Session for a registered Project (preferring the focused surface). */
+  /** Find an already-open Product Session for a Project (preferring the currently focused Surface). */
   activeProductSession<Session extends ApplicationProductSession = ApplicationProductSession>(
     projectId: ApplicationProjectId,
     product: string,
   ): { readonly handle: ApplicationProductSessionHandle; readonly session: Session } | undefined {
+    let focusedSurfaceId: string | undefined;
+    for (const surface of this.#surfaces.values()) {
+      if (surface.focused) {
+        focusedSurfaceId = surface.surfaceId;
+        break;
+      }
+    }
     let fallback: SessionEntry | undefined;
     for (const entry of this.#sessions.values()) {
       if (entry.project.id !== projectId || entry.product !== product) continue;
-      if (entry.focused) return { handle: entry.handle, session: entry.session as Session };
-      fallback ??= entry;
+      if (focusedSurfaceId !== undefined && entry.surfaceId === focusedSurfaceId) {
+        return { handle: entry.handle, session: entry.session as Session };
+      }
+      if (fallback === undefined || entry.updatedAt.localeCompare(fallback.updatedAt) > 0) {
+        fallback = entry;
+      }
     }
     return fallback === undefined ? undefined : { handle: fallback.handle, session: fallback.session as Session };
   }
@@ -1293,10 +1383,6 @@ export class ApplicationHost {
   }
 
   closeProductFromCaller(handle: ApplicationProductSessionHandle): Promise<void> {
-    const entry = this.#sessions.get(handle);
-    if (entry?.browser && entry.session.retainWhenDisconnected?.()) {
-      throw new Error("Resolve any unsaved changes and let delivery finish or cancel it before closing this Session.");
-    }
     return this.closeProduct(handle);
   }
 
@@ -1334,7 +1420,6 @@ export class ApplicationHost {
         name: live.host.boundary.manifest.name,
         pinned: false,
         exists: true,
-        managed: false,
         open: true,
         leases: live.leases.size,
         sessions: [...live.sessions],
@@ -1489,6 +1574,7 @@ export class ApplicationHost {
       this.#unsubscribeJobs();
       this.#invocationJobs.clear();
       this.jobs.clear();
+      this.#surfaces.clear();
       this.#listeners.clear();
       await this.#account.close?.();
       await Promise.allSettled(this.#openingProjects.values());

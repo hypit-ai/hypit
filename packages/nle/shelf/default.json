@@ -248,13 +248,13 @@
   "cards": [
     {
       "id": "text-basic",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "component",
       "category": "text",
       "subcategories": [
         "basic"
       ],
-      "package": "@hypit/text-fine",
+      "package": "@hypit.core/text-fine",
       "offering": "text",
       "title": {
         "en": "Text",
@@ -284,13 +284,13 @@
     },
     {
       "id": "caption-basic",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "component",
       "category": "text",
       "subcategories": [
         "subtitle"
       ],
-      "package": "@hypit/text-fine",
+      "package": "@hypit.core/text-fine",
       "offering": "caption",
       "title": {
         "en": "Caption",
@@ -319,13 +319,13 @@
     },
     {
       "id": "caption-outline",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "component",
       "category": "text",
       "subcategories": [
         "subtitle"
       ],
-      "package": "@hypit/text-fine",
+      "package": "@hypit.core/text-fine",
       "offering": "caption-outline",
       "title": {
         "en": "Clean Outline",
@@ -356,13 +356,13 @@
     },
     {
       "id": "caption-pill",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "component",
       "category": "text",
       "subcategories": [
         "subtitle"
       ],
-      "package": "@hypit/text-fine",
+      "package": "@hypit.core/text-fine",
       "offering": "caption-pill",
       "title": {
         "en": "Dark Pill",
@@ -394,13 +394,13 @@
     },
     {
       "id": "caption-pop",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "component",
       "category": "text",
       "subcategories": [
         "highlight"
       ],
-      "package": "@hypit/text-fine",
+      "package": "@hypit.core/text-fine",
       "offering": "caption-pop",
       "title": {
         "en": "Word Pop",
@@ -433,13 +433,13 @@
     },
     {
       "id": "caption-wipe",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "component",
       "category": "text",
       "subcategories": [
         "highlight"
       ],
-      "package": "@hypit/text-fine",
+      "package": "@hypit.core/text-fine",
       "offering": "caption-wipe",
       "title": {
         "en": "Karaoke Wipe",
@@ -472,13 +472,13 @@
     },
     {
       "id": "hypit-mark",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "component",
       "category": "component",
       "subcategories": [
         "brand"
       ],
-      "package": "@hypit/picture-elements",
+      "package": "@hypit.core/picture-elements",
       "offering": "hypit-mark",
       "title": {
         "en": "Hypit Mark",
@@ -506,13 +506,13 @@
     },
     {
       "id": "hypit-lockup",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "component",
       "category": "component",
       "subcategories": [
         "brand"
       ],
-      "package": "@hypit/picture-elements",
+      "package": "@hypit.core/picture-elements",
       "offering": "hypit-lockup",
       "title": {
         "en": "Hypit Logo",
@@ -540,13 +540,13 @@
     },
     {
       "id": "shape-rectangle",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "component",
       "category": "component",
       "subcategories": [
         "shapes"
       ],
-      "package": "@hypit/picture-elements",
+      "package": "@hypit.core/picture-elements",
       "offering": "rectangle",
       "title": {
         "en": "Rectangle",
@@ -576,13 +576,13 @@
     },
     {
       "id": "shape-circle",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "component",
       "category": "component",
       "subcategories": [
         "shapes"
       ],
-      "package": "@hypit/picture-elements",
+      "package": "@hypit.core/picture-elements",
       "offering": "circle",
       "title": {
         "en": "Circle",
@@ -611,13 +611,13 @@
     },
     {
       "id": "shape-triangle",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "component",
       "category": "component",
       "subcategories": [
         "shapes"
       ],
-      "package": "@hypit/picture-elements",
+      "package": "@hypit.core/picture-elements",
       "offering": "triangle",
       "title": {
         "en": "Triangle",
@@ -646,13 +646,13 @@
     },
     {
       "id": "shape-star",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "component",
       "category": "component",
       "subcategories": [
         "shapes"
       ],
-      "package": "@hypit/picture-elements",
+      "package": "@hypit.core/picture-elements",
       "offering": "star",
       "title": {
         "en": "Star",
@@ -681,13 +681,13 @@
     },
     {
       "id": "shape-capsule",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "component",
       "category": "component",
       "subcategories": [
         "shapes"
       ],
-      "package": "@hypit/picture-elements",
+      "package": "@hypit.core/picture-elements",
       "offering": "capsule",
       "title": {
         "en": "Capsule",
@@ -717,13 +717,13 @@
     },
     {
       "id": "shape-path",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "component",
       "category": "component",
       "subcategories": [
         "shapes"
       ],
-      "package": "@hypit/picture-elements",
+      "package": "@hypit.core/picture-elements",
       "offering": "path",
       "title": {
         "en": "Vector Path",
@@ -754,13 +754,13 @@
     },
     {
       "id": "color-grade",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "grading"
       ],
-      "package": "@hypit/color-fine",
+      "package": "@hypit.core/color-fine",
       "offering": "grade",
       "title": {
         "en": "Color Grading",
@@ -798,13 +798,13 @@
     },
     {
       "id": "fx-bloom",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "stylize"
       ],
-      "package": "@hypit/color-fine",
+      "package": "@hypit.core/color-fine",
       "offering": "bloom",
       "title": {
         "en": "Optical Bloom",
@@ -840,13 +840,13 @@
     },
     {
       "id": "fx-halation",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "stylize"
       ],
-      "package": "@hypit/color-fine",
+      "package": "@hypit.core/color-fine",
       "offering": "halation",
       "title": {
         "en": "Film Halation",
@@ -882,13 +882,13 @@
     },
     {
       "id": "style-rounding",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "edge"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "rounding",
       "title": {
         "en": "Rounded Corners",
@@ -914,13 +914,13 @@
     },
     {
       "id": "style-border",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "edge"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "border",
       "title": {
         "en": "Border",
@@ -947,13 +947,13 @@
     },
     {
       "id": "style-shadow",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "appearance"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "shadow",
       "title": {
         "en": "Drop Shadow",
@@ -979,13 +979,13 @@
     },
     {
       "id": "style-mask-rect",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "mask"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "mask",
       "title": {
         "en": "Rectangle Mask",
@@ -1013,13 +1013,13 @@
     },
     {
       "id": "style-mask-ellipse",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "mask"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "mask-ellipse",
       "title": {
         "en": "Ellipse Mask",
@@ -1047,13 +1047,13 @@
     },
     {
       "id": "style-media-matte",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "mask"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "media-matte",
       "title": {
         "en": "Media Matte",
@@ -1081,13 +1081,13 @@
     },
     {
       "id": "anim-wipe-in",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "entrance"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "wipe-in",
       "title": {
         "en": "Wipe in",
@@ -1115,13 +1115,13 @@
     },
     {
       "id": "anim-perspective-flight",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "entrance"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "perspective-flight",
       "title": {
         "en": "Perspective Fly-In",
@@ -1149,13 +1149,13 @@
     },
     {
       "id": "anim-wipe-out",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "exit"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "wipe-out",
       "title": {
         "en": "Wipe out",
@@ -1182,13 +1182,13 @@
     },
     {
       "id": "fx-blur",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "blur"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "blur",
       "title": {
         "en": "Gaussian Blur",
@@ -1222,13 +1222,13 @@
     },
     {
       "id": "fx-chromatic",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "stylize"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "chromatic",
       "title": {
         "en": "Chromatic Aberration",
@@ -1263,13 +1263,13 @@
     },
     {
       "id": "fx-pixelate",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "stylize"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "pixelate",
       "title": {
         "en": "Pixelate",
@@ -1304,13 +1304,13 @@
     },
     {
       "id": "fx-echo",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "stylize"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "echo",
       "title": {
         "en": "Echo Trail",
@@ -1346,13 +1346,13 @@
     },
     {
       "id": "fx-motion-tile",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "stylize"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "motion-tile",
       "title": {
         "en": "Motion Tile",
@@ -1388,13 +1388,13 @@
     },
     {
       "id": "fx-radial-blur",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "blur"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "radial-blur",
       "title": {
         "en": "Radial Blur",
@@ -1430,13 +1430,13 @@
     },
     {
       "id": "fx-trail-feedback",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "stylize"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "trail-feedback",
       "title": {
         "en": "Trail Feedback",
@@ -1472,13 +1472,13 @@
     },
     {
       "id": "fx-bokeh-blur",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "blur"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "bokeh-blur",
       "title": {
         "en": "Bokeh Depth Blur",
@@ -1515,13 +1515,13 @@
     },
     {
       "id": "fx-pixel-motion-blur",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "effect",
       "subcategories": [
         "blur"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "pixel-motion-blur",
       "title": {
         "en": "Pixel Motion Blur",
@@ -1557,13 +1557,13 @@
     },
     {
       "id": "tr-dissolve",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "transition",
       "category": "transition",
       "subcategories": [
         "dissolve"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "dissolve",
       "title": {
         "en": "Cross Dissolve",
@@ -1592,13 +1592,13 @@
     },
     {
       "id": "tr-wipe",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "transition",
       "category": "transition",
       "subcategories": [
         "wipe"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "wipe",
       "title": {
         "en": "Wipe",
@@ -1627,13 +1627,13 @@
     },
     {
       "id": "tr-optical-morph",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "transition",
       "category": "transition",
       "subcategories": [
         "dissolve"
       ],
-      "package": "@hypit/motion-fine",
+      "package": "@hypit.core/motion-fine",
       "offering": "optical-morph",
       "title": {
         "en": "Optical Morph",
@@ -1664,13 +1664,13 @@
     },
     {
       "id": "audio-gain",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "tone"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-gain",
       "title": {
         "en": "Gain",
@@ -1698,13 +1698,13 @@
     },
     {
       "id": "audio-highpass",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "tone"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-highpass",
       "title": {
         "en": "Low Cut",
@@ -1732,13 +1732,13 @@
     },
     {
       "id": "audio-lowpass",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "tone"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-lowpass",
       "title": {
         "en": "Muffled",
@@ -1766,13 +1766,13 @@
     },
     {
       "id": "audio-telephone",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "tone"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-telephone",
       "title": {
         "en": "Telephone",
@@ -1801,13 +1801,13 @@
     },
     {
       "id": "audio-eq-vocal",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "tone"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-eq-vocal",
       "title": {
         "en": "Vocal Clarity EQ",
@@ -1837,13 +1837,13 @@
     },
     {
       "id": "audio-eq-bgm-pocket",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "tone"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-eq-bgm-pocket",
       "title": {
         "en": "BGM Vocal Pocket",
@@ -1873,13 +1873,13 @@
     },
     {
       "id": "audio-eq-warm",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "tone"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-eq-warm",
       "title": {
         "en": "Warm Podcast EQ",
@@ -1909,13 +1909,13 @@
     },
     {
       "id": "audio-pitch-deep",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "tone"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-pitch-deep",
       "title": {
         "en": "Deep Voice (-4 st)",
@@ -1947,13 +1947,13 @@
     },
     {
       "id": "audio-pitch-bright",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "tone"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-pitch-bright",
       "title": {
         "en": "Bright Voice (+3 st)",
@@ -1985,13 +1985,13 @@
     },
     {
       "id": "audio-pitch-octave-down",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "tone"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-pitch-octave-down",
       "title": {
         "en": "Octave Down (-12 st)",
@@ -2022,13 +2022,13 @@
     },
     {
       "id": "audio-pitch-octave-up",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "tone"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-pitch-octave-up",
       "title": {
         "en": "Octave Up (+12 st)",
@@ -2059,13 +2059,13 @@
     },
     {
       "id": "audio-duck",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "dynamics"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-duck",
       "title": {
         "en": "Sidechain Duck",
@@ -2093,13 +2093,13 @@
     },
     {
       "id": "audio-compressor-vocal",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "dynamics"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-compressor-vocal",
       "title": {
         "en": "Vocal Compressor",
@@ -2129,13 +2129,13 @@
     },
     {
       "id": "audio-compressor-glue",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "dynamics"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-compressor-glue",
       "title": {
         "en": "Bus Glue Compressor",
@@ -2165,13 +2165,13 @@
     },
     {
       "id": "audio-limiter-master",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "dynamics"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-limiter-master",
       "title": {
         "en": "Master Limiter (-1 dB)",
@@ -2201,13 +2201,13 @@
     },
     {
       "id": "audio-limiter-loud",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "dynamics"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-limiter-loud",
       "title": {
         "en": "Loudness Boost",
@@ -2237,13 +2237,13 @@
     },
     {
       "id": "audio-loudness-web",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "dynamics"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-loudness-web",
       "title": {
         "en": "Web Loudness (-14 LUFS)",
@@ -2272,13 +2272,13 @@
     },
     {
       "id": "audio-loudness-broadcast",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "dynamics"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-loudness-broadcast",
       "title": {
         "en": "Broadcast (-23 LUFS)",
@@ -2307,13 +2307,13 @@
     },
     {
       "id": "audio-channel-fill-left",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "dynamics"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-channel-fill-left",
       "title": {
         "en": "Fill Left to Both",
@@ -2345,13 +2345,13 @@
     },
     {
       "id": "audio-channel-fill-right",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "dynamics"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-channel-fill-right",
       "title": {
         "en": "Fill Right to Both",
@@ -2383,13 +2383,13 @@
     },
     {
       "id": "audio-channel-mono",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "dynamics"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-channel-mono",
       "title": {
         "en": "Mono Sum",
@@ -2419,13 +2419,13 @@
     },
     {
       "id": "audio-channel-swap",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "dynamics"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-channel-swap",
       "title": {
         "en": "Swap L/R",
@@ -2455,13 +2455,13 @@
     },
     {
       "id": "audio-channel-wide",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "dynamics"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-channel-wide",
       "title": {
         "en": "Wide Stereo",
@@ -2492,13 +2492,13 @@
     },
     {
       "id": "audio-reverb-room",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "space"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-reverb-room",
       "title": {
         "en": "Room Reverb",
@@ -2528,13 +2528,13 @@
     },
     {
       "id": "audio-reverb-hall",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "space"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-reverb-hall",
       "title": {
         "en": "Hall Reverb",
@@ -2564,13 +2564,13 @@
     },
     {
       "id": "audio-reverb-aux",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "space"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-reverb-aux",
       "title": {
         "en": "Aux Reverb (100% Wet)",
@@ -2601,13 +2601,13 @@
     },
     {
       "id": "audio-delay-slapback",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "space"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-delay-slapback",
       "title": {
         "en": "Slapback (110 ms)",
@@ -2638,13 +2638,13 @@
     },
     {
       "id": "audio-delay-echo",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "space"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-delay-echo",
       "title": {
         "en": "Echo (250 ms)",
@@ -2674,13 +2674,13 @@
     },
     {
       "id": "audio-delay-pingpong",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "space"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-delay-pingpong",
       "title": {
         "en": "Ping-Pong (320 ms)",
@@ -2711,13 +2711,13 @@
     },
     {
       "id": "audio-denoise-voice",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "space"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-denoise-voice",
       "title": {
         "en": "Voice Denoise",
@@ -2747,13 +2747,13 @@
     },
     {
       "id": "audio-denoise-gate",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "space"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-denoise-gate",
       "title": {
         "en": "Noise Gate",
@@ -2783,13 +2783,13 @@
     },
     {
       "id": "audio-deesser-gentle",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "space"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-deesser-gentle",
       "title": {
         "en": "Gentle Vocal De-ess",
@@ -2820,13 +2820,13 @@
     },
     {
       "id": "audio-deesser-strong",
-      "packId": "hypit",
+      "packId": "hypit.core",
       "kind": "process",
       "category": "audio",
       "subcategories": [
         "space"
       ],
-      "package": "@hypit/audio-fine",
+      "package": "@hypit.core/audio-fine",
       "offering": "audio-deesser-strong",
       "title": {
         "en": "Strong Sibilance Cut",

@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { stat } from "node:fs/promises";
+import { join } from "node:path";
 import {
   openNleProjectService,
   type NleProjectService,
   type RetainedNleHistory,
 } from "../index.js";
 import type {
+  ProjectDocumentStateObservation,
   ProjectHost,
   ProjectHostContext,
   ProjectOwnerProvider,
@@ -84,6 +87,16 @@ export const nleProjectOwnerProvider: ProjectOwnerProvider<NleProjectService, Pr
       if (existing.size === 0) retainedSessionHistories.delete(retainDocKey);
     }
     return service;
+  },
+  async observeState(service, context, path): Promise<ProjectDocumentStateObservation> {
+    const info = await stat(join(context.boundary.root, path)).catch(() => undefined);
+    const revision = service.snapshot().revision;
+    if (info === undefined || !info.isFile()) return { exists: false, revision };
+    return {
+      exists: true,
+      revision,
+      savedAt: info.mtime.toISOString(),
+    };
   },
   close(service) {
     const meta = serviceMeta.get(service);

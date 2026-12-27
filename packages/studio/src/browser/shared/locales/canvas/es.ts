@@ -33,6 +33,7 @@ const es: CanvasMessages = {
   // Draft field recovery
   "draft.apply": "Aplicar borrador",
   "draft.useCurrent": "Usar valor actual",
+  "draft.externalChanged": "Actualizado externamente durante la edición.",
 
   // Media categories & run phases
   "media.image": "Imagen",

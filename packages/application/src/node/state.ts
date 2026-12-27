@@ -1,16 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
-import { mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { mkdir, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   applySettingsPatch,
   DEFAULT_EXECUTION_CONCURRENCY,
   isValidExecutionConcurrency,
   readAgentModelPreferences,
 } from "../settings.js";
-import { isValidPackId, parseLocalePreference, parseProjectManifest } from "@hypit/project";
+import { parseLocalePreference, parseProjectManifest } from "@hypit/project";
 import { projectManifestFile, readNodeProjectManifest, statProjectCoverSync } from "@hypit/project/node";
 import { defaultApplicationPort } from "../host.js";
+import { isValidPackId } from "../packs.js";
 import type {
   ApplicationProjectId,
   ApplicationSettings,
@@ -123,24 +124,6 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
   };
 }
 
-function canonicalPathSync(target: string): string {
-  const resolved = resolve(target);
-  try {
-    return realpathSync(resolved);
-  } catch {
-    return resolved;
-  }
-}
-
-function isManagedProjectRoot(projectRoot: string, defaultProjectsDir: string): boolean {
-  const trimmedBase = defaultProjectsDir.trim();
-  if (trimmedBase.length === 0) return false;
-  const base = canonicalPathSync(trimmedBase);
-  const target = canonicalPathSync(projectRoot);
-  const rel = relative(base, target);
-  return rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel);
-}
-
 export function openNodeApplicationStateStore(options: OpenNodeApplicationStateStoreOptions): ApplicationStateStore {
   const applicationDir = join(options.dataRoot, "application");
   const projectsPath = join(applicationDir, "projects.json");
@@ -181,9 +164,8 @@ export function openNodeApplicationStateStore(options: OpenNodeApplicationStateS
     return run;
   };
 
-  /** Reads the display name from the boundary's own manifest; the registry does not copy it. */
+  /** Reads the display name from the boundary's own manifest; the bookmark store does not copy it. */
   function listed(entry: PersistedApplicationProject): ListedApplicationProject {
-    const managed = isManagedProjectRoot(entry.root, currentSettings.defaultProjectsDir);
     try {
       const manifest = parseProjectManifest(readFileSync(join(entry.root, projectManifestFile), "utf8"));
       const coverVersion = statProjectCoverSync(entry.root);
@@ -191,11 +173,10 @@ export function openNodeApplicationStateStore(options: OpenNodeApplicationStateS
         ...entry,
         name: manifest.name,
         exists: true,
-        managed,
         ...(coverVersion === undefined ? {} : { coverVersion }),
       };
     } catch {
-      return { ...entry, name: basename(entry.root), exists: false, managed };
+      return { ...entry, name: basename(entry.root), exists: false };
     }
   }
 
