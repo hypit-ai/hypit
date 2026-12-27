@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import type { ChildProcess } from "node:child_process";
 import { spawnSync } from "node:child_process";
 import { runCaptureProcess } from "../src/capture-process.js";
 import { resolveExecutionOptions } from "../src/render.js";
@@ -266,4 +269,110 @@ process.once('message', () => {
       });
     }
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+function createFakeCaptureChild(onStart: (child: EventEmitter & { connected: boolean; stdout: PassThrough; stderr: PassThrough; disconnect: () => void }) => void) {
+  const child = Object.assign(new EventEmitter(), {
+    pid: 999_999,
+    connected: true,
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    send(_message: unknown, callback?: (error: Error | null) => void) {
+      callback?.(null);
+      queueMicrotask(() => onStart(child));
+      return true;
+    },
+    disconnect() {
+      if (!child.connected) return;
+      child.connected = false;
+      child.emit("disconnect");
+    },
+    kill() {
+      return true;
+    },
+  });
+  return child as unknown as ChildProcess;
+}
+
+test("resolves when exit arrives before the completed IPC message", async () => {
+  await runCaptureProcess(
+    { config: resolveExecutionOptions({}) } as unknown as CaptureInput,
+    new AbortController().signal,
+    () => {},
+    undefined,
+    undefined,
+    (() => createFakeCaptureChild((child) => {
+      child.emit("exit", 0, null);
+      child.emit("message", { type: "completed" });
+      child.disconnect();
+      child.stdout.end();
+      child.stderr.end();
+      child.emit("close", 0, null);
+    })) as unknown as typeof import("node:child_process").spawn,
+  );
+});
+
+test("resolves when close arrives before IPC drains the completed message", async () => {
+  await runCaptureProcess(
+    { config: resolveExecutionOptions({}) } as unknown as CaptureInput,
+    new AbortController().signal,
+    () => {},
+    undefined,
+    undefined,
+    (() => createFakeCaptureChild((child) => {
+      child.emit("exit", 0, null);
+      child.stdout.end();
+      child.stderr.end();
+      child.emit("close", 0, null);
+      setTimeout(() => {
+        child.emit("message", { type: "completed" });
+        child.disconnect();
+      }, 10);
+    })) as unknown as typeof import("node:child_process").spawn,
+  );
+});
+
+test("preserves the worker failure message when exit arrives before failed IPC message", async () => {
+  await assert.rejects(
+    runCaptureProcess(
+      { config: resolveExecutionOptions({}) } as unknown as CaptureInput,
+      new AbortController().signal,
+      () => {},
+      undefined,
+      undefined,
+      (() => createFakeCaptureChild((child) => {
+        child.emit("exit", 1, null);
+        child.emit("message", { type: "failed", error: "worker render error" });
+        child.disconnect();
+        child.stdout.end();
+        child.stderr.end();
+        child.emit("close", 1, null);
+      })) as unknown as typeof import("node:child_process").spawn,
+    ),
+    /worker render error/u,
+  );
+});
+
+test("rejects cleanly when process exits without completing and stderr is empty", async () => {
+  await assert.rejects(
+    runCaptureProcess(
+      { config: resolveExecutionOptions({}) } as unknown as CaptureInput,
+      new AbortController().signal,
+      () => {},
+      undefined,
+      undefined,
+      (() => createFakeCaptureChild((child) => {
+        child.emit("exit", 0, null);
+        child.disconnect();
+        child.stdout.end();
+        child.stderr.end();
+        child.emit("close", 0, null);
+      })) as unknown as typeof import("node:child_process").spawn,
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, "HTML renderer process exited before completion (code 0)");
+      return true;
+    },
+  );
 });
