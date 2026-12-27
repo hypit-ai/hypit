@@ -1,5 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { open, stat, type FileHandle } from "node:fs/promises";
 import { setTimeout as pause } from "node:timers/promises";
+import { retireIdleWorker } from "./worker-process.js";
 import { SqliteRuntimeState } from "./sqlite-state.js";
 import type { RuntimeWorkerLaunch } from "./host-api.js";
 import { createRuntimeResultWriter, localExecutionContext, readRuntimeWorkerOptions, statePath } from "./config.js";
@@ -21,6 +23,41 @@ export async function superviseBuilds(options: {
   const memoryBudget = executionMemoryMb * 1024 * 1024;
   const state = new SqliteRuntimeState(statePath(options.dataRoot));
   const carriers = new Set<Carrier>();
+  const configured = process.env.HYPIT_WORKER_IDLE_MS ?? "";
+  const idleMs = /^\d+$/u.test(configured) && Number.isSafeInteger(Number(configured)) ? Number(configured) : 15 * 60_000;
+  let readyHandle: FileHandle | undefined;
+  let idleSince: number | undefined;
+  let nextProbe = 0;
+  // Carriers remain registered through their final completion reports.
+  const stillIdle = () => !options.signal.aborted && carriers.size === 0 && state.isIdle();
+  const shouldRetire = async (): Promise<boolean> => {
+    if (idleMs === 0) return false;
+    if (carriers.size > 0) {
+      idleSince = undefined;
+      return false;
+    }
+    const now = performance.now();
+    if (now < nextProbe) return false;
+    nextProbe = now + Math.min(1_000, idleMs);
+    try {
+      if (!stillIdle()) {
+        idleSince = undefined;
+        return false;
+      }
+      idleSince ??= now;
+      if (now - idleSince < idleMs) return false;
+      if (readyHandle && (await readyHandle.stat()).nlink === 0) {
+        const removed = await stat(options.dataRoot).then(() => false,
+          (error: NodeJS.ErrnoException) => error.code === "ENOENT");
+        if (removed) return stillIdle();
+      }
+      return await retireIdleWorker(options.dataRoot, options.owner, idleMs, stillIdle);
+    } catch {
+      // An unreadable database or an unverifiable owner is not proof of idleness.
+      idleSince = undefined;
+      return false;
+    }
+  };
   let accepting: Carrier | undefined;
   const considerRetirement = (carrier: Carrier): void => {
     // Retire accumulated completed work. Live work alone is not a reason to multiply
@@ -109,6 +146,11 @@ export async function superviseBuilds(options: {
     }
     await state.execution.reclaimActionCapacity();
     await options.ready();
+    // A temporary project may be deleted without stopping its Worker. Keep the original
+    // inode on POSIX so we can distinguish removal from a move or inaccessible directory.
+    if (idleMs > 0 && process.platform !== "win32") {
+      readyHandle = await open(options.readyFile, "r").catch(() => undefined);
+    }
     while (!options.signal.aborted) {
       for (const carrier of carriers) {
         if (carrier.builds.size !== 0 || carrier.stopping || carrier.exited) continue;
@@ -140,11 +182,13 @@ export async function superviseBuilds(options: {
           if (accepting === carrier) accepting = undefined;
         }
       }
+      if (await shouldRetire()) break;
       await pause(100, undefined, { signal: options.signal }).catch((error) => { if (!options.signal.aborted) throw error; });
     }
   } finally {
     for (const { child } of carriers) if (child.connected) child.send({ kind: "stop-execution" }, () => undefined);
     await Promise.allSettled([...carriers].map(({ done }) => done));
+    await readyHandle?.close().catch(() => undefined);
     state.close();
   }
 }

@@ -112,7 +112,14 @@ export async function openLocalRuntimeHost(
       };
     },
     controller,
-    createRuntime: async (scope) => await createRuntimeFromConfig(profile, { packageRoot: basePackageRoot, ...distribution, ...scope }),
+    createRuntime: async (scope) => await createRuntimeFromConfig(profile, {
+      packageRoot: basePackageRoot, ...distribution, ...scope,
+      onSubmissionPrepared: async (dataRoot) => {
+        const selected = await controller();
+        if (selected.dataRoot !== dataRoot) throw new Error("Runtime data root changed during submission");
+        await selected.worker.up();
+      },
+    }),
     openControl: async (options) => await createRuntimeControlFromConfig(profile, {
       packageRoot: basePackageRoot,
       ...distribution,

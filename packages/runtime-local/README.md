@@ -181,6 +181,12 @@ The logger does not capture the process environment, credential values, request 
 
 ## Build-scoped execution
 
+Each Runtime data directory can have its own detached Worker. After 15 minutes with no pending
+submissions, active Builds, outstanding work or execution carriers, that Worker exits on its own.
+A Build waiting for a remote Operation still counts as active. The next Build starts a Worker
+automatically. Managed Programs keep their independent lifetimes. Set `HYPIT_WORKER_IDLE_MS`
+when starting the Worker to change the timeout in milliseconds, or set it to `0` to keep it running.
+
 The long-lived Worker supervises execution carriers. Each Build has its own module scope,
 component/Provider registries and selected configuration. Editing project code or Profile selections
 applies to the next Build without restarting the Worker; already loaded modules remain bound to their

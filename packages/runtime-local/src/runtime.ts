@@ -265,6 +265,9 @@ export async function createLocalRuntime(
     try {
       await options.submissionStore.prepare(executionRequest);
       prepared = true;
+      // Preflight can outlive a previous worker. The pending row prevents idle retirement
+      // from this check until commit transfers the work to the execution table.
+      await options.onSubmissionPrepared?.();
       await stageAttachments(request);
       const opened = await openBuildResultRepository(resultRequest.repository);
       try {
