@@ -4,7 +4,8 @@ import { stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
 import type { Writable } from "node:stream";
-import { pictureWorkerRuntime, type PictureProgramState } from "@hypit/picture-program";
+import type { PictureProgramState, PictureWorkerGpuBackendPreference } from "@hypit/picture-program";
+import { resolvePictureRuntimeAsset } from "@hypit/picture-program/runtime-assets";
 import type { PictureRenderProgress } from "./types.js";
 
 const mediaTypes: Readonly<Record<string, string>> = {
@@ -31,10 +32,19 @@ const CLOSE_CORS_HEADERS = {
   Connection: "close",
 } as const;
 
+function resolvePreferredGpuBackend(explicit?: PictureWorkerGpuBackendPreference): PictureWorkerGpuBackendPreference | undefined {
+  if (explicit === "webgpu" || explicit === "webgl2" || explicit === "auto") return explicit;
+  const raw = process.env.HYPIT_GPU_BACKEND?.trim().toLowerCase();
+  if (raw === "webgpu" || raw === "webgl2" || raw === "auto") return raw;
+  return undefined;
+}
+
 // Relative URLs (`./picture-worker.js`, `./state.json`, `new URL("../", location.href)`) allow the
 // identical host page to execute seamlessly both when mounted same-origin under
 // `/__render-stage/:stageId/__hypit_runtime/host.html` and when served standalone on loopback.
-const WORKER_HOST_HTML = `<!doctype html>
+function renderWorkerHostHtml(preferredBackend?: PictureWorkerGpuBackendPreference): string {
+  const initExtra = preferredBackend ? `, preferredBackend: ${JSON.stringify(preferredBackend)}` : "";
+  return `<!doctype html>
 <meta charset="utf-8">
 <script type="module">
 const worker = new Worker("./picture-worker.js", { type: "module" });
@@ -91,7 +101,7 @@ const ready = (async () => {
   if (!res.ok) throw new Error("Failed to load programme state (" + res.status + ").");
   const state = await res.json();
   const baseUrl = new URL("../", location.href).href;
-  return await callWorker("init", { state, baseUrl, mode: "headless" }, false);
+  return await callWorker("init", { state, baseUrl, mode: "headless"${initExtra} }, false);
 })();
 
 window.__hypitWorkerHost = {
@@ -115,6 +125,7 @@ window.__hypitWorkerHost = {
   },
 };
 </script>`;
+}
 
 function stagedPath(root: string, pathname: string): string | undefined {
   const path = resolve(root, pathname);
@@ -150,6 +161,7 @@ export type RenderStageOptions = {
   readonly getState: () => PictureProgramState;
   readonly referencedArtifacts?: ReadonlyMap<string, string>;
   readonly stageRegistry?: RenderStageRegistry;
+  readonly preferredBackend?: PictureWorkerGpuBackendPreference;
 };
 
 export type MountedRenderStage = {
@@ -239,7 +251,7 @@ type RenderStageController = {
  */
 export function createRenderStageHandler(
   root: string,
-  options: Pick<RenderStageOptions, "getState" | "referencedArtifacts">,
+  options: Pick<RenderStageOptions, "getState" | "referencedArtifacts" | "preferredBackend">,
 ): RenderStageController {
   const exportStreams = new Map<string, ActiveExportStream>();
   const stillStreams = new Map<string, ActiveStillStream>();
@@ -386,7 +398,7 @@ export function createRenderStageHandler(
       }
 
       if (pathname === "/__hypit_runtime/host.html") {
-        const body = Buffer.from(WORKER_HOST_HTML, "utf8");
+        const body = Buffer.from(renderWorkerHostHtml(resolvePreferredGpuBackend(options.preferredBackend)), "utf8");
         response.writeHead(200, {
           ...CORS_HEADERS,
           "Content-Type": "text/html; charset=utf-8",
@@ -395,18 +407,21 @@ export function createRenderStageHandler(
         }).end(body);
         return;
       }
-      if (pathname === "/__hypit_runtime/picture-worker.js") {
-        const body = Buffer.from(pictureWorkerRuntime, "utf8");
-        response.writeHead(200, {
-          ...CORS_HEADERS,
-          "Content-Type": "text/javascript; charset=utf-8",
-          "Content-Length": body.byteLength,
-          "Cache-Control": "no-store",
-          "Content-Security-Policy": "default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' data: blob:",
-        });
-        if (request.method === "HEAD") response.end();
-        else response.end(body);
-        return;
+      if (pathname.startsWith("/__hypit_runtime/")) {
+        const runtimeAssetName = pathname.slice("/__hypit_runtime/".length);
+        const runtimeAsset = resolvePictureRuntimeAsset(runtimeAssetName);
+        if (runtimeAsset !== null) {
+          response.writeHead(200, {
+            ...CORS_HEADERS,
+            "Content-Type": runtimeAsset.contentType,
+            "Content-Length": runtimeAsset.body.byteLength,
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' data: blob:",
+          });
+          if (request.method === "HEAD") response.end();
+          else response.end(runtimeAsset.body);
+          return;
+        }
       }
       if (pathname === "/__hypit_runtime/state.json") {
         const body = Buffer.from(JSON.stringify(options.getState()), "utf8");

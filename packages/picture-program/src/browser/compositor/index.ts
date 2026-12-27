@@ -1,4 +1,4 @@
-import { createGpuContext } from "./gpu-context.js";
+import { createCompositorBackend, type CreateCompositorBackendOptions } from "./backend-factory.js";
 import { createLeafRenderer } from "./leaves.js";
 import { createMediaSurfaces } from "./media-surfaces.js";
 import { createShaderAndGradePasses } from "./passes.js";
@@ -25,13 +25,20 @@ export type {
   VideoSourceLike,
 } from "./types.js";
 
+export type { CreateCompositorBackendOptions } from "./backend-factory.js";
+export type {
+  CompositorBackendKind,
+  CompositorBackendPreference,
+  HostGpuDriverInfo,
+} from "./backend-contract.js";
 export async function createPictureCompositor(
   canvas: OffscreenCanvas,
   epoch = 0,
   onDeviceLost: ((reason: string) => void) | null = null,
   host: CompositorHostDeps,
+  backendOptions?: CreateCompositorBackendOptions,
 ): Promise<PictureCompositor> {
-  const gpu = await createGpuContext(canvas, onDeviceLost, host);
+  const gpu = await createCompositorBackend(canvas, onDeviceLost, host, backendOptions);
   const media = createMediaSurfaces(gpu, host);
   const leaves = createLeafRenderer(gpu, host);
   const passes = createShaderAndGradePasses(gpu, host);

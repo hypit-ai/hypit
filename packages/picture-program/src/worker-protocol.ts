@@ -127,8 +127,25 @@ export type PictureWorkerDeviceStateEvent = {
   readonly hardwareGpu?: boolean;
 };
 
+export type PictureWorkerGpuBackendPreference = "auto" | "webgpu" | "webgl2";
+
+export type PictureWorkerHostGpuDriverInfo = {
+  readonly vendor?: string;
+  readonly renderer?: string;
+  readonly driverVersion?: string;
+};
+
 export type PictureWorkerRpcRequest =
-  | { readonly id: number; readonly kind: "init"; readonly state: PictureProgramState; readonly baseUrl: string; readonly mode?: "interactive" | "headless"; readonly canvas?: unknown }
+  | {
+      readonly id: number;
+      readonly kind: "init";
+      readonly state: PictureProgramState;
+      readonly baseUrl: string;
+      readonly mode?: "interactive" | "headless";
+      readonly canvas?: unknown;
+      readonly preferredBackend?: PictureWorkerGpuBackendPreference;
+      readonly hostGpuDriverInfo?: PictureWorkerHostGpuDriverInfo;
+    }
   | { readonly id: number; readonly kind: "prepare"; readonly selection?: readonly PictureFrameSpan[] }
   | { readonly id: number; readonly kind: "update"; readonly update: PictureProgramUpdate; readonly baseUrl?: string }
   | { readonly id: number; readonly kind: "ensureGpuReady" }
@@ -172,6 +189,8 @@ export type RemoteRenderClientProfileWire = {
 };
 
 export type RemoteWorkerGpuInfoWire = {
+  readonly backend?: "webgpu" | "webgl2";
+  readonly backendReason?: string;
   readonly vendor: string;
   readonly renderer: string;
   readonly hardwareAccelerated: boolean;

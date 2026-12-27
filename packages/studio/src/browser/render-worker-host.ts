@@ -1,8 +1,11 @@
 import {
   clearOpfsScope,
   deleteOpfsFile,
+  detectWorkerPlatform,
   isOpfsAvailable,
+  isSoftwareGpuText,
   listOpfsMetaEntries,
+  preselectBackendBeforeWebGpu,
   readOpfsFileBytes,
   RENDER_WORKER_BRIDGE_PROTOCOL_VERSION,
   writeOpfsMeta,
@@ -171,7 +174,61 @@ async function probeSupportedVideoEncoders(): Promise<readonly string[]> {
   return supported;
 }
 
-/** Probe this browser tab's real WebGPU, WebCodecs, CPU, and memory capabilities. */
+function probeMainThreadWebGl2Info(): {
+  readonly vendor?: string;
+  readonly renderer?: string;
+  readonly hardwareGpu: boolean;
+} {
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1;
+    canvas.height = 1;
+    const gl = canvas.getContext("webgl2", { failIfMajorPerformanceCaveat: false });
+    if (!gl) return { hardwareGpu: false };
+    const debugExt = gl.getExtension("WEBGL_debug_renderer_info");
+    const rawVendor = debugExt ? String(gl.getParameter(debugExt.UNMASKED_VENDOR_WEBGL) || "") : "";
+    const rawRenderer = debugExt
+      ? String(gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL) || "")
+      : String(gl.getParameter(gl.RENDERER) || "webgl2");
+    try { gl.getExtension("WEBGL_lose_context")?.loseContext(); } catch { /* ignore */ }
+    const renderer = rawRenderer.trim() || "webgl2";
+    const vendor = rawVendor.trim() || undefined;
+    return {
+      ...(vendor === undefined ? {} : { vendor }),
+      renderer,
+      hardwareGpu: !isSoftwareGpuText(renderer),
+    };
+  } catch {
+    return { hardwareGpu: false };
+  }
+}
+
+const STUDIO_GPU_BACKEND_SESSION_KEY = "hypit:gpuBackend";
+
+/**
+ * Single owner of Studio's per-tab `?gpuBackend=webgpu|webgl2|auto` override.
+ * Persists in `sessionStorage` for the current tab so SPA navigation from `/projects?gpuBackend=webgl2`
+ * into `/projects/<id>/timeline` keeps the chosen backend without leaking into other tabs.
+ */
+export function resolveStudioGpuBackendOverride(): "webgpu" | "webgl2" | "auto" | undefined {
+  if (typeof window === "undefined") return undefined;
+  const fromQuery = new URLSearchParams(window.location.search).get("gpuBackend")?.trim().toLowerCase();
+  if (fromQuery === "webgpu" || fromQuery === "webgl2") {
+    try { window.sessionStorage.setItem(STUDIO_GPU_BACKEND_SESSION_KEY, fromQuery); } catch { /* ignore */ }
+    return fromQuery;
+  }
+  if (fromQuery === "auto") {
+    try { window.sessionStorage.removeItem(STUDIO_GPU_BACKEND_SESSION_KEY); } catch { /* ignore */ }
+    return "auto";
+  }
+  try {
+    const stored = window.sessionStorage.getItem(STUDIO_GPU_BACKEND_SESSION_KEY);
+    if (stored === "webgpu" || stored === "webgl2") return stored;
+  } catch { /* ignore */ }
+  return undefined;
+}
+
+/** Probe this browser tab's real GPU (respecting WebGL 2 preselection), WebCodecs, CPU, and memory capabilities. */
 export async function probeBrowserRenderClientProfile(
   clientId = `studio_${getTabSurfaceId()}`,
 ): Promise<RemoteRenderClientProfileWire> {
@@ -179,36 +236,66 @@ export async function probeBrowserRenderClientProfile(
   let gpuRenderer: string | undefined;
   let hardwareGpu: boolean | undefined;
 
-  const gpu = (navigator as Navigator & {
-    readonly gpu?: {
-      requestAdapter(options?: { readonly powerPreference?: "high-performance" | "low-power" }): Promise<{
-        readonly info?: { readonly vendor?: string; readonly description?: string; readonly architecture?: string };
-        readonly isFallbackAdapter?: boolean;
-      } | null>;
-    };
-  }).gpu;
+  const preferredBackend = resolveStudioGpuBackendOverride() ?? "auto";
+  const workerPlatform = detectWorkerPlatform();
+  const webglProbe = preferredBackend === "webgl2" || (preferredBackend === "auto" && workerPlatform === "win32")
+    ? probeMainThreadWebGl2Info()
+    : undefined;
+  const preselected = preselectBackendBeforeWebGpu({
+    preferredBackend,
+    platform: workerPlatform,
+    webglVendor: webglProbe?.vendor ?? null,
+    webglRenderer: webglProbe?.renderer ?? null,
+    hasNavigatorGpu: typeof navigator !== "undefined" && "gpu" in navigator,
+  });
 
-  if (gpu !== undefined) {
-    try {
-      const adapter = await gpu.requestAdapter({ powerPreference: "high-performance" });
-      if (adapter !== null) {
-        const info = adapter.info;
-        gpuVendor = info?.vendor && info.vendor.length > 0 ? info.vendor : undefined;
-        const parts = [info?.description, info?.architecture, info?.vendor].filter(
-          (part): part is string => typeof part === "string" && part.trim().length > 0,
-        );
-        gpuRenderer = parts.length > 0 ? parts.join(" ") : "webgpu";
-        const isSoftware = adapter.isFallbackAdapter === true
-          || /(swiftshader|llvmpipe|softpipe|software|basic render)/iu.test(gpuRenderer);
-        hardwareGpu = !isSoftware;
-      } else {
-        hardwareGpu = false;
-      }
-    } catch {
-      hardwareGpu = false;
-    }
+  if (preselected?.backend === "webgl2") {
+    // WebGL 2 route: NEVER touch navigator.gpu.
+    const info = webglProbe ?? probeMainThreadWebGl2Info();
+    gpuVendor = info.vendor;
+    gpuRenderer = info.renderer;
+    hardwareGpu = info.hardwareGpu;
   } else {
-    hardwareGpu = false;
+    const gpu = (navigator as Navigator & {
+      readonly gpu?: {
+        requestAdapter(options?: { readonly powerPreference?: "high-performance" | "low-power" }): Promise<{
+          readonly info?: { readonly vendor?: string; readonly description?: string; readonly architecture?: string };
+          readonly isFallbackAdapter?: boolean;
+        } | null>;
+      };
+    }).gpu;
+
+    if (gpu !== undefined) {
+      try {
+        const adapter = await gpu.requestAdapter({ powerPreference: "high-performance" });
+        if (adapter !== null) {
+          const info = adapter.info;
+          gpuVendor = info?.vendor && info.vendor.length > 0 ? info.vendor : undefined;
+          const parts = [info?.description, info?.architecture, info?.vendor].filter(
+            (part): part is string => typeof part === "string" && part.trim().length > 0,
+          );
+          gpuRenderer = parts.length > 0 ? parts.join(" ") : "webgpu";
+          const isSoftware = adapter.isFallbackAdapter === true
+            || /(swiftshader|llvmpipe|softpipe|software|basic render)/iu.test(gpuRenderer);
+          hardwareGpu = !isSoftware;
+        } else {
+          const fallbackWebGl = probeMainThreadWebGl2Info();
+          gpuVendor = fallbackWebGl.vendor;
+          gpuRenderer = fallbackWebGl.renderer;
+          hardwareGpu = fallbackWebGl.hardwareGpu;
+        }
+      } catch {
+        const fallbackWebGl = probeMainThreadWebGl2Info();
+        gpuVendor = fallbackWebGl.vendor;
+        gpuRenderer = fallbackWebGl.renderer;
+        hardwareGpu = fallbackWebGl.hardwareGpu;
+      }
+    } else {
+      const fallbackWebGl = probeMainThreadWebGl2Info();
+      gpuVendor = fallbackWebGl.vendor;
+      gpuRenderer = fallbackWebGl.renderer;
+      hardwareGpu = fallbackWebGl.hardwareGpu;
+    }
   }
 
   const [{ platform, arch }, supportedVideoEncoders] = await Promise.all([
@@ -450,7 +537,12 @@ export function startStudioRenderWorkerHost(options: {
     pendingOpens.set(workerId, openController);
     try {
       const baseUrl = resolveSameOriginStageUrl(stagePath);
-      const workerUrl = new URL("__hypit_runtime/picture-worker.js", baseUrl).href;
+      const rawGpuBackend = resolveStudioGpuBackendOverride();
+      const workerUrlObj = new URL("__hypit_runtime/picture-worker.js", baseUrl);
+      if (rawGpuBackend !== undefined) {
+        workerUrlObj.searchParams.set("gpuBackend", rawGpuBackend);
+      }
+      const workerUrl = workerUrlObj.href;
       const stateUrl = new URL("__hypit_runtime/state.json", baseUrl).href;
       const stateRes = await fetch(stateUrl, { cache: "no-store", signal: openController.signal });
       if (!stateRes.ok) {
@@ -519,6 +611,12 @@ export function startStudioRenderWorkerHost(options: {
         && typeof rawGpuInfo === "object"
         && typeof (rawGpuInfo as { renderer?: unknown }).renderer === "string"
           ? {
+              ...(((rawGpuInfo as { backend?: unknown }).backend === "webgpu" || (rawGpuInfo as { backend?: unknown }).backend === "webgl2")
+                ? { backend: (rawGpuInfo as { backend: "webgpu" | "webgl2" }).backend }
+                : {}),
+              ...(typeof (rawGpuInfo as { backendReason?: unknown }).backendReason === "string"
+                ? { backendReason: (rawGpuInfo as { backendReason: string }).backendReason }
+                : {}),
               vendor: String((rawGpuInfo as { vendor?: unknown }).vendor ?? ""),
               renderer: (rawGpuInfo as { renderer: string }).renderer,
               hardwareAccelerated: Boolean((rawGpuInfo as { hardwareAccelerated?: unknown }).hardwareAccelerated),

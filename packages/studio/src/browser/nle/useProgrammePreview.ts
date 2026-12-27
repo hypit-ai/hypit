@@ -14,7 +14,7 @@ import type {
   ParentToProgrammeMessage,
   ProgrammeToParentMessage,
 } from "@hypit/nle/session/protocol";
-import { acquireBackgroundPrerenderPause } from "../render-worker-host.js";
+import { acquireBackgroundPrerenderPause, resolveStudioGpuBackendOverride } from "../render-worker-host.js";
 import { notifyGpuContextRestored } from "../shared/gpu-context-recovery.js";
 import { useNleClient } from "./api.js";
 import { nleT } from "./i18n.js";
@@ -677,7 +677,10 @@ export function useProgrammePreview(
     send();
   }, [pushSegmentsToPage, send]);
 
-  const workerUrl = client.resolveUrl("api/programme-runtime/picture-worker.js");
+  const rawGpuBackend = resolveStudioGpuBackendOverride();
+  const workerUrl = rawGpuBackend !== undefined
+    ? client.resolveUrl(`api/programme-runtime/picture-worker.js?gpuBackend=${rawGpuBackend}`)
+    : client.resolveUrl("api/programme-runtime/picture-worker.js");
 
   const activeDeviceStatus: ProgrammeDeviceStatus | undefined = deviceStatus !== undefined && deviceStatus.generation === generation
     ? { state: deviceStatus.state, message: deviceStatus.message }

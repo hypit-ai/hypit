@@ -2,9 +2,8 @@ import type { PictureBlendMode, PictureCompositorNode } from "../../gpu-composit
 import type { PictureRect } from "../../picture-space.js";
 import { mat4Multiply } from "../../space-math.js";
 import { BLEND_MODES } from "../animation-eval.js";
-import type { GpuRenderPassEncoder, GpuTexture } from "../webgpu-types.js";
-import { surfTarget, type GpuContext } from "./gpu-context.js";
-import { FLOAT16_FORMAT, type CompositorSurface, type OffscreenSurfaceFormat } from "./types.js";
+import { surfTarget, type GpuContext, type Poly3dDrawItem } from "./backend-contract.js";
+import type { CompositorSurface, OffscreenSurfaceFormat } from "./types.js";
 
 /** Analytical 3D BSP plane-splitting and perspective-correct polygon compositing for `space-3d` nodes. */
 
@@ -877,121 +876,15 @@ export async function renderSpace3dNode(params: {
             vData[cursor++] = c[0]; vData[cursor++] = c[1]; vData[cursor++] = c[2]; vData[cursor++] = c[3]; vData[cursor++] = c[4];
           }
         }
-        const vBinding = gpu.writeVertexFloats(vData);
-        gpu.poly3dU.set(vp, 0);
-
-        for (let i = 0; i < drawMeta.length; i++) {
-          gpu.flushPendingClear(drawMeta[i]!.poly.surf.view);
-        }
-        let pass: GpuRenderPassEncoder | null = null;
-        const openNormalPass = (): GpuRenderPassEncoder => {
-          if (pass) return pass;
-          const pendingClear = gpu.consumePendingClear(outSurf.view!);
-          const enc = gpu.ensureEncoder();
-          pass = enc.beginRenderPass({
-            colorAttachments: [{
-              view: outSurf.view!,
-              ...(pendingClear
-                ? { clearValue: { r: pendingClear[0], g: pendingClear[1], b: pendingClear[2], a: pendingClear[3] }, loadOp: "clear" as const }
-                : { loadOp: "load" as const }),
-              storeOp: "store",
-            }],
-          });
-          pass.setViewport(0, 0, qFull.width, qFull.height, 0, 1);
-          pass.setPipeline(gpu.getPoly3dPipeline(nodeFmt, "over"));
-          pass.setVertexBuffer(0, vBinding.buffer, vBinding.offset);
-          return pass;
-        };
-        const closeNormalPass = (): void => {
-          if (pass) {
-            pass.end();
-            pass = null;
-          }
-        };
-
-        for (let i = 0; i < drawMeta.length; i++) {
-          const item = drawMeta[i]!;
-          const poly = item.poly;
-          if (poly.blendMode === "normal") {
-            gpu.poly3dU[16] = poly.opacity;
-            gpu.poly3dU[17] = poly.edgeAa ? 1 : 0;
-            gpu.poly3dU[18] = 0;
-            gpu.poly3dU[19] = 0;
-            const uBinding = gpu.writeUniformFloats(gpu.poly3dU);
-            const bg = gpu.device.createBindGroup({
-              layout: gpu.bglPoly3d,
-              entries: [
-                { binding: 0, resource: uBinding },
-                { binding: 1, resource: gpu.mipSampler },
-                { binding: 2, resource: poly.surf.view! },
-              ],
-            });
-            const rp = openNormalPass();
-            rp.setBindGroup(0, bg);
-            rp.draw(item.vertCount, 1, item.firstVert, 0);
-          } else {
-            closeNormalPass();
-            gpu.flushPendingClear(outSurf.view);
-            const layerSurf = gpu.acquireSurface(qFull.width, qFull.height, qFull.region, nodeFmt);
-            const backdropSurf = gpu.acquireSurface(qFull.width, qFull.height, qFull.region, nodeFmt);
-            try {
-              const enc = gpu.ensureEncoder();
-              gpu.poly3dU[16] = 1;
-              gpu.poly3dU[17] = poly.edgeAa ? 1 : 0;
-              gpu.poly3dU[18] = 0;
-              gpu.poly3dU[19] = 0;
-              const uBinding = gpu.writeUniformFloats(gpu.poly3dU);
-              const bgPoly = gpu.device.createBindGroup({
-                layout: gpu.bglPoly3d,
-                entries: [
-                  { binding: 0, resource: uBinding },
-                  { binding: 1, resource: gpu.mipSampler },
-                  { binding: 2, resource: poly.surf.view! },
-                ],
-              });
-              const lp = enc.beginRenderPass({
-                colorAttachments: [{ view: layerSurf.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
-              });
-              lp.setViewport(0, 0, qFull.width, qFull.height, 0, 1);
-              lp.setPipeline(gpu.getPoly3dPipeline(nodeFmt, "none"));
-              lp.setVertexBuffer(0, vBinding.buffer, vBinding.offset);
-              lp.setBindGroup(0, bgPoly);
-              lp.draw(item.vertCount, 1, item.firstVert, 0);
-              lp.end();
-
-              enc.copyTextureToTexture(
-                { texture: outSurf.tex as GpuTexture },
-                { texture: backdropSurf.tex as GpuTexture },
-                [qFull.width, qFull.height, 1],
-              );
-              gpu.blendU[0] = BLEND_MODES[poly.blendMode] ?? 0;
-              gpu.blendU[1] = poly.opacity;
-              gpu.blendU[2] = nodeFmt === FLOAT16_FORMAT ? 1 : 0;
-              gpu.blendU[3] = 0;
-              const bBinding = gpu.writeUniformFloats(gpu.blendU);
-              const bgBlend = gpu.device.createBindGroup({
-                layout: gpu.bglBlend,
-                entries: [
-                  { binding: 0, resource: bBinding },
-                  { binding: 1, resource: backdropSurf.view! },
-                  { binding: 2, resource: layerSurf.view! },
-                ],
-              });
-              const bp = enc.beginRenderPass({
-                colorAttachments: [{ view: outSurf.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
-              });
-              bp.setViewport(0, 0, qFull.width, qFull.height, 0, 1);
-              bp.setPipeline(gpu.getFullPipeline("blend", nodeFmt));
-              bp.setBindGroup(0, bgBlend);
-              bp.draw(3);
-              bp.end();
-            } finally {
-              gpu.releaseSurface(layerSurf);
-              gpu.releaseSurface(backdropSurf);
-            }
-          }
-        }
-        closeNormalPass();
+        const polyItems: Poly3dDrawItem[] = drawMeta.map(item => ({
+          firstVert: item.firstVert,
+          vertCount: item.vertCount,
+          surfView: item.poly.surf.view!,
+          opacity: item.poly.opacity,
+          edgeAa: item.poly.edgeAa,
+          blendModeIndex: item.poly.blendMode === "normal" ? 0 : (BLEND_MODES[item.poly.blendMode] ?? 0),
+        }));
+        gpu.drawPoly3dBatch(outSurf, qFull.width, qFull.height, nodeFmt, vData, vp, polyItems);
       }
     }
     return outSurf;

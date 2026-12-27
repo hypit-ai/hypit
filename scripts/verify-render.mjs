@@ -13,9 +13,10 @@
  *      block-window reverse decoding, and project unregister cache cleanup).
  *
  * Flags:
- *   --require-hw        Fail if hardware GPU/encoder/decoder acceleration is not active (for real GPU machines/runners).
- *   --case <filter>     Run only matching case(s) (repeatable or comma-separated; matches case number prefix, id, or substring).
- *   --list              Print all selectable case IDs and exit without running FFmpeg or Chromium.
+ *   --require-hw                   Fail if hardware GPU/encoder/decoder acceleration is not active (for real GPU machines/runners).
+ *   --backend <auto|webgpu|webgl2> Force compositor GPU backend and strictly assert no silent fallback occurred.
+ *   --case <filter>                Run only matching case(s) (repeatable or comma-separated; matches case number prefix, id, or substring).
+ *   --list                         Print all selectable case IDs and exit without running FFmpeg or Chromium.
  */
 import { execFile, spawn } from "node:child_process";
 import { appendFile, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -46,6 +47,7 @@ const CASE_CATALOG = [
   { id: "11-component-client-bundle-scene" },
   { id: "12-remote-studio-worker", media: ["classicAv"] },
   { id: "13-multitrack-loop-and-reverse", media: ["fmp4", "classicAv"] },
+  { id: "14-full-component-and-edge-matrix", media: ["classicAv", "fmp4", "fmp460", "overlayPng", "lutCube"] },
 ];
 
 if (listCasesOnly) {
@@ -56,9 +58,12 @@ if (listCasesOnly) {
 }
 
 const caseFilters = [];
+let requestedBackend = process.env.HYPIT_GPU_BACKEND?.trim().toLowerCase() || "auto";
 for (let i = 0; i < argv.length; i += 1) {
   const arg = argv[i];
-  if (arg === "--case" || arg === "--only" || arg === "--filter") {
+  if (arg === "--") {
+    continue;
+  } else if (arg === "--case" || arg === "--only" || arg === "--filter") {
     const next = argv[i + 1];
     if (next === undefined || next.startsWith("--")) {
       throw new Error(`Missing value after ${arg}. Example: --case 09 or --case 01,09,12`);
@@ -68,9 +73,26 @@ for (let i = 0; i < argv.length; i += 1) {
   } else if (arg.startsWith("--case=") || arg.startsWith("--only=") || arg.startsWith("--filter=")) {
     const val = arg.slice(arg.indexOf("=") + 1);
     caseFilters.push(...val.split(",").map(s => s.trim()).filter(Boolean));
+  } else if (arg === "--backend") {
+    const next = argv[i + 1];
+    if (next === undefined || next.startsWith("--")) {
+      throw new Error("Missing value after --backend. Expected: auto | webgpu | webgl2");
+    }
+    requestedBackend = next.trim().toLowerCase();
+    i += 1;
+  } else if (arg.startsWith("--backend=")) {
+    requestedBackend = arg.slice(arg.indexOf("=") + 1).trim().toLowerCase();
   } else if (arg !== "--require-hw") {
-    throw new Error(`Unknown flag "${arg}". Supported flags: --require-hw, --case <filter>, --list`);
+    throw new Error(`Unknown flag "${arg}". Supported flags: --require-hw, --backend <auto|webgpu|webgl2>, --case <filter>, --list`);
   }
+}
+
+if (requestedBackend !== "auto" && requestedBackend !== "webgpu" && requestedBackend !== "webgl2") {
+  throw new Error(`Invalid --backend "${requestedBackend}". Expected: auto | webgpu | webgl2`);
+}
+if (requestedBackend !== "auto") {
+  process.env.HYPIT_GPU_BACKEND = requestedBackend;
+  console.log(`[backend] Forcing compositor backend: ${requestedBackend} (strict, zero silent fallback)`);
 }
 
 const isFiltered = caseFilters.length > 0;
@@ -322,6 +344,7 @@ try {
   const tsPath = join(mediaDir, "source-mpegts.ts");
   const mpeg4MovPath = join(mediaDir, "mpeg4-60fps.mov");
   const overlayPngPath = join(mediaDir, "badge-alpha.png");
+  const lutCubePath = join(mediaDir, "warm-teal.cube");
   const oracleRot90Path = join(mediaDir, "oracle-rot90.mp4");
   const oracleSar43Path = join(mediaDir, "oracle-sar43.mp4");
   const oracleColrBt601Path = join(mediaDir, "oracle-colr-bt601.mp4");
@@ -394,6 +417,29 @@ try {
       "-frames:v", "1", "-pix_fmt", "rgba",
       overlayPngPath,
     ]));
+  }
+  if (needsMedia("lutCube")) {
+    // Deterministic 17x17x17 3D .cube LUT (warm highlights, cool teal shadows)
+    synthJobs.push((async () => {
+      const size = 17;
+      const lines = ['TITLE "Hypit Verify Warm-Teal 17"', `LUT_3D_SIZE ${size}`, "DOMAIN_MIN 0.0 0.0 0.0", "DOMAIN_MAX 1.0 1.0 1.0"];
+      const clamp01 = (v) => Math.max(0, Math.min(1, v));
+      for (let b = 0; b < size; b += 1) {
+        const bf = b / (size - 1);
+        for (let g = 0; g < size; g += 1) {
+          const gf = g / (size - 1);
+          for (let r = 0; r < size; r += 1) {
+            const rf = r / (size - 1);
+            const luma = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+            const ro = clamp01(rf * 1.06 + 0.04 * luma * (1 - luma));
+            const go = clamp01(gf * 1.01 + 0.02 * (1 - luma));
+            const bo = clamp01(bf * 0.94 + 0.06 * (1 - luma) * (1 - luma));
+            lines.push(`${ro.toFixed(6)} ${go.toFixed(6)} ${bo.toFixed(6)}`);
+          }
+        }
+      }
+      await writeFile(lutCubePath, lines.join("\n") + "\n", "utf8");
+    })());
   }
   if (needsMedia("oracle")) {
     // Reference Oracle synthetic streams (exact sRGB patches + 90deg tkhd rotation + SAR 4:3 + colr BT.601 + Full-Range PC)
@@ -519,6 +565,7 @@ try {
       ts: needsMedia("ts") ? await adopt(tsPath, "video/mp2t") : undefined,
       mpeg4Mov: needsMedia("mpeg4Mov") ? await adopt(mpeg4MovPath, "video/quicktime") : undefined,
       overlayPng: needsMedia("overlayPng") ? await adopt(overlayPngPath, "image/png") : undefined,
+      lutCube: needsMedia("lutCube") ? (await host.assets.adoptAsset({ sourcePath: lutCubePath })).reference.path : undefined,
       oracleRot90: needsMedia("oracle") ? await adopt(oracleRot90Path, "video/mp4") : undefined,
       oracleSar43: needsMedia("oracle") ? await adopt(oracleSar43Path, "video/mp4") : undefined,
       oracleColrBt601: needsMedia("oracle") ? await adopt(oracleColrBt601Path, "video/mp4") : undefined,
@@ -621,6 +668,11 @@ try {
       if (requireHw && exec.capture !== "stream-copy") {
         assert(exec.hardwareGpu === true, `${name}: --require-hw set but hardwareGpu=${exec.hardwareGpu}`);
         assert(exec.hardwareEncoder === true, `${name}: --require-hw set but hardwareEncoder=${exec.hardwareEncoder}`);
+      }
+      if (requestedBackend !== "auto" && exec.capture !== "stream-copy") {
+        const observedBackend = renderRuntime.renderClientProfile()?.gpuBackend;
+        assert(observedBackend === requestedBackend,
+          `${name}: requested --backend=${requestedBackend} but active compositor backend was "${observedBackend ?? "unknown"}" (silent fallback forbidden)`);
       }
       await check?.({ exec, probed, pixels, wallMs, outPath });
 
@@ -2149,7 +2201,7 @@ try {
           "--remote-debugging-port=0",
           `--user-data-dir=${externalProfileDir}`,
           ...chromiumGpuLaunchArgs(),
-          `${remoteAddr.origin}/projects`,
+          `${remoteAddr.origin}/projects${requestedBackend !== "auto" ? `?gpuBackend=${requestedBackend}` : ""}`,
         ], { stdio: "ignore", windowsHide: true });
 
         await waitForRemoteClient(true, 45_000);
@@ -2197,6 +2249,11 @@ try {
         assert(remoteOpfsSeg.location?.kind === "client-opfs"
           && remoteOpfsSeg.location.clientId === remoteProfile.clientId,
         `12a: expected remote background segment in client-opfs(${remoteProfile.clientId}), got ${JSON.stringify(remoteOpfsSeg.location)}`);
+        if (requestedBackend !== "auto") {
+          const remoteObservedBackend = remoteRuntime.renderClientProfile()?.gpuBackend;
+          assert(remoteObservedBackend === requestedBackend,
+            `12a: requested --backend=${requestedBackend} on remote Studio worker, got "${remoteObservedBackend ?? "unknown"}"`);
+        }
 
         const mp4Obs12 = await awaitRemoteObs(await remoteDelivery.start({
           document: doc12,
@@ -2323,7 +2380,7 @@ try {
             "--remote-debugging-port=0",
             `--user-data-dir=${loopbackProfileDir}`,
             ...chromiumGpuLaunchArgs(),
-            `${loopbackAddr.origin}/projects`,
+            `${loopbackAddr.origin}/projects${requestedBackend !== "auto" ? `?gpuBackend=${requestedBackend}` : ""}`,
           ], { stdio: "ignore", windowsHide: true });
           await new Promise((resolveWait, rejectWait) => {
             if (loopbackRuntime.remoteBridge.hasConnectedClient()) { resolveWait(); return; }
@@ -2364,6 +2421,11 @@ try {
           assert(loopbackSeg.location?.kind === "client-opfs"
             && loopbackSeg.location.clientId === loopbackProfile.clientId,
           `12e: loopback Studio must store background segment in client-opfs(${loopbackProfile.clientId}), got ${JSON.stringify(loopbackSeg.location)}`);
+          if (requestedBackend !== "auto") {
+            const loopbackObservedBackend = loopbackRuntime.renderClientProfile()?.gpuBackend;
+            assert(loopbackObservedBackend === requestedBackend,
+              `12e: requested --backend=${requestedBackend} on loopback Studio worker, got "${loopbackObservedBackend ?? "unknown"}"`);
+          }
           const loopbackObs = await new Promise((resolveDone) => {
             void loopbackDelivery.start({
               document: doc12,
@@ -2580,6 +2642,355 @@ try {
       console.log(`  PASS 13-multitrack-loop-and-reverse | loop5Track(p1Rst=${p1Res13.exec.timings?.decoderResets ?? 0}, p2Rst=${p2Res13.exec.timings?.decoderResets ?? 0}) | reverse60f(rst=${revRes13.exec.timings?.decoderResets ?? 0}, ${revRes13.exec.throughputFps}fps) | ${(c13WallMs / 1000).toFixed(2)}s`);
     }
 
+    // -------------------------------------------------------------------------
+    // 14: Full Component & GPU Edge Matrix:
+    //     - @hypit/motion-fine WGSL effects (chromatic, pixelate, multi-mip blur) + wipe WGSL transition
+    //     - path-mask (feathered + inverted alpha-mix) + border + shadow + rounding + non-normal blend (overlay, screen)
+    //     - @hypit/color-fine full pipeline (3D .cube LUT + OKLab curves + selective HSL + wheels + sharpen/clarity/vignette/grain)
+    //     - 3D space-3d intersecting BSP planes + nested WebGL 2 client-bundle leaf + all official components
+    //     - MP4 export + lossless Preview capture parity + straight-alpha PNG still export
+    // -------------------------------------------------------------------------
+    if (shouldRun("14-full-component-and-edge-matrix")) {
+      const c14T0 = performance.now();
+      const compDir14 = join(projRoot, "components", "webgl2-leaf");
+      await mkdir(compDir14, { recursive: true });
+      try {
+        await writeFile(join(compDir14, "scene.ts"), [
+          "export default function createWebGl2Leaf(canvas: HTMLCanvasElement) {",
+          '  const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true });',
+          "  if (!gl) throw new Error('Nested WebGL 2 leaf context unavailable');",
+          "  const compile = (type: number, src: string) => {",
+          "    const s = gl.createShader(type)!;",
+          "    gl.shaderSource(s, src);",
+          "    gl.compileShader(s);",
+          "    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || 'shader compile failed');",
+          "    return s;",
+          "  };",
+          "  const vs = compile(gl.VERTEX_SHADER, `#version 300 es\nconst vec2 P[3] = vec2[3](vec2(-1,-1), vec2(3,-1), vec2(-1,3));\nout vec2 vUv;\nvoid main(){ gl_Position = vec4(P[gl_VertexID], 0.0, 1.0); vUv = P[gl_VertexID] * 0.5 + 0.5; }`);",
+          "  const fs = compile(gl.FRAGMENT_SHADER, `#version 300 es\nprecision mediump float;\nin vec2 vUv;\nuniform float uPhase;\nout vec4 outColor;\nvoid main(){\n  float r = 0.25 + 0.65 * vUv.x;\n  float g = 0.30 + 0.55 * abs(sin(uPhase + vUv.y * 3.14159));\n  float b = 0.85 - 0.50 * vUv.x;\n  outColor = vec4(r * 0.9, g * 0.9, b * 0.9, 0.9);\n}`);",
+          "  const prog = gl.createProgram()!;",
+          "  gl.attachShader(prog, vs);",
+          "  gl.attachShader(prog, fs);",
+          "  gl.linkProgram(prog);",
+          "  const uPhase = gl.getUniformLocation(prog, 'uPhase');",
+          "  const vao = gl.createVertexArray();",
+          "  return (time: { ticks: string; timeBase: { numerator: number; denominator: number } }) => {",
+          "    const secVal = Number(time.ticks) * time.timeBase.numerator / time.timeBase.denominator;",
+          "    gl.viewport(0, 0, canvas.width, canvas.height);",
+          "    gl.clearColor(0, 0, 0, 0);",
+          "    gl.clear(gl.COLOR_BUFFER_BIT);",
+          "    gl.useProgram(prog);",
+          "    gl.uniform1f(uPhase, secVal * 3.14159);",
+          "    gl.bindVertexArray(vao);",
+          "    gl.drawArrays(gl.TRIANGLES, 0, 3);",
+          "  };",
+          "}",
+        ].join("\n"), "utf8");
+        await writeFile(join(compDir14, "index.ts"), [
+          'import { defineComponent } from "@hypit/sdk";',
+          "export default defineComponent({",
+          '  id: "webgl2-leaf",',
+          '  title: "WebGL2 Leaf",',
+          '  timeline: "card",',
+          '  sourceTime: () => ({ kind: "timed" }),',
+          "  props: {},",
+          "  render: ({ clientModule }) => {",
+          "    const client = clientModule();",
+          "    return {",
+          "      region: { x: 0, y: 0, width: 220, height: 140 },",
+          "      visual: {",
+          '        kind: "canvas",',
+          '        temporal: { mode: "pure" },',
+          "        dependencies: [client.dependency],",
+          "        prepare: client.prepare,",
+          "        setup: client.setup,",
+          "      },",
+          "    };",
+          "  },",
+          "});",
+        ].join("\n"), "utf8");
+
+        await host.components.refresh();
+        const diags14 = host.components.diagnostics();
+        assert(diags14.length === 0, `14-full-matrix: unexpected component diagnostics: ${JSON.stringify(diags14)}`);
+
+        const matrixTracks14 = [
+          {
+            id: "v1-wipe-base", kind: "picture", enabled: true,
+            items: [
+              mediaItem("c14-a", assets.fmp4, sec(0), sec(1, 2), { width: 640, height: 360 }),
+              mediaItem("c14-b", assets.classicAv, sec(1, 2), sec(1, 2), { width: 640, height: 360 }),
+            ],
+          },
+          {
+            id: "v2-wgsl-fx-mask", kind: "picture", enabled: true,
+            items: [
+              mediaItem("c14-fx", assets.fmp460, 0, 1, {
+                frame: { width: 220, height: 124, fit: "cover" },
+                transform: { x: 24, y: 24 },
+                blendMode: "overlay",
+                processes: [
+                  { id: "fx-chrom", operator: { package: "@hypit/motion-fine", symbol: "chromatic" }, enabled: true, parameters: { offset: 8, angle: 15, intensity: 90 } },
+                  { id: "fx-pix", operator: { package: "@hypit/motion-fine", symbol: "pixelate" }, enabled: true, parameters: { cellSize: 6 } },
+                  { id: "fx-blur", operator: { package: "@hypit/motion-fine", symbol: "blur" }, enabled: true, parameters: { radius: 22 } },
+                  {
+                    id: "fx-mask",
+                    operator: { package: "@hypit/motion-fine", symbol: "mask" },
+                    enabled: true,
+                    parameters: {
+                      masks: [{
+                        id: "m1",
+                        mode: "add",
+                        opacity: 100,
+                        invert: false,
+                        path: {
+                          closed: true,
+                          points: [
+                            { p: [0.1, 0.1] },
+                            { p: [0.9, 0.1] },
+                            { p: [0.9, 0.9] },
+                            { p: [0.1, 0.9] },
+                          ],
+                        },
+                      }],
+                      feather: 10,
+                      expansion: 0,
+                      opacity: 95,
+                      invert: true,
+                    },
+                  },
+                  { id: "fx-border", operator: { package: "@hypit/motion-fine", symbol: "border" }, enabled: true, parameters: { color: "#ffd84a", width: 4 } },
+                  { id: "fx-shadow", operator: { package: "@hypit/motion-fine", symbol: "shadow" }, enabled: true, parameters: { color: "#000000", opacity: 65, offset: [6, 8], blur: 16 } },
+                ],
+              }),
+            ],
+          },
+          {
+            id: "sp14-3d-bsp",
+            kind: "space",
+            enabled: true,
+            tracks: [
+              {
+                id: "sp14-plane-a", kind: "picture", enabled: true,
+                items: [mediaItem("c14-3da", assets.overlayPng, 0, 1, {
+                  frame: { width: 220, height: 140, fit: "fill" },
+                  transform: { x: 210, y: 110, rotationY: 42 },
+                })],
+              },
+              {
+                id: "sp14-plane-b", kind: "picture", enabled: true,
+                items: [{
+                  id: "c14-3db",
+                  kind: "present",
+                  source: "component",
+                  component: { package: "local/webgl2-leaf", symbol: "webgl2-leaf" },
+                  start: sec(0),
+                  duration: sec(1),
+                  enabled: true,
+                  sourceTime: linearMap(1, 1),
+                  parameters: {},
+                  picture: {
+                    frame: { width: 220, height: 140, fit: "fill" },
+                    transform: { x: 210, y: 110, rotationY: -42 },
+                    blendMode: "screen",
+                  },
+                }],
+              },
+            ],
+          },
+          {
+            id: "cmp14-logo", kind: "picture", enabled: true,
+            items: [{
+              id: "c14-logo", kind: "present", source: "component",
+              component: { package: "@hypit/picture-elements", symbol: "hypit-logo" },
+              start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+              parameters: { variant: "lockup", color: "#ffffff", accent: "#e4434d" },
+              picture: { frame: { width: 160, height: 50, fit: "contain" }, transform: { x: 24, y: 290 } },
+            }],
+          },
+          {
+            id: "cmp14-shape", kind: "picture", enabled: true,
+            items: [{
+              id: "c14-shape", kind: "present", source: "component",
+              component: { package: "@hypit/picture-elements", symbol: "shape" },
+              start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+              parameters: { kind: "capsule", fill: "#2855cc", stroke: "#ffffff", strokeWidth: 2 },
+              picture: { frame: { width: 150, height: 48, fit: "contain" }, transform: { x: 468, y: 290 }, blendMode: "multiply" },
+            }],
+          },
+          {
+            id: "cmp14-text", kind: "picture", enabled: true,
+            items: [{
+              id: "c14-text", kind: "present", source: "component",
+              component: { package: "@hypit/text-fine", symbol: "fine" },
+              start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+              parameters: {
+                typography: {
+                  fonts: ["system-ui", "sans-serif"],
+                  fontSizePx: 26,
+                  fontWeight: 700,
+                  lineHeight: 1.15,
+                  letterSpacingPx: 0,
+                  wordSpacingPx: 0,
+                },
+                paints: [{ kind: "fill", paint: { kind: "solid", color: "#ffffff" } }],
+                children: [{ kind: "text", id: "t14", text: "FULL GPU MATRIX 3D+LUT+WGSL" }],
+                placement: { kind: "paragraph", align: "center" },
+              },
+              picture: { frame: { width: 420, height: 44, fit: "contain" }, transform: { x: 200, y: 12 } },
+            }],
+          },
+          {
+            id: "cmp14-board", kind: "picture", enabled: true,
+            items: [{
+              id: "c14-board", kind: "present", source: "component",
+              component: { package: "@hypit/ranking-board", symbol: "tier-board" },
+              start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+              parameters: {},
+              picture: { frame: { width: 160, height: 115, fit: "contain" }, transform: { x: 464, y: 66 }, opacity: 0.9 },
+            }],
+          },
+          {
+            id: "adj14-color-full", kind: "picture", enabled: true,
+            items: [{
+              id: "c14-grade",
+              kind: "adjust",
+              start: sec(0),
+              duration: sec(1),
+              enabled: true,
+              processes: [{
+                id: "c14-grade-p",
+                operator: { package: "@hypit/color-fine", symbol: "grade" },
+                enabled: true,
+                assets: { lut: { path: assets.lutCube } },
+                parameters: {
+                  lut: { amount: 0.65 },
+                  exposure: 0.1,
+                  contrast: 0.12,
+                  highlights: -0.1,
+                  shadows: 0.15,
+                  rolloff: 0.2,
+                  temperature: 0.08,
+                  tint: -0.05,
+                  saturation: 0.12,
+                  vibrance: 0.18,
+                  fade: 0.05,
+                  sharpen: 0.35,
+                  clarity: 0.25,
+                  vignette: -0.25,
+                  grain: 0.08,
+                  wheels: {
+                    amount: 0.8,
+                    shadows: { a: -0.02, b: -0.03, lightness: 0.02 },
+                    highlights: { a: 0.02, b: 0.02 },
+                  },
+                  hsl: [{ id: "red-shift", color: "#F04343", range: "hue", radius: 45, hue: 12, saturation: 0.2, lightness: 0.05 }],
+                  curves: {
+                    luma: [{ id: "s", x: 0, y: 0 }, { id: "m", x: 0.5, y: 0.54 }, { id: "e", x: 1, y: 1 }],
+                    red: [{ id: "s", x: 0, y: 0 }, { id: "m", x: 0.5, y: 0.53 }, { id: "e", x: 1, y: 1 }],
+                    hueToSaturation: [{ id: "s", x: 0, y: 0 }, { id: "m", x: 0.5, y: 0.15 }, { id: "e", x: 1, y: 0 }],
+                  },
+                },
+              }],
+            }],
+          },
+        ];
+
+        const matrixTransitions14 = [{
+          id: "tr14-wipe",
+          outgoing: "c14-a",
+          incoming: "c14-b",
+          duration: sec(1, 3),
+          operator: { package: "@hypit/motion-fine", symbol: "wipe" },
+          parameters: { direction: "right", softness: 12, easing: "ease-in-out" },
+        }];
+
+        let previewVsExportMad14 = 0;
+        const res14 = await runExportCase({
+          name: "14-full-component-and-edge-matrix",
+          width: 640,
+          height: 360,
+          expectedFrames: 30,
+          smartRender: false,
+          pictureTracks: matrixTracks14,
+          transitions: matrixTransitions14,
+          check: async ({ exec, outPath }) => {
+            enforceWebCodecsDecode("14-full-component-and-edge-matrix", exec);
+            // Capture lossless preview frame at f15 (mid-wipe + 3D BSP + LUT + WGSL FX) and compare against export
+            const comp14 = await prepareNleCompilation({
+              host,
+              document: "timeline.svml",
+              pictureOnly: true,
+            });
+            const prevProg14 = comp14.compilePicture({
+              frameRate: { numerator: 30, denominator: 1 },
+              frames: [15],
+              canvas: { width: 640, height: 360, background: "#101418", alpha: "opaque" },
+            });
+            const prevPng14 = await renderRuntime.picture.capture({
+              program: prevProg14,
+              picture: { alpha: "opaque", matte: "#101418" },
+              frames: [0],
+            });
+            assert(prevPng14.byteLength > 1024 && prevPng14[0] === 0x89 && prevPng14[1] === 0x50,
+              `14-full-matrix: invalid preview PNG (${prevPng14.byteLength} bytes)`);
+            const prevPath14 = join(workDir, "c14-preview-f15.png");
+            await writeFile(prevPath14, prevPng14);
+            const [prevRgb, expRgb] = await Promise.all([
+              decodeFrameRgb24(prevPath14, 0),
+              decodeFrameRgb24(outPath, 15),
+            ]);
+            previewVsExportMad14 = meanAbsRgbDiff(prevRgb, expRgb);
+            assert(previewVsExportMad14 < 10,
+              `14-full-matrix: Preview vs Export MAD too high at f15 (${previewVsExportMad14.toFixed(2)})`);
+
+            // Also verify straight-alpha PNG still export of the 3D BSP + WebGL2 leaf + components
+            const alphaBase14 = createNleProject({ id: "p14-alpha", name: "14-alpha-3d", canvas: { width: 640, height: 360 } });
+            const alphaProj14 = {
+              ...alphaBase14,
+              compositions: [{
+                ...alphaBase14.compositions[0],
+                picture: {
+                  canvas: { width: 640, height: 360 },
+                  tracks: [matrixTracks14[2], matrixTracks14[3], matrixTracks14[4], matrixTracks14[5], matrixTracks14[6]],
+                  transitions: [],
+                },
+              }],
+            };
+            await writeFile(join(projRoot, "timeline-14-alpha.svml"), serializeNleProject(alphaProj14), "utf8");
+            try {
+              const stillRes14 = await awaitDelivery(await delivery.start({
+                document: "timeline-14-alpha.svml",
+                destination: "exports/14-3d-alpha.png",
+                profile: {
+                  picture: {
+                    width: 640, height: 360,
+                    frameRate: { numerator: 30, denominator: 1 },
+                    background: "#000000",
+                    alpha: "straight",
+                    quality: "high",
+                    format: "png",
+                    frames: [15],
+                  },
+                },
+              }), "14-3d-alpha-still");
+              const stillPath14 = stillRes14.outputs?.[0]?.resource.address ?? stillRes14.resource.address;
+              const alphaStats14 = await probeAlphaStats(stillPath14);
+              assert(alphaStats14.transparentPixels > 10_000 && alphaStats14.opaquePixels > 5_000,
+                `14-3d-alpha-still: expected both transparent and opaque pixels, got ${JSON.stringify(alphaStats14)}`);
+            } finally {
+              await rm(join(projRoot, "timeline-14-alpha.svml"), { force: true });
+            }
+          },
+        });
+        const c14WallMs = Math.round(performance.now() - c14T0);
+        console.log(`  PASS 14-full-component-and-edge-matrix | wipe+chromatic+pixelate+blur+mask+border+shadow+3D-BSP+webgl2Leaf+3DLUT+curves+HSL+detail | previewVsExportMAD=${previewVsExportMad14.toFixed(2)} | ${res14.exec.throughputFps}fps | ${(c14WallMs / 1000).toFixed(2)}s`);
+      } finally {
+        await rm(compDir14, { recursive: true, force: true }).catch(() => undefined);
+        await host.components.refresh().catch(() => undefined);
+      }
+    }
+
     delivery.close();
     await lease.close();
 
@@ -2606,8 +3017,9 @@ try {
       `| ${r.name} | ${r.frames} | ${(r.wallMs / 1000).toFixed(2)}s | ${r.fps} | ${r.encoder} | ${r.decMode} | ${r.decodeMs} | ${r.renderMs} | ${r.encodeMs} | ${r.resets} | ${r.surf} | ${r.leafRast} | ${r.staticReuse} |`,
     );
     const finalWarmStats = renderRuntime.warmWorkerStats();
+    const activeBackendLabel = renderRuntime.renderClientProfile()?.gpuBackend ?? requestedBackend;
     const markdown = [
-      `### Hypit Render Matrix (${process.platform}/${process.arch}) — Warm Worker: ${finalWarmStats.launches} launch, ${finalWarmStats.reuses} reuses`,
+      `### Hypit Render Matrix (${process.platform}/${process.arch}, backend=${activeBackendLabel}) — Warm Worker: ${finalWarmStats.launches} launch, ${finalWarmStats.reuses} reuses`,
       "",
       header,
       sep,
