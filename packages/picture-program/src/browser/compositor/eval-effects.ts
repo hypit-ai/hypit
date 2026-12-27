@@ -10,6 +10,7 @@ import {
   gaussianBlurDownsampleScale,
   type PictureCompositorNode,
 } from "../../gpu-compositor.js";
+import { isDirectSurfaceProducer } from "../../node-descriptors.js";
 import type { PictureRect } from "../../picture-space.js";
 import {
   gaussianSupportMargin,
@@ -20,7 +21,7 @@ import {
 } from "../../space-math.js";
 import type { SampleInstant } from "../../temporal-footprint.js";
 import { evalAnimatedParamOn, evalDissolveEasing, parseColorRgb } from "../animation-eval.js";
-import { isIdentityMat4Approx, solveNodeWorkRegion } from "./frame-geometry.js";
+import { solveNodeWorkRegion } from "./frame-geometry.js";
 import { surfTarget, type GpuContext } from "./gpu-context.js";
 import type { LeafRenderer } from "./leaves.js";
 import type { ShaderAndGradePasses } from "./passes.js";
@@ -102,13 +103,19 @@ function prepareMatteSurface(
   gpu: GpuContext,
   rawMatteSurf: CompositorSurface,
   mode: "alpha" | "luma" | undefined,
+  matteIsLinear: boolean,
   feather: number,
   opacity: number,
   q: QuantizedRegion,
   density: number,
 ): { readonly surf: CompositorSurface; readonly owned: boolean; readonly effectiveMode: number; readonly effectiveOpacity: number } {
   if (feather <= PICTURE_GAUSSIAN_BLUR.zeroEpsilon) {
-    return { surf: rawMatteSurf, owned: false, effectiveMode: mode === "luma" ? 1 : 0, effectiveOpacity: opacity };
+    return {
+      surf: rawMatteSurf,
+      owned: false,
+      effectiveMode: mode === "luma" ? (matteIsLinear ? 2 : 1) : 0,
+      effectiveOpacity: opacity,
+    };
   }
   const blurScale = gaussianBlurDownsampleScale(feather);
   const bw = Math.max(1, Math.min(gpu.maxTexSize, Math.round(q.width * blurScale)));
@@ -117,7 +124,7 @@ function prepareMatteSurface(
   let blurY: CompositorSurface | null = null;
   try {
     blurY = gpu.acquireSurface(bw, bh, q.region, rawMatteSurf.format);
-    gpu.runGaussianBlurPass(blurX, rawMatteSurf.view!, 1, 0, q.region.width, q.region.height, feather, density * blurScale, 1, mode === "luma" ? 2 : 1);
+    gpu.runGaussianBlurPass(blurX, rawMatteSurf.view!, 1, 0, q.region.width, q.region.height, feather, density * blurScale, 1, mode === "luma" ? (matteIsLinear ? 4 : 2) : 1);
     gpu.runGaussianBlurPass(blurY, blurX.view!, 0, 1, q.region.width, q.region.height, feather, density * blurScale, opacity, 1);
     return { surf: blurY, owned: true, effectiveMode: 0, effectiveOpacity: 1 };
   } catch (err) {
@@ -165,10 +172,15 @@ export async function evalBuiltinEffectNode(
     // Zero-copy direct convert when input is an unshared rasterizing surface producer.
     if (
       innerNode && innerNotShared
-      && (innerNode.kind === "blur" || innerNode.kind === "dissolve" || innerNode.kind === "alpha-mix"
-        || innerNode.kind === "space-3d" || innerNode.kind === "temporal"
-        || (innerNode.kind === "shader" && (innerNode.spatial === undefined
-          || (innerNode.spatial !== "render" && isIdentityMat4Approx(innerNode.spatial.transform)))))
+      && isDirectSurfaceProducer(innerNode)
+      && innerNode.kind !== "image"
+      && innerNode.kind !== "video"
+      && innerNode.kind !== "canvas-leaf"
+      && innerNode.kind !== "path-mask"
+      && innerNode.kind !== "border"
+      && innerNode.kind !== "shadow"
+      && innerNode.kind !== "rgb-transfer"
+      && innerNode.kind !== "color-space-convert"
     ) {
       const directSurf = await evalToSurface(innerId, density, target, inst);
       if (!directSurf) return null;
@@ -225,9 +237,13 @@ export async function evalBuiltinEffectNode(
       !hasDetailKernel
       && sourceNode !== undefined
       && sourceNotShared
-      && (sourceNode.kind === "blur" || sourceNode.kind === "rgb-transfer" || sourceNode.kind === "dissolve"
-        || sourceNode.kind === "alpha-mix" || sourceNode.kind === "shader" || sourceNode.kind === "space-3d"
-        || sourceNode.kind === "temporal" || sourceNode.kind === "video")
+      && isDirectSurfaceProducer(sourceNode)
+      && sourceNode.kind !== "image"
+      && sourceNode.kind !== "canvas-leaf"
+      && sourceNode.kind !== "path-mask"
+      && sourceNode.kind !== "border"
+      && sourceNode.kind !== "shadow"
+      && sourceNode.kind !== "color-space-convert"
     ) {
       const directSurf = await evalToSurface(sourceId, density, target, inst);
       if (!directSurf) return null;
@@ -531,7 +547,7 @@ export async function evalBuiltinEffectNode(
       effectSurf = await acquireInputSurfaceOrHandoff(node.effect, q, effectFmt, density, inst);
       rawMatteSurf = await acquireInputSurfaceOrHandoff(node.matte, q, matteFmt, density, inst);
       gpu.flushPendingClear(rawMatteSurf.view);
-      preparedMatte = prepareMatteSurface(gpu, rawMatteSurf, node.mode, feather, matteOp, q, density);
+      preparedMatte = prepareMatteSurface(gpu, rawMatteSurf, node.mode, nodeIsLinear(node.matte), feather, matteOp, q, density);
       const out = gpu.acquireSurface(q.width, q.height, q.region, fmt);
       try {
         gpu.matteU[0] = preparedMatte.effectiveMode;

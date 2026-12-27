@@ -16,6 +16,7 @@ import { tryReadFileVersion } from "@hypit/media/asset/service/node";
 import { computeCanonicalVideoTiming } from "@hypit/picture-program";
 import { exactTemporalZero, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import { buildLocalH264EncoderArgs, probeLocalVideoEncoder } from "./hardware.js";
+import { RefCountedSingleFlight } from "./single-flight.js";
 import {
   build10BitPreserveCodecArgs,
   buildFfmpegColorimetrySpec,
@@ -88,7 +89,7 @@ function classifyVideoIngestion(input: {
   return preserve10Bit ? "transcode-10bit-preserve" : "transcode-8bit-sdr";
 }
 
-const inFlightTierAPreparations = new Map<string, Promise<TierAVideoPrepared | undefined>>();
+const tierAPreparationFlights = new RefCountedSingleFlight<TierAVideoPrepared | undefined>();
 
 export type TierAVideoPrepared = {
   readonly path: string;
@@ -160,12 +161,10 @@ async function remuxVideoSourcePrepared(input: {
         });
         return { path: finalPath, origin: "remux", presentationStart: remuxProbe.presentationStart ?? exactTemporalZero() };
       }
-      const pending = inFlightTierAPreparations.get(finalPath);
-      if (pending !== undefined) return await pending;
     }
   }
 
-  const runRemux = async (): Promise<TierAVideoPrepared | undefined> => {
+  const runRemux = async (flightSignal?: AbortSignal): Promise<TierAVideoPrepared | undefined> => {
     const targetDir = finalPath === input.destinationPath ? undefined : input.cacheDir!;
     if (targetDir !== undefined) await mkdir(targetDir, { recursive: true });
     const tempPath = targetDir === undefined
@@ -189,10 +188,10 @@ async function remuxVideoSourcePrepared(input: {
           ],
           timeoutMs: 30_000,
           maxStdoutBytes: 1024 * 1024,
-          ...(input.signal === undefined ? {} : { signal: input.signal }),
+          ...(flightSignal === undefined ? {} : { signal: flightSignal }),
         });
       } catch (primaryErr) {
-        if (input.signal?.aborted) throw primaryErr;
+        if (flightSignal?.aborted) throw primaryErr;
         await unlink(tempPath).catch(() => undefined);
         await runBoundedMediaProcess({
           executable: input.ffmpegPath,
@@ -204,7 +203,7 @@ async function remuxVideoSourcePrepared(input: {
           ],
           timeoutMs: 30_000,
           maxStdoutBytes: 1024 * 1024,
-          ...(input.signal === undefined ? {} : { signal: input.signal }),
+          ...(flightSignal === undefined ? {} : { signal: flightSignal }),
         });
       }
       if (tempPath !== finalPath) {
@@ -222,24 +221,20 @@ async function remuxVideoSourcePrepared(input: {
         streamIndex: 0,
         ...(remuxVersion === undefined ? {} : { sourceVersion: remuxVersion }),
         ...(input.ffprobePath === undefined ? {} : { ffprobePath: input.ffprobePath }),
-        ...(input.signal === undefined ? {} : { signal: input.signal }),
+        ...(flightSignal === undefined ? {} : { signal: flightSignal }),
       });
       return { path: finalPath, origin: "remux", presentationStart: remuxProbe.presentationStart ?? exactTemporalZero() };
     } catch (error) {
       await unlink(tempPath).catch(() => undefined);
-      if (input.signal?.aborted) throw error;
+      if (flightSignal?.aborted) throw error;
       return undefined;
     }
   };
 
   if (finalPath !== input.destinationPath) {
-    const task = runRemux().finally(() => {
-      if (inFlightTierAPreparations.get(finalPath) === task) inFlightTierAPreparations.delete(finalPath);
-    });
-    inFlightTierAPreparations.set(finalPath, task);
-    return await task;
+    return await tierAPreparationFlights.run(finalPath, (flightSignal) => runRemux(flightSignal), input.signal);
   }
-  return await runRemux();
+  return await runRemux(input.signal);
 }
 
 /**
@@ -381,11 +376,9 @@ export async function ensureTierAVideoMp4(input: {
         ...(packedAlpha === undefined ? {} : { packedAlpha }),
       };
     }
-    const pending = inFlightTierAPreparations.get(finalPath);
-    if (pending !== undefined) return await pending;
   }
 
-  const runTranscode = async (): Promise<TierAVideoPrepared> => {
+  const runTranscode = async (flightSignal?: AbortSignal): Promise<TierAVideoPrepared> => {
     const targetDir = useCacheDir ? input.cacheDir! : undefined;
     if (targetDir !== undefined) await mkdir(targetDir, { recursive: true });
     const tempPath = targetDir === undefined
@@ -523,7 +516,7 @@ export async function ensureTierAVideoMp4(input: {
         argv,
         timeoutMs: 10 * 60_000,
         maxStdoutBytes: 1024 * 1024,
-        ...(input.signal === undefined ? {} : { signal: input.signal }),
+        ...(flightSignal === undefined ? {} : { signal: flightSignal }),
       });
     };
 
@@ -595,13 +588,9 @@ export async function ensureTierAVideoMp4(input: {
   };
 
   if (useCacheDir) {
-    const task = runTranscode().finally(() => {
-      if (inFlightTierAPreparations.get(finalPath) === task) inFlightTierAPreparations.delete(finalPath);
-    });
-    inFlightTierAPreparations.set(finalPath, task);
-    return await task;
+    return (await tierAPreparationFlights.run(finalPath, (flightSignal) => runTranscode(flightSignal), input.signal))!;
   }
-  return await runTranscode();
+  return await runTranscode(input.signal);
 }
 
 /** Resolve one cached Tier A MP4 (lossless remux or normalized transcode) for ProjectAssetService renditions. */

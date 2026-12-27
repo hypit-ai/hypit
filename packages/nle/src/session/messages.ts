@@ -21,7 +21,6 @@ export const nleSessionMessages = {
     dropNotEnoughRoom: "Not enough empty space on the target track for this media",
     retimeNotEnoughRoom: "Not enough empty space after this clip for the new duration",
     retimeBlockedByTransition: "Remove transitions or crossfades connected to this clip before changing speed",
-    fontTooLarge: "Font file exceeds 32 MiB.",
   },
   "zh-CN": {
     trackLocked: "轨道「{name}」已锁定",
@@ -43,7 +42,6 @@ export const nleSessionMessages = {
     dropNotEnoughRoom: "目标轨道没有足够的空白放入素材",
     retimeNotEnoughRoom: "轨道右侧没有足够空白容纳变速后的时长",
     retimeBlockedByTransition: "请先移除与该片段相连的转场或淡入淡出，再调整变速",
-    fontTooLarge: "字体文件超过 32 MiB。",
   },
   "zh-TW": {
     trackLocked: "軌道「{name}」已鎖定",
@@ -65,7 +63,6 @@ export const nleSessionMessages = {
     dropNotEnoughRoom: "目標軌道沒有足夠的空白放入素材",
     retimeNotEnoughRoom: "軌道右側沒有足夠空白容納變速後的時長",
     retimeBlockedByTransition: "請先移除與該片段相連的轉場或淡入淡出，再調整變速",
-    fontTooLarge: "字體檔案超過 32 MiB。",
   },
   ja: {
     trackLocked: "トラック「{name}」はロックされています",
@@ -87,7 +84,6 @@ export const nleSessionMessages = {
     dropNotEnoughRoom: "ターゲットトラックにメディアを配置する十分な空きがありません",
     retimeNotEnoughRoom: "速度変更後の長さを収める十分な空きがクリップの右側にありません",
     retimeBlockedByTransition: "速度を変更する前に、このクリップに接続されたトランジションやクロスフェードを削除してください",
-    fontTooLarge: "フォントファイルが 32 MiB を超えています。",
   },
   ko: {
     trackLocked: '트랙 "{name}"이(가) 잠겨 있습니다',
@@ -109,7 +105,6 @@ export const nleSessionMessages = {
     dropNotEnoughRoom: "대상 트랙에 미디어를 넣을 빈 공간이 부족합니다",
     retimeNotEnoughRoom: "속도 변경 후 길이를 수용할 빈 공간이 클립 오른쪽에 부족합니다",
     retimeBlockedByTransition: "속도를 변경하기 전에 이 클립에 연결된 전환 또는 크로스페이드를 먼저 제거하세요",
-    fontTooLarge: "글꼴 파일이 32 MiB를 초과합니다.",
   },
   es: {
     trackLocked: 'La pista «{name}» está bloqueada',
@@ -131,7 +126,6 @@ export const nleSessionMessages = {
     dropNotEnoughRoom: "No hay suficiente espacio vacío en la pista de destino para este recurso",
     retimeNotEnoughRoom: "No hay suficiente espacio libre después de este clip para la nueva duración",
     retimeBlockedByTransition: "Elimina primero las transiciones o fundidos conectados a este clip antes de cambiar la velocidad",
-    fontTooLarge: "El archivo de fuente supera los 32 MiB.",
   },
   fr: {
     trackLocked: 'La piste « {name} » est verrouillée',
@@ -153,7 +147,6 @@ export const nleSessionMessages = {
     dropNotEnoughRoom: "Pas assez d’espace libre sur la piste cible pour ce média",
     retimeNotEnoughRoom: "Pas assez d’espace libre après ce plan pour la nouvelle durée",
     retimeBlockedByTransition: "Supprimez d’abord les transitions ou fondus reliés à ce plan avant de changer la vitesse",
-    fontTooLarge: "Le fichier de police dépasse 32 Mio.",
   },
   de: {
     trackLocked: 'Spur „{name}“ ist gesperrt',
@@ -175,7 +168,6 @@ export const nleSessionMessages = {
     dropNotEnoughRoom: "Auf der Zielspur ist nicht genügend freier Platz für dieses Medium",
     retimeNotEnoughRoom: "Hinter diesem Clip ist nicht genügend freier Platz für die neue Dauer",
     retimeBlockedByTransition: "Entfernen Sie zuerst mit diesem Clip verbundene Übergänge oder Überblendungen, bevor Sie die Geschwindigkeit ändern",
-    fontTooLarge: "Die Schriftartdatei überschreitet 32 MiB.",
   },
   pt: {
     trackLocked: 'A faixa “{name}” está bloqueada',
@@ -197,7 +189,6 @@ export const nleSessionMessages = {
     dropNotEnoughRoom: "Não há espaço vazio suficiente na faixa de destino para esta mídia",
     retimeNotEnoughRoom: "Não há espaço livre suficiente após este clipe para a nova duração",
     retimeBlockedByTransition: "Remova primeiro as transições ou crossfades conectados a este clipe antes de alterar a velocidade",
-    fontTooLarge: "O arquivo de fonte excede 32 MiB.",
   },
 } as const satisfies Record<SupportedLocale, Record<string, string>>;
 

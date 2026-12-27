@@ -199,6 +199,18 @@ let activeStudioRenderWorkerHost: StudioRenderWorkerHost | undefined;
 let backgroundPauseHolders = 0;
 let backgroundPausedApplied = false;
 let backgroundResumeRaf: number | undefined;
+let backgroundResumeTimer: ReturnType<typeof setTimeout> | undefined;
+
+function cancelScheduledBackgroundResume(): void {
+  if (backgroundResumeRaf !== undefined) {
+    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(backgroundResumeRaf);
+    backgroundResumeRaf = undefined;
+  }
+  if (backgroundResumeTimer !== undefined) {
+    clearTimeout(backgroundResumeTimer);
+    backgroundResumeTimer = undefined;
+  }
+}
 
 function applyBackgroundPaused(paused: boolean): void {
   if (backgroundPausedApplied === paused) return;
@@ -210,28 +222,30 @@ function applyBackgroundPaused(paused: boolean): void {
  * Browser-local frame-boundary pause gate for single-slot background prerender workers in this tab.
  * Acquired exclusively by real foreground GPU consumers (active `ProgrammeWorkerHost` frame
  * renders, continuous playback, and local browser download export). Resumes after one display
- * refresh (`requestAnimationFrame`) with zero cooldown constants or WebSocket round-trips.
+ * refresh (`requestAnimationFrame`) with a background-tab timer fallback so switching tabs never
+ * leaves prerender permanently frozen when rAF is throttled.
  */
 export function acquireBackgroundPrerenderPause(): () => void {
   backgroundPauseHolders += 1;
-  if (backgroundResumeRaf !== undefined) {
-    cancelAnimationFrame(backgroundResumeRaf);
-    backgroundResumeRaf = undefined;
-  }
+  cancelScheduledBackgroundResume();
   applyBackgroundPaused(true);
   let released = false;
   return () => {
     if (released) return;
     released = true;
     backgroundPauseHolders = Math.max(0, backgroundPauseHolders - 1);
-    if (backgroundPauseHolders === 0 && backgroundPausedApplied && backgroundResumeRaf === undefined) {
-      if (typeof requestAnimationFrame === "function") {
-        backgroundResumeRaf = requestAnimationFrame(() => {
-          backgroundResumeRaf = undefined;
-          if (backgroundPauseHolders === 0) applyBackgroundPaused(false);
-        });
+    if (backgroundPauseHolders === 0 && backgroundPausedApplied && backgroundResumeRaf === undefined && backgroundResumeTimer === undefined) {
+      const resumeIfIdle = () => {
+        cancelScheduledBackgroundResume();
+        if (backgroundPauseHolders === 0) applyBackgroundPaused(false);
+      };
+      const isHiddenTab = typeof document !== "undefined" && document.visibilityState === "hidden";
+      if (!isHiddenTab && typeof requestAnimationFrame === "function") {
+        backgroundResumeRaf = requestAnimationFrame(resumeIfIdle);
+        // Fallback timer guarantees resume even if the tab becomes hidden before the next rAF fires.
+        backgroundResumeTimer = setTimeout(resumeIfIdle, 50);
       } else {
-        applyBackgroundPaused(false);
+        backgroundResumeTimer = setTimeout(resumeIfIdle, 0);
       }
     }
   };

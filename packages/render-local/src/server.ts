@@ -156,6 +156,8 @@ export type RenderStageOptions = {
   readonly getState: () => PictureProgramState;
   readonly referencedArtifacts?: ReadonlyMap<string, string>;
   readonly stageRegistry?: RenderStageRegistry;
+  /** Optional callback invoked on every HTTP request to this mounted stage (e.g. sliding download leases). */
+  readonly onAccess?: () => void;
 };
 
 export type MountedRenderStage = {
@@ -245,13 +247,14 @@ type RenderStageController = {
  */
 export function createRenderStageHandler(
   root: string | null,
-  options: Pick<RenderStageOptions, "getState" | "referencedArtifacts">,
+  options: Pick<RenderStageOptions, "getState" | "referencedArtifacts" | "onAccess">,
 ): RenderStageController {
   const exportStreams = new Map<string, ActiveExportStream>();
   const stillStreams = new Map<string, ActiveStillStream>();
 
   const handler: RenderStageHandler = async (request, response, rawSubPathname, parsedUrl) => {
     try {
+      options.onAccess?.();
       const pathname = decodeURIComponent(rawSubPathname);
 
       if (request.method === "OPTIONS") {
@@ -623,7 +626,7 @@ export class RenderStageRegistry {
 
   async mount(
     root: string,
-    options: Pick<RenderStageOptions, "getState" | "referencedArtifacts">,
+    options: Pick<RenderStageOptions, "getState" | "referencedArtifacts" | "onAccess">,
   ): Promise<MountedRenderStage> {
     if (this.#origin === undefined) {
       return await serveStandaloneRenderStage(root, options);

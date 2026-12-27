@@ -1,8 +1,8 @@
-import type { DescribeNleParameters, NleParameterSchema } from "./parameter-description.js";
+import type { DescribeNleParameters, NleDeclaredAssetSlot, NleParameterSchema } from "./parameter-description.js";
 import type { NleAnimationAuthoring } from "./animation-authoring.js";
 import { assertImplementationBinding, type PackageSymbol } from "../implementation.js";
 import { indexNleProject } from "../indexing.js";
-import { assertNleParameterGroups, planNleComponentParameters, planNleProcessParameters, resolveNleComponentItem, resolveNleProcess, resolveNleTransition } from "../managed-parameters.js";
+import { assertNleParameterGroups, isSubtreePath, planNleComponentParameters, planNleProcessParameters, resolveNleComponentItem, resolveNleProcess, resolveNleTransition } from "../managed-parameters.js";
 import type { NleComponentDefinitions } from "./component-definition.js";
 import {
   flattenNlePictureTracks,
@@ -71,13 +71,16 @@ export type NleTransitionAuthoring = {
   readonly animation?: NleAnimationAuthoring;
   readonly operator: PackageSymbol;
   readonly parameterGroups?: readonly NleParameterGroup[];
+  readonly declaredAssetSlots?: readonly NleDeclaredAssetSlot[];
   readonly editParameters: (operation: unknown, context: NleTransitionAuthoringContext) => Readonly<Record<string, unknown>>;
+  readonly assetSlots?: (context: NleTransitionAuthoringContext) => readonly string[];
 };
 
 export type NleComponentAuthoring = {
   readonly describeParameters?: DescribeNleParameters;
   readonly animation?: NleAnimationAuthoring;
   readonly component: PackageSymbol;
+  readonly declaredAssetSlots?: readonly NleDeclaredAssetSlot[];
   /** Package-owned parameter operation. The returned closed parameters replace this occurrence's parameters. */
   readonly editParameters?: (
     operation: unknown,
@@ -92,10 +95,12 @@ export type NleOperatorParameterAuthoring = {
   readonly animation?: NleAnimationAuthoring;
   readonly operator: PackageSymbol;
   readonly parameterGroups?: readonly NleParameterGroup[];
+  readonly declaredAssetSlots?: readonly NleDeclaredAssetSlot[];
   readonly editParameters: (
     operation: unknown,
     context: NleProcessAuthoringContext,
   ) => Readonly<Record<string, unknown>>;
+  readonly assetSlots?: (context: NleProcessAuthoringContext) => readonly string[];
 };
 
 export type NleProcessAddress =
@@ -137,7 +142,10 @@ export type NleAuthoringHost = {
     parameters: Readonly<Record<string, unknown>>) => NleParameterSchema;
   readonly animationAuthoring: (instance: AnimatedInstance) => NleAnimationAuthoring | undefined;
   readonly parameterGroups: (kind: "component" | "operator" | "transition", symbol: PackageSymbol) => readonly NleParameterGroup[];
+  readonly declaredAssetSlots: (kind: "component" | "operator" | "transition", symbol: PackageSymbol) => readonly NleDeclaredAssetSlot[];
   readonly componentAssetSlots: (context: NleComponentAuthoringContext) => readonly string[];
+  readonly operatorAssetSlots: (context: NleProcessAuthoringContext) => readonly string[];
+  readonly transitionAssetSlots: (context: NleTransitionAuthoringContext) => readonly string[];
   readonly hasComponentParameterAuthoring: (component: PackageSymbol) => boolean;
   readonly hasOperatorParameterAuthoring: (operator: PackageSymbol) => boolean;
   readonly hasTransitionParameterAuthoring: (operator: PackageSymbol) => boolean;
@@ -166,6 +174,39 @@ export function createNleComponentAuthoringContext(
     throw new Error(`NLE Item ${itemId} is not a Component Present.`);
   }
   return { project, composition: located.composition, track: located.track, item: located.item };
+}
+
+const assetSlotPattern = /^[A-Za-z][A-Za-z0-9_.:#-]{0,191}$/u;
+
+function assertDeclaredAssetSlots(slots: readonly NleDeclaredAssetSlot[] | undefined, label: string): void {
+  if (slots === undefined) return;
+  if (!Array.isArray(slots)) throw new Error(`${label} declaredAssetSlots must be an array.`);
+  const seen = new Set<string>();
+  for (const entry of slots) {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new Error(`${label} declaredAssetSlots entries must be objects.`);
+    }
+    if (typeof entry.slot !== "string" || !assetSlotPattern.test(entry.slot)) {
+      throw new Error(`${label} declaredAssetSlots has an invalid slot name.`);
+    }
+    if (seen.has(entry.slot)) {
+      throw new Error(`${label} declaredAssetSlots repeats slot ${entry.slot}.`);
+    }
+    seen.add(entry.slot);
+    if (entry.kinds !== undefined && (!Array.isArray(entry.kinds) || entry.kinds.some((kind: unknown) => typeof kind !== "string" || kind.length === 0))) {
+      throw new Error(`${label} declaredAssetSlots.${entry.slot}.kinds is invalid.`);
+    }
+    if (entry.required !== undefined && typeof entry.required !== "boolean") {
+      throw new Error(`${label} declaredAssetSlots.${entry.slot}.required must be boolean.`);
+    }
+    if (entry.defaultAsset !== undefined) {
+      if (typeof entry.defaultAsset !== "string" || entry.defaultAsset.trim().length === 0
+        || entry.defaultAsset.startsWith("/") || entry.defaultAsset.startsWith("assets/")
+        || entry.defaultAsset.includes("..") || entry.defaultAsset.includes(":") || entry.defaultAsset.includes("\\")) {
+        throw new Error(`${label} declaredAssetSlots.${entry.slot}.defaultAsset must be a clean relative asset path.`);
+      }
+    }
+  }
 }
 
 function assertContribution(value: NleAuthoringContribution): void {
@@ -199,11 +240,12 @@ function assertContribution(value: NleAuthoringContribution): void {
   const keys = new Set<string>();
   for (const entry of value.components) {
     const key = `component:${packageSymbolKey(entry.component)}`;
-    if (Object.keys(entry).some(field => !["component", "editParameters", "assetSlots", "animation", "describeParameters"].includes(field))) {
+    if (Object.keys(entry).some(field => !["component", "editParameters", "assetSlots", "declaredAssetSlots", "animation", "describeParameters"].includes(field))) {
       throw new Error(`NLE authoring contribution ${key} has invalid fields.`);
     }
     if (keys.has(key)) throw new Error(`NLE authoring contribution repeats ${key}.`);
     keys.add(key);
+    assertDeclaredAssetSlots(entry.declaredAssetSlots, `NLE Component ${key}`);
     if (entry.editParameters !== undefined && typeof entry.editParameters !== "function") {
       throw new Error(`NLE authoring contribution ${key} editParameters is not callable.`);
     }
@@ -213,25 +255,33 @@ function assertContribution(value: NleAuthoringContribution): void {
   }
   for (const entry of value.operators) {
     const key = `operator:${packageSymbolKey(entry.operator)}`;
-    if (Object.keys(entry).some(field => !["operator", "parameterGroups", "editParameters", "animation", "describeParameters"].includes(field))) {
+    if (Object.keys(entry).some(field => !["operator", "parameterGroups", "editParameters", "assetSlots", "declaredAssetSlots", "animation", "describeParameters"].includes(field))) {
       throw new Error(`NLE authoring contribution ${key} has invalid fields.`);
     }
     if (keys.has(key)) throw new Error(`NLE authoring contribution repeats ${key}.`);
     keys.add(key);
     assertNleParameterGroups(entry.parameterGroups, `NLE Operator ${key}`);
+    assertDeclaredAssetSlots(entry.declaredAssetSlots, `NLE Operator ${key}`);
     if (typeof entry.editParameters !== "function") {
       throw new Error(`NLE authoring contribution ${key} editParameters is not callable.`);
+    }
+    if (entry.assetSlots !== undefined && typeof entry.assetSlots !== "function") {
+      throw new Error(`NLE authoring contribution ${key} assetSlots is not callable.`);
     }
   }
   for (const entry of value.transitions ?? []) {
     const key = `transition:${packageSymbolKey(entry.operator)}`;
-    if (Object.keys(entry).some(field => !["operator", "parameterGroups", "editParameters", "animation", "describeParameters"].includes(field))) {
+    if (Object.keys(entry).some(field => !["operator", "parameterGroups", "editParameters", "assetSlots", "declaredAssetSlots", "animation", "describeParameters"].includes(field))) {
       throw new Error(`NLE authoring contribution ${key} has invalid fields.`);
     }
     if (keys.has(key)) throw new Error(`NLE authoring contribution repeats ${key}.`);
     keys.add(key);
     assertNleParameterGroups(entry.parameterGroups, `NLE Transition ${key}`);
+    assertDeclaredAssetSlots(entry.declaredAssetSlots, `NLE Transition ${key}`);
     if (typeof entry.editParameters !== "function") throw new Error(`NLE authoring contribution ${key} editParameters is not callable.`);
+    if (entry.assetSlots !== undefined && typeof entry.assetSlots !== "function") {
+      throw new Error(`NLE authoring contribution ${key} assetSlots is not callable.`);
+    }
   }
 
 }
@@ -303,6 +353,11 @@ export function createNleAuthoringHost(
       if (kind === "component") return componentDefinitions?.definition(symbol).parameterGroups ?? [];
       return kind === "operator" ? host.operatorParameterGroups(symbol) : host.transitionParameterGroups(symbol);
     },
+    declaredAssetSlots(kind, symbol) {
+      const key = packageSymbolKey(symbol);
+      const entry = kind === "component" ? components.get(key) : kind === "operator" ? operators.get(key) : transitions.get(key);
+      return entry?.declaredAssetSlots ?? [];
+    },
     componentAssetSlots(context) {
       const { item } = context;
       const declare = components.get(packageSymbolKey(item.component))?.assetSlots;
@@ -311,10 +366,44 @@ export function createNleAuthoringHost(
       if (!Array.isArray(slots)) throw new Error(`NLE Component ${item.id} assetSlots must be an array.`);
       const seen = new Set<string>();
       for (const slot of slots) {
-        if (typeof slot !== "string" || !/^[A-Za-z][A-Za-z0-9_.:#-]{0,191}$/u.test(slot)) {
+        if (typeof slot !== "string" || !assetSlotPattern.test(slot)) {
           throw new Error(`NLE Component ${item.id} has an invalid asset slot declaration.`);
         }
         if (seen.has(slot)) throw new Error(`NLE Component ${item.id} repeats asset slot ${slot}.`);
+        seen.add(slot);
+      }
+      return [...slots];
+    },
+    operatorAssetSlots(context) {
+      const { process } = context;
+      const declare = operators.get(packageSymbolKey(process.operator))?.assetSlots;
+      if (declare === undefined) return [];
+      const resolved = resolveNleProcess(context.project, process);
+      const slots = declare({ ...context, process: resolved, parameters: resolved.parameters });
+      if (!Array.isArray(slots)) throw new Error(`NLE Operator ${process.id} assetSlots must be an array.`);
+      const seen = new Set<string>();
+      for (const slot of slots) {
+        if (typeof slot !== "string" || !assetSlotPattern.test(slot)) {
+          throw new Error(`NLE Operator ${process.id} has an invalid asset slot declaration.`);
+        }
+        if (seen.has(slot)) throw new Error(`NLE Operator ${process.id} repeats asset slot ${slot}.`);
+        seen.add(slot);
+      }
+      return [...slots];
+    },
+    transitionAssetSlots(context) {
+      const { transition } = context;
+      const declare = transitions.get(packageSymbolKey(transition.operator))?.assetSlots;
+      if (declare === undefined) return [];
+      const resolved = resolveNleTransition(context.project, transition);
+      const slots = declare({ ...context, transition: resolved });
+      if (!Array.isArray(slots)) throw new Error(`NLE Transition ${transition.id} assetSlots must be an array.`);
+      const seen = new Set<string>();
+      for (const slot of slots) {
+        if (typeof slot !== "string" || !assetSlotPattern.test(slot)) {
+          throw new Error(`NLE Transition ${transition.id} has an invalid asset slot declaration.`);
+        }
+        if (seen.has(slot)) throw new Error(`NLE Transition ${transition.id} repeats asset slot ${slot}.`);
         seen.add(slot);
       }
       return [...slots];
@@ -343,17 +432,18 @@ export function createNleAuthoringHost(
       for (const record of project.parameterRecords ?? []) {
         if (record.target !== "operator") continue;
         const symbolKey = packageSymbolKey(record.component);
-        const declared = operators.get(symbolKey)?.parameterGroups ?? transitions.get(symbolKey)?.parameterGroups;
-        if (declared === undefined) continue;
+        const owner = operators.get(symbolKey) ?? transitions.get(symbolKey);
+        if (owner === undefined) continue;
+        const declared = owner.parameterGroups ?? [];
         const group = declared.find(candidate => candidate.id === record.group);
-        if (group === undefined || !Object.keys(record.parameters).every(key => group.keys.includes(key))) {
+        if (group === undefined) {
           throw new Error(`NLE parameter record ${record.id} does not match declared operator group ${record.group}.`);
         }
       }
       const checkHost = (
         label: string,
         kind: "operator" | "transition",
-        target: Pick<NleProcess, "operator" | "parameters" | "parameterRefs" | "animations">,
+        target: Pick<NleProcess, "operator" | "parameters" | "assets" | "parameterRefs" | "animations">,
       ) => {
         if (target.parameterRefs === undefined) return;
         const declared = groupsFor(target.operator, kind);
@@ -362,16 +452,18 @@ export function createNleAuthoringHost(
           const record = records.get(ref);
           const group = record === undefined ? undefined : declared.find(candidate => candidate.id === record.group);
           if (group === undefined) continue;
-          for (const key of group.keys) {
-            if (Object.hasOwn(target.parameters, key)) {
-              throw new Error(`${label} has multiple parameter sources for ${key}.`);
+          if (Object.hasOwn(target.parameters, group.id)) {
+            throw new Error(`${label} has multiple parameter sources for ${group.id}.`);
+          }
+          for (const slot of Object.keys(target.assets ?? {})) {
+            if (isSubtreePath(slot, group.id)) {
+              throw new Error(`${label} has multiple asset sources for "${slot}" because "${group.id}" is owned by referenced parameter group "${group.id}".`);
             }
           }
           for (const path of Object.keys(target.animations ?? {})) {
             if (target.animations?.[path] === undefined) continue;
-            const topKey = path.split(".")[0]!;
-            if (group.keys.includes(topKey)) {
-              throw new Error(`${label} cannot animate "${path}" because "${topKey}" is owned by referenced parameter group "${group.id}".`);
+            if (isSubtreePath(path, group.id)) {
+              throw new Error(`${label} cannot animate "${path}" because "${group.id}" is owned by referenced parameter group "${group.id}".`);
             }
           }
         }

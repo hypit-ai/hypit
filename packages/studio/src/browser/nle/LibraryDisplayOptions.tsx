@@ -22,11 +22,6 @@ const filters: readonly Choice<LibraryFilter>[] = [
   { value: "video", labelKey: "library.media.video" },
   { value: "image", labelKey: "library.media.image" },
   { value: "audio", labelKey: "library.media.audio" },
-  { value: "lut", labelKey: "bin.stock.lut" },
-  { value: "font", labelKey: "library.media.font" },
-  { value: "lottie", labelKey: "bin.stock.lottie" },
-  { value: "model-3d", labelKey: "library.media.model3d" },
-  { value: "data", labelKey: "library.media.data" },
 ];
 
 function Choices<T extends string>({ label, value, options, onChange, closeOnClick = true }: {

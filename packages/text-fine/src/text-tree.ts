@@ -1,5 +1,12 @@
 import type { PictureVisualDependency } from "@hypit/picture-program";
-import { assertNleTextTypography, type NleTextTypography, type ResolveNleTextFont } from "@hypit/nle/delivery";
+import {
+  assertNleTextTypography,
+  collectFontSlotAssets,
+  resolveFontStack,
+  type NleRenderResources,
+  type NleTextTypography,
+  type ResolveNleFontAsset,
+} from "@hypit/nle/delivery";
 import {
   textDecorationLines,
   type ClosedTextTypography,
@@ -159,7 +166,13 @@ export type ResolvedTextTree = {
   readonly dependencies: readonly Extract<PictureVisualDependency, { readonly kind: "font" }>[];
 };
 
-function buildTextTree(spec: TextDocumentSpec, resolveFont?: ResolveNleTextFont): ResolvedTextTree {
+export type ResolveTextFontOptions = {
+  readonly assets?: NleRenderResources["assets"];
+  readonly resolveFontAsset: ResolveNleFontAsset;
+  readonly rootFontSlot?: string;
+};
+
+function buildTextTree(spec: TextDocumentSpec, fontOptions?: ResolveTextFontOptions): ResolvedTextTree {
   assertIdentity(spec.id, "Text document id");
   assertNleTextTypography(spec.typography);
   assertPaintLayers(spec.paints, `Text ${spec.id} paints`);
@@ -167,24 +180,29 @@ function buildTextTree(spec: TextDocumentSpec, resolveFont?: ResolveNleTextFont)
   assert(Array.isArray(spec.children) && spec.children.length > 0, `Text ${spec.id} children is empty.`);
 
   const dependencies = new Map<string, Extract<PictureVisualDependency, { readonly kind: "font" }>>();
-  const closeTypography = (typo: NleTextTypography): ClosedTextTypography => {
+  const rootSlot = fontOptions?.rootFontSlot ?? "style.font";
+  const closeTypography = (typo: NleTextTypography, baseSlot: string | undefined): ClosedTextTypography => {
     const { fonts, ...styles } = typo;
-    if (fonts === undefined || resolveFont === undefined) return styles;
-    let usesFontFiles = false;
-    const families = fonts.map(source => {
-      const resolved = resolveFont(source, styles.fontWeight ?? 400, styles.fontStyle ?? "normal");
-      usesFontFiles ||= resolved.dependencies.length > 0;
-      for (const entry of resolved.dependencies) dependencies.set(entry.id, entry);
-      return resolved.family;
+    if (fontOptions === undefined) return styles;
+    const hasCustomAssets = baseSlot !== undefined && collectFontSlotAssets(fontOptions.assets, baseSlot).length > 0;
+    if (!hasCustomAssets && fonts === undefined) return styles;
+    const resolved = resolveFontStack({
+      baseSlot: baseSlot ?? "__none__",
+      assets: baseSlot === undefined ? undefined : fontOptions.assets,
+      ...(fonts === undefined ? {} : { fallbackFamilies: fonts }),
+      ...(styles.fontWeight === undefined ? {} : { weight: styles.fontWeight }),
+      ...(styles.fontStyle === undefined ? {} : { style: styles.fontStyle }),
+      resolveFontAsset: fontOptions.resolveFontAsset,
     });
+    for (const entry of resolved.dependencies) dependencies.set(entry.id, entry);
     return {
       ...styles,
-      fontFamily: families.join(","),
-      ...(usesFontFiles ? { fontSynthesis: "none" as const } : {}),
+      fontFamily: resolved.fontFamily,
+      ...(resolved.usesFontFiles ? { fontSynthesis: "none" as const } : {}),
     };
   };
 
-  const rootClosed = closeTypography(spec.typography);
+  const rootClosed = closeTypography(spec.typography, rootSlot);
   const rootBoxes = spec.paints.filter((p): p is Extract<TextPaintLayer, { readonly kind: "box" }> => p.kind === "box").map(p => p.decoration);
   const rootGlyphPaints = spec.paints.filter(p => p.kind !== "box");
   const seen = new Set<string>();
@@ -194,6 +212,7 @@ function buildTextTree(spec: TextDocumentSpec, resolveFont?: ResolveNleTextFont)
     node: TextNode,
     parentTypo: NleTextTypography,
     parentClosed: ClosedTextTypography,
+    parentFontSlot: string | undefined,
     parentPaints: readonly TextPaintLayer[],
     parentDecoration: TextDecoration | undefined,
   ): void => {
@@ -211,14 +230,23 @@ function buildTextTree(spec: TextDocumentSpec, resolveFont?: ResolveNleTextFont)
     if (style?.decoration !== undefined) assertDecoration(style.decoration, `Text node ${node.id} decoration`);
     if (style?.inlineAdvancePx !== undefined) assertFinite(style.inlineAdvancePx, `Text node ${node.id} inlineAdvancePx`, 0);
 
+    const nodeSlot = `nodes.${node.id}.font`;
+    const hasNodeFontAssets = fontOptions !== undefined && collectFontSlotAssets(fontOptions.assets, nodeSlot).length > 0;
+    const activeFontSlot = hasNodeFontAssets
+      ? nodeSlot
+      : style?.typography?.fonts !== undefined
+        ? undefined
+        : parentFontSlot;
     const mergedTypo = style?.typography === undefined ? parentTypo : { ...parentTypo, ...style.typography };
-    const closedTypo = style?.typography === undefined ? parentClosed : closeTypography(mergedTypo);
+    const closedTypo = (style?.typography === undefined && !hasNodeFontAssets)
+      ? parentClosed
+      : closeTypography(mergedTypo, activeFontSlot);
     const activePaints = style?.paints ?? parentPaints;
     const activeDecoration = style?.decoration ?? parentDecoration;
 
     if (node.kind === "group") {
       assert(Array.isArray(node.children) && node.children.length > 0, `Text group ${node.id} is empty.`);
-      for (const child of node.children) visit(child, mergedTypo, closedTypo, activePaints, activeDecoration);
+      for (const child of node.children) visit(child, mergedTypo, closedTypo, activeFontSlot, activePaints, activeDecoration);
       return;
     }
     assert(node.kind === "text" && typeof node.text === "string", `Text node ${node.id} requires text.`);
@@ -234,7 +262,7 @@ function buildTextTree(spec: TextDocumentSpec, resolveFont?: ResolveNleTextFont)
   };
 
   for (const child of spec.children) {
-    visit(child, spec.typography, rootClosed, rootGlyphPaints, spec.decoration);
+    visit(child, spec.typography, rootClosed, rootSlot, rootGlyphPaints, spec.decoration);
   }
   return {
     typography: rootClosed,
@@ -248,6 +276,6 @@ export function assertTextDocument(spec: TextDocumentSpec): void {
   buildTextTree(spec);
 }
 
-export function resolveTextTree(spec: TextDocumentSpec, resolveFont: ResolveNleTextFont): ResolvedTextTree {
-  return buildTextTree(spec, resolveFont);
+export function resolveTextTree(spec: TextDocumentSpec, fontOptions: ResolveTextFontOptions): ResolvedTextTree {
+  return buildTextTree(spec, fontOptions);
 }

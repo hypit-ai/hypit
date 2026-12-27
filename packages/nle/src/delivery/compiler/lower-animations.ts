@@ -621,14 +621,11 @@ export function placementMap(
 export function resolveAssetResources(
   references: Readonly<Record<string, NleAssetReference>> | undefined,
   host: NleRenderResolver,
-) {
+): Readonly<Record<string, import("@hypit/media/asset/service").ResolvedProjectAsset>> | undefined {
   if (references === undefined) return undefined;
   const entries = Object.entries(references);
-  const assets = Object.fromEntries(entries.map(([slot, ref]) => [slot, host.resolveAsset(ref)]));
-  const media = Object.fromEntries(entries
-    .filter(([, ref]) => inferAudiovisualMediaType(ref.path) !== undefined)
-    .map(([slot, ref]) => [slot, host.resolveMedia(ref)]));
-  return { media, assets };
+  if (entries.length === 0) return undefined;
+  return Object.fromEntries(entries.map(([slot, ref]) => [slot, host.resolveAsset(ref)]));
 }
 
 export function describePictureInputs(
@@ -745,7 +742,7 @@ export type ProcessScope = {
   readonly localOffset?: ExactTemporalValue;
 };
 
-export type ProcessContext = NleProcessRenderContext & { readonly scope: ProcessScope };
+export type ProcessContext = import("./resolve.js").NleProcessRenderInput & { readonly scope: ProcessScope };
 
 export function processContext<T extends NlePictureProcess | NleAudioProcess>(
   project: NleProject,
@@ -756,7 +753,7 @@ export function processContext<T extends NlePictureProcess | NleAudioProcess>(
   isAudio = false,
 ): { readonly resolved: T; readonly context: ProcessContext } {
   const resolved = resolveNleProcess(project, process);
-  const resources = resolveAssetResources(resolved.assets, host);
+  const assets = resolveAssetResources(resolved.assets, host);
   const activeRange = "activeRange" in resolved ? resolved.activeRange : undefined;
   const effectiveScope: ProcessScope = activeRange === undefined
     ? scope
@@ -781,7 +778,7 @@ export function processContext<T extends NlePictureProcess | NleAudioProcess>(
       controlDuration: nleProcessControlDuration(resolved.controlTime, effectiveScope.duration),
       ...(resolved.animations === undefined ? {} : { animations: resolved.animations }),
       ...(compiledAnimations === undefined ? {} : { compiledAnimations }),
-      ...(resources === undefined ? {} : { resources }),
+      ...(assets === undefined ? {} : { assets }),
     },
   };
 }

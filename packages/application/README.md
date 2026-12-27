@@ -19,9 +19,9 @@ In-flight Execution Invocations mirror into `ApplicationHost.jobs` (`kind: "invo
 (including the pre-seeded `hypit` core Pack, user-authored `my.*` Packs, and `hypit pack link` mounts),
 syncs `https://cdn.hypit.ai/packs/v1/latest.json` via the shared CDN Channel Syncer (ETag `304`, SHA-256
 snapshot verification, atomic cache under `<HYPIT_CACHE_ROOT>/packs/catalog/`), downloads single-archive
-`1 Pack = 1 .zip` releases with streaming progress in `ApplicationHost.jobs`, and adopts individual
-components, assets, cards, or starter projects into a Project Boundary on demand. Use
-`HYPIT_PACKS_CATALOG_URL` to override the Pack catalog source when `settings.registryUrl` is unset.
+`1 Pack = 1 .zip` releases with streaming progress in `ApplicationHost.jobs`, and performs pure-local
+idempotent batch adoption (`packs.adopt`) and starter-project creation (`packs.newProjectFromPack`). Use
+`HYPIT_PACKS_CATALOG_URL` to override the Pack catalog source.
 
 The Host stores per-protocol Agent model preferences in `application/settings.json` under `settings.defaultModels`.
 `GET /api/application/execution/defaults` queries the active Execution Environment's live catalog and official

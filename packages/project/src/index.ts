@@ -67,7 +67,14 @@ export {
 
 export { ProjectFileReads, type ProjectFile, type ProjectFiles } from "./files.js";
 
-export { genericFontFamilies, projectFontExtensions, readProjectFontSource, type ProjectFontEntry, type ProjectFontSource } from "./fonts.js";
+export {
+  assertSystemFontFamily,
+  formatSystemFontFamilyCss,
+  genericFontFamilies,
+  isSystemFontFamily,
+  projectFontExtensions,
+  type SystemFontEntry,
+} from "./fonts.js";
 export {
   formatLocalizedMessage,
   isLocalizedMessageRef,

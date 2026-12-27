@@ -6,6 +6,7 @@ import {
   createLucideIcon,
   Film,
   Palette,
+  SlidersHorizontal,
   Spline,
   Type,
   Video,
@@ -17,6 +18,7 @@ export const studioIcons = {
   component: Blocks,
   picture: Film,
   audio: AudioLines,
+  audioEffect: SlidersHorizontal,
   text: Type,
   sticker: createLucideIcon("StickerStack", [
     ["path", { d: "M3.5 15.1v-9a2.6 2.6 0 0 1 2.6-2.6h9.1", key: "back" }],

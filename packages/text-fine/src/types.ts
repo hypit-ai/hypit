@@ -237,11 +237,15 @@ export type TextFineBackdrop = {
   readonly borderRadius: number;
 };
 
-export type TextFineParameters = {
+export type TextFineStyle = {
   readonly typography: NleTextTypography;
   readonly paints: readonly TextPaintLayer[];
   readonly decoration?: TextDecoration;
   readonly backdrop?: TextFineBackdrop;
+};
+
+export type TextFineParameters = {
+  readonly style: TextFineStyle;
   readonly children: readonly TextNode[];
   readonly placement: TextFinePlacement;
   /** Authored source frames per second for sequences and path margin keyframes. */

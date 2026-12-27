@@ -300,9 +300,16 @@ export type CompositorRenderStats = {
   readonly builtinEvaluatorCalls: number;
 };
 
+export type SpatialStateOverride = {
+  readonly transform?: readonly number[] | null;
+  readonly opacity?: number | null;
+  readonly clip?: PictureRect | "reference" | null;
+  readonly clipRadius?: number;
+};
+
 export type RuntimeCompositorNode = PictureCompositorNode & {
   readonly opacity?: number;
-  readonly stateOverride?: Partial<PictureSpatialEvaluation>;
+  readonly stateOverride?: SpatialStateOverride;
   readonly transferOverride?: RgbTransferOverride;
   readonly uniformsOverride?: Readonly<Record<string, PictureUniformValue>>;
 };

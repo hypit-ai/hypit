@@ -1,5 +1,5 @@
 import type { NleDraftRequest } from "../surface/index.js";
-import { isNleSessionOnlyKind, type NleStudioDraftResponse } from "./protocol.js";
+import { isNleSessionOnlyKind, type NleShelfCatalog, type NleShelfProjection, type NleStudioDraftResponse } from "./protocol.js";
 import { mediaFileLabel } from "./media-label.js";
 import { collectNleRenderFidelityWarnings } from "./fidelity-diagnostics.js";
 import { evaluateNleCompositionLayoutAt } from "./stage1-layout.js";
@@ -135,12 +135,13 @@ import {
 } from "../surface/index.js";
 import {
   HypitError,
+  parsePackPackageName,
   type ProjectHost,
   type ProjectHostContext,
   type ProjectHostResource,
   type ProjectHostResourceResolution,
 } from "@hypit/project";
-import { importNodeProjectFont, observeNodeProjectFonts } from "@hypit/project/node";
+import { observeSystemFontFamilies } from "@hypit/project/node";
 import { captureStudioClipboard, planStudioPaste, type StudioClipboard } from "./clipboard.js";
 import {
   assertNleFieldNotDriven,
@@ -219,11 +220,6 @@ import type {
   NleStudioUndoResponse,
 } from "./protocol.js";
 
-const catalogPreviewTypes: Readonly<Record<"poster" | "motion", Readonly<Record<string, string>>>> = {
-  poster: { ".webp": "image/webp", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg" },
-  motion: { ".webm": "video/webm", ".mp4": "video/mp4" },
-};
-
 const sharedDeliveryServices = new WeakMap<ProjectHost, NleDeliveryService>();
 
 /** Singleton project-scoped delivery queue so closing one browser tab never cancels an active export. */
@@ -260,6 +256,7 @@ export type OpenNleStudioProductSessionOptions = {
   readonly picturePreviewCacheDir?: string;
   readonly onPicturePreviewWrite?: () => void;
   readonly initialPreviewTier?: NleStudioPreviewTier;
+  readonly shelf?: NleShelfCatalog;
 };
 
 export type NleStudioProductInput = {
@@ -385,25 +382,29 @@ export class NleStudioProductSession {
   readonly programme: NleStudioProgramme | undefined;
   readonly #localAudio: boolean;
   readonly #removeAssets: boolean;
+  readonly #shelf: NleShelfCatalog | undefined;
   readonly #delivery: NleDeliveryService | undefined;
   readonly #ownsDelivery: boolean;
   readonly #mediaResources = new Map<string, Promise<ProjectHostResource>>();
   readonly #playableVideos = new Map<string, { readonly address: string; readonly token: string; readonly origin: "proxy" | "remux" | "transcode" }>();
   readonly #pendingPlayableProxies = new Set<string>();
   readonly #mediaTokens = new Set<string>();
-  readonly #catalogResources = new Map<string, string>();
-  readonly #catalogTokens = new Set<string>();
   readonly #listeners = new Set<NleStudioEventListener>();
   readonly #deliverySubscriptions = new Map<string, () => void>();
   readonly #deliveryHandles = new Set<NleDeliveryActionHandle>();
   readonly #deliveryStemHandles = new Map<string, { readonly handle: NleDeliveryActionHandle; readonly bus: string }>();
   readonly #deliveryOutputHandles = new Map<string, { readonly handle: NleDeliveryActionHandle; readonly index: number }>();
-  readonly #clientDownloadSessions = new Map<string, { readonly session: PictureClientDownloadSession; readonly timer: ReturnType<typeof setTimeout> }>();
+  readonly #clientDownloadSessions = new Map<string, {
+    readonly session: PictureClientDownloadSession;
+    timer: ReturnType<typeof setTimeout>;
+    unsubscribeActivity?: () => void;
+  }>();
   readonly #unsubscribeSurface: () => void;
   readonly #unsubscribeMedia: () => void;
   readonly #unsubscribeProxies: (() => void) | undefined;
   readonly #unsubscribeSegments: (() => void) | undefined;
   readonly #unsubscribeDeliveryCapabilities: (() => void) | undefined;
+  readonly #unsubscribeShelf: (() => void) | undefined;
   #mediaGeneration = -1;
   #programmeMediaGeneration = 0;
   #previewEffective: NleStudioPreviewTier = "full";
@@ -440,6 +441,7 @@ export class NleStudioProductSession {
     picturePreviewCacheDir: string | undefined;
     onPicturePreviewWrite: (() => void) | undefined;
     initialPreviewTier: NleStudioPreviewTier | undefined;
+    shelf: NleShelfCatalog | undefined;
   }) {
     if (value.initialPreviewTier !== undefined) this.#previewEffective = value.initialPreviewTier;
     this.#project = value.project;
@@ -480,8 +482,18 @@ export class NleStudioProductSession {
       this.#renderedAudio = new RenderedAudioPreviews(value.project, value.projectDocument, value.mediaTools);
     }
     this.#removeAssets = value.removeAssets;
+    this.#shelf = value.shelf;
     this.#delivery = value.delivery;
     this.#ownsDelivery = value.ownsDelivery;
+    this.#unsubscribeShelf = value.headless ? undefined : this.#shelf?.subscribe(() => {
+      if (this.closed.aborted) return;
+      this.#emit({
+        scope: "product",
+        kind: "shelf.changed",
+        status: this.#status(),
+        invalidated: ["shelf"],
+      });
+    });
     this.#unsubscribeDeliveryCapabilities = this.#delivery?.subscribeCapabilities?.(() => {
       if (this.closed.aborted) return;
       this.#emit({
@@ -571,6 +583,7 @@ export class NleStudioProductSession {
         picturePreviewCacheDir: options.picturePreviewCacheDir,
         onPicturePreviewWrite: options.onPicturePreviewWrite,
         initialPreviewTier: options.initialPreviewTier,
+        shelf: options.shelf,
       });
     } catch (error) {
       projectLease.close();
@@ -897,7 +910,7 @@ export class NleStudioProductSession {
 
   resource(token: string): ProjectHostResourceResolution {
     this.#assertOpen();
-    if (this.#mediaTokens.has(token) || this.#catalogTokens.has(token)) return this.#project.resources.resolve(token);
+    if (this.#mediaTokens.has(token)) return this.#project.resources.resolve(token);
     if (this.#deliveryHandles.has(token)) {
       const delivery = this.#delivery!.observe(token);
       if (delivery.state === "complete") return delivery.result.resource;
@@ -919,19 +932,6 @@ export class NleStudioProductSession {
       if (output !== undefined) return output.resource;
     }
     throw new Error(`NLE Studio resource ${token} is unavailable in this Session.`);
-  }
-
-  #openCatalogResource(packageName: string, asset: "poster" | "motion", path: string): string {
-    const mediaType = catalogPreviewTypes[asset][posix.extname(path).toLowerCase()];
-    if (mediaType === undefined) throw new Error(`Unsupported catalog ${asset} format.`);
-    const key = JSON.stringify([packageName, path, mediaType]);
-    const existing = this.#catalogResources.get(key);
-    if (existing !== undefined) return existing;
-    const { token } = this.#project.resources.openPackageFile(packageName, path, mediaType);
-    const url = `api/resources/${encodeURIComponent(token)}`;
-    this.#catalogTokens.add(token);
-    this.#catalogResources.set(key, url);
-    return url;
   }
 
   #catalog(locale?: string): NleStudioCatalogProjection {
@@ -1002,32 +1002,16 @@ export class NleStudioProductSession {
         };
       }),
     ];
-    const diagnostics: NleStudioCatalogProjection["diagnostics"][number][] = [];
     const componentDiagnostics = this.#project.components?.diagnostics() ?? [];
     return {
-      diagnostics,
       ...(componentDiagnostics.length === 0 ? {} : { componentDiagnostics }),
       entries: entries.map(entry => {
-      const declared = this.#context.packages.offering(entry.package, entry.offering);
-      const title = declared?.titleMessage === undefined ? entry.title
-        : this.#context.packages.message(entry.package, locale, declared.titleMessage, entry.title);
-      const identity = { package: entry.package, offering: entry.offering };
-      const card = { ...entry, title };
-      if (declared?.preview === undefined) return card;
-      const open = (asset: "poster" | "motion", path: string | undefined) => {
-        if (path === undefined) return undefined;
-        try { return this.#openCatalogResource(entry.package, asset, path); }
-        catch (error) {
-          diagnostics.push({ ...identity, kind: "preview", asset, path,
-            message: error instanceof Error ? error.message : String(error) });
-          return undefined;
-        }
-      };
-      const poster = open("poster", declared.preview.poster);
-      if (poster === undefined) return card;
-      const motion = open("motion", declared.preview.motion);
-      return { ...card, preview: { poster, ...(motion === undefined ? {} : { motion }) } };
-    }) };
+        const declared = this.#context.packages.offering(entry.package, entry.offering);
+        const title = declared?.titleMessage === undefined ? entry.title
+          : this.#context.packages.message(entry.package, locale, declared.titleMessage, entry.title);
+        return { ...entry, title };
+      }),
+    };
   }
 
   #mediaTitles(catalog: ProjectAssetCatalog, composition?: NleComposition) {
@@ -1606,12 +1590,15 @@ export class NleStudioProductSession {
 
   observeFonts(sources: readonly string[]) {
     this.#assertOpen();
-    return observeNodeProjectFonts(this.#project, sources);
+    return observeSystemFontFamilies(sources);
   }
 
-  importFontFile(name: string, bytes: Uint8Array) {
+  async observeShelf(options?: { readonly refresh?: boolean }): Promise<NleShelfProjection> {
     this.#assertOpen();
-    return importNodeProjectFont(this.#project, name, bytes);
+    if (this.#shelf === undefined) {
+      throw new HypitError("unavailable", "shelf-unavailable", "NLE Shelf catalog is unavailable in this session.");
+    }
+    return await this.#shelf.observe(options);
   }
 
   async observe(request: NleStudioObservationRequest, locale?: string): Promise<NleStudioObservation> {
@@ -2839,6 +2826,51 @@ export class NleStudioProductSession {
       }));
       return Object.fromEntries(resolved);
     };
+    const resolveMaterializedAssets = async (
+      kind: "component" | "operator" | "transition",
+      symbol: PackageSymbol,
+      explicit: Readonly<Record<string, string>> | undefined,
+      parameterRefs: readonly string[] | undefined,
+    ): Promise<Readonly<Record<string, NleAssetReference>> | undefined> => {
+      const merged: Record<string, NleAssetReference> = { ...(await resolveAssetSeeds(explicit) ?? {}) };
+      const ownedGroups = new Set<string>();
+      if (parameterRefs !== undefined && parameterRefs.length > 0) {
+        const byId = new Map((project.parameterRecords ?? []).map(rec => [rec.id, rec]));
+        for (const refId of parameterRefs) {
+          const rec = byId.get(refId);
+          if (rec !== undefined) ownedGroups.add(rec.group);
+        }
+      }
+      const declared = this.#packages.authoring.declaredAssetSlots(kind, symbol);
+      const packRef = parsePackPackageName(symbol.package);
+      for (const decl of declared) {
+        if (decl.defaultAsset === undefined) continue;
+        if (Object.hasOwn(merged, decl.slot)) continue;
+        const dot = decl.slot.indexOf(".");
+        if (dot > 0 && ownedGroups.has(decl.slot.slice(0, dot))) continue;
+        const candidates = packRef !== undefined
+          ? [`assets/packs/${packRef.packId}/${decl.defaultAsset}`, `assets/${decl.defaultAsset}`]
+          : [`assets/${decl.defaultAsset}`];
+        let resolved: NleAssetReference | undefined;
+        for (const candidate of candidates) {
+          try {
+            const asset = await this.#project.assets.resolveAsset({ path: candidate });
+            resolved = { path: asset.reference.path };
+            break;
+          } catch {
+            // Try next candidate path
+          }
+        }
+        if (resolved !== undefined) {
+          merged[decl.slot] = resolved;
+        } else if (decl.required === true) {
+          throw new Error(
+            `${symbol.package}#${symbol.symbol} requires default asset "${decl.defaultAsset}" for slot "${decl.slot}" (checked ${candidates.join(", ")}).`,
+          );
+        }
+      }
+      return Object.keys(merged).length === 0 ? undefined : merged;
+    };
     const rawLockedTracks = this.#editing.lockedTracks;
     const lockedTracks = resolveEffectiveLockedTracks(composition, rawLockedTracks).effective;
     const context = {
@@ -3034,7 +3066,7 @@ export class NleStudioProductSession {
         ...(structuredClone(current) as Record<string, unknown>),
         ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
       };
-      if (patch.parameters !== undefined || patch.parameterRefs !== undefined) {
+      if (patch.parameters !== undefined || patch.parameterRefs !== undefined || resolvedAssets !== undefined) {
         const resolved = resolveParameterRefUpdate({
           project,
           target: "operator",
@@ -3042,22 +3074,17 @@ export class NleStudioProductSession {
           symbol: current.operator,
           label: `NLE Process ${current.id}`,
           currentParameters: current.parameters,
+          currentAssets: current.assets,
           currentRefs: current.parameterRefs,
           ...(patch.parameters === undefined ? {} : { parametersPatch: patch.parameters }),
+          ...(resolvedAssets === undefined ? {} : { assetsPatch: resolvedAssets }),
           ...(patch.parameterRefs === undefined ? {} : { nextRefs: patch.parameterRefs }),
         });
         next.parameters = resolved.parameters;
+        if (resolved.assets !== undefined) next.assets = resolved.assets;
+        else delete next.assets;
         if (resolved.parameterRefs !== undefined) next.parameterRefs = resolved.parameterRefs;
         else delete next.parameterRefs;
-      }
-      if (resolvedAssets !== undefined) {
-        const merged: Record<string, NleAssetReference> = { ...(current.assets ?? {}) };
-        for (const [slot, ref] of Object.entries(resolvedAssets)) {
-          if (ref === null) delete merged[slot];
-          else merged[slot] = ref;
-        }
-        if (Object.keys(merged).length > 0) next.assets = merged;
-        else delete next.assets;
       }
       if (resolvedPictureInputs !== undefined) {
         const existingInputs = "pictureInputs" in current ? current.pictureInputs : undefined;
@@ -3931,13 +3958,15 @@ export class NleStudioProductSession {
       }
       case "parameter-record.create": {
         const id = operation.id ?? identity("parameter");
+        const assets = await resolveAssetSeeds(operation.assets);
         const record = {
           id,
           name: operation.name.trim(),
           ...(operation.target === undefined ? {} : { target: operation.target }),
           component: structuredClone(operation.component),
           group: operation.group,
-          parameters: structuredClone(operation.parameters),
+          parameters: structuredClone(operation.parameters ?? {}),
+          ...(assets === undefined ? {} : { assets }),
         };
         return commit(operation.kind, [{ kind: "parameter-record.add", record }], { record: id });
       }
@@ -3950,11 +3979,28 @@ export class NleStudioProductSession {
           if (trimmed.length === 0) throw new Error("NLE parameter record name cannot be empty.");
           commands.push({ kind: "parameter-record.rename", id: existing.id, name: trimmed });
         }
-        if (operation.parameters !== undefined) {
-          const nextParameters = operation.merge === false
-            ? structuredClone(operation.parameters)
-            : mergeParameterPatch(existing.parameters, operation.parameters);
-          commands.push({ kind: "parameter-record.update", id: existing.id, parameters: nextParameters });
+        const resolvedAssetPatch = await resolveAssetPatch(operation.assets);
+        if (operation.parameters !== undefined || resolvedAssetPatch !== undefined) {
+          let nextAssets: Record<string, NleAssetReference> | null | undefined;
+          if (resolvedAssetPatch !== undefined) {
+            const base: Record<string, NleAssetReference> = operation.merge === false ? {} : { ...(existing.assets ?? {}) };
+            for (const [slot, ref] of Object.entries(resolvedAssetPatch)) {
+              if (ref === null) delete base[slot];
+              else base[slot] = ref;
+            }
+            nextAssets = Object.keys(base).length > 0 ? base : null;
+          }
+          const nextParameters = operation.parameters === undefined
+            ? undefined
+            : operation.merge === false
+              ? structuredClone(operation.parameters)
+              : mergeParameterPatch(existing.parameters, operation.parameters);
+          commands.push({
+            kind: "parameter-record.update",
+            id: existing.id,
+            ...(nextParameters === undefined ? {} : { parameters: nextParameters }),
+            ...(nextAssets === undefined ? {} : { assets: nextAssets }),
+          });
         }
         return commit(operation.kind, commands, { record: existing.id });
       }
@@ -4181,7 +4227,7 @@ export class NleStudioProductSession {
           operation.parameterRefs,
           operation.replaceParameters,
         );
-        const assets = await resolveAssetSeeds(operation.assets);
+        const assets = await resolveMaterializedAssets("component", offering.value.component, operation.assets, resolvedParams.parameterRefs);
         const pictureInputs = await resolvePictureInputsSeeds(operation.pictureInputs, length);
         const creation = {
           id: item, track: placement.track,
@@ -4223,7 +4269,7 @@ export class NleStudioProductSession {
           operation.parameterRefs,
           operation.replaceParameters,
         );
-        const assets = await resolveAssetSeeds(operation.assets);
+        const assets = await resolveMaterializedAssets("operator", offering.operator, operation.assets, resolvedParams.parameterRefs);
         const pictureInputs = await resolvePictureInputsSeeds(operation.pictureInputs, length);
         const resolvedMask = await resolveEffectMaskInput(operation.mask, length);
         const materialization = createAdjustMaterialization(placement.project, {
@@ -4257,7 +4303,7 @@ export class NleStudioProductSession {
           operation.parameterRefs,
           operation.replaceParameters,
         );
-        const assets = await resolveAssetSeeds(operation.assets);
+        const assets = await resolveMaterializedAssets("operator", operator, operation.assets, resolvedParams.parameterRefs);
         const target = operation.target;
         if (target.kind === "items") {
           if (operation.busInputs !== undefined) {
@@ -4798,7 +4844,7 @@ export class NleStudioProductSession {
           operation.parameterRefs,
           operation.replaceParameters,
         );
-        const assets = await resolveAssetSeeds(operation.assets);
+        const assets = await resolveMaterializedAssets("transition", offering.value.operator, operation.assets, resolvedParams.parameterRefs);
         const transitionDuration = duration ?? offering.value.duration;
         const pictureInputs = await resolvePictureInputsSeeds(operation.pictureInputs, transitionDuration);
         const commands = planTimelineTransitionMaterialization(context, {
@@ -4835,7 +4881,8 @@ export class NleStudioProductSession {
             else next.enabled = false;
           }
           if (duration !== undefined) next.duration = duration;
-          if (operation.parameters !== undefined || operation.parameterRefs !== undefined) {
+          const resolvedAssets = await resolveAssetPatch(operation.assets);
+          if (operation.parameters !== undefined || operation.parameterRefs !== undefined || resolvedAssets !== undefined) {
             const resolvedParams = resolveParameterRefUpdate({
               project,
               target: "operator",
@@ -4843,23 +4890,17 @@ export class NleStudioProductSession {
               symbol: transition.operator,
               label: `NLE Transition ${transition.id}`,
               currentParameters: transition.parameters,
+              currentAssets: transition.assets,
               currentRefs: transition.parameterRefs,
               ...(operation.parameters === undefined ? {} : { parametersPatch: operation.parameters }),
+              ...(resolvedAssets === undefined ? {} : { assetsPatch: resolvedAssets }),
               ...(operation.parameterRefs === undefined ? {} : { nextRefs: operation.parameterRefs }),
             });
             next.parameters = resolvedParams.parameters;
+            if (resolvedParams.assets !== undefined) next.assets = resolvedParams.assets;
+            else delete next.assets;
             if (resolvedParams.parameterRefs !== undefined) next.parameterRefs = resolvedParams.parameterRefs;
             else delete next.parameterRefs;
-          }
-          const resolvedAssets = await resolveAssetPatch(operation.assets);
-          if (resolvedAssets !== undefined) {
-            const merged: Record<string, NleAssetReference> = { ...(transition.assets ?? {}) };
-            for (const [slot, ref] of Object.entries(resolvedAssets)) {
-              if (ref === null) delete merged[slot];
-              else merged[slot] = ref;
-            }
-            if (Object.keys(merged).length > 0) next.assets = merged;
-            else delete next.assets;
           }
           const nextDuration = duration ?? transition.duration;
           const resolvedPictureInputs = await resolvePictureInputsPatch(operation.pictureInputs, nextDuration);
@@ -4887,7 +4928,7 @@ export class NleStudioProductSession {
           operation.parameterRefs,
           operation.replaceParameters,
         );
-        const assets = await resolveAssetSeeds(operation.assets);
+        const assets = await resolveMaterializedAssets("transition", offering.value.operator, operation.assets, resolvedParams.parameterRefs);
         const nextDuration = duration ?? transition.duration;
         const pictureInputs = await resolvePictureInputsSeeds(operation.pictureInputs, nextDuration);
         const { assets: _prevAssets, parameterRefs: _prevRefs, pictureInputs: _prevPictureInputs, ...base } = transition;
@@ -5221,11 +5262,30 @@ export class NleStudioProductSession {
       throw new Error("NLE Studio Session is closed.");
     }
     const sessionId = session.plan.sessionId;
-    const timer = setTimeout(() => {
-      void this.releaseClientDownload(sessionId);
-    }, 10 * 60_000);
-    timer.unref();
-    this.#clientDownloadSessions.set(sessionId, { session, timer });
+    const IDLE_LEASE_MS = 5 * 60_000;
+    const entry: {
+      readonly session: PictureClientDownloadSession;
+      timer: ReturnType<typeof setTimeout>;
+      unsubscribeActivity?: () => void;
+    } = {
+      session,
+      timer: setTimeout(() => {
+        void this.releaseClientDownload(sessionId);
+      }, IDLE_LEASE_MS),
+    };
+    entry.timer.unref();
+    const renewLease = () => {
+      if (!this.#clientDownloadSessions.has(sessionId)) return;
+      clearTimeout(entry.timer);
+      entry.timer = setTimeout(() => {
+        void this.releaseClientDownload(sessionId);
+      }, IDLE_LEASE_MS);
+      entry.timer.unref();
+    };
+    if (session.onActivity !== undefined) {
+      entry.unsubscribeActivity = session.onActivity(renewLease);
+    }
+    this.#clientDownloadSessions.set(sessionId, entry);
     return session.plan;
   }
 
@@ -5233,6 +5293,7 @@ export class NleStudioProductSession {
     const entry = this.#clientDownloadSessions.get(sessionId);
     if (entry === undefined) return;
     this.#clientDownloadSessions.delete(sessionId);
+    entry.unsubscribeActivity?.();
     clearTimeout(entry.timer);
     await entry.session.close().catch(() => undefined);
   }
@@ -5251,9 +5312,6 @@ export class NleStudioProductSession {
       inspectorPresentations: this.#packages.inspectorPresentations,
       packageMessage: this.#project.packages.message.bind(this.#project.packages),
     });
-    for (const token of this.#catalogTokens) this.#project.resources.revoke(token);
-    this.#catalogTokens.clear();
-    this.#catalogResources.clear();
     this.#fileGeneration += 1;
     this.programme?.invalidateAudio();
     this.#emit({
@@ -5312,12 +5370,16 @@ export class NleStudioProductSession {
     this.#unsubscribeProxies?.();
     this.#unsubscribeSegments?.();
     this.#unsubscribeDeliveryCapabilities?.();
+    this.#unsubscribeShelf?.();
     for (const unsubscribe of this.#deliverySubscriptions.values()) unsubscribe();
     this.#deliverySubscriptions.clear();
     this.#deliveryHandles.clear();
     const clientDownloads = [...this.#clientDownloadSessions.values()];
     this.#clientDownloadSessions.clear();
-    for (const entry of clientDownloads) clearTimeout(entry.timer);
+    for (const entry of clientDownloads) {
+      entry.unsubscribeActivity?.();
+      clearTimeout(entry.timer);
+    }
     this.#listeners.clear();
     this.#surface.close();
     if (this.#ownsDelivery) this.#delivery?.close();
@@ -5331,9 +5393,6 @@ export class NleStudioProductSession {
     }
     finally {
       this.#clearMediaResources();
-      for (const token of this.#catalogTokens) this.#project.resources.revoke(token);
-      this.#catalogTokens.clear();
-      this.#catalogResources.clear();
       this.#projectLease.close();
     }
   }
@@ -5381,6 +5440,8 @@ export type NleStudioProductProviderOptions = {
   readonly initialPreviewTier?: () => NleStudioPreviewTier;
   readonly mediaTools?: LocalMediaToolchainOptions;
   readonly removeAssets?: boolean;
+  readonly shelf?: NleShelfCatalog;
+  readonly closeShelf?: boolean;
 };
 
 /** Compose the Product Provider with its optional preview, delivery and local-media dependencies. */
@@ -5421,8 +5482,10 @@ export function createNleStudioProductProvider(
         ...(picturePreviewCacheDir === undefined ? {} : { picturePreviewCacheDir }),
         ...(!headless && options.onPicturePreviewWrite !== undefined ? { onPicturePreviewWrite: options.onPicturePreviewWrite } : {}),
         ...(initialPreviewTier === undefined ? {} : { initialPreviewTier }),
+        ...(options.shelf === undefined ? {} : { shelf: options.shelf }),
       });
     },
+    ...(options.closeShelf === true ? { close: () => options.shelf?.close?.() } : {}),
   };
 }
 

@@ -1379,64 +1379,61 @@ export function forEachNlePointProjectionRef(
   });
 }
 
-function collectParameterAssetStrings(
-  value: unknown,
-  label: string,
-  into: { readonly path: string; readonly label: string }[],
-): void {
-  if (typeof value === "string") {
-    const normalized = value.startsWith("./") ? value.slice(2) : value;
-    if (normalized.startsWith("assets/") && normalized.length > "assets/".length) {
-      into.push({ path: normalized, label });
-    }
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) collectParameterAssetStrings(item, label, into);
-    return;
-  }
-  if (value !== null && typeof value === "object") {
-    for (const item of Object.values(value as Record<string, unknown>)) {
-      collectParameterAssetStrings(item, label, into);
-    }
-  }
-}
-
-/** Collect string asset paths (such as `./assets/...` font or `.cube` LUT values) stored inside NLE parameters and parameter records. */
-export function enumerateNleParameterAssetPaths(
-  project: NleProject,
-): readonly { readonly path: string; readonly label: string }[] {
-  const result: { readonly path: string; readonly label: string }[] = [];
-  for (const record of project.parameterRecords ?? []) {
-    collectParameterAssetStrings(record.parameters, `parameter-record:${record.id}`, result);
-  }
-  const visitPictureProcesses = (processes: readonly NlePictureProcess[] | undefined, owner: string): void => {
-    for (const process of processes ?? []) {
-      collectParameterAssetStrings(process.parameters, `${owner}/${process.id}`, result);
+/** Collect every unique `{ package, symbol }` referenced anywhere in an NLE Project AST. */
+export function collectNleProjectPackageSymbols(project: NleProject): readonly import("./implementation.js").PackageSymbol[] {
+  const seen = new Map<string, import("./implementation.js").PackageSymbol>();
+  const add = (symbol: import("./implementation.js").PackageSymbol | undefined) => {
+    if (symbol === undefined) return;
+    seen.set(`${symbol.package}\u0000${symbol.symbol}`, symbol);
+  };
+  for (const record of project.parameterRecords ?? []) add(record.component);
+  const visitPictureInput = (input: NlePictureInput | undefined) => {
+    if (input?.source === "media" && input.reconstruction !== undefined) add(input.reconstruction.using);
+  };
+  const visitPictureInputs = (inputs: NlePictureInputs | undefined) => {
+    if (inputs === undefined) return;
+    for (const input of Object.values(inputs)) visitPictureInput(input);
+  };
+  const visitMask = (mask: NleEffectMask | undefined) => {
+    if (mask?.kind === "picture") visitPictureInput(mask.input);
+  };
+  const visitPictureProcesses = (processes: readonly NlePictureProcess[] | undefined) => {
+    for (const proc of processes ?? []) {
+      add(proc.operator);
+      visitPictureInputs(proc.pictureInputs);
+      visitMask(proc.mask);
     }
   };
-  const visitPresentItem = (item: NlePicturePresentItem): void => {
-    if (item.source === "media" && item.reconstruction !== undefined) {
-      collectParameterAssetStrings(item.reconstruction.parameters, item.id, result);
-    } else if (item.source === "component") {
-      collectParameterAssetStrings(item.parameters, item.id, result);
+  const visitPresentItem = (item: NlePicturePresentItem) => {
+    if (item.source === "media" && item.reconstruction !== undefined) add(item.reconstruction.using);
+    else if (item.source === "component") {
+      add(item.component);
+      visitPictureInputs(item.pictureInputs);
     }
-    visitPictureProcesses(item.picture.processes, item.id);
+    visitPictureProcesses(item.picture.processes);
   };
-  const walkLayers = (layers: readonly NlePictureLayer[]): void => {
+  const walkLayers = (layers: readonly NlePictureLayer[]) => {
     for (const layer of layers) {
       if (isNlePictureStack(layer)) {
-        if (layer.isolate) visitPictureProcesses(layer.processes, layer.id);
+        if (layer.isolate) {
+          visitPictureProcesses(layer.processes);
+          visitMask(layer.mask);
+        }
         walkLayers(layer.tracks);
         continue;
       }
       if (isNlePictureSpace(layer)) {
+        visitMask(layer.mask);
         walkLayers(layer.tracks);
         continue;
       }
       for (const item of layer.items) {
-        if (item.kind === "adjust") visitPictureProcesses(item.processes, item.id);
-        else visitPresentItem(item);
+        if (item.kind === "adjust") {
+          visitPictureProcesses(item.processes);
+          visitMask(item.mask);
+        } else {
+          visitPresentItem(item);
+        }
       }
     }
   };
@@ -1446,25 +1443,20 @@ export function enumerateNleParameterAssetPaths(
       for (const item of signal.items) visitPresentItem(item);
     }
     for (const transition of composition.picture.transitions) {
-      collectParameterAssetStrings(transition.parameters, transition.id, result);
+      add(transition.operator);
+      visitPictureInputs(transition.pictureInputs);
     }
     for (const track of composition.audio.tracks) {
-      for (const process of track.processes ?? []) {
-        collectParameterAssetStrings(process.parameters, `${track.id}/${process.id}`, result);
-      }
+      for (const proc of track.processes ?? []) add(proc.operator);
       for (const item of track.items) {
-        for (const process of item.processes ?? []) {
-          collectParameterAssetStrings(process.parameters, `${item.id}/${process.id}`, result);
-        }
+        for (const proc of item.processes ?? []) add(proc.operator);
       }
     }
     for (const bus of composition.audio.buses) {
-      for (const process of bus.processes ?? []) {
-        collectParameterAssetStrings(process.parameters, `${bus.id}/${process.id}`, result);
-      }
+      for (const proc of bus.processes ?? []) add(proc.operator);
     }
   }
-  return result;
+  return [...seen.values()];
 }
 
 function rewriteAssetReference<T extends NleAssetReference | NleMediaReference>(
@@ -1489,69 +1481,14 @@ function rewriteAssetMap(
   return changed ? Object.fromEntries(nextEntries) : assets;
 }
 
-function rewriteParameterValueAssetStrings(
-  value: unknown,
-  rewrites: ReadonlyMap<string, string>,
-): unknown {
-  if (typeof value === "string") {
-    const direct = rewrites.get(value);
-    if (direct !== undefined) return direct;
-    if (value.startsWith("./")) {
-      const prefixed = rewrites.get(value.slice(2));
-      if (prefixed !== undefined) return `./${prefixed}`;
-    }
-    return value;
-  }
-  if (Array.isArray(value)) {
-    let changed = false;
-    const next = value.map(item => {
-      const rewritten = rewriteParameterValueAssetStrings(item, rewrites);
-      if (rewritten !== item) changed = true;
-      return rewritten;
-    });
-    return changed ? next : value;
-  }
-  if (value !== null && typeof value === "object") {
-    const proto = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== null) return value;
-    let changed = false;
-    const nextEntries = Object.entries(value as Record<string, unknown>).map(([key, item]) => {
-      const rewritten = rewriteParameterValueAssetStrings(item, rewrites);
-      if (rewritten !== item) changed = true;
-      return [key, rewritten] as const;
-    });
-    return changed ? Object.fromEntries(nextEntries) : value;
-  }
-  return value;
-}
-
-function rewriteParameterRecordObject(
-  parameters: Readonly<Record<string, unknown>>,
-  rewrites: ReadonlyMap<string, string>,
-): Readonly<Record<string, unknown>> {
-  return rewriteParameterValueAssetStrings(parameters, rewrites) as Readonly<Record<string, unknown>>;
-}
-
 function rewritePictureInputAssets(
   input: NlePictureInput,
   rewrites: ReadonlyMap<string, string>,
 ): NlePictureInput {
   if (input.source !== "media") return input;
   const asset = rewriteAssetReference(input.asset, rewrites);
-  const reconstruction: NlePictureReconstruction | undefined = input.reconstruction === undefined
-    ? undefined
-    : (() => {
-        const parameters = rewriteParameterRecordObject(input.reconstruction.parameters, rewrites);
-        return parameters === input.reconstruction.parameters
-          ? input.reconstruction
-          : { ...input.reconstruction, parameters };
-      })();
-  if (asset === input.asset && reconstruction === input.reconstruction) return input;
-  return {
-    ...input,
-    asset,
-    ...(reconstruction === undefined ? {} : { reconstruction }),
-  };
+  if (asset === input.asset) return input;
+  return { ...input, asset };
 }
 
 function rewritePictureInputsAssets(
@@ -1581,17 +1518,14 @@ function rewritePictureProcessAssets(
   process: NlePictureProcess,
   rewrites: ReadonlyMap<string, string>,
 ): NlePictureProcess {
-  const parameters = rewriteParameterRecordObject(process.parameters, rewrites);
   const assets = rewriteAssetMap(process.assets, rewrites);
   const pictureInputs = rewritePictureInputsAssets(process.pictureInputs, rewrites);
   const mask = rewriteMaskAssets(process.mask, rewrites);
-  if (parameters === process.parameters && assets === process.assets
-    && pictureInputs === process.pictureInputs && mask === process.mask) {
+  if (assets === process.assets && pictureInputs === process.pictureInputs && mask === process.mask) {
     return process;
   }
   return {
     ...process,
-    parameters,
     ...(assets === undefined ? {} : { assets }),
     ...(pictureInputs === undefined ? {} : { pictureInputs }),
     ...(mask === undefined ? {} : { mask }),
@@ -1619,13 +1553,11 @@ function rewriteAudioProcessList<T extends NleAudioItemProcess | NleAudioTrackPr
   if (processes === undefined) return undefined;
   let changed = false;
   const next = processes.map(process => {
-    const parameters = rewriteParameterRecordObject(process.parameters, rewrites);
     const assets = rewriteAssetMap(process.assets, rewrites);
-    if (parameters === process.parameters && assets === process.assets) return process;
+    if (assets === process.assets) return process;
     changed = true;
     return {
       ...process,
-      parameters,
       ...(assets === undefined ? {} : { assets }),
     };
   });
@@ -1652,33 +1584,21 @@ function rewritePictureItemAssets<T extends NlePictureItem>(
     : { ...item.picture, ...(processes === undefined ? {} : { processes }) };
   if (item.source === "media") {
     const asset = rewriteAssetReference(item.asset, rewrites);
-    const reconstruction = item.reconstruction === undefined
-      ? undefined
-      : (() => {
-          const parameters = rewriteParameterRecordObject(item.reconstruction.parameters, rewrites);
-          return parameters === item.reconstruction.parameters
-            ? item.reconstruction
-            : { ...item.reconstruction, parameters };
-        })();
-    if (asset === item.asset && reconstruction === item.reconstruction && nextPicture === item.picture) return item;
+    if (asset === item.asset && nextPicture === item.picture) return item;
     return {
       ...item,
       asset,
-      ...(reconstruction === undefined ? {} : { reconstruction }),
       picture: nextPicture,
     };
   }
   if (item.source === "component") {
-    const parameters = rewriteParameterRecordObject(item.parameters, rewrites);
     const assets = rewriteAssetMap(item.assets, rewrites);
     const pictureInputs = rewritePictureInputsAssets(item.pictureInputs, rewrites);
-    if (parameters === item.parameters && assets === item.assets
-      && pictureInputs === item.pictureInputs && nextPicture === item.picture) {
+    if (assets === item.assets && pictureInputs === item.pictureInputs && nextPicture === item.picture) {
       return item;
     }
     return {
       ...item,
-      parameters,
       ...(assets === undefined ? {} : { assets }),
       ...(pictureInputs === undefined ? {} : { pictureInputs }),
       picture: nextPicture,
@@ -1738,8 +1658,8 @@ function rewritePictureLayerAssets(
 }
 
 /**
- * Pure immutable rewrite of every Project Asset path (media clips, asset inputs, picture inputs,
- * masks, and `./assets/...` font/LUT string parameters) across an entire `NleProject`.
+ * Pure immutable rewrite of every Project Asset path (media clips, `<asset-input>` bindings across
+ * items/processes/transitions/parameter-records, picture inputs, and masks) across an entire `NleProject`.
  */
 export function rewriteNleAssetPaths(
   project: NleProject,
@@ -1752,10 +1672,10 @@ export function rewriteNleAssetPaths(
   if (parameterRecords !== undefined) {
     let recordsChanged = false;
     const nextRecords: NleParameterRecord[] = parameterRecords.map(record => {
-      const parameters = rewriteParameterRecordObject(record.parameters, rewrites);
-      if (parameters === record.parameters) return record;
+      const assets = rewriteAssetMap(record.assets, rewrites);
+      if (assets === record.assets) return record;
       recordsChanged = true;
-      return { ...record, parameters };
+      return { ...record, ...(assets === undefined ? {} : { assets }) };
     });
     if (recordsChanged) {
       parameterRecords = nextRecords;
@@ -1793,17 +1713,14 @@ export function rewriteNleAssetPaths(
 
     let transitionsChanged = false;
     const transitions = composition.picture.transitions.map(transition => {
-      const parameters = rewriteParameterRecordObject(transition.parameters, rewrites);
       const assets = rewriteAssetMap(transition.assets, rewrites);
       const pictureInputs = rewritePictureInputsAssets(transition.pictureInputs, rewrites);
-      if (parameters === transition.parameters && assets === transition.assets
-        && pictureInputs === transition.pictureInputs) {
+      if (assets === transition.assets && pictureInputs === transition.pictureInputs) {
         return transition;
       }
       transitionsChanged = true;
       return {
         ...transition,
-        parameters,
         ...(assets === undefined ? {} : { assets }),
         ...(pictureInputs === undefined ? {} : { pictureInputs }),
       };

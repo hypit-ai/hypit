@@ -19,6 +19,7 @@ import {
   type GpuRendererInfo,
 } from "./hardware.js";
 import { runRawRgbaExportChunk } from "./render.js";
+import { RefCountedSingleFlight } from "./single-flight.js";
 import {
   activeBackendSupportsRawRgba,
   type PictureFrameCaptureWorker,
@@ -37,6 +38,7 @@ const PRIORITY_WEIGHT: Readonly<Record<PictureRenderSegmentPriority, number>> = 
 const DEFAULT_SEGMENT_TIMEOUT_MS = 90_000;
 
 type SegmentMetadataRecord = {
+  readonly scope?: string;
   readonly signature: string;
   readonly width: number;
   readonly height: number;
@@ -112,7 +114,8 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   /** Single-authority in-memory index of browser `client-opfs(clientId)` segments. */
   readonly #opfsSegments = new Map<string, PictureRenderSegmentArtifact>();
   readonly #topologyListeners = new Set<() => void>();
-  readonly #materializing = new Map<string, Promise<PictureRenderSegmentArtifact | undefined>>();
+  readonly #materializing = new RefCountedSingleFlight<PictureRenderSegmentArtifact | undefined>();
+  readonly #scopeEpochs = new Map<string, number>();
   #closed = false;
   readonly #listeners = new Set<(event: PictureRenderSegmentEvent) => void>();
 
@@ -122,6 +125,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   readonly #unsubscribePreempt: () => void;
   readonly #unsubscribeIdle: () => void;
   readonly #unsubscribeTopology: (() => void) | undefined;
+  readonly #unsubscribeQuotaEvict: () => void;
   #softwareGpu = false;
 
   constructor(options: LocalRenderSegmentStoreOptions) {
@@ -157,6 +161,10 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       for (const listener of this.#topologyListeners) {
         try { listener(); } catch { /* ignore */ }
       }
+    });
+    this.#unsubscribeQuotaEvict = this.#diskCacheQuota.onEvict((event) => {
+      if (event.kind !== "render-segments" || event.scope === undefined || event.signature === undefined) return;
+      this.#emit({ scope: event.scope, signature: event.signature, status: "dirty" });
     });
   }
 
@@ -497,6 +505,17 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     return opfs;
   }
 
+  #scopeEpoch(scope: string): number {
+    return this.#scopeEpochs.get(scope) ?? 0;
+  }
+
+  pinArtifact(artifact: PictureRenderSegmentArtifact): () => void {
+    if (artifact.location?.kind !== "host-disk") return () => {};
+    const mediaPath = artifact.resource.address;
+    const metaPath = mediaPath.endsWith(".mp4") ? `${mediaPath.slice(0, -4)}.json` : "";
+    return this.#diskCacheQuota.pinPaths(metaPath.length > 0 ? [mediaPath, metaPath] : [mediaPath]);
+  }
+
   async materializeToHostDisk(
     scope: string,
     signature: string,
@@ -508,9 +527,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     if (disk !== undefined) return disk;
 
     const key = this.#entryKey(scope, signature);
-    const pending = this.#materializing.get(key);
-    if (pending !== undefined) return await pending;
-
     const opfs = this.#opfsSegments.get(key);
     if (opfs === undefined || opfs.location?.kind !== "client-opfs") return undefined;
     const { clientId, opfsKey } = opfs.location;
@@ -524,68 +540,76 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       return undefined;
     }
 
-    const task = (async (): Promise<PictureRenderSegmentArtifact | undefined> => {
-      const dir = this.#scopeDir(scope);
-      await mkdir(dir, { recursive: true });
-      const fileName = `${sanitizeSegment(signature)}.mp4`;
-      const finalPath = join(dir, fileName);
-      const metaPath = this.#metaPath(scope, signature);
-      const nonce = randomUUID();
-      const tmpMedia = join(dir, `.${sanitizeSegment(signature)}.${nonce}.opfs.tmp.mp4`);
-      const tmpMeta = join(dir, `.${sanitizeSegment(signature)}.${nonce}.opfs.tmp.json`);
-      try {
-        await uploadOpfsToFile({
-          clientId,
-          opfsKey,
-          destinationPath: tmpMedia,
-          stageRegistry,
-          ...(signal === undefined ? {} : { signal }),
-        });
-        signal?.throwIfAborted();
-        const info = await stat(tmpMedia);
-        if (!info.isFile() || info.size <= 0) {
-          throw new Error(`Uploaded OPFS segment ${signature} is empty.`);
+    const startEpoch = this.#scopeEpoch(scope);
+    return await this.#materializing.run(
+      key,
+      async (flightSignal): Promise<PictureRenderSegmentArtifact | undefined> => {
+        const dir = this.#scopeDir(scope);
+        await mkdir(dir, { recursive: true });
+        const fileName = `${sanitizeSegment(signature)}.mp4`;
+        const finalPath = join(dir, fileName);
+        const metaPath = this.#metaPath(scope, signature);
+        const nonce = randomUUID();
+        const tmpMedia = join(dir, `.${sanitizeSegment(signature)}.${nonce}.opfs.tmp.mp4`);
+        const tmpMeta = join(dir, `.${sanitizeSegment(signature)}.${nonce}.opfs.tmp.json`);
+        try {
+          await uploadOpfsToFile({
+            clientId,
+            opfsKey,
+            destinationPath: tmpMedia,
+            stageRegistry,
+            signal: flightSignal,
+          });
+          flightSignal.throwIfAborted();
+          if (this.#closed || this.#scopeEpoch(scope) !== startEpoch) {
+            throw new DOMException("Render segment scope cleared during materialization.", "AbortError");
+          }
+          const info = await stat(tmpMedia);
+          if (!info.isFile() || info.size <= 0) {
+            throw new Error(`Uploaded OPFS segment ${signature} is empty.`);
+          }
+          const record: SegmentMetadataRecord = {
+            scope,
+            signature: opfs.signature,
+            width: opfs.width,
+            height: opfs.height,
+            frameCount: opfs.frameCount,
+            frameRate: opfs.frameRate,
+            quality: opfs.quality,
+            mediaType: "video/mp4",
+            fileName,
+            bytes: info.size,
+            updatedAt: Date.now(),
+            ...(opfs.bitrate === undefined ? {} : { bitrate: opfs.bitrate }),
+            ...(opfs.colorSpace === undefined ? {} : { colorSpace: opfs.colorSpace }),
+            ...(opfs.encoder === undefined ? {} : { encoder: opfs.encoder }),
+            ...(opfs.codec === undefined ? {} : { codec: opfs.codec }),
+            ...(opfs.colorimetry === undefined ? {} : { colorimetry: opfs.colorimetry }),
+            ...(opfs.hardwareEncoder === undefined ? {} : { hardwareEncoder: opfs.hardwareEncoder }),
+          };
+          await writeFile(tmpMeta, JSON.stringify(record), "utf8");
+          if (flightSignal.aborted || this.#closed || this.#scopeEpoch(scope) !== startEpoch) {
+            throw new DOMException("Render segment scope cleared before commit.", "AbortError");
+          }
+          await rename(tmpMedia, finalPath);
+          await rename(tmpMeta, metaPath);
+          this.#diskCacheQuota.notifyWrite("render-segments");
+          return {
+            ...opfs,
+            resource: { address: finalPath, mediaType: "video/mp4", size: info.size },
+            location: { kind: "host-disk", path: finalPath },
+          };
+        } catch (error) {
+          await unlink(tmpMedia).catch(() => undefined);
+          await unlink(tmpMeta).catch(() => undefined);
+          if (flightSignal.aborted || isAbortError(error)) throw error;
+          // Client lost OPFS entry or disconnected: evict stale entry so delivery falls back to GPU render.
+          this.#opfsSegments.delete(key);
+          return undefined;
         }
-        const record: SegmentMetadataRecord = {
-          signature: opfs.signature,
-          width: opfs.width,
-          height: opfs.height,
-          frameCount: opfs.frameCount,
-          frameRate: opfs.frameRate,
-          quality: opfs.quality,
-          mediaType: "video/mp4",
-          fileName,
-          bytes: info.size,
-          updatedAt: Date.now(),
-          ...(opfs.bitrate === undefined ? {} : { bitrate: opfs.bitrate }),
-          ...(opfs.colorSpace === undefined ? {} : { colorSpace: opfs.colorSpace }),
-          ...(opfs.encoder === undefined ? {} : { encoder: opfs.encoder }),
-          ...(opfs.codec === undefined ? {} : { codec: opfs.codec }),
-          ...(opfs.colorimetry === undefined ? {} : { colorimetry: opfs.colorimetry }),
-          ...(opfs.hardwareEncoder === undefined ? {} : { hardwareEncoder: opfs.hardwareEncoder }),
-        };
-        await writeFile(tmpMeta, JSON.stringify(record), "utf8");
-        await rename(tmpMedia, finalPath);
-        await rename(tmpMeta, metaPath);
-        this.#diskCacheQuota.notifyWrite("render-segments");
-        return {
-          ...opfs,
-          resource: { address: finalPath, mediaType: "video/mp4", size: info.size },
-          location: { kind: "host-disk", path: finalPath },
-        };
-      } catch (error) {
-        await unlink(tmpMedia).catch(() => undefined);
-        await unlink(tmpMeta).catch(() => undefined);
-        if (signal?.aborted || isAbortError(error)) throw error;
-        // Client lost OPFS entry or disconnected: evict stale entry so delivery falls back to GPU render.
-        this.#opfsSegments.delete(key);
-        return undefined;
-      }
-    })().finally(() => {
-      if (this.#materializing.get(key) === task) this.#materializing.delete(key);
-    });
-    this.#materializing.set(key, task);
-    return await task;
+      },
+      signal,
+    );
   }
 
   #publishRenderedArtifacts(scope: string, artifacts: readonly PictureRenderSegmentArtifact[]): void {
@@ -729,7 +753,9 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   }
 
   async clearScope(scope: string): Promise<void> {
+    this.#scopeEpochs.set(scope, this.#scopeEpoch(scope) + 1);
     const prefix = `${scope}\u0000`;
+    this.#materializing.cancelMatching(key => key.startsWith(prefix), "Render segment scope cleared.");
     for (const key of [...this.#opfsSegments.keys()]) {
       if (key.startsWith(prefix)) this.#opfsSegments.delete(key);
     }
@@ -744,6 +770,8 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     this.#unsubscribePreempt();
     this.#unsubscribeIdle();
     this.#unsubscribeTopology?.();
+    this.#unsubscribeQuotaEvict();
+    this.#materializing.cancelMatching(() => true, "Render segment store closed.");
     this.#opfsSegments.clear();
     this.#topologyListeners.clear();
     if (this.#ownsDiskCacheQuota) this.#diskCacheQuota.close();
@@ -948,8 +976,12 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     const artifacts: PictureRenderSegmentArtifact[] = [];
     let completedFramesPrefix = 0;
 
+    const startScopeEpoch = this.#scopeEpoch(job.scope);
     for (const slice of slices) {
       signal.throwIfAborted();
+      if (this.#closed || this.#scopeEpoch(job.scope) !== startScopeEpoch) {
+        throw new DOMException("Render segment scope cleared during encoding.", "AbortError");
+      }
       const gopFrames = computeClosedGopFrames(program.frameRate, slice.frameCount);
 
       // Browser OPFS path: render, encode, and mux faststart MP4 locally in browser OPFS via the shared closed-GOP primitive (0 video upload).
@@ -975,6 +1007,11 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           ...(isBackgroundPrerender ? { pacing: "background" as const } : {}),
           signal,
         });
+        signal.throwIfAborted();
+        if (this.#closed || this.#scopeEpoch(job.scope) !== startScopeEpoch) {
+          this.#warmWorker.backend.deleteOpfs?.({ clientId: activeClient.clientId, opfsKey });
+          throw new DOMException("Render segment scope cleared before OPFS commit.", "AbortError");
+        }
         const artifact = this.#commitOpfsSegment({
           scope: job.scope,
           signature: slice.signature,
@@ -1091,6 +1128,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
         }
 
         const record: SegmentMetadataRecord = {
+          scope: job.scope,
           signature: slice.signature,
           width: program.canvas.width,
           height: program.canvas.height,
@@ -1109,6 +1147,9 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           hardwareEncoder: usedHardwareEncoder,
         };
         await writeFile(tmpMeta, JSON.stringify(record), "utf8");
+        if (signal.aborted || this.#closed || this.#scopeEpoch(job.scope) !== startScopeEpoch) {
+          throw new DOMException("Render segment scope cleared before disk commit.", "AbortError");
+        }
         await rename(tmpMedia, finalPath);
         await rename(tmpMeta, metaPath);
         const artifact: PictureRenderSegmentArtifact = {

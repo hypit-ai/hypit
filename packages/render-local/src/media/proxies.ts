@@ -56,7 +56,7 @@ export async function generateLocalMediaProxy(
         "-noautorotate",
         "-i", generation.media.resource.address,
         "-map", `0:${picture.streamIndex}`,
-        "-vf", plan.filters.join(","),
+        "-vf", ["setpts=PTS-STARTPTS", ...plan.filters].join(","),
         "-fps_mode", "passthrough",
         ...codecArgs,
         ...timescaleArgs,
@@ -72,7 +72,7 @@ export async function generateLocalMediaProxy(
   };
 
   const encode8BitSdr = async (encoder: Awaited<ReturnType<typeof probeLocalVideoEncoder>>["encoder"]) => {
-    const vfPrefix = localPictureProxyFilters(sourcePicture, extent, picture.interpretation.rotationDegrees).join(",");
+    const vfPrefix = ["setpts=PTS-STARTPTS", ...localPictureProxyFilters(sourcePicture, extent, picture.interpretation.rotationDegrees)].join(",");
     const built = buildLocalH264EncoderArgs({
       encoder,
       quality: "standard",

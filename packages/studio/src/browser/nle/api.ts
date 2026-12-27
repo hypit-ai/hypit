@@ -1,4 +1,9 @@
 import { createContext, useContext } from "react";
+import type {
+  AdoptPackItemsResult,
+  PackAdoptItem,
+  PackLocalizedText,
+} from "@hypit/application";
 import type { PictureClientDownloadPlan, PictureVideoDeliveryProfile } from "@hypit/picture-program/video";
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
 import type { MediaAssetReference } from "@hypit/media/asset";
@@ -8,6 +13,7 @@ import { getTabSurfaceId } from "../api.js";
 import { getActiveLocale } from "../shared/i18n.js";
 import { nleT } from "./i18n.js";
 import type {
+  NleShelfProjection,
   NleStudioActionObservation,
   NleStudioActionRequest,
   NleStudioApplyRequest,
@@ -30,6 +36,14 @@ import type {
   NleStudioTimelineCut,
   NleStudioTimelineDrop,
   NleStudioTransitionPictureRoom,
+  ProjectedShelfAssetCard,
+  ProjectedShelfCard,
+  ProjectedShelfComponentCard,
+  ShelfAssetKind,
+  ShelfCardCategory,
+  ShelfCardOverrides,
+  ShelfCardRuntime,
+  ShelfSubcategoryEntry,
 } from "@hypit/nle/session/protocol";
 import type { NleStudioPreviewTier } from "@hypit/nle/session/shared";
 
@@ -38,7 +52,7 @@ function normalizeStudioBase(base: string): string {
   return base.endsWith("/") ? base : `${base}/`;
 }
 
-export type StudioPackLocalizedText = string | Readonly<Record<string, string>>;
+export type StudioPackLocalizedText = PackLocalizedText;
 
 export function resolvePackText(
   value: StudioPackLocalizedText | undefined,
@@ -64,117 +78,17 @@ export function resolvePackText(
   return first ?? "";
 }
 
-export type StudioPackCardCategory = "asset" | "text" | "component" | "effect" | "transition";
-
-export type StudioPackAssetKind =
-  | "video"
-  | "image"
-  | "audio"
-  | "lut"
-  | "font"
-  | "lottie"
-  | "model-3d"
-  | "data";
-
-export type StudioPackSubcategory = {
-  readonly id: string;
-  readonly label: StudioPackLocalizedText;
-};
-
-export type StudioPackCardOverrides = {
-  readonly name?: StudioPackLocalizedText;
-  readonly parameters?: Readonly<Record<string, unknown>>;
-  readonly duration?: import("@hypit/temporal/algebra").ExactTemporalValue;
-  readonly frame?: import("@hypit/nle").NlePictureFrame;
-  readonly transform?: import("@hypit/nle").NlePictureTransform;
-  readonly controlTime?: import("@hypit/nle").NleProcessControlTime;
-  readonly activeRange?: import("@hypit/temporal/algebra").TemporalRange;
-  readonly assets?: Readonly<Record<string, string>>;
-};
-
-export type StudioPackComponentCard = {
-  readonly packId: string;
-  readonly id: string;
-  readonly kind: "component" | "process" | "transition";
-  readonly package: string;
-  readonly offering: string;
-  readonly timeline?: import("@hypit/nle").NleComponentTimelineAppearance;
-  readonly medium?: "picture" | "audio";
-  readonly scopes?: readonly import("@hypit/nle").NleProcessScope[];
-  readonly edgeTimed?: boolean;
-  readonly category: StudioPackCardCategory;
-  readonly subcategories?: readonly string[];
-  readonly title: StudioPackLocalizedText;
-  readonly description?: StudioPackLocalizedText;
-  readonly tags?: readonly string[];
-  readonly preview?: { readonly poster?: string; readonly motion?: string; readonly audio?: string };
-  readonly overrides?: StudioPackCardOverrides;
-  readonly ready: boolean;
-  readonly incompatible?: boolean;
-};
-
-export type StudioPackAssetCard = {
-  readonly packId: string;
-  readonly id: string;
-  readonly kind: "asset";
-  readonly asset: string;
-  readonly assetKind: StudioPackAssetKind;
-  readonly category: "asset";
-  readonly subcategories?: readonly string[];
-  readonly title: StudioPackLocalizedText;
-  readonly description?: StudioPackLocalizedText;
-  readonly tags?: readonly string[];
-  readonly preview?: { readonly poster?: string; readonly motion?: string; readonly audio?: string };
-  readonly durationSeconds?: number;
-  readonly width?: number;
-  readonly height?: number;
-  readonly ready: boolean;
-};
-
-export type StudioPackCard = StudioPackComponentCard | StudioPackAssetCard;
-
-export type StudioPackLocalComponent = {
-  readonly slug: string;
-  readonly package: string;
-  readonly path: string;
-  readonly kind: "file" | "directory";
-};
-
-export type StudioPackLocalAsset = {
-  readonly relPath: string;
-  readonly name: string;
-  readonly kind: StudioPackAssetKind;
-  readonly mediaType: string;
-  readonly bytes: number;
-};
-
-export type StudioProjectedPack = {
-  readonly id: string;
-  readonly version: string;
-  readonly title: StudioPackLocalizedText;
-  readonly description?: StudioPackLocalizedText;
-  readonly minEngineVersion?: string;
-  readonly incompatible?: boolean;
-  readonly entitlement?: "free" | "login" | "claim" | "pro";
-  readonly bytes?: number;
-  readonly pinned: boolean;
-  readonly state: "available" | "ready";
-  readonly linked?: boolean;
-  readonly updateAvailable?: boolean;
-  readonly remoteVersion?: string;
-  readonly directory?: string;
-  readonly subcategories?: Readonly<Partial<Record<StudioPackCardCategory, readonly StudioPackSubcategory[]>>>;
-  readonly cards: readonly StudioPackCard[];
-  readonly components?: readonly StudioPackLocalComponent[];
-  readonly assets?: readonly StudioPackLocalAsset[];
-};
-
-export type StudioPacksProjection = {
-  readonly source: "local" | "cache" | "remote";
-  readonly revision?: string;
-  readonly updatedAt?: string;
-  readonly packs: readonly StudioProjectedPack[];
-};
+export type StudioShelfCategory = ShelfCardCategory;
+export type StudioShelfAssetKind = ShelfAssetKind;
+export type StudioShelfSubcategory = ShelfSubcategoryEntry;
+export type StudioShelfCardOverrides = ShelfCardOverrides;
+export type StudioShelfCardRuntime = ShelfCardRuntime;
+export type StudioShelfComponentCard = ProjectedShelfComponentCard;
+export type StudioShelfAssetCard = ProjectedShelfAssetCard;
+export type StudioShelfCard = ProjectedShelfCard;
+export type StudioShelfProjection = NleShelfProjection;
+export type StudioPackAdoptItem = PackAdoptItem;
+export type StudioAdoptPackItemsResult = AdoptPackItemsResult;
 
 export function packCardKey(packId: string, cardId: string): string {
   return `${packId}:${cardId}`;
@@ -187,16 +101,6 @@ export function packAssetMediaUrl(packId: string, relPath: string): string {
     .map(segment => encodeURIComponent(segment))
     .join("/");
   return `/api/packs/${encodeURIComponent(packId)}/assets/${encodedRel}`;
-}
-
-export async function readPacks(refresh = false): Promise<StudioPacksProjection | undefined> {
-  try {
-    const response = await fetch(refresh ? "/api/packs?refresh=1" : "/api/packs");
-    if (!response.ok) return undefined;
-    return await response.json() as StudioPacksProjection;
-  } catch {
-    return undefined;
-  }
 }
 
 export async function installPack(input: {
@@ -230,83 +134,18 @@ export async function installPack(input: {
   return data;
 }
 
-export type StudioPreparedPackCard =
-  | {
-    readonly kind: "asset";
-    readonly packId: string;
-    readonly cardId: string;
-    readonly relPath: string;
-    readonly mediaType: string;
-    readonly installedPack: boolean;
-    readonly adoptedPath?: string;
-    readonly reused?: boolean;
-  }
-  | {
-    readonly kind: "component" | "process" | "transition";
-    readonly packId: string;
-    readonly cardId: string;
-    readonly package: string;
-    readonly offering: string;
-    readonly installedPack: boolean;
-    readonly adoptedPath?: string;
-    readonly reused?: boolean;
-    readonly resolvedAssets: Readonly<Record<string, string>>;
-    readonly adoptedAssets: readonly {
-      readonly packId: string;
-      readonly relPath: string;
-      readonly adoptedPath: string;
-      readonly mediaType: string;
-      readonly reused: boolean;
-      readonly installedPack: boolean;
-    }[];
-  };
-
-export async function preparePackCard(input: {
-  readonly packId: string;
-  readonly cardId: string;
-  readonly projectId?: string;
-  readonly overwrite?: boolean;
-  readonly claimCode?: string;
-}): Promise<StudioPreparedPackCard> {
-  const response = await fetch("/api/packs/prepare-card", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  const data = await response.json() as StudioPreparedPackCard & { readonly error?: string };
-  if (!response.ok) throw new Error(data.error ?? `Pack prepare-card failed (${response.status}).`);
-  return data;
-}
-
-export async function adoptPackComponent(input: {
+export async function adoptPackItems(input: {
   readonly projectId: string;
-  readonly packId: string;
-  readonly component: string;
+  readonly items: readonly StudioPackAdoptItem[];
   readonly overwrite?: boolean;
-  readonly claimCode?: string;
-}): Promise<{
-  readonly packId: string;
-  readonly slug: string;
-  readonly package: string;
-  readonly adoptedPath: string;
-  readonly reused: boolean;
-  readonly installedPack: boolean;
-}> {
+}): Promise<StudioAdoptPackItemsResult> {
   const response = await fetch("/api/packs/adopt", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(input),
   });
-  const data = await response.json() as {
-    readonly packId: string;
-    readonly slug: string;
-    readonly package: string;
-    readonly adoptedPath: string;
-    readonly reused: boolean;
-    readonly installedPack: boolean;
-    readonly error?: string;
-  };
-  if (!response.ok) throw new Error(data.error ?? `Pack component adopt failed (${response.status}).`);
+  const data = await response.json() as StudioAdoptPackItemsResult & { readonly error?: string };
+  if (!response.ok) throw new Error(data.error ?? `Pack adopt failed (${response.status}).`);
   return data;
 }
 
@@ -407,8 +246,8 @@ export type NleSessionClient = {
   }) => Promise<PictureClientDownloadPlan>;
   readonly releaseClientDownload: (sessionId: string) => Promise<void>;
   readonly refreshSession: () => Promise<NleStudioStatus>;
-  readonly observeFonts: (sources: readonly string[]) => Promise<readonly import("@hypit/project").ProjectFontEntry[]>;
-  readonly importFont: (file: File) => Promise<import("@hypit/project").ProjectFontEntry>;
+  readonly observeFonts: (sources: readonly string[]) => Promise<readonly import("@hypit/project").SystemFontEntry[]>;
+  readonly readShelf: (refresh?: boolean) => Promise<StudioShelfProjection | undefined>;
 };
 
 export function createNleSessionClient(options: NleSessionClientOptions): NleSessionClient {
@@ -742,15 +581,18 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
   const refreshSession = (): Promise<NleStudioStatus> => request("api/refresh", {});
 
   const observeFonts = (sources: readonly string[]) =>
-    request<readonly import("@hypit/project").ProjectFontEntry[]>("api/fonts/catalog", { sources });
+    request<readonly import("@hypit/project").SystemFontEntry[]>("api/fonts/catalog", { sources });
 
-  const importFont = async (file: File): Promise<import("@hypit/project").ProjectFontEntry> => {
-    const response = await fetch(resolveUrl(`api/fonts/import?${new URLSearchParams({ name: file.name })}`), {
-      method: "POST", headers: studioHeaders({ "content-type": "application/octet-stream" }), body: file,
-    });
-    const value = await response.json() as import("@hypit/project").ProjectFontEntry & Partial<NleStudioErrorResponse>;
-    if (!response.ok) throw new Error(value.error ?? nleT("error.fontImportFailed", { status: response.status }));
-    return value;
+  const readShelf = async (refresh = false): Promise<StudioShelfProjection | undefined> => {
+    try {
+      const response = await fetch(resolveUrl(refresh ? "api/shelf?refresh=1" : "api/shelf"), {
+        headers: studioHeaders(),
+      });
+      if (!response.ok) return undefined;
+      return await response.json() as StudioShelfProjection;
+    } catch {
+      return undefined;
+    }
   };
 
   return {
@@ -790,7 +632,7 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     releaseClientDownload,
     refreshSession,
     observeFonts,
-    importFont,
+    readShelf,
   };
 }
 

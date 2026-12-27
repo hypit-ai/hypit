@@ -41,7 +41,7 @@ export {
   type OpenNodeProjectHostOptions,
 } from "./host.js";
 export { createNodeProjectFiles, prepareNodeProjectDirectory, prepareNodeProjectFile, resolveNodeProjectFile, type NodeProjectFile } from "./files.js";
-export { importNodeProjectFont, maximumProjectFontBytes, observeNodeProjectFonts } from "./fonts.js";
+export { observeSystemFontFamilies } from "./fonts.js";
 export {
   cdnPointerFormat,
   createCdnChannelSyncer,

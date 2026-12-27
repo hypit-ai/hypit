@@ -24,7 +24,7 @@ import {
 import { validateCaptionSegmentTime, type CaptionSegmentTiming } from "./timing.js";
 
 export const captionComponent = { package: "@hypit/text-fine", symbol: "caption" } satisfies PackageSymbol;
-export const captionStyleGroup = { id: "style", keys: ["style"] } as const;
+export const captionStyleGroup = { id: "style" } as const;
 const captionDuration = { ticks: "2", timeBase: { numerator: 1, denominator: 1 } } as const;
 
 function record(value: unknown, label: string): Record<string, unknown> {
@@ -115,7 +115,7 @@ export function captionInspector(context: NleComponentAuthoringContext, text: Nl
       }],
     };
   });
-  const style = styleInspector(captionStyle(context.item.parameters), text);
+  const style = styleInspector(captionStyle(context.item.parameters), text, context.item.assets);
   return {
     ...style,
     fields: [
@@ -219,7 +219,11 @@ export function renderCaption(item: NleComponentPreparation): NleComponentPictur
       parameters: item.parameters,
       ...(item.frame === undefined ? {} : { frame: item.frame }),
     },
-    item.resources.resolveTextFont,
+    {
+      assets: item.resources.assets,
+      resolveFontAsset: item.resources.resolveFontAsset,
+      rootFontSlot: "style.font",
+    },
   );
 }
 

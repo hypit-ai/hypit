@@ -753,7 +753,8 @@ export function extractMp4H264Track(mp4Bytes: Uint8Array): ExtractedMp4H264Track
       let idx = 0;
       for (let i = 0; i < count && idx < sampleCount; i += 1) {
         const run = readU32(mp4Bytes, cttsBody + 8 + i * 8);
-        const val = ver === 1 ? readI32(mp4Bytes, cttsBody + 12 + i * 8) : readU32(mp4Bytes, cttsBody + 12 + i * 8);
+        const rawVal = ver === 1 ? readI32(mp4Bytes, cttsBody + 12 + i * 8) : readU32(mp4Bytes, cttsBody + 12 + i * 8);
+        const val = ver === 0 && rawVal >= 0x80000000 ? rawVal - 0x100000000 : rawVal;
         for (let r = 0; r < run && idx < sampleCount; r += 1) cto[idx++] = val;
       }
     }
@@ -814,6 +815,9 @@ export function extractMp4H264Track(mp4Bytes: Uint8Array): ExtractedMp4H264Track
       let offset = chunkOffsets[c]!;
       for (let s = 0; s < activeRule.samplesPerChunk && sampleIdx < sampleCount; s += 1) {
         const size = sizes[sampleIdx]!;
+        if (offset < 0 || size < 0 || offset + size > mp4Bytes.byteLength) {
+          throw new Error(`MP4 sample ${sampleIdx} byte range [${offset}, ${offset + size}) exceeds buffer size ${mp4Bytes.byteLength}.`);
+        }
         samples.push({
           offset,
           size,
@@ -880,11 +884,21 @@ export function computeCanonicalVideoTiming(frameRate: PictureFrameRate): {
   readonly timescale: number;
   readonly frameDurationTicks: number;
 } {
+  const MAX_CANONICAL_TIMESCALE = 1_000_000;
   const rawNum = Math.max(1, Math.round(frameRate.numerator));
   const rawDen = Math.max(1, Math.round(frameRate.denominator));
   const g = gcdPositiveInt(rawNum, rawDen);
-  const num = rawNum / g;
-  const den = rawDen / g;
+  let num = rawNum / g;
+  let den = rawDen / g;
+  if (num > MAX_CANONICAL_TIMESCALE || den > MAX_CANONICAL_TIMESCALE) {
+    // Quantize pathological VFR average frame rates (e.g. 12345678 / 411523) onto a clean
+    // microsecond-resolution timescale well inside ISO BMFF / FFmpeg 32-bit timescale limits.
+    const fps = num / den;
+    const approxDur = Math.min(0x7fffffff, Math.max(1, Math.round(MAX_CANONICAL_TIMESCALE / fps)));
+    const g2 = gcdPositiveInt(MAX_CANONICAL_TIMESCALE, approxDur);
+    num = MAX_CANONICAL_TIMESCALE / g2;
+    den = approxDur / g2;
+  }
   const scaleFactor = num < 1000 ? Math.ceil(10_000 / num) : 1;
   return {
     timescale: num * scaleFactor,
@@ -981,7 +995,9 @@ function buildMp4aEntry(channels: number, sampleRate: number, asc: Uint8Array, a
   writeU16(view, 6, 1); // data_reference_index
   writeU16(view, 16, channels);
   writeU16(view, 18, 16); // sampleSize
-  writeU32(view, 24, (sampleRate & 0xffff) << 16);
+  // ISO 14496-12 §12.2.3: AudioSampleEntry.samplerate is 16.16 fixed-point; sample rates > 65535 Hz
+  // (e.g. 88.2/96 kHz) write 0 here while `mdhd.timescale` and `esds` carry the authoritative rate.
+  writeU32(view, 24, sampleRate <= 0xffff ? (sampleRate << 16) : 0);
   return box("mp4a", header, buildEsds(asc, avgBitrate));
 }
 
@@ -1192,6 +1208,31 @@ function buildStsd(entries: readonly Uint8Array[]): Uint8Array {
   return fullBox("stsd", 0, 0, count, ...entries);
 }
 
+function buildEdtsElst(segmentDurationMovieTicks: number, mediaTimeTicks: number): Uint8Array {
+  const use64 = segmentDurationMovieTicks > 0x7fffffff || mediaTimeTicks > 0x7fffffff || mediaTimeTicks < -0x80000000;
+  if (!use64) {
+    const body = new Uint8Array(16);
+    const view = new DataView(body.buffer);
+    writeU32(view, 0, 1); // entry_count
+    writeU32(view, 4, segmentDurationMovieTicks);
+    writeI32(view, 8, mediaTimeTicks);
+    writeU16(view, 12, 1); // media_rate_integer = 1
+    writeU16(view, 14, 0); // media_rate_fraction = 0
+    return box("edts", fullBox("elst", 0, 0, body));
+  }
+  const body = new Uint8Array(24);
+  const view = new DataView(body.buffer);
+  writeU32(view, 0, 1);
+  writeU64(view, 4, segmentDurationMovieTicks);
+  const hi = Math.floor(mediaTimeTicks / 4294967296);
+  const lo = mediaTimeTicks - hi * 4294967296;
+  view.setInt32(12, hi, false);
+  view.setUint32(16, lo >>> 0, false);
+  writeU16(view, 20, 1);
+  writeU16(view, 22, 0);
+  return box("edts", fullBox("elst", 1, 0, body));
+}
+
 export class Mp4Muxer {
   readonly #width: number;
   readonly #height: number;
@@ -1212,6 +1253,7 @@ export class Mp4Muxer {
   readonly #audioSamples: RecordedSample[] = [];
   readonly #bufferedChunks: Uint8Array[] = [];
 
+  #lastVideoDescIndex = 1;
   #mdatBytesWritten = 0;
   #headerWritten = false;
   #mdatHeaderFileOffset = 0;
@@ -1254,10 +1296,12 @@ export class Mp4Muxer {
     for (let i = 0; i < this.#videoEntries.length; i += 1) {
       const existing = this.#videoEntries[i]!;
       if (bytesEqual(existing.avcC, avcC) && colorimetryEqual(existing.colorimetry, effectiveColorimetry)) {
+        this.#lastVideoDescIndex = i + 1;
         return i + 1;
       }
     }
     this.#videoEntries.push({ avcC: avcC.slice(), colorimetry: effectiveColorimetry });
+    this.#lastVideoDescIndex = this.#videoEntries.length;
     return this.#videoEntries.length;
   }
 
@@ -1302,7 +1346,8 @@ export class Mp4Muxer {
     if (input.data.byteLength === 0) return;
     const descIndex = input.avcC !== undefined
       ? this.registerAvcC(input.avcC)
-      : (input.descIndex ?? (this.#videoEntries.length > 0 ? this.#videoEntries.length : 1));
+      : (input.descIndex ?? this.#lastVideoDescIndex);
+    this.#lastVideoDescIndex = descIndex;
     const mdatRelOffset = await this.#appendMdatBytes(input.data);
     this.#videoSamples.push({
       mdatRelOffset,
@@ -1430,6 +1475,19 @@ export class Mp4Muxer {
     );
     const videoChunks = buildTrackSampleChunks(this.#videoSamples);
     const videoCtts = buildCtts(this.#videoSamples);
+    let minVideoPtsTicks: number | undefined;
+    if (videoCtts !== undefined) {
+      let dtsCursor = 0;
+      for (let i = 0; i < this.#videoSamples.length; i += 1) {
+        const sample = this.#videoSamples[i]!;
+        const pts = dtsCursor + sample.compositionOffsetTicks;
+        if (minVideoPtsTicks === undefined || pts < minVideoPtsTicks) minVideoPtsTicks = pts;
+        dtsCursor += sample.durationTicks;
+      }
+    }
+    const videoEdts = minVideoPtsTicks !== undefined && minVideoPtsTicks > 0 && videoDurationTicks > 0
+      ? buildEdtsElst(videoDurationTicks, minVideoPtsTicks)
+      : undefined;
     const videoStblParts: Uint8Array[] = [
       buildStsd(videoEntries),
       buildStts(this.#videoSamples),
@@ -1449,6 +1507,7 @@ export class Mp4Muxer {
         width: this.#width,
         height: this.#height,
       }),
+      ...(videoEdts === undefined ? [] : [videoEdts]),
       box(
         "mdia",
         buildMdhd(this.#videoTimescale, videoDurationTicks),

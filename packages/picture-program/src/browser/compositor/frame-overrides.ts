@@ -115,9 +115,9 @@ const OVERRIDE_APPLIERS: { readonly [K in OverrideKind]: OverrideApplier<K> } = 
     ...node,
     stateOverride: {
       ...(node.stateOverride ?? {}),
-      ...(change.transform !== undefined ? { transform: change.transform } : {}),
-      ...(change.opacity !== undefined ? { opacity: change.opacity } : {}),
-      ...(change.clip !== undefined ? { clip: change.clip } : {}),
+      ...(Object.prototype.hasOwnProperty.call(change, "transform") ? { transform: change.transform } : {}),
+      ...(Object.prototype.hasOwnProperty.call(change, "opacity") ? { opacity: change.opacity } : {}),
+      ...(Object.prototype.hasOwnProperty.call(change, "clip") ? { clip: change.clip } : {}),
       ...(change.clipRadius !== undefined ? { clipRadius: change.clipRadius } : {}),
     },
   }) as RuntimeCompositorNode,
@@ -143,7 +143,12 @@ const OVERRIDE_APPLIERS: { readonly [K in OverrideKind]: OverrideApplier<K> } = 
   }) as RuntimeCompositorNode,
   blur: (node, change) => {
     const { radiusParam: _rp, ...rest } = node;
-    return { ...rest, radius: change.radius } as RuntimeCompositorNode;
+    const next: Record<string, unknown> = { ...rest, radius: change.radius };
+    if (Object.prototype.hasOwnProperty.call(change, "outset")) {
+      if (change.outset === null || change.outset === undefined) delete next.outset;
+      else next.outset = change.outset;
+    }
+    return next as unknown as RuntimeCompositorNode;
   },
   border: (node, change) => {
     const next: Record<string, unknown> = { ...node };

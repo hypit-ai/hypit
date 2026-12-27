@@ -145,14 +145,16 @@ export function quantizeRegion(
   const d = Math.max(1e-3, density);
   const x = Math.floor(rect.x * d) / d;
   const y = Math.floor(rect.y * d) / d;
-  let w = Math.max(1, Math.ceil((rect.x + rect.width - x) * d));
-  let h = Math.max(1, Math.ceil((rect.y + rect.height - y) * d));
+  const rawW = Math.max(1, Math.ceil((rect.x + rect.width - x) * d));
+  const rawH = Math.max(1, Math.ceil((rect.y + rect.height - y) * d));
+  let w = rawW;
+  let h = rawH;
   if (w > maxTexSize || h > maxTexSize) {
     const k = Math.min(maxTexSize / w, maxTexSize / h);
     w = Math.max(1, Math.floor(w * k));
     h = Math.max(1, Math.floor(h * k));
   }
-  return { region: { x, y, width: w / d, height: h / d }, width: w, height: h };
+  return { region: { x, y, width: rawW / d, height: rawH / d }, width: w, height: h };
 }
 
 export function rectsApproxEqual(a: PictureRect, b: PictureRect, eps = 1e-3): boolean {

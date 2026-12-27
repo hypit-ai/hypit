@@ -580,6 +580,8 @@ export type PictureClientDownloadPlan = {
 
 export type PictureClientDownloadSession = {
   readonly plan: PictureClientDownloadPlan;
+  /** Optional hook invoked on HTTP activity against the staged download assets to keep sliding leases alive. */
+  onActivity?(listener: () => void): () => void;
   close(): Promise<void>;
 };
 
@@ -685,6 +687,8 @@ export interface PictureRenderSegmentStore {
     signature: string,
     signal?: AbortSignal,
   ): Promise<PictureRenderSegmentArtifact | undefined>;
+  /** Pin a cached host-disk artifact against background LRU disk eviction until the returned release callback runs. */
+  pinArtifact?(artifact: PictureRenderSegmentArtifact): () => void;
   /** Render immediately for delivery (bypasses idle gate, preempts background work, writes atomically to store). */
   renderImmediate(
     job: Omit<PictureRenderSegmentJob, "priority" | "order">,

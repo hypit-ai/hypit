@@ -65,9 +65,15 @@ function compileNleAudioAutomationTrack(
   timeOffset: number | ExactTemporalValue = 0,
   animContext?: NleAnimationCompileContext,
 ): AudioAutomationTrack {
-  const compiled = isNleValueChannelRefTrack(track)
-    ? bakeCompiledNleNumberTrack(compileNleAnimatedTrack<number>(track, scopeDuration, 0, animContext), 0)
+  const rawCompiled = isNleValueChannelRefTrack(track)
+    ? compileNleAnimatedTrack<number>(track, scopeDuration, 0, animContext)
     : compileNleAnimatedTrack<number>(track, scopeDuration, timeOffset, animContext);
+  if (rawCompiled.project3d !== undefined) {
+    throw new Error("3D point projection tracks cannot drive Audio parameters.");
+  }
+  const compiled = isNleValueChannelRefTrack(track)
+    ? bakeCompiledNleNumberTrack(rawCompiled, 0)
+    : rawCompiled;
   return {
     ...(compiled.loop === undefined ? {} : { loop: compiled.loop }),
     ...(compiled.min === undefined ? {} : { min: compiled.min }),
@@ -294,7 +300,14 @@ function extendAudioSourceWindow(
   const first = mapping.pieces[0];
   const last = mapping.pieces.at(-1);
   let actualLead = zero;
-  if (compareExactTemporalValues(lead, zero) > 0 && first !== undefined && isAffineTemporalMapPiece(first) && first.rate.numerator > 0 && first.wrap === undefined) {
+  if (
+    compareExactTemporalValues(lead, zero) > 0
+    && first !== undefined
+    && compareExactTemporalValues(first.target.start, zero) === 0
+    && isAffineTemporalMapPiece(first)
+    && first.rate.numerator > 0
+    && first.wrap === undefined
+  ) {
     const rate = first.rate;
     const maxLeadSrc = first.sourceAtStart;
     const reqLeadSrc = scaleExactTemporalValue(lead, rate);
@@ -306,7 +319,14 @@ function extendAudioSourceWindow(
     }
   }
   let actualTail = zero;
-  if (compareExactTemporalValues(tail, zero) > 0 && last !== undefined && isAffineTemporalMapPiece(last) && last.rate.numerator > 0 && last.wrap === undefined) {
+  if (
+    compareExactTemporalValues(tail, zero) > 0
+    && last !== undefined
+    && compareExactTemporalValues(last.target.end, itemDuration) === 0
+    && isAffineTemporalMapPiece(last)
+    && last.rate.numerator > 0
+    && last.wrap === undefined
+  ) {
     const rate = last.rate;
     const lastSpan = subtractExactTemporalValues(last.target.end, last.target.start);
     const sourceAtEnd = addExactTemporalValues(last.sourceAtStart, scaleExactTemporalValue(lastSpan, rate));
@@ -323,9 +343,10 @@ function extendAudioSourceWindow(
   const shiftedPieces = mapping.pieces.map((piece, idx) => {
     const isFirst = idx === 0;
     const isLast = idx === mapping.pieces.length - 1;
-    const startTarget = isFirst ? zero : addExactTemporalValues(piece.target.start, actualLead);
+    const extendedLead = isFirst && compareExactTemporalValues(actualLead, zero) > 0;
+    const startTarget = extendedLead ? zero : addExactTemporalValues(piece.target.start, actualLead);
     const endTarget = addExactTemporalValues(addExactTemporalValues(piece.target.end, actualLead), isLast ? actualTail : zero);
-    if (isAffineTemporalMapPiece(piece) && isFirst && compareExactTemporalValues(actualLead, zero) > 0) {
+    if (isAffineTemporalMapPiece(piece) && extendedLead) {
       const newSourceStart = subtractExactTemporalValues(piece.sourceAtStart, scaleExactTemporalValue(actualLead, piece.rate));
       return { ...structuredClone(piece), target: { start: startTarget, end: endTarget }, sourceAtStart: newSourceStart };
     }

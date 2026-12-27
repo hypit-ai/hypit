@@ -182,26 +182,33 @@ const audioEq = defineProcess({
   medium: "audio",
   scopes: ["item", "track", "bus"],
   processTiming: false,
-  shared: true,
   props: {
-    lowCutHz: p.number({ label: msg("audio.eq.lowCut", "Low cut"), default: 80, min: 20, max: 300, step: 5, unit: "Hz", slider: true }),
-    lowGainDb: p.number({ label: msg("audio.eq.lowGain", "Low shelf"), default: 0, min: -18, max: 18, step: 0.5, unit: "dB", slider: true }),
-    midFreqHz: p.number({ label: msg("audio.eq.midFreq", "Mid frequency"), default: 2500, min: 200, max: 8000, step: 50, unit: "Hz", slider: true }),
-    midGainDb: p.number({ label: msg("audio.eq.midGain", "Mid gain"), default: 0, min: -18, max: 18, step: 0.5, unit: "dB", slider: true }),
-    midQ: p.number({ label: msg("audio.eq.midQ", "Mid Q"), default: 1.2, min: 0.3, max: 8, step: 0.1, slider: true }),
-    highGainDb: p.number({ label: msg("audio.eq.highGain", "High shelf"), default: 0, min: -18, max: 18, step: 0.5, unit: "dB", slider: true }),
+    eq: p.group({
+      label: msg("audio.eq.title", "Parametric EQ"),
+      shared: true,
+      flat: true,
+      fields: {
+        lowCutHz: p.number({ label: msg("audio.eq.lowCut", "Low cut"), default: 80, min: 20, max: 300, step: 5, unit: "Hz", slider: true }),
+        lowGainDb: p.number({ label: msg("audio.eq.lowGain", "Low shelf"), default: 0, min: -18, max: 18, step: 0.5, unit: "dB", slider: true }),
+        midFreqHz: p.number({ label: msg("audio.eq.midFreq", "Mid frequency"), default: 2500, min: 200, max: 8000, step: 50, unit: "Hz", slider: true }),
+        midGainDb: p.number({ label: msg("audio.eq.midGain", "Mid gain"), default: 0, min: -18, max: 18, step: 0.5, unit: "dB", slider: true }),
+        midQ: p.number({ label: msg("audio.eq.midQ", "Mid Q"), default: 1.2, min: 0.3, max: 8, step: 0.1, slider: true }),
+        highGainDb: p.number({ label: msg("audio.eq.highGain", "High shelf"), default: 0, min: -18, max: 18, step: 0.5, unit: "dB", slider: true }),
+      },
+    }),
   },
   presets: [
-    { id: "audio-eq-vocal", title: msg("audio.eq.preset.vocal", "Vocal Clarity"), props: { lowCutHz: 85, lowGainDb: -1.5, midFreqHz: 3200, midGainDb: 3, midQ: 1.4, highGainDb: 2 } },
-    { id: "audio-eq-bgm-pocket", title: msg("audio.eq.preset.bgmPocket", "BGM Vocal Pocket"), props: { lowCutHz: 30, lowGainDb: 0, midFreqHz: 2200, midGainDb: -4.5, midQ: 1, highGainDb: -1 } },
-    { id: "audio-eq-warm", title: msg("audio.eq.preset.warm", "Warm Podcast"), props: { lowCutHz: 70, lowGainDb: 2.5, midFreqHz: 450, midGainDb: -2, midQ: 1.5, highGainDb: 1.5 } },
+    { id: "audio-eq-vocal", title: msg("audio.eq.preset.vocal", "Vocal Clarity"), props: { eq: { lowCutHz: 85, lowGainDb: -1.5, midFreqHz: 3200, midGainDb: 3, midQ: 1.4, highGainDb: 2 } } },
+    { id: "audio-eq-bgm-pocket", title: msg("audio.eq.preset.bgmPocket", "BGM Vocal Pocket"), props: { eq: { lowCutHz: 30, lowGainDb: 0, midFreqHz: 2200, midGainDb: -4.5, midQ: 1, highGainDb: -1 } } },
+    { id: "audio-eq-warm", title: msg("audio.eq.preset.warm", "Warm Podcast"), props: { eq: { lowCutHz: 70, lowGainDb: 2.5, midFreqHz: 450, midGainDb: -2, midQ: 1.5, highGainDb: 1.5 } } },
   ],
   render: ({ props }) => {
+    const { eq } = props;
     const chain: string[] = [];
-    if (props.lowCutHz > 20) chain.push(`highpass=f=${props.lowCutHz}`);
-    if (props.lowGainDb !== 0) chain.push(`bass=g=${props.lowGainDb}:f=120:t=q:w=0.7`);
-    if (props.midGainDb !== 0) chain.push(`equalizer=f=${props.midFreqHz}:t=q:w=${props.midQ}:g=${props.midGainDb}`);
-    if (props.highGainDb !== 0) chain.push(`treble=g=${props.highGainDb}:f=6000:t=q:w=0.7`);
+    if (eq.lowCutHz > 20) chain.push(`highpass=f=${eq.lowCutHz}`);
+    if (eq.lowGainDb !== 0) chain.push(`bass=g=${eq.lowGainDb}:f=120:t=q:w=0.7`);
+    if (eq.midGainDb !== 0) chain.push(`equalizer=f=${eq.midFreqHz}:t=q:w=${eq.midQ}:g=${eq.midGainDb}`);
+    if (eq.highGainDb !== 0) chain.push(`treble=g=${eq.highGainDb}:f=6000:t=q:w=0.7`);
     return {
       controls: [],
       filter: `{{input:signal}}${chain.length === 0 ? "anull" : chain.join(",")}{{output}}`,
@@ -215,26 +222,33 @@ const audioCompressor = defineProcess({
   medium: "audio",
   scopes: ["item", "track", "bus"],
   processTiming: false,
-  shared: true,
   props: {
-    thresholdDb: p.number({ label: msg("audio.compressor.threshold", "Threshold"), default: -18, min: -60, max: 0, step: 0.5, unit: "dB", slider: true }),
-    ratio: p.number({ label: msg("audio.compressor.ratio", "Ratio"), default: 4, min: 1, max: 20, step: 0.5, unit: ":1", slider: true }),
-    attackMs: p.number({ label: msg("audio.compressor.attack", "Attack"), default: 15, min: 1, max: 500, step: 1, unit: "ms", slider: true }),
-    releaseMs: p.number({ label: msg("audio.compressor.release", "Release"), default: 200, min: 20, max: 2000, step: 10, unit: "ms", slider: true }),
-    makeupDb: p.number({ label: msg("audio.compressor.makeup", "Makeup gain"), default: 3, min: 0, max: 24, step: 0.5, unit: "dB", slider: true }),
-    mix: p.number({ label: msg("audio.compressor.mix", "Mix"), default: 100, min: 0, max: 100, step: 1, unit: "%", slider: true }),
+    compressor: p.group({
+      label: msg("audio.compressor.title", "Compressor"),
+      shared: true,
+      flat: true,
+      fields: {
+        thresholdDb: p.number({ label: msg("audio.compressor.threshold", "Threshold"), default: -18, min: -60, max: 0, step: 0.5, unit: "dB", slider: true }),
+        ratio: p.number({ label: msg("audio.compressor.ratio", "Ratio"), default: 4, min: 1, max: 20, step: 0.5, unit: ":1", slider: true }),
+        attackMs: p.number({ label: msg("audio.compressor.attack", "Attack"), default: 15, min: 1, max: 500, step: 1, unit: "ms", slider: true }),
+        releaseMs: p.number({ label: msg("audio.compressor.release", "Release"), default: 200, min: 20, max: 2000, step: 10, unit: "ms", slider: true }),
+        makeupDb: p.number({ label: msg("audio.compressor.makeup", "Makeup gain"), default: 3, min: 0, max: 24, step: 0.5, unit: "dB", slider: true }),
+        mix: p.number({ label: msg("audio.compressor.mix", "Mix"), default: 100, min: 0, max: 100, step: 1, unit: "%", slider: true }),
+      },
+    }),
   },
   presets: [
-    { id: "audio-compressor-vocal", title: msg("audio.compressor.preset.vocal", "Vocal Compressor"), props: { thresholdDb: -18, ratio: 4, attackMs: 12, releaseMs: 180, makeupDb: 3.5, mix: 100 } },
-    { id: "audio-compressor-glue", title: msg("audio.compressor.preset.glue", "Bus Glue"), props: { thresholdDb: -14, ratio: 2.5, attackMs: 25, releaseMs: 240, makeupDb: 1.5, mix: 70 } },
+    { id: "audio-compressor-vocal", title: msg("audio.compressor.preset.vocal", "Vocal Compressor"), props: { compressor: { thresholdDb: -18, ratio: 4, attackMs: 12, releaseMs: 180, makeupDb: 3.5, mix: 100 } } },
+    { id: "audio-compressor-glue", title: msg("audio.compressor.preset.glue", "Bus Glue"), props: { compressor: { thresholdDb: -14, ratio: 2.5, attackMs: 25, releaseMs: 240, makeupDb: 1.5, mix: 70 } } },
   ],
   render: ({ props }) => {
-    const threshold = clamp(dbToLinear(props.thresholdDb), 0.001, 1);
-    const makeup = clamp(dbToLinear(props.makeupDb), 1, 64);
-    const mix = clamp(props.mix / 100, 0, 1);
+    const { compressor } = props;
+    const threshold = clamp(dbToLinear(compressor.thresholdDb), 0.001, 1);
+    const makeup = clamp(dbToLinear(compressor.makeupDb), 1, 64);
+    const mix = clamp(compressor.mix / 100, 0, 1);
     return {
       controls: [],
-      filter: `{{input:signal}}acompressor=threshold=${threshold.toFixed(6)}:ratio=${props.ratio}:attack=${props.attackMs}:release=${props.releaseMs}:makeup=${makeup.toFixed(4)}:knee=2.8:mix=${mix.toFixed(4)}{{output}}`,
+      filter: `{{input:signal}}acompressor=threshold=${threshold.toFixed(6)}:ratio=${compressor.ratio}:attack=${compressor.attackMs}:release=${compressor.releaseMs}:makeup=${makeup.toFixed(4)}:knee=2.8:mix=${mix.toFixed(4)}{{output}}`,
     };
   },
 });
@@ -489,18 +503,22 @@ const audioDelay = defineProcess({
   },
 });
 
-function atempoChain(factor: number): string {
+function atempoExpressionChain(targetExpr: string, approxFactor: number): string {
   const filters: string[] = [];
-  let remaining = factor;
+  let remaining = approxFactor;
+  let scale = 1;
   while (remaining > 2) {
     filters.push("atempo=2");
     remaining /= 2;
+    scale *= 0.5;
   }
   while (remaining < 0.5) {
     filters.push("atempo=0.5");
     remaining /= 0.5;
+    scale *= 2;
   }
-  filters.push(`atempo=${remaining.toFixed(6)}`);
+  const expr = scale === 1 ? targetExpr : `(${targetExpr})*${scale}`;
+  filters.push(`atempo=${expr}`);
   return filters.join(",");
 }
 
@@ -526,9 +544,11 @@ const audioPitch = defineProcess({
       return { controls: [], filter: "{{input:signal}}anull{{output}}" };
     }
     const ratio = 2 ** (totalSemitones / 12);
+    const rateExpr = `round({{sampleRate}}*${ratio.toFixed(8)})`;
+    const tempoExpr = `{{sampleRate}}/${rateExpr}`;
     return {
       controls: [],
-      filter: `{{input:signal}}asetrate={{sampleRate}}*${ratio.toFixed(6)},aresample={{sampleRate}},${atempoChain(1 / ratio)}{{output}}`,
+      filter: `{{input:signal}}asetrate=${rateExpr},aresample={{sampleRate}}:first_pts=0,${atempoExpressionChain(tempoExpr, 1 / ratio)},asetpts=PTS-STARTPTS{{output}}`,
     };
   },
 });

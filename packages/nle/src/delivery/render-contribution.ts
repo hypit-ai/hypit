@@ -7,9 +7,11 @@ import type {
   PictureBlurProgram,
   PictureBorderProgram,
   PictureDissolveProgram,
+  PictureLut3d,
   PictureMediaMatteProgram,
   PicturePathMaskProgram,
   PictureReconstruction,
+  PictureRgbTransfer,
   PictureShaderProgram,
   PictureShadowProgram,
   PictureSpatialProgram,
@@ -24,7 +26,7 @@ import type {
   CompiledNleAnimatedTrack, NleAnimationMap, NleAssetReference, NleCanvas, NleMediaReference, NlePictureFit, NlePictureFrame, NlePictureMotionBlur, NlePictureRect, NlePictureReconstruction,
 } from "../index.js";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
-import type { ResolveNleTextFont } from "./text.js";
+import type { ResolveNleFontAsset } from "./text.js";
 
 /** Closed package input. Timeline objects stay inside the NLE compiler. */
 export type NleRenderValue = {
@@ -38,12 +40,34 @@ export type NlePictureInputPortSpec = {
   readonly required?: boolean;
   readonly defaultFit?: NlePictureFit;
   readonly space?: "frame" | "source";
+  readonly encoding?: "color" | "data";
 };
 
 /** Cache-pure metadata passed to `render()` / `prepare()` describing one bound `<picture-input>` port. */
 export type NleResolvedPictureInputInfo = {
   readonly bound: boolean;
   readonly sourceSize?: NleCanvas;
+};
+
+/**
+ * Unified, cache-tracked resource gateway passed symmetrically to all 3 Offerings
+ * (`component`, `process`, `transition`).
+ */
+export type NleRenderResources = {
+  /** Bound `<asset-input>` slots resolved via ProjectAssetService (audiovisual entries embed `media`). */
+  readonly assets: Readonly<Record<string, ResolvedProjectAsset>>;
+  /** Read raw bytes of a bound project asset through `ProjectFileReads` for deterministic cache invalidation. */
+  readonly readAssetBytes: (path: string, maxBytes?: number) => Uint8Array;
+  /** Resolve a bound project font asset into tracked font `PictureVisualDependency` records. */
+  readonly resolveFontAsset: ResolveNleFontAsset;
+  /** Parse a bound `.cube` LUT asset into a cache-tracked `PictureLut3d`. */
+  readonly resolveLutAsset: (path: string) => PictureLut3d;
+  /** Resolve this package's esbuild-bundled browser ESM entry (`client.mjs`), when present. */
+  readonly resolveClientModule?: () => {
+    readonly address: string;
+    readonly mediaType: string;
+    readonly size?: number;
+  };
 };
 
 /** Immutable preparation inputs plus tracked resource resolution ports. Placement and timeline duration belong to NLE. */
@@ -60,17 +84,7 @@ export type NleComponentPreparation = {
   readonly sourceDuration?: ExactTemporalValue;
   /** Lightweight metadata for bound `<picture-input>` ports (never carries raw media/composition/time handles). */
   readonly pictureInputs?: Readonly<Record<string, NleResolvedPictureInputInfo>>;
-  readonly resources: {
-    readonly media: Readonly<Record<string, ResolvedMedia>>;
-    readonly assets?: Readonly<Record<string, ResolvedProjectAsset>>;
-    readonly resolveTextFont: ResolveNleTextFont;
-    /** Resolve a private file packaged alongside the Component (returns file path and inferred/explicit mediaType). */
-    readonly resolvePackageResource?: (path: string, mediaType?: string) => {
-      readonly address: string;
-      readonly mediaType: string;
-      readonly size?: number;
-    };
-  };
+  readonly resources: NleRenderResources;
 };
 
 export type NlePictureReconstructionContext = Record<string, never>;
@@ -86,16 +100,7 @@ export type NleProcessRenderContext = {
   readonly scopeDuration?: ExactTemporalValue;
   /** Lightweight metadata for bound `<picture-input>` ports on this Picture Process or Adjust. */
   readonly pictureInputs?: Readonly<Record<string, NleResolvedPictureInputInfo>>;
-  readonly resources?: {
-    readonly media: Readonly<Record<string, ResolvedMedia>>;
-    readonly assets?: Readonly<Record<string, ResolvedProjectAsset>>;
-    /** Resolve a private file packaged alongside the Operator (textures, .cube LUTs, shaders, etc.). */
-    readonly resolvePackageResource?: (path: string, mediaType?: string) => {
-      readonly address: string;
-      readonly mediaType: string;
-      readonly size?: number;
-    };
-  };
+  readonly resources: NleRenderResources;
 };
 
 export type NleTransitionRenderContext = {
@@ -106,16 +111,7 @@ export type NleTransitionRenderContext = {
   readonly compiledAnimations?: Readonly<Record<string, CompiledNleAnimatedTrack>>;
   /** Lightweight metadata for bound `<picture-input>` ports on this Transition. */
   readonly pictureInputs?: Readonly<Record<string, NleResolvedPictureInputInfo>>;
-  readonly resources?: {
-    readonly media: Readonly<Record<string, ResolvedMedia>>;
-    readonly assets?: Readonly<Record<string, ResolvedProjectAsset>>;
-    /** Resolve a private file packaged alongside the Transition (textures, masks, .cube LUTs, etc.). */
-    readonly resolvePackageResource?: (path: string, mediaType?: string) => {
-      readonly address: string;
-      readonly mediaType: string;
-      readonly size?: number;
-    };
-  };
+  readonly resources: NleRenderResources;
 };
 
 /** Temporal sampling mode for a declared image or video media input inside a component or GPU operator. */
@@ -206,13 +202,7 @@ export type NlePictureProcessEffect =
   | NlePictureBorderEffect
   | NlePictureShadowEffect
   | {
-      readonly rgbTransfer: Omit<import("@hypit/picture-program").PictureRgbTransfer, "lut"> & {
-        readonly lut?: {
-          readonly source?: "project" | "package";
-          readonly path: string;
-          readonly amount: number;
-        };
-      };
+      readonly rgbTransfer: PictureRgbTransfer;
       readonly controls?: readonly string[];
       readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
       /** Built-in native TypeScript evaluator ID (zero `new Function` overhead). */

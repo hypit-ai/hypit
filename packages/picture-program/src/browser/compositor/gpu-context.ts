@@ -385,6 +385,7 @@ export type GpuContext = {
     cst: PictureCstPlan | null,
     forceOpaque: boolean,
     outputLinear?: boolean,
+    premultiplied?: boolean,
   ): void;
   runGaussianBlurPass(
     outSurf: CompositorSurface,
@@ -575,7 +576,8 @@ export async function createGpuContext(
       return sign | ((m + 0x00001000) >>> 13);
     }
     if (exp >= 31) return sign | 0x7c00;
-    return sign | (exp << 10) | ((mant + 0x00001000) >>> 13);
+    const rounded = (exp << 10) + ((mant + 0x00001000) >>> 13);
+    return rounded >= 0x7c00 ? (sign | 0x7c00) : (sign | rounded);
   }
   function packLutRgba16f(rgb: Float32Array): Uint16Array {
     const texels = (rgb.length / 3) | 0;
@@ -2153,6 +2155,7 @@ export async function createGpuContext(
     cst: PictureCstPlan | null,
     forceOpaque: boolean,
     outputLinear = false,
+    premultiplied = false,
   ): void {
     const rawTracked = allocTrackedTexture({
       width: image16.width,
@@ -2192,7 +2195,7 @@ export async function createGpuContext(
       }
       videoNormU[32] = 0;
       videoNormU[33] = outputLinear ? 1 : 0;
-      videoNormU[34] = 0;
+      videoNormU[34] = premultiplied ? 1 : 0;
       videoNormU[35] = 0;
 
       const uBinding = writeUniformFloats(videoNormU);

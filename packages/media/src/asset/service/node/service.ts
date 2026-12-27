@@ -21,8 +21,8 @@ import {
 } from "../../index.js";
 import {
   ProjectAssetService,
-  type AdoptPackProjectAssetRequest,
-  type AdoptPackProjectAssetResult,
+  type AdoptProjectFileRequest,
+  type AdoptProjectFileResult,
   type AdoptProjectStreamRequest,
   type AdoptProjectStreamResult,
   type ProjectAssetCatalog,
@@ -184,26 +184,6 @@ function classifyAdoptionInput(input: {
       ? `Unsupported asset file ${rawName}.`
       : "Asset adoption requires a supported filename or mediaType.",
   );
-}
-
-function assertPackIdSegment(packId: string): string {
-  const cleaned = packId.trim();
-  if (!/^[a-z0-9][a-z0-9-]{0,63}(?:\.[a-z0-9][a-z0-9-]{0,63})?$/u.test(cleaned)) {
-    throw new Error(`Invalid Pack id "${packId}".`);
-  }
-  return cleaned;
-}
-
-function normalizePackAssetRelPath(relPath: string): string {
-  const normalized = relPath.trim().replaceAll("\\", "/").replace(/^\/+/u, "");
-  const segments = normalized.split("/");
-  if (
-    normalized.length === 0
-    || segments.some(seg => seg.length === 0 || seg === "." || seg === ".." || seg.startsWith("."))
-  ) {
-    throw new Error(`Invalid Pack asset relative path "${relPath}".`);
-  }
-  return segments.join("/");
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -603,40 +583,56 @@ export class NodeProjectAssetService extends ProjectAssetService {
   }
 
   /**
-   * Idempotently adopt a Pack asset as a bare file under `<project>/assets/packs/<packId>/<relPath>`.
+   * Neutral local-file adoption primitive copying an existing file into `<project>/assets/<...>`.
+   * Reuses existing destination by default unless `overwrite: true`.
    */
-  override adoptPackAsset(
-    request: AdoptPackProjectAssetRequest,
+  override adoptFile(
+    request: AdoptProjectFileRequest,
     context: MediaAdoptionContext = {},
-  ): Promise<AdoptPackProjectAssetResult> {
+  ): Promise<AdoptProjectFileResult> {
     return this.serializeWrite(async () => {
       context.signal?.throwIfAborted();
       const source = resolve(request.sourcePath);
       const sourceInfo = await stat(source).catch(() => undefined);
       if (sourceInfo?.isFile() !== true) {
-        throw new Error(`Pack asset adoption source ${source} is not a readable file.`);
+        throw new Error(`Project Asset adoption source ${source} is not a readable file.`);
       }
-      const packId = assertPackIdSegment(request.packId);
-      const relPath = normalizePackAssetRelPath(request.relPath);
-      const fileName = relPath.split("/").at(-1)!;
+      const targetPath = request.targetPath.trim().replaceAll("\\", "/");
+      const reference: ProjectAssetReference = { path: targetPath };
+      verifyProjectAssetReference(reference);
+      const destination = inside(this.#directory, resolve(this.#root, targetPath), `Project Asset ${targetPath}`);
+      const fileName = basename(targetPath);
       const classified = classifyAdoptionInput({
         sourceName: fileName,
         ...(request.mediaType === undefined ? {} : { mediaType: request.mediaType }),
       });
-      const targetPath = `${this.#directoryName}/packs/${packId}/${relPath}`;
-      const reference: ProjectAssetReference = { path: targetPath };
-      const destination = inside(this.#directory, resolve(this.#root, targetPath), `Pack Asset ${targetPath}`);
+      const shouldRefresh = request.refresh !== false;
 
       if (await exists(destination)) {
         if (request.overwrite === true) {
           await rm(destination, { force: true });
         } else {
+          const fallbackKind: ProjectAssetKind = classified.category === "production"
+            ? classified.kind
+            : classified.mediaType.startsWith("video/")
+              ? "video"
+              : classified.mediaType.startsWith("audio/")
+                ? "audio"
+                : "image";
+          if (!shouldRefresh) {
+            return {
+              kind: fallbackKind,
+              reference,
+              reused: true,
+            };
+          }
           const currentCatalog = await this.refresh();
           const existing = currentCatalog.entries.find(
             item => item.reference.path === targetPath && item.state === "available",
           );
-          if (existing !== undefined) {
+          if (existing !== undefined && existing.state === "available") {
             return {
+              kind: existing.kind,
               reference: existing.reference,
               reused: true,
               catalog: currentCatalog,
@@ -645,15 +641,18 @@ export class NodeProjectAssetService extends ProjectAssetService {
         }
       }
 
-      await this.#commitFile({
+      const committed = await this.#commitFile({
         sourcePath: source,
         targetReference: reference,
         classified,
         context,
       });
       this.#watchAssetsDirectory();
+      if (!shouldRefresh) {
+        return { kind: committed.kind, reference, reused: false };
+      }
       const catalog = await this.refresh();
-      return { reference, reused: false, catalog };
+      return { kind: committed.kind, reference, reused: false, catalog };
     });
   }
 }

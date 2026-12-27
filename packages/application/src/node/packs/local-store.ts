@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { lstat, readdir, readFile, stat } from "node:fs/promises";
 import { basename, extname, join, relative, sep } from "node:path";
-import { inferAudiovisualMediaType } from "@hypit/media";
+import { classifyProjectAssetFile } from "@hypit/media";
 import {
   isValidPackComponentSlug,
   isValidPackId,
@@ -11,7 +11,6 @@ import {
 } from "@hypit/project";
 import { resolvePackComponentEntry } from "@hypit/project/node";
 import type {
-  PackAssetKind,
   PackLocalAsset,
   PackLocalComponent,
   PackManifest,
@@ -31,32 +30,6 @@ export type LocalInstalledPack = {
   readonly assets: readonly PackLocalAsset[];
   readonly hasSharedComponents: boolean;
 };
-
-export function classifyPackAssetFile(relPath: string): { readonly kind: PackAssetKind; readonly mediaType: string } | undefined {
-  const lower = relPath.toLowerCase();
-  if (lower.endsWith(".lottie.json") || lower.endsWith(".lottie")) {
-    return { kind: "lottie", mediaType: "application/json" };
-  }
-  const ext = extname(lower);
-  if (ext === ".cube") return { kind: "lut", mediaType: "text/plain; charset=utf-8" };
-  if (ext === ".woff2") return { kind: "font", mediaType: "font/woff2" };
-  if (ext === ".woff") return { kind: "font", mediaType: "font/woff" };
-  if (ext === ".ttf") return { kind: "font", mediaType: "font/ttf" };
-  if (ext === ".otf") return { kind: "font", mediaType: "font/otf" };
-  if (ext === ".glb") return { kind: "model-3d", mediaType: "model/gltf-binary" };
-  if (ext === ".gltf") return { kind: "model-3d", mediaType: "model/gltf+json" };
-  if (ext === ".csv") return { kind: "data", mediaType: "text/csv; charset=utf-8" };
-  if (ext === ".srt") return { kind: "data", mediaType: "application/x-subrip" };
-  if (ext === ".vtt") return { kind: "data", mediaType: "text/vtt; charset=utf-8" };
-  if (ext === ".json") return { kind: "data", mediaType: "application/json" };
-  const av = inferAudiovisualMediaType(relPath);
-  if (av !== undefined) {
-    if (av.startsWith("video/")) return { kind: "video", mediaType: av };
-    if (av.startsWith("audio/")) return { kind: "audio", mediaType: av };
-    if (av.startsWith("image/")) return { kind: "image", mediaType: av };
-  }
-  return undefined;
-}
 
 async function scanPackComponents(
   packId: string,
@@ -119,7 +92,7 @@ async function scanPackAssets(packDir: string): Promise<readonly PackLocalAsset[
         await walk(full);
       } else if (entry.isFile()) {
         const relPath = relative(assetsRoot, full).split(sep).join("/");
-        const classified = classifyPackAssetFile(relPath);
+        const classified = classifyProjectAssetFile(relPath);
         if (classified === undefined) continue;
         const fileStat = await stat(full).catch(() => undefined);
         if (fileStat?.isFile() !== true) continue;
@@ -180,7 +153,6 @@ export async function readLocalPackDirectory(packDir: string, expectedPackId?: s
       hasScripts,
       componentCount: components.length,
       assetCount: assets.length,
-      cardCount: manifest.cards?.length ?? 0,
     },
   };
 }

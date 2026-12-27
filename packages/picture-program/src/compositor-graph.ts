@@ -102,18 +102,23 @@ export function analyzeCompositorColorSpaces(
       ? (node.direction === "srgb-to-linear" ? "linear-srgb" : "srgb")
       : node.kind === "rgb-transfer" && node.outputSpace !== undefined
         ? node.outputSpace
-        : space;
+        : (isContentEdge ? space : "srgb");
     if (isContentEdge) {
       const priorContent = contentSpaces[id];
-      if (priorContent !== undefined && priorContent !== effectiveSpace) {
-        throw new Error(
-          `Compositor node "${id}" is consumed in conflicting working color spaces ("${priorContent}" vs "${effectiveSpace}").`,
-        );
+      if (priorContent !== undefined) {
+        if (priorContent !== effectiveSpace) {
+          throw new Error(
+            `Compositor node "${id}" is consumed in conflicting working color spaces ("${priorContent}" vs "${effectiveSpace}").`,
+          );
+        }
+        return;
       }
       contentSpaces[id] = effectiveSpace;
+      spaces[id] = effectiveSpace;
+    } else {
+      if (contentSpaces[id] !== undefined || spaces[id] !== undefined) return;
+      spaces[id] = effectiveSpace;
     }
-    if (spaces[id] !== undefined) return;
-    spaces[id] = effectiveSpace;
     if (node.kind === "color-space-convert") {
       visit(node.input, node.direction === "srgb-to-linear" ? "srgb" : "linear-srgb", true);
       return;
@@ -124,7 +129,8 @@ export function analyzeCompositorColorSpaces(
     }
     const contentSet = new Set(compositorContentChildIds(node));
     for (const cid of compositorChildIds(node)) {
-      visit(cid, effectiveSpace, isContentEdge && contentSet.has(cid));
+      const childIsContent = isContentEdge && contentSet.has(cid);
+      visit(cid, childIsContent ? effectiveSpace : "srgb", childIsContent);
     }
   };
   visit(compositor.root, rootSpace, true);
@@ -597,10 +603,12 @@ export function analyzeCompositorStaticBounds(
       case "color-space-convert":
         pushRoi(node.input, effectiveRoi);
         break;
-      case "rgb-transfer":
-        // Clarity/sharpen can read a local neighborhood around visible pixels; stay conservative when dynamic or detail-active.
-        pushRoi(node.input, (retained || node.evaluate !== undefined || node.builtinEvaluator !== undefined) ? BOUND_UNBOUNDED : boundExpandUniform(effectiveRoi, 64));
+      case "rgb-transfer": {
+        // Clarity/sharpen can read a local neighborhood proportional to reference size (matching `eval-effects.ts`).
+        const detailMargin = Math.ceil(Math.min(node.reference.width, node.reference.height) / 40) + 4;
+        pushRoi(node.input, (retained || node.evaluate !== undefined || node.builtinEvaluator !== undefined) ? BOUND_UNBOUNDED : boundExpandUniform(effectiveRoi, detailMargin));
         break;
+      }
       case "blur": {
         const childRoi = (retained || node.radiusParam !== undefined)
           ? BOUND_UNBOUNDED
@@ -859,6 +867,7 @@ export function canonicalCompositorNodePayload(
         "shader", tag, node.reference, spans, node.uniforms, node.uniformBindings, node.animatedParams,
         node.temporalInputs, node.aovInputs, node.feedback, node.inputMargin, node.spatial, node.precision,
         node.workingColorSpace,
+        node.inputEncodings,
         resources,
         node.passes.map(pass => [
           pass.id, pass.kind ?? "fragment", pass.kind === "compute" ? pass.workgroupSize : undefined, pass.inputs, pass.samplers,

@@ -26,7 +26,8 @@ export type PictureColorTransfer =
   | "apple-log"
   | "s-log3"
   | "d-log-m"
-  | "c-log3";
+  | "c-log3"
+  | "linear";
 
 export type PictureColorMatrix = "rgb" | "bt709" | "bt601" | "bt2020nc";
 export type PictureColorRange = "limited" | "full";
@@ -51,6 +52,7 @@ export const PICTURE_COLOR_TRANSFERS: readonly PictureColorTransfer[] = [
   "s-log3",
   "d-log-m",
   "c-log3",
+  "linear",
 ];
 
 export const PICTURE_COLOR_MATRICES: readonly PictureColorMatrix[] = [

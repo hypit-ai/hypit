@@ -73,6 +73,10 @@ type DecoderStream = {
   readonly pendingDecodeByPts: Map<number, number[]>;
   decoder: VideoDecoder | null;
   decoderGen: number;
+  /** Updates the bound closure generation when an idle, fully-drained decoder is safely reset in place. */
+  onSafeReset: ((nextGen: number) => void) | null;
+  /** Tombstone set by `releaseStream` / `releaseUrl` / `clear` so in-flight ops can never resurrect a detached stream. */
+  released: boolean;
   configuredStsdIndex: number;
   lifecycle: DecoderLifecycle;
   streamStartIndex: number;
@@ -337,7 +341,9 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       for (const s of streams.values()) {
         if (s === protectedStream || s.activeOps > 0 || s.waiters.size > 0 || s.l1Frames.size === 0) continue;
         const isLiveConfigured = s.decoder !== null && (s.lifecycle === "configured" || s.lifecycle === "flushing");
-        const protectedFloor = isLiveConfigured && Number.isFinite(s.minKeepPtsUs) ? s.minKeepPtsUs : Infinity;
+        const protectedFloor = isLiveConfigured
+          ? (Number.isFinite(s.minKeepPtsUs) ? s.minKeepPtsUs : -Infinity)
+          : Infinity;
         for (const [decodeIndex, entry] of s.l1Frames.entries()) {
           if (entry.ptsUs >= protectedFloor) continue;
           if (entry.lastAccessSeq < victimSeq) {
@@ -373,7 +379,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       }
       // 3. Last resort: reclaim already-past frames from `protectedStream` itself.
       if (victimStream === null || victimKey === undefined) {
-        const protectedFloor = Number.isFinite(protectedStream.minKeepPtsUs) ? protectedStream.minKeepPtsUs : Infinity;
+        const protectedFloor = Number.isFinite(protectedStream.minKeepPtsUs) ? protectedStream.minKeepPtsUs : -Infinity;
         for (const [decodeIndex, entry] of protectedStream.l1Frames.entries()) {
           if (decodeIndex === protectedDecodeIndex || entry.ptsUs >= protectedFloor) continue;
           if (entry.insertedSeq < victimSeq) {
@@ -406,6 +412,10 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
   }
 
   function putL1Frame(stream: DecoderStream, decodeIndex: number, frame: VideoFrame, perStreamCap: number): void {
+    if (stream.released) {
+      try { frame.close(); } catch { /* ignore */ }
+      return;
+    }
     const ptsUs = frame.timestamp;
     if (ptsUs < stream.minKeepPtsUs) {
       noteStreamEvictedPts(stream, ptsUs);
@@ -509,6 +519,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     pendingDecoderSlots.delete(stream);
     const dec = stream.decoder;
     stream.decoder = null;
+    stream.onSafeReset = null;
     stream.configuredStsdIndex = -1;
     stream.lifecycle = "closed";
     stream.flushPromise = null;
@@ -620,6 +631,9 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     stsdIndex: number,
     signal?: AbortSignal,
   ): Promise<VideoDecoder> {
+    if (stream.released) {
+      throw new DOMException("Video stream released.", "AbortError");
+    }
     if (stream.windowSize <= 0) {
       stream.windowSize = minWindowFor(track);
     }
@@ -641,6 +655,9 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     let promoted = false;
     try {
       signal?.throwIfAborted();
+      if (stream.released) {
+        throw new DOMException("Video stream released.", "AbortError");
+      }
       if (track.hardwareAcceleration === "prefer-hardware" && deps.preferSoftware?.() === true) {
         const swConfig: VideoDecoderConfig = { ...configForStsd(track, stsdIndex), hardwareAcceleration: "prefer-software" };
         try {
@@ -653,12 +670,16 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           // Keep existing acceleration mode if probe throws.
         }
         signal?.throwIfAborted();
+        if (stream.released) {
+          throw new DOMException("Video stream released.", "AbortError");
+        }
       }
       const perStreamCap = l1CapForTrack(track);
       stream.decoderGen += 1;
+      let acceptedGen = stream.decoderGen;
       const dec = new VideoDecoder({
         output(frame) {
-          if (stream.decoder !== dec) {
+          if (stream.released || stream.decoder !== dec || stream.decoderGen !== acceptedGen) {
             try { frame.close(); } catch { /* ignore */ }
             return;
           }
@@ -696,7 +717,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           notifyProgress(stream);
         },
         error(err) {
-          if (stream.decoder !== dec) return;
+          if (stream.released || stream.decoder !== dec || stream.decoderGen !== acceptedGen) return;
           stream.decoderError = err;
           stream.lifecycle = "closed";
           for (const waiter of stream.waiters) waiter.reject(err);
@@ -705,7 +726,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         },
       });
       dec.ondequeue = () => {
-        if (stream.decoder !== dec) return;
+        if (stream.released || stream.decoder !== dec || stream.decoderGen !== acceptedGen) return;
         notifyProgress(stream);
       };
       try {
@@ -714,7 +735,14 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         try { dec.close(); } catch { /* ignore */ }
         throw err;
       }
+      if (stream.released) {
+        try { dec.close(); } catch { /* ignore */ }
+        throw new DOMException("Video stream released.", "AbortError");
+      }
       stream.decoder = dec;
+      stream.onSafeReset = (nextGen: number) => {
+        acceptedGen = nextGen;
+      };
       stream.configuredStsdIndex = stsdIndex;
       stream.lifecycle = "configured";
       stream.streamStartIndex = -1;
@@ -873,6 +901,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     }
     try {
       for (let i = nextStart; i <= nextEnd; i++) {
+        if (shouldSkipOpenGopRaslSample(stream, track, i)) continue;
         const s = track.samples[i]!;
         recordFedDecodeIndex(stream, i, s.ptsUs);
         dec.decode(new EncodedVideoChunk({
@@ -991,14 +1020,30 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     }
     if (stream.lifecycle !== "configured") return false;
     const inCurrentGopOrAhead = targetDecodeIndex > stream.lastFedDecodeIndex
-      && (targetDecodeIndex <= stream.lastFedDecodeIndex + 96 || target.keyIndex <= stream.lastFedDecodeIndex + 1);
+      && (targetDecodeIndex <= stream.lastFedDecodeIndex + 96 || target.keyIndex <= stream.lastFedDecodeIndex + 1)
+      && !shouldSkipOpenGopRaslSample(stream, track, targetDecodeIndex);
     // WebCodecs VideoDecoder emits frames in strictly monotonic PTS order echoing EncodedVideoChunk.timestamp.
     // Once maxEmittedPtsUs is passed (and L1 missed), any target.ptsUs <= maxEmittedPtsUs or < minRetainedPtsUs
     // can never emerge from the current pipeline without resetting.
     const stillInReorderPipeline = targetDecodeIndex <= stream.lastFedDecodeIndex
+      && !shouldSkipOpenGopRaslSample(stream, track, targetDecodeIndex)
       && target.ptsUs >= stream.minRetainedPtsUs
       && target.ptsUs > stream.maxEmittedPtsUs;
     return inCurrentGopOrAhead || stillInReorderPipeline;
+  }
+
+  function shouldSkipOpenGopRaslSample(
+    stream: DecoderStream,
+    track: WebCodecsParsedTrack,
+    sampleIndex: number,
+  ): boolean {
+    const startIdx = stream.streamStartIndex;
+    if (startIdx <= 0 || sampleIndex <= startIdx) return false;
+    const startSample = track.samples[startIdx];
+    const sample = track.samples[sampleIndex];
+    return startSample?.openGopKey === true
+      && sample?.isRasl === true
+      && sample.openGopAnchorIndex === startIdx;
   }
 
   /**
@@ -1012,6 +1057,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     mode: WebCodecsDecodeMode,
     signal?: AbortSignal,
     retainBehindUs = 0,
+    startKeyOverride?: number,
   ): Promise<VideoFrame> {
     signal?.throwIfAborted();
     stream.lastUsedSeq = ++l1AccessSeq;
@@ -1051,15 +1097,19 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         didReset = true;
       }
       const canSafeReset = stream.decoder !== null
+        && !stream.released
         && stream.lifecycle === "configured"
         && stream.flushPromise === null
         && stream.decoderError === null
-        && stream.decoder.state === "configured";
+        && stream.decoder.state === "configured"
+        && stream.decoder.decodeQueueSize === 0
+        && stream.pendingDecodeByPts.size === 0;
       if (canSafeReset && stream.lastFedDecodeIndex >= 0) {
         try {
           stream.decoderGen += 1;
           stream.pendingDecodeByPts.clear();
           stream.decoder!.reset();
+          stream.onSafeReset?.(stream.decoderGen);
           stream.decoder!.configure(configForStsd(track, targetStsdIndex));
           stream.configuredStsdIndex = targetStsdIndex;
           stream.lifecycle = "configured";
@@ -1067,8 +1117,9 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         } catch {
           closeStreamDecoder(stream);
         }
-      } else if (stream.decoder !== null && (stream.lastFedDecodeIndex >= 0 || stream.lifecycle !== "configured" || stream.flushPromise !== null || stream.decoderError !== null || stream.configuredStsdIndex !== targetStsdIndex)) {
-        // Never call reset()/configure() on a flushing or errored decoder: close cleanly and re-instantiate.
+      } else if (stream.decoder !== null && (stream.lastFedDecodeIndex >= 0 || stream.lifecycle !== "configured" || stream.flushPromise !== null || stream.decoderError !== null || stream.configuredStsdIndex !== targetStsdIndex || stream.decoder.decodeQueueSize > 0 || stream.pendingDecodeByPts.size > 0)) {
+        // Close and re-instantiate whenever any chunks are still in flight (guaranteed generational isolation)
+        // or when the decoder is flushing, errored, or switching stsd configs.
         closeStreamDecoder(stream);
       }
       if (mode === "sequential") {
@@ -1078,7 +1129,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       }
       await ensureDecoderAsync(stream, track, targetStsdIndex, signal);
       noteTrackAccel(track);
-      let startKey = target.keyIndex;
+      let startKey = startKeyOverride !== undefined ? Math.max(0, Math.min(target.keyIndex, startKeyOverride)) : target.keyIndex;
       while (startKey < targetDecodeIndex && track.samples[startKey]!.stsdIndex !== targetStsdIndex) {
         startKey += 1;
       }
@@ -1181,11 +1232,12 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     };
 
     const isStillMyDecoder = (): boolean =>
-      stream.decoder === activeDec && stream.decoderGen === activeGen && activeDec.state === "configured";
+      !stream.released && stream.decoder === activeDec && stream.decoderGen === activeGen && activeDec.state === "configured";
 
     const feedRange = (startIdx: number, endIdx: number, chunks: readonly Uint8Array[]) => {
       if (!isStillMyDecoder() || stream.lifecycle !== "configured") return;
       for (let i = startIdx; i <= endIdx; i++) {
+        if (shouldSkipOpenGopRaslSample(stream, track, i)) continue;
         const s = track.samples[i]!;
         const data = chunks[i - startIdx]!;
         recordFedDecodeIndex(stream, i, s.ptsUs);
@@ -1437,6 +1489,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       pendingDecodeByPts: new Map(),
       decoder: null,
       decoderGen: 0,
+      onSafeReset: null,
+      released: false,
       configuredStsdIndex: -1,
       lifecycle: "closed",
       streamStartIndex: -1,
@@ -1527,10 +1581,13 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     signal: AbortSignal | undefined,
     retainBehindUs: number,
   ): Promise<VideoFrame> {
-    const runAttempt = async (): Promise<VideoFrame> => {
+    const runAttempt = async (startKeyOverride?: number): Promise<VideoFrame> => {
+      if (stream.released) {
+        throw new DOMException("Video stream released.", "AbortError");
+      }
       stream.activeOps += 1;
       try {
-        return await decodeDecodeIndex(stream, track, decodeIdx, mode, signal, retainBehindUs);
+        return await decodeDecodeIndex(stream, track, decodeIdx, mode, signal, retainBehindUs, startKeyOverride);
       } finally {
         stream.activeOps = Math.max(0, stream.activeOps - 1);
         if (stream.activeOps === 0) notifySlotWaiters();
@@ -1540,8 +1597,11 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     try {
       return await runAttempt();
     } catch (error) {
-      if (signal?.aborted) throw error;
+      if (signal?.aborted || stream.released) throw error;
       const minWin = minWindowFor(track);
+      let retryStartKey: number | undefined;
+      const targetSample = track.samples[decodeIdx];
+      const anchorSample = targetSample !== undefined ? track.samples[targetSample.keyIndex] : undefined;
       if (
         track.hardwareAcceleration === "prefer-hardware"
         && !track.hasDecodedFrame
@@ -1562,12 +1622,35 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           track.stsdConfigs = track.stsdConfigs.map(cfg => ({ ...cfg, hardwareAcceleration: "prefer-software" }));
           track.hardwareAcceleration = "prefer-software";
         }
+      } else if (
+        anchorSample?.openGopKey === true
+        && anchorSample.prevKeyIndex !== undefined
+        && anchorSample.prevKeyIndex < targetSample!.keyIndex
+      ) {
+        // Hardware decoders (e.g. VideoToolbox) can reject non-IDR open-GOP recovery-point I-slices
+        // as an initial `type:"key"` chunk. Back up to the preceding sync sample (or software decoder
+        // if the open-GOP chain is long) so frame-exact decode succeeds cleanly.
+        if (track.hardwareAcceleration === "prefer-hardware" && (targetSample!.keyIndex - anchorSample.prevKeyIndex) <= 120) {
+          retryStartKey = anchorSample.prevKeyIndex;
+        } else if (track.hardwareAcceleration === "prefer-hardware") {
+          const swConfig: VideoDecoderConfig = { ...track.config, hardwareAcceleration: "prefer-software" };
+          const swSupported = await VideoDecoder.isConfigSupported(swConfig).then(r => r.supported === true, () => false);
+          if (swSupported) {
+            track.config = swConfig;
+            track.stsdConfigs = track.stsdConfigs.map(cfg => ({ ...cfg, hardwareAcceleration: "prefer-software" }));
+            track.hardwareAcceleration = "prefer-software";
+          } else {
+            retryStartKey = anchorSample.prevKeyIndex;
+          }
+        } else {
+          retryStartKey = anchorSample.prevKeyIndex;
+        }
       } else if (error instanceof Error && error.name === "WebCodecsDecoderStallError" && stream.windowSize > minWin) {
         // Clean single retry on a fresh decoder instance with AIMD window backoff on stalls, then fail honestly.
         stream.windowSize = Math.max(minWin, Math.floor(stream.windowSize / 2));
       }
       closeStreamDecoder(stream);
-      return await runAttempt();
+      return await runAttempt(retryStartKey);
     }
   }
 
@@ -1867,8 +1950,15 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       const prefix = `${streamKey}\u0000`;
       for (const [key, stream] of [...streams.entries()]) {
         if (!key.startsWith(prefix)) continue;
+        stream.released = true;
         closeStreamDecoder(stream);
         clearStreamL1(stream);
+        const flightPrefix = `${key}\u0000`;
+        for (const [flightKey, flight] of [...stream.trackCache.inFlightDecodes.entries()]) {
+          if (!flightKey.startsWith(flightPrefix)) continue;
+          stream.trackCache.inFlightDecodes.delete(flightKey);
+          flight.controller.abort(new DOMException("Video stream released.", "AbortError"));
+        }
         streams.delete(key);
         const urlSet = streamsByUrl.get(stream.url);
         if (urlSet) {
@@ -1885,6 +1975,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       for (const [candidateUrl, urlStreams] of [...streamsByUrl.entries()]) {
         if (!matches(candidateUrl)) continue;
         for (const stream of [...urlStreams]) {
+          stream.released = true;
           closeStreamDecoder(stream);
           clearStreamL1(stream);
           streams.delete(stream.key);
@@ -1904,6 +1995,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     },
     clear() {
       for (const stream of streams.values()) {
+        stream.released = true;
         closeStreamDecoder(stream);
         clearStreamL1(stream);
       }

@@ -7,6 +7,7 @@ import type {
 export type PictureInterpretationPreset =
   | "srgb"
   | "sdr-bt709"
+  | "linear-srgb"
   | "hlg-bt2020"
   | "pq-bt2020"
   | "display-p3"
@@ -18,6 +19,7 @@ export type PictureInterpretationPreset =
 export const PICTURE_INTERPRETATION_PRESETS: readonly PictureInterpretationPreset[] = [
   "srgb",
   "sdr-bt709",
+  "linear-srgb",
   "hlg-bt2020",
   "pq-bt2020",
   "display-p3",
@@ -62,6 +64,7 @@ export function picturePresetColorSpace(preset: PictureInterpretationPreset): {
   switch (preset) {
     case "srgb": return { colorPrimaries: "bt709", colorTransfer: "srgb" };
     case "sdr-bt709": return { colorPrimaries: "bt709", colorTransfer: "bt709" };
+    case "linear-srgb": return { colorPrimaries: "bt709", colorTransfer: "linear" };
     case "hlg-bt2020": return { colorPrimaries: "bt2020", colorTransfer: "arib-std-b67" };
     case "pq-bt2020": return { colorPrimaries: "bt2020", colorTransfer: "smpte2084" };
     case "display-p3": return { colorPrimaries: "smpte432", colorTransfer: "srgb" };

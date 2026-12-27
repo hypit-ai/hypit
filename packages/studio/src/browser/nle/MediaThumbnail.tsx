@@ -1,4 +1,4 @@
-import { AudioLines, Box, FileCode, Film, Images, Palette, Sparkles, Type } from "lucide-react";
+import { AudioLines, Film, Images } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
 import { SourceWaveform } from "./SourceWaveform.js";
@@ -60,11 +60,6 @@ export function MediaThumbnail({ entry, mediaGeneration, strip = false, children
   }), [duration, entry.audioVersion, id, mediaGeneration, projectId, state]);
   const fallbackPictureResource = everVisible && pictureKind !== undefined ? entry.resource : undefined;
   const fallback = audio ? <AudioLines size={24}/>
-    : entry.kind === "lut" ? <Palette size={24}/>
-    : entry.kind === "font" ? <Type size={24}/>
-    : entry.kind === "lottie" ? <Sparkles size={24}/>
-    : entry.kind === "model-3d" ? <Box size={24}/>
-    : entry.kind === "data" ? <FileCode size={24}/>
     : entry.mediaType?.startsWith("image/") ? <Images size={24}/> : <Film size={24}/>;
   return <span ref={host} className="nle-bin-thumb" aria-hidden="true">
     {audio ? <SourceWaveform source={audioSource} duration={seconds} active={visible} placeholder={fallback}/>

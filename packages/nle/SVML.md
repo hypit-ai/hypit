@@ -63,7 +63,7 @@ name current Project objects directly. There are no query, expression or fallbac
 | Element | Required attributes | Optional attributes | Children |
 | --- | --- | --- | --- |
 | `svml` | `id`, `name`, `root` | `edit-rate` | `parameter-record`, `composition` |
-| `parameter-record` | `id`, `name`, `package`, `symbol`, `group` | `target` (`component` \| `operator`) | one `parameters` |
+| `parameter-record` | `id`, `name`, `package`, `symbol`, `group` | `target` (`component` \| `operator`) | one `parameters`, zero or more `asset-input` |
 | `composition` | `id`, `name` | none | zero or more `val`, one `picture`, zero or one `audio`, zero or more `group` |
 | `val` | `id` | `name`, `type`, `loop` | one or more `keyframe` |
 | `picture` | `width`, `height` | `color-space` (`srgb` \| `linear-srgb`), `display-transform` (`standard` \| `filmic` \| `agx`) | `track`, `stack`, `space`, `signal`, `rig`, `transition` |
@@ -256,8 +256,8 @@ the group. Separate shutters on sibling items integrate each item before the sib
 `<parameters>` contains the closed local parameters for this occurrence. `<asset-input>` maps one package-owned
 input name to one project-relative Asset path managed by `ProjectAssetService` (bare audiovisual files,
 `.cube` LUTs, fonts, Lottie JSON, 3D models or data files). Input names are unique within an occurrence.
-Typography font stacks inside a Component may reference a bound font `asset-input` slot using `asset:<name>`
-(alongside `./path`, `package:<pkg>:<path>`, `@fontsource/<name>`, or a system family name).
+Typography font stacks combine ordered project font `<asset-input>` slots (such as `style.font`, `style.font.1`, ...)
+with system font family names stored in `<parameters>`.
 
 Optional source-side envelope attributes on `<component>`—`source-width` with `source-height` (positive logical source
 dimensions, supplied together) and `source-duration` (positive exact seconds rational)—declare the Component's own
@@ -269,13 +269,15 @@ never leak retimed Item duration or cropped frame dimensions into the Component.
 | `asset-input` | `name`, `path` | none | empty |
 | `parameter-ref` | `ref` | none | empty |
 
-A component definition or operator authoring declaration may declare disjoint groups of top-level parameter keys. A root-level `<parameter-record>` stores
-either one component group (`target="component"`, the default) or a shared operator parameter preset (`target="operator"`).
-Each `parameter-ref` names a matching record for the same component or operator symbol. For components, processes,
-adjusts and transitions alike, each referenced group has one source for an occurrence, referenced parameter keys
-are disjoint from local `parameters` and from one another, and local `<animate>` tracks cannot target a parameter whose
-top-level key is owned by a referenced `parameter-record`. Record names are unique within the target symbol and
-group. References use the record ID.
+A component definition or operator authoring declaration uses a strict two-layer parameter tree: top-level instance-private
+fields plus zero or more named second-layer parameter subtrees (`group` IDs such as `style`, `grade`, `eq`, or `compressor`)
+that may be marked shareable. A root-level `<parameter-record>` atomically hosts one shareable subtree (`target="component"`,
+the default, or `target="operator"`), storing both that subtree's value JSON (`<parameters>`) and any subtree-local
+`<asset-input>` bindings (whose relative slot names project to `"<group>.<slot>"` on the referencing host). Each
+`parameter-ref` names a matching record for the same component or operator symbol. For components, processes, adjusts and
+transitions alike, each referenced group has one source for an occurrence: referencing a record for group `S` is mutually
+exclusive with local `parameters[S]`, local `<asset-input name="S.*">`, and local `<animate property="S.*">` on the same
+occurrence. Record names are unique within the target symbol and group. References use the record ID.
 
 ## Audio Present Items
 
@@ -451,7 +453,7 @@ animatable via `<animate property="opacity">`), and optional whole-Adjust `<mask
     <parameters>{"radius":18}</parameters>
   </process>
   <process id="p-grade" package="@hypit/color-fine" symbol="grade" enabled="true">
-    <parameters>{"exposure":1.2,"saturation":-0.05}</parameters>
+    <parameters>{"grade":{"exposure":1.2,"saturation":-0.05}}</parameters>
   </process>
 </adjust>
 ```
@@ -532,7 +534,7 @@ through the mask weight. Audio Processes cannot carry `<mask>`.
     </animate>
   </mask>
   <process id="p-grade" package="@hypit/color-fine" symbol="grade" enabled="true">
-    <parameters>{"exposure":1.2,"saturation":-0.5}</parameters>
+    <parameters>{"grade":{"exposure":1.2,"saturation":-0.5}}</parameters>
   </process>
 </adjust>
 ```

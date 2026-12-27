@@ -5,6 +5,7 @@ import {
   sampleToneCurveRow,
   sampleWheelCurveRow,
   type PictureAnimatedTrack,
+  type PictureLut3d,
   type PictureRgbCurveName,
 } from "@hypit/picture-program";
 import { compileNleAnimatedTrack, type CompiledNleAnimatedTrack, type NleAnimationMap } from "@hypit/nle";
@@ -16,7 +17,7 @@ import {
   assertColorFineParameters,
   colorFineCurves,
   type ColorFineCurveName,
-  type ColorFineParameters,
+  type ColorFineGrade,
   type ColorFineWheelName,
 } from "./parameters.js";
 
@@ -31,7 +32,7 @@ const selectiveRows = {
   saturationToLightness: "saturationLightness",
 } as const;
 
-function closeTransfer(grade: ColorFineParameters, lutPath?: string): {
+function closeTransfer(grade: ColorFineGrade, lutTable?: PictureLut3d): {
   readonly rgbTransfer: RgbTransfer;
   readonly baseLumaOffsets?: readonly number[];
   readonly staticCurves: Partial<Record<PictureRgbCurveName, readonly number[]>>;
@@ -127,7 +128,7 @@ function closeTransfer(grade: ColorFineParameters, lutPath?: string): {
         curves: rows, ...(vibrance === 0 ? {} : { vibrance }),
         ...(ranges.length === 0 ? {} : { ranges }),
       } }),
-      ...(lutPath === undefined ? {} : { lut: { path: lutPath, amount: grade.lut?.amount ?? 1 } }),
+      ...(lutTable === undefined ? {} : { lut: { table: lutTable, amount: grade.lut?.amount ?? 1 } }),
       ...(sharpen || clarity || vignette || grain ? { detail: {
         sharpen, clarity, vignette, ...(grain === 0 ? {} : { grain }),
       } } : {}),
@@ -145,22 +146,24 @@ export function renderColorFine(
   compiledAnimations?: Readonly<Record<string, CompiledNleAnimatedTrack>>,
 ): RgbTransferEffect {
   assertColorFineParameters(parameters);
-  const lutAsset = resources?.assets?.lut;
+  const grade: ColorFineGrade = parameters.grade ?? {};
+  const lutAsset = resources?.assets?.["grade.lut"];
   if (lutAsset !== undefined && lutAsset.kind !== "lut") {
-    throw new Error(`Color Fine asset-input "lut" (${lutAsset.reference.path}) requires a .cube LUT asset, got ${lutAsset.kind}.`);
+    throw new Error(`Color Fine asset-input "grade.lut" (${lutAsset.reference.path}) requires a .cube LUT asset, got ${lutAsset.kind}.`);
   }
-  const lutPath = lutAsset?.reference.path;
-  assertColorFineAnimations(animations, lutPath !== undefined);
-  const closed = closeTransfer(parameters, lutPath);
+  const lutTable = lutAsset === undefined ? undefined : resources!.resolveLutAsset(lutAsset.reference.path);
+  assertColorFineAnimations(animations, lutTable !== undefined);
+  const closed = closeTransfer(grade, lutTable);
   const { rgbTransfer } = closed;
   const animatedParams: Record<string, PictureAnimatedTrack> = {};
+  const stripGradePrefix = (key: string) => key.startsWith("grade.") ? key.slice("grade.".length) : key;
   if (compiledAnimations !== undefined) {
     for (const [key, track] of Object.entries(compiledAnimations)) {
-      if (track !== undefined) animatedParams[key] = track;
+      if (track !== undefined) animatedParams[stripGradePrefix(key)] = track;
     }
   } else {
     for (const [key, track] of Object.entries(animations ?? {})) {
-      if (track !== undefined) animatedParams[key] = compileNleAnimatedTrack(track, duration);
+      if (track !== undefined) animatedParams[stripGradePrefix(key)] = compileNleAnimatedTrack(track, duration);
     }
   }
   if (Object.keys(animatedParams).length === 0) return { rgbTransfer };
@@ -173,7 +176,7 @@ export function renderColorFine(
     animatedParams.highlights || animatedParams.shadows || animatedParams.whites
     || animatedParams.blacks || animatedParams.fade || animatedParams.vibrance || wheelAnim,
   );
-  const wheelBase = (w: ColorFineWheelName, axis: "a" | "b" | "lightness") => parameters.wheels?.[w]?.[axis] ?? 0;
+  const wheelBase = (w: ColorFineWheelName, axis: "a" | "b" | "lightness") => grade.wheels?.[w]?.[axis] ?? 0;
   const animatedStages = {
     linear: Boolean(animatedParams.exposure || animatedParams.contrast || animatedParams.rolloff || animatedParams.temperature || animatedParams.tint || animatedParams.saturation),
     correction: correctionAnim,
@@ -188,17 +191,17 @@ export function renderColorFine(
     animatedParams,
     data: {
       base: {
-        exposure: parameters.exposure ?? 0, contrast: parameters.contrast ?? 0,
-        highlights: parameters.highlights ?? 0, shadows: parameters.shadows ?? 0,
-        whites: parameters.whites ?? 0, blacks: parameters.blacks ?? 0,
-        rolloff: parameters.rolloff ?? 0,
-        temperature: parameters.temperature ?? 0, tint: parameters.tint ?? 0,
-        saturation: parameters.saturation ?? 0, vibrance: parameters.vibrance ?? 0,
-        sharpen: parameters.sharpen ?? 0, clarity: parameters.clarity ?? 0,
-        vignette: parameters.vignette ?? 0, grain: parameters.grain ?? 0,
-        fade: parameters.fade ?? 0,
-        "lut.amount": lutPath === undefined ? 0 : (parameters.lut?.amount ?? 1),
-        "wheels.amount": parameters.wheels?.amount ?? 1,
+        exposure: grade.exposure ?? 0, contrast: grade.contrast ?? 0,
+        highlights: grade.highlights ?? 0, shadows: grade.shadows ?? 0,
+        whites: grade.whites ?? 0, blacks: grade.blacks ?? 0,
+        rolloff: grade.rolloff ?? 0,
+        temperature: grade.temperature ?? 0, tint: grade.tint ?? 0,
+        saturation: grade.saturation ?? 0, vibrance: grade.vibrance ?? 0,
+        sharpen: grade.sharpen ?? 0, clarity: grade.clarity ?? 0,
+        vignette: grade.vignette ?? 0, grain: grade.grain ?? 0,
+        fade: grade.fade ?? 0,
+        "lut.amount": lutTable === undefined ? 0 : (grade.lut?.amount ?? 1),
+        "wheels.amount": grade.wheels?.amount ?? 1,
         "wheels.shadows.a": wheelBase("shadows", "a"),
         "wheels.shadows.b": wheelBase("shadows", "b"),
         "wheels.shadows.lightness": wheelBase("shadows", "lightness"),

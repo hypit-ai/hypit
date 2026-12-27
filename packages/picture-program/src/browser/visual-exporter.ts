@@ -358,6 +358,18 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       });
     };
 
+    const tagEncoderError = (err: unknown): Error => {
+      if (err instanceof Error) {
+        if (err.name !== "WebCodecsUnavailableError" && err.name !== "AbortError") {
+          err.name = "WebCodecsEncoderError";
+        }
+        return err;
+      }
+      const wrapped = new Error(String(err));
+      wrapped.name = "WebCodecsEncoderError";
+      return wrapped;
+    };
+
     const encoder = new VideoEncoder({
       output(chunk, metadata) {
         if (failure !== null) return;
@@ -390,7 +402,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         notify();
       },
       error(err) {
-        if (failure === null) failure = err;
+        if (failure === null) failure = tagEncoderError(err);
         notify();
       },
     });
@@ -398,7 +410,11 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     let encoderConfigured = false;
     const ensureEncoderConfigured = (): void => {
       if (encoderConfigured) return;
-      encoder.configure(selected.config);
+      try {
+        encoder.configure(selected.config);
+      } catch (err) {
+        throw tagEncoderError(err);
+      }
       encoderConfigured = true;
     };
 
@@ -562,7 +578,29 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       signal.throwIfAborted();
 
       const flushStart = performance.now();
-      if (encoderConfigured) await encoder.flush();
+      if (encoderConfigured) {
+        await new Promise<void>((resolveFlush, rejectFlush) => {
+          const onFlushAbort = () => {
+            try { if (encoder.state !== "closed") encoder.close(); } catch { /* ignore */ }
+            rejectFlush(signal.reason ?? new DOMException("Export aborted during encoder flush.", "AbortError"));
+          };
+          if (signal.aborted) {
+            onFlushAbort();
+            return;
+          }
+          signal.addEventListener("abort", onFlushAbort, { once: true });
+          encoder.flush().then(
+            () => {
+              signal.removeEventListener("abort", onFlushAbort);
+              resolveFlush();
+            },
+            (err: unknown) => {
+              signal.removeEventListener("abort", onFlushAbort);
+              rejectFlush(signal.aborted ? (signal.reason ?? err) : tagEncoderError(err));
+            },
+          );
+        });
+      }
       driver.addEncodeMs(pumpEncodeMs + (performance.now() - flushStart));
       scheduleUpload(true);
       await uploadChain;
@@ -571,7 +609,9 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       signal.throwIfAborted();
 
       if (encodedCount !== totalFrames) {
-        throw new Error(`WebCodecs encoder produced ${encodedCount} of ${totalFrames} frames.`);
+        const err = new Error(`WebCodecs encoder produced ${encodedCount} of ${totalFrames} frames.`);
+        err.name = "WebCodecsEncoderError";
+        throw err;
       }
       let inlineMp4: ArrayBuffer | undefined;
       if (localMp4Mode) {
@@ -1037,7 +1077,9 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
           }
           return result;
         } catch (error) {
-          if (signal.aborted || isFatalGpuRenderError(error)) throw error;
+          const isEncoderError = error instanceof Error
+            && (error.name === "WebCodecsUnavailableError" || error.name === "WebCodecsEncoderError");
+          if (signal.aborted || isFatalGpuRenderError(error) || !isEncoderError) throw error;
           if (candidate.config.latencyMode === "quality"
             && error instanceof Error && error.name === "WebCodecsUnavailableError") {
             rejectedStrategies.add(candidate.strategyKey);

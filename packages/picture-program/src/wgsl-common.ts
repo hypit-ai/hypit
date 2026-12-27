@@ -123,8 +123,10 @@ fn cstDecodeToLinear(rgb: vec3<f32>, transferId: i32, gamutMat: mat3x3<f32>) -> 
     lin = vec3<f32>(cstDecodeSLog3(rgb.r), cstDecodeSLog3(rgb.g), cstDecodeSLog3(rgb.b));
   } else if (transferId == 6) {
     lin = vec3<f32>(cstDecodeDLogM(rgb.r), cstDecodeDLogM(rgb.g), cstDecodeDLogM(rgb.b));
-  } else {
+  } else if (transferId == 7) {
     lin = vec3<f32>(cstDecodeCLog3(rgb.r), cstDecodeCLog3(rgb.g), cstDecodeCLog3(rgb.b));
+  } else {
+    lin = max(rgb, vec3<f32>(0.0));
   }
   var b = gamutMat * lin;
   let y = max(0.0, hypitRec709Luma(b));
@@ -138,7 +140,7 @@ fn cstDecodeToLinear(rgb: vec3<f32>, transferId: i32, gamutMat: mat3x3<f32>) -> 
 fn cstApply(rgb: vec3<f32>, transferId: i32, gamutMat: mat3x3<f32>) -> vec3<f32> {
   var b = cstDecodeToLinear(rgb, transferId, gamutMat);
   let y = max(0.0, hypitRec709Luma(b));
-  if (transferId >= 2 && y > 0.75) {
+  if (transferId >= 2 && transferId <= 7 && y > 0.75) {
     let t = (y - 0.75) / 0.25;
     let yOut = 0.75 + 0.25 * (t / (1.0 + t));
     b = b * (yOut / y);
@@ -201,7 +203,8 @@ fn applyVignette(rgb: vec3<f32>, amount: f32, vigTarget: f32, sigPos: vec2<f32>,
   let norm = 2.0 * (sigPos - refRect.xy) / refRect.zw - vec2<f32>(1.0);
   let dist = length(norm) * 0.7071067811865476;
   let blend = amount * smoothstep(0.4, 1.0, dist);
-  return mix(rgb, vec3<f32>(vigTarget), blend);
+  let mixed = mix(rgb, vec3<f32>(vigTarget), blend);
+  return select(mixed, max(rgb, mixed), vigTarget >= 0.5);
 }
 
 fn hashFilmGrain(x: u32, seed: u32) -> f32 {

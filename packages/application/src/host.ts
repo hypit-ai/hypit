@@ -1503,6 +1503,9 @@ export class ApplicationHost {
         .map(async (entry) => await this.#closeUnusedProject(entry)));
       for (const result of projectResults) if (result.status === "rejected") failures.push(result.reason);
       await Promise.allSettled(this.#closingProjects.values());
+      for (const product of this.#products.values()) {
+        await Promise.resolve(product.close?.()).catch((error) => failures.push(error));
+      }
       if (this.#closeExecution) await this.execution.close().catch((error) => failures.push(error));
       if (this.#closePacks) await Promise.resolve(this.packs?.close?.()).catch((error) => failures.push(error));
       if (this.#closeRuntime) await this.runtime?.close().catch((error) => failures.push(error));

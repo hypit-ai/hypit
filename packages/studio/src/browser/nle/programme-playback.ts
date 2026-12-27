@@ -67,8 +67,7 @@ function scheduleAutomationParam(
       const s = startSample + Math.round(((endSample - startSample) * i) / (count - 1));
       curve[i] = evalSample(s);
     }
-    param.setValueAtTime(curve[0]!, when);
-    param.setValueCurveAtTime(curve, when, durationSec);
+    param.setValueCurveAtTime(curve, when, Math.max(1 / rate, durationSec));
     return;
   }
   splitSamples.sort((a, b) => a - b);
@@ -77,19 +76,27 @@ function scheduleAutomationParam(
     if (s > cuts[cuts.length - 1]!) cuts.push(s);
   }
   if (cuts[cuts.length - 1]! < endSample) cuts.push(endSample);
-  param.setValueAtTime(evalSample(startSample), when);
-  let lastScheduledEnd = when;
+  // Web Audio API forbids any AudioParam event at the exact start/end or inside a
+  // `setValueCurveAtTime` interval. Track the end of the last scheduled event and separate
+  // adjacent curve/step events strictly so `NotSupportedError` can never be thrown.
+  const EPS_SEC = 1e-6;
+  let lastEventEnd = -Infinity;
+  let lastWasCurve = false;
   for (let idx = 0; idx < cuts.length - 1; idx += 1) {
     const s0 = cuts[idx]!;
     const s1 = cuts[idx + 1]!;
-    const segStartTime = Math.max(lastScheduledEnd, when + (s0 - startSample) / rate);
+    const rawStart = when + (s0 - startSample) / rate;
+    const minStart = lastWasCurve ? lastEventEnd + EPS_SEC : lastEventEnd;
+    const segStartTime = Math.max(minStart, rawStart);
     // Stop 1 sample before the next discontinuity so a `hold` step snaps cleanly without curve smear.
     const nextIsCut = idx + 1 < cuts.length - 1;
     const sEnd = nextIsCut ? Math.max(s0, s1 - 1) : s1;
-    const segDur = (sEnd - s0) / rate;
+    const targetEndTime = when + (sEnd - startSample) / rate;
+    const segDur = targetEndTime - segStartTime;
     if (segDur <= 1 / rate) {
       param.setValueAtTime(evalSample(s0), segStartTime);
-      lastScheduledEnd = segStartTime;
+      lastEventEnd = segStartTime;
+      lastWasCurve = false;
     } else {
       const count = Math.max(2, Math.min(2048, Math.ceil(segDur * 60) + 1));
       const curve = new Float32Array(new ArrayBuffer(count * 4));
@@ -97,14 +104,15 @@ function scheduleAutomationParam(
         const s = s0 + Math.round(((sEnd - s0) * i) / (count - 1));
         curve[i] = evalSample(s);
       }
-      param.setValueAtTime(curve[0]!, segStartTime);
       param.setValueCurveAtTime(curve, segStartTime, segDur);
-      lastScheduledEnd = segStartTime + segDur;
+      lastEventEnd = segStartTime + segDur;
+      lastWasCurve = true;
     }
-    if (nextIsCut) {
-      const stepTime = Math.max(lastScheduledEnd, when + (s1 - startSample) / rate);
+    if (nextIsCut && idx + 1 === cuts.length - 1) {
+      const stepTime = Math.max(lastEventEnd + EPS_SEC, when + (s1 - startSample) / rate);
       param.setValueAtTime(evalSample(s1), stepTime);
-      lastScheduledEnd = stepTime;
+      lastEventEnd = stepTime;
+      lastWasCurve = false;
     }
   }
 }
@@ -680,18 +688,23 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
     const scheduleMix = (buffers: ReadonlyMap<string, AudioBuffer>) => {
       if (controller.signal.aborted) return;
       const anchorTime = context.currentTime + 0.005;
-      scheduleWebAudioMixNodes({
-        context,
-        output,
-        documentUrl,
-        cues: relevant,
-        buffers,
-        startSec,
-        endSec,
-        anchorTime,
-        sources,
-        nodes,
-      });
+      try {
+        scheduleWebAudioMixNodes({
+          context,
+          output,
+          documentUrl,
+          cues: relevant,
+          buffers,
+          startSec,
+          endSec,
+          anchorTime,
+          sources,
+          nodes,
+        });
+      } catch (err) {
+        clearAudioNodes(sources, nodes);
+        throw err;
+      }
 
       const pacer = createClockPacer();
       const tick = (rafNowMs: number) => {
@@ -727,7 +740,12 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
       }
     }
     if (allCached) {
-      scheduleMix(buffers);
+      try {
+        scheduleMix(buffers);
+      } catch {
+        clearAudioNodes(sources, nodes);
+        if (!controller.signal.aborted) runServerWavLoop();
+      }
       return;
     }
 
@@ -748,6 +766,7 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
       controller.signal.throwIfAborted();
       scheduleMix(buffers);
     })().catch(() => {
+      clearAudioNodes(sources, nodes);
       if (!controller.signal.aborted) runServerWavLoop();
     });
   };

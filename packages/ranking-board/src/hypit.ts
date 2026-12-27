@@ -219,7 +219,7 @@ const tierBoard = defineComponent({
       },
     }),
   },
-  render: ({ props, sourceSize, resources }) => {
+  render: ({ props, assets, sourceSize }) => {
     const width = sourceSize?.width ?? 1920;
     const height = sourceSize?.height ?? 1080;
     const boardHeight = Math.round(height * (props.board.heightRatio / 100));
@@ -266,7 +266,7 @@ const tierBoard = defineComponent({
       const column = columns.get(entry.tier) ?? 0;
       columns.set(entry.tier, column + 1);
       const slot = `entries.${entry.id}.media`;
-      const media = resources.media[slot];
+      const boundAsset = assets.get(slot);
       const tierIndex = Math.max(0, tiers.findIndex(tier => tier.value === entry.tier));
       const tierMeta = tiers[tierIndex] ?? tiers[0];
       const x = labelWidth + gap + column * (cardSize + gap);
@@ -276,14 +276,13 @@ const tierBoard = defineComponent({
         id: `entry-${entry.id}`,
         rect: { x, y, width: cardSize, height: cardSize },
         fit: "cover",
-        content: media?.interpretation?.picture !== undefined
+        content: boundAsset?.media?.interpretation?.picture !== undefined
           ? {
               kind: "media",
-              input: {
-                media,
+              input: boundAsset.asMediaInput({
                 fit: "cover",
                 timing: { mode: "loop" },
-              },
+              }),
             }
           : {
               kind: "canvas",

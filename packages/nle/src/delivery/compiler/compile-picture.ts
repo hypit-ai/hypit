@@ -179,6 +179,7 @@ function shaderShape(s: {
   uniformBindings?: unknown;
   precision?: string;
   workingColorSpace?: string;
+  inputEncodings?: unknown;
 }) {
   return {
     evaluate: s.evaluate,
@@ -205,6 +206,7 @@ function shaderShape(s: {
     uniformBindings: s.uniformBindings,
     precision: s.precision,
     workingColorSpace: s.workingColorSpace,
+    inputEncodings: s.inputEncodings,
   };
 }
 

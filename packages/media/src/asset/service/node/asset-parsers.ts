@@ -1,5 +1,5 @@
-import { basename, extname } from "node:path";
-import { inferResourceMediaType } from "../../../media-types.js";
+import { extname } from "node:path";
+import { classifyProjectAssetFile } from "../../../media-types.js";
 import type {
   ProjectDataAssetMetadata,
   ProjectFontAssetMetadata,
@@ -15,21 +15,6 @@ export type ProductionAssetTypeInfo = {
   readonly extension: string;
 };
 
-const productionAssetKindByExtension: Readonly<Record<string, ProjectProductionAssetKind>> = {
-  ".cube": "lut",
-  ".woff2": "font",
-  ".woff": "font",
-  ".ttf": "font",
-  ".otf": "font",
-  ".lottie": "lottie",
-  ".glb": "model-3d",
-  ".gltf": "model-3d",
-  ".json": "data",
-  ".csv": "data",
-  ".srt": "data",
-  ".vtt": "data",
-};
-
 export function splitAssetExtension(fileName: string): { readonly stem: string; readonly extension: string } {
   const lower = fileName.toLowerCase();
   if (lower.endsWith(".lottie.json")) {
@@ -40,15 +25,11 @@ export function splitAssetExtension(fileName: string): { readonly stem: string; 
 }
 
 export function classifyProductionAssetFile(filePath: string): ProductionAssetTypeInfo | undefined {
-  const name = basename(filePath).toLowerCase();
-  if (name.startsWith(".")) return undefined;
-  if (name.endsWith(".lottie.json")) {
-    return { kind: "lottie", mediaType: inferResourceMediaType(".json") ?? "application/json", extension: ".lottie.json" };
+  const classified = classifyProjectAssetFile(filePath);
+  if (classified === undefined || classified.kind === "video" || classified.kind === "image" || classified.kind === "audio") {
+    return undefined;
   }
-  const ext = extname(name);
-  const kind = productionAssetKindByExtension[ext];
-  if (kind === undefined) return undefined;
-  return { kind, mediaType: inferResourceMediaType(name) ?? "application/octet-stream", extension: ext };
+  return { kind: classified.kind, mediaType: classified.mediaType, extension: classified.extension };
 }
 
 export function parseLutAssetMetadata(bytes: Uint8Array): ProjectLutAssetMetadata {

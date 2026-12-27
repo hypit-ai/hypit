@@ -144,6 +144,18 @@ function numericTrackValues(
   return values.length > 0 ? values : undefined;
 }
 
+function readNestedNumericParameter(parameters: Readonly<Record<string, unknown>>, key: string): number | undefined {
+  const direct = parameters[key];
+  if (typeof direct === "number" && Number.isFinite(direct)) return direct;
+  if (!key.includes(".")) return undefined;
+  let current: unknown = parameters;
+  for (const segment of key.split(".")) {
+    if (current === null || typeof current !== "object" || Array.isArray(current)) return undefined;
+    current = (current as Readonly<Record<string, unknown>>)[segment];
+  }
+  return typeof current === "number" && Number.isFinite(current) ? current : undefined;
+}
+
 function makeColorCapabilityContext(
   project: NleProject,
   process: NlePictureProcess,
@@ -155,12 +167,12 @@ function makeColorCapabilityContext(
   return {
     parameters,
     ...(animations === undefined ? {} : { animations }),
-    ...(process.assets === undefined ? {} : { assets: process.assets as Readonly<Record<string, unknown>> }),
+    ...(resolved.assets === undefined ? {} : { assets: resolved.assets as Readonly<Record<string, unknown>> }),
     numericValues(key: string): readonly number[] | undefined {
       const animated = numericTrackValues(animations, key, valueChannelsById);
       if (animated !== undefined) return animated;
-      const raw = parameters[key];
-      if (typeof raw === "number" && Number.isFinite(raw)) return [raw];
+      const raw = readNestedNumericParameter(parameters, key);
+      if (raw !== undefined) return [raw];
       return undefined;
     },
   };

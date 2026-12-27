@@ -49,7 +49,7 @@ export type MediaInspectionCollectorOptions = {
 
 type FfprobePixelFormat = {
   readonly name?: unknown;
-  readonly flags?: { readonly alpha?: unknown; readonly rgb?: unknown };
+  readonly flags?: { readonly alpha?: unknown; readonly rgb?: unknown; readonly pal?: unknown };
   readonly components?: readonly { readonly bit_depth?: unknown }[];
 };
 
@@ -157,12 +157,17 @@ function pictureObservation(stream: FfprobeStream, formats: readonly FfprobePixe
       : matrix;
   }
   if (range !== undefined) result.colorRange = range === "pc" ? "full" : range === "tv" ? "limited" : range;
-  const format = typeof stream.pix_fmt === "string"
-    ? formats.find((candidate) => candidate.name === stream.pix_fmt) : undefined;
-  if (integer(format?.flags?.rgb) === 1) {
+  const pixFmt = typeof stream.pix_fmt === "string" ? stream.pix_fmt : undefined;
+  const format = pixFmt !== undefined
+    ? formats.find((candidate) => candidate.name === pixFmt) : undefined;
+  const isPaletted = integer(format?.flags?.pal) === 1 || pixFmt === "pal8";
+  const isGrayscale = pixFmt !== undefined && /^(?:gray|ya\d|monob|monow)/u.test(pixFmt);
+  if (integer(format?.flags?.rgb) === 1 || isPaletted || isGrayscale) {
     result.colorRange ??= "full";
-    // Paletted formats are decoded into RGB by the codec.
+    // RGB, paletted, and grayscale formats are decoded directly in full-range RGB space.
     result.colorMatrix ??= "rgb";
+  } else if (pixFmt !== undefined && pixFmt.startsWith("yuvj")) {
+    result.colorRange ??= "full";
   }
   const rawDepth = positiveInteger(stream.bits_per_raw_sample);
   const componentDepth = Math.max(0, ...(format?.components ?? []).map(component => positiveInteger(component.bit_depth) ?? 0));

@@ -6,6 +6,7 @@ import type {
   NleInspectorSubSectionDraft,
 } from "@hypit/nle/surface";
 import {
+  assertColorFineGrade,
   assertColorFineParameters,
   colorFineCurveMaxPoints,
   colorFineCurveMinimumSpacing,
@@ -15,9 +16,10 @@ import {
   colorFineWheels,
   colorFineWheelValues,
   neutralColorFineCurve,
-  neutralColorFineParameters,
+  neutralColorFineGrade,
   type ColorFineCurveName,
   type ColorFineCurvePoint,
+  type ColorFineGrade,
   type ColorFineNumber,
   type ColorFineParameters,
   type ColorFineWheelName,
@@ -62,12 +64,12 @@ function withNumber<T extends object>(value: T, key: string, next: unknown): T {
 
 export function editColorFine(operation: unknown, current: Readonly<Record<string, unknown>>): ColorFineParameters {
   assertColorFineParameters(current);
-  const grade: ColorFineParameters = current;
+  const grade: ColorFineGrade = current.grade ?? {};
   if (typeof operation !== "object" || operation === null) throw new Error("Color Fine edit is invalid.");
   const edit = operation as Readonly<Record<string, unknown>>;
-  const checked = (value: ColorFineParameters) => {
-    assertColorFineParameters(value);
-    return value;
+  const checked = (value: ColorFineGrade): ColorFineParameters => {
+    assertColorFineGrade(value);
+    return { grade: value };
   };
   if (typeof edit.field === "string" && edit.group === undefined && Object.hasOwn(colorFineNumbers, edit.field)) {
     return checked(withNumber(grade, edit.field, edit.value));
@@ -156,12 +158,12 @@ function numberField(
   };
 }
 
-function numbers(grade: ColorFineParameters, fields: readonly ColorFineNumber[], text: Text): NleInspectorFormDraft {
-  return { fields: fields.map(field => numberField(field, text(`grade.${field}`, fieldFallbacks[field]), colorFineNumbers[field], grade[field] ?? 0,
+function numbers(grade: ColorFineGrade, fields: readonly ColorFineNumber[], text: Text): NleInspectorFormDraft {
+  return { fields: fields.map(field => numberField(`grade.${field}`, text(`grade.${field}`, fieldFallbacks[field]), colorFineNumbers[field], grade[field] ?? 0,
     steps[field] ?? 0.01, value => ({ field, value }), colorRails[field])) };
 }
 
-function curvePlot(grade: ColorFineParameters, names: readonly ColorFineCurveName[], text: Text, display?: "stacked"): NleInspectorFormDraft {
+function curvePlot(grade: ColorFineGrade, names: readonly ColorFineCurveName[], text: Text, display?: "stacked"): NleInspectorFormDraft {
   return { fields: [], curvePlot: {
     ...(display === undefined ? {} : { display }),
     minimumSpacing: colorFineCurveMinimumSpacing,
@@ -179,16 +181,7 @@ function curvePlot(grade: ColorFineParameters, names: readonly ColorFineCurveNam
   } };
 }
 
-export const colorFineParameterGroup: NleParameterGroup = {
-  id: "grade",
-  keys: [
-    ...Object.keys(colorFineNumbers),
-    "lut",
-    "wheels",
-    "hsl",
-    "curves",
-  ],
-};
+export const colorFineParameterGroup: NleParameterGroup = { id: "grade" };
 
 export function projectColorFine(
   parameters: Readonly<Record<string, unknown>>,
@@ -196,18 +189,19 @@ export function projectColorFine(
   text: Text,
 ): readonly NleInspectorSubSectionDraft[] {
   assertColorFineParameters(parameters);
-  const grade: ColorFineParameters = parameters.hsl === undefined ? { ...neutralColorFineParameters(), ...parameters } : parameters;
-  const lutPath = assets?.lut?.path ?? "";
+  const rawGrade: ColorFineGrade = parameters.grade ?? {};
+  const grade: ColorFineGrade = rawGrade.hsl === undefined ? { ...neutralColorFineGrade(), ...rawGrade } : rawGrade;
+  const lutPath = assets?.["grade.lut"]?.path ?? "";
   const lutFields: NleInspectorFieldDraft[] = [{
-    id: "lut",
+    id: "grade.lut",
     label: text("grade.lut.path", "LUT"),
     control: "asset-input",
-    assetSlot: "lut",
+    assetSlot: "grade.lut",
     assetKinds: ["lut"],
     value: lutPath,
   }];
   if (lutPath !== "") lutFields.push({
-    id: "amount", label: text("grade.lut.amount", "Amount"), control: "number", value: (grade.lut?.amount ?? 1) * 100,
+    id: "grade.lut.amount", label: text("grade.lut.amount", "Amount"), control: "number", value: (grade.lut?.amount ?? 1) * 100,
     minimum: 0, maximum: 100, step: 1, unit: "%", slider: { origin: 0 },
     operation: value => ({ group: "lut", field: "amount", value: Number(value) / 100 }),
   });

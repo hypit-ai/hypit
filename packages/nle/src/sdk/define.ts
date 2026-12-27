@@ -1,7 +1,10 @@
+import type { ResolvedMedia } from "@hypit/media";
+import type { ProjectAssetKind, ResolvedProjectAsset } from "@hypit/media/asset/service";
 import {
   pictureVisualDependencyUrl,
   type PictureAnimatedTrack,
   type PictureReconstruction,
+  type PictureRgbTransfer,
   type PictureVisualDependency,
 } from "@hypit/picture-program";
 import type { AudioAutomationTrack } from "@hypit/picture-program/audio";
@@ -64,7 +67,6 @@ import {
 import type {
   NleAudioEffect,
   NleComponentPicture,
-  NleComponentPreparation,
   NleComponentScene,
   NleComponentSceneLayer,
   NlePictureCanvasEffect,
@@ -74,12 +76,13 @@ import type {
   NlePictureProcessCapabilities,
   NlePictureProcessEffect,
   NlePictureTransitionEffect,
-  NleProcessRenderContext,
   NleRenderContribution,
+  NleRenderResources,
   NleResolvedPictureInputInfo,
   NleTransitionRenderContext,
 } from "../delivery/render-contribution.js";
 import { nleRenderContributionKind } from "../delivery/render-contribution.js";
+import { resolveFontStack } from "../delivery/text.js";
 import {
   nleAuthoringContributionKind,
   nleComponentDefinitionKind,
@@ -104,6 +107,7 @@ import {
   applySchemaOperation,
   defaultSchemaValues,
   extractSchemaAnimatablePaths,
+  extractSchemaDeclaredAssetSlots,
   extractSchemaPictureInputs,
   schemaAnimationAuthoring,
   schemaParameterDescription,
@@ -114,10 +118,11 @@ import {
   validateSchemaAnimations,
   type InferPicturePorts,
   type InferSchema,
+  type SdkAssetField,
   type SdkDeclaredPictureInput,
+  type SdkGroupField,
   type SdkPicturePortInfo,
   type SdkSchemaShape,
-  type SdkSpecShared,
 } from "./schema.js";
 
 export type SdkAnimatedContext = {
@@ -339,20 +344,81 @@ function createSdkAnimatedContext(
   return createSdkAnimatedContextFromCompiled(compiledMap, durationSeconds);
 }
 
-export type SdkPreview = {
-  readonly poster: string;
-  readonly motion?: string;
-};
-
 export type SdkDuration = number | ExactTemporalValue;
 
-export type SdkPackageAssetHandle = {
-  readonly url: string;
-  readonly dependency: PictureVisualDependency;
+export type SdkBoundAsset = {
+  readonly slot: string;
+  readonly kind: ProjectAssetKind;
+  readonly path: string;
+  readonly mediaType: string;
+  readonly size: number;
+  readonly media?: ResolvedMedia;
+  readonly asMediaInput: (options?: {
+    readonly fit?: "fill" | "contain" | "cover";
+    readonly timing?: NlePictureMediaInputTiming;
+  }) => NlePictureMediaInput;
+  readonly asDependency: (id?: string) => {
+    readonly url: string;
+    readonly dependency: PictureVisualDependency;
+  };
+  readonly readBytes: () => Uint8Array;
+  readonly readText: () => string;
+  readonly readJson: <T = unknown>() => T;
+  readonly asLut: (amount?: number) => NonNullable<PictureRgbTransfer["lut"]>;
+  readonly asFont: (options?: {
+    readonly weight?: number;
+    readonly style?: "normal" | "italic" | "oblique";
+  }) => {
+    readonly family: string;
+    readonly dependencies: readonly Extract<PictureVisualDependency, { readonly kind: "font" }>[];
+  };
 };
 
-export type SdkClientModuleHandle = SdkPackageAssetHandle & {
-  /** Ready-to-use `PictureCanvasVisual.prepare` body importing this component's bundled ESM `client.mjs` (and running optional `export async function prepare(data, context)`). */
+export type SdkAssetsHelpers = {
+  readonly get: (slot: string) => SdkBoundAsset | undefined;
+  readonly slots: () => readonly string[];
+  readonly resolveFontStack: (
+    slot: string,
+    fallbackFamilies?: readonly string[],
+    options?: { readonly weight?: number; readonly style?: "normal" | "italic" | "oblique" },
+  ) => {
+    readonly fontFamily: string;
+    readonly dependencies: readonly Extract<PictureVisualDependency, { readonly kind: "font" }>[];
+    readonly usesFontFiles: boolean;
+  };
+};
+
+type HasAssetField<Shape extends SdkSchemaShape> = {
+  [K in keyof Shape]: Shape[K] extends SdkAssetField ? true : never;
+}[keyof Shape] extends never ? false : true;
+
+type InferAssetLeaf<F> =
+  F extends SdkAssetField
+    ? (F extends { readonly required: true } ? SdkBoundAsset : SdkBoundAsset | undefined)
+    : never;
+
+type InferGroupAssets<Fields extends SdkSchemaShape> = {
+  readonly [K in keyof Fields as Fields[K] extends SdkAssetField ? K : never]: InferAssetLeaf<Fields[K]>;
+};
+
+export type InferAssetContext<S extends SdkSchemaShape> = {
+  readonly [K in keyof S as S[K] extends SdkAssetField
+    ? K
+    : S[K] extends SdkGroupField<infer Fields>
+      ? (HasAssetField<Fields> extends true ? K : never)
+      : never]: S[K] extends SdkAssetField
+        ? InferAssetLeaf<S[K]>
+        : S[K] extends SdkGroupField<infer Fields>
+          ? InferGroupAssets<Fields>
+          : never;
+};
+
+export type SdkAssetsContext<S extends SdkSchemaShape = SdkSchemaShape> = InferAssetContext<S> & SdkAssetsHelpers;
+
+export type SdkClientModuleHandle = {
+  readonly url: string;
+  readonly dependency: PictureVisualDependency;
+  /** Ready-to-use `PictureCanvasVisual.prepare` body importing this offering's bundled ESM `client.mjs` (and running optional `export async function prepare(data, context)`). */
   readonly prepare: string;
   /** Ready-to-use `PictureCanvasVisual.setup` body calling the module's exported setup function (default `"default"`). */
   readonly setup: string;
@@ -361,18 +427,13 @@ export type SdkClientModuleHandle = SdkPackageAssetHandle & {
 export type SdkComponentRenderContext<S extends SdkSchemaShape> = {
   readonly id: string;
   readonly props: InferSchema<S>;
+  readonly assets: SdkAssetsContext<S>;
   readonly pictures: InferPicturePorts<S>;
   readonly animated: SdkAnimatedContext;
   readonly frame?: NlePictureFrame;
   readonly sourceSize?: NleCanvas;
   readonly sourceDuration?: ExactTemporalValue;
-  readonly resources: NleComponentPreparation["resources"];
-  /** Resolve a private file packaged with this Component into a `hypit-dependency://` URL + dependency entry. */
-  readonly packageAsset: (
-    path: string,
-    options?: { readonly id?: string; readonly mediaType?: string },
-  ) => SdkPackageAssetHandle;
-  /** Resolve this Component's bundled browser ESM entry (`scene.ts` / `client.ts` -> `client.mjs`) with ready-to-use `prepare` and `setup` hooks. */
+  /** Resolve this Component's bundled browser ESM entry (`client.mjs`) with ready-to-use `prepare` and `setup` hooks. */
   readonly clientModule: (
     options?: { readonly id?: string; readonly exportName?: string },
   ) => SdkClientModuleHandle;
@@ -398,7 +459,6 @@ export type {
 export type SdkComponentPreset<S extends SdkSchemaShape> = {
   readonly id: string;
   readonly title: LocalizedLabel;
-  readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
   readonly placement?: NlePicturePlacement | ((canvas: NleCanvas) => NlePicturePlacement);
   readonly props?: Readonly<Record<string, unknown>> | Partial<InferSchema<S>>;
@@ -417,12 +477,10 @@ type ComponentTimelineFields<S extends SdkSchemaShape> =
 export type SdkComponentSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly id: string;
   readonly title: LocalizedLabel;
-  readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
   readonly sourceTime?: (props: InferSchema<S>) => NleSourceTimeBounds;
   readonly placement?: NlePicturePlacement | ((canvas: NleCanvas) => NlePicturePlacement);
   readonly props?: S;
-  readonly shared?: SdkSpecShared<S>;
   readonly presets?: readonly SdkComponentPreset<S>[];
   readonly inspector?: (
     props: InferSchema<S>,
@@ -435,7 +493,6 @@ export type SdkComponentSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
 export type SdkProcessPreset<S extends SdkSchemaShape> = {
   readonly id: string;
   readonly title: LocalizedLabel;
-  readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
   readonly timing?: Extract<NleProcessControlTime, { readonly edge: "start" | "end" }>;
   readonly props?: Readonly<Record<string, unknown>> | Partial<InferSchema<S>>;
@@ -444,20 +501,22 @@ export type SdkProcessPreset<S extends SdkSchemaShape> = {
 export type SdkProcessRenderContext<S extends SdkSchemaShape> = {
   readonly id: string;
   readonly props: InferSchema<S>;
+  readonly assets: SdkAssetsContext<S>;
   readonly pictures: InferPicturePorts<S>;
   readonly animated: SdkAnimatedContext;
   readonly controlDuration: ExactTemporalValue;
-  readonly resources?: NleProcessRenderContext["resources"];
+  /** Resolve this Process's bundled browser ESM entry (`client.mjs`) with ready-to-use `prepare` and `setup` hooks. */
+  readonly clientModule: (
+    options?: { readonly id?: string; readonly exportName?: string },
+  ) => SdkClientModuleHandle;
 };
 
 export type SdkProcessSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly id: string;
   readonly title: LocalizedLabel;
-  readonly preview?: SdkPreview;
   readonly timing?: Extract<NleProcessControlTime, { readonly edge: "start" | "end" }>;
   readonly processTiming?: false;
   readonly props?: S;
-  readonly shared?: SdkSpecShared<S>;
   readonly presets?: readonly SdkProcessPreset<S>[];
   readonly inspector?: (
     props: InferSchema<S>,
@@ -486,7 +545,6 @@ export type SdkProcessSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
 export type SdkTransitionPreset<S extends SdkSchemaShape> = {
   readonly id: string;
   readonly title: LocalizedLabel;
-  readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
   readonly props?: Readonly<Record<string, unknown>> | Partial<InferSchema<S>>;
 };
@@ -494,19 +552,21 @@ export type SdkTransitionPreset<S extends SdkSchemaShape> = {
 export type SdkTransitionRenderContext<S extends SdkSchemaShape> = {
   readonly id: string;
   readonly props: InferSchema<S>;
+  readonly assets: SdkAssetsContext<S>;
   readonly pictures: InferPicturePorts<S>;
   readonly animated: SdkAnimatedContext;
   readonly domain: NleTransitionRenderContext["domain"];
-  readonly resources?: NleTransitionRenderContext["resources"];
+  /** Resolve this Transition's bundled browser ESM entry (`client.mjs`) with ready-to-use `prepare` and `setup` hooks. */
+  readonly clientModule: (
+    options?: { readonly id?: string; readonly exportName?: string },
+  ) => SdkClientModuleHandle;
 };
 
 export type SdkTransitionSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly id: string;
   readonly title: LocalizedLabel;
-  readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
   readonly props?: S;
-  readonly shared?: SdkSpecShared<S>;
   readonly presets?: readonly SdkTransitionPreset<S>[];
   readonly inspector?: (
     props: InferSchema<S>,
@@ -618,6 +678,149 @@ function sanitizeDependencyId(path: string, fallback: string): string {
   return cleaned.length > 0 ? cleaned.slice(0, 120) : fallback;
 }
 
+function createSdkBoundAsset(
+  slot: string,
+  asset: ResolvedProjectAsset,
+  resources: NleRenderResources,
+  label: string,
+): SdkBoundAsset {
+  return {
+    slot,
+    kind: asset.kind,
+    path: asset.reference.path,
+    mediaType: asset.mediaType,
+    size: asset.size,
+    ...(asset.media === undefined ? {} : { media: asset.media }),
+    asMediaInput(options) {
+      if ((asset.kind !== "image" && asset.kind !== "video") || asset.media === undefined) {
+        throw new Error(`${label} asset slot "${slot}" (${asset.reference.path}) cannot be used as media input (kind: ${asset.kind}).`);
+      }
+      return {
+        media: asset.media,
+        assetPath: asset.reference.path,
+        ...(options?.fit === undefined ? {} : { fit: options.fit }),
+        ...(options?.timing === undefined ? {} : { timing: options.timing }),
+      };
+    },
+    asDependency(id) {
+      const depId = id ?? sanitizeDependencyId(slot, "asset");
+      const dependency: PictureVisualDependency = {
+        id: depId,
+        kind: "data",
+        resource: { address: asset.address, mediaType: asset.mediaType },
+      };
+      return { url: pictureVisualDependencyUrl(depId), dependency };
+    },
+    readBytes() {
+      return resources.readAssetBytes(asset.reference.path);
+    },
+    readText() {
+      return new TextDecoder().decode(resources.readAssetBytes(asset.reference.path));
+    },
+    readJson<T = unknown>() {
+      return JSON.parse(new TextDecoder().decode(resources.readAssetBytes(asset.reference.path))) as T;
+    },
+    asLut(amount = 1) {
+      if (asset.kind !== "lut") {
+        throw new Error(`${label} asset slot "${slot}" (${asset.reference.path}) requires a LUT asset, got ${asset.kind}.`);
+      }
+      return { table: resources.resolveLutAsset(asset.reference.path), amount };
+    },
+    asFont(options) {
+      if (asset.kind !== "font") {
+        throw new Error(`${label} asset slot "${slot}" (${asset.reference.path}) requires a font asset, got ${asset.kind}.`);
+      }
+      return resources.resolveFontAsset(asset, options?.weight ?? 400, options?.style ?? "normal");
+    },
+  };
+}
+
+function createSdkAssetsContext<S extends SdkSchemaShape>(
+  schema: S,
+  resources: NleRenderResources,
+  label: string,
+): SdkAssetsContext<S> {
+  const cache = new Map<string, SdkBoundAsset>();
+  const get = (slot: string): SdkBoundAsset | undefined => {
+    const cached = cache.get(slot);
+    if (cached !== undefined) return cached;
+    const resolved = resources.assets[slot];
+    if (resolved === undefined) return undefined;
+    const bound = createSdkBoundAsset(slot, resolved, resources, label);
+    cache.set(slot, bound);
+    return bound;
+  };
+  const checkSlotField = (slot: string, field: SdkAssetField): SdkBoundAsset | undefined => {
+    const bound = get(slot);
+    if (bound === undefined) {
+      if (field.required === true) {
+        throw new Error(`${label} requires a bound asset in slot "${slot}".`);
+      }
+      return undefined;
+    }
+    if (field.kinds !== undefined && !field.kinds.includes(bound.kind)) {
+      throw new Error(`${label} asset slot "${slot}" (${bound.path}) requires kind ${field.kinds.join("|")}, got ${bound.kind}.`);
+    }
+    return bound;
+  };
+  const target: Record<string, unknown> = {
+    get,
+    slots: () => Object.keys(resources.assets),
+    resolveFontStack: (
+      slot: string,
+      fallbackFamilies?: readonly string[],
+      options?: { readonly weight?: number; readonly style?: "normal" | "italic" | "oblique" },
+    ) => resolveFontStack({
+      baseSlot: slot,
+      assets: resources.assets,
+      ...(fallbackFamilies === undefined ? {} : { fallbackFamilies }),
+      ...(options?.weight === undefined ? {} : { weight: options.weight }),
+      ...(options?.style === undefined ? {} : { style: options.style }),
+      resolveFontAsset: resources.resolveFontAsset,
+    }),
+  };
+  for (const [key, field] of Object.entries(schema)) {
+    if (field.kind === "asset") {
+      target[key] = checkSlotField(key, field);
+    } else if (field.kind === "group") {
+      const groupEntries: Record<string, SdkBoundAsset | undefined> = {};
+      let hasAnyAsset = false;
+      for (const [subKey, subField] of Object.entries(field.fields)) {
+        if (subField.kind !== "asset") continue;
+        hasAnyAsset = true;
+        groupEntries[subKey] = checkSlotField(`${key}.${subKey}`, subField);
+      }
+      if (hasAnyAsset) target[key] = groupEntries;
+    }
+  }
+  return target as SdkAssetsContext<S>;
+}
+
+function createSdkClientModule(
+  resources: NleRenderResources,
+  label: string,
+): (options?: { readonly id?: string; readonly exportName?: string }) => SdkClientModuleHandle {
+  return (options) => {
+    if (resources.resolveClientModule === undefined) {
+      throw new Error(`${label} cannot resolve client.mjs without host client-module support.`);
+    }
+    const resolved = resources.resolveClientModule();
+    const depId = options?.id ?? "client";
+    const dependency: PictureVisualDependency = {
+      id: depId,
+      kind: "data",
+      resource: { address: resolved.address, mediaType: resolved.mediaType },
+    };
+    const exportName = options?.exportName ?? "default";
+    return {
+      url: pictureVisualDependencyUrl(depId),
+      dependency,
+      prepare: `const mod = await import(context.resource(${JSON.stringify(depId)})); const prepared = typeof mod.prepare === "function" ? await mod.prepare(data, context) : undefined; return { mod, prepared };`,
+      setup: `const bundle = context.prepared ?? {}; const entry = bundle.mod?.[${JSON.stringify(exportName)}]; if (typeof entry !== "function") throw new Error(${JSON.stringify(`Client module must export function "${exportName}".`)}); return entry(canvas, data, Object.freeze({ ...context, prepared: bundle.prepared }));`,
+    };
+  };
+}
+
 function normalizeComponentPicture(result: SdkComponentRenderResult): NleComponentPicture {
   if ("visual" in result) return result;
   return {
@@ -639,6 +842,7 @@ function buildSdkPicturePorts<S extends SdkSchemaShape>(
       bound: info?.bound ?? false,
       defaultFit: field.defaultFit ?? "fill",
       space: field.space ?? "frame",
+      encoding: field.encoding ?? "color",
       ...(info?.sourceSize === undefined ? {} : { sourceSize: info.sourceSize }),
     };
   }
@@ -651,6 +855,7 @@ function toPictureInputPortSpecs(ports: readonly SdkDeclaredPictureInput[]): rea
     ...(port.required === undefined ? {} : { required: port.required }),
     ...(port.defaultFit === undefined ? {} : { defaultFit: port.defaultFit }),
     ...(port.space === undefined ? {} : { space: port.space }),
+    ...(port.encoding === undefined ? {} : { encoding: port.encoding }),
   }));
 }
 
@@ -680,7 +885,8 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
   const hasSchemaFields = Object.keys(schema).length > 0;
   const declaredPictureInputs = extractSchemaPictureInputs(schema, `SDK Component ${spec.id}`);
   const pictureInputSpecs = toPictureInputPortSpecs(declaredPictureInputs);
-  const sharedGroups = resolveSchemaParameterGroups(schema, spec.shared, `SDK Component ${spec.id}`);
+  const declaredAssetSlots = extractSchemaDeclaredAssetSlots(schema);
+  const sharedGroups = resolveSchemaParameterGroups(schema, `SDK Component ${spec.id}`);
   return {
     hypitSdkKind: "component",
     toHypitPackage(packageName: string): HypitPackageModule {
@@ -709,6 +915,7 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
         component: symbol,
         describeParameters: schemaParameterDescription(schema),
         animation: schemaAnimationAuthoring(schema, `Component ${packageName}#${spec.id}`),
+        ...(declaredAssetSlots.length === 0 ? {} : { declaredAssetSlots }),
         ...(hasSchemaFields ? {
           editParameters: (operation, { item }) => applySchemaOperation(schema, item.parameters, operation),
           assetSlots: ({ item }) => extractSchemaAssetSlots(schema, item.parameters),
@@ -740,48 +947,22 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
           symbol: spec.id,
           pictureInputs: pictureInputSpecs,
           prepare(input) {
+            const label = `Component ${packageName}#${spec.id}`;
             const props = readSchemaValues(schema, input.parameters);
+            const assets = createSdkAssetsContext(schema, input.resources, label);
             const pictures = buildSdkPicturePorts(schema, input.pictureInputs);
-            validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, input.compiledAnimations, `Component ${packageName}#${spec.id}`);
+            validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, input.compiledAnimations, label);
             const animated = createSdkAnimatedContextFromCompiled(input.compiledAnimations);
-            let assetCounter = 0;
-            const packageAsset: SdkComponentRenderContext<S>["packageAsset"] = (path, options) => {
-              if (input.resources.resolvePackageResource === undefined) {
-                throw new Error(`Component ${packageName}#${spec.id} cannot resolve package file ${path} without host resource support.`);
-              }
-              const resolved = input.resources.resolvePackageResource(path, options?.mediaType);
-              assetCounter += 1;
-              const id = options?.id ?? sanitizeDependencyId(path, `asset_${assetCounter}`);
-              const dependency: PictureVisualDependency = {
-                id,
-                kind: "data",
-                resource: { address: resolved.address, mediaType: resolved.mediaType },
-              };
-              return { url: pictureVisualDependencyUrl(id), dependency };
-            };
-            const clientModule: SdkComponentRenderContext<S>["clientModule"] = (options) => {
-              const asset = packageAsset("client.mjs", {
-                id: options?.id ?? "client",
-                mediaType: "text/javascript",
-              });
-              const depId = asset.dependency.id;
-              const exportName = options?.exportName ?? "default";
-              return {
-                ...asset,
-                prepare: `const mod = await import(context.resource(${JSON.stringify(depId)})); const prepared = typeof mod.prepare === "function" ? await mod.prepare(data, context) : undefined; return { mod, prepared };`,
-                setup: `const bundle = context.prepared ?? {}; const entry = bundle.mod?.[${JSON.stringify(exportName)}]; if (typeof entry !== "function") throw new Error(${JSON.stringify(`Component client module must export function "${exportName}".`)}); return entry(canvas, data, Object.freeze({ ...context, prepared: bundle.prepared }));`,
-              };
-            };
+            const clientModule = createSdkClientModule(input.resources, label);
             const output = spec.render({
               id: input.id,
               props,
+              assets,
               pictures,
               animated,
               ...(input.frame === undefined ? {} : { frame: input.frame }),
               ...(input.sourceSize === undefined ? {} : { sourceSize: input.sourceSize }),
               ...(input.sourceDuration === undefined ? {} : { sourceDuration: input.sourceDuration }),
-              resources: input.resources,
-              packageAsset,
               clientModule,
             });
             const normalized = normalizeComponentPicture(output);
@@ -806,7 +987,6 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
           kind: "hypit.nle-component",
           title: presetTitle.title,
           ...(presetTitle.titleMessage === undefined ? {} : { titleMessage: presetTitle.titleMessage }),
-          ...((preset.preview ?? spec.preview) === undefined ? {} : { preview: preset.preview ?? spec.preview }),
           value: {
             component: symbol,
             duration: normalizeDuration(preset.duration ?? spec.duration, 5),
@@ -847,7 +1027,8 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
   const schema = (spec.props ?? {}) as S;
   const hasSchemaFields = Object.keys(schema).length > 0;
   const declaredPictureInputs = extractSchemaPictureInputs(schema, `SDK Process ${spec.id}`);
-  const sharedGroups = resolveSchemaParameterGroups(schema, spec.shared, `SDK Process ${spec.id}`);
+  const declaredAssetSlots = extractSchemaDeclaredAssetSlots(schema);
+  const sharedGroups = resolveSchemaParameterGroups(schema, `SDK Process ${spec.id}`);
   const medium = spec.medium ?? "picture";
   if (medium === "audio" && declaredPictureInputs.length > 0) {
     throw new Error(`SDK Audio Process ${spec.id} cannot declare p.picture() props.`);
@@ -889,8 +1070,10 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
         describeParameters: schemaParameterDescription(schema),
         animation: schemaAnimationAuthoring(schema, `Operator ${packageName}#${spec.id}`),
         ...(sharedGroups.parameterGroups.length === 0 ? {} : { parameterGroups: sharedGroups.parameterGroups }),
+        ...(declaredAssetSlots.length === 0 ? {} : { declaredAssetSlots }),
         editParameters: (operation, { parameters }) =>
           hasSchemaFields ? applySchemaOperation(schema, parameters, operation) : parameters,
+        ...(hasSchemaFields ? { assetSlots: ({ parameters }) => extractSchemaAssetSlots(schema, parameters) } : {}),
       };
       const animatablePaths = extractSchemaAnimatablePaths(schema);
       const operatorInspector: NleInspectorOperatorPresentation = {
@@ -918,21 +1101,25 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
             audioProcesses: [{
               symbol: spec.id,
               render(value, context) {
+                const label = `Process ${packageName}#${spec.id}`;
                 const props = readSchemaValues(schema, value.parameters);
+                const assets = createSdkAssetsContext(schema, context.resources, label);
                 const pictures = buildSdkPicturePorts(schema, undefined);
-                validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.compiledAnimations ?? context.animations, `Process ${packageName}#${spec.id}`);
+                validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.compiledAnimations ?? context.animations, label);
                 const dur = context.scopeDuration ?? context.controlDuration;
                 const durSec = (Number(dur.ticks) * dur.timeBase.numerator) / dur.timeBase.denominator;
                 const animated = context.compiledAnimations !== undefined
                   ? createSdkAnimatedContextFromCompiled(context.compiledAnimations, durSec)
                   : createSdkAnimatedContext(context.animations, dur);
+                const clientModule = createSdkClientModule(context.resources, label);
                 return (spec as Extract<SdkProcessSpec<S>, { readonly medium: "audio" }>).render({
                   id: value.id,
                   props,
+                  assets,
                   pictures,
                   animated,
                   controlDuration: context.controlDuration,
-                  ...(context.resources === undefined ? {} : { resources: context.resources }),
+                  clientModule,
                 });
               },
             }],
@@ -945,21 +1132,25 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
                 ? {}
                 : { capabilities: (spec as Extract<SdkProcessSpec<S>, { readonly medium?: "picture" }>).capabilities }),
               render(value, context) {
+                const label = `Process ${packageName}#${spec.id}`;
                 const props = readSchemaValues(schema, value.parameters);
+                const assets = createSdkAssetsContext(schema, context.resources, label);
                 const pictures = buildSdkPicturePorts(schema, context.pictureInputs);
-                validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.compiledAnimations ?? context.animations, `Process ${packageName}#${spec.id}`);
+                validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.compiledAnimations ?? context.animations, label);
                 const dur = context.scopeDuration ?? context.controlDuration;
                 const durSec = (Number(dur.ticks) * dur.timeBase.numerator) / dur.timeBase.denominator;
                 const animated = context.compiledAnimations !== undefined
                   ? createSdkAnimatedContextFromCompiled(context.compiledAnimations, durSec)
                   : createSdkAnimatedContext(context.animations, dur);
+                const clientModule = createSdkClientModule(context.resources, label);
                 return (spec as Extract<SdkProcessSpec<S>, { readonly medium?: "picture" }>).render({
                   id: value.id,
                   props,
+                  assets,
                   pictures,
                   animated,
                   controlDuration: context.controlDuration,
-                  ...(context.resources === undefined ? {} : { resources: context.resources }),
+                  clientModule,
                 });
               },
             }],
@@ -975,7 +1166,6 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
           kind: "hypit.nle-process",
           title: presetTitle.title,
           ...(presetTitle.titleMessage === undefined ? {} : { titleMessage: presetTitle.titleMessage }),
-          ...((preset.preview ?? spec.preview) === undefined ? {} : { preview: preset.preview ?? spec.preview }),
           value: {
             medium,
             scopes,
@@ -1018,7 +1208,8 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
     forbiddenPorts: ["outgoing", "incoming"],
   });
   const pictureInputSpecs = toPictureInputPortSpecs(declaredPictureInputs);
-  const sharedGroups = resolveSchemaParameterGroups(schema, spec.shared, `SDK Transition ${spec.id}`);
+  const declaredAssetSlots = extractSchemaDeclaredAssetSlots(schema);
+  const sharedGroups = resolveSchemaParameterGroups(schema, `SDK Transition ${spec.id}`);
   return {
     hypitSdkKind: "transition",
     toHypitPackage(packageName: string): HypitPackageModule {
@@ -1032,8 +1223,10 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
         describeParameters: schemaParameterDescription(schema),
         animation: schemaAnimationAuthoring(schema, `Transition ${packageName}#${spec.id}`),
         ...(sharedGroups.parameterGroups.length === 0 ? {} : { parameterGroups: sharedGroups.parameterGroups }),
+        ...(declaredAssetSlots.length === 0 ? {} : { declaredAssetSlots }),
         editParameters: (operation, { transition }) =>
           hasSchemaFields ? applySchemaOperation(schema, transition.parameters, operation) : transition.parameters,
+        ...(hasSchemaFields ? { assetSlots: ({ transition }) => extractSchemaAssetSlots(schema, transition.parameters) } : {}),
       };
       const animatablePaths = extractSchemaAnimatablePaths(schema);
       const transitionInspector: NleInspectorTransitionPresentation = {
@@ -1063,20 +1256,24 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
           symbol: spec.id,
           pictureInputs: pictureInputSpecs,
           render(value, context) {
+            const label = `Transition ${packageName}#${spec.id}`;
             const props = readSchemaValues(schema, value.parameters);
+            const assets = createSdkAssetsContext(schema, context.resources, label);
             const pictures = buildSdkPicturePorts(schema, context.pictureInputs);
-            validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.compiledAnimations ?? context.animations, `Transition ${packageName}#${spec.id}`);
+            validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.compiledAnimations ?? context.animations, label);
             const durSec = (Number(context.domain.duration.ticks) * context.domain.duration.timeBase.numerator) / context.domain.duration.timeBase.denominator;
             const animated = context.compiledAnimations !== undefined
               ? createSdkAnimatedContextFromCompiled(context.compiledAnimations, durSec)
               : createSdkAnimatedContext(context.animations, context.domain.duration);
+            const clientModule = createSdkClientModule(context.resources, label);
             return spec.render({
               id: value.id,
               props,
+              assets,
               pictures,
               animated,
               domain: context.domain,
-              ...(context.resources === undefined ? {} : { resources: context.resources }),
+              clientModule,
             });
           },
         }],
@@ -1090,7 +1287,6 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
           kind: "hypit.nle-transition",
           title: presetTitle.title,
           ...(presetTitle.titleMessage === undefined ? {} : { titleMessage: presetTitle.titleMessage }),
-          ...((preset.preview ?? spec.preview) === undefined ? {} : { preview: preset.preview ?? spec.preview }),
           value: {
             operator,
             parameters: readSchemaValues(schema, { ...defaults, ...(preset.props ?? {}) }) as Record<string, unknown>,

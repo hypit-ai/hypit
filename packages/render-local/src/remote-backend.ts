@@ -623,7 +623,16 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
     options: LocalPictureRenderOptions,
   ): Promise<PictureFrameCaptureWorker> {
     options.signal?.throwIfAborted();
-    const client = this.#selectClient();
+    let client: ConnectedRemoteClient | undefined;
+    if (options.targetClientId !== undefined) {
+      const pinned = this.#clients.get(options.targetClientId);
+      if (pinned !== undefined && pinned.socket.isOpen) {
+        client = pinned;
+      }
+    }
+    if (client === undefined) {
+      client = this.#selectClient();
+    }
     if (client === undefined) {
       throw new NoRenderClientError();
     }

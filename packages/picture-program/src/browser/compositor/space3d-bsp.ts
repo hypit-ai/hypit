@@ -456,7 +456,7 @@ function tryFastPainterOrder(
 ): BspPoly[] | null {
   if (polys.length <= 1) return polys.slice();
 
-  // Fast check 1: all planes mutually parallel (|dot(n_i, n_0)| >= 1 - 1e-4).
+  // Fast check 1: all planes mutually parallel (|dot(n_i, n_0)| >= 1 - 1e-6).
   // For parallel planes, any camera ray hitting two planes hits them on the same half-space of `camPos`,
   // so sorting by perpendicular distance |dot(p - camPos, n_0)| descending is exact for all camera poses.
   const n0 = polys[0]!.normal;
@@ -464,7 +464,7 @@ function tryFastPainterOrder(
   for (let i = 1; i < polys.length; i++) {
     const ni = polys[i]!.normal;
     const dot = n0[0] * ni[0] + n0[1] * ni[1] + n0[2] * ni[2];
-    if (Math.abs(dot) < 1 - 1e-4) {
+    if (Math.abs(dot) < 1 - 1e-6) {
       allParallel = false;
       break;
     }
@@ -666,6 +666,7 @@ export async function renderSpace3dNode(params: {
   readonly ev: Space3dEvaluation | null;
   readonly qFull: { readonly region: PictureRect; readonly width: number; readonly height: number };
   readonly nodeFmt: OffscreenSurfaceFormat;
+  readonly isLinear?: boolean;
   readonly density: number;
   readonly instant: SampleInstant;
   readonly bspCache?: Space3dBspCache;
@@ -674,7 +675,7 @@ export async function renderSpace3dNode(params: {
   /** Optional on-demand analytical depth AOV callback; zero extra surfaces or passes are created when omitted. */
   readonly onDepthSurface?: (depthSurf: CompositorSurface) => void;
 }): Promise<CompositorSurface> {
-  const { gpu, nodeId, node, ev, qFull, nodeFmt, density, instant, bspCache, evalChildSurface, materializeExternalSurface, onDepthSurface } = params;
+  const { gpu, nodeId, node, ev, qFull, nodeFmt, isLinear = false, density, instant, bspCache, evalChildSurface, materializeExternalSurface, onDepthSurface } = params;
   const outSurf = gpu.acquireSurface(qFull.width, qFull.height, qFull.region, nodeFmt);
   const outTarget = surfTarget(outSurf);
   gpu.clearTarget(outTarget, [0, 0, 0, 0]);
@@ -827,7 +828,7 @@ export async function renderSpace3dNode(params: {
             trackOrder: live.trackOrder,
             opacity: live.opacity,
             blendMode: live.blendMode,
-            edgeAa: live.edgeAa,
+            edgeAa: useExpanded,
             normal: live.normal,
             d: live.d,
             verts: clipped,
@@ -994,7 +995,7 @@ export async function renderSpace3dNode(params: {
               gpu.blendU[0] = BLEND_MODES[poly.blendMode] ?? 0;
               gpu.blendU[1] = poly.opacity;
               gpu.blendU[2] = nodeFmt === FLOAT16_FORMAT ? 1 : 0;
-              gpu.blendU[3] = 0;
+              gpu.blendU[3] = isLinear ? 1 : 0;
               const bBinding = gpu.writeUniformFloats(gpu.blendU);
               const bgBlend = gpu.device.createBindGroup({
                 layout: gpu.bglBlend,
@@ -1047,12 +1048,16 @@ export async function renderSpace3dNode(params: {
           for (let i = 0; i < drawMeta.length; i++) {
             const item = drawMeta[i]!;
             const poly = item.poly;
-            // Skip semi-transparent and additive/emissive overlay cards so they cannot overwrite opaque depth behind them.
+            // Skip semi-transparent, additive/emissive, and stencil/silhouette cutout cards so they cannot overwrite opaque depth behind them.
             if (
               poly.opacity < 0.5
               || poly.blendMode === "add"
               || poly.blendMode === "screen"
               || poly.blendMode === "lighten"
+              || poly.blendMode === "stencil-alpha"
+              || poly.blendMode === "stencil-luma"
+              || poly.blendMode === "silhouette-alpha"
+              || poly.blendMode === "silhouette-luma"
             ) {
               continue;
             }

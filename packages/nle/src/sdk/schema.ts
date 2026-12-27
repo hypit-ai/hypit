@@ -1,5 +1,6 @@
-import { resolveLocalizedLabel, type LocalizedLabel, type SupportedLocale } from "@hypit/project";
+import { assertSystemFontFamily, isSystemFontFamily, resolveLocalizedLabel, type LocalizedLabel, type SupportedLocale } from "@hypit/project";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
+import { fontAssetSlotName } from "../delivery/text.js";
 import { assertIdentity } from "../implementation.js";
 import { assertNleParameterGroups } from "../managed-parameters.js";
 import type { NleCanvas, NleParameterGroup, NlePictureFit } from "../types.js";
@@ -24,6 +25,7 @@ import {
 } from "../animated.js";
 import type {
   DescribeNleParameters,
+  NleDeclaredAssetSlot,
   NleParameterField,
   NleParameterFields,
   NlePictureInputPortDescription,
@@ -95,7 +97,8 @@ export type SdkColorField = {
 export type SdkFontField = {
   readonly kind: "font";
   readonly label: LocalizedLabel;
-  readonly default: readonly string[];
+  readonly defaultAssets?: readonly string[];
+  readonly fallback: readonly string[];
 };
 
 export type SdkTimeField = {
@@ -115,8 +118,9 @@ export type SdkTimeRangeField = {
 export type SdkAssetField = {
   readonly kind: "asset";
   readonly label: LocalizedLabel;
-  readonly default: string;
   readonly kinds?: readonly NleInspectorAssetKind[];
+  readonly required?: boolean;
+  readonly defaultAsset?: string;
 };
 
 export type SdkPictureField = {
@@ -125,12 +129,14 @@ export type SdkPictureField = {
   readonly required?: boolean;
   readonly defaultFit?: NlePictureFit;
   readonly space?: "frame" | "source";
+  readonly encoding?: "color" | "data";
 };
 
 export type SdkPicturePortInfo = {
   readonly bound: boolean;
   readonly defaultFit: NlePictureFit;
   readonly space: "frame" | "source";
+  readonly encoding: "color" | "data";
   readonly sourceSize?: NleCanvas;
 };
 
@@ -170,28 +176,11 @@ export type SdkLeafField =
 export type SdkSharedGroupOption =
   | true
   | {
-      readonly id?: string;
       readonly label?: LocalizedLabel;
     };
 
-export type SdkNamedSharedGroup<S extends SdkSchemaShape = SdkSchemaShape> = {
-  readonly id: string;
-  readonly label?: LocalizedLabel;
-  readonly keys: readonly Extract<keyof S, string>[];
-};
-
-export type SdkSpecShared<S extends SdkSchemaShape = SdkSchemaShape> =
-  | true
-  | {
-      readonly id?: string;
-      readonly label?: LocalizedLabel;
-      readonly keys?: readonly Extract<keyof S, string>[];
-    }
-  | readonly SdkNamedSharedGroup<S>[];
-
 export type ResolvedSdkSharedGroups = {
   readonly parameterGroups: readonly NleParameterGroup[];
-  readonly topLevel: readonly { readonly group: NleParameterGroup; readonly label: LocalizedLabel }[];
   readonly byGroupKey: ReadonlyMap<string, { readonly group: NleParameterGroup; readonly label: LocalizedLabel }>;
 };
 
@@ -211,6 +200,7 @@ export type SdkGroupField<Fields extends SdkSchemaShape = SdkSchemaShape> = {
   readonly kind: "group";
   readonly label: LocalizedLabel;
   readonly collapsed?: true;
+  readonly flat?: true;
   readonly shared?: SdkSharedGroupOption;
   readonly fields: Fields;
 };
@@ -262,7 +252,7 @@ export type InferFieldValue<F> =
   F extends SdkFontField ? readonly string[] :
   F extends SdkTimeField ? ExactTemporalValue :
   F extends SdkTimeRangeField ? NleInspectorTimeRange | null :
-  F extends SdkAssetField ? string :
+  F extends SdkAssetField ? never :
   F extends SdkVec2Field ? readonly [number, number] :
   F extends SdkPathField ? NleAnimatedPath :
   F extends SdkGroupField<infer Fields> ? InferSchema<Fields> :
@@ -275,15 +265,15 @@ export type InferFieldValue<F> =
   unknown;
 
 type InferLeafRecord<R extends Record<string, SdkLeafField>> = {
-  readonly [K in keyof R]: InferFieldValue<R[K]>;
+  readonly [K in keyof R as R[K] extends SdkAssetField ? never : K]: InferFieldValue<R[K]>;
 };
 
 type InferListItemRecord<R extends Record<string, SdkListItemField>> = {
-  readonly [K in keyof R]: InferFieldValue<R[K]>;
+  readonly [K in keyof R as R[K] extends SdkAssetField ? never : K]: InferFieldValue<R[K]>;
 };
 
 export type InferSchema<S extends SdkSchemaShape> = {
-  readonly [K in keyof S as S[K] extends SdkPictureField ? never : K]: InferFieldValue<S[K]>;
+  readonly [K in keyof S as S[K] extends SdkPictureField | SdkAssetField ? never : K]: InferFieldValue<S[K]>;
 };
 
 export type InferPicturePorts<S extends SdkSchemaShape> = {
@@ -347,8 +337,28 @@ export const p = {
   color(options: { readonly label: LocalizedLabel; readonly default: string; readonly animatable?: true }): SdkColorField {
     return { kind: "color", label: options.label, default: options.default, ...(options.animatable === true ? { animatable: true } : {}) };
   },
-  font(options: { readonly label: LocalizedLabel; readonly default?: readonly string[] }): SdkFontField {
-    return { kind: "font", label: options.label, default: options.default ?? ["sans-serif"] };
+  font(options: {
+    readonly label: LocalizedLabel;
+    readonly defaultAssets?: readonly string[];
+    readonly fallback?: readonly string[];
+  }): SdkFontField {
+    const fallback = options.fallback ?? ["system-ui", "sans-serif"];
+    for (const family of fallback) {
+      assertSystemFontFamily(family, "SDK font field fallback");
+    }
+    if (options.defaultAssets !== undefined) {
+      for (const rel of options.defaultAssets) {
+        assertCleanDefaultAssetPath(rel, "SDK font field defaultAssets");
+      }
+    }
+    return {
+      kind: "font",
+      label: options.label,
+      fallback: [...fallback],
+      ...(options.defaultAssets === undefined || options.defaultAssets.length === 0
+        ? {}
+        : { defaultAssets: [...options.defaultAssets] }),
+    };
   },
   time(options: {
     readonly label: LocalizedLabel;
@@ -367,23 +377,29 @@ export const p = {
   timeRange(options: { readonly label: LocalizedLabel; readonly default?: NleInspectorTimeRange | null }): SdkTimeRangeField {
     return { kind: "timeRange", label: options.label, default: options.default ?? null };
   },
-  asset(options: {
+  asset<const Required extends boolean = false>(options: {
     readonly label: LocalizedLabel;
-    readonly default?: string;
     readonly kinds?: readonly NleInspectorAssetKind[];
-  }): SdkAssetField {
+    readonly required?: Required;
+    readonly defaultAsset?: string;
+  }): SdkAssetField & (Required extends true ? { readonly required: true } : { readonly required?: Required }) {
+    if (options.defaultAsset !== undefined) {
+      assertCleanDefaultAssetPath(options.defaultAsset, "SDK asset field defaultAsset");
+    }
     return {
       kind: "asset",
       label: options.label,
-      default: options.default ?? "",
       ...(options.kinds === undefined ? {} : { kinds: options.kinds }),
-    };
+      ...(options.required === undefined ? {} : { required: options.required }),
+      ...(options.defaultAsset === undefined ? {} : { defaultAsset: options.defaultAsset }),
+    } as SdkAssetField & (Required extends true ? { readonly required: true } : { readonly required?: Required });
   },
   picture(options: {
     readonly label: LocalizedLabel;
     readonly required?: boolean;
     readonly defaultFit?: NlePictureFit;
     readonly space?: "frame" | "source";
+    readonly encoding?: "color" | "data";
   }): SdkPictureField {
     return {
       kind: "picture",
@@ -391,6 +407,7 @@ export const p = {
       ...(options.required === undefined ? {} : { required: options.required }),
       ...(options.defaultFit === undefined ? {} : { defaultFit: options.defaultFit }),
       ...(options.space === undefined ? {} : { space: options.space }),
+      ...(options.encoding === undefined ? {} : { encoding: options.encoding }),
     };
   },
   vec2(options: {
@@ -431,13 +448,20 @@ export const p = {
   group<Fields extends SdkSchemaShape>(options: {
     readonly label: LocalizedLabel;
     readonly collapsed?: true;
+    readonly flat?: true;
     readonly shared?: SdkSharedGroupOption;
     readonly fields: Fields;
   }): SdkGroupField<Fields> {
+    for (const [key, field] of Object.entries(options.fields)) {
+      if (field.kind === "group") {
+        throw new Error(`SDK p.group cannot nest another p.group ("${key}"); Hypit parameter trees are strictly two-layer.`);
+      }
+    }
     return {
       kind: "group",
       label: options.label,
       ...(options.collapsed === undefined ? {} : { collapsed: options.collapsed }),
+      ...(options.flat === undefined ? {} : { flat: options.flat }),
       ...(options.shared === undefined ? {} : { shared: options.shared }),
       fields: options.fields,
     };
@@ -474,6 +498,14 @@ export const p = {
 
 const hexColorPattern = /^#[\da-f]{6}$/iu;
 
+function assertCleanDefaultAssetPath(value: string, label: string): void {
+  if (typeof value !== "string" || value.trim().length === 0 || value !== value.trim()
+    || value.startsWith("/") || value.startsWith("assets/")
+    || value.includes("..") || value.includes(":") || value.includes("\\")) {
+    throw new Error(`${label} must be a clean Pack/project relative asset path (got ${JSON.stringify(value)}).`);
+  }
+}
+
 function clampNumber(value: number, field: { readonly min?: number; readonly max?: number }): number {
   let result = value;
   if (field.min !== undefined && result < field.min) result = field.min;
@@ -481,9 +513,9 @@ function clampNumber(value: number, field: { readonly min?: number; readonly max
   return result;
 }
 
-function defaultLeafValue(field: SdkLeafField): unknown {
+function defaultLeafValue(field: Exclude<SdkLeafField, SdkAssetField>): unknown {
   switch (field.kind) {
-    case "font": return [...field.default];
+    case "font": return [...field.fallback];
     case "vec2": return [field.default[0], field.default[1]];
     case "path": return structuredClone(field.default);
     case "time": return structuredClone(field.default);
@@ -492,7 +524,7 @@ function defaultLeafValue(field: SdkLeafField): unknown {
   }
 }
 
-function readLeafValue(field: SdkLeafField, raw: unknown): unknown {
+function readLeafValue(field: Exclude<SdkLeafField, SdkAssetField>, raw: unknown): unknown {
   if (raw === undefined) return defaultLeafValue(field);
   switch (field.kind) {
     case "text":
@@ -507,8 +539,8 @@ function readLeafValue(field: SdkLeafField, raw: unknown): unknown {
     case "color":
       return typeof raw === "string" && hexColorPattern.test(raw) ? raw.toLowerCase() : field.default;
     case "font":
-      return Array.isArray(raw) && raw.every(item => typeof item === "string" && item.trim().length > 0)
-        ? [...raw] : [...field.default];
+      return Array.isArray(raw) && raw.every(item => isSystemFontFamily(item))
+        ? [...(raw as readonly string[])] : [...field.fallback];
     case "time":
       return raw !== null && typeof raw === "object" && "ticks" in raw && "timeBase" in raw
         ? structuredClone(raw) : structuredClone(field.default);
@@ -516,8 +548,6 @@ function readLeafValue(field: SdkLeafField, raw: unknown): unknown {
       if (raw === null) return null;
       return raw !== null && typeof raw === "object" && "start" in raw && "end" in raw
         ? structuredClone(raw) : (field.default === null ? null : structuredClone(field.default));
-    case "asset":
-      return typeof raw === "string" ? raw : field.default;
     case "vec2":
       if (Array.isArray(raw) && raw.length === 2
         && typeof raw[0] === "number" && Number.isFinite(raw[0])
@@ -548,6 +578,7 @@ function readLeafRecord(shape: Record<string, SdkLeafField>, raw: unknown): Reco
     : {};
   const result: Record<string, unknown> = {};
   for (const [key, field] of Object.entries(shape)) {
+    if (field.kind === "asset") continue;
     result[key] = readLeafValue(field, source[key]);
   }
   return result;
@@ -570,6 +601,7 @@ function readListItemRecord(shape: Record<string, SdkListItemField>, raw: unknow
     : {};
   const result: Record<string, unknown> = {};
   for (const [key, field] of Object.entries(shape)) {
+    if (field.kind === "asset") continue;
     result[key] = field.kind === "variant"
       ? readVariantValue(field, source[key])
       : readLeafValue(field, source[key]);
@@ -600,7 +632,7 @@ export function readSchemaValues<S extends SdkSchemaShape>(
   const source = raw ?? {};
   const result: Record<string, unknown> = {};
   for (const [key, field] of Object.entries(schema)) {
-    if (field.kind === "picture") continue;
+    if (field.kind === "picture" || field.kind === "asset") continue;
     const value = source[key];
     if (field.kind === "group") {
       const nested = value !== null && typeof value === "object" && !Array.isArray(value)
@@ -717,7 +749,12 @@ function parameterFields(shape: SdkSchemaShape): NleParameterFields {
       };
       case "time": return { kind: field.kind, default: field.default,
         ...(field.positive ? { positive: true } : {}), ...(field.unit ? { unit: field.unit } : {}) };
-      case "asset": return { kind: field.kind, ...(field.kinds ? { kinds: field.kinds } : {}) };
+      case "asset": return {
+        kind: field.kind,
+        ...(field.kinds === undefined ? {} : { kinds: field.kinds }),
+        ...(field.required === undefined ? {} : { required: field.required }),
+        ...(field.defaultAsset === undefined ? {} : { defaultAsset: field.defaultAsset }),
+      };
       case "picture": return {
         kind: field.kind,
         ...(field.required === undefined ? {} : { required: field.required }),
@@ -759,6 +796,7 @@ export function extractSchemaPictureInputs(
           ...(field.required === undefined ? {} : { required: field.required }),
           ...(field.defaultFit === undefined ? {} : { defaultFit: field.defaultFit }),
           ...(field.space === undefined ? {} : { space: field.space }),
+          ...(field.encoding === undefined ? {} : { encoding: field.encoding }),
         });
       } else if (field.kind === "group") {
         visit(field.fields, depth + 1);
@@ -769,6 +807,55 @@ export function extractSchemaPictureInputs(
   return ports;
 }
 
+export function extractSchemaDeclaredAssetSlots(schema: SdkSchemaShape): readonly NleDeclaredAssetSlot[] {
+  const bySlot = new Map<string, NleDeclaredAssetSlot>();
+  const addSlot = (entry: NleDeclaredAssetSlot) => {
+    if (!bySlot.has(entry.slot)) bySlot.set(entry.slot, entry);
+  };
+  const visitLeaf = (field: SdkLeafField, prefix: readonly string[]) => {
+    const slot = prefix.join(".");
+    if (field.kind === "asset") {
+      addSlot({
+        slot,
+        ...(field.kinds === undefined ? {} : { kinds: field.kinds }),
+        ...(field.required === undefined ? {} : { required: field.required }),
+        ...(field.defaultAsset === undefined ? {} : { defaultAsset: field.defaultAsset }),
+      });
+    } else if (field.kind === "font") {
+      if (field.defaultAssets !== undefined && field.defaultAssets.length > 0) {
+        for (let i = 0; i < field.defaultAssets.length; i += 1) {
+          addSlot({
+            slot: fontAssetSlotName(slot, i),
+            kinds: ["font"],
+            defaultAsset: field.defaultAssets[i]!,
+          });
+        }
+      } else {
+        addSlot({ slot, kinds: ["font"] });
+      }
+    }
+  };
+  const visitShape = (shape: SdkSchemaShape, prefix: readonly string[]) => {
+    for (const [key, field] of Object.entries(shape)) {
+      if (field.kind === "picture" || field.kind === "list") continue;
+      if (field.kind === "group") {
+        visitShape(field.fields, [...prefix, key]);
+      } else if (field.kind === "variant") {
+        for (const branch of Object.values(field.options)) {
+          if (branch.fields === undefined) continue;
+          for (const [branchKey, branchField] of Object.entries(branch.fields)) {
+            visitLeaf(branchField, [...prefix, key, branchKey]);
+          }
+        }
+      } else {
+        visitLeaf(field, [...prefix, key]);
+      }
+    }
+  };
+  visitShape(schema, []);
+  return [...bySlot.values()];
+}
+
 export function schemaParameterDescription(schema: SdkSchemaShape): DescribeNleParameters {
   const declaredPictureInputs: readonly NlePictureInputPortDescription[] = Object.entries(schema)
     .filter((entry): entry is [string, SdkPictureField] => entry[1].kind === "picture")
@@ -777,13 +864,16 @@ export function schemaParameterDescription(schema: SdkSchemaShape): DescribeNleP
       ...(field.required === undefined ? {} : { required: field.required }),
       ...(field.defaultFit === undefined ? {} : { defaultFit: field.defaultFit }),
       ...(field.space === undefined ? {} : { space: field.space }),
+      ...(field.encoding === undefined ? {} : { encoding: field.encoding }),
     }));
+  const declaredAssetSlots = extractSchemaDeclaredAssetSlots(schema);
   return parameters => {
     const values = readSchemaValues(schema, parameters);
     return {
       fields: parameterFields(schema),
       values,
       assetSlots: resolvedAssetSlots(schema, values),
+      ...(declaredAssetSlots.length === 0 ? {} : { declaredAssetSlots }),
       ...(declaredPictureInputs.length === 0 ? {} : { pictureInputs: declaredPictureInputs }),
     };
   };
@@ -1142,8 +1232,12 @@ function projectLeafField(
     case "font":
       return {
         fields: [{
-          id, label: fieldLabel, control: "font-stack", value: value as readonly string[],
-          fontOperation: sources => setOp([...sources]),
+          id,
+          label: fieldLabel,
+          control: "font-stack",
+          fontAssetSlot: assetSlotId ?? path.join("."),
+          value: { assets: [], families: value as readonly string[] },
+          fontOperation: families => setOp([...families]),
         }],
       };
     case "time":
@@ -1220,83 +1314,34 @@ function projectLeafField(
 
 export function resolveSchemaParameterGroups<S extends SdkSchemaShape>(
   schema: S,
-  shared: SdkSpecShared<S> | undefined,
   label: string,
 ): ResolvedSdkSharedGroups {
-  const assertNoNestedShared = (shape: SdkSchemaShape, depth: number): void => {
-    for (const [key, field] of Object.entries(shape)) {
-      if (field.kind === "group") {
-        if (depth > 0 && field.shared !== undefined) {
-          throw new Error(`${label} shared p.group("${key}") must be a top-level prop.`);
+  for (const [propKey, field] of Object.entries(schema)) {
+    if (field.kind === "group") {
+      for (const [innerKey, innerField] of Object.entries(field.fields)) {
+        if (innerField.kind === "group") {
+          throw new Error(`${label} p.group("${propKey}") cannot nest p.group("${innerKey}"); Hypit parameter trees are strictly two-layer.`);
         }
-        assertNoNestedShared(field.fields, depth + 1);
       }
     }
-  };
-  assertNoNestedShared(schema, 0);
+  }
 
   const allGroups: NleParameterGroup[] = [];
-  const topLevel: { readonly group: NleParameterGroup; readonly label: LocalizedLabel }[] = [];
   const byGroupKey = new Map<string, { readonly group: NleParameterGroup; readonly label: LocalizedLabel }>();
 
   for (const [propKey, field] of Object.entries(schema)) {
     if (field.kind !== "group" || field.shared === undefined) continue;
     const option = field.shared;
-    const id = typeof option === "object" && option.id !== undefined ? option.id : propKey;
     const groupLabel = typeof option === "object" && option.label !== undefined ? option.label : sdkDefaultSharedLabel;
-    const group: NleParameterGroup = { id, keys: [propKey] };
+    const group: NleParameterGroup = { id: propKey };
     byGroupKey.set(propKey, { group, label: groupLabel });
     allGroups.push(group);
-  }
-
-  if (shared !== undefined) {
-    const specs: readonly { readonly id: string; readonly label: LocalizedLabel; readonly keys?: readonly string[] }[] =
-      shared === true
-        ? [{ id: "preset", label: sdkDefaultSharedLabel }]
-        : Array.isArray(shared)
-          ? (shared as readonly SdkNamedSharedGroup<S>[]).map(item => ({
-              id: item.id,
-              label: item.label ?? sdkDefaultSharedLabel,
-              keys: item.keys,
-            }))
-          : [{
-              id: (shared as { readonly id?: string }).id ?? "preset",
-              label: (shared as { readonly label?: LocalizedLabel }).label ?? sdkDefaultSharedLabel,
-              ...((shared as { readonly keys?: readonly string[] }).keys === undefined
-                ? {} : { keys: (shared as { readonly keys: readonly string[] }).keys }),
-            }];
-
-    for (const spec of specs) {
-      let keys: readonly string[];
-      if (spec.keys === undefined) {
-        keys = Object.entries(schema)
-          .filter(([propKey, field]) => field.kind !== "asset" && field.kind !== "picture" && !byGroupKey.has(propKey))
-          .map(([propKey]) => propKey);
-        if (keys.length === 0) {
-          throw new Error(`${label} shared parameter group "${spec.id}" requires at least one non-asset prop.`);
-        }
-      } else {
-        for (const key of spec.keys) {
-          const field = schema[key];
-          if (field === undefined) {
-            throw new Error(`${label} shared parameter group "${spec.id}" references unknown prop "${key}".`);
-          }
-          if (field.kind === "asset" || field.kind === "picture") {
-            throw new Error(`${label} shared parameter group "${spec.id}" cannot include ${field.kind} prop "${key}".`);
-          }
-        }
-        keys = [...spec.keys];
-      }
-      const group: NleParameterGroup = { id: spec.id, keys };
-      topLevel.push({ group, label: spec.label });
-      allGroups.push(group);
-    }
   }
 
   if (allGroups.length > 0) {
     assertNleParameterGroups(allGroups, label);
   }
-  return { parameterGroups: allGroups, topLevel, byGroupKey };
+  return { parameterGroups: allGroups, byGroupKey };
 }
 
 export function projectSchemaForm<S extends SdkSchemaShape>(
@@ -1305,22 +1350,12 @@ export function projectSchemaForm<S extends SdkSchemaShape>(
   resolveLabel: SdkLabelResolver = (label) => resolveLocalizedLabel(label, undefined),
   shared?: ResolvedSdkSharedGroups,
 ): NleInspectorFormDraft | undefined {
-  const resolvedShared = shared ?? resolveSchemaParameterGroups(schema, undefined, "SDK schema");
+  const resolvedShared = shared ?? resolveSchemaParameterGroups(schema, "SDK schema");
   const values = readSchemaValues(schema, raw) as Record<string, unknown>;
   const fields: NleInspectorFieldDraft[] = [];
   const pairs: { readonly label: string; readonly fields: readonly [string, string]; readonly prefixes: readonly [string, string] }[] = [];
   const groups: { readonly id: string; readonly label: string; readonly fields: readonly string[]; readonly collapsed?: true }[] = [];
   const collections: NleInspectorCollectionDraft[] = [];
-
-  for (const entry of resolvedShared.topLevel) {
-    fields.push({
-      id: `_source.${entry.group.id}`,
-      label: resolveLabel(entry.label),
-      control: "managed-parameter",
-      value: "",
-      parameterGroup: entry.group,
-    });
-  }
 
   const visit = (shape: SdkSchemaShape, data: Record<string, unknown>, prefix: readonly string[]) => {
     for (const [key, field] of Object.entries(shape)) {
@@ -1351,7 +1386,7 @@ export function projectSchemaForm<S extends SdkSchemaShape>(
         }
         visit(field.fields, (value ?? {}) as Record<string, unknown>, path);
         const groupFieldIds = fields.slice(before).map(entry => entry.id);
-        if (groupFieldIds.length > 0) {
+        if (field.flat !== true && groupFieldIds.length > 0) {
           groups.push({
             id: fieldId,
             label: resolveLabel(field.label),
@@ -1520,8 +1555,8 @@ export function applySchemaOperation<S extends SdkSchemaShape>(
   const next = structuredClone(readSchemaValues(schema, raw)) as Record<string, unknown>;
   const field = locateField(schema, op.path);
   if (field === undefined) throw new Error(`Unknown SDK parameter path ${op.path.join(".")}.`);
-  if (field.kind === "picture") {
-    throw new Error(`Cannot edit picture input "${op.path.join(".")}" through parameter operations.`);
+  if (field.kind === "picture" || field.kind === "asset") {
+    throw new Error(`Cannot edit ${field.kind} input "${op.path.join(".")}" through parameter operations.`);
   }
 
   switch (op.kind) {
@@ -1588,7 +1623,7 @@ export function applySchemaOperation<S extends SdkSchemaShape>(
     case "list-vec2": {
       if (field.kind !== "list") throw new Error(`List row edit requires list field at ${op.path.join(".")}.`);
       const itemField = field.item[op.field];
-      if (itemField === undefined || itemField.kind === "variant") throw new Error(`Unknown list row field ${op.field}.`);
+      if (itemField === undefined || itemField.kind === "variant" || itemField.kind === "asset") throw new Error(`Unknown list row field ${op.field}.`);
       setAtPath(next, op.path, current => {
         const rows = Array.isArray(current) ? [...(current as Record<string, unknown>[])] : [];
         return rows.map(row => {
@@ -1645,7 +1680,7 @@ export function applySchemaOperation<S extends SdkSchemaShape>(
             ? prev.kind
             : itemField.default;
           const branchField = itemField.options[activeKind]?.fields?.[op.branchField];
-          if (branchField === undefined) throw new Error(`Unknown variant branch field ${op.branchField}.`);
+          if (branchField === undefined || branchField.kind === "asset") throw new Error(`Unknown variant branch field ${op.branchField}.`);
           if (op.kind === "list-variant-set") {
             return { ...row, [op.field]: { ...prev, [op.branchField]: readLeafValue(branchField, op.value) } };
           }
@@ -1682,14 +1717,14 @@ function resolvedAssetSlots(schema: SdkSchemaShape, values: Record<string, unkno
       const value = data[key];
       if (field.kind === "group") {
         visit(field.fields, (value ?? {}) as Record<string, unknown>, path);
-      } else if (field.kind === "asset") {
+      } else if (field.kind === "asset" || field.kind === "font") {
         slots.push(path.join("."));
       } else if (field.kind === "variant") {
         const record = (value ?? {}) as Record<string, unknown>;
         const branch = field.options[String(record.kind)];
         if (branch?.fields !== undefined) {
           for (const [branchKey, branchField] of Object.entries(branch.fields)) {
-            if (branchField.kind === "asset") {
+            if (branchField.kind === "asset" || branchField.kind === "font") {
               slots.push([...path, branchKey].join("."));
             }
           }
@@ -1699,14 +1734,14 @@ function resolvedAssetSlots(schema: SdkSchemaShape, values: Record<string, unkno
         for (const row of rows) {
           const rowId = String(row.id);
           for (const [itemKey, itemField] of Object.entries(field.item)) {
-            if (itemField.kind === "asset") {
+            if (itemField.kind === "asset" || itemField.kind === "font") {
               slots.push(`${path.join(".")}.${rowId}.${itemKey}`);
             } else if (itemField.kind === "variant") {
               const record = (row[itemKey] ?? {}) as Record<string, unknown>;
               const branch = itemField.options[String(record.kind)];
               if (branch?.fields !== undefined) {
                 for (const [branchKey, branchField] of Object.entries(branch.fields)) {
-                  if (branchField.kind === "asset") {
+                  if (branchField.kind === "asset" || branchField.kind === "font") {
                     slots.push(`${path.join(".")}.${rowId}.${itemKey}.${branchKey}`);
                   }
                 }

@@ -496,10 +496,14 @@ export function createGpuReadbackController(deps: {
       } else {
         externalUploadTex.ledger.touch();
       }
-      textureLedger.pinForFrame(externalUploadTex.ledger);
-      uploadTexture(externalUploadTex, source as VideoSourceLike, { opaque: isOpaqueVideoSource(source) });
-      drawQuad(screenTarget, canvasRegion, pixelW, pixelH, externalUploadTex.view, canvasRegion, mat4Identity(), 1, null, 0, "none");
-      flushEncoder();
+      externalUploadTex.ledger.setPinned(true);
+      try {
+        uploadTexture(externalUploadTex, source as VideoSourceLike, { opaque: isOpaqueVideoSource(source) });
+        drawQuad(screenTarget, canvasRegion, pixelW, pixelH, externalUploadTex.view, canvasRegion, mat4Identity(), 1, null, 0, "none");
+        flushEncoder();
+      } finally {
+        externalUploadTex.ledger.setPinned(false);
+      }
     }
     assertAlive("presentExternalSource-commit");
     return true;

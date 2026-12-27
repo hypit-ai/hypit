@@ -1935,15 +1935,23 @@ export function parseSvml(source: string): NleProject {
   const editRate = optionalAttr(root, "edit-rate");
   const records = root.children.filter(child => child.name === "parameter-record").map(value => {
     attributes(value, ["id", "name", "package", "symbol", "group"], ["target"]);
-    assertChildren(value, ["parameters"]);
+    assertChildren(value, ["parameters", "asset-input"]);
     const target = optionalAttr(value, "target");
     if (target !== undefined && target !== "component" && target !== "operator") {
       fail(`<parameter-record> target must be component or operator.`);
     }
-    return { id: attr(value, "id"), name: attr(value, "name"),
+    const id = attr(value, "id");
+    const params = optionalChild(value, "parameters");
+    const assets = readAssetInputs(value, `SVML parameter-record ${id}`);
+    return {
+      id,
+      name: attr(value, "name"),
       ...(target === "operator" ? { target: "operator" as const } : {}),
       component: packageSymbol(value),
-      group: attr(value, "group"), parameters: jsonObject(onlyChild(value, "parameters")) };
+      group: attr(value, "group"),
+      parameters: params === undefined ? {} : jsonObject(params),
+      ...(assets === undefined ? {} : { assets }),
+    };
   });
   return {
     format: nleProjectFormat,
@@ -2589,7 +2597,11 @@ export function printSvml(value: NleProject): string {
     const target = record.target !== undefined && record.target !== "component" ? record.target : undefined;
     result += `  <parameter-record${a("id", record.id)}${a("name", record.name)}${a("target", target)}${a("package", record.component.package)}`
       + `${a("symbol", record.component.symbol)}${a("group", record.group)}>\n`;
-    result += json(record.parameters, 2) + "  </parameter-record>\n";
+    result += json(record.parameters, 2);
+    for (const [name, asset] of Object.entries(record.assets ?? {})) {
+      result += `    <asset-input${a("name", name)}${a("path", asset.path)} />\n`;
+    }
+    result += "  </parameter-record>\n";
   }
   for (const valueComposition of value.compositions) result += composition(valueComposition, 1);
   return `${result}</svml>\n`;

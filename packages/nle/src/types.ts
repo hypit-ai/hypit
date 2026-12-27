@@ -614,9 +614,9 @@ export type NleCompositionItem = NleCompositionPictureItem | NleCompositionAudio
 export type NlePresentItem = NlePicturePresentItem | NleAudioItem;
 export type NleItem = NlePictureItem | NleAudioItem;
 
+/** Second-layer named parameter subtree that can be atomically hosted by a `<parameter-record>`. */
 export type NleParameterGroup = {
   readonly id: string;
-  readonly keys: readonly string[];
 };
 
 export type NleParameterRecord = {
@@ -625,8 +625,12 @@ export type NleParameterRecord = {
   /** Whether this record targets a Component (default) or an Operator (Process/Adjust/Transition). */
   readonly target?: "component" | "operator";
   readonly component: PackageSymbol;
+  /** Named Layer-2 subtree key (e.g. `"style"`, `"grade"`). */
   readonly group: string;
+  /** Subtree value payload merged into `parameters[group]`. */
   readonly parameters: Readonly<Record<string, unknown>>;
+  /** Subtree asset bindings (without `${group}.` prefix), merged into `assets[`${group}.${slot}`]`. */
+  readonly assets?: Readonly<Record<string, NleAssetReference>>;
 };
 
 export type NlePictureTrack = {

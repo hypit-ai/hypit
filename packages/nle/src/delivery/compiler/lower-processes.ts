@@ -517,6 +517,33 @@ export function lowerNamedMediaInputs(input: {
 
 export type PictureEffect = ReturnType<NleRenderResolver["resolvePictureOperator"]>;
 
+export function withDeclaredShaderInputEncodings(
+  shader: import("@hypit/picture-program").PictureShaderProgram,
+  declaredPorts: readonly NlePictureInputPortSpec[] | undefined,
+  boundLocalToPort?: Readonly<Record<string, string>>,
+): import("@hypit/picture-program").PictureShaderProgram {
+  if (declaredPorts === undefined || declaredPorts.length === 0) return shader;
+  const declaredByName = new Map(declaredPorts.map(port => [port.name, port] as const));
+  let merged: Record<string, "color" | "data"> | undefined;
+  const recordPort = (localName: string, portName: string): void => {
+    const spec = declaredByName.get(portName);
+    if (spec?.encoding !== "data") return;
+    if (shader.inputEncodings?.[localName] !== undefined) return;
+    merged ??= { ...(shader.inputEncodings ?? {}) };
+    merged[localName] = "data";
+  };
+  if (boundLocalToPort !== undefined) {
+    for (const [localName, portName] of Object.entries(boundLocalToPort)) {
+      recordPort(localName, portName);
+    }
+  } else {
+    for (const port of declaredPorts) {
+      recordPort(port.name, port.name);
+    }
+  }
+  return merged === undefined ? shader : { ...shader, inputEncodings: merged };
+}
+
 /** Apply one resolved Picture effect whose Control clock follows `controlTime` on its scope. */
 export function pictureEffectNode(
   nodes: Record<string, PictureNode>,
@@ -532,6 +559,7 @@ export function pictureEffectNode(
   loweredPictureInputs: Readonly<Record<string, string>> = {},
   unboundedBlur = false,
   fitBorderToInput = false,
+  declaredPorts?: readonly NlePictureInputPortSpec[],
 ): string {
   const controls = (names: readonly string[] | undefined) => {
     if (names === undefined || names.length === 0) return {};
@@ -702,7 +730,7 @@ export function pictureEffectNode(
     nodes[id] = {
       kind: "shader",
       inputs: { ...extraInputs, ...loweredPictureInputs, signal: input },
-      shader: effect.shader,
+      shader: withDeclaredShaderInputEncodings(effect.shader, declaredPorts),
       controlMappings: controls(mergeAnimatedControlNames(effect.controls, effect.shader.animatedParams)),
     };
   } else if ("canvas" in effect) {
@@ -946,7 +974,7 @@ export function pictureProcessNode(
     targetDomain,
   });
   const effectApplied = pictureEffectNode(
-    nodes, occurrences, input, id, effect, process.controlTime, context, parent, targetDomain, itemClock, loweredPictureInputs, unboundedBlur, fitBorderToInput,
+    nodes, occurrences, input, id, effect, process.controlTime, context, parent, targetDomain, itemClock, loweredPictureInputs, unboundedBlur, fitBorderToInput, declaredPorts,
   );
   if (effectApplied === input) return input;
   onEffectNode?.(effectApplied);

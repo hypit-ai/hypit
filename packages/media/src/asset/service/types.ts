@@ -128,6 +128,8 @@ export type ResolvedProjectAsset = {
   readonly mediaType: string;
   readonly size: number;
   readonly version: string;
+  /** Embedded ResolvedMedia for audiovisual kinds (`video` / `image` / `audio`). */
+  readonly media?: ResolvedMedia;
 };
 
 export type ProjectAssetMutationHooks = {
@@ -184,19 +186,25 @@ export type ProjectAssetCollectionAdapter = {
   ): Promise<boolean>;
 };
 
-export type AdoptPackProjectAssetRequest = {
-  readonly packId: string;
-  /** Clean relative path inside the Pack's `assets/` directory (e.g. `sfx/whoosh.wav`). */
-  readonly relPath: string;
+/**
+ * Neutral local-file adoption request for copying an existing file into `<project>/assets/<...>`.
+ * Keeps `@hypit/media` agnostic of Pack, Shelf, or caller orchestration layers.
+ */
+export type AdoptProjectFileRequest = {
   readonly sourcePath: string;
+  /** Explicit project-relative destination path under `assets/` (e.g. `assets/packs/<packId>/<relPath>`). */
+  readonly targetPath: string;
   readonly mediaType?: string;
   readonly overwrite?: boolean;
+  /** Refresh catalog after commit (default true; pass false in batch callers that invoke `refresh()` once). */
+  readonly refresh?: boolean;
 };
 
-export type AdoptPackProjectAssetResult = {
+export type AdoptProjectFileResult = {
+  readonly kind: ProjectAssetKind;
   readonly reference: ProjectAssetReference;
   readonly reused: boolean;
-  readonly catalog: ProjectAssetCatalog;
+  readonly catalog?: ProjectAssetCatalog;
 };
 
 /**

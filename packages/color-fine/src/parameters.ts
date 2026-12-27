@@ -22,29 +22,30 @@ export const colorFineWheelValues = {
 export type ColorFineWheel = Readonly<Partial<Record<keyof typeof colorFineWheelValues, number>>>;
 
 const wheelAnimatedPaths = [
-  "wheels.amount",
-  "wheels.shadows.a", "wheels.shadows.b", "wheels.shadows.lightness",
-  "wheels.midtones.a", "wheels.midtones.b", "wheels.midtones.lightness",
-  "wheels.highlights.a", "wheels.highlights.b", "wheels.highlights.lightness",
-  "wheels.global.a", "wheels.global.b", "wheels.global.lightness",
+  "grade.wheels.amount",
+  "grade.wheels.shadows.a", "grade.wheels.shadows.b", "grade.wheels.shadows.lightness",
+  "grade.wheels.midtones.a", "grade.wheels.midtones.b", "grade.wheels.midtones.lightness",
+  "grade.wheels.highlights.a", "grade.wheels.highlights.b", "grade.wheels.highlights.lightness",
+  "grade.wheels.global.a", "grade.wheels.global.b", "grade.wheels.global.lightness",
 ] as const;
 
 export const colorFineAnimatedProperties = [
-  "exposure", "contrast", "highlights", "shadows", "whites", "blacks", "rolloff",
-  "temperature", "tint", "saturation", "vibrance",
-  "sharpen", "grain", "fade", "clarity", "vignette",
-  "lut.amount",
+  "grade.exposure", "grade.contrast", "grade.highlights", "grade.shadows", "grade.whites", "grade.blacks", "grade.rolloff",
+  "grade.temperature", "grade.tint", "grade.saturation", "grade.vibrance",
+  "grade.sharpen", "grade.grain", "grade.fade", "grade.clarity", "grade.vignette",
+  "grade.lut.amount",
   ...wheelAnimatedPaths,
 ] as const;
 export const colorFineAnimatablePaths = colorFineAnimatedProperties.map(path => {
-  const bounds = path === "lut.amount" || path === "wheels.amount"
+  const inner = path.slice("grade.".length);
+  const bounds = inner === "lut.amount" || inner === "wheels.amount"
     ? unit
-    : path.startsWith("wheels.")
-      ? colorFineWheelValues[path.split(".")[2] as keyof typeof colorFineWheelValues]
-      : colorFineNumbers[path as ColorFineNumber];
+    : inner.startsWith("wheels.")
+      ? colorFineWheelValues[inner.split(".")[2] as keyof typeof colorFineWheelValues]
+      : colorFineNumbers[inner as ColorFineNumber];
   return {
     path, type: "number" as const, min: bounds.minimum, max: bounds.maximum,
-    ...(path === "lut.amount" ? { requiresAsset: { slot: "lut", kind: "lut" } } : {}),
+    ...(path === "grade.lut.amount" ? { requiresAsset: { slot: "grade.lut", kind: "lut" } } : {}),
   };
 });
 
@@ -78,11 +79,15 @@ export type ColorFineCurvePoint = { readonly id: string; readonly x: number; rea
 export const colorFineCurveMaxPoints = 32;
 export const colorFineCurveMinimumSpacing = 1 / 1024;
 
-export type ColorFineParameters = Readonly<Partial<Record<ColorFineNumber, number>>> & {
+export type ColorFineGrade = Readonly<Partial<Record<ColorFineNumber, number>>> & {
   readonly lut?: { readonly amount: number };
   readonly wheels?: Readonly<Partial<Record<ColorFineWheelName, ColorFineWheel>>> & { readonly amount?: number };
   readonly hsl?: readonly ColorFineHslRange[];
   readonly curves?: Readonly<Partial<Record<ColorFineCurveName, readonly ColorFineCurvePoint[]>>>;
+};
+
+export type ColorFineParameters = {
+  readonly grade?: ColorFineGrade;
 };
 
 type Bounds = { readonly minimum: number; readonly maximum: number };
@@ -90,7 +95,7 @@ const numeric = (bounds: Bounds) => ({ kind: "number" as const, min: bounds.mini
 const numbers = (bounds: Readonly<Record<string, Bounds>>) =>
   Object.fromEntries(Object.entries(bounds).map(([key, range]) => [key, numeric(range)]));
 
-const fields: NleParameterFields = {
+const gradeFields: NleParameterFields = {
   ...numbers(colorFineNumbers),
   lut: { kind: "group", fields: { amount: numeric(unit) } },
   wheels: { kind: "group", fields: {
@@ -111,12 +116,25 @@ const fields: NleParameterFields = {
     item: { x: numeric(unit), y: numeric(curve) },
   }])) },
 };
-export const describeColorFineParameters: DescribeNleParameters = values => ({ fields, values, assetSlots: ["lut"] });
+const fields: NleParameterFields = {
+  grade: { kind: "group", fields: gradeFields },
+};
+export const colorFineDeclaredAssetSlots = [{ slot: "grade.lut", kinds: ["lut"] }] as const;
+export const describeColorFineParameters: DescribeNleParameters = values => ({
+  fields,
+  values,
+  assetSlots: ["grade.lut"],
+  declaredAssetSlots: colorFineDeclaredAssetSlots,
+});
 
 const initialHslColors = ["#F04343", "#F58F34", "#EBC623", "#4ABE52", "#39C6C8", "#428CF1", "#905AE4", "#E044B2"] as const;
 
-export function neutralColorFineParameters(): ColorFineParameters {
+export function neutralColorFineGrade(): ColorFineGrade {
   return { hsl: initialHslColors.map((color, index) => ({ id: `range-${index + 1}`, color, range: "hue", radius: 45 })) };
+}
+
+export function neutralColorFineParameters(): ColorFineParameters {
+  return { grade: neutralColorFineGrade() };
 }
 
 export function neutralColorFineCurve(name: ColorFineCurveName): readonly ColorFineCurvePoint[] {
@@ -162,7 +180,7 @@ function assertCurve(value: unknown, name: ColorFineCurveName, label: string): v
   if (definition.kind === "hue" && points[0]!.y !== points.at(-1)!.y) fail(`${label} must join continuously at the hue boundary.`);
 }
 
-export function assertColorFineParameters(value: unknown, label = "Color Fine"): asserts value is ColorFineParameters {
+export function assertColorFineGrade(value: unknown, label = "Color Fine.grade"): asserts value is ColorFineGrade {
   const numbers = Object.keys(colorFineNumbers);
   record(value, [...numbers, "lut", "wheels", "hsl", "curves"], label);
   for (const field of numbers) {
@@ -211,6 +229,11 @@ export function assertColorFineParameters(value: unknown, label = "Color Fine"):
   }
 }
 
+export function assertColorFineParameters(value: unknown, label = "Color Fine"): asserts value is ColorFineParameters {
+  record(value, ["grade"], label);
+  if (value.grade !== undefined) assertColorFineGrade(value.grade, `${label}.grade`);
+}
+
 export function assertColorFineAnimations(
   animations: NleAnimationMap | undefined,
   hasLut: boolean,
@@ -224,7 +247,7 @@ export function assertColorFineAnimations(
       fail(`${label} cannot animate unknown parameter "${property}".`);
     }
     if (declaration.requiresAsset && !hasLut) {
-      fail(`${label} animation "lut.amount" requires a LUT.`);
+      fail(`${label} animation "grade.lut.amount" requires a LUT.`);
     }
     assertNleAnimatedTrack(track, `${label} animation "${property}"`, {
       expectedType: "number",

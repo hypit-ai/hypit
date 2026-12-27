@@ -20,6 +20,14 @@ export type WebCodecsVideoSample = {
   readonly durationUs: number;
   readonly isKey: boolean;
   readonly keyIndex: number;
+  /** True on an open-GOP recovery-point sync sample followed by RASL leading pictures (`pts < key.pts`). */
+  readonly openGopKey?: boolean;
+  /** Preceding sync sample decode index for an open-GOP keyframe (used when pre-roll from prior GOP is required). */
+  readonly prevKeyIndex?: number;
+  /** True on an open-GOP RASL leading picture presenting before its anchor sync sample. */
+  readonly isRasl?: boolean;
+  /** Decode index of the open-GOP sync sample immediately preceding this RASL picture. */
+  readonly openGopAnchorIndex?: number;
   /** Zero-based `stsd` sample description entry index (0 for single-stsd or fMP4 tracks). */
   readonly stsdIndex: number;
 };
@@ -133,7 +141,8 @@ function parseVp9CodecString(desc: Uint8Array): string | null {
   const profile = desc[4]!;
   const level = desc[5]!;
   const bitDepth = (desc[6]! >> 4) & 0x0f;
-  return `vp09.${String(profile).padStart(2, "0")}.${String(level).padStart(2, "0")}.${String(bitDepth).padStart(2, "0")}`;
+  const chromaSubsampling = (desc[6]! >> 1) & 0x07;
+  return `vp09.${String(profile).padStart(2, "0")}.${String(level).padStart(2, "0")}.${String(bitDepth).padStart(2, "0")}.${String(chromaSubsampling).padStart(2, "0")}`;
 }
 
 function parseAv1CodecString(desc: Uint8Array): string | null {
@@ -146,6 +155,29 @@ function parseAv1CodecString(desc: Uint8Array): string | null {
   const bitDepth = highBitDepth ? (twelveBit ? 12 : 10) : 8;
   const tier = seqTier0 ? "H" : "M";
   return `av01.${seqProfile}.${String(seqLevelIdx0).padStart(2, "0")}${tier}.${String(bitDepth).padStart(2, "0")}`;
+}
+
+function annotateOpenGopSamples(samples: WebCodecsVideoSample[]): void {
+  let prevKeyIdx = 0;
+  let curKeyIdx = -1;
+  let curKeyPts = 0n;
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i]!;
+    if (s.isKey) {
+      if (curKeyIdx >= 0) prevKeyIdx = curKeyIdx;
+      curKeyIdx = i;
+      curKeyPts = s.ptsTicks;
+    } else if (curKeyIdx > 0 && s.ptsTicks < curKeyPts) {
+      // Open-GOP RASL leading picture presenting before its anchor sync sample:
+      // depends on references from the preceding GOP, so direct seeks to this sample must
+      // start at `prevKeyIdx`, while mid-stream starts at `curKeyIdx` must skip feeding it.
+      const anchor = samples[curKeyIdx]!;
+      if (!anchor.openGopKey) {
+        samples[curKeyIdx] = { ...anchor, openGopKey: true, prevKeyIndex: prevKeyIdx };
+      }
+      samples[i] = { ...s, keyIndex: prevKeyIdx, isRasl: true, openGopAnchorIndex: curKeyIdx };
+    }
+  }
 }
 
 async function loadMoovBox(url: string, signal?: AbortSignal): Promise<{
@@ -212,6 +244,7 @@ async function loadMoovBox(url: string, signal?: AbortSignal): Promise<{
 }
 
 type TrexDefaults = {
+  readonly defaultSampleDescriptionIndex: number;
   readonly defaultDuration: number;
   readonly defaultSize: number;
   readonly defaultFlags: number;
@@ -224,6 +257,7 @@ type RawFragmentSample = {
   readonly rawPts: bigint;
   readonly dur: bigint;
   readonly isKey: boolean;
+  readonly stsdIndex: number;
 };
 
 async function scanFragmentedMoofSamples(input: {
@@ -232,18 +266,26 @@ async function scanFragmentedMoofSamples(input: {
   readonly fullBuffer: Uint8Array | null;
   readonly initialBytes: Uint8Array;
   readonly videoTrackId: number;
+  readonly timescale: number;
+  readonly stsdCount: number;
   readonly trex: TrexDefaults | undefined;
   readonly signal?: AbortSignal;
 }): Promise<RawFragmentSample[]> {
   const rawSamples: RawFragmentSample[] = [];
   let dtsCursor = 0n;
+  let lastKnownDuration = Math.max(1, Math.round(input.timescale / 30));
 
   const parseMoof = (moofOffset: number, moofBytes: Uint8Array): void => {
     const view = new DataView(moofBytes.buffer, moofBytes.byteOffset, moofBytes.byteLength);
+    let prevTrafEndOffset = moofOffset;
+    let seenAnyTraf = false;
     iterBoxes(view, 0, moofBytes.byteLength, (type, a, b) => {
       if (type !== "traf") return;
       let trackId = 0;
+      let hasBaseDataOffset = false;
+      let defaultBaseIsMoof = false;
       let baseDataOffset = moofOffset;
+      let sampleDescIdx = input.trex?.defaultSampleDescriptionIndex ?? 1;
       let defaultDuration = input.trex?.defaultDuration ?? 0;
       let defaultSize = input.trex?.defaultSize ?? 0;
       let defaultFlags = input.trex?.defaultFlags ?? 0;
@@ -255,12 +297,17 @@ async function scanFragmentedMoofSamples(input: {
         if (tt === "tfhd" && ta + 8 <= tb) {
           const flags = (view.getUint8(ta + 1) << 16) | (view.getUint8(ta + 2) << 8) | view.getUint8(ta + 3);
           trackId = view.getUint32(ta + 4);
+          defaultBaseIsMoof = (flags & 0x020000) !== 0;
           let cur = ta + 8;
           if ((flags & 0x000001) !== 0 && cur + 8 <= tb) {
             baseDataOffset = readUint64(view, cur);
+            hasBaseDataOffset = true;
             cur += 8;
           }
-          if ((flags & 0x000002) !== 0 && cur + 4 <= tb) cur += 4;
+          if ((flags & 0x000002) !== 0 && cur + 4 <= tb) {
+            sampleDescIdx = view.getUint32(cur);
+            cur += 4;
+          }
           if ((flags & 0x000008) !== 0 && cur + 4 <= tb) {
             defaultDuration = view.getUint32(cur);
             cur += 4;
@@ -287,9 +334,15 @@ async function scanFragmentedMoofSamples(input: {
         }
       });
 
-      if (trackId !== input.videoTrackId || truns.length === 0) return;
-      if (hasTfdt) dtsCursor = tfdtTime;
+      if (!hasBaseDataOffset) {
+        baseDataOffset = (!seenAnyTraf || defaultBaseIsMoof) ? moofOffset : prevTrafEndOffset;
+      }
+      seenAnyTraf = true;
       let nextSampleOffset = baseDataOffset;
+      const isTargetTrack = trackId === input.videoTrackId;
+      if (isTargetTrack && hasTfdt) dtsCursor = tfdtTime;
+      const rawStsdIndex = sampleDescIdx - 1;
+      const stsdIndex = rawStsdIndex >= 0 && rawStsdIndex < input.stsdCount ? rawStsdIndex : 0;
 
       for (const trun of truns) {
         const ta = trun.start;
@@ -315,28 +368,36 @@ async function scanFragmentedMoofSamples(input: {
           const sFlags = hasSampleFlags && cur + 4 <= tb
             ? (cur += 4, view.getUint32(cur - 4))
             : (i === 0 && firstSampleFlags !== null ? firstSampleFlags : defaultFlags);
-          const cto = hasCto && cur + 4 <= tb
+          const rawCto = hasCto && cur + 4 <= tb
             ? (cur += 4, ver === 1 ? view.getInt32(cur - 4) : view.getUint32(cur - 4))
             : 0;
-          const nonSync = (sFlags >>> 16) & 1;
-          const dependsOn = (sFlags >>> 24) & 3;
-          const isKey = rawSamples.length === 0 || (nonSync === 0 && dependsOn !== 1);
-          const durTicks = BigInt(dur > 0 ? dur : 3000);
-          if (size > 0 && sampleOffset >= 0 && sampleOffset + size <= input.fileSize) {
-            rawSamples.push({
-              offset: sampleOffset,
-              size,
-              rawDts: dtsCursor,
-              rawPts: dtsCursor + BigInt(cto),
-              dur: durTicks,
-              isKey,
-            });
+          const cto = ver === 0 && rawCto >= 0x80000000 ? rawCto - 0x100000000 : rawCto;
+          if (isTargetTrack) {
+            const hasExplicitFlags = hasSampleFlags || (i === 0 && firstSampleFlags !== null) || defaultFlags !== 0;
+            const nonSync = (sFlags >>> 16) & 1;
+            const dependsOn = (sFlags >>> 24) & 3;
+            const isKey = rawSamples.length === 0
+              || (hasExplicitFlags ? (nonSync === 0 && dependsOn !== 1) : i === 0);
+            if (dur > 0) lastKnownDuration = dur;
+            const durTicks = BigInt(dur > 0 ? dur : lastKnownDuration);
+            if (size > 0 && sampleOffset >= 0 && sampleOffset + size <= input.fileSize) {
+              rawSamples.push({
+                offset: sampleOffset,
+                size,
+                rawDts: dtsCursor,
+                rawPts: dtsCursor + BigInt(cto),
+                dur: durTicks,
+                isKey,
+                stsdIndex,
+              });
+            }
+            dtsCursor += durTicks;
           }
-          dtsCursor += durTicks;
           sampleOffset += size;
         }
         nextSampleOffset = sampleOffset;
       }
+      prevTrafEndOffset = nextSampleOffset;
     });
   };
 
@@ -427,6 +488,7 @@ export async function parseIsobmffVideoTrack(
         if (mt === "trex" && ma + 24 <= mb) {
           const trackId = view.getUint32(ma + 4);
           trexByTrackId.set(trackId, {
+            defaultSampleDescriptionIndex: view.getUint32(ma + 8),
             defaultDuration: view.getUint32(ma + 12),
             defaultSize: view.getUint32(ma + 16),
             defaultFlags: view.getUint32(ma + 20),
@@ -447,14 +509,18 @@ export async function parseIsobmffVideoTrack(
     readonly durationUs: number;
   };
 
-  type FragmentedTrackHeader = {
-    readonly trackId: number;
-    readonly timescale: number;
+  type ParsedStsdEntry = {
     readonly codec: string;
     readonly description: Uint8Array | null;
     readonly codedWidth: number;
     readonly codedHeight: number;
     readonly colorSpace: VideoColorSpaceInit | null;
+  };
+
+  type FragmentedTrackHeader = {
+    readonly trackId: number;
+    readonly timescale: number;
+    readonly stsdEntries: readonly ParsedStsdEntry[];
     readonly elstMediaTime: bigint | null;
   };
 
@@ -509,13 +575,6 @@ export async function parseIsobmffVideoTrack(
     let trackId = 0;
     let timescale = 90_000;
     let isVideo = false;
-    type ParsedStsdEntry = {
-      readonly codec: string;
-      readonly description: Uint8Array | null;
-      readonly codedWidth: number;
-      readonly codedHeight: number;
-      readonly colorSpace: VideoColorSpaceInit | null;
-    };
     const stsdEntries: ParsedStsdEntry[] = [];
     let elstMediaTime: bigint | null = null;
 
@@ -625,9 +684,12 @@ export async function parseIsobmffVideoTrack(
           const n = view.getUint32(a + 4);
           for (let i = 0; i < n && a + 8 + (i + 1) * 8 <= b; i++) {
             const count = view.getUint32(a + 8 + i * 8);
-            const offset = cttsVersion === 1
+            const rawOffset = cttsVersion === 1
               ? view.getInt32(a + 12 + i * 8)
               : view.getUint32(a + 12 + i * 8);
+            const offset = cttsVersion === 0 && rawOffset >= 0x80000000
+              ? rawOffset - 0x100000000
+              : rawOffset;
             ctts.push({ count, offset });
           }
         } else if (type === "stsz" && a + 12 <= b) {
@@ -712,18 +774,13 @@ export async function parseIsobmffVideoTrack(
       }
     });
     if (!isVideo || stsdEntries.length === 0) return;
-    const firstStsd = stsdEntries[0]!;
 
     if (sampleCount <= 0 || chunkOffsets.length === 0) {
       if (trackId > 0) {
         const hdr: FragmentedTrackHeader = {
           trackId,
           timescale,
-          codec: firstStsd.codec,
-          description: firstStsd.description,
-          codedWidth: firstStsd.codedWidth,
-          codedHeight: firstStsd.codedHeight,
-          colorSpace: firstStsd.colorSpace,
+          stsdEntries,
           elstMediaTime,
         };
         if (firstFragmentedHeader === null) firstFragmentedHeader = hdr;
@@ -760,7 +817,9 @@ export async function parseIsobmffVideoTrack(
     }
 
     const safeTimescale = BigInt(Math.max(1, timescale));
-    const basePtsTicks = elstMediaTime !== null ? elstMediaTime : (minRawPts ?? 0n);
+    const basePtsTicks = elstMediaTime !== null && minRawPts !== null
+      ? (elstMediaTime > minRawPts ? elstMediaTime : minRawPts)
+      : (elstMediaTime ?? minRawPts ?? 0n);
 
     const samples: WebCodecsVideoSample[] = [];
     let sampleIdx = 0;
@@ -809,6 +868,7 @@ export async function parseIsobmffVideoTrack(
     }
 
     if (samples.length === 0) return;
+    if (hasBFrames) annotateOpenGopSamples(samples);
     let presentOrder = samples.map((_, idx) => idx);
     if (hasBFrames) {
       presentOrder.sort((a, b) => {
@@ -865,6 +925,8 @@ export async function parseIsobmffVideoTrack(
       fullBuffer: loaded.fullBuffer,
       initialBytes: loaded.initialBytes,
       videoTrackId: hdr.trackId,
+      timescale: Math.max(1, hdr.timescale),
+      stsdCount: hdr.stsdEntries.length,
       trex: trexByTrackId.get(hdr.trackId),
       ...(signal === undefined ? {} : { signal }),
     });
@@ -874,7 +936,9 @@ export async function parseIsobmffVideoTrack(
         if (minRawPts === null || s.rawPts < minRawPts) minRawPts = s.rawPts;
       }
       const safeTimescale = BigInt(Math.max(1, hdr.timescale));
-      const basePtsTicks = hdr.elstMediaTime !== null ? hdr.elstMediaTime : (minRawPts ?? 0n);
+      const basePtsTicks = hdr.elstMediaTime !== null && minRawPts !== null
+        ? (hdr.elstMediaTime > minRawPts ? hdr.elstMediaTime : minRawPts)
+        : (hdr.elstMediaTime ?? minRawPts ?? 0n);
 
       const samples: WebCodecsVideoSample[] = [];
       let currentKeyIdx = 0;
@@ -902,9 +966,10 @@ export async function parseIsobmffVideoTrack(
           durationUs,
           isKey: s.isKey,
           keyIndex: currentKeyIdx,
-          stsdIndex: 0,
+          stsdIndex: s.stsdIndex,
         });
       }
+      if (hasBFrames) annotateOpenGopSamples(samples);
       let presentOrder = samples.map((_, idx) => idx);
       if (hasBFrames) {
         presentOrder.sort((a, b) => {
@@ -921,15 +986,16 @@ export async function parseIsobmffVideoTrack(
       const firstPts = samples[presentOrder[0]!]!.ptsUs;
       const lastSample = samples[presentOrder[presentOrder.length - 1]!]!;
       const durationUs = Math.max(1, (lastSample.ptsUs - firstPts) + lastSample.durationUs);
-      const baseConfig: VideoDecoderConfig = {
-        codec: hdr.codec,
-        ...(hdr.description !== null ? { description: hdr.description } : {}),
-        ...(hdr.codedWidth > 0 ? { codedWidth: hdr.codedWidth } : {}),
-        ...(hdr.codedHeight > 0 ? { codedHeight: hdr.codedHeight } : {}),
-        ...(hdr.colorSpace !== null ? { colorSpace: hdr.colorSpace } : {}),
+      const stsdConfigs: VideoDecoderConfig[] = hdr.stsdEntries.map(entry => ({
+        codec: entry.codec,
+        ...(entry.description !== null ? { description: entry.description } : {}),
+        ...(entry.codedWidth > 0 ? { codedWidth: entry.codedWidth } : {}),
+        ...(entry.codedHeight > 0 ? { codedHeight: entry.codedHeight } : {}),
+        ...(entry.colorSpace !== null ? { colorSpace: entry.colorSpace } : {}),
         optimizeForLatency: !hasBFrames,
-      };
-      candidate = { timescale: safeTimescale, config: baseConfig, stsdConfigs: [baseConfig], samples, presentOrder, hasBFrames, reorderDepth, durationUs };
+      }));
+      const baseConfig = stsdConfigs[0]!;
+      candidate = { timescale: safeTimescale, config: baseConfig, stsdConfigs, samples, presentOrder, hasBFrames, reorderDepth, durationUs };
     }
   }
 

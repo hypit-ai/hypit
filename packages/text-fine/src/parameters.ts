@@ -286,16 +286,20 @@ function assertPlacement(value: unknown): asserts value is TextFinePlacement {
 export function assertTextFineParameters(value: unknown): asserts value is TextFineParameters {
   const label = "NLE Fine Text parameters";
   record(value, label);
-  exactFields(value, ["children", "paints", "placement", "typography",
-    ...(value.backdrop === undefined ? [] : ["backdrop"]),
-    ...(value.decoration === undefined ? [] : ["decoration"]),
+  exactFields(value, ["children", "placement", "style",
     ...(value.motionRate === undefined ? [] : ["motionRate"]),
     ...(value.sequences === undefined ? [] : ["sequences"])], label);
+  const styleLabel = `${label}.style`;
+  record(value.style, styleLabel);
+  const style = value.style;
+  exactFields(style, ["paints", "typography",
+    ...(style.backdrop === undefined ? [] : ["backdrop"]),
+    ...(style.decoration === undefined ? [] : ["decoration"])], styleLabel);
   if (!Array.isArray(value.children) || value.children.length === 0) throw new Error(`${label}.children is empty.`);
-  if (!Array.isArray(value.paints)) throw new Error(`${label}.paints must be an array.`);
-  if (value.backdrop !== undefined) {
-    const backdrop = value.backdrop;
-    const boxLabel = `${label}.backdrop`;
+  if (!Array.isArray(style.paints)) throw new Error(`${styleLabel}.paints must be an array.`);
+  if (style.backdrop !== undefined) {
+    const backdrop = style.backdrop;
+    const boxLabel = `${styleLabel}.backdrop`;
     record(backdrop, boxLabel);
     exactFields(backdrop, ["background", "paddingX", "paddingY", "borderRadius"], boxLabel);
     if (typeof backdrop.background !== "string" || !/^#[\da-f]{6}(?:[\da-f]{2})?$/iu.test(backdrop.background)) {
@@ -308,16 +312,16 @@ export function assertTextFineParameters(value: unknown): asserts value is TextF
       }
     }
   }
-  if (value.decoration !== undefined) {
-    const decoration = value.decoration;
-    const decorationLabel = `${label}.decoration`;
+  if (style.decoration !== undefined) {
+    const decoration = style.decoration;
+    const decorationLabel = `${styleLabel}.decoration`;
     record(decoration, decorationLabel);
     exactFields(decoration, ["line", "color", "thicknessPx",
       ...(decoration.offsetPx === undefined ? [] : ["offsetPx"]), ...(decoration.style === undefined ? [] : ["style"])], decorationLabel);
     if (!textDecorationLines.includes(decoration.line as TextDecoration["line"])) {
       throw new Error(`${decorationLabel}.line is invalid.`);
     }
-    if (decoration.style !== undefined && !["solid", "double", "dotted", "dashed", "wavy"].some(style => decoration.style === style)) {
+    if (decoration.style !== undefined && !["solid", "double", "dotted", "dashed", "wavy"].some(candidate => decoration.style === candidate)) {
       throw new Error(`${decorationLabel}.style is invalid.`);
     }
   }
@@ -335,9 +339,9 @@ export function assertTextFineParameters(value: unknown): asserts value is TextF
   }
   assertTextDocument({
     id: "text-fine-validation",
-    typography: value.typography as TextFineParameters["typography"],
-    paints: value.paints as TextFineParameters["paints"],
-    ...(value.decoration === undefined ? {} : { decoration: value.decoration as NonNullable<TextFineParameters["decoration"]> }),
+    typography: style.typography as TextFineParameters["style"]["typography"],
+    paints: style.paints as TextFineParameters["style"]["paints"],
+    ...(style.decoration === undefined ? {} : { decoration: style.decoration as NonNullable<TextFineParameters["style"]["decoration"]> }),
     children: value.children as TextFineParameters["children"],
   });
 }

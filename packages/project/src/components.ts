@@ -36,6 +36,8 @@ export type AdoptPackComponentRequest = {
   readonly sharedDir?: string;
   /** Overwrite an existing adopted copy in `<project>/components/packs/<packId>/<slug>`. */
   readonly overwrite?: boolean;
+  /** Refresh component environment immediately after copy (default true; pass false inside batch callers). */
+  readonly refresh?: boolean;
 };
 
 export type AdoptPackComponentResult = {

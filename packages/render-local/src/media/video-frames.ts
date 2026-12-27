@@ -168,6 +168,9 @@ export type LocalH264PassthroughProbe = {
   };
   readonly profileKey: string;
   readonly timeBaseKey: string;
+  readonly hasBFrames: boolean;
+  readonly nbStreams: number;
+  readonly lastDuration?: bigint;
 };
 
 function isUnknownFfprobeColorTag(value: string): boolean {
@@ -201,11 +204,15 @@ export async function probeLocalH264PassthroughStream(input: {
     let colorTransfer = "";
     let colorSpace = "";
     let colorRange = "";
-    const packets: { readonly pts: bigint; readonly key: boolean; openGop: boolean }[] = [];
+    let fieldOrder = "";
+    let nbStreams = 0;
+    let hasBFrames = false;
+    const packets: { readonly pts: bigint; readonly dts: bigint | undefined; readonly duration: bigint | undefined; readonly key: boolean; openGop: boolean }[] = [];
     let needsSort = false;
     let invalidPacket = false;
     let lastKeyIndex = -1;
     let lastKeyPts: bigint | undefined;
+    let maxPtsSeen: bigint | undefined;
 
     await runMediaProcessLines({
       executable: input.ffprobePath ?? "ffprobe",
@@ -213,7 +220,7 @@ export async function probeLocalH264PassthroughStream(input: {
         "-v", "error",
         "-select_streams", String(input.streamIndex),
         "-show_data_hash", "sha256",
-        "-show_entries", "stream=index,codec_name,profile,level,pix_fmt,width,height,time_base,avg_frame_rate,start_pts,start_time,extradata_hash,color_primaries,color_transfer,color_space,color_range:packet=pts,dts,flags",
+        "-show_entries", "format=nb_streams:stream=index,codec_name,profile,level,pix_fmt,width,height,field_order,time_base,avg_frame_rate,start_pts,start_time,extradata_hash,color_primaries,color_transfer,color_space,color_range:packet=pts,dts,duration,flags",
         "-of", "compact=print_section=1:nokey=0",
         input.address,
       ],
@@ -224,6 +231,8 @@ export async function probeLocalH264PassthroughStream(input: {
         if (invalidPacket || line.length === 0) return;
         if (line.startsWith("packet|")) {
           let ptsStr: string | undefined;
+          let dtsStr: string | undefined;
+          let durStr: string | undefined;
           let flagsStr = "";
           for (const field of line.split("|").slice(1)) {
             const eq = field.indexOf("=");
@@ -231,6 +240,8 @@ export async function probeLocalH264PassthroughStream(input: {
             const k = field.slice(0, eq);
             const v = field.slice(eq + 1);
             if (k === "pts") ptsStr = v;
+            else if (k === "dts") dtsStr = v;
+            else if (k === "duration") durStr = v;
             else if (k === "flags") flagsStr = v;
           }
           if (ptsStr === undefined || !/^-?\d+$/u.test(ptsStr)) {
@@ -238,10 +249,23 @@ export async function probeLocalH264PassthroughStream(input: {
             return;
           }
           const pts = BigInt(ptsStr);
+          const dts = dtsStr !== undefined && /^-?\d+$/u.test(dtsStr) ? BigInt(dtsStr) : undefined;
+          if (dts !== undefined && dts !== pts) {
+            hasBFrames = true;
+          }
+          const duration = durStr !== undefined && /^[1-9]\d*$/u.test(durStr) ? BigInt(durStr) : undefined;
           const isKey = flagsStr.includes("K");
           const prev = packets.at(-1);
-          if (prev !== undefined && pts < prev.pts) needsSort = true;
+          if (prev !== undefined && pts < prev.pts) {
+            needsSort = true;
+            hasBFrames = true;
+          }
+          let openGop = false;
           if (isKey) {
+            if (maxPtsSeen !== undefined && pts <= maxPtsSeen) {
+              // Prior GOP emitted a picture presenting at or after this keyframe -> non-closed GOP boundary.
+              openGop = true;
+            }
             lastKeyIndex = packets.length;
             lastKeyPts = pts;
           } else if (lastKeyPts !== undefined && pts < lastKeyPts && lastKeyIndex >= 0) {
@@ -249,7 +273,18 @@ export async function probeLocalH264PassthroughStream(input: {
             // stream-copying from this keyframe would drop preceding reference pictures.
             packets[lastKeyIndex]!.openGop = true;
           }
-          packets.push({ pts, key: isKey, openGop: false });
+          if (maxPtsSeen === undefined || pts > maxPtsSeen) maxPtsSeen = pts;
+          packets.push({ pts, dts, duration, key: isKey, openGop });
+          return;
+        }
+        if (line.startsWith("format|")) {
+          for (const field of line.split("|").slice(1)) {
+            const eq = field.indexOf("=");
+            if (eq > 0 && field.slice(0, eq) === "nb_streams") {
+              const parsed = Number(field.slice(eq + 1));
+              if (Number.isSafeInteger(parsed) && parsed > 0) nbStreams = parsed;
+            }
+          }
           return;
         }
         if (line.startsWith("stream|")) {
@@ -265,6 +300,7 @@ export async function probeLocalH264PassthroughStream(input: {
           pixFmt = fields.get("pix_fmt") ?? "";
           width = Number(fields.get("width") ?? 0);
           height = Number(fields.get("height") ?? 0);
+          fieldOrder = (fields.get("field_order") ?? "").toLowerCase();
           const startPtsStr = fields.get("start_pts");
           if (startPtsStr !== undefined && /^-?\d+$/u.test(startPtsStr)) startPts = BigInt(startPtsStr);
           startTime = Number(fields.get("start_time") ?? 0);
@@ -304,11 +340,29 @@ export async function probeLocalH264PassthroughStream(input: {
     if ((startPts !== undefined && startPts !== 0n) || !Number.isFinite(startTime) || Math.abs(startTime) > 1e-6) {
       return undefined;
     }
+    if (fieldOrder.length > 0 && fieldOrder !== "unknown" && fieldOrder !== "progressive") {
+      return undefined;
+    }
     // Reject bitstreams whose actual container colorimetry contradicts SDR BT.709 limited delivery.
     if (!isUnknownFfprobeColorTag(colorPrimaries) && colorPrimaries !== "bt709") return undefined;
     if (!isUnknownFfprobeColorTag(colorTransfer) && colorTransfer !== "bt709" && colorTransfer !== "iec61966-2-1") return undefined;
     if (!isUnknownFfprobeColorTag(colorSpace) && colorSpace !== "bt709") return undefined;
     if (!isUnknownFfprobeColorTag(colorRange) && colorRange !== "tv") return undefined;
+
+    // Reject seek ambiguity where a following keyframe's DTS precedes or collides with this keyframe's PTS + 1ms nudge.
+    const nudgeMarginTicks = (timeBase.denominator + (timeBase.numerator * 1000n) - 1n) / (timeBase.numerator * 1000n);
+    let prevKeyIdxInDecode = -1;
+    for (let i = 0; i < packets.length; i += 1) {
+      const pkt = packets[i]!;
+      if (!pkt.key) continue;
+      if (prevKeyIdxInDecode >= 0) {
+        const prevKey = packets[prevKeyIdxInDecode]!;
+        if (pkt.dts !== undefined && pkt.dts <= prevKey.pts + nudgeMarginTicks) {
+          prevKey.openGop = true;
+        }
+      }
+      prevKeyIdxInDecode = i;
+    }
 
     if (needsSort) {
       packets.sort((a, b) => (a.pts < b.pts ? -1 : a.pts > b.pts ? 1 : 0));
@@ -322,6 +376,7 @@ export async function probeLocalH264PassthroughStream(input: {
       timestamps.push(pkt.pts);
     }
     if (keyframes.length === 0) return undefined;
+    const lastDuration = packets.at(-1)?.duration;
 
     return {
       index: {
@@ -335,6 +390,9 @@ export async function probeLocalH264PassthroughStream(input: {
       },
       profileKey: `${codec}:${profile}:${level}:${pixFmt}:${width}x${height}:${extradataHash}:${colorPrimaries || "unknown"}:${colorTransfer || "unknown"}:${colorSpace || "unknown"}:${colorRange || "unknown"}`,
       timeBaseKey,
+      hasBFrames,
+      nbStreams,
+      ...(lastDuration === undefined ? {} : { lastDuration }),
     };
   } catch (error) {
     if (input.signal?.aborted) throw error;

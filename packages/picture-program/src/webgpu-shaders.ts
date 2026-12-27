@@ -533,10 +533,11 @@ struct ImageNorm16Uniforms {
   let dims = vec2<f32>(textureDimensions(u_tex, 0));
   let coord = clamp(vec2<i32>(floor(in.uv * dims)), vec2<i32>(0), vec2<i32>(max(dims - vec2<f32>(1.0), vec2<f32>(0.0))));
   let px = vec4<f32>(textureLoad(u_tex, coord, 0)) / 65535.0;
+  let isPremul = u.extra.z > 0.5;
   return finishVideoNormCore(
     px,
-    false,
-    true,
+    isPremul,
+    !isPremul,
     u.colMat0, u.colMat1, u.colMat2, u.colOffset,
     u.cstMat0, u.cstMat1, u.cstMat2,
     u.flags, u.extra,
@@ -565,12 +566,30 @@ struct PackUniforms {
     return vec4<f32>(rgb, 1.0);
   }
   let a = clamp(comp.a, 0.0, 1.0);
-  let rawStraight = select(vec3<f32>(0.0), comp.rgb / max(a, 1e-6), a > 1e-6);
-  let straight = finishDisplayOutput(rawStraight, encodeSrgb, displayTransform, in.pos.xy, ditherStep);
-  if (alphaMode == 2) {
-    return vec4<f32>(straight * a, a);
+  let posRgb = max(comp.rgb, vec3<f32>(0.0));
+  let peak = max(posRgb.r, max(posRgb.g, posRgb.b));
+  if (peak <= a + 1e-6) {
+    let rawStraight = select(vec3<f32>(0.0), posRgb / max(a, 1e-6), a > 1e-6);
+    let straight = finishDisplayOutput(rawStraight, encodeSrgb, displayTransform, in.pos.xy, ditherStep);
+    if (alphaMode == 2) {
+      return vec4<f32>(straight * a, a);
+    }
+    return vec4<f32>(straight, a);
   }
-  return vec4<f32>(straight, a);
+  let covSrgb = select(
+    vec3<f32>(0.0),
+    finishDisplayOutput(min(posRgb, vec3<f32>(a)) / max(a, 1e-6), encodeSrgb, displayTransform, in.pos.xy, ditherStep) * a,
+    a > 1e-6,
+  );
+  let totalSrgb = finishDisplayOutput(posRgb, encodeSrgb, displayTransform, in.pos.xy, ditherStep);
+  let glowT = clamp((peak - a) / max(peak, 1e-6), 0.0, 1.0);
+  let premulOut = covSrgb + max(totalSrgb - covSrgb, vec3<f32>(0.0)) * glowT;
+  let outA = clamp(max(a, max(premulOut.r, max(premulOut.g, premulOut.b))), 0.0, 1.0);
+  if (alphaMode == 2) {
+    return vec4<f32>(min(premulOut, vec3<f32>(outA)), outA);
+  }
+  let straightOut = select(vec3<f32>(0.0), clamp(premulOut / max(outA, 1e-6), vec3<f32>(0.0), vec3<f32>(1.0)), outA > 1e-6);
+  return vec4<f32>(straightOut, outA);
 }
 `;
 
@@ -607,9 +626,25 @@ fn cs_pack_buffer(@builtin(global_invocation_id) gid: vec3<u32>) {
     outRgba = vec4<f32>(rgb, 1.0);
   } else {
     let a = clamp(comp.a, 0.0, 1.0);
-    let rawStraight = select(vec3<f32>(0.0), comp.rgb / max(a, 1e-6), a > 1e-6);
-    let straight = finishDisplayOutput(rawStraight, encodeSrgb, displayTransform, pos, ditherStep);
-    outRgba = select(vec4<f32>(straight, a), vec4<f32>(straight * a, a), alphaMode == 2);
+    let posRgb = max(comp.rgb, vec3<f32>(0.0));
+    let peak = max(posRgb.r, max(posRgb.g, posRgb.b));
+    if (peak <= a + 1e-6) {
+      let rawStraight = select(vec3<f32>(0.0), posRgb / max(a, 1e-6), a > 1e-6);
+      let straight = finishDisplayOutput(rawStraight, encodeSrgb, displayTransform, pos, ditherStep);
+      outRgba = select(vec4<f32>(straight, a), vec4<f32>(straight * a, a), alphaMode == 2);
+    } else {
+      let covSrgb = select(
+        vec3<f32>(0.0),
+        finishDisplayOutput(min(posRgb, vec3<f32>(a)) / max(a, 1e-6), encodeSrgb, displayTransform, pos, ditherStep) * a,
+        a > 1e-6,
+      );
+      let totalSrgb = finishDisplayOutput(posRgb, encodeSrgb, displayTransform, pos, ditherStep);
+      let glowT = clamp((peak - a) / max(peak, 1e-6), 0.0, 1.0);
+      let premulOut = covSrgb + max(totalSrgb - covSrgb, vec3<f32>(0.0)) * glowT;
+      let outA = clamp(max(a, max(premulOut.r, max(premulOut.g, premulOut.b))), 0.0, 1.0);
+      let straightOut = select(vec3<f32>(0.0), clamp(premulOut / max(outA, 1e-6), vec3<f32>(0.0), vec3<f32>(1.0)), outA > 1e-6);
+      outRgba = select(vec4<f32>(straightOut, outA), vec4<f32>(min(premulOut, vec3<f32>(outA)), outA), alphaMode == 2);
+    }
   }
 
   let idx = gid.y * u.dims.x + gid.x;
@@ -648,10 +683,16 @@ struct CsConvertUniforms {
   let linRgb = max(px.rgb, vec3<f32>(0.0));
   let peak = max(linRgb.r, max(linRgb.g, linRgb.b));
   let emissive = max(peak - a, 0.0);
-  let emissiveA = select(0.0, hypitLinearToSrgb(vec3<f32>(min(emissive, 1.0))).r, emissive > 1e-6);
-  let outA = clamp(a + emissiveA * (1.0 - a), 0.0, 1.0);
-  if (outA <= 1e-6) { return vec4<f32>(0.0); }
-  return vec4<f32>(hypitLinearToSrgb(linRgb / outA) * outA, outA);
+  if (emissive <= 1e-6) {
+    if (a <= 1e-6) { return vec4<f32>(0.0); }
+    return vec4<f32>(hypitLinearToSrgb(linRgb / a) * a, a);
+  }
+  let covSrgb = select(vec3<f32>(0.0), hypitLinearToSrgb(min(linRgb, vec3<f32>(a)) / max(a, 1e-6)) * a, a > 1e-6);
+  let totalSrgb = hypitLinearToSrgb(linRgb);
+  let glowT = clamp(emissive / max(peak, 1e-6), 0.0, 1.0);
+  let outRgb = covSrgb + max(totalSrgb - covSrgb, vec3<f32>(0.0)) * glowT;
+  let outA = clamp(max(a, max(outRgb.r, max(outRgb.g, outRgb.b))), 0.0, 1.0);
+  return vec4<f32>(min(outRgb, vec3<f32>(outA)), outA);
 }
 `;
 
@@ -735,12 +776,16 @@ fn blendSoftLightHdr(b: vec3<f32>, s: vec3<f32>, unclamped: bool) -> vec3<f32> {
     return vec4<f32>(select(clamp(r.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(r.rgb, vec3<f32>(0.0)), unclamped), clamp(r.a, 0.0, 1.0));
   }
   if (mode == 17) {
-    let m = clamp(hypitRec709Luma(src.rgb), 0.0, 1.0);
+    let isLinear = u.params.w > 0.5;
+    let lumaRgb = select(src.rgb, select(vec3<f32>(0.0), hypitLinearToSrgb(src.rgb / max(sa, 1e-6)) * sa, sa > 1e-6), isLinear);
+    let m = clamp(hypitRec709Luma(lumaRgb), 0.0, 1.0);
     let r = dst * m;
     return vec4<f32>(select(clamp(r.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(r.rgb, vec3<f32>(0.0)), unclamped), clamp(r.a, 0.0, 1.0));
   }
   if (mode == 18) {
-    let m = clamp(hypitRec709Luma(src.rgb), 0.0, 1.0);
+    let isLinear = u.params.w > 0.5;
+    let lumaRgb = select(src.rgb, select(vec3<f32>(0.0), hypitLinearToSrgb(src.rgb / max(sa, 1e-6)) * sa, sa > 1e-6), isLinear);
+    let m = clamp(hypitRec709Luma(lumaRgb), 0.0, 1.0);
     let r = dst * (1.0 - m);
     return vec4<f32>(select(clamp(r.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(r.rgb, vec3<f32>(0.0)), unclamped), clamp(r.a, 0.0, 1.0));
   }
@@ -749,9 +794,21 @@ fn blendSoftLightHdr(b: vec3<f32>, s: vec3<f32>, unclamped: bool) -> vec3<f32> {
     let added = dst.rgb + src.rgb;
     return vec4<f32>(select(clamp(added, vec3<f32>(0.0), vec3<f32>(1.0)), max(added, vec3<f32>(0.0)), unclamped), clamp(da + sa - da * sa, 0.0, 1.0));
   }
-  if (sa <= 0.0) { return dst; }
-  let rawS = src.rgb / max(sa, 1e-6);
-  let rawD = select(vec3<f32>(0.0), dst.rgb / max(da, 1e-6), da > 0.0);
+  let srcPos = max(src.rgb, vec3<f32>(0.0));
+  let srcPeak = max(srcPos.r, max(srcPos.g, srcPos.b));
+  if (sa <= 1e-6) {
+    if (srcPeak > 1e-6 && (mode == 2 || mode == 5 || mode == 7)) {
+      let em = select(dst.rgb + srcPos, abs(dst.rgb - srcPos), mode == 7);
+      return vec4<f32>(select(clamp(em, vec3<f32>(0.0), vec3<f32>(1.0)), max(em, vec3<f32>(0.0)), unclamped), da);
+    }
+    return dst;
+  }
+  let sEffA = max(sa, min(srcPeak, 1.0));
+  let dstPos = max(dst.rgb, vec3<f32>(0.0));
+  let dstPeak = max(dstPos.r, max(dstPos.g, dstPos.b));
+  let dEffA = max(da, min(dstPeak, 1.0));
+  let rawS = src.rgb / sEffA;
+  let rawD = select(vec3<f32>(0.0), dst.rgb / dEffA, dEffA > 1e-6);
   let sRgb = select(clamp(rawS, vec3<f32>(0.0), vec3<f32>(1.0)), max(rawS, vec3<f32>(0.0)), unclamped);
   let dRgb = select(clamp(rawD, vec3<f32>(0.0), vec3<f32>(1.0)), max(rawD, vec3<f32>(0.0)), unclamped);
   var b = sRgb;
@@ -797,7 +854,8 @@ struct MatteUniforms {
   let matte = textureSampleLevel(u_matte, samp, in.uv, 0.0);
   var m = matte.a;
   if (u.params.x > 0.5) {
-    let rgb = select(vec3<f32>(0.0), matte.rgb / max(matte.a, 1e-6), matte.a > 1e-6);
+    let rawRgb = select(vec3<f32>(0.0), matte.rgb / max(matte.a, 1e-6), matte.a > 1e-6);
+    let rgb = select(rawRgb, hypitLinearToSrgb(rawRgb), u.params.x > 1.5);
     m = hypitRec709Luma(rgb) * matte.a;
   }
   m = clamp(m * u.params.z, 0.0, 1.0);
@@ -819,11 +877,12 @@ struct BlurUniforms {
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var u_src: texture_2d<f32>;
 
-fn sampleScalarChannel(uv: vec2<f32>, isLuma: bool) -> f32 {
+fn sampleScalarChannel(uv: vec2<f32>, isLuma: bool, isLinearLuma: bool) -> f32 {
   if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) { return 0.0; }
   let px = textureSampleLevel(u_src, samp, uv, 0.0);
   if (isLuma) {
-    let rgb = select(vec3<f32>(0.0), px.rgb / max(px.a, 1e-6), px.a > 1e-6);
+    let rawRgb = select(vec3<f32>(0.0), px.rgb / max(px.a, 1e-6), px.a > 1e-6);
+    let rgb = select(rawRgb, hypitLinearToSrgb(rawRgb), isLinearLuma);
     return hypitRec709Luma(rgb) * px.a;
   }
   return px.a;
@@ -834,13 +893,14 @@ fn sampleScalarChannel(uv: vec2<f32>, isLuma: bool) -> f32 {
   let density = u.params.y;
   let opacity = u.params.z;
   let mode = i32(round(u.params.w));
-  let isLuma = mode == 2;
+  let isLuma = mode == 2 || mode == 4;
+  let isLinearLuma = mode == 4;
 
   if (radius <= ${PICTURE_GAUSSIAN_BLUR.zeroEpsilon}) {
     if (mode == 0) {
       return textureSampleLevel(u_src, samp, in.uv, 0.0);
     }
-    let a = clamp(sampleScalarChannel(in.uv, isLuma) * opacity, 0.0, 1.0);
+    let a = clamp(sampleScalarChannel(in.uv, isLuma, isLinearLuma) * opacity, 0.0, 1.0);
     if (mode == 3) {
       return vec4<f32>(0.0, 0.0, 0.0, a);
     }
@@ -889,15 +949,15 @@ fn sampleScalarChannel(uv: vec2<f32>, isLuma: bool) -> f32 {
     return acc / wSum;
   }
 
-  var accA = sampleScalarChannel(in.uv, isLuma);
+  var accA = sampleScalarChannel(in.uv, isLuma, isLinearLuma);
   var wSumA: f32 = 1.0;
   for (var i: i32 = 1; i <= ${PICTURE_GAUSSIAN_BLUR.maxTaps}; i = i + 1) {
     if (i > taps) { break; }
     let d = stepPx * f32(i);
     let w = exp(-0.5 * (d * d) * invSigma2);
     let off = axisScale * d;
-    let a1 = sampleScalarChannel(in.uv + off, isLuma);
-    let a2 = sampleScalarChannel(in.uv - off, isLuma);
+    let a1 = sampleScalarChannel(in.uv + off, isLuma, isLinearLuma);
+    let a2 = sampleScalarChannel(in.uv - off, isLuma, isLinearLuma);
     accA = accA + (a1 + a2) * w;
     wSumA = wSumA + 2.0 * w;
   }
@@ -1040,22 +1100,23 @@ fn transferLinear(rgbIn: vec3<f32>, inIsLinear: bool, outIsLinear: bool, allowHd
 @fragment fn fs_rgb_transfer(in: FullOut) -> @location(0) vec4<f32> {
   let pos = vec2<i32>(in.pos.xy);
   let px = textureLoad(picture, pos, 0);
-  if (px.a <= 1e-6) { return vec4<f32>(0.0); }
+  let a = clamp(px.a, 0.0, 1.0);
+  let posPx = max(px.rgb, vec3<f32>(0.0));
+  let pxPeak = max(posPx.r, max(posPx.g, posPx.b));
+  let effA = max(a, min(pxPeak, 1.0));
+  if (effA <= 1e-6) { return vec4<f32>(0.0); }
   let allowHdrIn = (u.hdrInput & 1u) != 0u;
   let inIsLinear = (u.hdrInput & 2u) != 0u;
   let allowHdrOut = (u.hdrOutput & 1u) != 0u;
   let outIsLinear = (u.hdrOutput & 2u) != 0u;
-  let rawStraight = px.rgb / px.a;
+  let rawStraight = px.rgb / effA;
   let straight = select(clamp(rawStraight, vec3<f32>(0.0), vec3<f32>(1.0)), max(rawStraight, vec3<f32>(0.0)), allowHdrIn);
   var rgb = straight;
   if (u.useCorrection != 0) {
-    let preserveHdr = inIsLinear && outIsLinear && allowHdrOut && u.highlightRolloff <= 0.0;
-    let corrIn = select(
-      clamp(straight, vec3<f32>(0.0), vec3<f32>(1.0)),
-      select(clamp(straight, vec3<f32>(0.0), vec3<f32>(1.0)), straight, preserveHdr || u.highlightRolloff > 0.0),
-      inIsLinear,
-    );
-    let corrOut = correctSrgb(corrIn, inIsLinear, preserveHdr);
+    let preserveHdr = outIsLinear && allowHdrOut && u.highlightRolloff <= 0.0;
+    let useHdrScale = (inIsLinear || outIsLinear) && u.highlightRolloff <= 0.0;
+    let corrIn = select(clamp(straight, vec3<f32>(0.0), vec3<f32>(1.0)), straight, inIsLinear);
+    let corrOut = correctSrgb(corrIn, inIsLinear, preserveHdr, useHdrScale);
     rgb = select(select(corrOut, hypitSrgbToLinear(corrOut), outIsLinear), corrOut, preserveHdr);
   } else if (u.useLinear != 0) {
     rgb = transferLinear(straight, inIsLinear, outIsLinear, allowHdrOut);
@@ -1064,8 +1125,8 @@ fn transferLinear(rgbIn: vec3<f32>, inIsLinear: bool, outIsLinear: bool, allowHd
   }
   if (u.amount > 0.0) {
     if (outIsLinear) {
-      let srgb = hypitLinearToSrgb(rgb);
-      rgb = mix(rgb, hypitSrgbToLinear(sampleLut(srgb)), u.amount);
+      let lutIn = select(hypitLinearToSrgb(rgb), hypitLinearToSrgbUnclamped(rgb), any(u.maximum > vec3<f32>(1.0001)));
+      rgb = mix(rgb, hypitSrgbToLinear(sampleLut(lutIn)), u.amount);
     } else {
       rgb = mix(rgb, sampleLut(rgb), u.amount);
     }
@@ -1079,7 +1140,21 @@ fn transferLinear(rgbIn: vec3<f32>, inIsLinear: bool, outIsLinear: bool, allowHd
     }
   }
   let outRgb = select(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(rgb, vec3<f32>(0.0)), allowHdrOut);
-  return vec4<f32>(outRgb * px.a, px.a);
+  if (inIsLinear && !outIsLinear && pxPeak > a + 1e-6) {
+    let linPremul = hypitSrgbToLinear(outRgb) * effA;
+    let linPeak = max(linPremul.r, max(linPremul.g, linPremul.b));
+    let emissive = max(linPeak - a, 0.0);
+    if (emissive > 1e-6) {
+      let covSrgb = select(vec3<f32>(0.0), hypitLinearToSrgb(min(linPremul, vec3<f32>(a)) / max(a, 1e-6)) * a, a > 1e-6);
+      let totalSrgb = hypitLinearToSrgb(linPremul);
+      let glowT = clamp(emissive / max(linPeak, 1e-6), 0.0, 1.0);
+      let emRgb = covSrgb + max(totalSrgb - covSrgb, vec3<f32>(0.0)) * glowT;
+      let outA = clamp(max(a, max(emRgb.r, max(emRgb.g, emRgb.b))), 0.0, 1.0);
+      return vec4<f32>(min(emRgb, vec3<f32>(outA)), outA);
+    }
+  }
+  let outA = select(effA, a, outIsLinear);
+  return vec4<f32>(outRgb * effA, outA);
 }
 `;
 
@@ -1095,19 +1170,22 @@ struct DetailBlurUniforms {
   let weights = array<f32, 5>(0.22702703, 0.19459459, 0.12162162, 0.05405405, 0.01621622);
   let uv = in.uv;
   let center = textureSampleLevel(sourceTex, samp, uv, 0.0);
+  let cEff = max(clamp(center.a, 0.0, 1.0), min(max(center.r, max(center.g, center.b)), 1.0));
   var acc = center.rgb * weights[0];
-  var wSum = center.a * weights[0];
+  var wSum = cEff * weights[0];
   for (var i: i32 = 1; i < 5; i = i + 1) {
     let off = u.texelStep.xy * f32(i);
     let s1 = textureSampleLevel(sourceTex, samp, clamp(uv + off, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
     let s2 = textureSampleLevel(sourceTex, samp, clamp(uv - off, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+    let e1 = max(clamp(s1.a, 0.0, 1.0), min(max(s1.r, max(s1.g, s1.b)), 1.0));
+    let e2 = max(clamp(s2.a, 0.0, 1.0), min(max(s2.r, max(s2.g, s2.b)), 1.0));
     acc = acc + (s1.rgb + s2.rgb) * weights[i];
-    wSum = wSum + (s1.a + s2.a) * weights[i];
+    wSum = wSum + (e1 + e2) * weights[i];
   }
-  let fallback = select(vec3<f32>(0.0), center.rgb / max(center.a, 1e-6), center.a > 1e-6);
+  let fallback = select(vec3<f32>(0.0), center.rgb / max(cEff, 1e-6), cEff > 1e-6);
   let straight = select(fallback, acc / max(wSum, 1e-5), wSum > 1e-5);
   let outStraight = select(clamp(straight, vec3<f32>(0.0), vec3<f32>(1.0)), max(straight, vec3<f32>(0.0)), u.texelStep.z > 0.5);
-  return vec4<f32>(outStraight * center.a, center.a);
+  return vec4<f32>(outStraight * cEff, center.a);
 }
 `;
 
@@ -1134,15 +1212,20 @@ struct DetailUniforms {
   let texSize = vec2<f32>(textureDimensions(picture));
   let pos = vec2<i32>(in.pos.xy);
   let base = textureLoad(picture, pos, 0);
-  if (base.a <= 1e-6) { return vec4<f32>(0.0); }
-  let rawBase = base.rgb / base.a;
+  let baseA = clamp(base.a, 0.0, 1.0);
+  let basePos = max(base.rgb, vec3<f32>(0.0));
+  let baseEff = max(baseA, min(max(basePos.r, max(basePos.g, basePos.b)), 1.0));
+  if (baseEff <= 1e-6) { return vec4<f32>(0.0); }
+  let rawBase = base.rgb / baseEff;
   var rgb = select(clamp(rawBase, vec3<f32>(0.0), vec3<f32>(1.0)), max(rawBase, vec3<f32>(0.0)), (u.hdrFlags & 1u) != 0u);
   if (u.sharpen != 0.0 || u.clarity != 0.0) {
     let y = hypitRec709Luma(rgb);
     let fb = textureLoad(fineBlur, pos, 0);
     let cb = textureSampleLevel(coarseBlur, samp, (vec2<f32>(pos) + vec2<f32>(0.5)) / texSize, 0.0);
-    let fineRgb = select(rgb, fb.rgb / max(fb.a, 1e-6), fb.a > 1e-6);
-    let coarseRgb = select(rgb, cb.rgb / max(cb.a, 1e-6), cb.a > 1e-6);
+    let fEff = max(clamp(fb.a, 0.0, 1.0), min(max(fb.r, max(fb.g, fb.b)), 1.0));
+    let cEff = max(clamp(cb.a, 0.0, 1.0), min(max(cb.r, max(cb.g, cb.b)), 1.0));
+    let fineRgb = select(rgb, fb.rgb / max(fEff, 1e-6), fEff > 1e-6);
+    let coarseRgb = select(rgb, cb.rgb / max(cEff, 1e-6), cEff > 1e-6);
     let edge = select(u.sharpen * (y - hypitRec709Luma(fineRgb)), 0.0, u.sharpen == 0.0);
     let local = select(u.clarity * (y - hypitRec709Luma(coarseRgb)), 0.0, u.clarity == 0.0);
     rgb = rgb + vec3<f32>(edge + local);
@@ -1153,7 +1236,8 @@ struct DetailUniforms {
     rgb = applyFilmGrain(rgb, u.grainAmount, sigPos, u.grainScale, u.grainSeed, (u.hdrFlags & 4u) != 0u);
   }
   let outRgb = select(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(rgb, vec3<f32>(0.0)), (u.hdrFlags & 2u) != 0u);
-  return vec4<f32>(outRgb * base.a, base.a);
+  let outA = select(baseEff, baseA, (u.hdrFlags & 4u) != 0u);
+  return vec4<f32>(outRgb * baseEff, outA);
 }
 `;
 

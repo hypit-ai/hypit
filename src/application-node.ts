@@ -18,6 +18,7 @@ import {
   openNodeApplicationPacks,
   openNodeApplicationServer,
   openNodeApplicationStateStore,
+  type ExternalPackComponentReference,
   type NodeApplicationExecutionAdapter,
   type NodeApplicationPacksService,
   type NodeApplicationProductAdapter,
@@ -30,13 +31,18 @@ import { createStudioAppNodeAdapter } from "@hypit/studio/node";
 import { ensureNodeCanvas, openNodeCanvas, type NodeCanvas } from "@hypit/canvas/node";
 import { createCanvasStudioProductProvider } from "@hypit/canvas/session";
 import { canvasStudioNodeProductAdapter } from "@hypit/canvas/session/node";
-import { createNleProject, serializeNleProject } from "@hypit/nle";
+import { collectNleProjectPackageSymbols, createNleProject, readNleProject, serializeNleProject } from "@hypit/nle";
 import { projectRenderCacheScope } from "@hypit/nle/delivery";
-import { projectCanvasFile, projectTimelineFile, type ProjectHost } from "@hypit/project";
+import { parsePackPackageName, projectCanvasFile, projectTimelineFile, type ProjectHost } from "@hypit/project";
 import {
   createNleStudioProductProvider,
 } from "@hypit/nle/session";
-import { nleStudioNodeProductAdapter, nleOfferingDetails } from "@hypit/nle/session/node";
+import {
+  createNleShelfCatalog,
+  nleStudioNodeProductAdapter,
+  nleOfferingDetails,
+} from "@hypit/nle/session/node";
+import type { NleShelfCatalog } from "@hypit/nle/session/protocol";
 import { prepareNodeProjectFile } from "@hypit/project/node";
 import {
   openLocalRenderRuntime,
@@ -69,6 +75,7 @@ export type OpenNodeHypitApplicationOptions = {
   readonly state?: ApplicationStateStore;
   readonly account?: ApplicationAccountController;
   readonly packs?: NodeApplicationPacksService;
+  readonly shelf?: NleShelfCatalog;
   readonly jobs?: ApplicationJobTracker;
   readonly execution?: ApplicationExecutionDirectory;
   readonly closeExecution?: boolean;
@@ -156,6 +163,48 @@ function coreHypitPackPackages(): readonly SeedCorePackPackage[] {
   ];
 }
 
+function collectExternalPackComponents(input: {
+  readonly svmlText?: string;
+  readonly canvasText?: string;
+}): readonly ExternalPackComponentReference[] {
+  const refs = new Map<string, ExternalPackComponentReference>();
+  if (input.svmlText !== undefined) {
+    const project = readNleProject(input.svmlText);
+    for (const symbol of collectNleProjectPackageSymbols(project)) {
+      const parsed = parsePackPackageName(symbol.package);
+      if (parsed !== undefined) {
+        refs.set(`${parsed.packId}/${parsed.slug}`, parsed);
+      }
+    }
+  }
+  if (input.canvasText !== undefined) {
+    try {
+      const parsedCanvas = JSON.parse(input.canvasText) as unknown;
+      const visit = (value: unknown) => {
+        if (value === null || typeof value !== "object") return;
+        if (Array.isArray(value)) {
+          value.forEach(visit);
+          return;
+        }
+        for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+          if (key === "package" && typeof entry === "string") {
+            const parsed = parsePackPackageName(entry);
+            if (parsed !== undefined) {
+              refs.set(`${parsed.packId}/${parsed.slug}`, parsed);
+            }
+          } else {
+            visit(entry);
+          }
+        }
+      };
+      visit(parsedCanvas);
+    } catch {
+      // Canvas validation belongs to @hypit/canvas.
+    }
+  }
+  return [...refs.values()];
+}
+
 const applicationRenderStageAdapters = new WeakMap<ApplicationHost, NodeApplicationRenderStageAdapter>();
 const applicationRenderWorkerAdapters = new WeakMap<ApplicationHost, NodeApplicationRenderWorkerAdapter>();
 
@@ -177,9 +226,15 @@ export function openNodeHypitApplication(
     corePackages,
     engineVersion: hypitRelease,
     jobs,
-    catalogUrl: () => state.settings().registryUrl,
     pinnedPacks: () => state.settings().pinnedPacks ?? [],
     resolveGrant: createNodePackContentGrantResolver(),
+    collectExternalPackComponents,
+  });
+  const ownsShelf = options.shelf === undefined;
+  const shelf = options.shelf ?? createNleShelfCatalog({
+    dataRoot,
+    cacheRoot,
+    packs,
   });
   const ownsRenderRuntime = options.renderRuntime === undefined;
   const renderRuntime = options.renderRuntime ?? openLocalRenderRuntime({
@@ -316,6 +371,8 @@ export function openNodeHypitApplication(
         return quality === "half" || quality === "quarter" ? quality : "full";
       },
       removeAssets: true,
+      shelf,
+      closeShelf: ownsShelf,
       ...(options.localPictureVideo === undefined ? {} : { mediaTools: options.localPictureVideo }),
     }), createCanvasStudioProductProvider({
       trackSettlement: async ({ projectRoot, document, node, address }) => {
@@ -383,7 +440,7 @@ export function openNodeHypitApplicationServer(
     ?? options.renderRuntime?.remoteBridge
     ?? applicationRenderWorkerAdapters.get(application);
   const home = createStudioAppNodeAdapter({
-    packOrigins: () => [application.settings().registryUrl, process.env.HYPIT_PACKS_CATALOG_URL],
+    packOrigins: () => [process.env.HYPIT_PACKS_CATALOG_URL, process.env.HYPIT_SHELF_CATALOG_URL],
     theme: () => application.settings().theme,
   });
   return openNodeApplicationServer({

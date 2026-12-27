@@ -1,4 +1,13 @@
 export { nleOfferingDetails } from "./packages.js";
+export {
+  createNleShelfCatalog,
+  defaultOfficialShelfCatalogUrl,
+  loadDefaultNleShelfSnapshot,
+  parseShelfSnapshot,
+  type CreateNleShelfCatalogOptions,
+  type NleShelfPacksSource,
+  type ParseShelfOptions,
+} from "./shelf-node.js";
 import { isNleSessionOnlyKind } from "./protocol.js";
 import { Check, Errors } from "typebox/value";
 import { httpStatus, hypitError } from "@hypit/project";
@@ -15,7 +24,6 @@ import { pictureWorkerRuntime } from "@hypit/picture-program";
 import { PICTURE_AUDIO_FORMATS, PICTURE_VIDEO_FORMATS } from "@hypit/picture-program/video";
 import { assertNlePictureCropInsets } from "../index.js";
 import type { NleEditingSurfaceCommand } from "../surface/index.js";
-import { maximumProjectFontBytes } from "@hypit/project/node";
 import { assertExactTemporalValue } from "@hypit/temporal/algebra";
 import {
   NleStudioProductSession,
@@ -757,18 +765,17 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         sendJson(response, 200, await studio.inspectDetailed(inspectRequest(raw), locale));
         return true;
       }
+      if (request.method === "GET" && pathname === "/api/shelf") {
+        const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+        sendJson(response, 200, await studio.observeShelf({ refresh }));
+        return true;
+      }
       if (request.method === "POST" && pathname === "/api/fonts/catalog") {
         const query = record(await jsonBody(request), "Font catalog query");
         if (Object.keys(query).length !== 1 || !Array.isArray(query.sources) || !query.sources.every(identity)) {
           throw new Error("Font catalog requires an array of authored font sources.");
         }
         sendJson(response, 200, await studio.observeFonts(query.sources));
-        return true;
-      }
-      if (request.method === "POST" && pathname === "/api/fonts/import") {
-        const locale = url.searchParams.get("locale") ?? request.headers["accept-language"]?.split(",")[0];
-        const bytes = await requestBytes(request, maximumProjectFontBytes, nleSessionMessage(locale, "fontTooLarge"));
-        sendJson(response, 200, await studio.importFontFile(url.searchParams.get("name") ?? "", bytes));
         return true;
       }
       if (request.method === "POST" && pathname === "/api/actions") {

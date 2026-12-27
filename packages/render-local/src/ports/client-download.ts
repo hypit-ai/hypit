@@ -57,6 +57,13 @@ export async function prepareClientDownloadSession(
   const workDir = await mkdtemp(join(tmpdir(), "hypit-client-dl-"));
   let mounted: Awaited<ReturnType<RenderStageRegistry["mount"]>> | undefined;
   let releaseGpu: (() => void) | undefined;
+  let releaseCachePins: (() => void) | undefined;
+  const activityListeners = new Set<() => void>();
+  const notifyActivity = () => {
+    for (const listener of activityListeners) {
+      try { listener(); } catch { /* ignore */ }
+    }
+  };
   try {
     const execPlan = await planDeliveryExecution({
       program,
@@ -72,6 +79,7 @@ export async function prepareClientDownloadSession(
       ffprobePath: media.paths.ffprobePath,
       ...(signal === undefined ? {} : { signal }),
     });
+    releaseCachePins = execPlan.releasePins;
     signal?.throwIfAborted();
 
     const referencedArtifacts = new Map<string, string>();
@@ -211,6 +219,7 @@ export async function prepareClientDownloadSession(
           return stagedState;
         },
         referencedArtifacts,
+        onAccess: notifyActivity,
       });
       stagePrefix = stageRegistry.mountedOrigin() !== undefined
         ? new URL(mounted.url).pathname
@@ -261,18 +270,28 @@ export async function prepareClientDownloadSession(
     let closed = false;
     return {
       plan: downloadPlan,
+      onActivity(listener: () => void) {
+        activityListeners.add(listener);
+        return () => { activityListeners.delete(listener); };
+      },
       async close() {
         if (closed) return;
         closed = true;
+        activityListeners.clear();
         releaseGpu?.();
         releaseGpu = undefined;
+        releaseCachePins?.();
+        releaseCachePins = undefined;
         await mounted?.close().catch(() => undefined);
         await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
       },
     };
   } catch (error) {
+    activityListeners.clear();
     releaseGpu?.();
     releaseGpu = undefined;
+    releaseCachePins?.();
+    releaseCachePins = undefined;
     await mounted?.close().catch(() => undefined);
     await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
     throw error;

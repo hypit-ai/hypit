@@ -1,13 +1,14 @@
-import type { NleComponentTimelineAppearance, NlePictureFrame, NlePictureTransform, NleProcessControlTime, NleProcessScope } from "@hypit/nle";
+import type { NlePictureFrame, NlePictureTransform, NleProcessControlTime } from "@hypit/nle";
 import type { NleStudioCatalogEntry, NleStudioMediaEntry } from "@hypit/nle/session/protocol";
-import { exactTemporalRational, type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
+import { exactTemporalRational, type ExactTemporalValue, type TemporalRange, type TemporalRate } from "@hypit/temporal/algebra";
 import {
   resolvePackText,
-  type StudioPackAssetCard,
-  type StudioPackComponentCard,
+  type StudioShelfAssetCard,
+  type StudioShelfComponentCard,
 } from "./api.js";
 
 export type StudioCatalogTab =
+  | "audio"
   | "component"
   | "text"
   | "effect"
@@ -22,37 +23,9 @@ export type StudioCatalogActivation = NleStudioCatalogEntry & {
   readonly frameOverride?: NlePictureFrame;
   readonly transformOverride?: NlePictureTransform;
   readonly controlTimeOverride?: NleProcessControlTime;
-  readonly activeRangeOverride?: import("@hypit/temporal/algebra").TemporalRange;
+  readonly activeRangeOverride?: TemporalRange;
   readonly assetsOverride?: Readonly<Record<string, string>>;
 };
-
-export function cardToActivation(
-  entry: NleStudioCatalogEntry,
-  card: StudioPackComponentCard,
-  locale?: string,
-  resolvedAssetsOverride?: Readonly<Record<string, string>>,
-): StudioCatalogActivation {
-  const title = resolvePackText(card.title, locale) || entry.title;
-  const overrides = card.overrides;
-  const displayName = resolvePackText(overrides?.name, locale) || title;
-  const effectiveAssets = resolvedAssetsOverride !== undefined && Object.keys(resolvedAssetsOverride).length > 0
-    ? resolvedAssetsOverride
-    : overrides?.assets;
-  return {
-    ...entry,
-    title,
-    packId: card.packId,
-    cardId: card.id,
-    displayName,
-    ...(overrides?.parameters === undefined ? {} : { parametersOverride: overrides.parameters }),
-    ...(overrides?.duration === undefined ? {} : { durationOverride: overrides.duration }),
-    ...(overrides?.frame === undefined ? {} : { frameOverride: overrides.frame }),
-    ...(overrides?.transform === undefined ? {} : { transformOverride: overrides.transform }),
-    ...(overrides?.controlTime === undefined ? {} : { controlTimeOverride: overrides.controlTime }),
-    ...(overrides?.activeRange === undefined ? {} : { activeRangeOverride: overrides.activeRange }),
-    ...(effectiveAssets === undefined ? {} : { assetsOverride: effectiveAssets }),
-  };
-}
 
 function durationFramesForRate(duration: ExactTemporalValue | undefined, editRate: TemporalRate, fallbackSeconds: number): number {
   const fps = editRate.numerator / editRate.denominator;
@@ -62,18 +35,57 @@ function durationFramesForRate(duration: ExactTemporalValue | undefined, editRat
   return Number.isFinite(frames) && frames > 0 ? frames : Math.max(1, Math.round(fallbackSeconds * fps));
 }
 
+/** Deterministic `<project>/assets/packs/<packId>/<relPath>` destination written by `packs.adopt`. */
+export function packAssetAdoptedPath(packId: string, relPath: string): string {
+  const normalized = relPath.replaceAll("\\", "/").replace(/^\/+/u, "");
+  return `assets/packs/${packId}/${normalized}`;
+}
+
+export function findAdoptedPackAsset(
+  entries: readonly NleStudioMediaEntry[],
+  packId: string,
+  relPath: string,
+): NleStudioMediaEntry | undefined {
+  const expected = packAssetAdoptedPath(packId, relPath);
+  return entries.find(entry => entry.state === "available" && entry.id === expected);
+}
+
+/** Map all `card.overrides.assets` entries strictly to `assets/packs/<card.packId>/<relPath>` and report adoption readiness. */
+export function resolveCardAdoptedAssets(
+  card: StudioShelfComponentCard,
+  entries: readonly NleStudioMediaEntry[],
+): { readonly allResolved: boolean; readonly resolved: Readonly<Record<string, string>> } {
+  const declared = Object.entries(card.overrides?.assets ?? {});
+  if (declared.length === 0) return { allResolved: true, resolved: {} };
+  const resolved: Record<string, string> = {};
+  let allResolved = true;
+  for (const [slot, relPath] of declared) {
+    const adoptedPath = packAssetAdoptedPath(card.packId, relPath);
+    resolved[slot] = adoptedPath;
+    if (!entries.some(entry => entry.state === "available" && entry.id === adoptedPath)) {
+      allResolved = false;
+    }
+  }
+  return { allResolved, resolved };
+}
+
 /**
- * Synthesize an accurate drag descriptor for a locally installed (`ready: true`) Pack card that has not
- * yet been adopted into `<project>/components/packs/<packId>/<slug>`, so users can drag ready cards straight onto the timeline.
+ * Project a Shelf component/process/transition card directly into a timeline drag/click activation
+ * using its static `card.runtime` metadata — zero runtime guessing and zero pre-adoption required.
  */
-export function readyCardToDragActivation(
-  card: StudioPackComponentCard,
+export function shelfCardToActivation(
+  card: StudioShelfComponentCard,
   editRate: TemporalRate,
   locale?: string,
+  adoptedEntry?: NleStudioCatalogEntry,
 ): StudioCatalogActivation {
-  const title = resolvePackText(card.title, locale) || card.offering;
+  const title = resolvePackText(card.title, locale) || adoptedEntry?.title || card.offering;
   const overrides = card.overrides;
   const displayName = resolvePackText(overrides?.name, locale) || title;
+  const declaredAssets = Object.entries(overrides?.assets ?? {});
+  const assetsOverride = declaredAssets.length > 0
+    ? Object.fromEntries(declaredAssets.map(([slot, rel]) => [slot, packAssetAdoptedPath(card.packId, rel)]))
+    : undefined;
   const common = {
     package: card.package,
     offering: card.offering,
@@ -87,35 +99,31 @@ export function readyCardToDragActivation(
     ...(overrides?.transform === undefined ? {} : { transformOverride: overrides.transform }),
     ...(overrides?.controlTime === undefined ? {} : { controlTimeOverride: overrides.controlTime }),
     ...(overrides?.activeRange === undefined ? {} : { activeRangeOverride: overrides.activeRange }),
-    ...(overrides?.assets === undefined ? {} : { assetsOverride: overrides.assets }),
+    ...(assetsOverride === undefined ? {} : { assetsOverride }),
   };
-  switch (card.kind) {
-    case "component": {
-      const timeline: NleComponentTimelineAppearance = card.timeline
-        ?? (card.category === "text" ? "text" : "card");
+
+  switch (card.runtime.kind) {
+    case "component":
       return {
         ...common,
         kind: "component",
-        timeline,
-        durationFrames: durationFramesForRate(overrides?.duration, editRate, 5),
+        timeline: card.runtime.timeline,
+        durationFrames: durationFramesForRate(overrides?.duration ?? card.runtime.defaultDuration, editRate, 5),
       };
-    }
     case "process": {
-      const medium = card.medium ?? "picture";
-      const scopes: readonly NleProcessScope[] = card.scopes
-        ?? (medium === "audio" ? ["item", "track", "bus"] : ["item"]);
+      const { medium, scopes, temporal, edgeTimed, defaultDuration } = card.runtime;
       const durationFrames = medium === "picture" && scopes.includes("adjust")
-        ? durationFramesForRate(overrides?.duration, editRate, 5)
+        ? durationFramesForRate(overrides?.duration ?? defaultDuration, editRate, 5)
         : undefined;
-      const edgeTimed = (overrides?.controlTime !== undefined && "edge" in overrides.controlTime)
-        || (card.edgeTimed === true && overrides?.controlTime === undefined && overrides?.activeRange === undefined);
+      const effectiveEdgeTimed = (overrides?.controlTime !== undefined && "edge" in overrides.controlTime)
+        || (edgeTimed === true && overrides?.controlTime === undefined && overrides?.activeRange === undefined);
       return {
         ...common,
         kind: "process",
         medium,
         scopes,
-        temporal: card.edgeTimed === true || overrides?.controlTime !== undefined,
-        ...(edgeTimed ? { edgeTimed: true } : {}),
+        temporal: temporal || overrides?.controlTime !== undefined,
+        ...(effectiveEdgeTimed ? { edgeTimed: true } : {}),
         ...(durationFrames === undefined ? {} : { durationFrames }),
       };
     }
@@ -148,7 +156,7 @@ export function isEdgeTimedProcessBlockedForStack(
 
 export function canApplyCatalogProcessToStack(
   activation: StudioCatalogActivation | undefined,
-  card: StudioPackComponentCard | undefined,
+  card: StudioShelfComponentCard | undefined,
 ): boolean {
   if (activation !== undefined) {
     return activation.kind === "process"
@@ -156,14 +164,13 @@ export function canApplyCatalogProcessToStack(
       && activation.scopes.includes("item")
       && !isEdgeTimedProcessBlockedForStack(activation);
   }
-  if (card === undefined || card.kind !== "process") return false;
-  const medium = card.medium ?? "picture";
-  const scopes = card.scopes ?? (medium === "audio" ? (["item", "track", "bus"] as const) : (["item"] as const));
+  if (card === undefined || card.runtime.kind !== "process") return false;
+  const { medium, scopes, edgeTimed } = card.runtime;
   if (medium !== "picture" || !scopes.includes("item")) return false;
   const overrides = card.overrides;
   if (overrides?.activeRange !== undefined) return true;
   if (overrides?.controlTime !== undefined) return !("edge" in overrides.controlTime);
-  return card.edgeTimed !== true;
+  return edgeTimed !== true;
 }
 
 export const stockAssetDragPrefix = "stock-asset:";
@@ -171,47 +178,11 @@ export const stockAssetDragPrefix = "stock-asset:";
 export const stockAssetDragId = (packId: string, cardId: string) =>
   `${stockAssetDragPrefix}${packId}:${cardId}`;
 
-/** Deterministic `<project>/assets/packs/<packId>/<relPath>` path matching `ProjectAssetService.adoptPackAsset`. */
-export function packAssetAdoptedPath(packId: string, relPath: string): string {
-  const normalized = relPath.replaceAll("\\", "/").replace(/^\/+/u, "");
-  return `assets/packs/${packId}/${normalized}`;
-}
-
-export function findAdoptedPackAsset(
-  entries: readonly NleStudioMediaEntry[],
-  packId: string,
-  relPath: string,
-): NleStudioMediaEntry | undefined {
-  const expected = packAssetAdoptedPath(packId, relPath);
-  return entries.find(entry => entry.state === "available" && entry.id === expected);
-}
-
-export function resolveCardAdoptedAssets(
-  card: StudioPackComponentCard,
-  entries: readonly NleStudioMediaEntry[],
-): { readonly allResolved: boolean; readonly resolved: Readonly<Record<string, string>> } {
-  const declared = Object.entries(card.overrides?.assets ?? {});
-  if (declared.length === 0) return { allResolved: true, resolved: {} };
-  const resolved: Record<string, string> = {};
-  let allResolved = true;
-  for (const [slot, ref] of declared) {
-    if (ref.startsWith("assets/")) {
-      resolved[slot] = ref;
-    } else {
-      const adopted = findAdoptedPackAsset(entries, card.packId, ref);
-      if (adopted !== undefined) resolved[slot] = adopted.id;
-      else allResolved = false;
-    }
-  }
-  return { allResolved, resolved };
-}
-
 /**
- * Synthesize a draggable timeline entry for a locally installed (`ready: true`) Pack asset card (`video`/`image`/`audio`/`lut`).
- * Non-timeline production assets (`font`/`lottie`/`model-3d`/`data`) return `undefined`.
+ * Synthesize a draggable timeline entry for a locally installed (`ready: true`) Shelf audiovisual asset card (`video`/`image`/`audio`).
  */
 export function stockAssetToDragEntry(
-  card: StudioPackAssetCard,
+  card: StudioShelfAssetCard,
   fallbackName: string,
   editRate: TemporalRate,
   locale?: string,
@@ -248,14 +219,5 @@ export function stockAssetToDragEntry(
         state: "available",
         ...(durationFrames === undefined ? {} : { durationFrames }),
       };
-    case "lut":
-      return {
-        id: stockAssetDragId(card.packId, card.id),
-        name: title,
-        kind: "lut",
-        state: "available",
-      };
-    default:
-      return undefined;
   }
 }

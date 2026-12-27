@@ -56,6 +56,7 @@ export type DeliveryExecutionSegment =
       readonly frameCount: number;
       readonly codec: string;
       readonly timeBaseKey?: string;
+      readonly singleVideoStreamOnly?: boolean;
     }
   | {
       readonly kind: "gpu-render";
@@ -69,9 +70,12 @@ export type DeliveryExecutionPlan = {
   readonly cachedFrames: number;
   readonly passthroughFrames: number;
   readonly gpuFrames: number;
-  /** Observed codec/colorimetry required for bitstream-homogeneous lossless concat when cached segments are present. */
+  /** Observed codec/hardware/colorimetry required for bitstream-homogeneous lossless concat when cached segments are present. */
   readonly expectedCodec?: string;
+  readonly expectedHardwareEncoder?: boolean;
   readonly expectedColorimetry?: PictureOutputColorimetry;
+  /** Releases host-disk cache eviction pins acquired for `cached-segment` artifacts in this plan. */
+  readonly releasePins?: () => void;
 };
 
 export type PlanDeliveryExecutionInput = {
@@ -310,8 +314,8 @@ async function tryPlanFullPassthrough(input: {
     // Verify exact rational CFR cadence against output frame rate with zero floating-point tolerance.
     const tbNum = index.timeBase.numerator;
     const tbDen = index.timeBase.denominator;
+    const expectedScaled = tbDen * progDen;
     if (frameCount > 1) {
-      const expectedScaled = tbDen * progDen;
       for (let ord = ordStart; ord + 1 < ordEndExclusive; ord += 1) {
         const deltaPts = index.timestamps[ord + 1]! - index.timestamps[ord]!;
         if (deltaPts * tbNum * progNum !== expectedScaled) {
@@ -321,6 +325,13 @@ async function tryPlanFullPassthrough(input: {
     } else if (
       index.avgFrameRate === undefined
       || index.avgFrameRate.numerator * progDen !== index.avgFrameRate.denominator * progNum
+    ) {
+      return undefined;
+    }
+    if (
+      ordEndExclusive === index.timestamps.length
+      && probed.lastDuration !== undefined
+      && probed.lastDuration * tbNum * progNum !== expectedScaled
     ) {
       return undefined;
     }
@@ -338,6 +349,7 @@ async function tryPlanFullPassthrough(input: {
       frameCount,
       codec: "h264",
       timeBaseKey,
+      singleVideoStreamOnly: probed.nbStreams === 1,
     });
   }
 
@@ -374,7 +386,10 @@ export async function extractPassthroughMp4Segment(input: {
     args.push("-frames:v", String(segment.frameCount));
   }
   if (!segment.startAtOrigin) {
-    args.push("-avoid_negative_ts", "make_zero");
+    // Re-zero both PTS and DTS relative to the first emitted keyframe's PTS (`STARTPTS`) so closed-GOP
+    // B-frame slices preserve exact `start_pts=0 / start_time=0` (and negative initial DTS -> `elst`)
+    // without the +reorder-delay A-V drift introduced by `-avoid_negative_ts make_zero`.
+    args.push("-bsf:v", "setts=dts=DTS-STARTPTS:pts=PTS-STARTPTS");
   }
   args.push("-video_track_timescale", String(computeCanonicalVideoTiming(frameRate).timescale));
   if (faststart) {
@@ -467,7 +482,7 @@ export async function concatMediaSegmentsLosslessly(input: {
   const audioMux = buildFfmpegAudioMuxArgs(spec, input.audioPath);
   const audioArgs = audioMux.inputArgs.length > 0
     ? [...audioMux.inputArgs, "-map", "0:v:0", ...audioMux.outputArgs, "-c:v", "copy"]
-    : ["-an", "-c:v", "copy"];
+    : ["-map", "0:v:0", "-an", "-c:v", "copy"];
   const timescaleArgs = canonicalTimescale !== undefined
     ? ["-video_track_timescale", String(canonicalTimescale)]
     : [];
@@ -609,61 +624,77 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
   }
 
   const hits: Extract<DeliveryExecutionSegment, { readonly kind: "cached-segment" }>[] = [];
+  const pinReleasers: (() => void)[] = [];
+  const releasePins = () => {
+    while (pinReleasers.length > 0) {
+      try { pinReleasers.pop()!(); } catch { /* ignore */ }
+    }
+  };
   let expectedCodec: string | undefined;
+  let expectedHardwareEncoder: boolean | undefined;
   let expectedColorimetry: PictureOutputColorimetry | undefined;
 
-  if (allowEncodedReuse && canUseEncodedH264 && segmentStore !== undefined && cache !== undefined && cache.segments.length > 0) {
-    const candidates = cache.segments
-      .filter(seg =>
-        seg.startFrame >= range.startFrame
-        && seg.endFrameExclusive <= range.endFrameExclusive
-        && seg.endFrameExclusive > seg.startFrame,
-      )
-      .sort((a, b) => a.startFrame - b.startFrame);
+  try {
+    if (allowEncodedReuse && canUseEncodedH264 && segmentStore !== undefined && cache !== undefined && cache.segments.length > 0) {
+      const candidates = cache.segments
+        .filter(seg =>
+          seg.startFrame >= range.startFrame
+          && seg.endFrameExclusive <= range.endFrameExclusive
+          && seg.endFrameExclusive > seg.startFrame,
+        )
+        .sort((a, b) => a.startFrame - b.startFrame);
 
-    const targetFps = program.frameRate.numerator / program.frameRate.denominator;
-    const targetBitrate = computeH264TargetBitrate(quality, program.canvas.width, program.canvas.height, targetFps);
-    const targetColorSpace: "srgb" | "linear-srgb" = program.document.compositor.workingSpace?.colorSpace === "linear-srgb" ? "linear-srgb" : "srgb";
-    let cursor = range.startFrame;
-    for (const candidate of candidates) {
-      signal?.throwIfAborted();
-      if (candidate.startFrame < cursor) continue;
-      let artifact = await segmentStore.lookup(cache.scope, candidate.signature);
-      if (artifact === undefined) continue;
-      const expectedFrames = candidate.endFrameExclusive - candidate.startFrame;
-      const matchesSpec = artifact.width === program.canvas.width
-        && artifact.height === program.canvas.height
-        && artifact.frameCount === expectedFrames
-        && artifact.frameRate.numerator === program.frameRate.numerator
-        && artifact.frameRate.denominator === program.frameRate.denominator
-        && artifact.quality === quality
-        && (artifact.bitrate === undefined || artifact.bitrate === targetBitrate)
-        && (artifact.colorSpace ?? "srgb") === targetColorSpace
-        && artifact.encoder === "webcodecs";
-      if (!matchesSpec) continue;
-      if (hits.length === 0) {
-        expectedCodec = artifact.codec;
-        expectedColorimetry = artifact.colorimetry;
-      } else if (
-        artifact.codec !== expectedCodec
-        || colorimetryKey(artifact.colorimetry) !== colorimetryKey(expectedColorimetry)
-      ) {
-        continue;
+      const targetFps = program.frameRate.numerator / program.frameRate.denominator;
+      const targetBitrate = computeH264TargetBitrate(quality, program.canvas.width, program.canvas.height, targetFps);
+      const targetColorSpace: "srgb" | "linear-srgb" = program.document.compositor.workingSpace?.colorSpace === "linear-srgb" ? "linear-srgb" : "srgb";
+      let cursor = range.startFrame;
+      for (const candidate of candidates) {
+        signal?.throwIfAborted();
+        if (candidate.startFrame < cursor) continue;
+        let artifact = await segmentStore.lookup(cache.scope, candidate.signature);
+        if (artifact === undefined) continue;
+        const expectedFrames = candidate.endFrameExclusive - candidate.startFrame;
+        const matchesSpec = artifact.width === program.canvas.width
+          && artifact.height === program.canvas.height
+          && artifact.frameCount === expectedFrames
+          && artifact.frameRate.numerator === program.frameRate.numerator
+          && artifact.frameRate.denominator === program.frameRate.denominator
+          && artifact.quality === quality
+          && (artifact.bitrate === undefined || artifact.bitrate === targetBitrate)
+          && (artifact.colorSpace ?? "srgb") === targetColorSpace
+          && artifact.encoder === "webcodecs";
+        if (!matchesSpec) continue;
+        if (hits.length === 0) {
+          expectedCodec = artifact.codec;
+          expectedHardwareEncoder = artifact.hardwareEncoder;
+          expectedColorimetry = artifact.colorimetry;
+        } else if (
+          artifact.codec !== expectedCodec
+          || (expectedHardwareEncoder !== undefined && artifact.hardwareEncoder !== undefined && artifact.hardwareEncoder !== expectedHardwareEncoder)
+          || colorimetryKey(artifact.colorimetry) !== colorimetryKey(expectedColorimetry)
+        ) {
+          continue;
+        }
+        if (artifact.location?.kind === "client-opfs" && input.materializeClientOpfs !== false) {
+          const materialized = await segmentStore.materializeToHostDisk?.(cache.scope, candidate.signature, signal);
+          if (materialized === undefined) continue;
+          artifact = materialized;
+        }
+        const unpin = segmentStore.pinArtifact?.(artifact);
+        if (unpin !== undefined) pinReleasers.push(unpin);
+        hits.push({
+          kind: "cached-segment",
+          startFrame: candidate.startFrame,
+          endFrameExclusive: candidate.endFrameExclusive,
+          signature: candidate.signature,
+          artifact,
+        });
+        cursor = candidate.endFrameExclusive;
       }
-      if (artifact.location?.kind === "client-opfs" && input.materializeClientOpfs !== false) {
-        const materialized = await segmentStore.materializeToHostDisk?.(cache.scope, candidate.signature, signal);
-        if (materialized === undefined) continue;
-        artifact = materialized;
-      }
-      hits.push({
-        kind: "cached-segment",
-        startFrame: candidate.startFrame,
-        endFrameExclusive: candidate.endFrameExclusive,
-        signature: candidate.signature,
-        artifact,
-      });
-      cursor = candidate.endFrameExclusive;
     }
+  } catch (error) {
+    releasePins();
+    throw error;
   }
 
   const segments: DeliveryExecutionSegment[] = [];
@@ -696,6 +727,8 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
     passthroughFrames: 0,
     gpuFrames,
     ...(expectedCodec === undefined ? {} : { expectedCodec }),
+    ...(expectedHardwareEncoder === undefined ? {} : { expectedHardwareEncoder }),
     ...(expectedColorimetry === undefined ? {} : { expectedColorimetry }),
+    ...(pinReleasers.length > 0 ? { releasePins } : {}),
   };
 }

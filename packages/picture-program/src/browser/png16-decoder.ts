@@ -1,3 +1,4 @@
+import { pictureNeedsColorSpaceTransform } from "@hypit/media";
 import type { PictureProgramVideoSourceState } from "../program.js";
 import type { DecodedImage16, PlanarYuvFrame } from "./compositor/types.js";
 
@@ -46,6 +47,8 @@ export async function tryDecode16BitPng(bytes: Uint8Array): Promise<DecodedImage
   if (typeof DecompressionStream !== "function") return null;
 
   const idatChunks: Uint8Array[] = [];
+  let trnsGray: number | null = null;
+  let trnsRgb: readonly [number, number, number] | null = null;
   let pos = 8;
   while (pos + 12 <= bytes.byteLength) {
     const len = view.getUint32(pos);
@@ -55,6 +58,16 @@ export async function tryDecode16BitPng(bytes: Uint8Array): Promise<DecodedImage
     if (dataEnd + 4 > bytes.byteLength) break;
     if (type === 0x49444154) { // "IDAT"
       idatChunks.push(bytes.subarray(dataStart, dataEnd));
+    } else if (type === 0x74524e53) { // "tRNS"
+      if (colorType === 0 && len >= 2) {
+        trnsGray = view.getUint16(dataStart);
+      } else if (colorType === 2 && len >= 6) {
+        trnsRgb = [
+          view.getUint16(dataStart),
+          view.getUint16(dataStart + 2),
+          view.getUint16(dataStart + 4),
+        ];
+      }
     } else if (type === 0x49454e44) { // "IEND"
       break;
     }
@@ -87,6 +100,7 @@ export async function tryDecode16BitPng(bytes: Uint8Array): Promise<DecodedImage
   for (let y = 0; y < height; y++) {
     const srcRow = y * (rowBytes + 1);
     const filter = inflated[srcRow]!;
+    if (filter > 4) return null;
     const dstRow = y * rowBytes;
     const prevRow = (y - 1) * rowBytes;
     for (let x = 0; x < rowBytes; x++) {
@@ -116,10 +130,13 @@ export async function tryDecode16BitPng(bytes: Uint8Array): Promise<DecodedImage
         out[dst++] = readBe16(src + 6);
         src += 8;
       } else if (colorType === 2) {
-        out[dst++] = readBe16(src);
-        out[dst++] = readBe16(src + 2);
-        out[dst++] = readBe16(src + 4);
-        out[dst++] = 65535;
+        const r = readBe16(src);
+        const g = readBe16(src + 2);
+        const b = readBe16(src + 4);
+        out[dst++] = r;
+        out[dst++] = g;
+        out[dst++] = b;
+        out[dst++] = (trnsRgb !== null && r === trnsRgb[0] && g === trnsRgb[1] && b === trnsRgb[2]) ? 0 : 65535;
         src += 6;
       } else if (colorType === 4) {
         const g = readBe16(src);
@@ -133,7 +150,7 @@ export async function tryDecode16BitPng(bytes: Uint8Array): Promise<DecodedImage
         out[dst++] = g;
         out[dst++] = g;
         out[dst++] = g;
-        out[dst++] = 65535;
+        out[dst++] = (trnsGray !== null && g === trnsGray) ? 0 : 65535;
         src += 2;
       }
     }
@@ -175,9 +192,11 @@ export async function maybeExtractPlanarYuvFrame(
   const spec = PLANAR_YUV_FORMAT_SPECS[fmt];
   if (!spec) return null;
   const pic = interpretation?.picture;
-  const isHdrTransfer = pic?.colorTransfer === "smpte2084" || pic?.colorTransfer === "arib-std-b67";
-  // Keep 8-bit SDR/Log on zero-copy `importExternalTexture`; extract raw planes for all 10/12-bit YUV and HDR transfers.
-  if (!spec.highBitDepth && !isHdrTransfer) return null;
+  const needsCst = pic !== undefined && pictureNeedsColorSpaceTransform(pic);
+  // Keep plain 8-bit SDR BT.709 on zero-copy `importExternalTexture`; extract raw planar YUV for all
+  // 10/12-bit frames and any video requiring CST (HDR, Camera Log, Display P3, BT.2020, Linear) so
+  // browser `importExternalTexture` never double-converts primaries or tone-maps behind our GPU CST.
+  if (!spec.highBitDepth && !needsCst) return null;
   const vis = frame.visibleRect;
   const width = vis ? vis.width : frame.codedWidth;
   const height = vis ? vis.height : frame.codedHeight;

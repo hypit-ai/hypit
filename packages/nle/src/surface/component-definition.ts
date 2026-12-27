@@ -3,7 +3,7 @@ import { assertExactTemporalValue, assertTemporalMapPieces, compareExactTemporal
   sealLocalTemporalDomain } from "@hypit/temporal/algebra";
 import { NleDocumentError } from "../document-error.js";
 import { type PackageSymbol } from "../implementation.js";
-import { assertNleParameterGroups, resolveNleComponentItem } from "../managed-parameters.js";
+import { assertNleParameterGroups, isSubtreePath, resolveNleComponentItem } from "../managed-parameters.js";
 import type { NleSourceTimeBounds } from "../source-time.js";
 import { flattenNlePictureTracks, isNleComponentTimelineAppearance, type NleComponentItem, type NleComponentTimelineAppearance,
   type NleComposition, type NleParameterGroup, type NleParameterRecord, type NleProject } from "../types.js";
@@ -86,16 +86,18 @@ export function createNleComponentDefinitions(
         const record = records.get(ref);
         const group = record === undefined ? undefined : entry.parameterGroups.find(candidate => candidate.id === record.group);
         if (group === undefined) continue;
-        for (const key of group.keys) {
-          if (Object.hasOwn(item.parameters, key)) {
-            throw new Error(`NLE Item ${item.id} has multiple parameter sources for ${key}.`);
+        if (Object.hasOwn(item.parameters, group.id)) {
+          throw new Error(`NLE Item ${item.id} has multiple parameter sources for ${group.id}.`);
+        }
+        for (const slot of Object.keys(item.assets ?? {})) {
+          if (isSubtreePath(slot, group.id)) {
+            throw new Error(`NLE Item ${item.id} has multiple asset sources for "${slot}" because "${group.id}" is owned by referenced parameter group "${group.id}".`);
           }
         }
         for (const path of Object.keys(item.animations ?? {})) {
           if (item.animations?.[path] === undefined) continue;
-          const topKey = path.split(".")[0]!;
-          if (group.keys.includes(topKey)) {
-            throw new Error(`NLE Item ${item.id} cannot animate "${path}" because "${topKey}" is owned by referenced parameter group "${group.id}".`);
+          if (isSubtreePath(path, group.id)) {
+            throw new Error(`NLE Item ${item.id} cannot animate "${path}" because "${group.id}" is owned by referenced parameter group "${group.id}".`);
           }
         }
       }
@@ -128,8 +130,8 @@ export function createNleComponentDefinitions(
   };
   const assertParameterRecord = (record: NleParameterRecord) => {
     if (record.target === "operator") return;
-    const group = definition(record.component).parameterGroups?.find(group => group.id === record.group);
-    if (group === undefined || !Object.keys(record.parameters).every(key => group.keys.includes(key))) {
+    const group = definition(record.component).parameterGroups?.find(candidate => candidate.id === record.group);
+    if (group === undefined) {
       throw new NleDocumentError(
         `NLE parameter record ${record.id} does not match declared group ${record.group}.`,
         { code: "invalid-component-binding" },

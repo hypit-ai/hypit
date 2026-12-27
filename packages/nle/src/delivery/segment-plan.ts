@@ -344,7 +344,17 @@ function normalizeControlTemporalMap(
   activeEnd: Rational | undefined,
 ): unknown {
   return map.stages.map((stage, stageIndex) => {
-    const posterize = stage.posterize === undefined ? {} : { posterize: stage.posterize };
+    let posterize: Record<string, unknown> = {};
+    if (stage.posterize !== undefined) {
+      let phase: string | undefined;
+      if (stageIndex === 0 && origin !== undefined) {
+        const pRate = rational(BigInt(stage.posterize.numerator), BigInt(stage.posterize.denominator));
+        const prod = multiplyRational(origin, pRate);
+        const rem = ((prod.numerator % prod.denominator) + prod.denominator) % prod.denominator;
+        phase = rationalKey(rational(rem, prod.denominator));
+      }
+      posterize = { posterize: stage.posterize, ...(phase === undefined ? {} : { posterizePhase: phase }) };
+    }
     if (stageIndex === 0 && origin !== undefined && activeStart !== undefined && activeEnd !== undefined) {
       const pieces = stage.pieces.flatMap((piece): unknown[] => {
         const pStart = exactTemporalRational(piece.target.start);
@@ -548,7 +558,7 @@ function normalizeSegmentFromGraph(
   };
 
   const videoOccurrences = new Set<string>();
-  const nodeMemo = new Map<string, { readonly digest: string | null; readonly animated: boolean }>();
+  const nodeMemo = new Map<string, { readonly digest: string | null; readonly animated: boolean; readonly sequential: boolean }>();
   let hasDynamicVisual = false;
   let hasAnimatedNode = false;
   let hasHeavyDynamic = false;
@@ -670,11 +680,14 @@ function normalizeSegmentFromGraph(
     const cached = nodeMemo.get(memoKey);
     if (cached !== undefined) {
       if (cached.animated) hasAnimatedNode = true;
+      if (cached.sequential) hasSequential = true;
       return cached.digest;
     }
 
     const outerAnimated = hasAnimatedNode;
+    const outerSequential = hasSequential;
     hasAnimatedNode = false;
+    hasSequential = false;
     let result: string | null;
 
     switch (node.kind) {
@@ -718,9 +731,10 @@ function normalizeSegmentFromGraph(
         const child = normalizeNode(currentGraph, node.input, origin, childStart, childEnd, childEndSlack);
         if (child === null) { result = null; break; }
         // A restrict node whose range completely covers [activeStart, activeEnd] is an identity
-        // operation on every frame in this segment window; elide it so full-span fast paths and
-        // restricted spans (or out-of-window range trims) produce identical signatures.
-        if (activeStart !== undefined && activeEnd !== undefined
+        // operation on stateless subgraphs; never elide when the child contains sequential/feedback
+        // state whose clip-origin preroll depends on `rStart`.
+        if (!hasSequential
+          && activeStart !== undefined && activeEnd !== undefined
           && compareRational(rStart, activeStart) <= 0
           && compareRational(rEnd, activeEnd) >= 0) {
           result = child;
@@ -728,12 +742,17 @@ function normalizeSegmentFromGraph(
         }
         const hashedRange = origin === undefined
           ? node.range
-          : activeStart !== undefined && activeEnd !== undefined
+          : hasSequential
             ? {
-                start: rationalKey(subtractRational(childStart, origin)),
-                end: rationalKey(subtractRational(childEnd, origin)),
+                start: rationalKey(subtractRational(rStart, origin)),
+                end: activeEnd !== undefined ? rationalKey(subtractRational(childEnd, origin)) : rationalKey(subtractRational(rEnd, origin)),
               }
-            : normalizeRangeRelative(node.range, origin);
+            : activeStart !== undefined && activeEnd !== undefined
+              ? {
+                  start: rationalKey(subtractRational(childStart, origin)),
+                  end: rationalKey(subtractRational(childEnd, origin)),
+                }
+              : normalizeRangeRelative(node.range, origin);
         result = digestNormalized({
           kind: "restrict",
           range: hashedRange,
@@ -981,6 +1000,9 @@ function normalizeSegmentFromGraph(
         const hasFeedback = node.shader.feedback !== undefined;
         const hasAov = node.shader.aovInputs !== undefined && Object.keys(node.shader.aovInputs).length > 0;
         const hasTemporalWindow = totalTemporalBackFrames(shSupport.self) > 0 || shSupport.self.fwd > 0;
+        const selfExpanded = hasTemporalWindow
+          ? expandTemporalWindow(activeStart, activeEnd, endSlackFrames, shSupport.self, rate)
+          : { start: activeStart, end: activeEnd, endSlack: endSlackFrames };
         const entries = Object.keys(node.inputs).sort().map(k => {
           const inputSpec = shSupport.forInput(k);
           const expanded = totalTemporalBackFrames(inputSpec) > 0 || inputSpec.fwd > 0
@@ -991,7 +1013,11 @@ function normalizeSegmentFromGraph(
             normalizeNode(currentGraph, node.inputs[k]!, origin, expanded.start, expanded.end, expanded.endSlack),
           ];
         });
-        if (entries.length > 0 && entries.every(([, v]) => v === null)) { result = null; break; }
+        const canRenderWithoutInputs = hasFeedback
+          || node.sourceOccurrence !== undefined
+          || node.shader.spatial === "render"
+          || Boolean(node.shader.spatial?.includeReference);
+        if (!canRenderWithoutInputs && entries.length > 0 && entries.every(([, v]) => v === null)) { result = null; break; }
         if (hasFeedback) hasSequential = true;
         if (node.shader.passes.length >= 3 || hasTemporalWindow || hasFeedback || hasAov) hasHeavyDynamic = true;
         if (hasFeedback
@@ -1012,8 +1038,8 @@ function normalizeSegmentFromGraph(
         result = digestNormalized({
           kind: "shader",
           ...(sourceOccurrenceTiming === undefined ? {} : { sourceOccurrence: sourceOccurrenceTiming }),
-          shader: normalizeSpecAnimatedParams(node.shader, activeStart, activeEnd),
-          controls: normalizeControlMappings(node.controlMappings, origin, activeStart, activeEnd),
+          shader: normalizeSpecAnimatedParams(node.shader, selfExpanded.start, selfExpanded.end),
+          controls: normalizeControlMappings(node.controlMappings, origin, selfExpanded.start, selfExpanded.end),
           deps,
           inputs: entries,
         });
@@ -1052,7 +1078,6 @@ function normalizeSegmentFromGraph(
           k,
           normalizeNode(currentGraph, node.inputs[k]!, origin, expanded.start, expanded.end, expanded.endSlack),
         ]);
-        if (entries.length > 0 && entries.every(([, v]) => v === null)) { result = null; break; }
         hasDynamicVisual = true;
         hasAnimatedNode = true;
         if (node.visual.temporal?.mode === "sequential") hasSequential = true;
@@ -1068,8 +1093,8 @@ function normalizeSegmentFromGraph(
           kind: "canvas",
           ...(sourceOccurrenceTiming === undefined ? {} : { sourceOccurrence: sourceOccurrenceTiming }),
           visual: { setup: node.visual.setup, prepare: node.visual.prepare, data: node.visual.data, outset: node.visual.outset, temporal: node.visual.temporal, deps },
-          ...(node.animatedParams === undefined ? {} : { animatedParams: normalizeAnimatedParams(node.animatedParams, activeStart, activeEnd) }),
-          controls: normalizeControlMappings(node.controlMappings, origin, activeStart, activeEnd),
+          ...(node.animatedParams === undefined ? {} : { animatedParams: normalizeAnimatedParams(node.animatedParams, expanded.start, expanded.end) }),
+          controls: normalizeControlMappings(node.controlMappings, origin, expanded.start, expanded.end),
           inputs: entries,
         });
         break;
@@ -1136,8 +1161,10 @@ function normalizeSegmentFromGraph(
     }
 
     const nodeAnimated = hasAnimatedNode;
+    const nodeSequential = hasSequential;
     hasAnimatedNode = outerAnimated || nodeAnimated;
-    nodeMemo.set(memoKey, { digest: result, animated: nodeAnimated });
+    hasSequential = outerSequential || nodeSequential;
+    nodeMemo.set(memoKey, { digest: result, animated: nodeAnimated, sequential: nodeSequential });
     return result;
   };
 

@@ -9,6 +9,7 @@ import {
   parsePackManifest,
   parsePacksIndex,
 } from "../packages/application/src/node/packs/parse.ts";
+import { parseShelfSnapshot } from "../packages/nle/src/session/shelf-parse.ts";
 import { resolvePackComponentEntry } from "../packages/project/src/node/pack-component.ts";
 import {
   assertPackId,
@@ -27,6 +28,7 @@ export {
   parsePackManifest,
   parsePacksIndex,
   parseProjectManifest,
+  parseShelfSnapshot,
   readCapabilityDescriptor,
   readNleProject,
   resolvePackComponentEntry,
@@ -36,11 +38,12 @@ export const cdnPointerFormat = "hypit.cdn-pointer.v1";
 export const modelsSnapshotFormat = "hypit.models.v1";
 export const packManifestFormat = "hypit.pack.v1";
 export const packsIndexFormat = "hypit.packs-index.v1";
+export const shelfFormat = "hypit.shelf.v1";
 export const packsGrantManifestFormat = "hypit.packs-grant-manifest.v1";
 export const mediaLockFormat = "hypit.media-lock.v1";
 export const casBlobPrefix = "objects/blobs/";
 
-const validChannels = new Set(["models/v1", "packs/v1"]);
+const validChannels = new Set(["models/v1", "packs/v1", "shelf/v1"]);
 
 export const BINARY_MEDIA_EXTENSIONS = new Set([
   ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".ts", ".m2ts", ".mts", ".mpg", ".mpeg",
@@ -211,6 +214,10 @@ export function validatePackManifest(value, baseUrl) {
 
 export function validatePacksIndexSnapshot(value, baseUrl = "https://cdn.hypit.ai/packs/v1/snapshots/validation.json") {
   return parsePacksIndex(value, baseUrl, { strict: true });
+}
+
+export function validateShelfSnapshot(value, baseUrl = "https://cdn.hypit.ai/shelf/v1/snapshots/validation.json") {
+  return parseShelfSnapshot(value, baseUrl, { strict: true });
 }
 
 const FORBIDDEN_WORKER_DOM_PATTERNS = [

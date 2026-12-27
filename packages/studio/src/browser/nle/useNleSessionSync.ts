@@ -72,6 +72,7 @@ export type NleSessionSyncOptions = {
   readonly stopPlayback: () => void;
   readonly previewNodeOverridesRef: RefObject<(generation: string, overrides: readonly PictureNodeOverride[]) => boolean>;
   readonly onCancelTimelineInteraction: () => void;
+  readonly onShelfChanged?: () => void;
   readonly onFailure: (message: string | undefined) => void;
 };
 
@@ -110,8 +111,11 @@ export function useNleSessionSync({
   stopPlayback,
   previewNodeOverridesRef,
   onCancelTimelineInteraction,
+  onShelfChanged,
   onFailure,
 }: NleSessionSyncOptions) {
+  const onShelfChangedRef = useRef(onShelfChanged);
+  onShelfChangedRef.current = onShelfChanged;
   const [session, setSession] = useState<NleStudioOpenProjection>();
   const [renderSegments, setRenderSegments] = useState<NleStudioRenderSegmentsProjection>();
   const [busy, setBusy] = useState(false);
@@ -375,6 +379,10 @@ export function useNleSessionSync({
         if (event.scope === "action") return;
         if (event.scope === "segment-cache") {
           setRenderSegments(event.segments);
+          return;
+        }
+        if (event.scope === "product" && event.kind === "shelf.changed") {
+          onShelfChangedRef.current?.();
           return;
         }
         if (event.kind === "draft.changed" && drafts.owns(event.draftId)) return;

@@ -13,6 +13,7 @@ import {
   isValidExecutionConcurrency,
   MAX_EXECUTION_CONCURRENCY,
   MIN_EXECUTION_CONCURRENCY,
+  PackNotInstalledError,
   workspaceRoute,
   workspaceSurfaceDescriptor,
   type AgentHandoffKind,
@@ -21,8 +22,10 @@ import {
   type ApplicationProductSession,
   type ApplicationProductSessionHandle,
   type ApplicationProjectLease,
+  type PackAdoptItem,
 } from "../index.js";
 import {
+  assertPackComponentSlug,
   assertPackId,
   assertProjectRelativePath,
   defaultProjectWorkspaceMode,
@@ -940,7 +943,6 @@ export class NodeApplicationServer {
         ...(body.previewQuality !== undefined ? { previewQuality: body.previewQuality } : {}),
         ...(body.previewTransport !== undefined ? { previewTransport: body.previewTransport } : {}),
         ...(typeof body.executionConcurrency === "number" ? { executionConcurrency: body.executionConcurrency } : {}),
-        ...(typeof body.registryUrl === "string" ? { registryUrl: body.registryUrl } : {}),
         ...(pinnedPacks !== undefined ? { pinnedPacks } : {}),
         ...(body.defaultModels !== undefined ? { defaultModels } : {}),
       });
@@ -2008,90 +2010,49 @@ export class NodeApplicationServer {
       // POST /api/packs/adopt
       if (request.method === "POST" && url.pathname === "/api/packs/adopt") {
         const body = record(await jsonBody(request), "Pack adopt request");
-        if (typeof body.packId !== "string" || body.packId.trim().length === 0) {
-          throw new Error("Pack adopt requires a non-empty packId.");
-        }
         if (typeof body.projectId !== "string" || body.projectId.trim().length === 0) {
           throw new Error("Pack adopt requires a non-empty projectId.");
         }
-        const packId = body.packId.trim();
-        assertPackId(packId, "Pack id");
+        if (!Array.isArray(body.items) || body.items.length === 0) {
+          throw new Error("Pack adopt requires a non-empty items array.");
+        }
+        const items: PackAdoptItem[] = body.items.map((rawItem, index) => {
+          const item = record(rawItem, `Pack adopt item ${index}`);
+          if (typeof item.packId !== "string" || item.packId.trim().length === 0) {
+            throw new Error(`Pack adopt item ${index} requires a non-empty packId.`);
+          }
+          const packId = item.packId.trim();
+          assertPackId(packId, `Pack adopt item ${index} packId`);
+          if (item.kind === "component") {
+            if (typeof item.slug !== "string" || item.slug.trim().length === 0) {
+              throw new Error(`Pack adopt item ${index} requires a non-empty slug.`);
+            }
+            const slug = item.slug.trim();
+            assertPackComponentSlug(slug, `Pack adopt item ${index} slug`);
+            return { kind: "component", packId, slug };
+          }
+          if (item.kind === "asset") {
+            if (typeof item.path !== "string" || item.path.trim().length === 0) {
+              throw new Error(`Pack adopt item ${index} requires a non-empty path.`);
+            }
+            return { kind: "asset", packId, path: item.path.trim() };
+          }
+          throw new Error(`Pack adopt item ${index} kind must be "component" or "asset".`);
+        });
         const projectId = body.projectId.trim();
         const overwrite = body.overwrite === true;
-        const claimCode = typeof body.claimCode === "string" && body.claimCode.trim().length > 0 ? body.claimCode.trim() : undefined;
         const lease = await this.application.openProject({ id: projectId });
         try {
-          if (typeof body.asset === "string" && body.asset.trim().length > 0) {
-            const adopted = await packs.adoptAsset({
-              packId,
-              relPath: body.asset.trim(),
-              project: lease.host,
-              ...(overwrite ? { overwrite: true } : {}),
-              ...(claimCode === undefined ? {} : { claimCode }),
-              signal: disconnected.signal,
-            });
-            sendJson(response, 200, adopted);
-            return true;
-          }
-          if (typeof body.component === "string" && body.component.trim().length > 0) {
-            const adopted = await packs.adoptComponent({
-              packId,
-              slug: body.component.trim(),
-              project: lease.host,
-              ...(overwrite ? { overwrite: true } : {}),
-              ...(claimCode === undefined ? {} : { claimCode }),
-              signal: disconnected.signal,
-            });
-            sendJson(response, 200, adopted);
-            return true;
-          }
-          throw new Error("Pack adopt requires either component or asset.");
+          const adopted = await packs.adopt({
+            project: lease.host,
+            items,
+            ...(overwrite ? { overwrite: true } : {}),
+          });
+          sendJson(response, 200, adopted);
+          return true;
         } finally {
           await lease.close().catch(() => undefined);
         }
-      }
-
-      // POST /api/packs/prepare-card
-      if (request.method === "POST" && url.pathname === "/api/packs/prepare-card") {
-        const body = record(await jsonBody(request), "Pack prepare-card request");
-        if (typeof body.packId !== "string" || body.packId.trim().length === 0) {
-          throw new Error("Pack prepare-card requires a non-empty packId.");
-        }
-        if (typeof body.cardId !== "string" || body.cardId.trim().length === 0) {
-          throw new Error("Pack prepare-card requires a non-empty cardId.");
-        }
-        const packId = body.packId.trim();
-        assertPackId(packId, "Pack id");
-        const cardId = body.cardId.trim();
-        const projectId = typeof body.projectId === "string" && body.projectId.trim().length > 0 ? body.projectId.trim() : undefined;
-        const overwrite = body.overwrite === true;
-        const claimCode = typeof body.claimCode === "string" && body.claimCode.trim().length > 0 ? body.claimCode.trim() : undefined;
-        if (projectId !== undefined) {
-          const lease = await this.application.openProject({ id: projectId });
-          try {
-            const prepared = await packs.prepareCard({
-              packId,
-              cardId,
-              project: lease.host,
-              ...(overwrite ? { overwrite: true } : {}),
-              ...(claimCode === undefined ? {} : { claimCode }),
-              signal: disconnected.signal,
-            });
-            sendJson(response, 200, prepared);
-          } finally {
-            await lease.close().catch(() => undefined);
-          }
-          return true;
-        }
-        const prepared = await packs.prepareCard({
-          packId,
-          cardId,
-          ...(overwrite ? { overwrite: true } : {}),
-          ...(claimCode === undefined ? {} : { claimCode }),
-          signal: disconnected.signal,
-        });
-        sendJson(response, 200, prepared);
-        return true;
       }
 
       // GET/HEAD /api/packs/:packId/assets/*
@@ -2124,7 +2085,6 @@ export class NodeApplicationServer {
         const body = record(await jsonBody(request), "Pack new-project request");
         const name = typeof body.name === "string" && body.name.trim().length > 0 ? body.name.trim() : undefined;
         const overwrite = body.overwrite === true;
-        const claimCode = typeof body.claimCode === "string" && body.claimCode.trim().length > 0 ? body.claimCode.trim() : undefined;
         let destinationDir: string;
         if (typeof body.root === "string" && body.root.trim().length > 0) {
           destinationDir = resolve(body.root.trim());
@@ -2140,8 +2100,6 @@ export class NodeApplicationServer {
           destinationDir,
           ...(name === undefined ? {} : { name }),
           ...(overwrite ? { overwrite: true } : {}),
-          ...(claimCode === undefined ? {} : { claimCode }),
-          signal: disconnected.signal,
         });
         const project = await this.application.registerProject(created.projectRoot);
         sendJson(response, 201, { ...created, project });
@@ -2179,6 +2137,18 @@ export class NodeApplicationServer {
       fail(response, "not-found", "operation-unavailable", "Pack operation is unavailable.");
       return true;
     } catch (error) {
+      if (error instanceof PackNotInstalledError) {
+        sendJson(response, 409, {
+          error: error.message,
+          category: error.category,
+          code: error.code,
+          owner: "packs",
+          message: error.message,
+          missingPackIds: error.missingPackIds,
+          subject: { missingPackIds: error.missingPackIds },
+        });
+        return true;
+      }
       if (respondGrantError(error)) return true;
       throw error;
     }

@@ -13,27 +13,30 @@ struct Params {
 };
 
 @fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
-  let center = textureSampleLevel(u_signal, samp, in.uv, 0.0);
+  let center = sample_u_signal(in.uv, 0.0);
   if (u.u_intensity <= 0.001) { return center; }
   let delta = u.u_shift / max(b.u_region.zw, vec2<f32>(1.0));
   // Physical 9-tap continuous spectral prism dispersion in scene-linear light:
   // normalized overlapping RGB spectral sensitivity bands preserve flat-field neutrality
   // while rendering smooth red-orange-yellow-green-cyan-blue optical fringes on HDR edges.
   var accRgb = vec3<f32>(0.0);
+  var accAlpha = vec3<f32>(0.0);
   var wSum = vec3<f32>(0.0);
-  var maxAlpha = center.a;
   for (var i: i32 = 0; i < 9; i = i + 1) {
     let t = (f32(i) * 0.25) - 1.0;
-    let tap = textureSampleLevel(u_signal, samp, clamp(in.uv + delta * t, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+    let tap = sample_u_signal(in.uv + delta * t, 0.0);
     let wR = max(0.0, cos(clamp((t - 0.65) * 1.45, -1.5707963, 1.5707963)));
     let wG = max(0.0, cos(clamp(t * 1.65, -1.5707963, 1.5707963)));
     let wB = max(0.0, cos(clamp((t + 0.65) * 1.45, -1.5707963, 1.5707963)));
     let w = vec3<f32>(wR, wG, wB);
     accRgb += tap.rgb * w;
+    accAlpha += vec3<f32>(tap.a) * w;
     wSum += w;
-    maxAlpha = max(maxAlpha, tap.a);
   }
-  let dispersed = vec4<f32>(accRgb / max(wSum, vec3<f32>(1e-5)), maxAlpha);
+  let invW = max(wSum, vec3<f32>(1e-5));
+  let aRgb = accAlpha / invW;
+  let outA = clamp(dot(aRgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+  let dispersed = vec4<f32>(accRgb / invW, outA);
   return mix(center, dispersed, clamp(u.u_intensity, 0.0, 1.0));
 }`;
 
@@ -44,8 +47,9 @@ struct Params {
 
 @fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
   if (u.u_cellSize <= 1.0) { return textureSampleLevel(u_signal, samp, in.uv, 0.0); }
-  let cells = max(vec2<f32>(1.0), b.u_region.zw / u.u_cellSize);
-  let snapped = (floor(in.uv * cells) + vec2<f32>(0.5)) / cells;
+  let worldPos = b.u_region.xy + in.uv * b.u_region.zw;
+  let snappedWorld = b.u_reference.xy + (floor((worldPos - b.u_reference.xy) / u.u_cellSize) + vec2<f32>(0.5)) * u.u_cellSize;
+  let snapped = (snappedWorld - b.u_region.xy) / max(b.u_region.zw, vec2<f32>(1.0));
   return textureSampleLevel(u_signal, samp, clamp(snapped, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
 }`;
 
@@ -282,8 +286,8 @@ fn bokehCocPx(d: vec4<f32>, maxR: f32) -> f32 {
   let hiStrength = max(0.0, u.u_highlightBoost);
 
   let centerStraight = select(vec3<f32>(0.0), max(centerCol.rgb, vec3<f32>(0.0)) / max(centerCol.a, 1e-4), centerCol.a > 1e-4);
-  let centerLuma = dot(centerStraight, vec3<f32>(0.2126, 0.7152, 0.0722));
-  let centerHi = 1.0 + hiStrength * smoothstep(0.65, 1.5, centerLuma) * centerLuma;
+  let centerLuma = min(dot(centerStraight, vec3<f32>(0.2126, 0.7152, 0.0722)), 32.0);
+  let centerHi = 1.0 + hiStrength * smoothstep(0.65, 1.5, centerLuma) * centerLuma * clamp(centerCol.a, 0.0, 1.0);
   var acc = centerCol * centerHi;
   var wSum = centerHi;
 
@@ -315,8 +319,8 @@ fn bokehCocPx(d: vec4<f32>, maxR: f32) -> f32 {
     if (cov > 0.001) {
       let tapCol = sample_u_signal(tapUv, lod);
       let tapStraight = select(vec3<f32>(0.0), max(tapCol.rgb, vec3<f32>(0.0)) / max(tapCol.a, 1e-4), tapCol.a > 1e-4);
-      let luma = dot(tapStraight, vec3<f32>(0.2126, 0.7152, 0.0722));
-      let hi = 1.0 + hiStrength * smoothstep(0.65, 1.5, luma) * luma;
+      let luma = min(dot(tapStraight, vec3<f32>(0.2126, 0.7152, 0.0722)), 32.0);
+      let hi = 1.0 + hiStrength * smoothstep(0.65, 1.5, luma) * luma * clamp(tapCol.a, 0.0, 1.0);
       let w = cov * hi;
       acc = acc + tapCol * w;
       wSum = wSum + w;
@@ -377,8 +381,14 @@ export const chromaticEffect = defineProcess({
       shader: {
         workingColorSpace: "linear-srgb",
         precision: "rgba16f",
+        ...(pad > 0 ? { spatial: { outset: { top: pad, right: pad, bottom: pad, left: pad } } } : {}),
         inputMargin: { top: pad, right: pad, bottom: pad, left: pad },
-        passes: [{ id: "chromatic", fragment: chromaticFragment, inputs: { u_signal: "signal" } }],
+        passes: [{
+          id: "chromatic",
+          fragment: chromaticFragment,
+          inputs: { u_signal: "signal" },
+          samplers: { u_signal: { addressMode: "transparent-border", filter: "linear" } },
+        }],
         uniforms: {
           u_shift: [Math.cos(rad) * props.offset, Math.sin(rad) * props.offset],
           u_intensity: props.intensity / 100,

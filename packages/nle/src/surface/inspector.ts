@@ -1,12 +1,15 @@
-import { assertProjectRelativePath, negotiateLocale, readProjectFontSource } from "@hypit/project";
+import { assertProjectRelativePath, assertSystemFontFamily, negotiateLocale } from "@hypit/project";
 import { resolveNleItemTitle } from "./item-title.js";
 import { nleTransitionMaximumDuration, nleTransitionWindow } from "../transition-cut.js";
 import { findNleComposition, nleCompositionDuration } from "../project.js";
 import type { NleEditingContext, NleInspectorTarget } from "./types.js";
 import type { PackageSymbol } from "../implementation.js";
+import { collectFontSlotPaths, fontAssetSlotName } from "../delivery/text.js";
 import {
+  isSubtreePath,
   parameterRecordOptions,
   parameterRecordUseCounts,
+  planNleHostAssetEdit,
   planNleOperatorParameterSource,
   planNleParameterSource,
   resolveNleComponentItem,
@@ -103,7 +106,7 @@ import {
 } from "../types.js";
 import { formatNlePathString, type NleAnimatedPath, type NleAnimatedTrack, type NleAnimatedValueType, type NleAnimationMap } from "../animated.js";
 import type { NleComponentDefinitions } from "./component-definition.js";
-import type { NleTransaction } from "../transaction.js";
+import { applyNleTransaction, type NleCommand, type NleTransaction } from "../transaction.js";
 import type {
   NleAuthoringHost,
   NleComponentAuthoringContext,
@@ -130,6 +133,7 @@ import type {
   NleInspectorFieldDisplayTransform,
   NleInspectorFieldDraft,
   NleInspectorFieldDriver,
+  NleInspectorFontValue,
   NleInspectorListEdit,
   NleInspectorPictureInput,
   NleInspectorPictureInputEdit,
@@ -565,9 +569,23 @@ function assertCurvePlot(plot: NonNullable<NleInspectorFormDraft["curvePlot"]>, 
   }
 }
 
-function assertFontStack(value: unknown): asserts value is readonly string[] {
-  assert(Array.isArray(value), "NLE Inspector font stack requires an ordered list of font sources.");
-  for (const source of value) readProjectFontSource(source);
+function assertFontStack(value: unknown): asserts value is NleInspectorFontValue {
+  assert(value !== null && typeof value === "object" && !Array.isArray(value),
+    "NLE Inspector font stack requires an object with assets and families arrays.");
+  const record = value as Readonly<Record<string, unknown>>;
+  assert(Object.keys(record).every(key => key === "assets" || key === "families")
+    && Array.isArray(record.assets) && Array.isArray(record.families),
+    "NLE Inspector font stack requires assets and families arrays.");
+  const seenAssets = new Set<string>();
+  for (const path of record.assets) {
+    assert(typeof path === "string", "NLE Inspector font stack asset paths must be strings.");
+    assertProjectRelativePath(path, "NLE Inspector font asset");
+    assert(!seenAssets.has(path), `NLE Inspector font stack repeats asset ${path}.`);
+    seenAssets.add(path);
+  }
+  for (const family of record.families) {
+    assertSystemFontFamily(family, "NLE Inspector font family");
+  }
 }
 
 function assertTime(value: unknown, label: string, positive = false): asserts value is ExactTemporalValue {
@@ -596,7 +614,6 @@ function assertField(value: NleInspectorFieldDraft, label: string): void {
   if (value.control === "managed-parameter") {
     const group = value.parameterGroup;
     assert(group !== undefined && group !== null && typeof group.id === "string" && group.id.length > 0
-      && Array.isArray(group.keys) && group.keys.length > 0 && group.keys.every(key => typeof key === "string" && key.length > 0)
       && value.value === "" && value.operation === undefined && value.fontOperation === undefined && value.textOperation === undefined,
     `${label} requires a parameter group.`);
   } else assert(value.parameterGroup === undefined, `${label}.parameterGroup requires a managed-parameter control.`);
@@ -624,11 +641,17 @@ function assertField(value: NleInspectorFieldDraft, label: string): void {
   } else {
     assert(value.picturePort === undefined, `${label}.picturePort requires a picture-input control.`);
   }
-  if (value.control === "font-stack") assertFontStack(value.value);
-  else if (value.control === "exact-time") assertTime(value.value, label, value.positiveTime);
-  else if (value.control === "exact-time-range") assertTimeRange(value.value, label);
-  else assert(typeof value.value === "string" || typeof value.value === "boolean"
-    || typeof value.value === "number" && Number.isFinite(value.value), `${label}.value is invalid.`);
+  if (value.control === "font-stack") {
+    assert(typeof value.fontAssetSlot === "string" && /^[A-Za-z][A-Za-z0-9_.:#-]{0,191}$/u.test(value.fontAssetSlot),
+      `${label}.fontAssetSlot requires a valid asset slot name.`);
+    assertFontStack(value.value);
+  } else {
+    assert(value.fontAssetSlot === undefined, `${label}.fontAssetSlot requires a font-stack control.`);
+    if (value.control === "exact-time") assertTime(value.value, label, value.positiveTime);
+    else if (value.control === "exact-time-range") assertTimeRange(value.value, label);
+    else assert(typeof value.value === "string" || typeof value.value === "boolean"
+      || typeof value.value === "number" && Number.isFinite(value.value), `${label}.value is invalid.`);
+  }
   assert(value.fontOperation === undefined || (value.control === "font-stack" && typeof value.fontOperation === "function"),
     `${label}.fontOperation belongs only to font stack fields.`);
   assert(value.control !== "font-stack" || value.operation === undefined, `${label} font stack must use fontOperation.`);
@@ -1954,22 +1977,90 @@ function synthesizeMissingPictureInputFields(
   return missing;
 }
 
-function updateAssetSlotMap(
-  current: Readonly<Record<string, NleAssetReference>> | undefined,
-  slot: string,
-  value: unknown,
-): { readonly changed: boolean; readonly assets: Readonly<Record<string, NleAssetReference>> | undefined } {
+function normalizeAssetSlotEditValue(slot: string, value: unknown): string | null {
   assert(typeof value === "string", `NLE Inspector asset-input ${slot} requires a project asset path string.`);
   const trimmed = value.trim();
-  if (trimmed === "") {
-    if (current?.[slot] === undefined) return { changed: false, assets: current };
-    const next: Record<string, NleAssetReference> = { ...current };
-    delete next[slot];
-    return { changed: true, assets: Object.keys(next).length > 0 ? next : undefined };
-  }
+  if (trimmed === "") return null;
   assertProjectRelativePath(trimmed, `NLE Inspector asset-input ${slot}`);
-  if (current?.[slot]?.path === trimmed) return { changed: false, assets: current };
-  return { changed: true, assets: { ...(current ?? {}), [slot]: { path: trimmed } } };
+  return trimmed;
+}
+
+function fontSlotAssetUpdates(
+  resolvedAssets: Readonly<Record<string, NleAssetReference>> | undefined,
+  baseSlot: string,
+  nextAssets: readonly string[],
+): Readonly<Record<string, string | null>> {
+  const updates: Record<string, string | null> = {};
+  const prefix = `${baseSlot}.`;
+  for (const slot of Object.keys(resolvedAssets ?? {})) {
+    if (slot === baseSlot) {
+      updates[slot] = null;
+    } else if (slot.startsWith(prefix)) {
+      const suffix = slot.slice(prefix.length);
+      if (/^[1-9]\d*$/u.test(suffix)) {
+        updates[slot] = null;
+      }
+    }
+  }
+  for (let i = 0; i < nextAssets.length; i += 1) {
+    updates[fontAssetSlotName(baseSlot, i)] = nextAssets[i]!;
+  }
+  return updates;
+}
+
+function commandTargetKey(command: NleCommand): string | undefined {
+  switch (command.kind) {
+    case "picture-item.replace": return `picture-item:${command.item.id}`;
+    case "picture-process.replace": return `picture-process:${command.item}:${command.process.id}`;
+    case "picture-stack-process.replace": return `picture-stack-process:${command.stack}:${command.process.id}`;
+    case "audio-track-process.replace": return `audio-track-process:${command.track}:${command.process.id}`;
+    case "audio-item-process.replace": return `audio-item-process:${command.item}:${command.process.id}`;
+    case "audio-bus.replace": return `audio-bus:${command.composition}:${command.bus.id}`;
+    case "picture-transition.replace": return `picture-transition:${command.transition.id}`;
+    case "parameter-record.update": return `parameter-record:${command.id}`;
+    default: return undefined;
+  }
+}
+
+function combineAtomicTransactions(
+  project: NleProject,
+  first: NleTransaction,
+  buildSecond: (draft: NleProject) => NleTransaction,
+): NleTransaction {
+  const draft = first.commands.length === 0 ? project : applyNleTransaction(project, first);
+  const second = buildSecond(draft);
+  if (first.commands.length === 0) return second;
+  if (second.commands.length === 0) return first;
+  const secondByKey = new Map<string, NleCommand>();
+  for (const cmd of second.commands) {
+    const key = commandTargetKey(cmd);
+    if (key !== undefined) secondByKey.set(key, cmd);
+  }
+  const consumedSecondKeys = new Set<string>();
+  const merged: NleCommand[] = [];
+  for (const cmd of first.commands) {
+    const key = commandTargetKey(cmd);
+    const later = key === undefined ? undefined : secondByKey.get(key);
+    if (later === undefined) {
+      merged.push(cmd);
+      continue;
+    }
+    if (cmd.kind === "parameter-record.update" && later.kind === "parameter-record.update") {
+      merged.push({
+        kind: "parameter-record.update",
+        id: cmd.id,
+        ...(later.parameters !== undefined ? { parameters: later.parameters } : cmd.parameters !== undefined ? { parameters: cmd.parameters } : {}),
+        ...(later.assets !== undefined ? { assets: later.assets } : cmd.assets !== undefined ? { assets: cmd.assets } : {}),
+      });
+      consumedSecondKeys.add(key!);
+    }
+  }
+  for (const cmd of second.commands) {
+    const key = commandTargetKey(cmd);
+    if (key !== undefined && consumedSecondKeys.has(key)) continue;
+    merged.push(cmd);
+  }
+  return { commands: merged };
 }
 
 function withUpdatedAssets<T extends { readonly assets?: Readonly<Record<string, NleAssetReference>> }>(
@@ -1982,18 +2073,21 @@ function withUpdatedAssets<T extends { readonly assets?: Readonly<Record<string,
 
 function withParameterSource<T extends {
   readonly parameters: Readonly<Record<string, unknown>>;
+  readonly assets?: Readonly<Record<string, NleAssetReference>>;
   readonly parameterRefs?: readonly string[];
 }>(
   host: T,
   next: {
     readonly parameters: Readonly<Record<string, unknown>>;
+    readonly assets?: Readonly<Record<string, NleAssetReference>>;
     readonly parameterRefs?: readonly string[];
   },
 ): T {
-  const { parameterRefs: _previous, ...rest } = structuredClone(host);
+  const { parameterRefs: _previous, assets: _prevAssets, ...rest } = structuredClone(host);
   return {
     ...rest,
     parameters: structuredClone(next.parameters),
+    ...(next.assets === undefined || Object.keys(next.assets).length === 0 ? {} : { assets: structuredClone(next.assets) }),
     ...(next.parameterRefs === undefined || next.parameterRefs.length === 0 ? {} : { parameterRefs: [...next.parameterRefs] }),
   } as unknown as T;
 }
@@ -2207,6 +2301,17 @@ function sceneSection(
         ...(pictureInputEdit?.writable === true ? { editable: true as const } : {}),
       };
     }
+    if (field.control === "font-stack" && field.fontAssetSlot !== undefined) {
+      const boundAssets = collectFontSlotPaths(assetEdit?.assets, field.fontAssetSlot);
+      const families = [...(field.value as NleInspectorFontValue).families];
+      const driver = resolvePackageFieldDriver(field, chrome, animationEdit);
+      return {
+        ...structuredClone(field),
+        value: { assets: boundAssets, families },
+        ...(driver === undefined ? {} : { driver }),
+        ...(driver === undefined && editable && fontOperation !== undefined && assetEdit?.writable === true ? { editable: true as const } : {}),
+      };
+    }
     if (parameterGroup === undefined) {
       const driver = resolvePackageFieldDriver(field, chrome, animationEdit);
       return {
@@ -2218,16 +2323,14 @@ function sceneSection(
       };
     }
     const group = managed?.groups.find(group => group.id === parameterGroup.id);
-    assert(managed !== undefined && group !== undefined && !selectedGroups.has(group.id)
-      && group.keys.length === parameterGroup.keys.length && group.keys.every(key => parameterGroup.keys.includes(key)),
+    assert(managed !== undefined && group !== undefined && !selectedGroups.has(group.id),
     `NLE Inspector field ${field.id} requires a matching declared parameter group.`);
     selectedGroups.add(group.id);
     const records = parameterRecordOptions(managed.project, managed.symbol, group.id, managed.target);
     const record = records.find(record => managed.parameterRefs?.includes(record.id))?.id ?? null;
     const uses = parameterRecordUseCounts(managed.project);
-    const ownedKeys = new Set(group.keys);
     const animatedBlocked = animationEdit?.animations !== undefined
-      && Object.entries(animationEdit.animations).some(([path, track]) => track !== undefined && ownedKeys.has(path.split(".")[0]!));
+      && Object.entries(animationEdit.animations).some(([path, track]) => track !== undefined && isSubtreePath(path, group.id));
     return {
       ...structuredClone(field), value: record ?? "",
       parameterSource: {
@@ -2347,7 +2450,8 @@ export function createNleInspectorPresentationHost(
       const presentation = components.get(packageSymbolKey(item.component));
       const context: NleComponentAuthoringContext = { project, composition, track, item };
       const text = textFor(item.component, locale);
-      const rawDraft = presentation?.project?.({ ...context, item: resolveNleComponentItem(project, item) }, text);
+      const resolvedItem = resolveNleComponentItem(project, item);
+      const rawDraft = presentation?.project?.({ ...context, item: resolvedItem }, text);
       const missingPictureFields = synthesizeMissingPictureInputFields(
         rawDraft === undefined ? [] : [rawDraft],
         presentation?.pictureInputs,
@@ -2363,7 +2467,7 @@ export function createNleInspectorPresentationHost(
           section: sceneSection("component:parameters", draft, { kind: "package", symbol: item.component }, editable, project.editRate, {}, {
             project, target: "component", symbol: item.component, parameterRefs: item.parameterRefs, writable,
             groups: componentDefinitions?.definition(item.component).parameterGroups ?? [],
-          }, { writable, assets: item.assets }, {
+          }, { writable, assets: resolvedItem.assets }, {
             writable,
             pictureInputs: item.pictureInputs,
             declared: presentation?.pictureInputs,
@@ -2490,6 +2594,181 @@ export function createNleInspectorPresentationHost(
     return authoring.planProcessParameterEdit(section.context as NleProcessAuthoringContext, section.address, operation);
   };
 
+  const planSectionAssetSlotsPatch = (
+    draftProject: NleProject,
+    packageSection: ProjectedPackageSection,
+    updates: Readonly<Record<string, string | null>>,
+  ): NleTransaction => {
+    assert(packageSection.writable === true && packageSection.context !== undefined,
+      "NLE Inspector asset-input is not editable in this session.");
+    if (packageSection.address === undefined) {
+      const componentContext = packageSection.context as NleComponentAuthoringContext;
+      const freshLoc = indexNleProject(draftProject).item(componentContext.item.id);
+      const freshItem = (freshLoc !== undefined && (freshLoc.medium === "picture" || freshLoc.medium === "signal")
+        && freshLoc.item.kind === "present" && freshLoc.item.source === "component")
+        ? freshLoc.item
+        : componentContext.item;
+      return planNleHostAssetEdit({
+        project: draftProject,
+        target: "component",
+        symbol: freshItem.component,
+        id: freshItem.id,
+        localAssets: freshItem.assets,
+        parameterRefs: freshItem.parameterRefs,
+        updates,
+        replaceHostAssets: nextAssets => ({ kind: "picture-item.replace", item: withUpdatedAssets(freshItem, nextAssets) }),
+      });
+    }
+    const processContext = packageSection.context as NleProcessAuthoringContext;
+    const address = packageSection.address;
+    const freshComposition = findNleComposition(draftProject, processContext.composition.id);
+    if (address.kind === "stack") {
+      const stack = findNlePictureStack(freshComposition.picture.tracks, address.stack);
+      const stackProcesses = stack?.isolate ? stack.processes : undefined;
+      const authoredProcess = (stackProcesses?.find(candidate => candidate.id === address.process) ?? processContext.process) as NlePictureProcess;
+      return planNleHostAssetEdit({
+        project: draftProject,
+        target: "operator",
+        symbol: authoredProcess.operator,
+        id: authoredProcess.id,
+        localAssets: authoredProcess.assets,
+        parameterRefs: authoredProcess.parameterRefs,
+        updates,
+        replaceHostAssets: nextAssets => ({
+          kind: "picture-stack-process.replace",
+          stack: address.stack,
+          process: withUpdatedAssets(authoredProcess, nextAssets),
+        }),
+      });
+    }
+    if (address.kind === "track") {
+      const audioTrack = freshComposition.audio.tracks.find(candidate => candidate.id === address.track);
+      const authoredProcess = (audioTrack?.processes?.find(candidate => candidate.id === address.process) ?? processContext.process) as NleAudioTrackProcess;
+      return planNleHostAssetEdit({
+        project: draftProject,
+        target: "operator",
+        symbol: authoredProcess.operator,
+        id: authoredProcess.id,
+        localAssets: authoredProcess.assets,
+        parameterRefs: authoredProcess.parameterRefs,
+        updates,
+        replaceHostAssets: nextAssets => ({
+          kind: "audio-track-process.replace",
+          track: address.track,
+          process: withUpdatedAssets(authoredProcess, nextAssets),
+        }),
+      });
+    }
+    if (address.kind === "bus") {
+      const bus = freshComposition.audio.buses.find(candidate => candidate.id === address.bus);
+      assert(bus !== undefined, `Unknown NLE Audio Bus ${address.bus}.`);
+      const authoredProcess: NleAudioBusProcess = bus.processes?.find(candidate => candidate.id === address.process) ?? processContext.process;
+      return planNleHostAssetEdit({
+        project: draftProject,
+        target: "operator",
+        symbol: authoredProcess.operator,
+        id: authoredProcess.id,
+        localAssets: authoredProcess.assets,
+        parameterRefs: authoredProcess.parameterRefs,
+        updates,
+        replaceHostAssets: nextAssets => ({
+          kind: "audio-bus.replace",
+          composition: address.composition,
+          bus: {
+            ...structuredClone(bus),
+            processes: (bus.processes ?? []).map(candidate =>
+              candidate.id === address.process ? withUpdatedAssets(authoredProcess, nextAssets) : structuredClone(candidate)),
+          },
+        }),
+      });
+    }
+    if (address.medium === "picture") {
+      const freshLoc = indexNleProject(draftProject).item(address.item);
+      const pictureItem = freshLoc !== undefined && (freshLoc.medium === "picture" || freshLoc.medium === "signal")
+        ? freshLoc.item as NlePictureItem
+        : processContext.item as NlePictureItem | undefined;
+      const processes = pictureItem?.kind === "adjust" ? pictureItem.processes : pictureItem?.picture.processes;
+      const authoredProcess = (processes?.find(candidate => candidate.id === address.process) ?? processContext.process) as NlePictureProcess;
+      return planNleHostAssetEdit({
+        project: draftProject,
+        target: "operator",
+        symbol: authoredProcess.operator,
+        id: authoredProcess.id,
+        localAssets: authoredProcess.assets,
+        parameterRefs: authoredProcess.parameterRefs,
+        updates,
+        replaceHostAssets: nextAssets => ({
+          kind: "picture-process.replace",
+          item: address.item,
+          process: withUpdatedAssets(authoredProcess, nextAssets),
+        }),
+      });
+    }
+    const freshLoc = indexNleProject(draftProject).item(address.item);
+    const audioItem = freshLoc !== undefined && freshLoc.medium === "audio"
+      ? freshLoc.item
+      : processContext.item as NleAudioItem | undefined;
+    const authoredProcess = (audioItem?.processes?.find(candidate => candidate.id === address.process) ?? processContext.process) as NleAudioItemProcess;
+    return planNleHostAssetEdit({
+      project: draftProject,
+      target: "operator",
+      symbol: authoredProcess.operator,
+      id: authoredProcess.id,
+      localAssets: authoredProcess.assets,
+      parameterRefs: authoredProcess.parameterRefs,
+      updates,
+      replaceHostAssets: nextAssets => ({
+        kind: "audio-item-process.replace",
+        item: address.item,
+        process: withUpdatedAssets(authoredProcess, nextAssets),
+      }),
+    });
+  };
+
+  const resolvedSectionAssets = (draftProject: NleProject, packageSection: ProjectedPackageSection): Readonly<Record<string, NleAssetReference>> | undefined => {
+    if (packageSection.context === undefined) return undefined;
+    if (packageSection.address === undefined) {
+      const componentContext = packageSection.context as NleComponentAuthoringContext;
+      const freshLoc = indexNleProject(draftProject).item(componentContext.item.id);
+      const freshItem = (freshLoc !== undefined && (freshLoc.medium === "picture" || freshLoc.medium === "signal")
+        && freshLoc.item.kind === "present" && freshLoc.item.source === "component")
+        ? freshLoc.item
+        : componentContext.item;
+      return resolveNleComponentItem(draftProject, freshItem).assets;
+    }
+    const processContext = packageSection.context as NleProcessAuthoringContext;
+    const address = packageSection.address;
+    const freshComposition = findNleComposition(draftProject, processContext.composition.id);
+    if (address.kind === "stack") {
+      const stack = findNlePictureStack(freshComposition.picture.tracks, address.stack);
+      const proc = stack?.isolate ? stack.processes?.find(c => c.id === address.process) : undefined;
+      return resolveNleProcess(draftProject, proc ?? processContext.process).assets;
+    }
+    if (address.kind === "track") {
+      const track = freshComposition.audio.tracks.find(c => c.id === address.track);
+      const proc = track?.processes?.find(c => c.id === address.process);
+      return resolveNleProcess(draftProject, proc ?? processContext.process).assets;
+    }
+    if (address.kind === "bus") {
+      const bus = freshComposition.audio.buses.find(c => c.id === address.bus);
+      const proc = bus?.processes?.find(c => c.id === address.process);
+      return resolveNleProcess(draftProject, proc ?? processContext.process).assets;
+    }
+    if (address.medium === "picture") {
+      const freshLoc = indexNleProject(draftProject).item(address.item);
+      const pictureItem = freshLoc !== undefined && (freshLoc.medium === "picture" || freshLoc.medium === "signal")
+        ? freshLoc.item as NlePictureItem
+        : undefined;
+      const procs = pictureItem?.kind === "adjust" ? pictureItem.processes : pictureItem?.picture.processes;
+      const proc = procs?.find(c => c.id === address.process);
+      return resolveNleProcess(draftProject, proc ?? processContext.process).assets;
+    }
+    const freshLoc = indexNleProject(draftProject).item(address.item);
+    const audioItem = freshLoc !== undefined && freshLoc.medium === "audio" ? freshLoc.item : undefined;
+    const proc = audioItem?.processes?.find(c => c.id === address.process);
+    return resolveNleProcess(draftProject, proc ?? processContext.process).assets;
+  };
+
   const planSectionAssetSlotEdit = (
     packageSection: ProjectedPackageSection,
     slot: string,
@@ -2497,83 +2776,8 @@ export function createNleInspectorPresentationHost(
   ): NleTransaction => {
     assert(packageSection.writable === true && packageSection.context !== undefined,
       `NLE Inspector asset-input ${slot} is not editable in this session.`);
-    if (packageSection.address === undefined) {
-      const componentContext = packageSection.context as NleComponentAuthoringContext;
-      const update = updateAssetSlotMap(componentContext.item.assets, slot, value);
-      if (!update.changed) return { commands: [] };
-      return { commands: [{ kind: "picture-item.replace", item: withUpdatedAssets(componentContext.item, update.assets) }] };
-    }
-    const processContext = packageSection.context as NleProcessAuthoringContext;
-    const address = packageSection.address;
-    if (address.kind === "stack") {
-      const stackProcesses = processContext.stack?.isolate ? processContext.stack.processes : undefined;
-      const authoredProcess = (stackProcesses?.find(candidate => candidate.id === address.process) ?? processContext.process) as NlePictureProcess;
-      const update = updateAssetSlotMap(authoredProcess.assets, slot, value);
-      if (!update.changed) return { commands: [] };
-      return {
-        commands: [{
-          kind: "picture-stack-process.replace",
-          stack: address.stack,
-          process: withUpdatedAssets(authoredProcess, update.assets),
-        }],
-      };
-    }
-    if (address.kind === "track") {
-      const audioTrack = processContext.track as NleAudioTrack | undefined;
-      const authoredProcess = (audioTrack?.processes?.find(candidate => candidate.id === address.process) ?? processContext.process) as NleAudioTrackProcess;
-      const update = updateAssetSlotMap(authoredProcess.assets, slot, value);
-      if (!update.changed) return { commands: [] };
-      return {
-        commands: [{
-          kind: "audio-track-process.replace",
-          track: address.track,
-          process: withUpdatedAssets(authoredProcess, update.assets),
-        }],
-      };
-    }
-    if (address.kind === "bus") {
-      const bus = processContext.bus ?? processContext.composition.audio.buses.find(candidate => candidate.id === address.bus);
-      assert(bus !== undefined, `Unknown NLE Audio Bus ${address.bus}.`);
-      const authoredProcess: NleAudioBusProcess = bus.processes?.find(candidate => candidate.id === address.process) ?? processContext.process;
-      const update = updateAssetSlotMap(authoredProcess.assets, slot, value);
-      if (!update.changed) return { commands: [] };
-      return {
-        commands: [{
-          kind: "audio-bus.replace",
-          composition: address.composition,
-          bus: {
-            ...structuredClone(bus),
-            processes: (bus.processes ?? []).map(candidate =>
-              candidate.id === address.process ? withUpdatedAssets(authoredProcess, update.assets) : structuredClone(candidate)),
-          },
-        }],
-      };
-    }
-    if (address.medium === "picture") {
-      const pictureItem = processContext.item as NlePictureItem | undefined;
-      const processes = pictureItem?.kind === "adjust" ? pictureItem.processes : pictureItem?.picture.processes;
-      const authoredProcess = (processes?.find(candidate => candidate.id === address.process) ?? processContext.process) as NlePictureProcess;
-      const update = updateAssetSlotMap(authoredProcess.assets, slot, value);
-      if (!update.changed) return { commands: [] };
-      return {
-        commands: [{
-          kind: "picture-process.replace",
-          item: address.item,
-          process: withUpdatedAssets(authoredProcess, update.assets),
-        }],
-      };
-    }
-    const audioItem = processContext.item as NleAudioItem | undefined;
-    const authoredProcess = (audioItem?.processes?.find(candidate => candidate.id === address.process) ?? processContext.process) as NleAudioItemProcess;
-    const update = updateAssetSlotMap(authoredProcess.assets, slot, value);
-    if (!update.changed) return { commands: [] };
-    return {
-      commands: [{
-        kind: "audio-item-process.replace",
-        item: address.item,
-        process: withUpdatedAssets(authoredProcess, update.assets),
-      }],
-    };
+    const normalized = normalizeAssetSlotEditValue(slot, value);
+    return planSectionAssetSlotsPatch(packageSection.context.project, packageSection, { [slot]: normalized });
   };
 
   const planSectionParameterSourceEdit = (
@@ -2758,9 +2962,15 @@ export function createNleInspectorPresentationHost(
       return planPackageEdit(packageSection, timeFieldOperation(field, value));
     }
     if (field.control === "font-stack") {
-      assert(field.fontOperation !== undefined, `NLE Inspector field ${sectionId}.${fieldId} requires an editable font stack.`);
+      assert(field.fontOperation !== undefined && field.fontAssetSlot !== undefined && packageSection.context !== undefined,
+        `NLE Inspector field ${sectionId}.${fieldId} requires an editable font stack.`);
       assertFontStack(value);
-      return planPackageEdit(packageSection, field.fontOperation(value));
+      const paramTx = planPackageEdit(packageSection, field.fontOperation(value.families));
+      const baseSlot = field.fontAssetSlot;
+      return combineAtomicTransactions(packageSection.context.project, paramTx, draft => {
+        const updates = fontSlotAssetUpdates(resolvedSectionAssets(draft, packageSection), baseSlot, value.assets);
+        return planSectionAssetSlotsPatch(draft, packageSection, updates);
+      });
     }
     if (field.control === "multiline") {
       assert(field.textOperation !== undefined && value !== null && typeof value === "object" && "before" in value,
@@ -2986,7 +3196,7 @@ export function createNleInspectorPresentationHost(
     };
     const sections = draft === undefined ? []
       : [sceneSection("parameters", draft, { kind: "package", symbol: transition.operator }, writeParameters, project.editRate,
-        {}, managed, { writable: editable, assets: transition.assets }, {
+        {}, managed, { writable: editable, assets: resolved.assets }, {
           writable: editable,
           pictureInputs: transition.pictureInputs,
           declared: presentation?.pictureInputs,
@@ -3133,9 +3343,17 @@ export function createNleInspectorPresentationHost(
       }
       if (selected?.control === "asset-input" && selected.assetSlot !== undefined) {
         assert(editable, `NLE Transition ${id} is not editable in this session.`);
-        const update = updateAssetSlotMap(authoredTransition.assets, selected.assetSlot, value);
-        if (!update.changed) return { commands: [] };
-        return { commands: [{ kind: "picture-transition.replace", transition: withUpdatedAssets(authoredTransition, update.assets) }] };
+        const normalized = normalizeAssetSlotEditValue(selected.assetSlot, value);
+        return planNleHostAssetEdit({
+          project,
+          target: "operator",
+          symbol: authoredTransition.operator,
+          id: authoredTransition.id,
+          localAssets: authoredTransition.assets,
+          parameterRefs: authoredTransition.parameterRefs,
+          updates: { [selected.assetSlot]: normalized },
+          replaceHostAssets: nextAssets => ({ kind: "picture-transition.replace", transition: withUpdatedAssets(authoredTransition, nextAssets) }),
+        });
       }
       if (selected?.control === "picture-input" && selected.picturePort !== undefined) {
         assert(editable, `NLE Transition ${id} is not editable in this session.`);
@@ -3169,9 +3387,27 @@ export function createNleInspectorPresentationHost(
         return authoring.planTransitionParameterEdit(context, timeFieldOperation(selected, value));
       }
       if (selected?.control === "font-stack") {
-        assert(selected.fontOperation !== undefined, `NLE Transition field ${section}.${field} requires an editable font stack.`);
+        assert(selected.fontOperation !== undefined && selected.fontAssetSlot !== undefined,
+          `NLE Transition field ${section}.${field} requires an editable font stack.`);
         assertFontStack(value);
-        return authoring.planTransitionParameterEdit(context, selected.fontOperation(value));
+        const paramTx = authoring.planTransitionParameterEdit(context, selected.fontOperation(value.families));
+        const baseSlot = selected.fontAssetSlot;
+        return combineAtomicTransactions(project, paramTx, draft => {
+          const freshComp = findNleComposition(draft, context.composition.id);
+          const freshTransition = freshComp.picture.transitions.find(candidate => candidate.id === authoredTransition.id) ?? authoredTransition;
+          const resolvedFresh = resolveNleTransition(draft, freshTransition);
+          const updates = fontSlotAssetUpdates(resolvedFresh.assets, baseSlot, value.assets);
+          return planNleHostAssetEdit({
+            project: draft,
+            target: "operator",
+            symbol: freshTransition.operator,
+            id: freshTransition.id,
+            localAssets: freshTransition.assets,
+            parameterRefs: freshTransition.parameterRefs,
+            updates,
+            replaceHostAssets: nextAssets => ({ kind: "picture-transition.replace", transition: withUpdatedAssets(freshTransition, nextAssets) }),
+          });
+        });
       }
       if (selected?.control === "multiline") {
         assert(selected.textOperation !== undefined && value !== null && typeof value === "object" && "before" in value,

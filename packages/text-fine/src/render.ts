@@ -553,20 +553,24 @@ return { render: renderCanvas, atlas: buildAtlas, draw: drawSprites };
 export function renderTextFine(item: NleComponentPreparation): NleComponentPicture {
   const parameters = item.parameters;
   assertTextFineParameters(parameters);
-  const { placement } = parameters;
+  const { style, placement } = parameters;
   const sequences = parameters.sequences ?? [];
-  const sequenced = sequenceTextNodes(parameters.children, sequences, placement.kind === "path", parameters.typography.language);
+  const sequenced = sequenceTextNodes(parameters.children, sequences, placement.kind === "path", style.typography.language);
   const compiledSequences = compileTextSequences(sequences, sequenced.index);
   const tree = resolveTextTree({
     id: item.id,
-    typography: parameters.typography,
-    paints: parameters.paints,
+    typography: style.typography,
+    paints: style.paints,
     children: sequenced.children,
-    ...(parameters.decoration === undefined ? {} : { decoration: parameters.decoration }),
-  }, item.resources.resolveTextFont);
+    ...(style.decoration === undefined ? {} : { decoration: style.decoration }),
+  }, {
+    assets: item.resources.assets,
+    resolveFontAsset: item.resources.resolveFontAsset,
+    rootFontSlot: "style.font",
+  });
 
-  const fontSizePx = parameters.typography.fontSizePx ?? 64;
-  const lineHeight = parameters.typography.lineHeight ?? 1.2;
+  const fontSizePx = style.typography.fontSizePx ?? 64;
+  const lineHeight = style.typography.lineHeight ?? 1.2;
   const targetFrame = placement.kind === "paragraph"
     ? (item.frame ?? { width: 1280, height: 240, fit: "contain" as const, contentX: 0.5, contentY: 0.5 })
     : undefined;
@@ -600,7 +604,7 @@ export function renderTextFine(item: NleComponentPreparation): NleComponentPictu
   };
   const clipped = (placement.kind === "flow" && (placement.overflow === "clip" || placement.overflow === "ellipsis"))
     || (placement.kind === "path" && placement.overflow === "clip");
-  const backdrop = parameters.backdrop;
+  const backdrop = style.backdrop;
   if (backdrop !== undefined) {
     expandBackdropPad(backdrop.paddingX, backdrop.paddingX, backdrop.paddingY, backdrop.paddingY);
     if (!clipped) expand(backdrop.paddingX, backdrop.paddingX, backdrop.paddingY, backdrop.paddingY);
@@ -654,7 +658,7 @@ export function renderTextFine(item: NleComponentPreparation): NleComponentPictu
     }
   };
 
-  for (const paint of parameters.paints) {
+  for (const paint of style.paints) {
     measurePaintLayer(paint, true);
   }
   for (const rootBox of tree.rootBoxes) {

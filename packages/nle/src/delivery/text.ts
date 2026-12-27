@@ -1,8 +1,9 @@
-import { readProjectFontSource } from "@hypit/project";
+import { assertSystemFontFamily, formatSystemFontFamilyCss } from "@hypit/project";
+import type { ResolvedProjectAsset } from "@hypit/media/asset/service";
 import type { PictureVisualDependency } from "@hypit/picture-program";
 
 export type NleTextTypography = {
-  /** Ordered system families, project-relative files prefixed with ./, or installed Fontsource packages. */
+  /** Ordered pure system or CSS generic fallback font family names (never file paths or package refs). */
   readonly fonts?: readonly string[];
   readonly fontSizePx?: number;
   readonly fontWeight?: number;
@@ -18,8 +19,8 @@ export type NleTextTypography = {
   readonly kerning?: "auto" | "normal" | "none";
 };
 
-export type ResolveNleTextFont = (
-  source: string,
+export type ResolveNleFontAsset = (
+  asset: ResolvedProjectAsset,
   weight: number,
   style: NonNullable<NleTextTypography["fontStyle"]>,
 ) => {
@@ -27,7 +28,96 @@ export type ResolveNleTextFont = (
   readonly dependencies: readonly Extract<PictureVisualDependency, { kind: "font" }>[];
 };
 
-export { readProjectFontSource as readNleTextFontSource } from "@hypit/project";
+/** Ordered `<asset-input>` slot name for multi-script font stacks: `baseSlot`, `baseSlot.1`, `baseSlot.2`, ... */
+export function fontAssetSlotName(baseSlot: string, index: number): string {
+  return index === 0 ? baseSlot : `${baseSlot}.${index}`;
+}
+
+/** Collect ordered bound font assets for a base slot (`baseSlot`, `baseSlot.1`, `baseSlot.2`, ...). */
+export function collectFontSlotAssets(
+  assets: Readonly<Record<string, ResolvedProjectAsset>> | undefined,
+  baseSlot: string,
+): readonly ResolvedProjectAsset[] {
+  if (assets === undefined) return [];
+  const indexed: { readonly index: number; readonly asset: ResolvedProjectAsset }[] = [];
+  const prefix = `${baseSlot}.`;
+  for (const [slot, asset] of Object.entries(assets)) {
+    if (slot === baseSlot) {
+      indexed.push({ index: 0, asset });
+    } else if (slot.startsWith(prefix)) {
+      const tail = slot.slice(prefix.length);
+      if (/^[1-9]\d*$/u.test(tail)) {
+        indexed.push({ index: Number(tail), asset });
+      }
+    }
+  }
+  indexed.sort((a, b) => a.index - b.index);
+  return indexed.map(entry => {
+    if (entry.asset.kind !== "font") {
+      throw new Error(`Asset input "${fontAssetSlotName(baseSlot, entry.index)}" (${entry.asset.reference.path}) requires a font asset, got ${entry.asset.kind}.`);
+    }
+    return entry.asset;
+  });
+}
+
+/** Collect ordered font asset paths from raw `<asset-input>` reference map for Inspector/Authoring. */
+export function collectFontSlotPaths(
+  assets: Readonly<Record<string, { readonly path: string }>> | undefined,
+  baseSlot: string,
+): readonly string[] {
+  if (assets === undefined) return [];
+  const indexed: { readonly index: number; readonly path: string }[] = [];
+  const prefix = `${baseSlot}.`;
+  for (const [slot, ref] of Object.entries(assets)) {
+    if (slot === baseSlot) {
+      indexed.push({ index: 0, path: ref.path });
+    } else if (slot.startsWith(prefix)) {
+      const tail = slot.slice(prefix.length);
+      if (/^[1-9]\d*$/u.test(tail)) {
+        indexed.push({ index: Number(tail), path: ref.path });
+      }
+    }
+  }
+  indexed.sort((a, b) => a.index - b.index);
+  return indexed.map(entry => entry.path);
+}
+
+/**
+ * Resolve a unified font stack: bound `<asset-input>` project font assets FIRST (highest priority),
+ * followed by pure system / CSS generic fallback families.
+ */
+export function resolveFontStack(options: {
+  readonly baseSlot: string;
+  readonly assets: Readonly<Record<string, ResolvedProjectAsset>> | undefined;
+  readonly fallbackFamilies?: readonly string[];
+  readonly weight?: number;
+  readonly style?: NonNullable<NleTextTypography["fontStyle"]>;
+  readonly resolveFontAsset: ResolveNleFontAsset;
+}): {
+  readonly fontFamily: string;
+  readonly dependencies: readonly Extract<PictureVisualDependency, { readonly kind: "font" }>[];
+  readonly usesFontFiles: boolean;
+} {
+  const weight = options.weight ?? 400;
+  const style = options.style ?? "normal";
+  const fontAssets = collectFontSlotAssets(options.assets, options.baseSlot);
+  const families: string[] = [];
+  const dependencies = new Map<string, Extract<PictureVisualDependency, { readonly kind: "font" }>>();
+  for (const asset of fontAssets) {
+    const resolved = options.resolveFontAsset(asset, weight, style);
+    families.push(resolved.family);
+    for (const dep of resolved.dependencies) dependencies.set(dep.id, dep);
+  }
+  const fallback = options.fallbackFamilies ?? (fontAssets.length === 0 ? ["system-ui", "sans-serif"] : ["system-ui", "sans-serif"]);
+  for (const name of fallback) {
+    families.push(formatSystemFontFamilyCss(name));
+  }
+  return {
+    fontFamily: families.join(","),
+    dependencies: [...dependencies.values()],
+    usesFontFiles: fontAssets.length > 0,
+  };
+}
 
 const typographyKeys = new Set([
   "fonts", "fontSizePx", "fontWeight", "fontStyle", "lineHeight", "letterSpacingPx", "wordSpacingPx",
@@ -63,5 +153,5 @@ export function assertNleTextTypography(value: unknown): asserts value is NleTex
   }
   if (fonts === undefined) return;
   if (!Array.isArray(fonts) || fonts.length === 0) throw new Error("Text fonts requires a nonempty ordered array.");
-  fonts.forEach(readProjectFontSource);
+  for (const family of fonts) assertSystemFontFamily(family, "Text typography font");
 }

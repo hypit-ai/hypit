@@ -661,7 +661,7 @@ function effectToNodeOverride(
   }
   if (installedNode.kind === "blur" && "blur" in beforeEffect && "blur" in afterEffect) {
     if (installedNode.radiusParam !== undefined || installedNode.animatedParams !== undefined) return undefined;
-    return { node: nodeId, kind: "blur", radius: afterEffect.blur.radius };
+    return { node: nodeId, kind: "blur", radius: afterEffect.blur.radius, outset: afterEffect.blur.outset ?? null };
   }
   if (installedNode.kind === "border" && "border" in beforeEffect && "border" in afterEffect) {
     const patch: { color?: readonly [number, number, number]; width?: number } = {};
@@ -722,9 +722,9 @@ function effectToNodeOverride(
     return {
       node: nodeId,
       kind: "spatial",
-      ...(state.transform === undefined ? {} : { transform: state.transform }),
-      ...(state.opacity === undefined ? {} : { opacity: state.opacity }),
-      ...(state.clip === "reference" ? { clip: "reference" } : {}),
+      transform: state.transform ?? null,
+      opacity: state.opacity ?? null,
+      clip: state.clip === "reference" ? "reference" : null,
       clipRadius: state.clipRadius ?? 0,
     };
   }
@@ -735,6 +735,7 @@ function effectToNodeOverride(
     if (beforeS.evaluate !== afterS.evaluate || JSON.stringify(beforeS.data ?? null) !== JSON.stringify(afterS.data ?? null)) return undefined;
     if (beforeS.precision !== afterS.precision) return undefined;
     if ((beforeS.workingColorSpace ?? "inherit") !== (afterS.workingColorSpace ?? "inherit")) return undefined;
+    if (JSON.stringify(beforeS.inputEncodings ?? null) !== JSON.stringify(afterS.inputEncodings ?? null)) return undefined;
     if (JSON.stringify(beforeS.uniformBindings ?? null) !== JSON.stringify(afterS.uniformBindings ?? null)) return undefined;
     const stripOutset = (sp: typeof beforeS.spatial) => {
       if (sp === undefined || sp === "render") return sp;
@@ -1370,7 +1371,7 @@ export class NleStudioProgramme {
       } else {
         this.#observedTemporalDemand.delete(demandCacheKey);
       }
-      const supportFrames = compilation.expandTemporalFrames(rate, baseFrames);
+      let supportFrames = compilation.expandTemporalFrames(rate, baseFrames);
       const needsWiderDemand = supportFrames.length > 0
         && (supportFrames[0]! < demandedMin || supportFrames[supportFrames.length - 1]! > demandedMax);
       if (needsWiderDemand) {
@@ -1390,6 +1391,7 @@ export class NleStudioProgramme {
         } else {
           this.#observedTemporalDemand.delete(demandCacheKey);
         }
+        supportFrames = compilation.expandTemporalFrames(rate, baseFrames);
       }
       window.prepared = compilation;
       window.placementElements.clear();

@@ -1186,7 +1186,7 @@ export function bakeCompiledNleNumberTrack(
   const out: CompiledNleAnimatedKeyframe<number>[] = [];
   const outRats: Rational[] = [];
   const shiftRatAt = (r: Rational): Rational => (shiftRat.numerator === 0n ? r : addRational(r, shiftRat));
-  const push = (tRat: Rational, v: number, e?: NleEasing) => {
+  const push = (tRat: Rational, v: number, e?: NleEasing, preserveCoincidentStep = false) => {
     const entry: CompiledNleAnimatedKeyframe<number> = {
       t: formatExactRationalWire(tRat),
       v,
@@ -1194,6 +1194,12 @@ export function bakeCompiledNleNumberTrack(
     };
     const prevRat = outRats[outRats.length - 1];
     if (prevRat !== undefined && compareRational(prevRat, tRat) === 0) {
+      const prevEntry = out[out.length - 1]!;
+      if (preserveCoincidentStep && prevEntry.v !== v) {
+        out.push(entry);
+        outRats.push(tRat);
+        return;
+      }
       out[out.length - 1] = entry;
       outRats[outRats.length - 1] = tRat;
       return;
@@ -1206,19 +1212,25 @@ export function bakeCompiledNleNumberTrack(
   } else {
     const { loop: _loop, min: _min, max: _max, ...unclampedNoLoop } = compiled;
     const evalBase = preserveBounds ? unclampedNoLoop : { ...unclampedNoLoop, ...(compiled.min === undefined ? {} : { min: compiled.min }), ...(compiled.max === undefined ? {} : { max: compiled.max }) };
+    let justStepped = false;
     for (let i = 0; i < kfs.length - 1; i += 1) {
       const left = kfs[i]!;
       const right = kfs[i + 1]!;
       const leftRat = rats[i]!;
       const rightRat = rats[i + 1]!;
       if (compareRational(rightRat, leftRat) <= 0) {
+        // Coincident keyframe pair encodes an instantaneous step jump at `leftRat`: preserve the
+        // pre-jump arrival value before emitting the post-jump value on the next segment (or tail).
+        push(shiftRatAt(leftRat), applyValue(extract(left.v)), "hold");
+        justStepped = true;
         if (i === kfs.length - 2) {
-          push(shiftRatAt(rightRat), evaluateCompiledNleAnimatedTrack(evalBase, rightRat));
+          push(shiftRatAt(rightRat), applyValue(extract(right.v)), undefined, true);
         }
         continue;
       }
       if (left.e === "hold") {
-        push(shiftRatAt(leftRat), applyValue(extract(left.v)), "hold");
+        push(shiftRatAt(leftRat), applyValue(extract(left.v)), "hold", justStepped);
+        justStepped = false;
         if (i === kfs.length - 2) {
           push(shiftRatAt(rightRat), applyValue(extract(right.v)));
         }
@@ -1232,7 +1244,8 @@ export function bakeCompiledNleNumberTrack(
           || (compiled.max !== undefined && (v0 > compiled.max || v1 > compiled.max || left.e !== undefined))
         ));
       if (!needsSample) {
-        push(shiftRatAt(leftRat), applyValue(v0), left.e);
+        push(shiftRatAt(leftRat), applyValue(v0), left.e, justStepped);
+        justStepped = false;
         if (i === kfs.length - 2) {
           push(shiftRatAt(rightRat), applyValue(v1));
         }
@@ -1243,8 +1256,9 @@ export function bakeCompiledNleNumberTrack(
           const tStepRat = step === 0
             ? leftRat
             : addRational(leftRat, multiplyRational(spanRat, rational(BigInt(step), BigInt(steps))));
-          push(shiftRatAt(tStepRat), evaluateCompiledNleAnimatedTrack(evalBase, tStepRat));
+          push(shiftRatAt(tStepRat), evaluateCompiledNleAnimatedTrack(evalBase, tStepRat), undefined, step === 0 && justStepped);
         }
+        justStepped = false;
         if (i === kfs.length - 2) {
           push(shiftRatAt(rightRat), evaluateCompiledNleAnimatedTrack(evalBase, rightRat));
         }

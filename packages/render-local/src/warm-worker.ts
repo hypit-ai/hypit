@@ -197,7 +197,7 @@ class WarmWorkerSlot {
     const request = { program, picture, frames: [] };
     const currentBackendId = this.#backend.id;
     const currentProfile = this.#backend.clientProfile();
-    const currentClientId = currentProfile?.clientId;
+    const currentClientId = this.#options.targetClientId ?? currentProfile?.clientId;
     const allowHevcDirect = this.#options.allowHevcDirect
       ?? (currentProfile?.platform !== undefined ? currentProfile.platform === "darwin" : process.platform === "darwin");
     if (
@@ -209,19 +209,25 @@ class WarmWorkerSlot {
       || this.#installedClientId !== currentClientId
     ) {
       await this.#resetWorker();
-      this.#stage = await openLiveStage(program, { ...this.#options, allowHevcDirect, signal });
-      signal.throwIfAborted();
-      this.#workerController = new AbortController();
-      const onCallerAbort = () => { this.#workerController?.abort(signal.reason); };
-      signal.addEventListener("abort", onCallerAbort, { once: true });
       try {
-        this.#worker = await this.#backend.createWorker(request, this.#stage, {
-          ...this.#options,
-          allowHevcDirect,
-          signal: this.#workerController.signal,
-        });
-      } finally {
-        signal.removeEventListener("abort", onCallerAbort);
+        this.#stage = await openLiveStage(program, { ...this.#options, allowHevcDirect, signal });
+        signal.throwIfAborted();
+        this.#workerController = new AbortController();
+        const onCallerAbort = () => { this.#workerController?.abort(signal.reason); };
+        signal.addEventListener("abort", onCallerAbort, { once: true });
+        try {
+          this.#worker = await this.#backend.createWorker(request, this.#stage, {
+            ...this.#options,
+            ...(currentClientId === undefined ? {} : { targetClientId: currentClientId }),
+            allowHevcDirect,
+            signal: this.#workerController.signal,
+          });
+        } finally {
+          signal.removeEventListener("abort", onCallerAbort);
+        }
+      } catch (err) {
+        await this.#resetWorker().catch(() => undefined);
+        throw err;
       }
       if (this.#worker.gpuInfo !== undefined) this.#onGpuObserved(this.#worker.gpuInfo);
       this.#installedState = this.#stage.state;

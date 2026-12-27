@@ -34,7 +34,8 @@ struct Params {
 @fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
   let outPx = textureSampleLevel(u_outgoing, samp, in.uv, 0.0);
   let inPx = textureSampleLevel(u_incoming, samp, in.uv, 0.0);
-  var coord = dot(in.uv, u.u_axis);
+  let refUv = (b.u_region.xy + in.uv * b.u_region.zw - b.u_reference.xy) / max(b.u_reference.zw, vec2<f32>(1.0));
+  var coord = dot(refUv, u.u_axis);
   if (u.u_reverse > 0.5) { coord = 1.0 - coord; }
   let soft = max(0.001, u.u_softness);
   let edge = u.u_progress * (1.0 + soft) - soft * 0.5;

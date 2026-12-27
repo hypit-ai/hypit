@@ -82,6 +82,7 @@ export async function createPictureCompositor(
     passes.pruneLive(liveNodeIds);
     shaderFeedback.pruneLive(liveNodeIds);
     opticalFlow.clearCache();
+    frameRenderer.syncInstalledProgram();
     frameRenderer.clearCaches(false);
   }
 
@@ -116,13 +117,16 @@ export async function createPictureCompositor(
       const overridesByNode = indexOverridesByNode(policy?.nodeOverrides);
       const overrideSig = compNodes ? computeSubtreeOverrideSig(nodeId, compNodes, overridesByNode) : "";
       const { densityKey } = computeRootOutputDimensions(state.canvas.width, state.canvas.height, outputDensity ?? 1);
-      return shaderFeedback.planPrerollStart(nodeId, targetFrame, prerollFrames, clipOriginFrame, overrideSig, densityKey);
+      const historyKey = frameRenderer.getFeedbackHistoryKey(nodeId, overrideSig, outputDensity ?? 1);
+      return shaderFeedback.planPrerollStart(nodeId, targetFrame, prerollFrames, clipOriginFrame, overrideSig, densityKey, historyKey);
     },
     getCanvasLeafPrerollStart: (nodeId, targetFrame, prerollFrames, clipOriginFrame, policy, outputDensity) => {
-      const compNodes = host.getState().document.compositor?.nodes;
+      const state = host.getState();
+      const compNodes = state.document.compositor?.nodes;
       const overridesByNode = indexOverridesByNode(policy?.nodeOverrides);
       const overrideSig = compNodes ? computeSubtreeOverrideSig(nodeId, compNodes, overridesByNode) : "";
-      return leaves.planPrerollStart(nodeId, targetFrame, prerollFrames, clipOriginFrame, overrideSig, outputDensity);
+      const { rootDensity } = computeRootOutputDimensions(state.canvas.width, state.canvas.height, outputDensity ?? 1);
+      return leaves.planPrerollStart(nodeId, targetFrame, prerollFrames, clipOriginFrame, overrideSig, rootDensity);
     },
     precompileShaders: async () => {
       await passes.precompileShaders();
@@ -155,7 +159,7 @@ export async function createPictureCompositor(
       shaderFeedback.clearAll();
       opticalFlow.clearCache();
       if (releaseCachedAssets) {
-        leaves.clearCachedTextures();
+        leaves.invalidateAll();
         media.clearCachedTextures();
       }
       gpu.clearSurfacePool();

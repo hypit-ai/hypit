@@ -1,6 +1,4 @@
-import { readFileSync } from "node:fs";
 import { pictureLut3dMaximumSize, type PictureLut3d } from "@hypit/picture-program";
-import type { ProjectAssetCatalog } from "@hypit/media/asset/service";
 import { ProjectFileReads, type ProjectFiles } from "@hypit/project";
 import type { NleCompilationCache } from "./compilation-cache.js";
 
@@ -62,62 +60,42 @@ function parseNumbers(values: readonly string[]): number[] {
   return numbers.every(Number.isFinite) ? numbers : [];
 }
 
-export type ResolveNleLut = (path: string, ownerPackage?: string) => PictureLut3d;
+export type ResolveNleLut = (path: string) => PictureLut3d;
 
-/** Close a project-owned or component-bundled .cube LUT to a 3D table once per prepared NLE compilation. */
+/** Close a project-owned `<asset-input>` `.cube` LUT to a 3D table, strictly tracked through ProjectFileReads & NleCompilationCache. */
 export function createProjectLutResolver(
   files: ProjectFiles,
   cache?: NleCompilationCache,
-  assets?: ProjectAssetCatalog,
-  resolvePackageResource?: (packageName: string, path: string, mediaType?: string) => {
-    readonly address: string;
-    readonly mediaType: string;
-    readonly size?: number;
-  },
 ): ResolveNleLut {
   const tables = new Map<string, PictureLut3d>();
   const fileReads = cache !== undefined && files instanceof ProjectFileReads ? files : undefined;
-  return (path, ownerPackage) => {
-    const normalized = path.startsWith("./") ? path.slice(2) : path;
+  return (path) => {
     try {
-      if (!/\.cube$/iu.test(normalized)) throw new Error("a .cube file is required.");
-      if (ownerPackage !== undefined) {
-        if (resolvePackageResource === undefined) {
-          throw new Error(`bundled LUT requires package resource access for ${ownerPackage}.`);
-        }
-        const resolved = resolvePackageResource(ownerPackage, normalized, "text/plain");
-        const cacheKey = `pkg:${resolved.address}`;
-        const cached = tables.get(cacheKey);
-        if (cached !== undefined) return cached;
-        const table = readCube(readFileSync(resolved.address, "utf8"));
-        tables.set(cacheKey, table);
-        return table;
-      }
-      const target = normalized;
-      const cached = tables.get(target);
+      if (!/\.cube$/iu.test(path)) throw new Error("a .cube file is required.");
+      const cached = tables.get(path);
       if (cached !== undefined) {
-        files.resolve(target);
+        files.resolve(path);
         return cached;
       }
       if (cache !== undefined && fileReads !== undefined) {
-        const shared = cache.readLut(target, fileReads);
+        const shared = cache.readLut(path, fileReads);
         if (shared !== undefined) {
-          tables.set(target, shared);
+          tables.set(path, shared);
           return shared;
         }
         const { value: table, dependencies } = fileReads.capture(() =>
-          readCube(new TextDecoder().decode(fileReads.read(target, 32 * 1024 * 1024).bytes)));
-        cache.writeLut(target, dependencies, table);
-        tables.set(target, table);
+          readCube(new TextDecoder().decode(fileReads.read(path, 32 * 1024 * 1024).bytes)));
+        cache.writeLut(path, dependencies, table);
+        tables.set(path, table);
         return table;
       }
-      const table = readCube(new TextDecoder().decode(files.read(target, 32 * 1024 * 1024).bytes));
-      tables.set(target, table);
+      const table = readCube(new TextDecoder().decode(files.read(path, 32 * 1024 * 1024).bytes));
+      tables.set(path, table);
       return table;
     } catch (cause) {
       const missing = cause instanceof Error && "code" in cause && cause.code === "ENOENT";
       const reason = missing ? "file not found." : (cause instanceof Error ? cause.message : String(cause));
-      throw new Error(`LUT "${ownerPackage !== undefined ? `${ownerPackage}:${path}` : path}": ${reason}`, { cause });
+      throw new Error(`LUT "${path}": ${reason}`, { cause });
     }
   };
 }

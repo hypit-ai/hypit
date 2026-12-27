@@ -1,8 +1,8 @@
 import { gaussianBlurSupportRadius, type PictureCanvasVisual, type PictureOutset } from "@hypit/picture-program";
 import type { NlePictureFrame } from "@hypit/nle";
-import { assertNleTextTypography, type NleTextTypography, type ResolveNleTextFont } from "@hypit/nle/delivery";
+import { assertNleTextTypography, type NleTextTypography } from "@hypit/nle/delivery";
 import { textFineCanvasEngineRuntime } from "../canvas-engine.js";
-import { resolveTextTree } from "../text-tree.js";
+import { resolveTextTree, type ResolveTextFontOptions } from "../text-tree.js";
 import type { TextDecoration, TextNode, TextPaintLayer } from "../types.js";
 import { captionFineCanvasRuntime } from "./runtime.js";
 import { readCaptionContent, type CaptionPart, type CaptionSegment } from "./content.js";
@@ -250,7 +250,7 @@ type PaintInput = {
 
 export function compileCaptionFine(
   source: { readonly id: string; readonly parameters: unknown; readonly frame?: NlePictureFrame },
-  resolveTextFont: ResolveNleTextFont,
+  fontOptions: ResolveTextFontOptions,
 ): { readonly region: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }; readonly visual: PictureCanvasVisual } {
   const parameters = record(source.parameters, `Fine Caption ${source.id} parameters`);
   exactKeys(parameters, ["caption", "style"], `Fine Caption ${source.id} parameters`);
@@ -471,7 +471,7 @@ export function compileCaptionFine(
     paints: basePaints,
     ...(baseDecoration === undefined ? {} : { decoration: baseDecoration }),
     children: textNodes,
-  }, resolveTextFont);
+  }, fontOptions);
 
   const { borderWidth, background, shadow: cueShadow } = cueBox;
   const targetFrame: NlePictureFrame = source.frame ?? { width: 1100, height: 220, fit: "contain", contentX: 0.5, contentY: 1 };

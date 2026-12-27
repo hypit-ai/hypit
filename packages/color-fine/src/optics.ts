@@ -25,8 +25,10 @@ fn optSoftThreshold(rgb: vec3<f32>, thresh: f32, knee: f32) -> vec3<f32> {
 }
 `;
 
-// Jimenez 2014 energy-preserving 13-tap box-tent downsample (zero ringing / zero checkerboard).
-const opticsDownsampleFragment = `
+// Jimenez 2014 energy-preserving 13-tap box-tent downsample in logical texel space
+// (density-invariant across 0.5x preview, 1x export, and 2x HiDPI; zero ringing / zero checkerboard).
+function makeOpticsDownsampleFragment(prevScale: number): string {
+  return `
 struct Params {
   u_intensity: f32,
   u_threshold: f32,
@@ -36,7 +38,7 @@ struct Params {
 };
 
 @fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
-  let texel = 1.0 / max(vec2<f32>(textureDimensions(u_prev, 0)), vec2<f32>(1.0));
+  let texel = 1.0 / max(b.u_region.zw * ${prevScale}, vec2<f32>(1.0));
   let uv = in.uv;
   let a = sample_u_prev(uv + texel * vec2<f32>(-2.0, -2.0), 0.0).rgb;
   let b1 = sample_u_prev(uv + texel * vec2<f32>( 0.0, -2.0), 0.0).rgb;
@@ -58,9 +60,11 @@ struct Params {
   return vec4<f32>(max(acc, vec3<f32>(0.0)), 1.0);
 }
 `;
+}
 
-// 9-tap tent filter upsample accumulating with matching pyramid octave.
-const opticsUpsampleFragment = `
+// 9-tap tent filter upsample in logical texel space accumulating with matching pyramid octave.
+function makeOpticsUpsampleFragment(lowScale: number): string {
+  return `
 struct Params {
   u_intensity: f32,
   u_threshold: f32,
@@ -70,7 +74,7 @@ struct Params {
 };
 
 @fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
-  let texel = (1.0 / max(vec2<f32>(textureDimensions(u_low, 0)), vec2<f32>(1.0))) * clamp(u.u_spread, 0.15, 3.5);
+  let texel = (1.0 / max(b.u_region.zw * ${lowScale}, vec2<f32>(1.0))) * clamp(u.u_spread, 0.15, 3.5);
   let uv = in.uv;
   var tent = sample_u_low(uv, 0.0).rgb * 4.0;
   tent += (
@@ -89,6 +93,14 @@ struct Params {
   return vec4<f32>(high + tent * (1.0 / 16.0), 1.0);
 }
 `;
+}
+
+const opticsDownsampleHalf = makeOpticsDownsampleFragment(0.5);
+const opticsDownsampleQuarter = makeOpticsDownsampleFragment(0.25);
+const opticsDownsampleEighth = makeOpticsDownsampleFragment(0.125);
+const opticsUpsampleSixteenth = makeOpticsUpsampleFragment(0.0625);
+const opticsUpsampleEighth = makeOpticsUpsampleFragment(0.125);
+const opticsUpsampleQuarter = makeOpticsUpsampleFragment(0.25);
 
 const bloomPrefilterFragment = `
 struct Params {
@@ -104,7 +116,7 @@ ${opticsColorHelpers}
   if (u.u_intensity <= 1e-4 || u.u_spread <= 1e-4) {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
-  let texel = 0.5 / max(vec2<f32>(textureDimensions(u_signal, 0)), vec2<f32>(1.0));
+  let texel = 0.5 / max(b.u_region.zw, vec2<f32>(1.0));
   let c0 = optSoftThreshold(max(sample_u_signal(in.uv + vec2<f32>(-texel.x, -texel.y), 0.0).rgb, vec3<f32>(0.0)), u.u_threshold, u.u_knee);
   let c1 = optSoftThreshold(max(sample_u_signal(in.uv + vec2<f32>( texel.x, -texel.y), 0.0).rgb, vec3<f32>(0.0)), u.u_threshold, u.u_knee);
   let c2 = optSoftThreshold(max(sample_u_signal(in.uv + vec2<f32>(-texel.x,  texel.y), 0.0).rgb, vec3<f32>(0.0)), u.u_threshold, u.u_knee);
@@ -125,7 +137,7 @@ struct Params {
 @fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
   let src = sample_u_signal(in.uv, 0.0);
   if (u.u_intensity <= 1e-4 || u.u_spread <= 1e-4) { return src; }
-  let texel = (1.0 / max(vec2<f32>(textureDimensions(u_bloom, 0)), vec2<f32>(1.0))) * clamp(u.u_spread, 0.15, 3.5);
+  let texel = (1.0 / max(b.u_region.zw * 0.5, vec2<f32>(1.0))) * clamp(u.u_spread, 0.15, 3.5);
   let uv = in.uv;
   var tent = sample_u_bloom(uv, 0.0).rgb * 4.0;
   tent += (
@@ -168,7 +180,7 @@ fn halationExtract(rgb: vec3<f32>, thresh: f32, knee: f32) -> vec3<f32> {
   if (u.u_intensity <= 1e-4 || u.u_spread <= 1e-4) {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
-  let texel = 0.5 / max(vec2<f32>(textureDimensions(u_signal, 0)), vec2<f32>(1.0));
+  let texel = 0.5 / max(b.u_region.zw, vec2<f32>(1.0));
   let c0 = halationExtract(max(sample_u_signal(in.uv + vec2<f32>(-texel.x, -texel.y), 0.0).rgb, vec3<f32>(0.0)), u.u_threshold, u.u_knee);
   let c1 = halationExtract(max(sample_u_signal(in.uv + vec2<f32>( texel.x, -texel.y), 0.0).rgb, vec3<f32>(0.0)), u.u_threshold, u.u_knee);
   let c2 = halationExtract(max(sample_u_signal(in.uv + vec2<f32>(-texel.x,  texel.y), 0.0).rgb, vec3<f32>(0.0)), u.u_threshold, u.u_knee);
@@ -187,7 +199,7 @@ struct Params {
 };
 
 fn sampleTentInner(uv: vec2<f32>, spread: f32) -> f32 {
-  let texel = (1.0 / max(vec2<f32>(textureDimensions(u_inner, 0)), vec2<f32>(1.0))) * spread;
+  let texel = (1.0 / max(b.u_region.zw * 0.5, vec2<f32>(1.0))) * spread;
   var acc = sample_u_inner(uv, 0.0).r * 4.0;
   acc += (
     sample_u_inner(uv + vec2<f32>(-texel.x, 0.0), 0.0).r
@@ -205,7 +217,7 @@ fn sampleTentInner(uv: vec2<f32>, spread: f32) -> f32 {
 }
 
 fn sampleTentOuter(uv: vec2<f32>, spread: f32) -> f32 {
-  let texel = (1.0 / max(vec2<f32>(textureDimensions(u_outer, 0)), vec2<f32>(1.0))) * spread;
+  let texel = (1.0 / max(b.u_region.zw * 0.25, vec2<f32>(1.0))) * spread;
   var acc = sample_u_outer(uv, 0.0).r * 4.0;
   acc += (
     sample_u_outer(uv + vec2<f32>(-texel.x, 0.0), 0.0).r
@@ -285,12 +297,12 @@ export const bloomEffect = defineProcess({
         precision: "rgba16f",
         passes: [
           { id: "prefilter", scale: 0.5, precision: "rgba16f", fragment: bloomPrefilterFragment, inputs: { u_signal: "signal" }, samplers: { u_signal: TRANSPARENT_LINEAR_SAMPLER } },
-          { id: "down1", scale: 0.25, precision: "rgba16f", fragment: opticsDownsampleFragment, inputs: { u_prev: "prefilter" }, samplers: { u_prev: TRANSPARENT_LINEAR_SAMPLER } },
-          { id: "down2", scale: 0.125, precision: "rgba16f", fragment: opticsDownsampleFragment, inputs: { u_prev: "down1" }, samplers: { u_prev: TRANSPARENT_LINEAR_SAMPLER } },
-          { id: "down3", scale: 0.0625, precision: "rgba16f", fragment: opticsDownsampleFragment, inputs: { u_prev: "down2" }, samplers: { u_prev: TRANSPARENT_LINEAR_SAMPLER } },
-          { id: "up2", scale: 0.125, precision: "rgba16f", fragment: opticsUpsampleFragment, inputs: { u_low: "down3", u_high: "down2" }, samplers: { u_low: TRANSPARENT_LINEAR_SAMPLER, u_high: TRANSPARENT_LINEAR_SAMPLER } },
-          { id: "up1", scale: 0.25, precision: "rgba16f", fragment: opticsUpsampleFragment, inputs: { u_low: "up2", u_high: "down1" }, samplers: { u_low: TRANSPARENT_LINEAR_SAMPLER, u_high: TRANSPARENT_LINEAR_SAMPLER } },
-          { id: "up0", scale: 0.5, precision: "rgba16f", fragment: opticsUpsampleFragment, inputs: { u_low: "up1", u_high: "prefilter" }, samplers: { u_low: TRANSPARENT_LINEAR_SAMPLER, u_high: TRANSPARENT_LINEAR_SAMPLER } },
+          { id: "down1", scale: 0.25, precision: "rgba16f", fragment: opticsDownsampleHalf, inputs: { u_prev: "prefilter" }, samplers: { u_prev: TRANSPARENT_LINEAR_SAMPLER } },
+          { id: "down2", scale: 0.125, precision: "rgba16f", fragment: opticsDownsampleQuarter, inputs: { u_prev: "down1" }, samplers: { u_prev: TRANSPARENT_LINEAR_SAMPLER } },
+          { id: "down3", scale: 0.0625, precision: "rgba16f", fragment: opticsDownsampleEighth, inputs: { u_prev: "down2" }, samplers: { u_prev: TRANSPARENT_LINEAR_SAMPLER } },
+          { id: "up2", scale: 0.125, precision: "rgba16f", fragment: opticsUpsampleSixteenth, inputs: { u_low: "down3", u_high: "down2" }, samplers: { u_low: TRANSPARENT_LINEAR_SAMPLER, u_high: TRANSPARENT_LINEAR_SAMPLER } },
+          { id: "up1", scale: 0.25, precision: "rgba16f", fragment: opticsUpsampleEighth, inputs: { u_low: "up2", u_high: "down1" }, samplers: { u_low: TRANSPARENT_LINEAR_SAMPLER, u_high: TRANSPARENT_LINEAR_SAMPLER } },
+          { id: "up0", scale: 0.5, precision: "rgba16f", fragment: opticsUpsampleQuarter, inputs: { u_low: "up1", u_high: "prefilter" }, samplers: { u_low: TRANSPARENT_LINEAR_SAMPLER, u_high: TRANSPARENT_LINEAR_SAMPLER } },
           { id: "composite", scale: 1, precision: "rgba16f", fragment: bloomCompositeFragment, inputs: { u_signal: "signal", u_bloom: "up0" }, samplers: { u_signal: TRANSPARENT_LINEAR_SAMPLER, u_bloom: TRANSPARENT_LINEAR_SAMPLER } },
         ],
         uniforms: {
@@ -354,10 +366,10 @@ export const halationEffect = defineProcess({
         precision: "rgba16f",
         passes: [
           { id: "prefilter", scale: 0.5, precision: "rgba16f", fragment: halationPrefilterFragment, inputs: { u_signal: "signal" }, samplers: { u_signal: TRANSPARENT_LINEAR_SAMPLER } },
-          { id: "down1", scale: 0.25, precision: "rgba16f", fragment: opticsDownsampleFragment, inputs: { u_prev: "prefilter" }, samplers: { u_prev: TRANSPARENT_LINEAR_SAMPLER } },
-          { id: "down2", scale: 0.125, precision: "rgba16f", fragment: opticsDownsampleFragment, inputs: { u_prev: "down1" }, samplers: { u_prev: TRANSPARENT_LINEAR_SAMPLER } },
-          { id: "up1", scale: 0.25, precision: "rgba16f", fragment: opticsUpsampleFragment, inputs: { u_low: "down2", u_high: "down1" }, samplers: { u_low: TRANSPARENT_LINEAR_SAMPLER, u_high: TRANSPARENT_LINEAR_SAMPLER } },
-          { id: "up0", scale: 0.5, precision: "rgba16f", fragment: opticsUpsampleFragment, inputs: { u_low: "up1", u_high: "prefilter" }, samplers: { u_low: TRANSPARENT_LINEAR_SAMPLER, u_high: TRANSPARENT_LINEAR_SAMPLER } },
+          { id: "down1", scale: 0.25, precision: "rgba16f", fragment: opticsDownsampleHalf, inputs: { u_prev: "prefilter" }, samplers: { u_prev: TRANSPARENT_LINEAR_SAMPLER } },
+          { id: "down2", scale: 0.125, precision: "rgba16f", fragment: opticsDownsampleQuarter, inputs: { u_prev: "down1" }, samplers: { u_prev: TRANSPARENT_LINEAR_SAMPLER } },
+          { id: "up1", scale: 0.25, precision: "rgba16f", fragment: opticsUpsampleEighth, inputs: { u_low: "down2", u_high: "down1" }, samplers: { u_low: TRANSPARENT_LINEAR_SAMPLER, u_high: TRANSPARENT_LINEAR_SAMPLER } },
+          { id: "up0", scale: 0.5, precision: "rgba16f", fragment: opticsUpsampleQuarter, inputs: { u_low: "up1", u_high: "prefilter" }, samplers: { u_low: TRANSPARENT_LINEAR_SAMPLER, u_high: TRANSPARENT_LINEAR_SAMPLER } },
           { id: "composite", scale: 1, precision: "rgba16f", fragment: halationCompositeFragment, inputs: { u_signal: "signal", u_inner: "up0", u_outer: "up1" }, samplers: { u_signal: TRANSPARENT_LINEAR_SAMPLER, u_inner: TRANSPARENT_LINEAR_SAMPLER, u_outer: TRANSPARENT_LINEAR_SAMPLER } },
         ],
         uniforms: {

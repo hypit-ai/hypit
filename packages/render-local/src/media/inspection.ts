@@ -1,5 +1,6 @@
 import type { MediaInspection, MediaRational } from "@hypit/media";
 import { exactTemporalZero, type ExactTemporalValue } from "@hypit/temporal/algebra";
+import { RefCountedSingleFlight } from "../single-flight.js";
 import { runBoundedMediaProcess, runMediaProcessLines } from "./process.js";
 import { createMediaInspectionCollector, parseMediaContainerIndex } from "./probe.js";
 
@@ -36,23 +37,33 @@ async function jsonProbe(
   }
 }
 
-const pixelFormatsByExecutable = new Map<string, Promise<readonly unknown[]>>();
+const resolvedPixelFormatsByExecutable = new Map<string, readonly unknown[]>();
+const pixelFormatProbeFlights = new RefCountedSingleFlight<readonly unknown[]>();
 
 async function pixelFormats(
   executable: string,
   options: Required<Pick<InspectionOptions, "timeoutMs" | "maxProbeOutputBytes">> & Pick<InspectionOptions, "signal">,
 ): Promise<readonly unknown[]> {
-  let pending = pixelFormatsByExecutable.get(executable);
-  if (pending === undefined) {
-    pending = jsonProbe(executable, [
-      "-v", "error", "-f", "lavfi", "-i", "color=s=2x2:d=0.001",
-      "-print_format", "json", "-show_pixel_formats", "-show_entries",
-      "pixel_format=name:pixel_format_flags=alpha,rgb:component=bit_depth",
-    ], options).then((value) => Array.isArray(value.pixel_formats) ? value.pixel_formats : []);
-    pixelFormatsByExecutable.set(executable, pending);
-    void pending.catch(() => pixelFormatsByExecutable.delete(executable));
-  }
-  return await pending;
+  const cached = resolvedPixelFormatsByExecutable.get(executable);
+  if (cached !== undefined) return cached;
+  return await pixelFormatProbeFlights.run(
+    executable,
+    async (flightSignal) => {
+      const value = await jsonProbe(executable, [
+        "-v", "error", "-f", "lavfi", "-i", "color=s=2x2:d=0.001",
+        "-print_format", "json", "-show_pixel_formats", "-show_entries",
+        "pixel_format=name:pixel_format_flags=alpha,rgb:component=bit_depth",
+      ], {
+        timeoutMs: options.timeoutMs,
+        maxProbeOutputBytes: options.maxProbeOutputBytes,
+        signal: flightSignal,
+      });
+      const list = Array.isArray(value.pixel_formats) ? value.pixel_formats : [];
+      resolvedPixelFormatsByExecutable.set(executable, list);
+      return list;
+    },
+    options.signal,
+  );
 }
 
 function resolvedOptions(options: InspectionOptions) {

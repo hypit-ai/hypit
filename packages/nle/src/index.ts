@@ -163,10 +163,10 @@ export {
   type NlePictureSignalEntry,
 } from "./composition-signals.js";
 export {
+  collectNleProjectPackageSymbols,
   enumerateNleCompositionDependencies,
   enumerateNleCompositionRigRefs,
   enumerateNleCompositionSignalRefs,
-  enumerateNleParameterAssetPaths,
   enumerateNlePictureItemAssetPaths,
   forEachNleCompositionAnimation,
   forEachNlePictureInput,

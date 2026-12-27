@@ -160,8 +160,9 @@ function resamplePeaks(source: Float32Array, columns: number): Float32Array {
 }
 
 /** Client-side linear peak waveform for locally installed Pack audio preview (outside ProjectAssetService). */
-export const PackAudioWaveform = memo(function PackAudioWaveform({ url, centered = false, placeholder }: {
+export const PackAudioWaveform = memo(function PackAudioWaveform({ url, active = true, centered = false, placeholder }: {
   readonly url: string;
+  readonly active?: boolean;
   readonly centered?: boolean;
   readonly placeholder?: ReactNode;
 }) {
@@ -180,6 +181,7 @@ export const PackAudioWaveform = memo(function PackAudioWaveform({ url, centered
       setLoaded({ url, peaks: cached });
       return;
     }
+    if (!active) return;
     const controller = new AbortController();
     let stale = false;
     void (async () => {
@@ -202,7 +204,7 @@ export const PackAudioWaveform = memo(function PackAudioWaveform({ url, centered
       stale = true;
       controller.abort();
     };
-  }, [url]);
+  }, [active, url]);
 
   const activePeaks = loaded?.url === url ? loaded.peaks : undefined;
 
@@ -221,6 +223,40 @@ export const PackAudioWaveform = memo(function PackAudioWaveform({ url, centered
   }, [activePeaks, centered, columns, gpuRecoveryRev, rows, themeRev]);
 
   const ready = activePeaks !== undefined && columns > 0 && rows > 0;
+  return <><canvas key={gpuRecoveryRev} ref={canvas} className="media-waveform" style={{ visibility: ready ? "visible" : "hidden" }} aria-hidden="true"/>
+    {!ready && placeholder}</>;
+});
+
+/** Static precomputed peak waveform for Shelf audio cards (pixel-identical to SourceWaveform, zero audio decode). */
+export const StaticWaveform = memo(function StaticWaveform({ peaks, centered = false, placeholder }: {
+  readonly peaks: readonly number[];
+  readonly centered?: boolean;
+  readonly placeholder?: ReactNode;
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const themeRev = usePreviewThemeRevision();
+  const gpuRecoveryRev = useGpuContextRecoveryRevision();
+  const { columns, rows } = useWaveformCanvasSize(canvas, gpuRecoveryRev);
+  const peakBuffer = useMemo(
+    () => Float32Array.from(peaks, value => Math.max(0, Math.min(1, value))),
+    [peaks],
+  );
+
+  useLayoutEffect(() => {
+    const element = canvas.current;
+    const context = element?.getContext("2d");
+    if (!element || !context || columns === 0 || rows === 0) return;
+    if (peakBuffer.length === 0) {
+      context.clearRect(0, 0, element.width, element.height);
+      return;
+    }
+    const sampled = resamplePeaks(peakBuffer, columns);
+    paintWaveformSurface(element, context, columns, rows, centered, ctx => {
+      drawWaveform(ctx, sampled, centered);
+    });
+  }, [centered, columns, gpuRecoveryRev, peakBuffer, rows, themeRev]);
+
+  const ready = peakBuffer.length > 0 && columns > 0 && rows > 0;
   return <><canvas key={gpuRecoveryRev} ref={canvas} className="media-waveform" style={{ visibility: ready ? "visible" : "hidden" }} aria-hidden="true"/>
     {!ready && placeholder}</>;
 });

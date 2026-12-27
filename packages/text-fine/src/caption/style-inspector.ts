@@ -1,4 +1,5 @@
-import { assertNleTextTypography } from "@hypit/nle/delivery";
+import type { NleAssetReference } from "@hypit/nle";
+import { assertNleTextTypography, collectFontSlotPaths } from "@hypit/nle/delivery";
 import type {
   NleInspectorFieldDraft,
   NleInspectorFormDraft,
@@ -354,15 +355,28 @@ function wordBoxFields(style: StyleRecord, text: NleInspectorText): { readonly f
   return { fields: [...fields, ...paint.fields], pairs: paint.pairs };
 }
 
-export function styleInspector(style: StyleRecord, text: NleInspectorText): NleInspectorFormDraft {
+export function styleInspector(
+  style: StyleRecord,
+  text: NleInspectorText,
+  assets?: Readonly<Record<string, NleAssetReference>>,
+): NleInspectorFormDraft {
   const motionRate = captionMotionRate(style.motionRate);
   const typography: Record<string, any> = { ...captionTypographyDefaults, ...style.typography };
   assertNleTextTypography(style.typography ?? {});
   const typographyOperation = (field: string) => (value: unknown) => ({ kind: "typography.set", field, value });
   const metric = (id: string) => numberField(id, typographyFields[id]!, typography[id], typographyOperation(id), text);
   const fields: NleInspectorFieldDraft[] = [
-    { id: "fonts", label: text("text.fonts", "Font"), control: "font-stack", value: typography.fonts,
-      fontOperation: value => ({ kind: "fonts.set", value }) },
+    {
+      id: "fonts",
+      label: text("text.fonts", "Font"),
+      control: "font-stack",
+      fontAssetSlot: "style.font",
+      value: {
+        assets: collectFontSlotPaths(assets, "style.font"),
+        families: (style.typography?.fonts as readonly string[] | undefined) ?? typography.fonts,
+      },
+      fontOperation: families => ({ kind: "fonts.set", value: families }),
+    },
     metric("fontSizePx"), metric("fontWeight"),
     { id: "bold", label: text("text.bold", "Bold"), control: "boolean", value: typography.fontWeight >= 700,
       operation: value => typographyOperation("fontWeight")(value === true ? 700 : 400) },

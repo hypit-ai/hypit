@@ -1,5 +1,4 @@
 import { assertNpmPackageName, assertProjectIdentity, assertProjectManifest } from "./manifest.js";
-import { assertProjectRelativePath } from "./document-registry.js";
 import { isValidLocaleTag, resolvePackageMessage } from "./localization.js";
 import type {
   HypitPackageCatalogOffering,
@@ -18,19 +17,6 @@ function kind(value: unknown, label: string): asserts value is string {
 
 function validLocale(value: unknown): value is string {
   return isValidLocaleTag(value);
-}
-
-function assertCatalogPreview(value: unknown, label: string): void {
-  assert(value !== null && typeof value === "object" && !Array.isArray(value), `${label} must be an object.`);
-  const preview = value as Readonly<Record<string, unknown>>;
-  assert(Object.keys(preview).every(key => key === "poster" || key === "motion")
-    && Object.hasOwn(preview, "poster") && typeof preview.poster === "string",
-  `${label} requires a poster path and allows one motion path.`);
-  assertProjectRelativePath(preview.poster, `${label} poster`);
-  if (preview.motion !== undefined) {
-    assert(typeof preview.motion === "string", `${label} motion must be a path.`);
-    assertProjectRelativePath(preview.motion, `${label} motion`);
-  }
 }
 
 function assertLocalization(value: unknown, label: string): void {
@@ -72,7 +58,7 @@ function assertPackageModule(value: unknown): asserts value is HypitPackageModul
     assert(entry !== null && typeof entry === "object" && !Array.isArray(entry),
       `Hypit package ${module.package} catalog entry ${index} must be an object.`);
     const offering = entry as Readonly<Record<string, unknown>>;
-    assert(Object.keys(offering).every(field => ["id", "kind", "title", "titleMessage", "preview", "value"].includes(field))
+    assert(Object.keys(offering).every(field => ["id", "kind", "title", "titleMessage", "value"].includes(field))
       && ["id", "kind", "title", "value"].every((field) =>
       Object.hasOwn(offering, field)), `Hypit package ${module.package} catalog entry ${index} fields are invalid.`);
     assertProjectIdentity(offering.id, `Hypit package ${module.package} catalog entry ${index} id`);
@@ -80,7 +66,6 @@ function assertPackageModule(value: unknown): asserts value is HypitPackageModul
     assert(typeof offering.title === "string" && offering.title.trim().length > 0,
       `Hypit package ${module.package} catalog entry ${index} title must be non-empty text.`);
     if (offering.titleMessage !== undefined) assertProjectIdentity(offering.titleMessage, `Hypit package ${module.package} title message`);
-    if (offering.preview !== undefined) assertCatalogPreview(offering.preview, `Hypit package ${module.package}#${offering.id} preview`);
     assert(!offeringIds.has(offering.id), `Hypit package ${module.package} repeats catalog id ${offering.id}.`);
     offeringIds.add(offering.id);
   });

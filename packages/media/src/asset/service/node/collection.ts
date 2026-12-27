@@ -497,6 +497,11 @@ export function createNodeProjectAssetCollection(
       await probeCache.flush();
       const picture = effective.picture;
       const kind = picture === undefined ? "audio" : picture.kind === "constant" ? "image" : "video";
+      const media = resolveMedia({
+        address: resolved.address,
+        size: resolved.size,
+        mediaType: avMediaType,
+      }, effective);
       return {
         kind,
         reference: { path: rel },
@@ -504,6 +509,7 @@ export function createNodeProjectAssetCollection(
         mediaType: avMediaType,
         size: resolved.size,
         version: mediaVersionToken(resolved.version, override),
+        media,
       };
     },
 

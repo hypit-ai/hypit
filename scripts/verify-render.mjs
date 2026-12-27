@@ -64,6 +64,9 @@ const CASE_CATALOG = [
   { id: "29-r45-batch3-sequential-ledger-and-dag" },
   { id: "30-r45-batch4-linear-container-and-declarative-ops" },
   { id: "31-r45-closure-invariants" },
+  { id: "32-m1c-unified-pack-shelf-asset-protocol" },
+  { id: "33-r46a-color-data-and-optics-hardening" },
+  { id: "34-r46-compositor-audio-and-bframe-smart-render" },
 ];
 
 if (listCasesOnly) {
@@ -152,6 +155,7 @@ function assertWarmWorkerReused(before, after, minReuses, label) {
 }
 
 const { openNodeHypitApplication, openNodeHypitApplicationServer } = await import(pathToFileURL(join(repoRoot, "dist/application-node.js")).href);
+const { PackNotInstalledError } = await import(pathToFileURL(join(repoRoot, "packages/application/dist/index.js")).href);
 const { openNodeApplicationPacks } = await import(pathToFileURL(join(repoRoot, "packages/application/dist/node/index.js")).href);
 const {
   assertPictureAnimatedParams,
@@ -170,10 +174,10 @@ const {
   pictureElementId,
 } = await import(pathToFileURL(join(repoRoot, "packages/picture-program/dist/index.js")).href);
 const { preimageTemporalMap, rational, sealLocalTemporalDomain, sealTemporalMap } = await import(pathToFileURL(join(repoRoot, "packages/temporal/dist/algebra.js")).href);
-const { NleCompilationCache, openNleDeliveryService, planNleRenderSegments, prepareNleCompilation, projectRenderCacheScope } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/delivery/index.js")).href);
+const { NleCompilationCache, openNleDeliveryService, prepareNleCompilation, projectRenderCacheScope } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/delivery/index.js")).href);
 const { openNleStudioProductSession } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/session/host.js")).href);
 const { nleStudioNodeProductAdapter } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/session/node-adapter.js")).href);
-const { applyNleTransaction, createNleProject, evaluateNleAnimatedTrack, readNleProject, serializeNleProject, sliceNleAnimatedTrack, snapshotNleProject } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/index.js")).href);
+const { applyNleTransaction, compileNleAnimatedTrack, createNleProject, evaluateNleAnimatedTrack, readNleProject, serializeNleProject, sliceNleAnimatedTrack, snapshotNleProject } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/index.js")).href);
 const {
   chromiumGpuLaunchArgs,
   createRenderStageRegistry,
@@ -227,7 +231,7 @@ async function detectFfmpegEncoders() {
 async function probeMedia(file) {
   const { stdout } = await execFileAsync("ffprobe", [
     "-v", "error", "-count_frames",
-    "-show_entries", "stream=codec_type,codec_name,profile,pix_fmt,width,height,nb_read_frames,r_frame_rate,avg_frame_rate,color_primaries,color_transfer,color_space,color_range,sample_rate,channels,duration:stream_tags=alpha_mode",
+    "-show_entries", "stream=codec_type,codec_name,profile,pix_fmt,width,height,nb_read_frames,r_frame_rate,avg_frame_rate,color_primaries,color_transfer,color_space,color_range,sample_rate,channels,duration,start_time:stream_tags=alpha_mode",
     "-of", "json", file,
   ], { timeout: 45_000, maxBuffer: 4 * 1024 * 1024 });
   const parsed = JSON.parse(stdout);
@@ -819,10 +823,15 @@ try {
   const lease = await app.openProject({ id: reg.id });
   const host = lease.host;
 
-  // Adopt core `hypit` Pack components into `<project>/components/packs/hypit/` through the real Pack flow.
-  for (const slug of ["text-fine", "picture-elements", "color-fine", "motion-fine", "audio-fine"]) {
-    await app.packs.adoptComponent({ packId: "hypit", slug, project: host });
-  }
+  // Adopt core `hypit` Pack components into `<project>/components/packs/hypit/` through the pure-local batch Pack flow.
+  await app.packs.adopt({
+    project: host,
+    items: ["text-fine", "picture-elements", "color-fine", "motion-fine", "audio-fine"].map(slug => ({
+      kind: "component",
+      packId: "hypit",
+      slug,
+    })),
+  });
 
   try {
     console.log(selectedMedia.size > 0
@@ -1146,10 +1155,12 @@ try {
               operator: { package: "@hypit/color-fine", symbol: "grade" },
               enabled: true,
               parameters: {
-                exposure: 0.15,
-                contrast: 0.12,
-                saturation: 0.15,
-                temperature: 0.05,
+                grade: {
+                  exposure: 0.15,
+                  contrast: 0.12,
+                  saturation: 0.15,
+                  temperature: 0.05,
+                },
               },
             }],
           }],
@@ -1232,15 +1243,17 @@ try {
             component: { package: "@hypit/text-fine", symbol: "fine" },
             start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
             parameters: {
-              typography: {
-                fonts: ["system-ui", "sans-serif"],
-                fontSizePx: 48,
-                fontWeight: 700,
-                lineHeight: 1.15,
-                letterSpacingPx: 0,
-                wordSpacingPx: 0,
+              style: {
+                typography: {
+                  fonts: ["system-ui", "sans-serif"],
+                  fontSizePx: 48,
+                  fontWeight: 700,
+                  lineHeight: 1.15,
+                  letterSpacingPx: 0,
+                  wordSpacingPx: 0,
+                },
+                paints: [{ kind: "fill", paint: { kind: "solid", color: "#ffffff" } }],
               },
-              paints: [{ kind: "fill", paint: { kind: "solid", color: "#ffffff" } }],
               children: [{ kind: "text", id: "headline", text: "HYPIT ORTHOGONAL RENDER MATRIX" }],
               placement: { kind: "paragraph", align: "center" },
             },
@@ -1391,8 +1404,8 @@ try {
                 sends: [{ to: "aux-reverb", gain: 0.35 }],
                 processes: [
                   { id: "p-denoise", operator: { package: "@hypit/audio-fine", symbol: "denoise" }, enabled: true, parameters: { reductionDb: 10, noiseFloorDb: -48, gateThresholdDb: -60 } },
-                  { id: "p-eq", operator: { package: "@hypit/audio-fine", symbol: "eq" }, enabled: true, parameters: { lowCutHz: 85, lowGainDb: -1.5, midFreqHz: 3200, midGainDb: 3, midQ: 1.4, highGainDb: 2 } },
-                  { id: "p-comp", operator: { package: "@hypit/audio-fine", symbol: "compressor" }, enabled: true, parameters: { thresholdDb: -18, ratio: 4, attackMs: 12, releaseMs: 180, makeupDb: 3, mix: 100 } },
+                  { id: "p-eq", operator: { package: "@hypit/audio-fine", symbol: "eq" }, enabled: true, parameters: { eq: { lowCutHz: 85, lowGainDb: -1.5, midFreqHz: 3200, midGainDb: 3, midQ: 1.4, highGainDb: 2 } } },
+                  { id: "p-comp", operator: { package: "@hypit/audio-fine", symbol: "compressor" }, enabled: true, parameters: { compressor: { thresholdDb: -18, ratio: 4, attackMs: 12, releaseMs: 180, makeupDb: 3, mix: 100 } } },
                 ],
                 items: [audioMediaItem("c7-a1", assets.classicAv, 0, 2)],
               },
@@ -1982,7 +1995,7 @@ try {
                     id: "c10b-p1",
                     operator: { package: "@hypit/color-fine", symbol: "grade" },
                     enabled: true,
-                    parameters: { exposure: 0.15, contrast: 0.08 },
+                    parameters: { grade: { exposure: 0.15, contrast: 0.08 } },
                   }],
                 }],
               },
@@ -2094,9 +2107,16 @@ try {
       const probeXB11 = sweepXAt11(probeFrameB11) + Math.floor(barW11 / 2);
       const probeY11 = Math.floor(h11 / 2);
       const compDir11 = join(projRoot, "components", "bundle-demo");
+      const paletteAssetSrc11 = join(workDir, "palette-11.json");
       await mkdir(compDir11, { recursive: true });
       try {
-        await writeFile(join(compDir11, "palette.json"), JSON.stringify({ accent: "#00ee66" }), "utf8");
+        await writeFile(paletteAssetSrc11, JSON.stringify({ accent: "#00ee66" }), "utf8");
+        const adoptedPalette11 = await host.assets.adoptFile({
+          sourcePath: paletteAssetSrc11,
+          targetPath: "assets/palette-11.json",
+          mediaType: "application/json",
+          overwrite: true,
+        });
         await writeFile(join(compDir11, "helper.ts"), [
           "export function computeSweepX(sec: number, width: number): number {",
           `  const p = Math.min(1, Math.max(0, sec / ${sweepDurSec11}));`,
@@ -2139,10 +2159,11 @@ try {
           '  sourceTime: () => ({ kind: "timed" }),',
           "  props: {",
           '    bg: p.color({ label: "Background", default: "#102040" }),',
+          '    palette: p.asset({ label: "Palette", kinds: ["data"], required: true }),',
           "  },",
-          "  render: ({ props, clientModule, packageAsset }) => {",
+          "  render: ({ props, assets, clientModule }) => {",
           "    const client = clientModule();",
-          '    const palette = packageAsset("palette.json", { id: "palette" });',
+          '    const palette = assets.palette.asDependency("palette");',
           "    return {",
           `      region: { x: 0, y: 0, width: ${w11}, height: ${h11} },`,
           "      visual: {",
@@ -2179,6 +2200,7 @@ try {
                   component: { package: "local/bundle-demo", symbol: "bundle-demo" },
                   start: sec(0), duration: sec(totalFrames11, fps11), enabled: true, sourceTime: linearMap(totalFrames11, fps11),
                   parameters: { bg: "#102040" },
+                  assets: { palette: adoptedPalette11.reference },
                   picture: { frame: { width: w11, height: h11, fit: "fill" } },
                 }],
               }],
@@ -2352,8 +2374,10 @@ try {
         }
       } finally {
         await rm(join(projRoot, "timeline-c11.svml"), { force: true });
+        await rm(join(projRoot, "assets", "palette-11.json"), { force: true });
         await rm(compDir11, { recursive: true, force: true });
         await host.components.refresh();
+        await host.assets.refresh();
       }
     }
 
@@ -2453,7 +2477,7 @@ try {
                       id: "c12-p1",
                       operator: { package: "@hypit/color-fine", symbol: "grade" },
                       enabled: true,
-                      parameters: { exposure: 0.12, contrast: 0.06 },
+                      parameters: { grade: { exposure: 0.12, contrast: 0.06 } },
                     }],
                   }],
                 },
@@ -3494,7 +3518,7 @@ try {
                         id: "p-lin-exp",
                         enabled: true,
                         operator: { package: "@hypit/color-fine", symbol: "grade" },
-                        parameters: { exposure: 1.5 },
+                        parameters: { grade: { exposure: 1.5 } },
                       }],
                     },
                   },
@@ -3560,7 +3584,7 @@ try {
       // 14c-rolloff: Verify per-item rolloff only protects that item (never silences an unprotected sibling),
       // while a downstream unmasked <adjust> using the exact recommended operator suppresses the warning.
       const fidProjWithRolloff = structuredClone(fidProj);
-      fidProjWithRolloff.compositions[0].picture.tracks[0].items[2].picture.processes[0].parameters.rolloff = 0.4;
+      fidProjWithRolloff.compositions[0].picture.tracks[0].items[2].picture.processes[0].parameters.grade.rolloff = 0.4;
       const compiledRolloff = await prepareNleCompilation({
         host,
         document: doc14c,
@@ -3576,7 +3600,7 @@ try {
         id: "p-lin-exp-unprotected",
         enabled: true,
         operator: { package: "@hypit/color-fine", symbol: "grade" },
-        parameters: { exposure: 1.5 },
+        parameters: { grade: { exposure: 1.5 } },
       }];
       const compiledMixedRolloff = await prepareNleCompilation({
         host,
@@ -3603,7 +3627,7 @@ try {
             id: "p-adj-grade",
             enabled: true,
             operator: { package: "@hypit/color-fine", symbol: "grade" },
-            parameters: { rolloff: 0.4 },
+            parameters: { grade: { rolloff: 0.4 } },
           }],
         }],
       });
@@ -3645,7 +3669,6 @@ try {
           id: "hypit",
           version: "1.0.0",
           title: "Hypit Core",
-          cards: [],
         },
       });
       try {
@@ -3664,7 +3687,6 @@ try {
           id: "hypit",
           version: "2.0.0",
           title: "Hypit Core",
-          cards: [],
         }, null, 2));
         const packs14b = openNodeApplicationPacks({
           dataRoot: packTestRoot,
@@ -3679,7 +3701,6 @@ try {
             id: "hypit",
             version: "1.0.0",
             title: "Hypit Core",
-            cards: [],
           },
         });
         try {
@@ -4552,9 +4573,9 @@ try {
               width: w15,
               height: h15,
               processes: [
-                { id: "p-hdr-up", enabled: true, operator: { package: "@hypit/color-fine", symbol: "grade" }, parameters: { exposure: 2.0 } },
+                { id: "p-hdr-up", enabled: true, operator: { package: "@hypit/color-fine", symbol: "grade" }, parameters: { grade: { exposure: 2.0 } } },
                 { id: "p-hdr-pmb", enabled: true, operator: { package: "@hypit/motion-fine", symbol: "pixel-motion-blur" }, parameters: { shutterAngle: 360, sensitivity: 1, maxRadius: 48 } },
-                { id: "p-hdr-down", enabled: true, operator: { package: "@hypit/color-fine", symbol: "grade" }, parameters: { exposure: -2.0 } },
+                { id: "p-hdr-down", enabled: true, operator: { package: "@hypit/color-fine", symbol: "grade" }, parameters: { grade: { exposure: -2.0 } } },
               ],
             }),
           }],
@@ -4732,7 +4753,7 @@ try {
                         id: "p-15m-grade",
                         enabled: true,
                         operator: { package: "@hypit/color-fine", symbol: "grade" },
-                        parameters: gradeParams,
+                        parameters: { grade: gradeParams },
                       },
                       {
                         id: "p-15m-pmb",
@@ -8880,7 +8901,7 @@ try {
         const warnExpProc = [{
           id: "p-exp2", enabled: true,
           operator: { package: "@hypit/color-fine", symbol: "grade" },
-          parameters: { exposure: 2 },
+          parameters: { grade: { exposure: 2 } },
         }];
         await writeNle23("timeline-23a-warn-std.svml", makeHdrChartProj("case-23a-wstd", "standard", warnExpProc));
         await writeNle23("timeline-23a-warn-agx.svml", makeHdrChartProj("case-23a-wagx", "agx", warnExpProc));
@@ -9058,7 +9079,7 @@ try {
                   processes: [{
                     id: "p-23d-exp", enabled: true,
                     operator: { package: "@hypit/color-fine", symbol: "grade" },
-                    parameters: { exposure: -2 },
+                    parameters: { grade: { exposure: -2 } },
                   }],
                   tracks,
                 }],
@@ -9106,9 +9127,9 @@ try {
                       processes: [{
                         id: "p-23e-fade", enabled: true,
                         operator: { package: "@hypit/color-fine", symbol: "grade" },
-                        parameters: { fade: 0, grain: 0.8 },
+                        parameters: { grade: { fade: 0, grain: 0.8 } },
                         animations: {
-                          fade: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(1, 2), value: 0.85 }] },
+                          "grade.fade": { keyframes: [{ at: sec(0), value: 0 }, { at: sec(1, 2), value: 0.85 }] },
                         },
                       }],
                     },
@@ -9128,15 +9149,17 @@ try {
                         id: "p-23e-wheels", enabled: true,
                         operator: { package: "@hypit/color-fine", symbol: "grade" },
                         parameters: {
-                          highlights: 0,
-                          vibrance: 0,
-                          grain: 0.8,
-                          wheels: { amount: 1, global: { a: -0.08, b: 0, lightness: 0 } },
+                          grade: {
+                            highlights: 0,
+                            vibrance: 0,
+                            grain: 0.8,
+                            wheels: { amount: 1, global: { a: -0.08, b: 0, lightness: 0 } },
+                          },
                         },
                         animations: {
-                          highlights: { keyframes: [{ at: sec(0), value: -0.8 }, { at: sec(1, 2), value: 0.8 }] },
-                          vibrance: { keyframes: [{ at: sec(0), value: -0.8 }, { at: sec(1, 2), value: 0.8 }] },
-                          "wheels.global.a": { keyframes: [{ at: sec(0), value: -0.08 }, { at: sec(1, 2), value: 0.08 }] },
+                          "grade.highlights": { keyframes: [{ at: sec(0), value: -0.8 }, { at: sec(1, 2), value: 0.8 }] },
+                          "grade.vibrance": { keyframes: [{ at: sec(0), value: -0.8 }, { at: sec(1, 2), value: 0.8 }] },
+                          "grade.wheels.global.a": { keyframes: [{ at: sec(0), value: -0.08 }, { at: sec(1, 2), value: 0.08 }] },
                         },
                       }],
                     },
@@ -9481,7 +9504,7 @@ try {
                         id: `${id}-grade`,
                         operator: { package: "@hypit/color-fine", symbol: "grade" },
                         enabled: true,
-                        parameters: { exposure: exposureEv },
+                        parameters: { grade: { exposure: exposureEv } },
                       }],
                     },
                   }),
@@ -9957,7 +9980,7 @@ try {
                       id: `${id}-grade`,
                       operator: { package: "@hypit/color-fine", symbol: "grade" },
                       enabled: true,
-                      parameters: { exposure: -4 },
+                      parameters: { grade: { exposure: -4 } },
                     }],
                   },
                 }],
@@ -10131,7 +10154,7 @@ try {
                 enabled: true,
                 operator: { package: "@hypit/color-fine", symbol: "grade" },
                 activeRange: { start: sec(2, 10), end: sec(4, 10) },
-                parameters: { exposure: 2.0 },
+                parameters: { grade: { exposure: 2.0 } },
               }],
             }],
           },
@@ -11012,7 +11035,7 @@ try {
                         id: "p-29c-grade",
                         enabled: true,
                         operator: { package: "@hypit/color-fine", symbol: "grade" },
-                        parameters: { exposure: 1.0 },
+                        parameters: { grade: { exposure: 1.0 } },
                       }],
                     },
                   }],
@@ -11036,7 +11059,7 @@ try {
                         id: "p-29c-inc-grade",
                         enabled: true,
                         operator: { package: "@hypit/color-fine", symbol: "grade" },
-                        parameters: { exposure: 0.4 },
+                        parameters: { grade: { exposure: 0.4 } },
                       }],
                     },
                   }],
@@ -11075,7 +11098,7 @@ try {
             id: "p-29c-inc-grade",
             enabled: true,
             operator: { package: "@hypit/color-fine", symbol: "grade" },
-            parameters: { exposure: 1.4 },
+            parameters: { grade: { exposure: 1.4 } },
           },
         }],
       });
@@ -11479,9 +11502,9 @@ try {
                     id: "p-30c-grade",
                     enabled: true,
                     operator: { package: "@hypit/color-fine", symbol: "grade" },
-                    parameters: { exposure: 0 },
+                    parameters: { grade: { exposure: 0 } },
                     animations: {
-                      exposure: { ref: "v-exp-30c" },
+                      "grade.exposure": { ref: "v-exp-30c" },
                     },
                   }],
                 },
@@ -11626,9 +11649,9 @@ try {
                       id: "p-31b-grade",
                       enabled: true,
                       operator: { package: "@hypit/color-fine", symbol: "grade" },
-                      parameters: { exposure: exposureValue, ...(sharpenValue === 0 ? {} : { sharpen: sharpenValue }) },
+                      parameters: { grade: { exposure: exposureValue, ...(sharpenValue === 0 ? {} : { sharpen: sharpenValue }) } },
                       animations: {
-                        exposure: {
+                        "grade.exposure": {
                           type: "number",
                           keyframes: [{ at: sec(0), value: exposureValue }, { at: sec(12, 30), value: exposureValue + 0.5 }],
                         },
@@ -11733,7 +11756,7 @@ try {
         const live31bBlocked = session31b.programme.tryLiveOverrides(
           edited31bAnimatedLinear,
           edited31bAnimatedLinear.compositions[0].id,
-          [{ kind: "inspector.edit", item: "card-31b", section: "effects", field: "exposure", value: 1.25 }],
+          [{ kind: "inspector.edit", item: "card-31b", section: "effects", field: "grade.exposure", value: 1.25 }],
         );
         assert(
           live31bBlocked === undefined,
@@ -11743,7 +11766,7 @@ try {
         const live31bDetail = session31b.programme.tryLiveOverrides(
           edited31bDetail,
           edited31bDetail.compositions[0].id,
-          [{ kind: "inspector.edit", item: "card-31b", section: "effects", field: "sharpen", value: 0.45 }],
+          [{ kind: "inspector.edit", item: "card-31b", section: "effects", field: "grade.sharpen", value: 0.45 }],
         );
         assert(
           live31bDetail !== undefined && live31bDetail.overrides.length === 1 && live31bDetail.overrides[0].kind === "rgb-transfer",
@@ -11874,6 +11897,1407 @@ try {
         fps: mp431c.execution.throughputFps ?? 0,
         surf: mp431c.execution.timings?.peakSurfaces ?? 0,
       });
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 32: M1c Unified Pack / Shelf / Two-Layer Parameter Tree / Asset Protocol
+    //          32a: Atomic `<parameter-record group="grade">` hosting parameters + `<asset-input name="lut">`,
+    //               SVML roundtrip, mutual-exclusivity rejection, and real GPU 3D LUT pixel verification
+    //          32b: Pure-local `packs.adopt` (`PackNotInstalledError` + `defaultAsset` companion closure),
+    //               `component.materialize` auto-binding `defaultAsset`, `ctx.assets` rendering,
+    //               and Inspector atomic `font-stack` (`{ assets, families }`) edit
+    //          32c: NLE-owned `GET /sessions/:handle/api/shelf` (`hypit.shelf.v1`, 71 core cards, audio DSP in `audio` tab),
+    //               HTTP 409 `pack-not-installed` with `missingPackIds`, and pure-local AST `newProjectFromPack`
+    // -------------------------------------------------------------------------
+    if (shouldRun("32-m1c-unified-pack-shelf-asset-protocol")) {
+      const c32T0 = performance.now();
+      const w32 = 160;
+      const h32 = 90;
+      const tmp32 = join(workDir, "case32-tmp");
+      await mkdir(tmp32, { recursive: true });
+      const px32 = (rgb, x, y) => {
+        const idx = (y * w32 + x) * 3;
+        return [rgb[idx], rgb[idx + 1], rgb[idx + 2]];
+      };
+
+      // 32a: Atomic `<parameter-record group="grade">` hosting BOTH parameters + `<asset-input name="lut">`
+      const redPng32 = join(tmp32, "red-32.png");
+      await ffmpeg(["-f", "lavfi", "-i", `color=c=#ee2020:s=${w32}x${h32}:d=0.1`, "-frames:v", "1", redPng32]);
+      const redAsset32 = await adopt(redPng32, "image/png");
+      const cubePath32 = join(tmp32, "swap-rb-32.cube");
+      await writeFile(cubePath32, [
+        'TITLE "Swap RB 32"',
+        "LUT_3D_SIZE 2",
+        "0.0 0.0 0.0",
+        "0.0 0.0 1.0",
+        "0.0 1.0 0.0",
+        "0.0 1.0 1.0",
+        "1.0 0.0 0.0",
+        "1.0 0.0 1.0",
+        "1.0 1.0 0.0",
+        "1.0 1.0 1.0",
+        "",
+      ].join("\n"), "utf8");
+      const adoptedLut32 = await host.assets.adoptFile({
+        sourcePath: cubePath32,
+        targetPath: "assets/luts/swap-rb-32.cube",
+        mediaType: "text/plain",
+        overwrite: true,
+      });
+
+      const base32a = createNleProject({ id: "case-32a-param-record-lut", name: "32a-param-record-lut", canvas: { width: w32, height: h32 } });
+      const proj32a = {
+        ...base32a,
+        parameterRecords: [{
+          id: "rec-grade-32",
+          name: "RB Swap Look",
+          target: "operator",
+          component: { package: "@hypit/color-fine", symbol: "grade" },
+          group: "grade",
+          parameters: { lut: { amount: 1 } },
+          assets: { lut: adoptedLut32.reference },
+        }],
+        compositions: [{
+          ...base32a.compositions[0],
+          picture: {
+            ...base32a.compositions[0].picture,
+            tracks: [{
+              id: "v-32a", kind: "picture", enabled: true,
+              items: [{
+                ...mediaItem("clip-32a", redAsset32, sec(0), sec(1, 10), { width: w32, height: h32 }),
+                picture: {
+                  frame: fullFrame(w32, h32),
+                  processes: [{
+                    id: "p-32a-grade",
+                    enabled: true,
+                    operator: { package: "@hypit/color-fine", symbol: "grade" },
+                    parameters: {},
+                    parameterRefs: ["rec-grade-32"],
+                  }],
+                },
+              }],
+            }],
+          },
+        }],
+      };
+      const svml32a = serializeNleProject(proj32a);
+      assert(
+        svml32a.includes('<parameter-record ') && svml32a.includes('<asset-input name="lut" path="assets/luts/swap-rb-32.cube" />'),
+        `32a-svml: expected <parameter-record> with <asset-input name="lut"> in SVML, got:\n${svml32a}`,
+      );
+      const parsed32a = readNleProject(svml32a);
+      assert(
+        parsed32a.parameterRecords?.[0]?.group === "grade"
+        && parsed32a.parameterRecords?.[0]?.assets?.lut?.path === "assets/luts/swap-rb-32.cube",
+        `32a-roundtrip: parameter-record assets lost in SVML roundtrip: ${JSON.stringify(parsed32a.parameterRecords)}`,
+      );
+
+      // Mutual-exclusivity checks: process referencing `rec-grade-32` must reject local `grade.*` params, assets, or animations!
+      const assertConflict32 = (mutate, label) => {
+        const bad = structuredClone(parsed32a);
+        mutate(bad.compositions[0].picture.tracks[0].items[0].picture.processes[0]);
+        let threw = false;
+        try {
+          readNleProject(serializeNleProject(bad));
+        } catch {
+          threw = true;
+        }
+        assert(threw, `32a-mutex(${label}): expected mutual-exclusivity conflict to throw!`);
+      };
+      assertConflict32(proc => { proc.parameters = { grade: { exposure: 0.5 } }; }, "parameters.grade");
+      assertConflict32(proc => { proc.assets = { "grade.lut": adoptedLut32.reference }; }, "assets.grade.lut");
+      assertConflict32(proc => {
+        proc.animations = { "grade.exposure": { type: "number", keyframes: [{ at: sec(0), value: 0 }, { at: sec(1, 10), value: 1 }] } };
+      }, "animations.grade.exposure");
+
+      await writeFile(join(projRoot, "timeline-32a-lut.svml"), svml32a, "utf8");
+      const png32a = await awaitDelivery(await delivery.start({
+        document: "timeline-32a-lut.svml",
+        destination: "exports/32a-lut.png",
+        profile: { picture: { width: w32, height: h32, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high", format: "png", frame: 0 } },
+      }), "32a-lut");
+      const rgb32a = await decodeFrameRgb24(png32a.resource.address, 0);
+      const center32a = px32(rgb32a, 80, 45);
+      assert(
+        center32a[2] > 180 && center32a[0] < 60,
+        `32a-lut-gpu: expected RB-swapped blue pixel from <parameter-record> LUT, got rgb(${center32a.join(",")})`,
+      );
+
+      // 32b: Pure-local `packs.adopt` (`PackNotInstalledError` + `defaultAsset` companion closure)
+      //      + `materialize` auto-binding `defaultAsset` + `ctx.assets` rendering + Inspector atomic `font-stack`
+      let missingPackErr32;
+      try {
+        await app.packs.adopt({
+          project: host,
+          items: [{ kind: "component", packId: "my.missing-32", slug: "ghost" }],
+        });
+      } catch (err) {
+        missingPackErr32 = err;
+      }
+      assert(
+        missingPackErr32 instanceof PackNotInstalledError
+        && JSON.stringify(missingPackErr32.missingPackIds) === JSON.stringify(["my.missing-32"]),
+        `32b-not-installed: expected PackNotInstalledError(["my.missing-32"]), got ${String(missingPackErr32)}`,
+      );
+
+      const demoPackDir32 = join(tmp32, "my.m1c-demo");
+      await mkdir(join(demoPackDir32, "assets", "swatches"), { recursive: true });
+      await mkdir(join(demoPackDir32, "components", "swatch-kit"), { recursive: true });
+      await writeFile(join(demoPackDir32, "pack.json"), JSON.stringify({
+        format: "hypit.pack.v1",
+        id: "my.m1c-demo",
+        version: "1.0.0",
+        title: "M1c Demo Pack",
+      }, null, 2), "utf8");
+      await writeFile(join(demoPackDir32, "assets", "swatches", "lime.json"), JSON.stringify({ color: "#20ee40" }), "utf8");
+      await writeFile(join(demoPackDir32, "components", "swatch-kit", "scene.ts"), [
+        "export default function setup(canvas: HTMLCanvasElement, data: { color: string }) {",
+        '  const ctx = canvas.getContext("2d")!;',
+        "  return () => {",
+        "    ctx.fillStyle = data.color;",
+        "    ctx.fillRect(0, 0, canvas.width, canvas.height);",
+        "  };",
+        "}",
+      ].join("\n"), "utf8");
+      await writeFile(join(demoPackDir32, "components", "swatch-kit", "index.ts"), [
+        'import { defineComponent, p } from "@hypit/sdk";',
+        "export default defineComponent({",
+        '  id: "swatch-card",',
+        '  title: "Swatch Card",',
+        '  timeline: "card",',
+        '  sourceTime: () => ({ kind: "timed" }),',
+        "  props: {",
+        '    swatch: p.asset({ label: "Swatch", kinds: ["data"], required: true, defaultAsset: "swatches/lime.json" }),',
+        "  },",
+        "  render: ({ assets, clientModule }) => {",
+        "    const client = clientModule();",
+        "    const parsed = JSON.parse(assets.swatch.readText());",
+        "    const color = typeof parsed.color === 'string' ? parsed.color : '#ff00ff';",
+        "    return {",
+        `      region: { x: 0, y: 0, width: ${w32}, height: ${h32} },`,
+        "      visual: {",
+        '        kind: "canvas",',
+        '        temporal: { mode: "static" },',
+        "        dependencies: [client.dependency],",
+        "        data: { color },",
+        "        prepare: client.prepare,",
+        "        setup: client.setup,",
+        "      },",
+        "    };",
+        "  },",
+        "});",
+      ].join("\n"), "utf8");
+      // Also author a Pack `timeline.svml` referencing an uninstalled external Pack to verify AST `newProjectFromPack` guard.
+      const starterMissingBase = createNleProject({ id: "starter-32", name: "Starter 32", canvas: { width: w32, height: h32 } });
+      await writeFile(join(demoPackDir32, "timeline.svml"), serializeNleProject({
+        ...starterMissingBase,
+        compositions: [{
+          ...starterMissingBase.compositions[0],
+          picture: {
+            ...starterMissingBase.compositions[0].picture,
+            tracks: [{
+              id: "v-ext", kind: "picture", enabled: true,
+              items: [{
+                id: "ext-comp", kind: "present", source: "component",
+                component: { package: "@my.missing-dep/widget", symbol: "widget" },
+                start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                parameters: {},
+                picture: { frame: fullFrame(w32, h32) },
+              }],
+            }],
+          },
+        }],
+      }), "utf8");
+
+      await app.packs.link(demoPackDir32);
+      try {
+        const adopted32 = await app.packs.adopt({
+          project: host,
+          items: [{ kind: "component", packId: "my.m1c-demo", slug: "swatch-kit" }],
+        });
+        assert(
+          adopted32.components.some(c => c.package === "@my.m1c-demo/swatch-kit")
+          && adopted32.assets.some(a =>
+            a.adoptedPath === "assets/packs/my.m1c-demo/swatches/lime.json"
+            && a.companionOf === "@my.m1c-demo/swatch-kit"),
+          `32b-companion-closure: expected automatic defaultAsset companion adoption, got ${JSON.stringify(adopted32)}`,
+        );
+
+        const base32b = createNleProject({ id: "case-32b-default-asset", name: "32b-default-asset", canvas: { width: w32, height: h32 } });
+        const doc32b = "timeline-32b-default-asset.svml";
+        await writeFile(join(projRoot, doc32b), serializeNleProject(base32b), "utf8");
+        const session32b = await openNleStudioProductSession({
+          project: host,
+          document: doc32b,
+          frameExecutor: renderRuntime.video,
+          delivery,
+        });
+        try {
+          const open32b = await session32b.observe({ kind: "open" });
+          const compId32b = open32b.value.timeline.scene.composition;
+          const matReceipt = await session32b.operate({
+            kind: "component.materialize",
+            composition: compId32b,
+            expectedRevision: open32b.value.status.revision,
+            package: "@my.m1c-demo/swatch-kit",
+            offering: "swatch-card",
+            at: sec(0),
+            duration: sec(1, 10),
+          });
+          const matItemId = matReceipt.result?.item;
+          assert(typeof matItemId === "string", `32b-materialize: missing created item id: ${JSON.stringify(matReceipt)}`);
+          const docAfterMat = readNleProject(await readFile(join(projRoot, doc32b), "utf8"));
+          const matItem = docAfterMat.compositions[0].picture.tracks.flatMap(t => t.items).find(i => i.id === matItemId);
+          assert(
+            matItem?.assets?.swatch?.path === "assets/packs/my.m1c-demo/swatches/lime.json",
+            `32b-defaultAsset-bind: expected auto-bound defaultAsset, got ${JSON.stringify(matItem?.assets)}`,
+          );
+
+          // Render the materialized swatch-card and assert vivid lime green pixels from `ctx.assets.swatch.readText()`!
+          const png32b = await awaitDelivery(await delivery.start({
+            document: doc32b,
+            destination: "exports/32b-swatch.png",
+            profile: { picture: { width: w32, height: h32, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high", format: "png", frame: 0 } },
+          }), "32b-swatch");
+          const rgb32b = await decodeFrameRgb24(png32b.resource.address, 0);
+          const center32b = px32(rgb32b, 80, 45);
+          assert(
+            center32b[1] > 180 && center32b[0] < 80,
+            `32b-ctx-assets-render: expected lime green from ctx.assets.swatch, got rgb(${center32b.join(",")})`,
+          );
+
+          // Test Inspector atomic `font-stack` edit (`{ assets, families }`) on `@hypit/text-fine#fine`!
+          const dummyFont32 = join(tmp32, "test-32.woff2");
+          await writeFile(dummyFont32, Buffer.from([0x77, 0x4f, 0x46, 0x32, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10]));
+          const adoptedFont32 = await host.assets.adoptFile({
+            sourcePath: dummyFont32,
+            targetPath: "assets/fonts/test-32.woff2",
+            mediaType: "font/woff2",
+            overwrite: true,
+          });
+          assert(adoptedFont32.kind === "font", `32b-font-kind: expected font kind, got ${adoptedFont32.kind}`);
+
+          const textReceipt = await session32b.operate({
+            kind: "component.materialize",
+            composition: compId32b,
+            expectedRevision: matReceipt.status.revision,
+            package: "@hypit/text-fine",
+            offering: "text",
+            at: sec(0),
+            duration: sec(1, 10),
+          });
+          const textItemId = textReceipt.result?.item;
+          const textInsp = await session32b.observe({ kind: "inspector", item: textItemId });
+          const fontSection = textInsp.value.sections.find(s => s.fields.some(f => f.control === "font-stack"));
+          const fontField = fontSection?.fields.find(f => f.control === "font-stack");
+          assert(
+            fontSection !== undefined && fontField !== undefined && fontField.fontAssetSlot === "style.font",
+            `32b-font-inspector: expected font-stack field with fontAssetSlot="style.font", got ${JSON.stringify(fontField)}`,
+          );
+          await session32b.command({
+            kind: "inspector.edit",
+            composition: compId32b,
+            expectedRevision: textReceipt.status.revision,
+            item: textItemId,
+            section: fontSection.id,
+            field: fontField.id,
+            value: { assets: ["assets/fonts/test-32.woff2"], families: ["sans-serif"] },
+          });
+          const docAfterFont = readNleProject(await readFile(join(projRoot, doc32b), "utf8"));
+          const textItemAfter = docAfterFont.compositions[0].picture.tracks.flatMap(t => t.items).find(i => i.id === textItemId);
+          assert(
+            textItemAfter?.assets?.["style.font"]?.path === "assets/fonts/test-32.woff2"
+            && JSON.stringify(textItemAfter?.parameters?.style?.typography?.fonts) === JSON.stringify(["sans-serif"]),
+            `32b-atomic-font-edit: expected atomic style.font asset + pure system families, got assets=${JSON.stringify(textItemAfter?.assets)} fonts=${JSON.stringify(textItemAfter?.parameters?.style?.typography?.fonts)}`,
+          );
+        } finally {
+          await session32b.close();
+        }
+
+        // 32c: NLE-owned `GET /sessions/:handle/api/shelf` (`hypit.shelf.v1`, 71 core cards) + HTTP 409 `pack-not-installed` + AST `newProjectFromPack`
+        const srv32 = openNodeHypitApplicationServer({
+          application: app,
+          port: 0,
+          requireAuth: false,
+        });
+        try {
+          const addr32 = await srv32.listen();
+          const authHeaders32 = { authorization: `Bearer ${addr32.token}` };
+          const globalShelfRes = await fetch(`${addr32.origin}/api/shelf`, { headers: authHeaders32 });
+          assert(globalShelfRes.status === 404, `32c-no-global-shelf: expected 404 on erased /api/shelf, got ${globalShelfRes.status}`);
+
+          const nleSession32 = await app.attachSemanticProductSession({
+            surfaceId: "verify-32c",
+            projectId: reg.id,
+            product: "hypit.nle-studio",
+            document: "timeline.svml",
+          });
+          let shelfJson;
+          try {
+            const shelfRes = await fetch(`${addr32.origin}/sessions/${encodeURIComponent(nleSession32.handle)}/api/shelf`, { headers: authHeaders32 });
+            assert(shelfRes.status === 200, `32c-shelf-http: expected 200, got ${shelfRes.status}`);
+            shelfJson = await shelfRes.json();
+          } finally {
+            await app.closeProduct(nleSession32.handle);
+          }
+          const audioDspCards = shelfJson.cards.filter(c => c.category === "audio" && c.kind === "process");
+          const effectAudioCards = shelfJson.cards.filter(c => c.category === "effect" && c.runtime?.medium === "audio");
+          assert(
+            shelfJson.format === "hypit.shelf.v1"
+            && shelfJson.cards.length === 71
+            && audioDspCards.length === 33
+            && effectAudioCards.length === 0
+            && shelfJson.cards.every(c => c.ready === true && (c.kind === "asset" || c.runtime !== undefined)),
+            `32c-shelf-contract: unexpected shelf payload (format=${shelfJson.format}, total=${shelfJson.cards.length}, audioDsp=${audioDspCards.length}, effectAudio=${effectAudioCards.length})`,
+          );
+
+          const adoptMissingRes = await fetch(`${addr32.origin}/api/packs/adopt`, {
+            method: "POST",
+            headers: { ...authHeaders32, "content-type": "application/json" },
+            body: JSON.stringify({
+              projectId: reg.id,
+              items: [{ kind: "component", packId: "my.missing-32", slug: "ghost" }],
+            }),
+          });
+          const adoptMissingJson = await adoptMissingRes.json();
+          assert(
+            adoptMissingRes.status === 409
+            && adoptMissingJson.code === "pack-not-installed"
+            && JSON.stringify(adoptMissingJson.missingPackIds) === JSON.stringify(["my.missing-32"]),
+            `32c-http-409: expected 409 pack-not-installed, got status=${adoptMissingRes.status} body=${JSON.stringify(adoptMissingJson)}`,
+          );
+
+          // 32c-archetypes: Verify 3-archetype Shelf preview validation (visual first-frame, audio waveform, component cover).
+          const { parseShelfSnapshot } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/session/node-adapter.js")).href);
+          const parsed32Archetypes = parseShelfSnapshot({
+            format: "hypit.shelf.v1",
+            cards: [
+              {
+                id: "vis-1", packId: "my.demo", kind: "asset", category: "asset",
+                asset: "clips/intro.mp4", assetKind: "video", title: "Intro",
+                preview: { poster: "https://cdn.hypit.ai/objects/blobs/a.webp" },
+              },
+              {
+                id: "aud-1", packId: "my.demo", kind: "asset", category: "audio",
+                asset: "sfx/whoosh.wav", assetKind: "audio", title: "Whoosh", durationSeconds: 1.2,
+                preview: { waveform: [0.1, 0.4, 0.95, 0.6, 0.2] },
+              },
+            ],
+          }, undefined, { strict: true });
+          assert(
+            parsed32Archetypes.cards.length === 2
+            && parsed32Archetypes.cards[1].preview?.waveform?.length === 5,
+            `32c-archetypes: expected parsed visual+audio waveform cards, got ${JSON.stringify(parsed32Archetypes.cards)}`,
+          );
+          let rejectedAudioPoster = false;
+          try {
+            parseShelfSnapshot({
+              format: "hypit.shelf.v1",
+              cards: [{
+                id: "bad-aud", packId: "my.demo", kind: "asset", category: "audio",
+                asset: "sfx/whoosh.wav", assetKind: "audio", title: "Bad",
+                preview: { poster: "https://cdn.hypit.ai/bad.png" },
+              }],
+            }, undefined, { strict: true });
+          } catch {
+            rejectedAudioPoster = true;
+          }
+          let rejectedVisualWaveform = false;
+          try {
+            parseShelfSnapshot({
+              format: "hypit.shelf.v1",
+              cards: [{
+                id: "bad-vis", packId: "my.demo", kind: "asset", category: "asset",
+                asset: "clips/intro.mp4", assetKind: "video", title: "Bad",
+                preview: { waveform: [0.5] },
+              }],
+            }, undefined, { strict: true });
+          } catch {
+            rejectedVisualWaveform = true;
+          }
+          assert(rejectedAudioPoster && rejectedVisualWaveform,
+            `32c-archetypes: expected strict preview archetype rejection (audioPoster=${rejectedAudioPoster}, visualWaveform=${rejectedVisualWaveform})`);
+        } finally {
+          await srv32.close();
+        }
+
+        // Pure-local AST `newProjectFromPack` must throw `PackNotInstalledError(["my.missing-dep"])` BEFORE creating destination!
+        const missingDest32 = join(tmp32, "should-not-exist-proj");
+        let newProjErr32;
+        try {
+          await app.packs.newProjectFromPack({ packId: "my.m1c-demo", destinationDir: missingDest32 });
+        } catch (err) {
+          newProjErr32 = err;
+        }
+        const destCreated32 = await stat(missingDest32).then(() => true, () => false);
+        assert(
+          newProjErr32 instanceof PackNotInstalledError
+          && JSON.stringify(newProjErr32.missingPackIds) === JSON.stringify(["my.missing-dep"])
+          && !destCreated32,
+          `32c-new-project-ast: expected PackNotInstalledError(["my.missing-dep"]) without creating destination, got err=${String(newProjErr32)} destCreated=${destCreated32}`,
+        );
+      } finally {
+        await app.packs.unlink("my.m1c-demo").catch(() => undefined);
+        await rm(join(projRoot, "components", "packs", "my.m1c-demo"), { recursive: true, force: true }).catch(() => undefined);
+        await rm(join(projRoot, "assets", "packs", "my.m1c-demo"), { recursive: true, force: true }).catch(() => undefined);
+        await rm(join(projRoot, "assets", "luts", "swap-rb-32.cube"), { force: true }).catch(() => undefined);
+        await rm(join(projRoot, "assets", "fonts", "test-32.woff2"), { force: true }).catch(() => undefined);
+        await rm(join(projRoot, "timeline-32a-lut.svml"), { force: true }).catch(() => undefined);
+        await rm(join(projRoot, "timeline-32b-default-asset.svml"), { force: true }).catch(() => undefined);
+        await host.components.refresh();
+        await host.assets.refresh();
+      }
+
+      const c32WallMs = Math.round(performance.now() - c32T0);
+      console.log(`  PASS 32-m1c-unified-pack-shelf-asset-protocol | paramRecordLut=(${center32a.join(",")}) | companion+defaultAsset+fontStack=ok | shelf(71, audioDsp=33)+409+ast=ok | ${(c32WallMs / 1000).toFixed(2)}s`);
+      recordCaseResult("32-m1c-unified-pack-shelf-asset-protocol", c32WallMs, { frames: 2 });
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 33: R4.6-A — Color, Non-Color Data Channels, Alpha & Optics Hardening
+    //          33a: floatToHalf 3D LUT odd-exponent carry (0.4999 -> ~128, NOT 64)
+    //          33b: Port encoding:"data" in linear-srgb shader (srgb & linear-srgb comps) + linear-srgb luma matte
+    //          33c: Emissive bloom survival through grade & transparent PNG + bloom density invariance (0.5x vs 1x)
+    //          33d: Chromatic dispersion over bright white background (zero opaque dark fringe)
+    //          33e: 8-bit Display P3 (smpte432) MP4 single gamut conversion (zero double conversion)
+    //          33f: Fused linear-to-srgb(rgb-transfer) HDR exposure recovery (zero pre-gain clipping)
+    //          33g: PictureColorTransfer "linear" non-gamma interpretation
+    // -------------------------------------------------------------------------
+    if (shouldRun("33-r46a-color-data-and-optics-hardening")) {
+      const c33T0 = performance.now();
+      const w33 = 320;
+      const h33 = 180;
+      const tmp33 = join(workDir, "case33-tmp");
+      await mkdir(tmp33, { recursive: true });
+      const pxRgb33 = (rgb, w, x, y) => {
+        const o = (y * w + x) * 3;
+        return [rgb[o], rgb[o + 1], rgb[o + 2]];
+      };
+      const pxRgba33 = (rgba, w, x, y) => {
+        const o = (y * w + x) * 4;
+        return [rgba[o], rgba[o + 1], rgba[o + 2], rgba[o + 3]];
+      };
+      const decodeFrameRgba33 = async (mediaPath) => {
+        const { stdout } = await execFileAsync("ffmpeg", [
+          "-hide_banner", "-loglevel", "error",
+          "-i", mediaPath,
+          "-frames:v", "1",
+          "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
+        ], { encoding: "buffer", maxBuffer: 16 * 1024 * 1024 });
+        return new Uint8Array(stdout.buffer, stdout.byteOffset, stdout.byteLength);
+      };
+      const writeNle33 = async (name, proj) => {
+        const canonical = readNleProject(serializeNleProject(proj));
+        await writeFile(join(projRoot, name), serializeNleProject(canonical), "utf8");
+        return canonical;
+      };
+
+      const grayPng33 = join(tmp33, "gray-128.png");
+      const white80Png33 = join(tmp33, "white-80.png");
+      const whiteFullPng33 = join(tmp33, "white-full.png");
+      const p3Mp433 = join(tmp33, "p3-8bit.mp4");
+      const carryCube33 = join(tmp33, "carry-04999.cube");
+      await Promise.all([
+        ffmpeg(["-f", "lavfi", "-i", `color=c=#808080:s=${w33}x${h33}:d=0.1`, "-frames:v", "1", grayPng33]),
+        ffmpeg(["-f", "lavfi", "-i", "color=c=#ffffff:s=80x80:d=0.1", "-frames:v", "1", white80Png33]),
+        ffmpeg(["-f", "lavfi", "-i", `color=c=#ffffff:s=${w33}x${h33}:d=0.1`, "-frames:v", "1", whiteFullPng33]),
+        ffmpeg([
+          "-f", "lavfi", "-i", `color=c=#80cc80:s=${w33}x${h33}:r=24:d=0.3`,
+          "-vf", "format=rgb24,scale=in_range=pc:out_color_matrix=bt709:out_range=tv,setparams=color_primaries=smpte432:color_trc=iec61966-2-1:colorspace=bt709:range=tv",
+          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "6", "-g", "12", "-bf", "0",
+          "-colorspace", "bt709", "-color_primaries", "smpte432", "-color_trc", "iec61966-2-1", "-color_range", "tv",
+          "-movflags", "+faststart", p3Mp433,
+        ]),
+        writeFile(carryCube33, [
+          'TITLE "FloatToHalf Carry 0.4999"',
+          "LUT_3D_SIZE 2",
+          ...Array.from({ length: 8 }, () => "0.499900 0.499900 0.499900"),
+          "",
+        ].join("\n"), "utf8"),
+      ]);
+
+      const [grayAsset33, white80Asset33, whiteFullAsset33, p3Asset33, adoptedCarryLut33] = await Promise.all([
+        adopt(grayPng33, "image/png"),
+        adopt(white80Png33, "image/png"),
+        adopt(whiteFullPng33, "image/png"),
+        adopt(p3Mp433, "video/mp4"),
+        host.assets.adoptFile({
+          sourcePath: carryCube33,
+          targetPath: "assets/luts/carry-04999-33.cube",
+          mediaType: "text/plain",
+          overwrite: true,
+        }),
+      ]);
+      // Adopt a second copy of gray-128 reinterpreted with `"linear"` transfer for 33g.
+      const grayLinearAsset33 = await adopt(grayPng33, "image/png");
+      const cat33g = await host.assets.observe();
+      await host.assets.editAsset({
+        kind: "asset.reinterpret",
+        asset: { path: grayLinearAsset33 },
+        expectedGeneration: cat33g.generation,
+        patch: { colorPrimaries: "bt709", colorTransfer: "linear", colorMatrix: "rgb", colorRange: "full" },
+      }, { assertUnused: async () => {} });
+
+      const r46aCompDir = join(projRoot, "components", "r46a-probes");
+      await mkdir(r46aCompDir, { recursive: true });
+      try {
+        await writeFile(join(r46aCompDir, "index.ts"), [
+          'import { defineComponent, definePackage, defineProcess, p } from "@hypit/sdk";',
+          "const dataProbeProcess = defineProcess({",
+          '  id: "data-port-probe",',
+          '  title: "R4.6-A Data Port Probe",',
+          '  scopes: ["item"],',
+          "  processTiming: false,",
+          "  duration: 2,",
+          "  props: {",
+          '    depth: p.picture({ label: "Depth Data", required: true, encoding: "data" }),',
+          "  },",
+          "  render: () => ({",
+          "    shader: {",
+          '      workingColorSpace: "linear-srgb",',
+          '      precision: "rgba16f",',
+          "      passes: [{",
+          '        id: "probe",',
+          '        inputs: { u_signal: "signal", u_depth: "depth" },',
+          "        fragment: `",
+          "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {",
+          "  let s = textureSampleLevel(u_signal, samp, in.uv, 0.0);",
+          "  let d = textureSampleLevel(u_depth, samp, in.uv, 0.0);",
+          "  // Red = 1.0 iff non-color data channel stayed near 0.502 (not gamma-warped to 0.216).",
+          "  let dataOk = step(0.45, d.r) * step(d.r, 0.55);",
+          "  // Green = 1.0 iff color signal channel was linearized (~0.216 from sRGB 0.502).",
+          "  let colorOk = step(0.18, s.r) * step(s.r, 0.26);",
+          "  return vec4<f32>(dataOk, colorOk, 0.0, 1.0);",
+          "}`,",
+          "      }],",
+          "    },",
+          "  }),",
+          "});",
+          "const hdrBandsComp = defineComponent({",
+          '  id: "hdr-bands",',
+          '  title: "R4.6-A HDR Bands",',
+          '  timeline: "card",',
+          '  sourceTime: () => ({ kind: "timed" }),',
+          "  render: () => ({",
+          `    region: { x: 0, y: 0, width: ${w33}, height: ${h33} },`,
+          "    visual: {",
+          '      kind: "shader",',
+          "      shader: {",
+          '        workingColorSpace: "linear-srgb",',
+          '        precision: "rgba16f",',
+          "        passes: [{",
+          '          id: "bands",',
+          "          inputs: {},",
+          "          fragment: `",
+          "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {",
+          "  let v = select(4.0, 2.0, in.uv.x < 0.5);",
+          "  return vec4<f32>(v, v, v, 1.0);",
+          "}`,",
+          "        }],",
+          "      },",
+          "    },",
+          "  }),",
+          "});",
+          "export default definePackage({",
+          '  package: "local/r46a-probes",',
+          "  entries: [dataProbeProcess, hdrBandsComp],",
+          "});",
+        ].join("\n"), "utf8");
+        await host.components.refresh();
+        assert(host.components.diagnostics().length === 0,
+          `33-r46a: unexpected component diagnostics: ${JSON.stringify(host.components.diagnostics())}`);
+
+        // 33a: 3D LUT floatToHalf carry check (0.4999 must land ~128, NOT 64)
+        const base33a = createNleProject({ id: "case-33a-lut-carry", name: "33a-lut-carry", canvas: { width: w33, height: h33 } });
+        await writeNle33("timeline-33a-lut-carry.svml", {
+          ...base33a,
+          compositions: [{
+            ...base33a.compositions[0],
+            picture: {
+              ...base33a.compositions[0].picture,
+              tracks: [{
+                id: "v-33a", kind: "picture", enabled: true,
+                items: [{
+                  ...mediaItem("clip-33a", whiteFullAsset33, sec(0), sec(1, 10), { width: w33, height: h33 }),
+                  picture: {
+                    frame: fullFrame(w33, h33),
+                    processes: [{
+                      id: "p-33a-lut", enabled: true,
+                      operator: { package: "@hypit/color-fine", symbol: "grade" },
+                      parameters: { grade: { lut: { amount: 1 } } },
+                      assets: { "grade.lut": adoptedCarryLut33.reference },
+                    }],
+                  },
+                }],
+              }],
+            },
+          }],
+        });
+
+        // 33b: Port encoding:"data" in sRGB & linear-srgb comps + linear-srgb luma matte
+        const make33bDataProj = (colorSpace) => {
+          const b = createNleProject({ id: `case-33b-data-${colorSpace}`, name: `33b-${colorSpace}`, canvas: { width: w33, height: h33 } });
+          return {
+            ...b,
+            compositions: [{
+              ...b.compositions[0],
+              picture: {
+                ...b.compositions[0].picture,
+                colorSpace,
+                tracks: [{
+                  id: `v-33b-${colorSpace}`, kind: "picture", enabled: true,
+                  items: [{
+                    ...mediaItem("clip-33b", grayAsset33, sec(0), sec(1, 10), { width: w33, height: h33 }),
+                    picture: {
+                      frame: fullFrame(w33, h33),
+                      processes: [{
+                        id: "p-33b-probe", enabled: true,
+                        operator: { package: "local/r46a-probes", symbol: "data-port-probe" },
+                        parameters: {},
+                        pictureInputs: { depth: { source: "media", asset: { path: grayAsset33 }, sourceTime: linearMap(1, 10) } },
+                      }],
+                    },
+                  }],
+                }],
+              },
+            }],
+          };
+        };
+        const proj33bSrgb = await writeNle33("timeline-33b-data-srgb.svml", make33bDataProj("srgb"));
+        const proj33bLin = await writeNle33("timeline-33b-data-linear.svml", make33bDataProj("linear-srgb"));
+        const comp33bSrgb = await prepareNleCompilation({
+          host, document: "timeline-33b-data-srgb.svml", snapshot: proj33bSrgb, composition: proj33bSrgb.compositions[0].id, pictureOnly: true,
+        });
+        const prog33bSrgb = comp33bSrgb.compilePicture({
+          frameRate: { numerator: 30, denominator: 1 },
+          canvas: { width: w33, height: h33, background: "#000000" },
+          quality: "high",
+        });
+        const probeShader33b = Object.values(prog33bSrgb.document.compositor.nodes).find(n => n.kind === "shader");
+        assert(
+          probeShader33b !== undefined
+          && probeShader33b.inputEncodings?.depth === "data"
+          && prog33bSrgb.document.compositor.nodes[probeShader33b.inputs.depth]?.kind !== "color-space-convert"
+          && prog33bSrgb.document.compositor.nodes[probeShader33b.inputs.signal]?.kind === "color-space-convert",
+          `33b-data-graph: expected encoding:"data" depth port to bypass srgb-to-linear while signal converts, got shader=${JSON.stringify(probeShader33b)}`,
+        );
+
+        const base33bMatte = createNleProject({ id: "case-33b-luma-matte", name: "33b-luma-matte", canvas: { width: w33, height: h33 } });
+        await writeNle33("timeline-33b-luma-matte.svml", {
+          ...base33bMatte,
+          compositions: [{
+            ...base33bMatte.compositions[0],
+            picture: {
+              ...base33bMatte.compositions[0].picture,
+              colorSpace: "linear-srgb",
+              tracks: [{
+                id: "v-33b-matte", kind: "picture", enabled: true,
+                items: [{
+                  ...mediaItem("clip-33b-white", whiteFullAsset33, sec(0), sec(1, 10), { width: w33, height: h33 }),
+                  picture: {
+                    frame: fullFrame(w33, h33),
+                    processes: [{
+                      id: "p-33b-matte", enabled: true,
+                      operator: { package: "@hypit/motion-fine", symbol: "media-matte" },
+                      parameters: { channel: "luma", invert: false, feather: 0, opacity: 100 },
+                      pictureInputs: { matte: { source: "media", asset: { path: grayAsset33 }, sourceTime: linearMap(1, 10) } },
+                    }],
+                  },
+                }],
+              }],
+            },
+          }],
+        });
+
+        // 33c: Emissive bloom through grade + transparent PNG export + density invariance (0.5x vs 1x)
+        const base33c = createNleProject({ id: "case-33c-bloom-emissive", name: "33c-bloom-emissive", canvas: { width: w33, height: h33 } });
+        await writeNle33("timeline-33c-bloom-emissive.svml", {
+          ...base33c,
+          compositions: [{
+            ...base33c.compositions[0],
+            picture: {
+              ...base33c.compositions[0].picture,
+              colorSpace: "linear-srgb",
+              tracks: [{
+                id: "v-33c", kind: "picture", enabled: true,
+                items: [{
+                  ...mediaItem("card-33c", white80Asset33, sec(0), sec(1, 10), { width: 80, height: 80 }),
+                  picture: {
+                    frame: { width: 80, height: 80, fit: "fill" },
+                    transform: { x: 120, y: 50 },
+                    processes: [
+                      {
+                        id: "p-33c-bloom", enabled: true,
+                        operator: { package: "@hypit/color-fine", symbol: "bloom" },
+                        parameters: { intensity: 1.6, threshold: 0.4, knee: 0.2, radius: 36, tint: "#ffffff" },
+                      },
+                      {
+                        id: "p-33c-grade", enabled: true,
+                        operator: { package: "@hypit/color-fine", symbol: "grade" },
+                        parameters: { grade: { exposure: 0.8 } },
+                      },
+                    ],
+                  },
+                }],
+              }],
+            },
+          }],
+        });
+
+        // 33d: Chromatic dispersion on transparent card over bright white background
+        const base33d = createNleProject({ id: "case-33d-chromatic-alpha", name: "33d-chromatic-alpha", canvas: { width: w33, height: h33 } });
+        await writeNle33("timeline-33d-chromatic-alpha.svml", {
+          ...base33d,
+          compositions: [{
+            ...base33d.compositions[0],
+            picture: {
+              ...base33d.compositions[0].picture,
+              colorSpace: "linear-srgb",
+              tracks: [
+                {
+                  id: "v-33d-bg", kind: "picture", enabled: true,
+                  items: [mediaItem("bg-33d", whiteFullAsset33, sec(0), sec(1, 10), { width: w33, height: h33 })],
+                },
+                {
+                  id: "v-33d-fg", kind: "picture", enabled: true,
+                  items: [{
+                    ...mediaItem("fg-33d", white80Asset33, sec(0), sec(1, 10), { width: 80, height: 80 }),
+                    picture: {
+                      frame: { width: 80, height: 80, fit: "fill" },
+                      transform: { x: 120, y: 50 },
+                      processes: [{
+                        id: "p-33d-chr", enabled: true,
+                        operator: { package: "@hypit/motion-fine", symbol: "chromatic" },
+                        parameters: { offset: 16, angle: 0, intensity: 100 },
+                      }],
+                    },
+                  }],
+                },
+              ],
+            },
+          }],
+        });
+
+        // 33e: 8-bit Display P3 (smpte432) H.264 MP4 single gamut conversion
+        const base33e = createNleProject({ id: "case-33e-p3-8bit", name: "33e-p3-8bit", canvas: { width: w33, height: h33 } });
+        await writeNle33("timeline-33e-p3-8bit.svml", {
+          ...base33e,
+          compositions: [{
+            ...base33e.compositions[0],
+            picture: {
+              ...base33e.compositions[0].picture,
+              colorSpace: "srgb",
+              tracks: [{
+                id: "v-33e", kind: "picture", enabled: true,
+                items: [mediaItem("p3-33e", p3Asset33, sec(0), sec(1, 5), { width: w33, height: h33 })],
+              }],
+            },
+          }],
+        });
+
+        // 33f: Fused linear-to-srgb(rgb-transfer) HDR exposure recovery (zero pre-gain clipping)
+        const base33f = createNleProject({ id: "case-33f-fused-hdr-pull", name: "33f-fused-hdr-pull", canvas: { width: w33, height: h33 } });
+        await writeNle33("timeline-33f-fused-hdr-pull.svml", {
+          ...base33f,
+          compositions: [{
+            ...base33f.compositions[0],
+            picture: {
+              ...base33f.compositions[0].picture,
+              colorSpace: "srgb",
+              tracks: [{
+                id: "v-33f", kind: "picture", enabled: true,
+                items: [{
+                  id: "hdr-33f", kind: "present", source: "component",
+                  component: { package: "local/r46a-probes", symbol: "hdr-bands" },
+                  start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
+                  parameters: {},
+                  picture: {
+                    frame: fullFrame(w33, h33),
+                    processes: [{
+                      id: "p-33f-grade", enabled: true,
+                      operator: { package: "@hypit/color-fine", symbol: "grade" },
+                      parameters: { grade: { exposure: -2, shadows: 0.05 } },
+                    }],
+                  },
+                }],
+              }],
+            },
+          }],
+        });
+
+        // 33g: PictureColorTransfer "linear" non-gamma interpretation
+        const base33g = createNleProject({ id: "case-33g-linear-transfer", name: "33g-linear-transfer", canvas: { width: w33, height: h33 } });
+        await writeNle33("timeline-33g-linear-transfer.svml", {
+          ...base33g,
+          compositions: [{
+            ...base33g.compositions[0],
+            picture: {
+              ...base33g.compositions[0].picture,
+              colorSpace: "linear-srgb",
+              tracks: [{
+                id: "v-33g", kind: "picture", enabled: true,
+                items: [mediaItem("lin-33g", grayLinearAsset33, sec(0), sec(1, 10), { width: w33, height: h33 })],
+              }],
+            },
+          }],
+        });
+
+        const [
+          res33a, res33bSrgb, res33bLin, res33bMatte,
+          res33cFull, res33cHalf, res33d, res33e, res33f, res33g,
+        ] = await Promise.all([
+          awaitDelivery(await delivery.start({
+            document: "timeline-33a-lut-carry.svml",
+            destination: "exports/33a-lut-carry.png",
+            profile: { picture: { width: w33, height: h33, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high", format: "png", frame: 0 } },
+          }), "33a-lut-carry"),
+          awaitDelivery(await delivery.start({
+            document: "timeline-33b-data-srgb.svml",
+            destination: "exports/33b-data-srgb.png",
+            profile: { picture: { width: w33, height: h33, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high", format: "png", frame: 0 } },
+          }), "33b-data-srgb"),
+          awaitDelivery(await delivery.start({
+            document: "timeline-33b-data-linear.svml",
+            destination: "exports/33b-data-linear.png",
+            profile: { picture: { width: w33, height: h33, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high", format: "png", frame: 0 } },
+          }), "33b-data-linear"),
+          awaitDelivery(await delivery.start({
+            document: "timeline-33b-luma-matte.svml",
+            destination: "exports/33b-luma-matte.png",
+            profile: { picture: { width: w33, height: h33, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high", format: "png", frame: 0 } },
+          }), "33b-luma-matte"),
+          awaitDelivery(await delivery.start({
+            document: "timeline-33c-bloom-emissive.svml",
+            destination: "exports/33c-bloom-1x.png",
+            profile: { picture: { width: w33, height: h33, frameRate: { numerator: 30, denominator: 1 }, background: "transparent", quality: "high", format: "png", frame: 0 } },
+          }), "33c-bloom-1x"),
+          awaitDelivery(await delivery.start({
+            document: "timeline-33c-bloom-emissive.svml",
+            destination: "exports/33c-bloom-half.png",
+            profile: { picture: { width: w33 / 2, height: h33 / 2, frameRate: { numerator: 30, denominator: 1 }, background: "transparent", quality: "high", format: "png", frame: 0 } },
+          }), "33c-bloom-half"),
+          awaitDelivery(await delivery.start({
+            document: "timeline-33d-chromatic-alpha.svml",
+            destination: "exports/33d-chromatic-alpha.png",
+            profile: { picture: { width: w33, height: h33, frameRate: { numerator: 30, denominator: 1 }, background: "#ffffff", quality: "high", format: "png", frame: 0 } },
+          }), "33d-chromatic-alpha"),
+          awaitDelivery(await delivery.start({
+            document: "timeline-33e-p3-8bit.svml",
+            destination: "exports/33e-p3-8bit.png",
+            profile: { picture: { width: w33, height: h33, frameRate: { numerator: 24, denominator: 1 }, background: "#000000", quality: "high", format: "png", frame: 0 } },
+          }), "33e-p3-8bit"),
+          awaitDelivery(await delivery.start({
+            document: "timeline-33f-fused-hdr-pull.svml",
+            destination: "exports/33f-fused-hdr-pull.png",
+            profile: { picture: { width: w33, height: h33, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high", format: "png", frame: 0 } },
+          }), "33f-fused-hdr-pull"),
+          awaitDelivery(await delivery.start({
+            document: "timeline-33g-linear-transfer.svml",
+            destination: "exports/33g-linear-transfer.png",
+            profile: { picture: { width: w33, height: h33, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high", format: "png", frame: 0 } },
+          }), "33g-linear-transfer"),
+        ]);
+
+        const [
+          rgb33a, rgb33bSrgb, rgb33bLin, rgb33bMatte,
+          rgba33cFull, rgba33cHalf, rgb33d, rgb33e, rgb33f, rgb33g,
+        ] = await Promise.all([
+          decodeFrameRgb24(res33a.resource.address, 0),
+          decodeFrameRgb24(res33bSrgb.resource.address, 0),
+          decodeFrameRgb24(res33bLin.resource.address, 0),
+          decodeFrameRgb24(res33bMatte.resource.address, 0),
+          decodeFrameRgba33(res33cFull.resource.address),
+          decodeFrameRgba33(res33cHalf.resource.address),
+          decodeFrameRgb24(res33d.resource.address, 0),
+          decodeFrameRgb24(res33e.resource.address, 0),
+          decodeFrameRgb24(res33f.resource.address, 0),
+          decodeFrameRgb24(res33g.resource.address, 0),
+        ]);
+
+        // 33a: floatToHalf carry (0.4999 -> ~127..128, NOT 64)
+        const lutPx33a = pxRgb33(rgb33a, w33, 160, 90);
+        assert(
+          lutPx33a[0] >= 124 && lutPx33a[0] <= 131,
+          `33a-lut-carry: floatToHalf carry dropped! expected ~128, got rgb(${lutPx33a.join(",")})`,
+        );
+
+        // 33b: encoding:"data" preserved in both sRGB and linear-srgb comps + linear luma matte uncrushed
+        const probeSrgbPx = pxRgb33(rgb33bSrgb, w33, 160, 90);
+        const probeLinPx = pxRgb33(rgb33bLin, w33, 160, 90);
+        const mattePx33b = pxRgb33(rgb33bMatte, w33, 160, 90);
+        assert(
+          probeSrgbPx[0] > 240 && probeSrgbPx[1] > 240
+          && probeLinPx[0] > 240 && probeLinPx[1] > 240,
+          `33b-data-port: expected dataOk=255 & colorOk=255 in both comps, got srgb=${JSON.stringify(probeSrgbPx)} lin=${JSON.stringify(probeLinPx)}`,
+        );
+        assert(
+          mattePx33b[0] >= 175 && mattePx33b[0] <= 200,
+          `33b-luma-matte: luma matte in linear-srgb comp was gamma-crushed! expected ~188, got rgb(${mattePx33b.join(",")})`,
+        );
+
+        // 33c: Emissive bloom survived grade + transparent PNG export, and 0.5x density matches 1x logical radius
+        const glowNear1x = pxRgba33(rgba33cFull, w33, 212, 90);
+        const glowFar1x = pxRgba33(rgba33cFull, w33, 224, 90);
+        const glowFarHalf = pxRgba33(rgba33cHalf, w33 / 2, 112, 45);
+        const premulNear1x = (glowNear1x[0] * glowNear1x[3]) / 255;
+        const premulFar1x = (glowFar1x[0] * glowFar1x[3]) / 255;
+        const premulFarHalf = (glowFarHalf[0] * glowFarHalf[3]) / 255;
+        assert(
+          glowNear1x[3] > 35 && premulNear1x > 35,
+          `33c-emissive-alpha: bloom glow was erased by grade or transparent PNG pack! rgba(${glowNear1x.join(",")})`,
+        );
+        assert(
+          Math.abs(premulFar1x - premulFarHalf) < 25,
+          `33c-bloom-density: bloom radius drifted between 1x and 0.5x density! 1x=${premulFar1x.toFixed(1)} vs 0.5x=${premulFarHalf.toFixed(1)}`,
+        );
+
+        // 33d: Chromatic over white background has zero opaque dark fringe
+        const chrFringeL = pxRgb33(rgb33d, w33, 114, 90);
+        const chrFringeR = pxRgb33(rgb33d, w33, 206, 90);
+        assert(
+          Math.min(...chrFringeL) > 165 && Math.min(...chrFringeR) > 165,
+          `33d-chromatic-fringe: opaque dark fringe detected over white! L=${JSON.stringify(chrFringeL)} R=${JSON.stringify(chrFringeR)}`,
+        );
+
+        // 33e: 8-bit Display P3 H.264 single gamut conversion (R ~99, NOT double-converted ~32 or unconverted ~128)
+        const p3Px33e = pxRgb33(rgb33e, w33, 160, 90);
+        assert(
+          p3Px33e[0] >= 84 && p3Px33e[0] <= 114 && p3Px33e[1] >= 195 && p3Px33e[1] <= 218,
+          `33e-p3-single-cst: expected single P3->Rec.709 (~99,207,118), got rgb(${p3Px33e.join(",")})`,
+        );
+
+        // 33f: Fused linear-to-srgb(rgb-transfer) recovers HDR >1.0 under -2 EV pull-down
+        const left33f = pxRgb33(rgb33f, w33, 80, 90);
+        const right33f = pxRgb33(rgb33f, w33, 240, 90);
+        const fused33f = res33f.execution.timings?.fusedColorTransferPasses ?? 0;
+        assert(
+          fused33f >= 1 && left33f[0] >= 170 && left33f[0] <= 210 && right33f[0] >= 240 && (right33f[0] - left33f[0]) > 40,
+          `33f-fused-hdr-pull: fused CSC+grade clipped HDR before exposure pull! fused=${fused33f} L=${JSON.stringify(left33f)} R=${JSON.stringify(right33f)}`,
+        );
+
+        // 33g: "linear" transfer interprets raw 128 (~0.502) as linear 0.502 -> display sRGB ~188 (not sRGB 128)
+        const linPx33g = pxRgb33(rgb33g, w33, 160, 90);
+        assert(
+          linPx33g[0] >= 175 && linPx33g[0] <= 200,
+          `33g-linear-transfer: expected linear 0.502 -> display ~188, got rgb(${linPx33g.join(",")})`,
+        );
+
+        const c33WallMs = Math.round(performance.now() - c33T0);
+        console.log(`  PASS 33-r46a-color-data-and-optics-hardening | lut=${lutPx33a[0]} | data=${probeSrgbPx[0]}/${probeLinPx[0]} matte=${mattePx33b[0]} | bloom1x/0.5x=${premulFar1x.toFixed(0)}/${premulFarHalf.toFixed(0)} | chrMin=${Math.min(...chrFringeL, ...chrFringeR)} | p3=(${p3Px33e.join(",")}) | fusedHdr=${left33f[0]}/${right33f[0]} | lin=${linPx33g[0]} | ${(c33WallMs / 1000).toFixed(2)}s`);
+        recordCaseResult("33-r46a-color-data-and-optics-hardening", c33WallMs, { frames: 10 });
+      } finally {
+        await rm(r46aCompDir, { recursive: true, force: true }).catch(() => undefined);
+        await rm(join(projRoot, "assets", "luts", "carry-04999-33.cube"), { force: true }).catch(() => undefined);
+        for (const f of [
+          "timeline-33a-lut-carry.svml",
+          "timeline-33b-data-srgb.svml",
+          "timeline-33b-data-linear.svml",
+          "timeline-33b-luma-matte.svml",
+          "timeline-33c-bloom-emissive.svml",
+          "timeline-33d-chromatic-alpha.svml",
+          "timeline-33e-p3-8bit.svml",
+          "timeline-33f-fused-hdr-pull.svml",
+          "timeline-33g-linear-transfer.svml",
+        ]) {
+          await rm(join(projRoot, f), { force: true }).catch(() => undefined);
+        }
+        await host.components.refresh();
+        await host.assets.refresh();
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 34: R4.6 Compositor, Audio & B-Frame Smart Render Black-Box Regressions:
+    //   34a. Shader carrying non-identity `spatial.transform` followed by
+    //        `rgb-transfer` (grade) and `blur` preserves exact 2D translation.
+    //   34b. Nested `depth` AOV shaders stacked over `space-3d` both read depth
+    //        without aliasing, premature release, or shader traversal blockage.
+    //   34c. `audio-fine#pitch` on a delayed clip exports exact 3.000s duration.
+    //   34d. Smart Render on B-frame H.264 MP4s: closed-GOP non-origin slice
+    //        stream-copies with exact `start_time=0.000s` (zero B-frame drift)
+    //        and exact frame 15 pixels; open-GOP slice falls back cleanly to
+    //        hardware WebCodecs GPU rendering with exact frame 15 pixels.
+    // -------------------------------------------------------------------------
+    if (shouldRun("34-r46-compositor-audio-and-bframe-smart-render")) {
+      const c34T0 = performance.now();
+      const w34 = 320;
+      const h34 = 180;
+      const writeNle34 = (doc, proj) => writeFile(join(projRoot, doc), serializeNleProject(proj), "utf8");
+      const pxRgb34 = (buf, x, y) => {
+        const i = (y * w34 + x) * 3;
+        return [buf[i], buf[i + 1], buf[i + 2]];
+      };
+      const r46CompDir = join(projRoot, "components", "r46-probes");
+      const r46AudioPath = join(mediaDir, "r46-tone.wav");
+      const bframeRaw34 = join(mediaDir, "r46-bframe.rgb");
+      const bframeMp434 = join(mediaDir, "r46-bframe.mp4");
+      const openGopMp434 = join(mediaDir, "r46-opengop.mp4");
+
+      try {
+        await mkdir(r46CompDir, { recursive: true });
+        await writeFile(join(r46CompDir, "index.ts"), [
+          'import { defineComponent, definePackage, defineProcess, p } from "@hypit/sdk";',
+          "const shiftedBox = defineComponent({",
+          '  id: "shifted-shader-box",',
+          '  title: "Shifted Shader Box",',
+          '  timeline: "card",',
+          '  sourceTime: () => ({ kind: "timed" }),',
+          "  render: () => ({",
+          `    region: { x: 0, y: 0, width: ${w34}, height: ${h34} },`,
+          "    visual: {",
+          '      kind: "shader",',
+          "      shader: {",
+          "        spatial: {",
+          "          transform: [1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  160, 0, 0, 1],",
+          "        },",
+          "        passes: [{",
+          '          id: "main",',
+          "          inputs: {},",
+          "          fragment: `",
+          "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {",
+          "  let inside = in.uv.x >= 0.05 && in.uv.x <= 0.45 && in.uv.y >= 0.2 && in.uv.y <= 0.8;",
+          "  return select(vec4<f32>(0.0, 0.0, 0.0, 0.0), vec4<f32>(0.95, 0.25, 0.15, 1.0), inside);",
+          "}`,",
+          "        }],",
+          "      },",
+          "    },",
+          "  }),",
+          "});",
+          "const depthProbe = defineProcess({",
+          '  id: "depth-probe",',
+          '  title: "Depth AOV Probe",',
+          '  scopes: ["item", "adjust"],',
+          "  processTiming: false,",
+          "  duration: 2,",
+          "  props: { channel: p.number({ default: 0, min: 0, max: 1 }) },",
+          "  render: ({ props }) => ({",
+          "    shader: {",
+          "      spatial: { includeReference: true },",
+          '      aovInputs: { depth: { kind: "depth", input: "signal" } },',
+          "      uniforms: { u_ch: props.channel },",
+          "      passes: [{",
+          '        id: "main",',
+          '        inputs: { u_sig: "signal", u_depth: "depth" },',
+          "        fragment: `",
+          "struct Params { u_ch: f32, };",
+          "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {",
+          "  let c = textureSampleLevel(u_sig, samp, in.uv, 0.0);",
+          "  let d = textureSampleLevel(u_depth, samp, in.uv, 0.0);",
+          "  let hasDepth = select(0.0, 1.0, d.z >= 0.5 && d.x > 0.01);",
+          "  let r = select(c.r, max(c.r, hasDepth), u.u_ch < 0.5);",
+          "  let g = select(c.g, max(c.g, hasDepth), u.u_ch >= 0.5);",
+          "  return vec4<f32>(r, g, c.b, 1.0);",
+          "}`,",
+          "      }],",
+          "    },",
+          "  }),",
+          "});",
+          "const solid3dCard = defineComponent({",
+          '  id: "solid-3d-card",',
+          '  title: "Solid 3D Card",',
+          '  timeline: "card",',
+          '  sourceTime: () => ({ kind: "timed" }),',
+          "  render: () => ({",
+          "    region: { x: 0, y: 0, width: 160, height: 100 },",
+          "    visual: {",
+          '      kind: "shader",',
+          "      shader: {",
+          "        passes: [{",
+          '          id: "main",',
+          "          inputs: {},",
+          '          fragment: "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.85, 1.0); }",',
+          "        }],",
+          "      },",
+          "    },",
+          "  }),",
+          "});",
+          'export default definePackage({ package: "local/r46-probes", entries: [shiftedBox, depthProbe, solid3dCard] });',
+          "",
+        ].join("\n"), "utf8");
+
+        const buf34 = Buffer.alloc(30 * w34 * h34 * 3);
+        for (let f = 0; f < 30; f += 1) {
+          const base = f * w34 * h34 * 3;
+          const x0 = 16 + f * 9;
+          for (let y = 0; y < h34; y += 1) {
+            for (let x = 0; x < w34; x += 1) {
+              const off = base + (y * w34 + x) * 3;
+              const hit = x >= x0 && x < x0 + 10 && y >= 40 && y < 140;
+              buf34[off] = hit ? 245 : 20;
+              buf34[off + 1] = hit ? 245 : 24;
+              buf34[off + 2] = hit ? 245 : 32;
+            }
+          }
+        }
+        await writeFile(bframeRaw34, buf34);
+        await Promise.all([
+          ffmpeg(["-f", "lavfi", "-i", "sine=f=440:r=48000:d=1.0", "-c:a", "pcm_s16le", "-ac", "2", r46AudioPath]),
+          ffmpeg([
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", `${w34}x${h34}`, "-r", "30", "-i", bframeRaw34,
+            "-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt709",
+            "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p", "-g", "15", "-keyint_min", "15", "-sc_threshold", "0", "-bf", "2",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+            "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off:open-gop=0:b-adapt=0",
+            "-movflags", "+faststart", bframeMp434,
+          ]),
+          ffmpeg([
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", `${w34}x${h34}`, "-r", "30", "-i", bframeRaw34,
+            "-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt709",
+            "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p", "-g", "15", "-keyint_min", "15", "-sc_threshold", "0", "-bf", "2",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+            "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off:open-gop=1:b-adapt=0",
+            "-movflags", "+faststart", openGopMp434,
+          ]),
+        ]);
+        await host.components.refresh();
+        assert(host.components.diagnostics().length === 0,
+          `34-r46: unexpected component diagnostics: ${JSON.stringify(host.components.diagnostics())}`);
+        const [audioAsset34, bframeAsset34, openGopAsset34] = await Promise.all([
+          adopt(r46AudioPath, "audio/wav"),
+          adopt(bframeMp434, "video/mp4"),
+          adopt(openGopMp434, "video/mp4"),
+        ]);
+
+        // 34a: Shifted shader followed by rgb-transfer (grade) + blur lands on RIGHT half (x=240), not left (x=80)
+        const base34a = createNleProject({ id: "case-34a-shader-transform", name: "34a-shader-transform", canvas: { width: w34, height: h34 } });
+        const write34a = writeNle34("timeline-34a-shader-transform.svml", {
+          ...base34a,
+          compositions: [{
+            ...base34a.compositions[0],
+            picture: {
+              ...base34a.compositions[0].picture,
+              colorSpace: "srgb",
+              tracks: [{
+                id: "v-34a", kind: "picture", enabled: true,
+                items: [{
+                  id: "shifted-34a", kind: "present", source: "component",
+                  component: { package: "local/r46-probes", symbol: "shifted-shader-box" },
+                  start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
+                  parameters: {},
+                  picture: {
+                    frame: fullFrame(w34, h34),
+                    processes: [
+                      {
+                        id: "p-34a-grade", enabled: true,
+                        operator: { package: "@hypit/color-fine", symbol: "grade" },
+                        parameters: { grade: { exposure: 0.05 } },
+                      },
+                      {
+                        id: "p-34a-blur", enabled: true,
+                        operator: { package: "@hypit/motion-fine", symbol: "blur" },
+                        parameters: { radius: 2 },
+                      },
+                    ],
+                  },
+                }],
+              }],
+            },
+          }],
+        });
+
+        // 34b: Two nested depth-AOV shaders reading the same 3D space (inner sets R=1, outer sets G=1)
+        const base34b = createNleProject({ id: "case-34b-nested-depth-aov", name: "34b-nested-depth-aov", canvas: { width: w34, height: h34 } });
+        const write34b = writeNle34("timeline-34b-nested-depth-aov.svml", {
+          ...base34b,
+          compositions: [{
+            ...base34b.compositions[0],
+            picture: {
+              ...base34b.compositions[0].picture,
+              tracks: [{
+                id: "s-34b-outer", kind: "stack", enabled: true, isolate: true,
+                processes: [{
+                  id: "p-34b-outer-depth", enabled: true,
+                  operator: { package: "local/r46-probes", symbol: "depth-probe" },
+                  parameters: { channel: 1 },
+                }],
+                tracks: [{
+                  id: "s-34b-inner", kind: "stack", enabled: true, isolate: true,
+                  processes: [{
+                    id: "p-34b-inner-depth", enabled: true,
+                    operator: { package: "local/r46-probes", symbol: "depth-probe" },
+                    parameters: { channel: 0 },
+                  }],
+                  tracks: [{
+                    id: "s-34b-3d", kind: "space", enabled: true,
+                    tracks: [{
+                      id: "v-34b-card", kind: "picture", enabled: true,
+                      items: [{
+                        id: "card-34b", kind: "present", source: "component",
+                        component: { package: "local/r46-probes", symbol: "solid-3d-card" },
+                        start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
+                        parameters: {},
+                        picture: { frame: { width: 160, height: 100, fit: "fill" }, transform: { x: 80, y: 40, z: 100 } },
+                      }],
+                    }],
+                  }],
+                }],
+              }],
+            },
+          }],
+        });
+
+        // 34c: audio-fine#pitch on a delayed clip (t=2s..3s)
+        const base34c = createNleProject({ id: "case-34c-pitch", name: "34c-pitch", canvas: { width: w34, height: h34 } });
+        const write34c = writeNle34("timeline-34c-pitch.svml", {
+          ...base34c,
+          compositions: [{
+            ...base34c.compositions[0],
+            audio: {
+              ...base34c.compositions[0].audio,
+              tracks: [{
+                id: "a-34c", kind: "audio", enabled: true,
+                items: [{
+                  id: "pitch-34c", kind: "present", source: "media",
+                  asset: { path: audioAsset34 },
+                  start: sec(2), duration: sec(1), enabled: true,
+                  sourceTime: linearMap(1, 1),
+                  processes: [{
+                    id: "p-34c-pitch", enabled: true,
+                    operator: { package: "@hypit/audio-fine", symbol: "pitch" },
+                    parameters: { semitones: 3, cents: 15 },
+                  }],
+                }],
+              }],
+            },
+          }],
+        });
+
+        // 34d: Closed-GOP vs Open-GOP B-frame Smart Render non-origin cut `[15..30)`
+        const writeCutDoc34 = async (docName, id, assetPath) => {
+          const base = createNleProject({ id, name: id, canvas: { width: w34, height: h34 } });
+          await writeNle34(docName, {
+            ...base,
+            compositions: [{
+              ...base.compositions[0],
+              picture: {
+                ...base.compositions[0].picture,
+                tracks: [{
+                  id: `v-${id}`, kind: "picture", enabled: true,
+                  items: [mediaItem(`item-${id}`, assetPath, sec(0), sec(15, 30), {
+                    width: w34,
+                    height: h34,
+                    sourceTime: linearMap(15, 30, 15, 30),
+                  })],
+                }],
+              },
+            }],
+          });
+        };
+
+        await Promise.all([
+          write34a,
+          write34b,
+          write34c,
+          writeCutDoc34("timeline-34d-bframe-cut.svml", "case-34d-bframe-cut", bframeAsset34),
+          writeCutDoc34("timeline-34d-opengop-cut.svml", "case-34d-opengop-cut", openGopAsset34),
+        ]);
+
+        const [res34a, res34b, res34c, res34dClosed, res34dOpen] = await Promise.all([
+          awaitDelivery(await delivery.start({
+            document: "timeline-34a-shader-transform.svml",
+            destination: "exports/34a-shader-transform.png",
+            profile: { picture: { width: w34, height: h34, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high", format: "png", frame: 0 } },
+          }), "34a-shader-transform"),
+          awaitDelivery(await delivery.start({
+            document: "timeline-34b-nested-depth-aov.svml",
+            destination: "exports/34b-nested-depth-aov.png",
+            profile: { picture: { width: w34, height: h34, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high", format: "png", frame: 0 } },
+          }), "34b-nested-depth-aov"),
+          awaitDelivery(await delivery.start({
+            document: "timeline-34c-pitch.svml",
+            destination: "exports/34c-pitch.wav",
+            profile: { audio: { format: "wav-24", sampleRate: 48_000, channels: 2 } },
+          }), "34c-pitch"),
+          awaitDelivery(await delivery.start({
+            document: "timeline-34d-bframe-cut.svml",
+            destination: "exports/34d-bframe-cut.mp4",
+            profile: { picture: { width: w34, height: h34, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "standard", smartRender: true } },
+          }), "34d-bframe-cut"),
+          awaitDelivery(await delivery.start({
+            document: "timeline-34d-opengop-cut.svml",
+            destination: "exports/34d-opengop-cut.mp4",
+            profile: { picture: { width: w34, height: h34, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "standard", smartRender: true } },
+          }), "34d-opengop-cut"),
+        ]);
+
+        assert(
+          res34dClosed.execution.capture === "stream-copy",
+          `34d-closed-bframe: closed-GOP B-frame IDR cut should stream-copy (got ${res34dClosed.execution.capture})`,
+        );
+        assert(
+          res34dOpen.execution.capture !== "stream-copy",
+          `34d-open-gop: open-GOP B-frame cut must NOT stream-copy (got ${res34dOpen.execution.capture})`,
+        );
+
+        const [rgb34a, rgb34b, probe34c, probe34dClosed, f0Closed34, f0Open34] = await Promise.all([
+          decodeFrameRgb24(res34a.resource.address, 0),
+          decodeFrameRgb24(res34b.resource.address, 0),
+          probeMedia(res34c.resource.address),
+          probeMedia(res34dClosed.resource.address),
+          decodeFrameRgb24(res34dClosed.resource.address, 0),
+          decodeFrameRgb24(res34dOpen.resource.address, 0),
+        ]);
+
+        const left34a = pxRgb34(rgb34a, 80, 90);
+        const right34a = pxRgb34(rgb34a, 240, 90);
+        assert(
+          left34a[0] < 10 && right34a[0] > 210,
+          `34a-shader-transform: shader spatial.transform dropped before rgb-transfer/blur! left=${JSON.stringify(left34a)} right=${JSON.stringify(right34a)}`,
+        );
+
+        const center34b = pxRgb34(rgb34b, 160, 90);
+        assert(
+          center34b[0] > 230 && center34b[1] > 230 && center34b[2] > 180,
+          `34b-nested-depth-aov: nested depth AOV failed or aliased! center=${JSON.stringify(center34b)}`,
+        );
+
+        const pitchDurSec = Number(probe34c.audio?.duration ?? 0);
+        assert(
+          Math.abs(pitchDurSec - 3.0) < 0.02,
+          `34c-pitch-duration: expected 3.00s audio (2s lead + 1s pitched clip), got ${pitchDurSec}s`,
+        );
+
+        const closedStartTime = Number(probe34dClosed.video?.start_time ?? NaN);
+        assert(
+          Number.isFinite(closedStartTime) && Math.abs(closedStartTime) < 0.001,
+          `34d-closed-bframe-sync: expected start_time=0.000s (setts), got ${closedStartTime}s (B-frame A-V drift!)`,
+        );
+        const measureBarCx34 = (rgb) => {
+          let sumW = 0; let sumX = 0;
+          for (let y = 50; y < 130; y += 1) {
+            for (let x = 0; x < w34; x += 1) {
+              const off = (y * w34 + x) * 3;
+              const lum = 0.2126 * rgb[off] + 0.7152 * rgb[off + 1] + 0.0722 * rgb[off + 2];
+              if (lum > 170) { sumW += lum; sumX += lum * x; }
+            }
+          }
+          return sumW > 0 ? sumX / sumW : NaN;
+        };
+        const cxClosed34 = measureBarCx34(f0Closed34);
+        const cxOpen34 = measureBarCx34(f0Open34);
+        const expectedCx34 = 16 + 15 * 9 + 4.5;
+        assert(
+          Math.abs(cxClosed34 - expectedCx34) <= 2.5 && Math.abs(cxOpen34 - expectedCx34) <= 2.5,
+          `34d-bframe-frame0: expected frame 15 bar at cx=${expectedCx34.toFixed(1)}, got closed=${cxClosed34.toFixed(1)} open=${cxOpen34.toFixed(1)}`,
+        );
+
+        const c34WallMs = Math.round(performance.now() - c34T0);
+        console.log(`  PASS 34-r46-compositor-audio-and-bframe-smart-render | shift=${left34a[0]}/${right34a[0]} | depthAov=(${center34b.join(",")}) | pitchDur=${pitchDurSec.toFixed(3)}s | closedBf=copy(t0=${closedStartTime.toFixed(3)}s,cx=${cxClosed34.toFixed(1)}) openGop=${res34dOpen.execution.capture}(cx=${cxOpen34.toFixed(1)}) | ${(c34WallMs / 1000).toFixed(2)}s`);
+        recordCaseResult("34-r46-compositor-audio-and-bframe-smart-render", c34WallMs, { frames: 32 });
+      } finally {
+        await rm(r46CompDir, { recursive: true, force: true }).catch(() => undefined);
+        for (const f of [
+          "timeline-34a-shader-transform.svml",
+          "timeline-34b-nested-depth-aov.svml",
+          "timeline-34c-pitch.svml",
+          "timeline-34d-bframe-cut.svml",
+          "timeline-34d-opengop-cut.svml",
+        ]) {
+          await rm(join(projRoot, f), { force: true }).catch(() => undefined);
+        }
+        await host.components.refresh();
+        await host.assets.refresh();
+      }
     }
 
     delivery.close();

@@ -61,12 +61,12 @@ import {
   lowerNamedPictureInputs,
   lowerPictureInputNode,
   pictureEffectNode,
+  withDeclaredShaderInputEncodings,
   type PictureEffect,
 } from "./lower-processes.js";
 
 export function resolveComponentPicture(project: NleProject,
   item: NleComponentItem, host: NleRenderResolver, compositionCanvas?: NleCanvas, animContext?: NleAnimationCompileContext) {
-  const resources = resolveAssetResources(item.assets, host) ?? { media: {}, assets: {} };
   const bounds = host.componentDefinitions.resolve(project, item);
   const requested = nleTimeMappingRequiredDuration(item.sourceTime);
   const declared = item.sourceDuration;
@@ -74,12 +74,13 @@ export function resolveComponentPicture(project: NleProject,
   const requiredDuration = compareExactTemporalValues(requiredBase, exactTemporalZero()) > 0
     ? requiredBase : bounds.kind === "timed" && bounds.duration !== undefined ? bounds.duration : item.duration;
   const resolved = resolveNleComponentItem(project, item);
+  const assets = resolveAssetResources(resolved.assets, host);
   const declaredPorts = host.pictureInputPorts("component", resolved.component, `Item ${resolved.id}`);
   const pictureInputs = describePictureInputs(project, resolved.pictureInputs, declaredPorts, host, compositionCanvas);
   const compiledAnimations = compileAnimationMap(resolved.animations, resolved.duration, animContext);
   return {
     picture: host.resolveComponent(resolved, {
-      ...resources,
+      ...(assets === undefined ? {} : { assets }),
       ...(pictureInputs === undefined ? {} : { pictureInputs }),
       ...(compiledAnimations === undefined ? {} : { compiledAnimations }),
     }),
@@ -269,9 +270,10 @@ export function lowerComponentPictureSource(input: {
         ? undefined
         : { ...(compAnim ?? {}), ...(compPicture.visual.shader.animatedParams ?? {}) };
       const compControls = bindScopeAnimatedControls(rootNodeId, mergedAnim, scope.start, scope.duration, domain, placementClock, compScope);
-      const shader = mergedAnim === undefined
+      const baseShader = mergedAnim === undefined
         ? compPicture.visual.shader
         : { ...compPicture.visual.shader, animatedParams: mergedAnim };
+      const shader = withDeclaredShaderInputEncodings(baseShader, declaredPorts);
       nodes[rootNodeId] = {
         kind: "shader",
         shader,
@@ -522,9 +524,10 @@ export function lowerComponentSceneGraph(input: {
             ? undefined
             : { ...(animatedParams ?? {}), ...(layer.content.visual.shader.animatedParams ?? {}) };
           const layerControls = bindScopeAnimatedControls(nodeRoot, mergedAnim, start, duration, parent, itemClock, compScope);
-          const shader = mergedAnim === undefined
+          const baseShader = mergedAnim === undefined
             ? layer.content.visual.shader
             : { ...layer.content.visual.shader, animatedParams: mergedAnim };
+          const shader = withDeclaredShaderInputEncodings(baseShader, declaredPorts, layer.content.pictureInputs);
           nodes[nodeRoot] = {
             kind: "shader",
             shader,

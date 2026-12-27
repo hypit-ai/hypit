@@ -21,6 +21,7 @@ export {
   parsePackManifest,
   parsePacksIndex,
   sha256Hex,
+  type ExternalPackComponentReference,
   type NodeApplicationPacksService,
   type OpenNodeApplicationPacksOptions,
   type PackContentGrantResolver,

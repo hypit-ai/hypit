@@ -103,7 +103,9 @@ export class HostCpuGate {
     signal?: AbortSignal,
   ): Promise<T> {
     signal?.throwIfAborted();
-    if (this.#proxyActive) {
+    while (this.#proxyActive) {
+      if (this.#closed) throw new DOMException("Host CPU gate closed.", "AbortError");
+      signal?.throwIfAborted();
       await new Promise<void>((resolve, reject) => {
         const wake = () => {
           signal?.removeEventListener("abort", abort);
@@ -118,6 +120,8 @@ export class HostCpuGate {
         signal?.addEventListener("abort", abort, { once: true });
       });
     }
+    if (this.#closed) throw new DOMException("Host CPU gate closed.", "AbortError");
+    signal?.throwIfAborted();
     this.#proxyActive = true;
     try {
       while (true) {
@@ -153,6 +157,8 @@ export class HostCpuGate {
 
   close(): void {
     this.#closed = true;
+    this.#notifyPreempt("Host CPU gate closed.");
+    this.#notifyPriorityPreempt("Host CPU gate closed.");
     for (const wake of this.#idleWaiters) wake();
     this.#idleWaiters.clear();
     while (this.#proxyQueue.length > 0) this.#proxyQueue.shift()?.();

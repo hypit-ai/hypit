@@ -93,9 +93,10 @@ export function createImageAndFontCatalog(deps: {
       }
       const mime = response.headers.get("content-type") || undefined;
       const blob = mime ? new Blob([rawBytes], { type: mime }) : new Blob([rawBytes]);
-      const bitmap = rec.needsCst
-        ? await createImageBitmap(blob, { colorSpaceConversion: "none" })
-        : await createImageBitmap(blob);
+      const bitmapOptions: ImageBitmapOptions = rec.needsCst
+        ? { colorSpaceConversion: "none", premultiplyAlpha: "none" }
+        : { premultiplyAlpha: "none" };
+      const bitmap = await createImageBitmap(blob, bitmapOptions);
       if (rec.disposed) {
         try { bitmap.close(); } catch {}
         throw new DOMException("Image load cancelled.", "AbortError");

@@ -165,6 +165,67 @@ export function httpContentTypeForPath(filePath: string): string {
   return mediaType;
 }
 
+export type ClassifiedProjectAssetKind =
+  | "video"
+  | "image"
+  | "audio"
+  | "lut"
+  | "font"
+  | "lottie"
+  | "model-3d"
+  | "data";
+
+export type ClassifiedProjectAssetFile = {
+  readonly kind: ClassifiedProjectAssetKind;
+  readonly mediaType: string;
+  readonly extension: string;
+};
+
+const productionAssetKindByExtension: Readonly<Record<string, Exclude<ClassifiedProjectAssetKind, "video" | "image" | "audio">>> = {
+  ".cube": "lut",
+  ".woff2": "font",
+  ".woff": "font",
+  ".ttf": "font",
+  ".otf": "font",
+  ".lottie": "lottie",
+  ".glb": "model-3d",
+  ".gltf": "model-3d",
+  ".json": "data",
+  ".csv": "data",
+  ".srt": "data",
+  ".vtt": "data",
+};
+
+/**
+ * Single-source-of-truth classifier for all 8 supported Hypit Project Asset kinds
+ * (`video`, `image`, `audio`, `lut`, `font`, `lottie`, `model-3d`, `data`).
+ */
+export function classifyProjectAssetFile(filePath: string): ClassifiedProjectAssetFile | undefined {
+  const slash = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  const name = (slash === -1 ? filePath : filePath.slice(slash + 1)).toLowerCase();
+  if (name.length === 0 || name.startsWith(".")) return undefined;
+  if (name.endsWith(".lottie.json")) {
+    return { kind: "lottie", mediaType: "application/json", extension: ".lottie.json" };
+  }
+  const ext = fileExtensionLower(name);
+  if (ext.length === 0) return undefined;
+  const prodKind = productionAssetKindByExtension[ext];
+  if (prodKind !== undefined) {
+    return {
+      kind: prodKind,
+      mediaType: productionAndRuntimeTypesByExtension[ext] ?? "application/octet-stream",
+      extension: ext,
+    };
+  }
+  const av = audiovisualTypesByExtension[ext];
+  if (av !== undefined) {
+    if (av.startsWith("video/")) return { kind: "video", mediaType: av, extension: ext };
+    if (av.startsWith("audio/")) return { kind: "audio", mediaType: av, extension: ext };
+    if (av.startsWith("image/")) return { kind: "image", mediaType: av, extension: ext };
+  }
+  return undefined;
+}
+
 /** Canonical filename suffix (without leading dot) for a supported audiovisual or production asset MIME type. */
 export function mediaFileExtension(mediaType: string): string | undefined {
   return canonicalExtensionByMediaType[normalizeMediaType(mediaType)];

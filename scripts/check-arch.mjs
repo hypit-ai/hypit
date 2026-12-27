@@ -186,6 +186,39 @@ if (catalogMatch === null) {
   }
 }
 
+// 9. M1c Unified Pack / Shelf / Asset / Two-Layer Parameter Tree zero-ghost-code guards.
+checkRegexForbidden(
+  "m1c-no-obsolete-font-or-package-asset",
+  [
+    ...walkTsFiles(join(repoRoot, "packages", "project", "src")),
+    ...walkTsFiles(join(repoRoot, "packages", "nle", "src")),
+  ],
+  /\b(?:packageAsset|openPackageFile|SdkPreview|catalogPreviewTypes|assertCatalogPreview|importNodeProjectFont|observeNodeProjectFonts|readProjectFontSource|enumerateNleParameterAssetPaths|groupKeysForRecord|SdkSpecShared|resolveTextFont)\b|@fontsource\//,
+  m => `Forbidden erased M1c font/asset/parameter symbol "${m}".`,
+);
+checkRegexForbidden(
+  "m1c-no-obsolete-pack-or-shelf-api",
+  [
+    ...walkTsFiles(join(repoRoot, "packages", "media", "src")),
+    ...walkTsFiles(join(repoRoot, "packages", "application", "src")),
+    ...walkTsFiles(join(repoRoot, "src")),
+  ],
+  /\b(?:adoptPackAsset|prepareCard|classifyPackAssetFile|extractSvmlPackReferences|registryUrl|boxArt)\b|\/api\/packs\/prepare-card\b/,
+  m => `Forbidden erased M1c Pack/Shelf symbol "${m}".`,
+);
+checkRegexForbidden(
+  "m1c-application-product-agnostic-no-shelf",
+  walkTsFiles(join(repoRoot, "packages", "application", "src")),
+  /\b(?:ApplicationShelfService|openNodeApplicationShelf|ShelfCard|ShelfSnapshot|ShelfProjection)\b|\/api\/shelf\b/,
+  m => `Forbidden NLE Shelf concept "${m}" inside product-agnostic @hypit/application. Shelf belongs in @hypit/nle.`,
+);
+checkRegexForbidden(
+  "m1c-no-obsolete-studio-bin-or-font",
+  walkTsFiles(join(repoRoot, "packages", "studio", "src")),
+  /\b(?:applyLutAssetInSession|readyCardToDragActivation|mergePackSubcategories|preparePackCard|adoptPackComponent|isProductionOnly|readProjectFontSource)\b/,
+  m => `Forbidden erased M1c Studio symbol "${m}".`,
+);
+
 if (violations.length > 0) {
   console.error(`check:arch FAILED with ${violations.length} violation(s):\n`);
   for (const v of violations) {
@@ -196,5 +229,5 @@ if (violations.length > 0) {
 }
 
 console.log(
-  `check:arch PASSED (8 architecture invariants verified across ${CORE_PACKAGES.length} core packages + fine packages + browser runtime + render-local).`,
+  `check:arch PASSED (9 architecture invariants verified across ${CORE_PACKAGES.length} core packages + fine packages + browser runtime + render-local + application + studio).`,
 );

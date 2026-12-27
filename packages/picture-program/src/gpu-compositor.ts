@@ -530,6 +530,12 @@ export type PictureShaderProgram = {
    *   adjacent inverse conversions across consecutive linear shaders).
    */
   readonly workingColorSpace?: "inherit" | "linear-srgb";
+  /**
+   * Optional per-input semantic encoding keyed by input name (`"color"` default vs `"data"`).
+   * Inputs marked `"data"` (e.g. depth maps, mattes, normal maps, masks) bypass automatic
+   * color-space conversion (`srgb-to-linear`) so raw numeric channels are never gamma-warped.
+   */
+  readonly inputEncodings?: Readonly<Record<string, "color" | "data">>;
 };
 
 export type PictureBlurProgram = {
@@ -1091,6 +1097,7 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly spatial?: PictureSpatialEffect;
       readonly precision?: PictureSurfacePrecision;
       readonly workingColorSpace?: "inherit" | "linear-srgb";
+      readonly inputEncodings?: Readonly<Record<string, "color" | "data">>;
     }
   | {
       readonly kind: "space-3d";
@@ -1864,6 +1871,16 @@ export function validatePictureShaderProgram(
   if (value.workingColorSpace !== undefined && value.workingColorSpace !== "inherit" && value.workingColorSpace !== "linear-srgb") {
     throw new Error("Picture shader workingColorSpace must be 'inherit' or 'linear-srgb'.");
   }
+  if (value.inputEncodings !== undefined) {
+    if (value.inputEncodings === null || typeof value.inputEncodings !== "object" || Array.isArray(value.inputEncodings)) {
+      throw new Error("Picture shader inputEncodings must be an object.");
+    }
+    for (const [key, encoding] of Object.entries(value.inputEncodings)) {
+      if (encoding !== "color" && encoding !== "data") {
+        throw new Error(`Picture shader inputEncodings.${key} must be 'color' or 'data'.`);
+      }
+    }
+  }
   if (value.uniforms !== undefined) {
     if (value.uniforms === null || typeof value.uniforms !== "object" || Array.isArray(value.uniforms)) {
       throw new Error("Picture shader uniforms must be an object.");
@@ -2113,8 +2130,8 @@ export type PictureNodeOverride =
   | {
     readonly node: string;
     readonly kind: "spatial";
-    readonly transform?: readonly number[];
-    readonly opacity?: number;
+    readonly transform?: readonly number[] | null;
+    readonly opacity?: number | null;
     readonly clip?: PictureRect | "reference" | null;
     readonly clipRadius?: number;
   }
@@ -2136,6 +2153,7 @@ export type PictureNodeOverride =
     readonly node: string;
     readonly kind: "blur";
     readonly radius: number;
+    readonly outset?: PictureOutset | null;
   }
   | {
     readonly node: string;

@@ -19,28 +19,27 @@ import {
   trackHasRoom,
   type TimelineIndex,
 } from "@hypit/nle/timeline";
+import { parsePackPackageName } from "@hypit/project";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { subscribeApplicationEvents } from "../api.js";
 import {
-  adoptPackComponent,
+  adoptPackItems,
   installPack,
   packCardKey,
-  preparePackCard,
-  readPacks,
   type NleAudioMixInspectorScene,
   type NleSessionClient,
-  type StudioPackAssetCard,
-  type StudioPackCard,
-  type StudioPackComponentCard,
-  type StudioPacksProjection,
+  type StudioPackAdoptItem,
+  type StudioShelfAssetCard,
+  type StudioShelfCard,
+  type StudioShelfComponentCard,
+  type StudioShelfProjection,
 } from "./api.js";
 import {
-  cardToActivation,
   catalogDragId,
   findAdoptedPackAsset,
   isEdgeTimedProcessBlockedForStack,
   resolveCardAdoptedAssets,
+  shelfCardToActivation,
   stockAssetDragId,
   stockAssetDragPrefix,
   type StudioCatalogActivation,
@@ -56,8 +55,16 @@ function mediaDropScope(drop: NleStudioMediaDrop, mediaGeneration: number): stri
   return JSON.stringify([drop.composition, drop.expectedRevision, mediaGeneration, drop.media, drop.target]);
 }
 
-function cardNeedsAssetPreparation(assets: Readonly<Record<string, string>> | undefined): boolean {
-  return assets !== undefined && Object.values(assets).some(ref => !ref.startsWith("assets/"));
+function buildComponentCardAdoptItems(card: StudioShelfComponentCard): readonly StudioPackAdoptItem[] {
+  const items: StudioPackAdoptItem[] = [];
+  const parsed = parsePackPackageName(card.package);
+  if (parsed !== undefined) {
+    items.push({ kind: "component", packId: parsed.packId, slug: parsed.slug });
+  }
+  for (const relPath of Object.values(card.overrides?.assets ?? {})) {
+    items.push({ kind: "asset", packId: card.packId, path: relPath });
+  }
+  return items;
 }
 
 export type CatalogAndMediaActionsOptions = {
@@ -108,9 +115,9 @@ export type CatalogAndMediaActionsOptions = {
 };
 
 /**
- * Owns Pack catalog sync, asset/preset drag-and-drop preview preflight,
- * media import/library mutations, Pack card adoption, and unidirectional
- * component/process/adjust/transition materialization into the active composition.
+ * Owns NLE Shelf feed sync (`GET /sessions/:handle/api/shelf`), asset/preset drag-and-drop preview preflight,
+ * audiovisual media import/library mutations, pure-local batch Pack adoption (`POST /api/packs/adopt`),
+ * and unidirectional component/process/adjust/transition materialization into the active composition.
  */
 export function useCatalogAndMediaActions({
   client,
@@ -147,7 +154,7 @@ export function useCatalogAndMediaActions({
   requestInspectorTab,
   onFailure,
 }: CatalogAndMediaActionsOptions) {
-  const [packs, setPacks] = useState<StudioPacksProjection>();
+  const [shelf, setShelf] = useState<StudioShelfProjection>();
   const [ensuringKey, setEnsuringKey] = useState<string>();
   const [fileDragOverTimeline, setFileDragOverTimeline] = useState(false);
   const [filePlacement, setFilePlacement] = useState<MediaPlacementAt>();
@@ -161,29 +168,22 @@ export function useCatalogAndMediaActions({
   const waitingMediaDrop = useRef<{ key: string; scope: string } | undefined>(undefined);
   const readingMediaDrop = useRef(false);
 
-  const allPackCards = useMemo(
-    () => packs?.packs.flatMap(pack => pack.cards) ?? [],
-    [packs],
-  );
+  const allShelfCards = useMemo(() => shelf?.cards ?? [], [shelf]);
 
-  const refreshPacks = useCallback(async () => {
-    const next = await readPacks();
-    if (next !== undefined) setPacks(next);
-  }, []);
+  const refreshShelf = useCallback(async () => {
+    const next = await client.readShelf();
+    if (next !== undefined) setShelf(next);
+  }, [client]);
 
   useEffect(() => {
     let active = true;
-    void readPacks().then(result => {
-      if (active && result !== undefined) setPacks(result);
+    void client.readShelf().then(result => {
+      if (active && result !== undefined) setShelf(result);
     });
-    const unsubscribe = subscribeApplicationEvents(() => {
-      if (active) void refreshPacks();
-    }, { kinds: new Set(["packs.changed", "settings.changed"]) });
     return () => {
       active = false;
-      unsubscribe();
     };
-  }, [refreshPacks]);
+  }, [client]);
 
   const assetDrag = useAssetDrag(
     timelineIndex,
@@ -198,8 +198,7 @@ export function useCatalogAndMediaActions({
 
   const mediaDrag = assetDrag.drag?.kind === "media" ? assetDrag.drag : undefined;
   const candidate = mediaDrag?.drop;
-  const skipMediaDropPreflight = mediaDrag !== undefined
-    && (mediaDrag.entry.kind === "lut" || mediaDrag.entry.id.startsWith(stockAssetDragPrefix));
+  const skipMediaDropPreflight = mediaDrag !== undefined && mediaDrag.entry.id.startsWith(stockAssetDragPrefix);
   const mediaDropRequest: NleStudioMediaDrop | undefined = session === undefined || candidate?.target === undefined || skipMediaDropPreflight
     ? undefined
     : {
@@ -221,7 +220,6 @@ export function useCatalogAndMediaActions({
     readingMediaDrop.current = true;
     void (async () => {
       try {
-        // Pointer movement can outpace the Host. Only the most recent waiting position matters.
         while (waitingMediaDrop.current !== undefined) {
           const request = waitingMediaDrop.current;
           waitingMediaDrop.current = undefined;
@@ -319,84 +317,13 @@ export function useCatalogAndMediaActions({
       || (allowAdjust && item.kind === "adjust"));
   };
 
-  const applyLutAssetInSession = async (
-    initialSession: NleStudioOpenProjection,
-    lutPath: string,
-    targetItem?: string,
-    targetStack?: string,
-    drop?: MediaDrop,
-  ) => {
-    let current = initialSession;
-    const targets = targetItem !== undefined
-      ? [targetItem]
-      : drop?.target !== undefined
-        ? []
-        : processTargets("picture", selection, ["item", "adjust"]).map(item => item.id);
-    const hasColorFine = current.catalog.entries.some(item => item.package === "@hypit/color-fine" && item.offering === "grade");
-    if (!hasColorFine) {
-      await adoptPackComponent({ projectId: client.projectId, packId: "hypit", component: "color-fine" });
-      await refreshPacks();
-      current = await client.refreshOpen(current, { status: current.status, invalidated: ["catalog"] });
-      storeSession(current);
-    }
-    const baseCtx = {
-      composition: current.timeline.scene.composition,
-      expectedRevision: current.status.revision,
-    };
-    if (targetStack !== undefined) {
-      const receipt = await client.operate({
-        ...baseCtx,
-        kind: "process.materialize",
-        package: "@hypit/color-fine",
-        offering: "grade",
-        target: { kind: "stack", stack: targetStack },
-        assets: { lut: lutPath },
-      });
-      showProgramme();
-      selectItems([]);
-      setTrackSelection(targetStack);
-      requestInspectorTab("process", targetStack);
-      await acceptReceipt(receipt, undefined, { waitForInspector: true });
-    } else if (targets.length > 0) {
-      const receipt = await client.operate({
-        ...baseCtx,
-        kind: "process.materialize",
-        package: "@hypit/color-fine",
-        offering: "grade",
-        target: { kind: "items", items: targets },
-        assets: { lut: lutPath },
-      });
-      await acceptReceipt(receipt, targets[0]);
-    } else {
-      const receipt = await client.operate({
-        ...baseCtx,
-        kind: "adjust.materialize",
-        package: "@hypit/color-fine",
-        offering: "grade",
-        at: drop?.at ?? editTime(drop?.frame ?? frameRef.current),
-        ...(drop?.target === undefined ? {} : { target: drop.target }),
-        assets: { lut: lutPath },
-      });
-      const targetId = typeof receipt.result?.item === "string" ? receipt.result.item : undefined;
-      await acceptReceipt(receipt, targetId);
-    }
-  };
-
-  const applyLutAsset = (entry: NleStudioMediaEntry, targetItem?: string, targetStack?: string, drop?: MediaDrop) => {
-    void perform(async () => {
-      const current = sessionRef.current;
-      if (current === undefined) return;
-      await applyLutAssetInSession(current, entry.id, targetItem, targetStack, drop);
-    });
-  };
-
-  const downloadPackCard = (card: StudioPackCard, onDownloaded?: () => void) => {
+  const downloadShelfCard = (card: StudioShelfCard, onDownloaded?: () => void) => {
     const key = packCardKey(card.packId, card.id);
     void perform(async () => {
       setEnsuringKey(key);
       try {
         await installPack({ packId: card.packId });
-        await refreshPacks();
+        await refreshShelf();
         onDownloaded?.();
       } finally {
         setEnsuringKey(prev => (prev === key ? undefined : prev));
@@ -666,25 +593,27 @@ export function useCatalogAndMediaActions({
     return { ...drop, at: dropAt, target };
   };
 
-  const prepareAndActivatePackCard = (card: StudioPackComponentCard, drop?: MediaDrop) => {
+  const adoptAndActivateShelfCard = (card: StudioShelfComponentCard, drop?: MediaDrop) => {
     const key = packCardKey(card.packId, card.id);
     const dropComposition = sessionRef.current?.timeline.scene.composition;
     const dropAt = drop === undefined ? undefined : (drop.at ?? editTime(drop.frame));
     void perform(async () => {
       setEnsuringKey(key);
       try {
-        const prepared = await preparePackCard({ packId: card.packId, cardId: card.id, projectId: client.projectId });
-        await refreshPacks();
+        const items = buildComponentCardAdoptItems(card);
+        const adopted = items.length > 0
+          ? await adoptPackItems({ projectId: client.projectId, items })
+          : { components: [], assets: [] };
         const current = sessionRef.current;
-        if (current === undefined || prepared.kind === "asset") return;
-        const invalidated: NleStudioInvalidation[] = prepared.adoptedAssets.length > 0
+        if (current === undefined) return;
+        const invalidated: NleStudioInvalidation[] = adopted.assets.length > 0
           ? ["catalog", "media"]
           : ["catalog"];
         const refreshed = await client.refreshOpen(current, { status: current.status, invalidated });
         storeSession(refreshed);
-        const activated = refreshed.catalog.entries.find(item => item.package === card.package && item.offering === card.offering);
-        if (activated !== undefined) {
-          const activation = cardToActivation(activated, card, locale, prepared.resolvedAssets);
+        const adoptedEntry = refreshed.catalog.entries.find(item => item.package === card.package && item.offering === card.offering);
+        if (adoptedEntry !== undefined) {
+          const activation = shelfCardToActivation(card, refreshed.timeline.scene.editRate, locale, adoptedEntry);
           const safeDrop = drop !== undefined && dropAt !== undefined
             ? (activation.kind === "component"
                 ? resolveDeferredDrop(refreshed, dropComposition, dropAt, drop, {
@@ -712,39 +641,32 @@ export function useCatalogAndMediaActions({
   };
 
   const activateCatalogEntry = (entry: StudioCatalogActivation, drop?: MediaDrop) => {
-    if (session !== undefined && entry.packId !== undefined && entry.cardId !== undefined && cardNeedsAssetPreparation(entry.assetsOverride)) {
-      const matchedCard = allPackCards.find(
-        (card): card is StudioPackComponentCard =>
+    if (session !== undefined && entry.packId !== undefined && entry.cardId !== undefined) {
+      const matchedCard = allShelfCards.find(
+        (card): card is StudioShelfComponentCard =>
           card.kind !== "asset" && card.packId === entry.packId && card.id === entry.cardId,
       );
       if (matchedCard !== undefined) {
+        const hasOffering = session.catalog.entries.some(
+          item => item.package === matchedCard.package && item.offering === matchedCard.offering,
+        );
         const companions = resolveCardAdoptedAssets(matchedCard, session.media.entries);
-        if (companions.allResolved) {
-          void activateCatalogEntryDirect({ ...entry, assetsOverride: companions.resolved }, drop);
+        if (!hasOffering || !companions.allResolved) {
+          adoptAndActivateShelfCard(matchedCard, drop);
           return;
         }
-        prepareAndActivatePackCard(matchedCard, drop);
-        return;
       }
     }
     void activateCatalogEntryDirect(entry, drop);
   };
 
   const addProjectMedia = (entry: NleStudioMediaEntry) => {
-    if (entry.kind === "lut") {
-      applyLutAsset(entry);
-      return;
-    }
     const at = mediaPlacementAtPlayhead();
     void perform(async () => { await acceptMediaPlacement(await placeMediaOnNewTracks([entry.id], at)); });
   };
 
   const dropProjectMedia = (entry: NleStudioMediaEntry, drop: MediaDrop) => {
     if (session === undefined) return;
-    if (entry.kind === "lut") {
-      applyLutAsset(entry, drop.item, drop.stackProcess, drop);
-      return;
-    }
     if (drop.target === undefined || drop.position === undefined) return;
     if (busyRef.current) { onFailure(nleT("studio.busyEditing")); return; }
     const request: NleStudioMediaDrop = {
@@ -791,15 +713,11 @@ export function useCatalogAndMediaActions({
     }, { afterGestures: true });
   };
 
-  const ensureAndPlacePackAsset = (card: StudioPackAssetCard, drop?: MediaDrop) => {
+  const adoptAndPlaceShelfAsset = (card: StudioShelfAssetCard, drop?: MediaDrop) => {
     const existing = findAdoptedPackAsset(sessionRef.current?.media.entries ?? [], card.packId, card.asset);
     if (existing !== undefined) {
-      if (card.assetKind === "lut") {
-        applyLutAsset(existing, drop?.item, drop?.stackProcess, drop);
-      } else if (card.assetKind === "audio" || card.assetKind === "video" || card.assetKind === "image") {
-        if (drop !== undefined) dropProjectMedia(existing, drop);
-        else addProjectMedia(existing);
-      }
+      if (drop !== undefined) dropProjectMedia(existing, drop);
+      else addProjectMedia(existing);
       return;
     }
     const key = packCardKey(card.packId, card.id);
@@ -808,54 +726,42 @@ export function useCatalogAndMediaActions({
     void perform(async () => {
       setEnsuringKey(key);
       try {
-        const prepared = await preparePackCard({ packId: card.packId, cardId: card.id, projectId: client.projectId });
-        await refreshPacks();
+        const adopted = await adoptPackItems({
+          projectId: client.projectId,
+          items: [{ kind: "asset", packId: card.packId, path: card.asset }],
+        });
         const current = sessionRef.current;
-        if (current === undefined || prepared.kind !== "asset") return;
+        const adoptedPath = adopted.assets[0]?.adoptedPath;
+        if (current === undefined || adoptedPath === undefined) return;
         const refreshed = await client.refreshOpen(current, { status: current.status, invalidated: ["media"] });
         storeSession(refreshed);
-        if (prepared.adoptedPath === undefined) return;
-        if (card.assetKind === "lut") {
-          const safeDrop = drop !== undefined && dropAt !== undefined
-            ? resolveDeferredDrop(refreshed, dropComposition, dropAt, drop, {
-                medium: "picture",
-                appearance: "bar",
-                adjust: true,
-                checkRoom: true,
-              })
-            : drop;
-          await applyLutAssetInSession(refreshed, prepared.adoptedPath, safeDrop?.item, safeDrop?.stackProcess, safeDrop);
-          return;
-        }
-        if (card.assetKind === "audio" || card.assetKind === "video" || card.assetKind === "image") {
-          const baseCtx = {
-            composition: refreshed.timeline.scene.composition,
-            expectedRevision: refreshed.status.revision,
-          };
-          if (drop?.target !== undefined && dropAt !== undefined) {
-            const medium = card.assetKind === "audio"
-              ? "audio"
-              : card.assetKind === "video"
-                ? "audiovisual"
-                : "picture";
-            const safeDrop = resolveDeferredDrop(refreshed, dropComposition, dropAt, drop, {
-              medium,
-              appearance: "card",
-              checkRoom: true,
-              allowExactStartRipple: card.assetKind !== "audio",
-            });
-            const receipt = await client.operate({
-              kind: "media.drop",
-              ...baseCtx,
-              media: prepared.adoptedPath,
-              at: safeDrop.at ?? dropAt,
-              target: safeDrop.target!,
-            });
-            await acceptMediaPlacement(receipt);
-          } else {
-            const at: MediaPlacementAt = { ...baseCtx, at: editTime(Math.max(0, frameRef.current)) };
-            await acceptMediaPlacement(await placeMediaOnNewTracks([prepared.adoptedPath], at));
-          }
+        const baseCtx = {
+          composition: refreshed.timeline.scene.composition,
+          expectedRevision: refreshed.status.revision,
+        };
+        if (drop?.target !== undefined && dropAt !== undefined) {
+          const medium = card.assetKind === "audio"
+            ? "audio"
+            : card.assetKind === "video"
+              ? "audiovisual"
+              : "picture";
+          const safeDrop = resolveDeferredDrop(refreshed, dropComposition, dropAt, drop, {
+            medium,
+            appearance: "card",
+            checkRoom: true,
+            allowExactStartRipple: card.assetKind !== "audio",
+          });
+          const receipt = await client.operate({
+            kind: "media.drop",
+            ...baseCtx,
+            media: adoptedPath,
+            at: safeDrop.at ?? dropAt,
+            target: safeDrop.target!,
+          });
+          await acceptMediaPlacement(receipt);
+        } else {
+          const at: MediaPlacementAt = { ...baseCtx, at: editTime(Math.max(0, frameRef.current)) };
+          await acceptMediaPlacement(await placeMediaOnNewTracks([adoptedPath], at));
         }
       } finally {
         setEnsuringKey(prev => (prev === key ? undefined : prev));
@@ -942,25 +848,25 @@ export function useCatalogAndMediaActions({
   dropAssetRef.current = drop => {
     if (session === undefined) return;
     if (drop.id.startsWith(stockAssetDragPrefix)) {
-      const matchedAssetCard = allPackCards.find(
-        (card): card is StudioPackAssetCard =>
+      const matchedAssetCard = allShelfCards.find(
+        (card): card is StudioShelfAssetCard =>
           card.kind === "asset" && stockAssetDragId(card.packId, card.id) === drop.id,
       );
-      if (matchedAssetCard !== undefined) ensureAndPlacePackAsset(matchedAssetCard, drop);
+      if (matchedAssetCard !== undefined) adoptAndPlaceShelfAsset(matchedAssetCard, drop);
       return;
     }
-    const matchedCard = allPackCards.find(
-      (card): card is StudioPackComponentCard =>
+    const matchedCard = allShelfCards.find(
+      (card): card is StudioShelfComponentCard =>
         card.kind !== "asset" && `catalog:${card.kind}:${card.package}:${card.offering}:${card.packId}:${card.id}` === drop.id,
     );
     if (matchedCard !== undefined) {
       const base = session.catalog.entries.find(item => item.package === matchedCard.package && item.offering === matchedCard.offering);
       const companions = resolveCardAdoptedAssets(matchedCard, session.media.entries);
       if (base === undefined || !companions.allResolved) {
-        prepareAndActivatePackCard(matchedCard, drop);
+        adoptAndActivateShelfCard(matchedCard, drop);
         return;
       }
-      activateCatalogEntryDirect(cardToActivation(base, matchedCard, locale, companions.resolved), drop);
+      activateCatalogEntryDirect(shelfCardToActivation(matchedCard, session.timeline.scene.editRate, locale, base), drop);
       return;
     }
     const entry = session.catalog.entries.find(item => catalogDragId(item) === drop.id);
@@ -973,7 +879,8 @@ export function useCatalogAndMediaActions({
   };
 
   return {
-    packs,
+    shelf,
+    refreshShelf,
     ensuringKey,
     assetDrag,
     catalogDrag,
@@ -986,10 +893,9 @@ export function useCatalogAndMediaActions({
     filePlacement,
     mediaPlacementAtPlayhead,
     processTargets,
-    applyLutAsset,
-    downloadPackCard,
-    prepareAndActivatePackCard,
-    ensureAndPlacePackAsset,
+    downloadShelfCard,
+    adoptAndActivateShelfCard,
+    adoptAndPlaceShelfAsset,
     addProjectMedia,
     importProjectMedia,
     changeMediaAsset,

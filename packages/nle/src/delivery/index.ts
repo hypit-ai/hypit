@@ -20,7 +20,6 @@ export {
   type PreparedNleCoverFrame,
 } from "./cover.js";
 import { createHash, randomUUID } from "node:crypto";
-import { inferAudiovisualMediaType, inferResourceMediaType } from "@hypit/media";
 import type { AudioProgram } from "@hypit/picture-program/audio";
 import { isPictureCanvasVisual, isPictureShaderVisual, shaderUsesTimeUniforms, type PictureCanvas, type PictureFrameRate, type PictureFrameRequest } from "@hypit/picture-program";
 import { exactTemporalRational, multiplyRational, rational, rationalToNumber, type ExactTemporalValue, type TemporalRange } from "@hypit/temporal/algebra";
@@ -32,10 +31,16 @@ export type { NlePicturePlacementPart, NleTransitionPictureEdgeRoom, NleTransiti
 import { evaluatePictureProcessEffect, lowerNleComponentPicture, lowerNleProject } from "./compiler/lower.js";
 import { createNleRenderResolver, type NleRenderResolver } from "./compiler/resolve.js";
 export type NleResolvedPictureProcessEffect = ReturnType<NleRenderResolver["resolvePictureOperator"]>;
-import { createProjectFontResolver } from "./project-fonts.js";
+import { createProjectFontAssetResolver } from "./project-fonts.js";
 import { createProjectLutResolver } from "./project-lut.js";
-export { assertNleTextTypography, readNleTextFontSource } from "./text.js";
-export type { NleTextTypography, ResolveNleTextFont } from "./text.js";
+export {
+  assertNleTextTypography,
+  collectFontSlotAssets,
+  collectFontSlotPaths,
+  fontAssetSlotName,
+  resolveFontStack,
+} from "./text.js";
+export type { NleTextTypography, ResolveNleFontAsset } from "./text.js";
 import { collectNleOperatorCapabilities, nleRenderContributionKind, type NlePictureProcessEffect, type NleRenderContribution } from "./render-contribution.js";
 export { collectNleOperatorCapabilities, isNleComponentScene, nleRenderContributionKind } from "./render-contribution.js";
 export type {
@@ -43,7 +48,7 @@ export type {
   NleOperatorCapabilitiesRegistry, NlePictureCanvasEffect, NlePictureColorCapabilities, NlePictureColorCapabilityContext,
   NlePictureInputPortSpec, NlePictureMediaInput, NlePictureMediaInputTiming, NlePicturePathMaskEffect, NlePictureProcessCapabilities,
   NlePictureProcessEffect, NlePictureReconstructionContext, NlePictureShaderEffect, NlePictureSpatialEffect, NlePictureTemporalEffect,
-  NlePictureTransitionEffect, NleProcessRenderContext, NleRenderContribution,
+  NlePictureTransitionEffect, NleProcessRenderContext, NleRenderContribution, NleRenderResources,
   NleRenderValue, NleResolvedPictureInputInfo, NleTransitionRenderContext,
 } from "./render-contribution.js";
 import {
@@ -95,6 +100,20 @@ import { prepareNodeProjectDirectory, prepareNodeProjectFile, resolveNodeProject
 
 type ComponentInput = { readonly composition: NleComposition; readonly track: NlePictureTrack | undefined; readonly item: NleComponentItem };
 
+function collectHostAssets(
+  project: NleProject,
+  host: { readonly assets?: Readonly<Record<string, NleAssetReference>>; readonly parameterRefs?: readonly string[] },
+  into: NleAssetReference[],
+): void {
+  if (host.assets !== undefined) into.push(...Object.values(host.assets));
+  if (host.parameterRefs !== undefined && project.parameterRecords !== undefined) {
+    for (const ref of host.parameterRefs) {
+      const record = project.parameterRecords.find(candidate => candidate.id === ref);
+      if (record?.assets !== undefined) into.push(...Object.values(record.assets));
+    }
+  }
+}
+
 function compositionInputs(project: NleProject, entry: string, outputs: NleCompositionOutputs, selection?: NlePictureSelection) {
   const compositions = new Map(project.compositions.map(value => [value.id, value] as const));
   const visited = new Set<string>();
@@ -121,7 +140,7 @@ function compositionInputs(project: NleProject, entry: string, outputs: NleCompo
       if (item.source === "media") {
         mediaReferences.push(item.asset);
       } else if (item.source === "component") {
-        assetReferences.push(...Object.values(item.assets ?? {}));
+        collectHostAssets(project, item, assetReferences);
         collectPictureInputs(item.pictureInputs);
         components.set(item.id, { composition, track, item });
       } else {
@@ -129,7 +148,7 @@ function compositionInputs(project: NleProject, entry: string, outputs: NleCompo
       }
       for (const process of item.picture.processes ?? []) {
         if (!process.enabled) continue;
-        assetReferences.push(...Object.values(process.assets ?? {}));
+        collectHostAssets(project, process, assetReferences);
         collectPictureInputs(process.pictureInputs);
         if (process.mask?.kind === "picture") collectPictureInput(process.mask.input);
       }
@@ -143,7 +162,7 @@ function compositionInputs(project: NleProject, entry: string, outputs: NleCompo
           if (activePicture.has(item.id)) {
             for (const process of item.processes) {
               if (!process.enabled) continue;
-              assetReferences.push(...Object.values(process.assets ?? {}));
+              collectHostAssets(project, process, assetReferences);
               collectPictureInputs(process.pictureInputs);
               if (process.mask?.kind === "picture") collectPictureInput(process.mask.input);
             }
@@ -169,7 +188,7 @@ function compositionInputs(project: NleProject, entry: string, outputs: NleCompo
           if (layer.isolate) {
             for (const process of layer.processes ?? []) {
               if (!process.enabled) continue;
-              assetReferences.push(...Object.values(process.assets ?? {}));
+              collectHostAssets(project, process, assetReferences);
               collectPictureInputs(process.pictureInputs);
               if (process.mask?.kind === "picture") collectPictureInput(process.mask.input);
             }
@@ -184,7 +203,7 @@ function compositionInputs(project: NleProject, entry: string, outputs: NleCompo
         const active = (requiredPicture.has(transition.outgoing) && requiredPicture.has(transition.incoming))
           || (requiredSignals.has(transition.outgoing) && requiredSignals.has(transition.incoming));
         if (active) {
-          assetReferences.push(...Object.values(transition.assets ?? {}));
+          collectHostAssets(project, transition, assetReferences);
           collectPictureInputs(transition.pictureInputs);
         }
       }
@@ -195,16 +214,16 @@ function compositionInputs(project: NleProject, entry: string, outputs: NleCompo
         if (item.source === "media") mediaReferences.push(item.asset);
         else visit(item.composition, { picture: false, audio: true });
         for (const process of item.processes ?? []) {
-          if (process.enabled) assetReferences.push(...Object.values(process.assets ?? {}));
+          if (process.enabled) collectHostAssets(project, process, assetReferences);
         }
       }
       for (const track of composition.audio.tracks) {
         if (!track.enabled) continue;
-        for (const process of track.processes ?? []) if (process.enabled) assetReferences.push(...Object.values(process.assets ?? {}));
+        for (const process of track.processes ?? []) if (process.enabled) collectHostAssets(project, process, assetReferences);
       }
       for (const bus of composition.audio.buses) {
         if (!bus.enabled) continue;
-        for (const process of bus.processes ?? []) if (process.enabled) assetReferences.push(...Object.values(process.assets ?? {}));
+        for (const process of bus.processes ?? []) if (process.enabled) collectHostAssets(project, process, assetReferences);
       }
     }
   };
@@ -272,7 +291,7 @@ async function prepareRenderResolver(input: NleCompilationInput, files: ProjectF
     }
   }
   const resolvedMedia = new Map<string, ResolvedMedia>();
-  for (const reference of [...mediaReferences, ...assetReferences.filter(entry => inferAudiovisualMediaType(entry.path) !== undefined)]) {
+  for (const reference of mediaReferences) {
     input.signal?.throwIfAborted();
     if (!resolvedMedia.has(reference.path)) resolvedMedia.set(reference.path, await input.host.assets.resolveMedia(reference, files));
   }
@@ -289,16 +308,12 @@ async function prepareRenderResolver(input: NleCompilationInput, files: ProjectF
   });
   input.signal?.throwIfAborted();
   const assetCatalog = await input.host.assets.observe();
-  const packageMediaType = (path: string, explicit?: string): string => {
-    if (explicit !== undefined && explicit.length > 0) return explicit;
-    return inferResourceMediaType(path) ?? "application/octet-stream";
+  const resolveClientModule = (packageName: string) => {
+    const { address, size } = input.host.resources.resolvePackageFilePath(packageName, "client.mjs");
+    return { address, size, mediaType: "text/javascript" };
   };
-  const resolvePackageResource = (packageName: string, path: string, mediaType?: string) => {
-    const { address, size } = input.host.resources.resolvePackageFilePath(packageName, path);
-    return { address, size, mediaType: packageMediaType(path, mediaType) };
-  };
-  const resolveFont = createProjectFontResolver(input.host.boundary.root, files, resolvePackageResource);
-  const resolveLut = createProjectLutResolver(files, input.cache, assetCatalog, resolvePackageResource);
+  const resolveFontAsset = createProjectFontAssetResolver(files);
+  const resolveLut = createProjectLutResolver(files, input.cache);
   const resolver = createNleRenderResolver(contributions, definitions, reference => {
     const value = resolvedMedia.get(reference.path);
     if (value === undefined) throw new Error(`NLE delivery did not resolve Media ${reference.path}.`);
@@ -307,7 +322,7 @@ async function prepareRenderResolver(input: NleCompilationInput, files: ProjectF
     const value = resolvedAssets.get(reference.path);
     if (value === undefined) throw new Error(`NLE delivery did not resolve Asset ${reference.path}.`);
     return structuredClone(value);
-  }, resolveFont, resolveLut, files, input.cache, resolvePackageResource);
+  }, resolveFontAsset, resolveLut, files, input.cache, resolveClientModule);
   return { resolver, assetCatalog };
 }
 
@@ -335,7 +350,8 @@ export async function prepareNleComponentPicture(input: NleCompilationInput & {
     throw new Error(`NLE Composition ${input.composition} has no Picture Component ${input.item}.`);
   }
   const mediaRefs: NleMediaReference[] = [];
-  const assetRefs: NleAssetReference[] = [...Object.values(item.assets ?? {})];
+  const assetRefs: NleAssetReference[] = [];
+  collectHostAssets(project, item, assetRefs);
   const compInputs: ComponentInput[] = [{ composition, track, item }];
   const visitedSignals = new Set<string>();
   const signalById = new Map((composition.picture.signals ?? []).map(entry => [entry.id, entry] as const));
@@ -363,7 +379,7 @@ export async function prepareNleComponentPicture(input: NleCompilationInput & {
       if (sigItem.source === "media") {
         mediaRefs.push(sigItem.asset);
       } else if (sigItem.source === "component") {
-        assetRefs.push(...Object.values(sigItem.assets ?? {}));
+        collectHostAssets(project, sigItem, assetRefs);
         compInputs.push({ composition, track: undefined, item: sigItem });
         for (const nested of Object.values(sigItem.pictureInputs ?? {})) collectPictureInputRef(nested);
       } else {
@@ -374,7 +390,7 @@ export async function prepareNleComponentPicture(input: NleCompilationInput & {
       }
       for (const process of sigItem.picture.processes ?? []) {
         if (!process.enabled) continue;
-        assetRefs.push(...Object.values(process.assets ?? {}));
+        collectHostAssets(project, process, assetRefs);
         for (const nested of Object.values(process.pictureInputs ?? {})) collectPictureInputRef(nested);
         if (process.mask?.kind === "picture") collectPictureInputRef(process.mask.input);
       }
@@ -382,7 +398,7 @@ export async function prepareNleComponentPicture(input: NleCompilationInput & {
     for (const transition of composition.picture.transitions) {
       if (transition.enabled === false) continue;
       if (activeIds.has(transition.outgoing) && activeIds.has(transition.incoming)) {
-        assetRefs.push(...Object.values(transition.assets ?? {}));
+        collectHostAssets(project, transition, assetRefs);
         for (const nested of Object.values(transition.pictureInputs ?? {})) collectPictureInputRef(nested);
       }
     }

@@ -223,7 +223,7 @@ export async function componentCommand(
         + (entry.requiresAsset === undefined ? "" : ` requires ${entry.requiresAsset.kind} in ${entry.requiresAsset.slot}`)),
     ]),
     ...(schema?.status === "unavailable" ? ["Parameter description unavailable. " + schema.diagnostic] : []),
-    ...(schema?.groups ?? []).map(group => "Shared group " + group.id + "  " + group.keys.join(", ")),
+    ...(schema?.groups ?? []).map(group => "Shared group " + group.id),
     ...(!options.compact && schema?.status === "described" ? ["Parameter fields\n" + JSON.stringify(schema.fields, null, 2)] : []),
     ...(options.compact ? [] : [`Default parameters:\n${JSON.stringify(primary.parameters, null, 2)}`]),
     ...(options.compact || primary.inspector === undefined ? [] : [`Inspector schema:\n${JSON.stringify(primary.inspector, null, 2)}`]),

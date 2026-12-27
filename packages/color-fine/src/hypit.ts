@@ -2,7 +2,13 @@ import type { NleAuthoringContribution, NleInspectorPresentationContribution } f
 import type { NleRenderContribution } from "@hypit/nle/delivery";
 import { definePackage } from "@hypit/nle/sdk";
 import type { HypitPackageModule } from "@hypit/project";
-import { assertColorFineAnimations, colorFineAnimatablePaths, describeColorFineParameters, neutralColorFineParameters } from "./parameters.js";
+import {
+  assertColorFineAnimations,
+  colorFineAnimatablePaths,
+  colorFineDeclaredAssetSlots,
+  describeColorFineParameters,
+  neutralColorFineParameters,
+} from "./parameters.js";
 import { renderColorFine } from "./render.js";
 import { colorFineParameterGroup, editColorFine, projectColorFine } from "./inspector.js";
 import { colorFineLocalization } from "./localization.js";
@@ -34,10 +40,11 @@ const authoring: NleAuthoringContribution = {
     {
       operator: gradeSymbol,
       parameterGroups: [colorFineParameterGroup],
+      declaredAssetSlots: colorFineDeclaredAssetSlots,
       describeParameters: describeColorFineParameters,
       animation: {
         properties: () => colorFineAnimatablePaths,
-        validate: (_parameters, animations, assets) => assertColorFineAnimations(animations, assets?.lut !== undefined),
+        validate: (_parameters, animations, assets) => assertColorFineAnimations(animations, assets?.["grade.lut"] !== undefined),
       },
       editParameters: (operation, { parameters }) => editColorFine(operation, parameters),
     },
@@ -69,10 +76,15 @@ const render: NleRenderContribution = {
       capabilities: {
         color: {
           amplifiesSuperWhite: ({ numericValues }) =>
-            (numericValues("exposure")?.some(v => v > 0.05) ?? false),
+            (numericValues("grade.exposure")?.some(v => v > 0.05) ?? false),
           appliesDisplayRolloff: ({ numericValues, assets }) => {
-            if (assets?.lut !== undefined) return true;
-            const rolloff = numericValues("rolloff");
+            if (assets?.["grade.lut"] !== undefined) {
+              const lutAmount = numericValues("grade.lut.amount");
+              if (lutAmount === undefined || lutAmount.length === 0 || lutAmount.every(v => v > 1e-4)) {
+                return true;
+              }
+            }
+            const rolloff = numericValues("grade.rolloff");
             return rolloff !== undefined && rolloff.length > 0 && rolloff.every(v => v > 1e-4);
           },
         },

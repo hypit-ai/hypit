@@ -187,7 +187,7 @@ export async function selectH264EncoderCandidates(
 
 export function extractObservedColorimetry(
   metadata: EncodedVideoChunkMetadata | undefined,
-  hardware: boolean,
+  _hardware: boolean,
 ): PictureOutputColorimetry | undefined {
   const cs = metadata?.decoderConfig?.colorSpace;
   if (cs === undefined || cs === null) return undefined;
@@ -195,7 +195,7 @@ export function extractObservedColorimetry(
   if (rawMatrix === "rgb") return undefined;
   const matrix: "bt709" | "bt601" =
     rawMatrix === "smpte170m" || rawMatrix === "bt470bg" ? "bt601" : "bt709";
-  const range: "limited" | "full" = hardware && cs.fullRange === true ? "full" : "limited";
+  const range: "limited" | "full" = cs.fullRange === true ? "full" : "limited";
   return {
     primaries: "bt709",
     transfer: "bt709",

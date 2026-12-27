@@ -1,4 +1,4 @@
-import { groupKeysForRecord, sharedParameterSource } from "../managed-parameters.js";
+import { isSubtreePath, sharedParameterSource } from "../managed-parameters.js";
 import type { NleAuthoringHost } from "../surface/authoring.js";
 import { inputField, NleOperationError } from "./input-error.js";
 import type { DefinedOperation, DefinedResult } from "./operations.js";
@@ -732,15 +732,21 @@ export function resolveParameterRefUpdate(options: {
   readonly symbol: PackageSymbol;
   readonly label: string;
   readonly currentParameters: Readonly<Record<string, unknown>>;
+  readonly currentAssets?: Readonly<Record<string, NleAssetReference>> | undefined;
   readonly currentRefs?: readonly string[] | undefined;
   readonly parametersPatch?: Readonly<Record<string, unknown>>;
+  readonly assetsPatch?: Readonly<Record<string, NleAssetReference | null>>;
   readonly replaceParameters?: boolean;
   readonly nextRefs?: readonly string[] | null;
 }): {
   readonly parameters: Readonly<Record<string, unknown>>;
+  readonly assets?: Readonly<Record<string, NleAssetReference>>;
   readonly parameterRefs?: readonly string[];
 } {
-  const { project, target, symbol, label, currentParameters, currentRefs, parametersPatch, replaceParameters, nextRefs } = options;
+  const {
+    project, target, symbol, label, currentParameters, currentAssets, currentRefs,
+    parametersPatch, assetsPatch, replaceParameters, nextRefs,
+  } = options;
   const byId = new Map((project.parameterRecords ?? []).map(rec => [rec.id, rec] as const));
   const checkRecord = (id: string) => {
     const rec = byId.get(id);
@@ -754,6 +760,7 @@ export function resolveParameterRefUpdate(options: {
   let baseParams: Record<string, unknown> = replaceParameters === true
     ? {}
     : { ...structuredClone(currentParameters) };
+  const baseAssets: Record<string, NleAssetReference> = { ...structuredClone(currentAssets ?? {}) };
 
   const effectiveRefs = nextRefs === undefined
     ? (currentRefs === undefined ? [] : [...currentRefs])
@@ -767,8 +774,14 @@ export function resolveParameterRefUpdate(options: {
       if (kept.has(prevId)) continue;
       const prevRec = byId.get(prevId);
       if (prevRec !== undefined) {
-        for (const [k, v] of Object.entries(prevRec.parameters)) {
-          if (!Object.hasOwn(baseParams, k)) baseParams[k] = structuredClone(v);
+        if (!Object.hasOwn(baseParams, prevRec.group)) {
+          baseParams[prevRec.group] = structuredClone(prevRec.parameters);
+        }
+        for (const [subSlot, ref] of Object.entries(prevRec.assets ?? {})) {
+          const fullSlot = `${prevRec.group}.${subSlot}`;
+          if (!Object.hasOwn(baseAssets, fullSlot)) {
+            baseAssets[fullSlot] = structuredClone(ref);
+          }
         }
       }
     }
@@ -780,21 +793,39 @@ export function resolveParameterRefUpdate(options: {
       : { ...mergeParameterPatch(baseParams, parametersPatch) };
   }
 
-  // A record owns its entire declared group even when it only stores non-default values.
+  if (assetsPatch !== undefined) {
+    for (const [slot, ref] of Object.entries(assetsPatch)) {
+      if (ref === null) delete baseAssets[slot];
+      else baseAssets[slot] = structuredClone(ref);
+    }
+  }
+
+  // A record atomically owns its Layer-2 subtree `S` (parameters[S] and assets["S.*"]).
   for (const refId of effectiveRefs) {
     const rec = checkRecord(refId);
-    for (const key of groupKeysForRecord(rec, options.groups)) {
-      if (parametersPatch && Object.hasOwn(parametersPatch, key)) {
+    if (parametersPatch && Object.hasOwn(parametersPatch, rec.group)) {
+      throw new NleOperationError("invalid-request", "shared-parameter",
+        `${label} reads ${rec.group} from parameter record ${rec.id}. Edit that record or detach the group.`,
+        { record: rec.id, group: rec.group, pointer: `/parameters${inputField(rec.group)}` });
+    }
+    delete baseParams[rec.group];
+    for (const slot of Object.keys(assetsPatch ?? {})) {
+      if (isSubtreePath(slot, rec.group)) {
         throw new NleOperationError("invalid-request", "shared-parameter",
-          label + " reads " + key + " from parameter record " + rec.id + ". Edit that record or detach the group.",
-          { record: rec.id, group: rec.group, pointer: "/parameters" + inputField(key) });
+          `${label} reads asset slot "${slot}" from parameter record ${rec.id}. Edit that record or detach the group.`,
+          { record: rec.id, group: rec.group, pointer: `/assets${inputField(slot)}` });
       }
-      delete baseParams[key];
+    }
+    for (const slot of Object.keys(baseAssets)) {
+      if (isSubtreePath(slot, rec.group)) {
+        delete baseAssets[slot];
+      }
     }
   }
 
   return {
     parameters: baseParams,
+    ...(Object.keys(baseAssets).length > 0 ? { assets: baseAssets } : {}),
     ...(effectiveRefs.length > 0 ? { parameterRefs: effectiveRefs } : {}),
   };
 }
@@ -1013,7 +1044,7 @@ export function planItemPatch(
     }
   }
 
-  if (input.parameters !== undefined || input.parameterRefs !== undefined) {
+  if (input.parameters !== undefined || input.parameterRefs !== undefined || input.resolvedAssets !== undefined) {
     if (clone.kind === "present" && clone.source === "component") {
       const resolved = resolveParameterRefUpdate({
         project,
@@ -1022,32 +1053,25 @@ export function planItemPatch(
         symbol: clone.component,
         label: `NLE Item ${input.item}`,
         currentParameters: clone.parameters,
+        currentAssets: clone.assets,
         currentRefs: clone.parameterRefs,
         ...(input.parameters === undefined ? {} : { parametersPatch: input.parameters }),
+        ...(input.resolvedAssets === undefined ? {} : { assetsPatch: input.resolvedAssets }),
         ...(input.parameterRefs === undefined ? {} : { nextRefs: input.parameterRefs }),
       });
       (clone as { parameters: Readonly<Record<string, unknown>> }).parameters = resolved.parameters;
+      if (resolved.assets !== undefined) {
+        (clone as { assets?: Readonly<Record<string, NleAssetReference>> }).assets = resolved.assets;
+      } else {
+        delete (clone as { assets?: Readonly<Record<string, NleAssetReference>> }).assets;
+      }
       if (resolved.parameterRefs !== undefined) {
         (clone as { parameterRefs?: readonly string[] }).parameterRefs = resolved.parameterRefs;
       } else {
         delete (clone as { parameterRefs?: readonly string[] }).parameterRefs;
       }
     } else {
-      throw new Error(`NLE Item ${input.item} does not support parameters or parameterRefs.`);
-    }
-  }
-
-  if (input.resolvedAssets !== undefined) {
-    if (clone.kind === "present" && clone.source === "component") {
-      const nextAssets: Record<string, NleAssetReference> = { ...(clone.assets ?? {}) };
-      for (const [slot, ref] of Object.entries(input.resolvedAssets)) {
-        if (ref === null) delete nextAssets[slot];
-        else nextAssets[slot] = ref;
-      }
-      if (Object.keys(nextAssets).length > 0) (clone as { assets?: Readonly<Record<string, NleAssetReference>> }).assets = nextAssets;
-      else delete (clone as { assets?: Readonly<Record<string, NleAssetReference>> }).assets;
-    } else {
-      throw new Error(`NLE Item ${input.item} does not support asset inputs.`);
+      throw new Error(`NLE Item ${input.item} does not support parameters, parameterRefs, or asset inputs.`);
     }
   }
 

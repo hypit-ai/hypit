@@ -58,8 +58,8 @@ function itemSubjects(item: NleItem): readonly Subject[] {
   return item.source === "component" ? [item, ...processes] : processes;
 }
 
-function parameters(project: NleProject, subject: AnimatedSubject) {
-  return ("component" in subject ? resolveNleComponentItem(project, subject) : resolveNleProcess(project, subject)).parameters;
+function resolvedSubject(project: NleProject, subject: AnimatedSubject): AnimatedSubject {
+  return "component" in subject ? resolveNleComponentItem(project, subject) : resolveNleProcess(project, subject);
 }
 
 function targetFor(item: NleItem, subject: Subject) {
@@ -87,13 +87,13 @@ export function describeItemParameters(host: NleAuthoringHost, project: NleProje
   return itemSubjects(item).map(subject => {
     const target = targetFor(item, subject);
     try {
-      const values = parameters(project, subject);
-      const schema = "component" in subject ? host.describeParameters("component", subject.component, values)
-        : host.describeParameters("operator", subject.operator, values);
+      const resolved = resolvedSubject(project, subject);
+      const schema = "component" in subject ? host.describeParameters("component", subject.component, resolved.parameters)
+        : host.describeParameters("operator", subject.operator, resolved.parameters);
       const groups = sharedGroups(project, subject, schema.groups);
       if (schema.status !== "described") return { ...schema, target, groups };
       const assets = schema.assetSlots.map(slot => {
-        const path = subject.assets?.[slot]?.path;
+        const path = resolved.assets?.[slot]?.path;
         return path ? { slot, path, kind: assetKind(path) ?? "unavailable" } : { slot };
       });
       return { ...schema, target, groups, assets };
@@ -112,10 +112,11 @@ export function describeItemAnimations(host: NleAuthoringHost, project: NleProje
     try {
       const groups = "component" in subject
         ? host.parameterGroups("component", subject.component) : host.parameterGroups("operator", subject.operator);
-      const properties = rules.properties(parameters(project, subject)).map(property => {
+      const resolved = resolvedSubject(project, subject);
+      const properties = rules.properties(resolved.parameters).map(property => {
         const shared = sharedParameterSource(project, subject.parameterRefs, groups, property.path);
         const reason = shared
-          ? { code: "shared-parameter", group: shared.group, record: shared.id } : assetIssue(property, subject, assetKind);
+          ? { code: "shared-parameter", group: shared.group, record: shared.id } : assetIssue(property, resolved, assetKind);
         return { ...property, available: !reason, ...(reason ? { reason } : {}) };
       });
       return { target, status: "described", properties };
@@ -155,11 +156,12 @@ export function checkItemAnimations(host: NleAuthoringHost, before: NleProject, 
         && !Object.values(subject.animations).some(t => t !== undefined && !isNleKeyframeAnimatedTrack(t))) return;
       const rules = host.animationAuthoring(subject);
       if (!rules) { undeclared += Object.keys(subject.animations).length; return; }
-      const values = parameters(after, subject);
+      const resolved = resolvedSubject(after, subject);
+      const values = resolved.parameters;
       const declared = rules.properties(values);
       for (const [path, animation] of Object.entries(subject.animations)) {
         const property = declared.find(entry => entry.path === path);
-        const reason = property && assetIssue(property, subject, assetKind);
+        const reason = property && assetIssue(property, resolved, assetKind);
         if (reason) throw new NleAnimationInputError(
           `Animation "${path}" requires a ${reason.kind} asset in slot "${reason.slot}".`, target, path, reason);
         if (property !== undefined && isNleValueChannelRefTrack(animation)) {
@@ -201,7 +203,7 @@ export function checkItemAnimations(host: NleAuthoringHost, before: NleProject, 
             }
           }
         }
-        try { rules.validate(values, { [path]: animation }, subject.assets); }
+        try { rules.validate(values, { [path]: animation }, resolved.assets); }
         catch (error) {
           throw new NleAnimationInputError(error instanceof Error ? error.message : String(error), target, path);
         }

@@ -438,7 +438,7 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
         ...(request.overwrite === undefined ? {} : { overwrite: request.overwrite }),
       });
 
-      if (!copied.reused || this.#environment.module(packageName) === undefined) {
+      if (request.refresh !== false && (!copied.reused || this.#environment.module(packageName) === undefined)) {
         await this.refresh();
       }
       return copied;
@@ -733,7 +733,15 @@ async function scanAndLoadComponents(options: {
   const packsRoot = join(componentsRoot, "packs");
   const packsInfo = await stat(packsRoot).catch(() => undefined);
   if (packsInfo !== undefined && packsInfo.isDirectory()) {
-    const packDirs = (await readdir(packsRoot, { withFileTypes: true }))
+    const readDirSafe = async (dir: string) => {
+      try {
+        return await readdir(dir, { withFileTypes: true });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+        throw err;
+      }
+    };
+    const packDirs = (await readDirSafe(packsRoot))
       .sort((a, b) => a.name.localeCompare(b.name));
     for (const packEntry of packDirs) {
       if (!packEntry.isDirectory() || packEntry.name.startsWith(".") || packEntry.name.startsWith("_")) continue;
@@ -748,7 +756,7 @@ async function scanAndLoadComponents(options: {
         });
         continue;
       }
-      const componentEntries = (await readdir(packDirPath, { withFileTypes: true }))
+      const componentEntries = (await readDirSafe(packDirPath))
         .sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of componentEntries) {
         if (entry.name.startsWith(".") || entry.name.startsWith("_")) continue;

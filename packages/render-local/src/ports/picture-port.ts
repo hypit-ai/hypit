@@ -230,9 +230,10 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     await mkdir(parentDir, { recursive: true });
     const directory = await mkdtemp(join(parentDir, ".hypit-picture-still-"));
     const releaseCpu = cpuGate.beginPriorityWork("Preempted by still-image export.");
+    const targetClientId = activeBackend.clientProfile()?.clientId;
     const releaseGpu = gpuGate.beginExport(
       "Preempted by still-image export.",
-      activeBackend.clientProfile()?.clientId,
+      targetClientId,
     );
     const exportStartedAt = performance.now();
     const publishedPaths: string[] = [];
@@ -256,6 +257,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
           ...(media.onRemuxWrite === undefined ? {} : { onRemuxWrite: media.onRemuxWrite }),
           allowHevcDirect: allowHevcDirectForClient(),
+          ...(targetClientId === undefined ? {} : { targetClientId }),
           ...(warmWorker === undefined ? {} : { warmWorker }),
           ...(segmentStore === undefined ? {} : { segmentStore }),
           ...(plan.cache === undefined ? {} : { cache: plan.cache }),
@@ -375,9 +377,10 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           return value;
         });
     const releaseCpu = cpuGate.beginPriorityWork("Preempted by active video export.");
+    const targetClientId = backend?.clientProfile()?.clientId;
     const releaseGpu = gpuGate.beginExport(
       "Preempted by active video export.",
-      backend?.clientProfile()?.clientId,
+      targetClientId,
     );
     const audioPathPromise = effectiveAudio !== undefined
       ? audioTask.then(value => value?.resource.address)
@@ -405,6 +408,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
           ...(media.onRemuxWrite === undefined ? {} : { onRemuxWrite: media.onRemuxWrite }),
           allowHevcDirect: allowHevcDirectForClient(),
+          ...(targetClientId === undefined ? {} : { targetClientId }),
           ...(warmWorker === undefined ? {} : { warmWorker }),
           ...(segmentStore === undefined ? {} : { segmentStore }),
           ...(plan.cache === undefined ? {} : { cache: plan.cache }),

@@ -13,8 +13,12 @@ import {
   assertPictureSpace3dProgram,
   assertPictureSpatialProgram,
   assertPictureTemporalProgram,
+  canvasSequentialPrerollFrames,
   joinPictureTemporalMode,
   pictureBlendModes,
+  shaderNodeTemporalSupport,
+  temporalOperatorFrameRadius,
+  totalTemporalBackFrames,
   validatePictureShaderProgram,
   type PictureAnimatedTrack,
   type PictureBlendMode,
@@ -322,9 +326,9 @@ export function computePictureSegments(input: {
     font.unicodeRange ?? null,
   ]);
 
-  const isActiveAt = (nodeId: string, frame: number): boolean => {
+  const isActiveInRange = (nodeId: string, winStart: number, winEndExclusive: number): boolean => {
     const s = doc.spans[nodeId];
-    return s !== undefined && s.some(span => frame >= span.startFrame && frame < span.endFrameExclusive);
+    return s !== undefined && s.some(span => span.startFrame < winEndExclusive && span.endFrameExclusive > winStart);
   };
   const dtRat = rational(BigInt(frameRate.denominator), BigInt(frameRate.numerator));
   const progRat = (pf: number) => multiplyRational(rational(BigInt(pf)), dtRat);
@@ -334,33 +338,37 @@ export function computePictureSegments(input: {
     const startFrame = cuts[i]!;
     const endFrameExclusive = cuts[i + 1]!;
     if (endFrameExclusive <= startFrame) continue;
-    const segStart = progRat(startFrame);
-    const segEnd = progRat(endFrameExclusive);
-    const timeMapMotion = (index: number) => {
-      const map = doc.timeMaps[index];
-      return map === undefined ? { constant: true, key: null } : analyzePictureTimeMapRange(map, segStart, segEnd);
-    };
-    const controlMapKeys = (controls?: Readonly<Record<string, number>>) => controls === undefined ? undefined
-      : Object.fromEntries(Object.entries(controls).map(([k, idx]) => [k, timeMapMotion(idx).key]));
     let temporal: PictureNodeTemporalMode = "static";
     const activeParts: unknown[] = [];
-    const visited = new Set<string>();
+    const visitedRange = new Map<string, { readonly start: number; readonly end: number }>();
 
-    const visit = (nodeId: string): void => {
-      if (!isActiveAt(nodeId, startFrame)) return;
+    const visit = (nodeId: string, winStart: number, winEndExclusive: number): void => {
+      if (!isActiveInRange(nodeId, winStart, winEndExclusive)) return;
       const node = doc.compositor.nodes[nodeId];
       if (node === undefined) return;
-      if (visited.has(nodeId)) {
+      const prevWin = visitedRange.get(nodeId);
+      if (prevWin !== undefined && prevWin.start <= winStart && prevWin.end >= winEndExclusive) {
         activeParts.push(["dag-ref", nodeId]);
         return;
       }
-      visited.add(nodeId);
+      const effStart = prevWin === undefined ? winStart : Math.min(prevWin.start, winStart);
+      const effEnd = prevWin === undefined ? winEndExclusive : Math.max(prevWin.end, winEndExclusive);
+      visitedRange.set(nodeId, { start: effStart, end: effEnd });
+
+      const winStartRat = progRat(effStart);
+      const winEndRat = progRat(effEnd);
+      const timeMapMotion = (index: number) => {
+        const map = doc.timeMaps[index];
+        return map === undefined ? { constant: true, key: null } : analyzePictureTimeMapRange(map, winStartRat, winEndRat);
+      };
+      const controlMapKeys = (controls?: Readonly<Record<string, number>>) => controls === undefined ? undefined
+        : Object.fromEntries(Object.entries(controls).map(([k, idx]) => [k, timeMapMotion(idx).key]));
       const entry = entryById.get(nodeId);
       let extraTiming: unknown;
       if (node.kind === "video") {
         const src = videoById.get(node.sourceId);
         const motion = src === undefined ? { constant: true, key: null }
-          : analyzePictureTimeMapRange(src.sourceTime, segStart, segEnd);
+          : analyzePictureTimeMapRange(src.sourceTime, winStartRat, winEndRat);
         temporal = joinPictureTemporalMode(temporal, motion.constant ? "static" : "pure");
       } else if (node.kind === "canvas-leaf") {
         let nodeTemporal: PictureNodeTemporalMode = node.contract.temporal;
@@ -407,7 +415,7 @@ export function computePictureSegments(input: {
         videoPayload: vNode => {
           const src = videoById.get(vNode.sourceId);
           const motion = src === undefined ? { constant: true, key: null }
-            : analyzePictureTimeMapRange(src.sourceTime, segStart, segEnd);
+            : analyzePictureTimeMapRange(src.sourceTime, winStartRat, winEndRat);
           return [
             src?.assetPath ?? src?.resource.address, src?.streamIndex, src?.presentationStart,
             src?.interpretation, src?.packedAlpha, src?.sourceFrameRate, src?.reconstruction, motion.key,
@@ -416,14 +424,32 @@ export function computePictureSegments(input: {
         temporalShutterValue: tNode => [tNode.span, rationalStr(dtRat)],
         ...(extraTiming === undefined ? {} : { extraTiming }),
       }));
-      for (const childId of compositorChildIds(node)) visit(childId);
+      if (node.kind === "temporal") {
+        const radius = temporalOperatorFrameRadius(node, frameRate);
+        visit(node.input, Math.max(0, Math.floor(effStart - radius.back)), Math.min(frameCount, Math.ceil(effEnd + radius.fwd)));
+      } else if (node.kind === "shader") {
+        const shSupport = shaderNodeTemporalSupport(node, frameRate);
+        for (const [inputName, childId] of Object.entries(node.inputs)) {
+          const spec = shSupport.forInput(inputName);
+          const back = totalTemporalBackFrames(spec);
+          visit(childId, Math.max(0, Math.floor(effStart - back)), Math.min(frameCount, Math.ceil(effEnd + spec.fwd)));
+        }
+      } else if (node.kind === "canvas-leaf" && node.inputs !== undefined) {
+        const preroll = canvasSequentialPrerollFrames(node.temporal, frameRate);
+        const childStart = Math.max(0, Math.floor(effStart - preroll));
+        for (const childId of Object.values(node.inputs)) {
+          visit(childId, childStart, effEnd);
+        }
+      } else {
+        for (const childId of compositorChildIds(node)) visit(childId, effStart, effEnd);
+      }
     };
 
-    visit(doc.compositor.root);
+    visit(doc.compositor.root, startFrame, endFrameExclusive);
     const workingSpaceKey = doc.compositor.workingSpace ?? null;
     const qualityKey = doc.compositor.quality ?? "draft";
     const rateKey = rationalStr(rational(BigInt(frameRate.numerator), BigInt(frameRate.denominator)));
-    const signature = "seg-" + hash128(JSON.stringify([canvas.width, canvas.height, canvas.background, rateKey, workingSpaceKey, qualityKey, sharedFonts, activeParts]));
+    const signature = "seg-" + hash128(JSON.stringify([canvas.width, canvas.height, canvas.background, canvas.alpha, rateKey, workingSpaceKey, qualityKey, sharedFonts, activeParts]));
     const prev = segments.at(-1);
     if (prev !== undefined && prev.endFrameExclusive === startFrame && prev.signature === signature && prev.temporal === temporal) {
       segments[segments.length - 1] = { ...prev, endFrameExclusive };
@@ -1084,6 +1110,7 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
         ...(node.shader.spatial !== undefined ? { spatial: node.shader.spatial } : {}),
         ...(node.shader.precision !== undefined ? { precision: node.shader.precision } : {}),
         ...(node.shader.workingColorSpace !== undefined ? { workingColorSpace: node.shader.workingColorSpace } : {}),
+        ...(node.shader.inputEncodings !== undefined ? { inputEncodings: node.shader.inputEncodings } : {}),
         reference,
         contract,
       };
@@ -1154,7 +1181,9 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
     }
     if (node.kind === "image") {
       const url = artifactUrl(node.resource);
-      const needsImageNorm = pictureNeedsColorSpaceTransform(node.picture) || node.picture.alphaMode === "premultiplied";
+      const needsImageNorm = pictureNeedsColorSpaceTransform(node.picture)
+        || node.picture.alphaMode === "premultiplied"
+        || node.picture.alphaMode === "opaque";
       compositorNodes[domId] = {
         kind: "image",
         url,
@@ -1524,6 +1553,7 @@ export class PictureCompilation {
           || !sameJson(node.shader.feedback, previous.shader.feedback)
           || !sameJson(node.shader.inputMargin, previous.shader.inputMargin)
           || node.shader.workingColorSpace !== previous.shader.workingColorSpace
+          || !sameJson(node.shader.inputEncodings, previous.shader.inputEncodings)
           || !sameJson(node.shader.animatedParams, previous.shader.animatedParams)
           || !sameJson(node.shader.uniformBindings, previous.shader.uniformBindings)
           || !sameJson(

@@ -1,4 +1,5 @@
-import { readProjectFontSource, type ProjectFileReads } from "@hypit/project";
+import type { ProjectFileReads } from "@hypit/project";
+import type { ResolvedProjectAsset } from "@hypit/media/asset/service";
 import type { NleCompilationCache } from "../compilation-cache.js";
 import {
   assertPictureCanvasVisual,
@@ -36,13 +37,13 @@ import {
 } from "../../index.js";
 import {
   isNleComponentScene,
-  type NleComponentPicture, type NleComponentPreparation, type NleComponentScene,
+  type NleComponentPicture, type NleComponentScene,
   type NlePictureInputPortSpec, type NlePictureMediaInput, type NlePictureProcessEffect,
   type NlePictureReconstructionContext, type NleProcessRenderContext, type NleRenderContribution,
-  type NleResolvedPictureInputInfo, type NleTransitionRenderContext,
+  type NleRenderResources, type NleResolvedPictureInputInfo, type NleTransitionRenderContext,
   type ResolveNleAsset, type ResolveNleMedia, type SelectedNleRenderContribution,
 } from "../render-contribution.js";
-import type { ResolveNleTextFont } from "../text.js";
+import type { ResolveNleFontAsset } from "../text.js";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 type NleRgbTransferEffect = Extract<NlePictureProcessEffect, { readonly rgbTransfer: unknown }>;
 import type { NleComponentDefinitions } from "../../surface/index.js";
@@ -103,16 +104,24 @@ function select<T extends { readonly symbol: string }>(
   };
 }
 
+export type NleProcessRenderInput = Omit<NleProcessRenderContext, "resources"> & {
+  readonly assets?: Readonly<Record<string, ResolvedProjectAsset>>;
+};
+
+export type NleTransitionRenderInput = Omit<NleTransitionRenderContext, "resources"> & {
+  readonly assets?: Readonly<Record<string, ResolvedProjectAsset>>;
+};
+
 export function createNleRenderResolver(
   contributions: readonly SelectedNleRenderContribution[],
   componentDefinitions: NleComponentDefinitions,
   resolveMedia: ResolveNleMedia,
   resolveAsset: ResolveNleAsset,
-  resolveTextFont: ResolveNleTextFont,
-  resolveLut: (path: string, ownerPackage?: string) => PictureLut3d,
+  resolveFontAsset: ResolveNleFontAsset,
+  resolveLut: (path: string) => PictureLut3d,
   files: ProjectFileReads,
   cache?: NleCompilationCache,
-  resolvePackageResource?: (packageName: string, path: string, mediaType?: string) => {
+  resolveClientModule?: (packageName: string) => {
     readonly address: string;
     readonly mediaType: string;
     readonly size?: number;
@@ -126,18 +135,20 @@ export function createNleRenderResolver(
   const evaluate = <T>(key: string, implementation: object, inputs: unknown, operation: () => T): T =>
     cache === undefined ? operation() : cache.evaluate(key, implementation, inputs, files, operation);
   const rendered = new Map<string, NleComponentPicture>();
-  const resolveRgbTransfer = (effect: NleRgbTransferEffect, ownerPackage: string) => {
-    const { lut, ...stages } = effect.rgbTransfer;
-    const rgbTransfer = {
-      ...stages,
-      ...(lut === undefined ? {} : {
-        lut: {
-          table: resolveLut(lut.path, lut.source === "package" ? ownerPackage : undefined),
-          amount: lut.amount,
-        },
-      }),
-    };
-    assertPictureRgbTransfer(rgbTransfer);
+  const buildResources = (
+    packageName: string,
+    assets: Readonly<Record<string, ResolvedProjectAsset>> | undefined,
+  ): NleRenderResources => ({
+    assets: structuredClone(assets ?? {}),
+    readAssetBytes: (path: string, maxBytes = 32 * 1024 * 1024) => files.read(path, maxBytes).bytes,
+    resolveFontAsset,
+    resolveLutAsset: resolveLut,
+    ...(resolveClientModule === undefined ? {} : {
+      resolveClientModule: () => resolveClientModule(packageName),
+    }),
+  });
+  const resolveRgbTransfer = (effect: NleRgbTransferEffect) => {
+    assertPictureRgbTransfer(effect.rgbTransfer);
     if (effect.builtinEvaluator !== undefined) {
       assertPictureBuiltinEvaluatorId(effect.builtinEvaluator, "Picture RGB transfer builtinEvaluator");
     }
@@ -151,7 +162,7 @@ export function createNleRenderResolver(
       assertPictureAnimatedParams(effect.animatedParams, "Picture RGB transfer animatedParams");
     }
     return {
-      rgbTransfer,
+      rgbTransfer: effect.rgbTransfer,
       ...(effect.controls === undefined ? {} : { controls: effect.controls }),
       ...(effect.builtinEvaluator === undefined ? {} : { builtinEvaluator: effect.builtinEvaluator }),
       ...(effect.animatedStages === undefined ? {} : { animatedStages: effect.animatedStages }),
@@ -178,9 +189,9 @@ export function createNleRenderResolver(
       }
     }
   };
-  const validatePictureEffect = (effect: NlePictureProcessEffect, ownerPackage: string, label: string) => {
+  const validatePictureEffect = (effect: NlePictureProcessEffect, label: string) => {
     if ("passthrough" in effect && effect.passthrough === true) return effect;
-    if ("rgbTransfer" in effect) return resolveRgbTransfer(effect, ownerPackage);
+    if ("rgbTransfer" in effect) return resolveRgbTransfer(effect);
     if ("spatial" in effect) {
       assertPictureSpatialProgram(effect.spatial);
       return effect;
@@ -226,7 +237,7 @@ export function createNleRenderResolver(
     }
     throw new Error(`${label} returned an unsupported GPU picture effect.`);
   };
-  const resolveScene = (scene: NleComponentScene, ownerPackage: string, itemId: string): NleComponentScene => {
+  const resolveScene = (scene: NleComponentScene, itemId: string): NleComponentScene => {
     if (!Array.isArray(scene.layers)) throw new Error(`NLE Item ${itemId} scene requires layers.`);
     const seen = new Set<string>();
     const available = new Set<string>();
@@ -313,7 +324,7 @@ export function createNleRenderResolver(
         if (layer.spatial !== undefined) assertPictureSpatialProgram(layer.spatial);
         if (layer.motionBlur !== undefined) assertNlePictureMotionBlur(layer.motionBlur, `${label} motionBlur`);
         const processes = layer.processes?.map((proc: NlePictureProcessEffect, pIdx: number) =>
-          validatePictureEffect(proc, ownerPackage, `${label} process ${pIdx}`),
+          validatePictureEffect(proc, `${label} process ${pIdx}`),
         );
         available.add(layer.id);
         return processes === undefined && resolvedContent === layer.content
@@ -360,8 +371,7 @@ export function createNleRenderResolver(
       return transition(symbol, subject ?? `${symbol.package}#${symbol.symbol}`).pictureInputs;
     },
     resolveComponent(item: NleComponentItem, context: {
-      readonly media: NleComponentPreparation["resources"]["media"];
-      readonly assets?: NleComponentPreparation["resources"]["assets"];
+      readonly assets?: Readonly<Record<string, ResolvedProjectAsset>>;
       readonly pictureInputs?: Readonly<Record<string, NleResolvedPictureInputInfo>>;
       readonly compiledAnimations?: Readonly<Record<string, CompiledNleAnimatedTrack>>;
     }) {
@@ -383,7 +393,7 @@ export function createNleRenderResolver(
                 .map(([path, track]) => [path, compileNleAnimatedTrack(track, item.duration)]),
             ) as Readonly<Record<string, CompiledNleAnimatedTrack>>;
       const frame = normalizeNlePictureFrame(item.picture.frame);
-      const inputs = {
+      const cacheKeyInputs = {
         id: item.id, parameters: structuredClone(item.parameters),
         frame,
         ...(compiledAnimations === undefined || Object.keys(compiledAnimations).length === 0 ? {} : {
@@ -394,39 +404,17 @@ export function createNleRenderResolver(
         ...(context.pictureInputs === undefined || Object.keys(context.pictureInputs).length === 0 ? {} : {
           pictureInputs: structuredClone(context.pictureInputs),
         }),
-        resources: {
-          media: structuredClone(context.media),
-          ...(context.assets === undefined ? {} : { assets: structuredClone(context.assets) }),
-        },
+        assets: structuredClone(context.assets ?? {}),
       };
-      const picture = evaluate(`component:${item.id}`, implementation.prepare, [item.component, inputs], () => implementation.prepare({
-        ...inputs,
-        resources: {
-          ...inputs.resources,
-          resolveTextFont(source, weight, style) {
-            try {
-              const parsed = readProjectFontSource(source);
-              if (parsed.kind === "asset") {
-                const bound = context.assets?.[parsed.slot];
-                if (bound === undefined) {
-                  throw new Error(`Font source ${source} requires <asset-input name="${parsed.slot}" />.`);
-                }
-                if (bound.kind !== "font") {
-                  throw new Error(`Asset input "${parsed.slot}" (${bound.reference.path}) is a ${bound.kind} asset, not a font.`);
-                }
-                return resolveTextFont(`./${bound.reference.path}`, weight, style);
-              }
-              return resolveTextFont(source, weight, style);
-            }
-            catch (cause) {
-              throw new Error("NLE Item " + item.id + ": " + (cause instanceof Error ? cause.message : String(cause)), { cause });
-            }
-          },
-          ...(resolvePackageResource === undefined ? {} : {
-            resolvePackageResource: (path: string, mediaType?: string) =>
-              resolvePackageResource(item.component.package, path, mediaType),
-          }),
-        },
+      const picture = evaluate(`component:${item.id}`, implementation.prepare, [item.component, cacheKeyInputs], () => implementation.prepare({
+        id: cacheKeyInputs.id,
+        parameters: cacheKeyInputs.parameters,
+        frame: cacheKeyInputs.frame,
+        ...(cacheKeyInputs.compiledAnimations === undefined ? {} : { compiledAnimations: cacheKeyInputs.compiledAnimations }),
+        ...(cacheKeyInputs.sourceSize === undefined ? {} : { sourceSize: cacheKeyInputs.sourceSize }),
+        ...(cacheKeyInputs.sourceDuration === undefined ? {} : { sourceDuration: cacheKeyInputs.sourceDuration }),
+        ...(cacheKeyInputs.pictureInputs === undefined ? {} : { pictureInputs: cacheKeyInputs.pictureInputs }),
+        resources: buildResources(item.component.package, context.assets),
       }));
       if (Object.keys(picture).some(key => key !== "region" && key !== "visual" && key !== "mediaInputs" && key !== "animatedParams" && key !== "motionBlur")) {
         throw new Error(`NLE Item ${item.id} Component Picture has unknown fields.`);
@@ -448,7 +436,7 @@ export function createNleRenderResolver(
       if (isNleComponentScene(picture.visual)) {
         const resolvedPicture: NleComponentPicture = {
           ...picture,
-          visual: resolveScene(picture.visual, item.component.package, item.id),
+          visual: resolveScene(picture.visual, item.id),
         };
         rendered.set(item.id, resolvedPicture);
         return resolvedPicture;
@@ -463,7 +451,7 @@ export function createNleRenderResolver(
       rendered.set(item.id, picture);
       return picture;
     },
-    resolvePictureOperator(process: NlePictureProcess, context: NleProcessRenderContext, scopeId = "") {
+    resolvePictureOperator(process: NlePictureProcess, context: NleProcessRenderInput, scopeId = "") {
       const implementation = pictureProcess(process.operator, `Process ${process.id}`);
       try {
         assertPictureInputBindings(
@@ -475,7 +463,7 @@ export function createNleRenderResolver(
           process.operator,
           process.parameters,
           context.controlDuration,
-          context.resources,
+          context.assets,
           ...(context.pictureInputs === undefined || Object.keys(context.pictureInputs).length === 0 ? [] : [context.pictureInputs]),
           ...(context.compiledAnimations === undefined ? [] : [context.compiledAnimations]),
           ...(context.animations === undefined ? [] : [context.animations, context.scopeDuration]),
@@ -489,14 +477,7 @@ export function createNleRenderResolver(
               ...(context.animations === undefined ? {} : { animations: structuredClone(context.animations) }),
               ...(context.compiledAnimations === undefined ? {} : { compiledAnimations: structuredClone(context.compiledAnimations) }),
               ...(context.pictureInputs === undefined ? {} : { pictureInputs: structuredClone(context.pictureInputs) }),
-              resources: {
-                media: structuredClone(context.resources?.media ?? {}),
-                ...(context.resources?.assets === undefined ? {} : { assets: structuredClone(context.resources.assets) }),
-                ...(resolvePackageResource === undefined ? {} : {
-                  resolvePackageResource: (path: string, mediaType?: string) =>
-                    resolvePackageResource(process.operator.package, path, mediaType),
-                }),
-              },
+              resources: buildResources(process.operator.package, context.assets),
             },
           );
           if ("spatial" in rendered) {
@@ -549,23 +530,23 @@ export function createNleRenderResolver(
             return rendered;
           }
           if ("passthrough" in rendered && rendered.passthrough === true) return rendered;
-          if ("rgbTransfer" in rendered) return rendered;
+          if ("rgbTransfer" in rendered) return resolveRgbTransfer(rendered);
           throw new Error(`Process ${process.id} must return a GPU picture effect (passthrough, rgbTransfer, spatial, blur, border, shadow, mediaMatte, pathMask, shader, canvas, or temporal).`);
         });
-        return "rgbTransfer" in effect ? resolveRgbTransfer(effect, process.operator.package) : effect;
+        return effect;
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause);
         const subject = `Process ${process.id}`;
         throw new Error(`NLE ${subject} (${process.operator.package}#${process.operator.symbol}): ${message}`, { cause });
       }
     },
-    resolveAudioOperator(process: NleAudioProcess, context: NleProcessRenderContext, scopeId = "") {
+    resolveAudioOperator(process: NleAudioProcess, context: NleProcessRenderInput, scopeId = "") {
       const implementation = audioProcess(process.operator, `Process ${process.id}`);
       const effect = evaluate(`audio:${scopeId}:${process.id}`, implementation.render, [
         process.operator,
         process.parameters,
         context.controlDuration,
-        context.resources,
+        context.assets,
         ...(context.compiledAnimations === undefined ? [] : [context.compiledAnimations]),
         ...(context.animations === undefined ? [] : [context.animations, context.scopeDuration]),
       ], () => implementation.render(
@@ -576,16 +557,7 @@ export function createNleRenderResolver(
           ...(context.scopeDuration === undefined ? {} : { scopeDuration: structuredClone(context.scopeDuration) }),
           ...(context.animations === undefined ? {} : { animations: structuredClone(context.animations) }),
           ...(context.compiledAnimations === undefined ? {} : { compiledAnimations: structuredClone(context.compiledAnimations) }),
-          ...(context.resources === undefined && resolvePackageResource === undefined ? {} : {
-            resources: {
-              media: structuredClone(context.resources?.media ?? {}),
-              ...(context.resources?.assets === undefined ? {} : { assets: structuredClone(context.resources.assets) }),
-              ...(resolvePackageResource === undefined ? {} : {
-                resolvePackageResource: (path: string, mediaType?: string) =>
-                  resolvePackageResource(process.operator.package, path, mediaType),
-              }),
-            },
-          }),
+          resources: buildResources(process.operator.package, context.assets),
         },
       ));
       if (typeof effect.filter !== "string" || effect.filter.trim().length === 0) {
@@ -593,7 +565,7 @@ export function createNleRenderResolver(
       }
       return effect;
     },
-    resolveTransition(value: NlePictureTransition, context: NleTransitionRenderContext) {
+    resolveTransition(value: NlePictureTransition, context: NleTransitionRenderInput) {
       const implementation = transition(value.operator, `Transition ${value.id}`);
       assertPictureInputBindings(
         implementation.pictureInputs,
@@ -606,16 +578,7 @@ export function createNleRenderResolver(
           ...(context.animations === undefined ? {} : { animations: structuredClone(context.animations) }),
           ...(context.compiledAnimations === undefined ? {} : { compiledAnimations: structuredClone(context.compiledAnimations) }),
           ...(context.pictureInputs === undefined ? {} : { pictureInputs: structuredClone(context.pictureInputs) }),
-          ...(context.resources === undefined && resolvePackageResource === undefined ? {} : {
-            resources: {
-              media: structuredClone(context.resources?.media ?? {}),
-              ...(context.resources?.assets === undefined ? {} : { assets: structuredClone(context.resources.assets) }),
-              ...(resolvePackageResource === undefined ? {} : {
-                resolvePackageResource: (path: string, mediaType?: string) =>
-                  resolvePackageResource(value.operator.package, path, mediaType),
-              }),
-            },
-          }),
+          resources: buildResources(value.operator.package, context.assets),
         });
         if ("shader" in effect) {
           assertMediaInputs(effect.mediaInputs, `Transition ${value.id}`);

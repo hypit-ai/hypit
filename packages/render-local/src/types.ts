@@ -71,6 +71,8 @@ export type LocalPictureRenderOptions = {
   readonly smartRender?: boolean;
   /** Whether the executing WebCodecs client supports direct 8-bit HEVC decoding (defaults to client profile platform). */
   readonly allowHevcDirect?: boolean;
+  /** Optional pinned render client ID matching the GPU gate reservation acquired for this export/render. */
+  readonly targetClientId?: string;
   readonly videoEncoder?: PictureVideoEncoder;
   readonly format?: PictureVideoFormat;
   /** Optional loop count for animated image formats ("gif" | "webp"). Defaults to 0 (infinite). */

@@ -5,7 +5,6 @@ import { bindingValues, decodeCanvas, encodeCanvas, rewriteCanvasAssetPaths, typ
 import { canvasOwnerProvider } from "@hypit/canvas/node";
 import type { ProjectAssetReference } from "@hypit/media/asset";
 import {
-  enumerateNleParameterAssetPaths,
   indexNleProject,
   readNleProject,
   rewriteNleAssetPaths,
@@ -76,14 +75,11 @@ export async function assertProjectMediaUnused(
                   ? user.stack.id
                   : user.kind === "picture-space"
                     ? user.space.id
-                    : user.transition.id;
+                    : user.kind === "parameter-record"
+                      ? `parameter-record:${user.record.id}`
+                      : user.transition.id;
           uses.add(`${path} · ${label}`);
         }
-      }
-    }
-    for (const entry of enumerateNleParameterAssetPaths(document)) {
-      if (await matches(resolve(root, entry.path))) {
-        uses.add(`${path} · ${entry.label}`);
       }
     }
   };

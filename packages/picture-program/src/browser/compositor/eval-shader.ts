@@ -85,6 +85,7 @@ export type ShaderEvalContext = {
   readonly rootDensity: number;
   readonly rootDensityKey: number;
   readonly compInstanceSeq: number;
+  readonly feedbackSubtreeFingerprint: (nodeId: string) => string;
   readonly requestedDepthNodes: Map<string, CompositorSurface | null>;
   readonly isNodeActive: (nodeId: string, df: number) => boolean;
   readonly activeDiscreteFrame: (inst: SampleInstant) => number;
@@ -145,6 +146,7 @@ export async function evalShaderNode(
     rootDensity,
     rootDensityKey,
     compInstanceSeq,
+    feedbackSubtreeFingerprint,
     requestedDepthNodes,
     isNodeActive,
     activeDiscreteFrame,
@@ -460,7 +462,8 @@ export async function evalShaderNode(
             if (depthSurf === null) {
               const dKey = registeredDepthKeys.get(space3dId) ?? depthNodeKey(space3dId, stepInst, evalDensity);
               let rawDepth = requestedDepthNodes.get(dKey) ?? null;
-              if (registeredDepthKeys.delete(space3dId)) {
+              let ownsRawDepth = registeredDepthKeys.delete(space3dId);
+              if (ownsRawDepth) {
                 requestedDepthNodes.delete(dKey);
               }
               if (rawDepth === null) {
@@ -475,6 +478,7 @@ export async function evalShaderNode(
                     ev: s3dEv,
                     qFull: s3dFull,
                     nodeFmt: surfaceFormatFor(space3dId),
+                    isLinear: nodeIsLinear(space3dId),
                     density: evalDensity,
                     instant: stepInst,
                     bspCache: space3dBspCache,
@@ -483,6 +487,7 @@ export async function evalShaderNode(
                     onDepthSurface: d => { rawDepth = d; },
                   });
                   gpu.releaseSurface(discardedColor);
+                  if (rawDepth !== null) ownsRawDepth = true;
                 }
               }
               if (rawDepth === null) {
@@ -498,13 +503,14 @@ export async function evalShaderNode(
                     aligned.contentToken = `${rawDepth.contentToken}|align:${qWork.width}x${qWork.height}`;
                   } catch (err) {
                     gpu.releaseSurface(aligned);
-                    gpu.releaseSurface(rawDepth);
+                    if (ownsRawDepth) gpu.releaseSurface(rawDepth);
                     throw err;
                   }
-                  gpu.releaseSurface(rawDepth);
+                  if (ownsRawDepth) gpu.releaseSurface(rawDepth);
                   rawDepth = aligned;
+                  ownsRawDepth = true;
                 }
-                ownedBuffers.add(rawDepth);
+                if (ownsRawDepth) ownedBuffers.add(rawDepth);
                 depthSurf = rawDepth;
               }
               resolvedDepthBySpaceId.set(space3dId, depthSurf);
@@ -881,7 +887,8 @@ export async function evalShaderNode(
   const clipOriginPf = resolveSpanOriginProgFrame(state.document.spans[nodeId], targetPf);
   const prerollFrames = shaderFeedbackPrerollFrames(feedbackSpec, state.frameRate);
   const fbOverrideSig = getSubtreeOverrideSig(nodeId);
-  const historyKey = `${compInstanceSeq}|${qWork.width}x${qWork.height}|${qWork.region.x.toFixed(2)},${qWork.region.y.toFixed(2)},${qWork.region.width.toFixed(2)},${qWork.region.height.toFixed(2)}|${rootDensityKey}|${fbOverrideSig}`;
+  const subtreeFp = feedbackSubtreeFingerprint(nodeId);
+  const historyKey = `${subtreeFp}|${qWork.width}x${qWork.height}|${qWork.region.x.toFixed(2)},${qWork.region.y.toFixed(2)},${qWork.region.width.toFixed(2)},${qWork.region.height.toFixed(2)}|${rootDensityKey}|${fbOverrideSig}`;
   const passById = new Map(node.passes.map(p => [p.id, p] as const));
   const bufferSpecs: FeedbackBufferSpec[] = Object.entries(feedbackSpec.buffers).map(([bufName, bufSpec]) => {
     const srcPass = passById.get(bufSpec.source);

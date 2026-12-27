@@ -598,6 +598,7 @@ async function executeDeliveryPlan(input: {
             seg.coversFullSource
             && seg.startAtOrigin
             && seg.streamIndex === 0
+            && seg.singleVideoStreamOnly === true
             && seg.timeBaseKey === firstTimeBase,
           );
         const partPaths = canDirectConcatAll
@@ -841,7 +842,7 @@ async function executeDeliveryPlan(input: {
     if (sink.kind === "encoded-h264") {
       // Enforce strict codec, hardware tier, latency mode, and colorimetry homogeneity before lossless MP4 splice.
       const requiredCodec = plan.expectedCodec ?? firstOut.detail.codec;
-      const requiredHardware = firstOut.detail.hardwareEncoder;
+      const requiredHardware = plan.expectedHardwareEncoder ?? firstOut.detail.hardwareEncoder;
       const requiredLatencyMode = firstOut.detail.latencyMode;
       const requiredColor = plan.expectedColorimetry !== undefined
         ? colorimetryKey(plan.expectedColorimetry)
@@ -1180,6 +1181,8 @@ export async function renderPictureVisualLocally(input: {
     ...(baseOptions.ffprobePath === undefined ? {} : { ffprobePath: baseOptions.ffprobePath }),
     signal,
   });
+  const releasePlannedPins = plan.releasePins;
+  try {
 
   // Zero-GPU shortcut (100% passthrough or 100% cached-segment): skip Chromium entirely.
   if (plan.gpuFrames === 0 && (plan.passthroughFrames > 0 || plan.cachedFrames > 0)) {
@@ -1343,6 +1346,9 @@ export async function renderPictureVisualLocally(input: {
     });
     if (retry.status === "ok") return retry.rendered;
     throw error;
+  }
+  } finally {
+    releasePlannedPins?.();
   }
 }
 

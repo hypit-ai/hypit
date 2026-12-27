@@ -18,6 +18,7 @@ import {
   type NleComponentItem,
   type NleComposition,
   type NleIsolatedPictureStack,
+  type NleParameterRecord,
   type NlePictureCameraItem,
   type NlePictureCameraTrack,
   type NlePictureItem,
@@ -78,7 +79,8 @@ export type NleAssetUser =
   | { readonly kind: "picture-space"; readonly composition: NleComposition; readonly space: NlePictureSpace }
   | { readonly kind: "audio-track"; readonly composition: NleComposition; readonly track: NleAudioTrack; readonly process: NleAudioTrackProcess }
   | { readonly kind: "audio-bus"; readonly composition: NleComposition; readonly bus: NleAudioBus; readonly process: NleAudioBusProcess }
-  | { readonly kind: "transition"; readonly composition: NleComposition; readonly transition: NlePictureTransition };
+  | { readonly kind: "transition"; readonly composition: NleComposition; readonly transition: NlePictureTransition }
+  | { readonly kind: "parameter-record"; readonly record: NleParameterRecord };
 
 export type NleCompositionUser =
   | ({ readonly kind: "item" } & NleIndexedItem)
@@ -341,6 +343,10 @@ export function indexNleProject(project: NleProject): NleProjectIndex {
   const compositionUsers = new Map<string, NleCompositionUser[]>();
   const transitions = new Map<string, string[]>();
   const crossfades = new Map<string, string[]>();
+  for (const record of project.parameterRecords ?? []) {
+    const user: NleAssetUser = { kind: "parameter-record", record };
+    for (const asset of Object.values(record.assets ?? {})) append(assets, asset.path, user);
+  }
   for (const composition of project.compositions) {
     indexCompositionInto(
       composition, items, rigItems, cameraItems, assets, components, signalUsers, rigUsers,

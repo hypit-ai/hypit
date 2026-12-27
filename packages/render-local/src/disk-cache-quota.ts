@@ -1,5 +1,5 @@
 import { readdir, readFile, rm, stat, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 export type DiskCacheKind =
   | "render-segments"
@@ -21,10 +21,19 @@ const SOURCE_PREVIEW_KEY_PATTERN = /^[0-9a-f]{64}$/u;
 const DEFAULT_SWEEP_DEBOUNCE_MS = 1_500;
 const MIN_QUOTA_BYTES = 64 * 1024 * 1024;
 
+export type DiskCacheEvictionEvent = {
+  readonly kind: DiskCacheKind;
+  readonly paths: readonly string[];
+  readonly scope?: string;
+  readonly signature?: string;
+};
+
 type EvictableEntry = {
   readonly paths: readonly string[];
   readonly bytes: number;
   readonly lastUsedMs: number;
+  readonly scope?: string;
+  readonly signature?: string;
 };
 
 type CacheRootSpec = {
@@ -52,7 +61,7 @@ async function scanSegmentEntries(root: string): Promise<EvictableEntry[]> {
   const scopes = await readdir(root, { withFileTypes: true }).catch(() => []);
   const entries: EvictableEntry[] = [];
 
-  const scanDir = async (dirPath: string): Promise<void> => {
+  const scanDir = async (dirPath: string, fallbackScope: string): Promise<void> => {
     const files = await readdir(dirPath).catch(() => []);
     for (const file of files) {
       if (!file.endsWith(".json") || file.startsWith(".")) continue;
@@ -62,7 +71,7 @@ async function scanSegmentEntries(root: string): Promise<EvictableEntry[]> {
           readFile(metaPath, "utf8"),
           stat(metaPath),
         ]);
-        const meta = JSON.parse(raw) as { fileName?: string; bytes?: number; updatedAt?: number };
+        const meta = JSON.parse(raw) as { scope?: string; signature?: string; fileName?: string; bytes?: number; updatedAt?: number };
         if (typeof meta.fileName !== "string" || meta.fileName.length === 0) {
           await unlink(metaPath).catch(() => undefined);
           continue;
@@ -75,7 +84,13 @@ async function scanSegmentEntries(root: string): Promise<EvictableEntry[]> {
         }
         const bytes = mediaInfo.size + metaInfo.size;
         const lastUsedMs = Math.max(meta.updatedAt ?? 0, metaInfo.mtimeMs, mediaInfo.mtimeMs);
-        entries.push({ paths: [metaPath, mediaPath], bytes, lastUsedMs });
+        entries.push({
+          paths: [metaPath, mediaPath],
+          bytes,
+          lastUsedMs,
+          scope: typeof meta.scope === "string" && meta.scope.length > 0 ? meta.scope : fallbackScope,
+          ...(typeof meta.signature === "string" && meta.signature.length > 0 ? { signature: meta.signature } : {}),
+        });
       } catch {
         await unlink(metaPath).catch(() => undefined);
       }
@@ -84,7 +99,7 @@ async function scanSegmentEntries(root: string): Promise<EvictableEntry[]> {
 
   for (const dir of scopes) {
     if (!dir.isDirectory()) continue;
-    await scanDir(join(root, dir.name));
+    await scanDir(join(root, dir.name), dir.name);
   }
   return entries;
 }
@@ -185,6 +200,9 @@ export class LocalDiskCacheQuotaManager {
   readonly #specs = new Map<DiskCacheKind, CacheRootSpec>();
   readonly #inFlight = new Map<DiskCacheKind, Promise<void>>();
   readonly #timers = new Map<DiskCacheKind, ReturnType<typeof setTimeout>>();
+  readonly #pinnedPaths = new Map<string, number>();
+  readonly #evictListeners = new Set<(event: DiskCacheEvictionEvent) => void>();
+  readonly #deferredSweepKinds = new Set<DiskCacheKind>();
   readonly #debounceMs: number;
   #closed = false;
 
@@ -240,6 +258,40 @@ export class LocalDiskCacheQuotaManager {
     }
   }
 
+  /**
+   * Reference-counted pin protecting active cache file paths from LRU eviction during in-flight
+   * exports, splices, or browser downloads. Returns an idempotent unpin function.
+   */
+  pinPaths(paths: readonly string[]): () => void {
+    const normalized = paths.filter(p => p.length > 0).map(p => resolve(p));
+    for (const p of normalized) {
+      this.#pinnedPaths.set(p, (this.#pinnedPaths.get(p) ?? 0) + 1);
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      for (const p of normalized) {
+        const next = (this.#pinnedPaths.get(p) ?? 0) - 1;
+        if (next <= 0) this.#pinnedPaths.delete(p);
+        else this.#pinnedPaths.set(p, next);
+      }
+      if (!this.#closed && this.#deferredSweepKinds.size > 0) {
+        const kinds = [...this.#deferredSweepKinds];
+        this.#deferredSweepKinds.clear();
+        for (const kind of kinds) this.notifyWrite(kind);
+      }
+    };
+  }
+
+  /** Subscribe to authoritative disk eviction notifications so RAM indices and UI projections stay coherent. */
+  onEvict(listener: (event: DiskCacheEvictionEvent) => void): () => void {
+    this.#evictListeners.add(listener);
+    return () => {
+      this.#evictListeners.delete(listener);
+    };
+  }
+
   /** Schedule a coalesced LRU quota sweep for the specified cache class. */
   notifyWrite(kind: DiskCacheKind): void {
     if (this.#closed || !this.#specs.has(kind)) return;
@@ -290,12 +342,29 @@ export class LocalDiskCacheQuotaManager {
 
         const target = Math.floor(spec.maxBytes * spec.targetRatio);
         entries.sort((a, b) => a.lastUsedMs - b.lastUsedMs);
+        let skippedPinned = false;
         for (const entry of entries) {
           if (total <= target) break;
+          if (entry.paths.some(filePath => (this.#pinnedPaths.get(resolve(filePath)) ?? 0) > 0)) {
+            skippedPinned = true;
+            continue;
+          }
           for (const filePath of entry.paths) {
             await rm(filePath, { recursive: true, force: true }).catch(() => undefined);
           }
           total -= entry.bytes;
+          const event: DiskCacheEvictionEvent = {
+            kind,
+            paths: entry.paths,
+            ...(entry.scope === undefined ? {} : { scope: entry.scope }),
+            ...(entry.signature === undefined ? {} : { signature: entry.signature }),
+          };
+          for (const listener of this.#evictListeners) {
+            try { listener(event); } catch { /* Ignore subscriber failures. */ }
+          }
+        }
+        if (skippedPinned && total > spec.maxBytes) {
+          this.#deferredSweepKinds.add(kind);
         }
       } finally {
         this.#inFlight.delete(kind);
@@ -310,5 +379,8 @@ export class LocalDiskCacheQuotaManager {
     this.#closed = true;
     for (const timer of this.#timers.values()) clearTimeout(timer);
     this.#timers.clear();
+    this.#pinnedPaths.clear();
+    this.#evictListeners.clear();
+    this.#deferredSweepKinds.clear();
   }
 }

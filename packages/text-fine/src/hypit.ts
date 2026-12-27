@@ -1,5 +1,5 @@
 import type { NleCanvas, PackageSymbol } from "@hypit/nle";
-import { type NleRenderContribution, type NleTextTypography } from "@hypit/nle/delivery";
+import { collectFontSlotPaths, type NleRenderContribution, type NleTextTypography } from "@hypit/nle/delivery";
 import {
   createNleAuthoringContribution,
   createNleInspectorPresentationContribution,
@@ -31,7 +31,8 @@ export type * from "./types.js";
 
 const packageName = "@hypit/text-fine";
 const component = { package: packageName, symbol: "fine" } satisfies PackageSymbol;
-const textStyleGroup = { id: "style", keys: ["typography", "paints", "decoration", "backdrop"] } as const;
+const textStyleGroup = { id: "style" } as const;
+const textStyleFontSlots = [{ slot: "style.font", kinds: ["font"] }] as const;
 
 const typographyFields = {
   fontSizePx: { key: "text.fontSize", fallback: "Font size", control: "number", minimum: 1 },
@@ -57,10 +58,18 @@ const justifyDef = { value: "justify", key: "text.align.justify", fallback: "Jus
 function inspector({ item }: NleComponentAuthoringContext, text: NleInspectorText): NleInspectorFormDraft {
   const parameters = item.parameters;
   assertTextFineParameters(parameters);
-  const { typography, placement } = parameters;
+  const { style, placement } = parameters;
+  const { typography } = style;
   const fields: NleInspectorFieldDraft[] = [{
-    id: "fonts", label: text("text.fonts", "Font"), control: "font-stack", value: typography.fonts ?? [],
-    fontOperation: value => ({ kind: "fonts.set", value }),
+    id: "fonts",
+    label: text("text.fonts", "Font"),
+    control: "font-stack",
+    fontAssetSlot: "style.font",
+    value: {
+      assets: collectFontSlotPaths(item.assets, "style.font"),
+      families: typography.fonts ?? [],
+    },
+    fontOperation: families => ({ kind: "fonts.set", value: families }),
   }];
   const addMetric = (field: keyof typeof typographyFields, target = fields) => {
     const value = typography[field] ?? (field === "letterSpacingPx" || field === "wordSpacingPx" ? 0 : undefined);
@@ -72,7 +81,7 @@ function inspector({ item }: NleComponentAuthoringContext, text: NleInspectorTex
   };
   addMetric("fontSizePx");
   addMetric("fontWeight");
-  const decorationLines = parameters.decoration?.line.split(" ") ?? [];
+  const decorationLines = style.decoration?.line.split(" ") ?? [];
   fields.push(
     { id: "bold", label: text("text.bold", "Bold"), control: "boolean", value: (typography.fontWeight ?? 400) >= 700,
       operation: value => ({ kind: "typography.set", field: "fontWeight", value: value === true ? 700 : 400 }) },
@@ -101,8 +110,8 @@ function inspector({ item }: NleComponentAuthoringContext, text: NleInspectorTex
   addMetric("letterSpacingPx", spacing);
   addMetric("wordSpacingPx", spacing);
   addMetric("lineHeight", spacing);
-  const paint = textPaintControls(parameters.paints, text);
-  const backdrop = textBackdropControls(text, parameters.backdrop);
+  const paint = textPaintControls(style.paints, text);
+  const backdrop = textBackdropControls(text, style.backdrop);
   return {
     fields: [{
       id: "body", label: text("text.body", "Body"), control: "multiline", value: plainText(parameters.children),
@@ -171,28 +180,31 @@ function editParameters(operation: unknown, { item }: NleComponentAuthoringConte
       break;
     }
     case "typography.set":
-      next = { ...parameters, typography: editTypography(parameters.typography, String(edit.field), edit.value) };
+      next = { ...parameters, style: { ...parameters.style, typography: editTypography(parameters.style.typography, String(edit.field), edit.value) } };
       break;
     case "italic.set": {
       if (typeof edit.value !== "boolean") throw new Error(`Fine Text ${item.id} italic edit is invalid.`);
-      next = { ...parameters, typography: { ...parameters.typography, fontStyle: edit.value ? "italic" : "normal" } };
+      next = { ...parameters, style: { ...parameters.style, typography: { ...parameters.style.typography, fontStyle: edit.value ? "italic" : "normal" } } };
       break;
     }
     case "fonts.set": {
       const { value } = edit;
       if (!Array.isArray(value)) throw new Error(`Fine Text ${item.id} requires an ordered font list.`);
-      const { fonts: _fonts, ...typography } = parameters.typography;
-      next = { ...parameters, typography: value.length === 0 ? typography : { ...typography, fonts: [...value] } };
+      const { fonts: _fonts, ...typography } = parameters.style.typography;
+      next = { ...parameters, style: { ...parameters.style, typography: value.length === 0 ? typography : { ...typography, fonts: [...value] } } };
       break;
     }
     case "paint.set":
-      next = { ...parameters, paints: editTextPaint(parameters.paints, edit.layer, edit.field, edit.value) };
+      next = { ...parameters, style: { ...parameters.style, paints: editTextPaint(parameters.style.paints, edit.layer, edit.field, edit.value) } };
       break;
-    case "backdrop.set":
-      next = { ...parameters, backdrop: editTextBackdrop(parameters.backdrop, edit.field, edit.value) };
+    case "backdrop.set": {
+      const nextBackdrop = editTextBackdrop(parameters.style.backdrop, edit.field, edit.value);
+      const { backdrop: _prev, ...restStyle } = parameters.style;
+      next = { ...parameters, style: nextBackdrop === undefined ? restStyle : { ...restStyle, backdrop: nextBackdrop } };
       break;
+    }
     case "decoration.set": {
-      const { decoration, ...rest } = parameters;
+      const { decoration, ...restStyle } = parameters.style;
       const { line, value } = edit;
       if (typeof value !== "boolean" || (line !== "underline" && line !== "line-through")) {
         throw new Error(`Fine Text ${item.id} decoration edit is invalid.`);
@@ -205,11 +217,17 @@ function editParameters(operation: unknown, { item }: NleComponentAuthoringConte
         return parts.length === lines.size && parts.every(part => lines.has(part));
       });
       const { offsetPx, ...paint } = decoration ?? {
-        color: textFillColor(parameters.paints), thicknessPx: Math.max(1, (parameters.typography.fontSizePx ?? 16) * 0.05),
+        color: textFillColor(parameters.style.paints), thicknessPx: Math.max(1, (parameters.style.typography.fontSizePx ?? 16) * 0.05),
       };
-      next = combined === undefined ? rest : { ...rest, decoration: {
-        ...paint, line: combined, ...(lines.has("underline") && offsetPx !== undefined ? { offsetPx } : {}),
-      } };
+      next = {
+        ...parameters,
+        style: combined === undefined ? restStyle : {
+          ...restStyle,
+          decoration: {
+            ...paint, line: combined, ...(lines.has("underline") && offsetPx !== undefined ? { offsetPx } : {}),
+          },
+        },
+      };
       break;
     }
     default:
@@ -220,8 +238,8 @@ function editParameters(operation: unknown, { item }: NleComponentAuthoringConte
 }
 
 const authoring = createNleAuthoringContribution({ package: packageName, components: [
-  { component, editParameters },
-  { component: captionComponent, editParameters: editCaptionParameters },
+  { component, declaredAssetSlots: textStyleFontSlots, editParameters },
+  { component: captionComponent, declaredAssetSlots: textStyleFontSlots, editParameters: editCaptionParameters },
 ] });
 const definition = { kind: nleComponentDefinitionKind, package: packageName, components: [
   {
@@ -258,9 +276,11 @@ const render = {
 } satisfies NleRenderContribution;
 
 const starter: TextFineParameters = {
-  typography: { fonts: ["system-ui", "sans-serif"], fontSizePx: 64, fontWeight: 700, lineHeight: 1.15,
-    letterSpacingPx: 0, wordSpacingPx: 0 },
-  paints: [{ kind: "fill", paint: { kind: "solid", color: "#ffffff" } }],
+  style: {
+    typography: { fonts: ["system-ui", "sans-serif"], fontSizePx: 64, fontWeight: 700, lineHeight: 1.15,
+      letterSpacingPx: 0, wordSpacingPx: 0 },
+    paints: [{ kind: "fill", paint: { kind: "solid", color: "#ffffff" } }],
+  },
   children: [{ kind: "text", id: "text", text: "Title" }],
   placement: { kind: "paragraph", align: "center" },
 };

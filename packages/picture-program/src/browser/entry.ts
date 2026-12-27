@@ -899,12 +899,8 @@ function createPictureRuntime(input: {
     const resolvedParts = new Map<string, { readonly part: DecodedPart; refs: number }>();
 
     const cleanupParts = (): void => {
-      const seenReleases = new Set<() => void>();
       for (const rec of resolvedParts.values()) {
-        if (!seenReleases.has(rec.part.release)) {
-          seenReleases.add(rec.part.release);
-          try { rec.part.release(); } catch {}
-        }
+        try { rec.part.release(); } catch {}
       }
       resolvedParts.clear();
     };
@@ -1224,15 +1220,18 @@ function createPictureRuntime(input: {
                 }
               }
             } else {
-              // Share one raw VideoFrame across any unbaked color-space slots via ref-counted release.
+              // Share one raw VideoFrame across any unbaked color-space slots via per-slot idempotent ref-counted release.
               let rawRefs = unbakedLinear.length;
-              const releaseRaw = (): void => {
-                rawRefs -= 1;
-                if (rawRefs <= 0) acquired.release();
-              };
               for (const linear of unbakedLinear) {
+                let slotReleased = false;
+                const releaseSlot = (): void => {
+                  if (slotReleased) return;
+                  slotReleased = true;
+                  rawRefs -= 1;
+                  if (rawRefs <= 0) acquired.release();
+                };
                 resolvedParts.set(partKey(decodeIndex, linear), {
-                  part: { source: acquired.frame, gpuCacheKey: null, decodeIndex, release: releaseRaw },
+                  part: { source: acquired.frame, gpuCacheKey: null, decodeIndex, release: releaseSlot },
                   refs: 0,
                 });
               }
@@ -2086,6 +2085,8 @@ function createPictureRuntime(input: {
         state = prevState;
         baseUrl = prevBaseUrl;
         installedRevision = prevRevision;
+        disposeCanvasLeaves();
+        videoPool.resetDecoders();
         entries = state.document.entries;
         setups = state.document.setups;
         timeMaps = state.document.timeMaps;
@@ -2099,6 +2100,7 @@ function createPictureRuntime(input: {
         entriesById = new Map(entries.map(entry => [entry.id, entry]));
         renderEntries = entries.map(entry => ({ entry, spans: spansById(entry.id) }));
         renderAt = indexFrameWork(renderEntries);
+        gpuDevice.getCurrentCompositor()?.invalidateAllLeaves();
         gpuDevice.getCurrentCompositor()?.clearTables();
         gpuDevice.getCurrentCompositor()?.pruneLive(
           new Set(Object.keys(state.document.compositor.nodes)),
@@ -2437,6 +2439,7 @@ function createPictureRuntime(input: {
     clearCapturePrefetch();
     videoPool.resetDecoders();
     disposeCanvasLeaves();
+    gpuDevice.getCurrentCompositor()?.invalidateAllLeaves();
     gpuDevice.getCurrentCompositor()?.clearSurfacePool?.(true);
   }
 
@@ -2534,6 +2537,14 @@ function createPictureRuntime(input: {
       runSerializedPresent(signal, () => exportStills(request, signal)),
     isSafeToHibernate,
     hibernateIdleResources: () => {
+      if (!backgroundPaused) return;
+      if (backgroundPauseWaiters.size > 0) {
+        // Export loop is cleanly parked at a frame boundary inside `waitIfBackgroundPaused`
+        // (while holding `presentSerial`): run synchronous hibernation immediately instead of
+        // deadlocking behind `presentSerial`.
+        hibernateIdleResources();
+        return;
+      }
       void runSerializedOp(() => {
         if (backgroundPaused && isSafeToHibernate()) {
           hibernateIdleResources();

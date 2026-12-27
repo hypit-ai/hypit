@@ -54,7 +54,12 @@ import {
 export type NleCommand =
   | { readonly kind: "project.update"; readonly name?: string; readonly rootComposition?: string; readonly editRate?: TemporalRate }
   | { readonly kind: "parameter-record.add"; readonly record: NleParameterRecord }
-  | { readonly kind: "parameter-record.update"; readonly id: string; readonly parameters: NleParameterRecord["parameters"] }
+  | {
+      readonly kind: "parameter-record.update";
+      readonly id: string;
+      readonly parameters?: NleParameterRecord["parameters"];
+      readonly assets?: Readonly<Record<string, import("./types.js").NleAssetReference>> | null;
+    }
   | { readonly kind: "parameter-record.rename"; readonly id: string; readonly name: string }
   | { readonly kind: "parameter-record.remove"; readonly id: string }
   | { readonly kind: "composition.add"; readonly composition: NleComposition; readonly before?: string }
@@ -811,7 +816,21 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
           if (records.length === 0) delete next.parameterRecords;
           break;
         }
-        records[index] = { ...record, parameters: structuredClone(command.parameters) };
+        const nextParameters = command.parameters === undefined
+          ? record.parameters
+          : structuredClone(command.parameters);
+        let nextAssets = record.assets;
+        if (command.assets !== undefined) {
+          nextAssets = command.assets === null || Object.keys(command.assets).length === 0
+            ? undefined
+            : structuredClone(command.assets);
+        }
+        const { assets: _prevAssets, ...recordBase } = record;
+        records[index] = {
+          ...recordBase,
+          parameters: nextParameters,
+          ...(nextAssets === undefined ? {} : { assets: nextAssets }),
+        };
         break;
       }
       case "composition.add":

@@ -222,8 +222,12 @@ export type NleSpatialEditKind = NleSpatialEdit["kind"];
 export type NleInspectorDomain = "where" | "when" | "how";
 export type NleInspectorAssetKind = "image" | "video" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data";
 export type NleInspectorControl = "readout" | "text" | "multiline" | "number" | "boolean" | "select" | "color" | "font-stack" | "managed-parameter" | "asset-input" | "picture-input" | "exact-time" | "exact-time-range";
+export type NleInspectorFontValue = {
+  readonly assets: readonly string[];
+  readonly families: readonly string[];
+};
 export type NleInspectorTimeRange = { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue };
-export type NleInspectorValue = string | number | boolean | readonly string[] | ExactTemporalValue | NleInspectorTimeRange | null;
+export type NleInspectorValue = string | number | boolean | NleInspectorFontValue | ExactTemporalValue | NleInspectorTimeRange | null;
 export type NleInspectorEditValue =
   | NleInspectorValue
   | NleInspectorTextEdit
@@ -504,6 +508,8 @@ export type NleInspectorField = {
   readonly assetSlot?: string;
   /** Asset kinds accepted by an `asset-input` control (resolved from ProjectAssetService). */
   readonly assetKinds?: readonly NleInspectorAssetKind[];
+  /** Base `<asset-input>` slot for a `font-stack` control (`slot`, `slot.1`, ...). */
+  readonly fontAssetSlot?: string;
   /** A declared `p.picture()` port on the Component, Picture Process, Adjust Process, or Transition; edited directly on `pictureInputs[port]`. */
   readonly picturePort?: string;
   /** Resolved Picture input state and acyclic candidate bindings for a `picture-input` control. */
@@ -517,7 +523,7 @@ export type NleInspectorFieldDraft = Omit<NleInspectorField, "editable" | "param
   readonly parameterGroup?: NleParameterGroup;
   /** Process-local semantic operation projector. It is stripped from the Scene. */
   readonly operation?: (value: string | number | boolean) => unknown;
-  readonly fontOperation?: (sources: readonly string[]) => unknown;
+  readonly fontOperation?: (families: readonly string[]) => unknown;
   readonly textOperation?: (edit: NleInspectorTextEdit) => unknown;
   readonly timeOperation?: (value: ExactTemporalValue) => unknown;
   readonly timeRangeOperation?: (value: NleInspectorTimeRange | null) => unknown;

@@ -262,6 +262,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): Optimize
         if (
           !retained
           && raw.semantics === "shutter"
+          && (raw.anchor === undefined || raw.anchor === "centered")
           && spansCover(spans[id], spans[nextInput])
           && isShutterSubframeInvariant(nextInput, shutterReachFactor)
         ) {
@@ -332,6 +333,10 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): Optimize
         if (node === undefined || node.kind !== "shader") continue;
         const wrappedInputs: Record<string, string> = {};
         for (const [inputKey, childId] of Object.entries(node.inputs)) {
+          if (node.inputEncodings?.[inputKey] === "data" || preLinearSpaces[childId] === "linear-srgb") {
+            wrappedInputs[inputKey] = childId;
+            continue;
+          }
           const inCscId = `${id}__cs_in_${inputKey}`;
           const childNode = liveNodes[childId];
           wrappedNodes[inCscId] = {
@@ -454,18 +459,21 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): Optimize
         && inner.builtinEvaluator === undefined
         && spansCover(workingSpans[innerId], workingSpans[id])
       ) {
+        const expectedInnerOut = node.direction === "srgb-to-linear" ? "srgb" : "linear-srgb";
+        const actualInnerOut = inner.outputSpace ?? preFuseSpaces[innerId] ?? "srgb";
         const transfer = input.transfers[inner.transfer];
         const detail = transfer?.detail;
         const lutAmount = transfer?.lut?.amount ?? 0;
         if (
-          (detail?.sharpen ?? 0) === 0
+          actualInnerOut === expectedInnerOut
+          && (detail?.sharpen ?? 0) === 0
           && (detail?.clarity ?? 0) === 0
           && (detail?.vignette ?? 0) === 0
           && (detail?.grain ?? 0) === 0
           && lutAmount === 0
         ) {
           const outSpace = node.direction === "srgb-to-linear" ? "linear-srgb" : "srgb";
-          const inSpace = inner.inputSpace ?? (node.direction === "srgb-to-linear" ? "srgb" : "linear-srgb");
+          const inSpace = inner.inputSpace ?? expectedInnerOut;
           fusedNodes[id] = {
             ...inner,
             inputSpace: inSpace,

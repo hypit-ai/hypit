@@ -105,9 +105,6 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
   const executionConcurrency = isValidExecutionConcurrency(raw?.executionConcurrency)
     ? raw.executionConcurrency
     : defaults.executionConcurrency;
-  const registryUrl = typeof raw?.registryUrl === "string" && raw.registryUrl.trim().length > 0
-    ? raw.registryUrl.trim()
-    : undefined;
   const pinnedPacks = Array.isArray(raw?.pinnedPacks)
     ? [...new Set(raw.pinnedPacks.filter((entry): entry is string => typeof entry === "string" && isValidPackId(entry.trim())).map(s => s.trim()))]
     : undefined;
@@ -121,7 +118,6 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
     previewQuality,
     previewTransport,
     executionConcurrency,
-    ...(registryUrl === undefined ? {} : { registryUrl }),
     ...(pinnedPacks !== undefined && pinnedPacks.length > 0 ? { pinnedPacks } : {}),
     ...(Object.keys(defaultModels).length > 0 ? { defaultModels } : {}),
   };

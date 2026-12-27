@@ -15,4 +15,5 @@ export * from "./remote-backend.js";
 export * from "./ports.js";
 export * from "./runtime.js";
 export * from "./webcodecs-chunk.js";
+export * from "./single-flight.js";
 export { ensureTierAVideoMp4, maybeRemuxVideoSourceToMp4, remuxVideoResourceToMp4 } from "./source-frames.js";

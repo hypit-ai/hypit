@@ -96,6 +96,7 @@ import {
   pictureAdjustRun,
   pictureProcessContext,
   pictureProcessNode,
+  withDeclaredShaderInputEncodings,
 } from "./lower-processes.js";
 import {
   lowerComponentPictureSource,
@@ -198,7 +199,7 @@ function createTransitionChainBuilder(input: {
       duration: value.duration,
     });
     const resolved = resolveNleTransition(project, value);
-    const resources = resolveAssetResources(resolved.assets, host);
+    const assets = resolveAssetResources(resolved.assets, host);
     const declaredPorts = host.pictureInputPorts("transition", resolved.operator, `Transition ${resolved.id}`);
     const pictureInputInfo = describePictureInputs(project, resolved.pictureInputs, declaredPorts, host, composition.picture.canvas);
     const compiledAnimations = compileAnimationMap(resolved.animations, transitionDomain.duration, animContext);
@@ -207,7 +208,7 @@ function createTransitionChainBuilder(input: {
       ...(resolved.animations === undefined ? {} : { animations: resolved.animations }),
       ...(compiledAnimations === undefined ? {} : { compiledAnimations }),
       ...(pictureInputInfo === undefined ? {} : { pictureInputs: pictureInputInfo }),
-      ...(resources === undefined ? {} : { resources }),
+      ...(assets === undefined ? {} : { assets }),
     });
     const applied = `${value.id}:apply`;
     const restricted = `${value.id}:range`;
@@ -258,7 +259,7 @@ function createTransitionChainBuilder(input: {
           controlMappings,
         }
       : "shader" in effect
-        ? { kind: "shader", shader: effect.shader, inputs: allInputs, controlMappings }
+        ? { kind: "shader", shader: withDeclaredShaderInputEncodings(effect.shader, declaredPorts), inputs: allInputs, controlMappings }
         : {
             kind: "canvas",
             visual: effect.canvas,

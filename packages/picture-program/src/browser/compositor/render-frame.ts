@@ -1,6 +1,6 @@
 import { srgbToLinearRgba } from "@hypit/media";
 import { rational } from "@hypit/temporal/algebra";
-import type { WorkingColorSpace } from "../../compositor-graph.js";
+import { hashLutTable, type WorkingColorSpace } from "../../compositor-graph.js";
 import {
   compositorChildIds,
   isDirectSurfaceProducer,
@@ -116,6 +116,12 @@ type DagCacheEntry = {
 export type FrameRenderer = {
   segmentAt(frame: number): PictureSegment | null;
   staticSignatureAt(frame: number): string | null;
+  syncInstalledProgram(): void;
+  getFeedbackHistoryKey(
+    nodeId: string,
+    overrideSig: string,
+    outputDensity?: number,
+  ): string | undefined;
   clearCaches(destroy?: boolean): void;
   renderFrame(
     frame: number,
@@ -139,32 +145,138 @@ export function createFrameRenderer(
 ): FrameRenderer {
   let lastInstalledComp: PictureCompositorDocument | null = null;
   let compInstanceSeq = 0;
+  const lastFeedbackFingerprints = new Map<string, string>();
+  const feedbackFpCacheByDoc = new WeakMap<object, Map<string, string>>();
   const space3dBspCache = createSpace3dBspCache();
 
   function clearCaches(resetFeedback = false): void {
     space3dBspCache.clear();
     compInstanceSeq += 1;
     if (resetFeedback) {
+      lastFeedbackFingerprints.clear();
       shaderFeedback.clearAll();
     }
   }
 
-  function feedbackSubtreeFingerprint(
-    doc: PictureCompositorDocument,
+  function feedbackSubtreeFingerprintForState(
+    state: ReturnType<CompositorHostDeps["getState"]>,
     rootId: string,
   ): string {
+    const doc = state.document;
+    let byNode = feedbackFpCacheByDoc.get(doc);
+    if (!byNode) {
+      byNode = new Map();
+      feedbackFpCacheByDoc.set(doc, byNode);
+    }
+    const cached = byNode.get(rootId);
+    if (cached !== undefined) return cached;
+    const comp = doc.compositor;
+    const entriesById = new Map(doc.entries.map(e => [e.id, e] as const));
+    const sourcesById = new Map(state.sources.map(s => [s.id, s] as const));
     const visited = new Set<string>();
-    const entries: [string, PictureCompositorNode | undefined][] = [];
-    const visit = (id: string) => {
+    const parts: unknown[] = [];
+    const visit = (id: string): void => {
       if (visited.has(id)) return;
       visited.add(id);
-      const n = doc.nodes[id];
-      entries.push([id, n]);
-      if (!n) return;
+      const n = comp.nodes[id];
+      if (!n) {
+        parts.push([id, null]);
+        return;
+      }
+      const extras: Record<string, unknown> = {
+        spans: doc.spans[id] ?? null,
+      };
+      if ("evaluate" in n && n.evaluate !== undefined) {
+        extras.evaluator = comp.evaluators[n.evaluate] ?? null;
+      }
+      if ("controls" in n && n.controls !== undefined) {
+        const ctrlMaps: Record<string, unknown> = {};
+        for (const [k, idx] of Object.entries(n.controls)) ctrlMaps[k] = doc.timeMaps[idx] ?? null;
+        extras.controlMaps = ctrlMaps;
+      }
+      if (n.kind === "shader") {
+        extras.passShaders = n.passes.map(p => comp.shaders[p.shader] ?? null);
+        if (n.sourceTime !== undefined) extras.sourceTimeMap = doc.timeMaps[n.sourceTime] ?? null;
+      } else if (n.kind === "rgb-transfer") {
+        const tr = doc.transfers[n.transfer];
+        extras.transferDef = tr ?? null;
+        if (tr?.lut !== undefined) {
+          const tbl = doc.lutTables[tr.lut.table];
+          extras.lutHash = tbl ? hashLutTable(tbl) : null;
+        }
+      } else if (n.kind === "canvas-leaf") {
+        const entry = entriesById.get(id);
+        if (entry) {
+          extras.entry = {
+            setup: doc.setups[entry.setup] ?? null,
+            prepare: entry.prepare === undefined ? null : (doc.setups[entry.prepare] ?? null),
+            data: entry.data ?? null,
+            sourceTimeMap: entry.sourceTime === undefined ? null : (doc.timeMaps[entry.sourceTime] ?? null),
+          };
+        }
+      } else if (n.kind === "video") {
+        const src = sourcesById.get(n.sourceId);
+        if (src) {
+          extras.video = [src.url, src.streamIndex, src.sourceTime, src.reconstruction, src.packedAlpha, src.interpretation];
+        }
+      }
+      parts.push([id, n, extras]);
       for (const cid of compositorChildIds(n)) visit(cid);
     };
     visit(rootId);
-    return JSON.stringify(entries);
+    const fp = JSON.stringify(parts);
+    byNode.set(rootId, fp);
+    return fp;
+  }
+
+  function syncInstalledProgram(): void {
+    const state = host.getState();
+    const installed = state.document.compositor;
+    if (!installed || lastInstalledComp === installed) return;
+    compInstanceSeq += 1;
+    if (lastInstalledComp !== null) {
+      space3dBspCache.clear();
+    }
+    const liveFeedbackIds = new Set<string>();
+    for (const [id, node] of Object.entries(installed.nodes)) {
+      if (node.kind !== "shader" || node.feedback === undefined) continue;
+      liveFeedbackIds.add(id);
+      const nextFp = feedbackSubtreeFingerprintForState(state, id);
+      const prevFp = lastFeedbackFingerprints.get(id);
+      if (prevFp !== undefined && prevFp !== nextFp) {
+        shaderFeedback.invalidateNode(id);
+      }
+      lastFeedbackFingerprints.set(id, nextFp);
+    }
+    for (const id of [...lastFeedbackFingerprints.keys()]) {
+      if (!liveFeedbackIds.has(id)) lastFeedbackFingerprints.delete(id);
+    }
+    lastInstalledComp = installed;
+  }
+
+  function getFeedbackHistoryKey(
+    nodeId: string,
+    overrideSig: string,
+    outputDensity = 1,
+  ): string | undefined {
+    syncInstalledProgram();
+    const state = host.getState();
+    const installed = state.document.compositor;
+    const node = installed?.nodes[nodeId];
+    if (!node || node.kind !== "shader" || node.feedback === undefined) return undefined;
+    // Dynamic evaluators may return dynamic `spatial.outset`/`spatial.clip`; leave geometry matching
+    // to `beginStep` in that rare case while still having `syncInstalledProgram()` handle invalidation.
+    if (node.evaluate !== undefined || node.spatial === "render") return undefined;
+    const { rootDensity, densityKey } = computeRootOutputDimensions(state.canvas.width, state.canvas.height, outputDensity);
+    let region = node.reference;
+    for (const pass of node.passes) if (pass.outset) region = rectExpand(region, pass.outset);
+    if (node.spatial?.outset) region = rectExpand(region, node.spatial.outset);
+    const clipRect = computeSpatialClip(node.reference, node.spatial?.clip, undefined);
+    if (clipRect) region = rectIntersect(region, clipRect);
+    if (region.width <= 0 || region.height <= 0) return undefined;
+    const qWork = quantizeRegionBounded(region, rootDensity, gpu.maxTexSize);
+    const subtreeFp = feedbackSubtreeFingerprintForState(state, nodeId);
+    return `${subtreeFp}|${qWork.width}x${qWork.height}|${qWork.region.x.toFixed(2)},${qWork.region.y.toFixed(2)},${qWork.region.width.toFixed(2)},${qWork.region.height.toFixed(2)}|${densityKey}|${overrideSig}`;
   }
 
   function segmentAt(frame: number): PictureSegment | null {
@@ -212,21 +324,7 @@ export function createFrameRenderer(
     if (!installed) throw new Error("Missing Picture compositor document.");
 
     const { comp, compNodes, overridesByNode } = applyNodeOverrides(installed, policy?.nodeOverrides);
-
-    if (lastInstalledComp !== installed) {
-      compInstanceSeq += 1;
-      if (lastInstalledComp !== null) {
-        space3dBspCache.clear();
-        for (const [id, node] of Object.entries(installed.nodes)) {
-          if (node.kind === "shader" && node.feedback !== undefined) {
-            if (feedbackSubtreeFingerprint(lastInstalledComp, id) !== feedbackSubtreeFingerprint(installed, id)) {
-              shaderFeedback.invalidateNode(id);
-            }
-          }
-        }
-      }
-      lastInstalledComp = installed;
-    }
+    syncInstalledProgram();
     const subtreeOverrideSigCache = new Map<string, string>();
     const getSubtreeOverrideSig = (nodeId: string): string => {
       if (overridesByNode === null) return "";
@@ -330,6 +428,23 @@ export function createFrameRenderer(
           const sp = evalDynamic(cid, cn, sampleInst) as PictureSpatialEvaluation | null;
           if (sp && sp.transform !== undefined && !isIdentityMat4Approx(sp.transform)) return null;
           return visit(cn.input);
+        }
+        if (cn.kind === "shader") {
+          if (
+            cn.spatial !== undefined
+            && cn.spatial !== "render"
+            && cn.spatial.transform !== undefined
+            && !isIdentityMat4Approx(cn.spatial.transform)
+          ) {
+            return null;
+          }
+          if (cn.evaluate !== undefined) {
+            const ev = evalDynamic(cid, cn, sampleInst) as ShaderDynamicResult | null;
+            if (ev?.spatial?.transform !== undefined && !isIdentityMat4Approx(ev.spatial.transform)) {
+              return null;
+            }
+          }
+          return cn.inputs.signal !== undefined ? visit(cn.inputs.signal) : null;
         }
         if (cn.kind === "box") {
           if (cn.matrix !== undefined && !isIdentityMat4Approx(cn.matrix)) return null;
@@ -544,26 +659,7 @@ export function createFrameRenderer(
 
     function isDirectSurfaceTemporalInput(inputId: string): boolean {
       const inputNode = compNodes[inputId];
-      if (!inputNode) return false;
-      switch (inputNode.kind) {
-        case "space-3d":
-        case "blur":
-        case "border":
-        case "shadow":
-        case "rgb-transfer":
-        case "color-space-convert":
-        case "dissolve":
-        case "alpha-mix":
-        case "video":
-        case "image":
-        case "canvas-leaf":
-          return true;
-        case "shader":
-          return inputNode.spatial === undefined
-            || (inputNode.spatial !== "render" && isIdentityMat4Approx(inputNode.spatial.transform));
-        default:
-          return false;
-      }
+      return inputNode !== undefined && inputNode.kind !== "temporal" && isDirectSurfaceProducer(inputNode);
     }
 
     function dagUseCountFor(nodeId: string, inst: SampleInstant): number {
@@ -576,8 +672,11 @@ export function createFrameRenderer(
           frameCount: state.frameCount,
           clock,
           ...(policy?.motionBlurSamplesCap === undefined ? {} : { motionBlurSamplesCap: policy.motionBlurSamplesCap }),
-          getFeedbackPrerollStart: (fbNodeId, targetPf, prerollFrames, clipOriginPf) =>
-            shaderFeedback.planPrerollStart(fbNodeId, targetPf, prerollFrames, clipOriginPf, getSubtreeOverrideSig(fbNodeId), rootDensityKey),
+          getFeedbackPrerollStart: (fbNodeId, targetPf, prerollFrames, clipOriginPf) => {
+            const ovSig = getSubtreeOverrideSig(fbNodeId);
+            const hKey = getFeedbackHistoryKey(fbNodeId, ovSig, outputDensity);
+            return shaderFeedback.planPrerollStart(fbNodeId, targetPf, prerollFrames, clipOriginPf, ovSig, rootDensityKey, hKey);
+          },
           getCanvasLeafPrerollStart: (leafNodeId, targetPf, prerollFrames, clipOriginPf) =>
             leaves.planPrerollStart(leafNodeId, targetPf, prerollFrames, clipOriginPf, getSubtreeOverrideSig(leafNodeId), rootDensity),
         }).dagUseCounts;
@@ -643,7 +742,29 @@ export function createFrameRenderer(
             resolvedSpatial = rest;
           }
         }
-        result = node.stateOverride ? { ...resolvedSpatial, ...node.stateOverride } : resolvedSpatial;
+        if (node.stateOverride) {
+          const merged: Record<string, unknown> = { ...resolvedSpatial };
+          const ov = node.stateOverride;
+          if (Object.prototype.hasOwnProperty.call(ov, "transform")) {
+            if (ov.transform === null || ov.transform === undefined) delete merged.transform;
+            else merged.transform = ov.transform;
+          }
+          if (Object.prototype.hasOwnProperty.call(ov, "opacity")) {
+            if (ov.opacity === null || ov.opacity === undefined) delete merged.opacity;
+            else merged.opacity = ov.opacity;
+          }
+          if (Object.prototype.hasOwnProperty.call(ov, "clip")) {
+            if (ov.clip === null || ov.clip === undefined) delete merged.clip;
+            else merged.clip = ov.clip;
+          }
+          if (ov.clipRadius !== undefined) {
+            if (ov.clipRadius > 0) merged.clipRadius = ov.clipRadius;
+            else delete merged.clipRadius;
+          }
+          result = merged as PictureSpatialEvaluation;
+        } else {
+          result = resolvedSpatial;
+        }
       } else if (node.kind === "shader") {
         const fn = passes.getEvaluator(nodeId, node);
         const tSourceExact = node.sourceTime !== undefined ? host.timeEval.readSourceTimeExact(node.sourceTime, inst) : null;
@@ -914,7 +1035,7 @@ export function createFrameRenderer(
       mipmapped = false,
     ): Promise<CompositorSurface> {
       const childNode = compNodes[childId];
-      if (childNode !== undefined && isDirectSurfaceProducer(childNode.kind)) {
+      if (childNode !== undefined && isDirectSurfaceProducer(childNode)) {
         const childSup = nodeSupport(childId, inst);
         const childTarget = rectIntersect(childSup, q.region);
         if (rectsApproxEqual(childTarget, q.region)) {
@@ -1076,6 +1197,7 @@ export function createFrameRenderer(
       rootDensity,
       rootDensityKey,
       compInstanceSeq,
+      feedbackSubtreeFingerprint: id => feedbackSubtreeFingerprintForState(state, id),
       requestedDepthNodes,
       isNodeActive,
       activeDiscreteFrame,
@@ -1247,7 +1369,13 @@ export function createFrameRenderer(
         return await evalBuiltinEffectNode(effectsEvalCtx, nodeId, node, sup, target, requestedRegion, density, inst, df);
       }
       if (node.kind === "shader") {
-        return await evalShaderNode(shaderEvalCtx, nodeId, node, requestedRegion, density, inst, mipmapped);
+        const ev = evalDynamic(nodeId, node, inst) as ShaderDynamicResult | null;
+        const hasNonIdentityTransform = ev?.spatial?.transform !== undefined && !isIdentityMat4Approx(ev.spatial.transform);
+        if (!hasNonIdentityTransform) {
+          return await evalShaderNode(shaderEvalCtx, nodeId, node, requestedRegion, density, inst, mipmapped);
+        }
+        // Shader carries a non-identity spatial transform: fall through to general `renderIntoTarget`
+        // rasterization so every `evalToSurface` caller receives the post-transform surface.
       }
 
       if (node.kind === "space-3d") {
@@ -1263,6 +1391,7 @@ export function createFrameRenderer(
           ev,
           qFull,
           nodeFmt,
+          isLinear: nodeIsLinear(nodeId),
           density,
           instant: inst,
           bspCache: space3dBspCache,
@@ -1514,7 +1643,7 @@ export function createFrameRenderer(
             gpu.blendU[0] = BLEND_MODES[blendMode] ?? 0;
             gpu.blendU[1] = opacity * boxOpacity;
             gpu.blendU[2] = blendFmt === FLOAT16_FORMAT ? 1 : 0;
-            gpu.blendU[3] = 0;
+            gpu.blendU[3] = nodeIsLinear(nodeId) ? 1 : 0;
             const uBinding = gpu.writeUniformFloats(gpu.blendU);
             const bg = gpu.device.createBindGroup({
               layout: gpu.bglBlend,
@@ -1724,7 +1853,7 @@ export function createFrameRenderer(
             shaderRequestedRegion = unmapAxisAlignedRect(clipRect, m);
           }
         }
-        const surf = await evalToSurface(nodeId, childDensity, shaderRequestedRegion, inst);
+        const surf = await evalShaderNode(shaderEvalCtx, nodeId, node, shaderRequestedRegion, childDensity, inst, false);
         if (!surf) return;
         try {
           const isoFmt: OffscreenSurfaceFormat = (target.format === FLOAT16_FORMAT || surfaceFormatFor(nodeId) === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
@@ -1936,6 +2065,8 @@ export function createFrameRenderer(
   return {
     segmentAt,
     staticSignatureAt,
+    syncInstalledProgram,
+    getFeedbackHistoryKey,
     clearCaches,
     renderFrame,
   };

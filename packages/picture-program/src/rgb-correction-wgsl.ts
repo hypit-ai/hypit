@@ -80,13 +80,14 @@ fn applyHighlightRolloff(rgbIn: vec3<f32>, rolloff: f32) -> vec3<f32> {
   return mix(scaled, vec3<f32>(compressed), desat);
 }
 
-fn correctSrgb(inputRgb: vec3<f32>, inIsLinear: bool, preserveHdrLinear: bool) -> vec3<f32> {
+fn correctSrgb(inputRgb: vec3<f32>, inIsLinear: bool, preserveHdrLinear: bool, useHdrScale: bool) -> vec3<f32> {
   var rgb = select(hypitSrgbToLinearSigned(inputRgb), inputRgb, inIsLinear);
   if (u.useLinear != 0) {
     rgb = vec3<f32>(u.pivot) + (rgb * u.gains - vec3<f32>(u.pivot)) * u.contrast;
   }
+  let origRgb = rgb;
   let hdrPeak = max(rgb.r, max(rgb.g, rgb.b));
-  let hdrScale = select(1.0, max(1.0, hdrPeak), preserveHdrLinear);
+  let hdrScale = select(1.0, max(1.0, hdrPeak), preserveHdrLinear || useHdrScale);
   if (hdrScale > 1.0) {
     rgb = rgb / hdrScale;
   }
@@ -149,9 +150,18 @@ fn correctSrgb(inputRgb: vec3<f32>, inIsLinear: bool, preserveHdrLinear: bool) -
     lab = vec3<f32>(l, strength * vec2<f32>(c * lab.y - s * lab.z, s * lab.y + c * lab.z));
   }
   let outLinear = clamp(corrCompressSrgb(lab, hypitOklabToLinearSrgb(lab)), vec3<f32>(0.0), vec3<f32>(1.0));
-  if (preserveHdrLinear) {
-    return outLinear * hdrScale;
+  var restoredLinear = outLinear;
+  if (hdrScale > 1.0) {
+    // Restore super-white headroom without multiplying black-floor lifts (fade/blacks/shadow wheels)
+    // on zero or dark channels of saturated HDR pixels.
+    let delta = outLinear - rgb;
+    let upScale = mix(vec3<f32>(1.0), vec3<f32>(hdrScale), clamp(origRgb, vec3<f32>(0.0), vec3<f32>(1.0)));
+    let effScale = select(vec3<f32>(hdrScale), upScale, delta > vec3<f32>(0.0));
+    restoredLinear = max(origRgb + delta * effScale, vec3<f32>(0.0));
   }
-  return hypitLinearToSrgbSigned(outLinear);
+  if (preserveHdrLinear) {
+    return restoredLinear;
+  }
+  return hypitLinearToSrgbSigned(clamp(restoredLinear, vec3<f32>(0.0), vec3<f32>(1.0)));
 }
 `;

@@ -1,7 +1,7 @@
 import { Type as T } from "typebox";
 import type { NleCommand } from "../../transaction.js";
 import { nlePictureBlendModes } from "../../types.js";
-import { clear, count, definition, duration, family, gain, id, ids, input, integer, name, object, operation, opt, pan, positive, positiveRate, time, unit } from "./fields.js";
+import { bindingPatch, bindings, clear, count, definition, duration, family, gain, id, ids, input, integer, name, object, operation, opt, pan, positive, positiveRate, time, unit } from "./fields.js";
 import { mask, motionBlur } from "./picture.js";
 
 const fov = T.Number({ exclusiveMinimum: 0, exclusiveMaximum: 180 });
@@ -26,7 +26,7 @@ export const stackTransformPatch = object({
 const clipRect = object({ x: T.Number(), y: T.Number(), width: positive, height: positive });
 const group = object({ group: id });
 const record = object({ record: id });
-const values = T.Record(T.String(), T.Unknown(), { minProperties: 1 });
+const values = T.Record(T.String(), T.Unknown());
 const grade = { record: "shared-grade" };
 
 export const structureOperations = family("structure",
@@ -137,13 +137,15 @@ export const structureOperations = family("structure",
     "Unlink selected group members. Omit items to dissolve the group.", { group: "pair" }),
   operation("parameter-record.create", {
     id: opt(id), name, target: opt(T.Enum(["component", "operator"] as const)), component: object({ package: id, symbol: id }),
-    group: id, parameters: values,
+    group: id, parameters: opt(values), assets: opt(bindings),
   }, record, "Create a shared parameter record for a component or operator group.",
   { id: grade.record, name: "Warm Film", target: "operator", component: { package: "example/color", symbol: "grade" },
     group: "grade", parameters: { exposure: 0.25 } }),
-  operation("parameter-record.update", { record: id, name: opt(name), parameters: opt(values), merge: opt(T.Boolean()) }, record,
-    "Rename and/or update a shared parameter record. Set merge to false to replace parameters.",
+  operation("parameter-record.update", {
+    record: id, name: opt(name), parameters: opt(values), assets: opt(bindingPatch), merge: opt(T.Boolean()),
+  }, record,
+    "Rename and/or update a shared parameter record. Set merge to false to replace parameters and assets.",
     { ...grade, parameters: { exposure: 0.5 } },
-    { anyOf: [{ required: ["name"] }, { required: ["parameters"] }] }),
+    { anyOf: [{ required: ["name"] }, { required: ["parameters"] }, { required: ["assets"] }] }),
   operation("parameter-record.remove", { record: id }, record, "Remove a shared parameter record.", grade),
 );

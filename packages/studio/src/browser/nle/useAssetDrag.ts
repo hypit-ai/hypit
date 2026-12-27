@@ -73,12 +73,11 @@ export function useAssetDrag(
     let viewport: HTMLElement | undefined;
     const boundaries = index.boundaries;
     const id = source.kind === "media" ? source.entry.id : catalogDragId(source.entry);
-    const isLut = asset?.kind === "lut";
     const isTimelineMedia = asset !== undefined && (asset.kind === "picture" || asset.kind === "audio" || asset.kind === "audiovisual");
-    const canDropOnTimeline = offering !== undefined || isTimelineMedia || isLut;
+    const canDropOnTimeline = offering !== undefined || isTimelineMedia;
     const medium: "picture" | "audio" = asset?.kind === "audio" ? "audio" : "picture";
     const gapMediumRequirement: "picture" | "audio" | "audiovisual" = asset?.kind === "audiovisual" ? "audiovisual" : medium;
-    const canCreateAdjust = (offering?.kind === "process" && offering.medium === "picture" && offering.scopes.includes("adjust")) || isLut;
+    const canCreateAdjust = offering?.kind === "process" && offering.medium === "picture" && offering.scopes.includes("adjust");
     const destinationAppearance: NleTimelineAppearance = offering?.kind === "component"
       ? offering.timeline
       : canCreateAdjust
@@ -117,8 +116,7 @@ export function useAssetDrag(
           if (offering?.kind === "process" && offering.medium === "audio"
             && offering.scopes.includes("track") && hit.row.track.kind === "audio") {
             drop = { id, frame: 0, trackProcess: hit.row.track.id };
-          } else if (hit.row.track.kind === "stack-open" && hit.row.track.isolate === true
-            && (isStackProcessCard || isLut)) {
+          } else if (hit.row.track.kind === "stack-open" && hit.row.track.isolate === true && isStackProcessCard) {
             drop = { id, frame: 0, stackProcess: hit.row.track.id };
           }
         }
@@ -133,9 +131,9 @@ export function useAssetDrag(
         }
         return undefined;
       }
-      const process = offering?.kind === "process"
-        ? (!canCreateAdjust || location.gap === undefined ? offering.medium : undefined)
-        : isLut && location.gap === undefined ? "picture" : undefined;
+      const process = offering?.kind === "process" && (!canCreateAdjust || location.gap === undefined)
+        ? offering.medium
+        : undefined;
       if (process !== undefined) {
         const allowItem = offering?.kind !== "process" || offering.scopes.includes("item");
         const allowAdjust = process === "picture" && (offering?.kind !== "process" || offering.scopes.includes("adjust"));
@@ -173,7 +171,7 @@ export function useAssetDrag(
       const gapOptions = { adjust: destinationAppearance === "bar" };
       const canPlaceOnTrack = (candidate: NleTimelineSceneTrack, atFrame: number) =>
         trackHasRoom(candidate, atFrame, duration)
-        || (asset !== undefined && !isLut && (candidate.kind === "picture" || candidate.kind === "signal")
+        || (asset !== undefined && (candidate.kind === "picture" || candidate.kind === "signal")
           && candidate.items.some(clip => clip.startFrame === atFrame));
       const tentativeAt = frameFromSnap(computeSnap(heldSnap));
       let resolved = resolveTimelineDropTarget({
@@ -185,7 +183,7 @@ export function useAssetDrag(
         directGap: location.gap,
         isCompatible: isRoleCompatible,
         canPlaceOnTrack: candidate => canPlaceOnTrack(candidate, tentativeAt),
-        allowFallback: !isLut,
+        allowFallback: true,
         gapOptions,
       });
 
@@ -199,18 +197,12 @@ export function useAssetDrag(
         nextSnap = computeSnap(heldSnap);
         if (resolved.source === "direct-track" && resolved.track !== undefined
           && !canPlaceOnTrack(resolved.track, frameFromSnap(nextSnap))) {
-          if (!isLut) {
-            const gapTarget = resolveNearestValidZoneGap(tracks, index, pointerContentY, gapMediumRequirement, gapOptions);
-            resolved = { target: gapTarget, source: "insert-gap" };
-            const gapKey = `gap:${gapTarget.medium ?? ""}:${gapTarget.before ?? ""}`;
-            if (gapKey !== snapDestination) heldSnap = undefined;
-            snapDestination = gapKey;
-            nextSnap = computeSnap(heldSnap);
-          } else {
-            resolved = undefined;
-            snapDestination = undefined;
-            nextSnap = undefined;
-          }
+          const gapTarget = resolveNearestValidZoneGap(tracks, index, pointerContentY, gapMediumRequirement, gapOptions);
+          resolved = { target: gapTarget, source: "insert-gap" };
+          const gapKey = `gap:${gapTarget.medium ?? ""}:${gapTarget.before ?? ""}`;
+          if (gapKey !== snapDestination) heldSnap = undefined;
+          snapDestination = gapKey;
+          nextSnap = computeSnap(heldSnap);
         }
       } else {
         snapDestination = undefined;

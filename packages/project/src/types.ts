@@ -30,7 +30,6 @@ export type HypitPackageCatalogOffering = {
   readonly kind: string;
   readonly title: string;
   readonly titleMessage?: string;
-  readonly preview?: { readonly poster: string; readonly motion?: string };
   readonly value: unknown;
 };
 

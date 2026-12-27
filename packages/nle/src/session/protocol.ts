@@ -1,5 +1,32 @@
 import type { DefinedKind, DefinedOperation, SessionOperation } from "./operations.js";
 export type { NlePictureFramePatch, NlePictureStackTransformPatch, NlePictureTransformPatch } from "./operations.js";
+export {
+  shelfAssetKinds,
+  shelfCardCategories,
+  shelfFormat,
+  type NleShelfCatalog,
+  type NleShelfChangeListener,
+  type NleShelfProjection,
+  type ProjectedShelfAssetCard,
+  type ProjectedShelfAudioAssetCard,
+  type ProjectedShelfCard,
+  type ProjectedShelfComponentCard,
+  type ProjectedShelfVisualAssetCard,
+  type ShelfAssetCard,
+  type ShelfAssetKind,
+  type ShelfAudioAssetCard,
+  type ShelfAudioPreview,
+  type ShelfCard,
+  type ShelfCardCategory,
+  type ShelfCardOverrides,
+  type ShelfCardPreview,
+  type ShelfCardRuntime,
+  type ShelfComponentCard,
+  type ShelfSnapshot,
+  type ShelfSubcategoryEntry,
+  type ShelfVisualAssetCard,
+  type ShelfVisualPreview,
+} from "./shelf.js";
 import type {
   NleEditingSurfaceCommand,
   NleEditingSurfaceStatus,
@@ -57,7 +84,6 @@ export type NleStudioOfferingReference = Pick<DefinedOperation<"component.materi
 
 type NleStudioCatalogCard = NleStudioOfferingReference & {
   readonly title: string;
-  readonly preview?: { readonly poster: string; readonly motion?: string };
 };
 
 export type NleStudioComponentCatalogEntry = NleStudioCatalogCard & {
@@ -94,9 +120,6 @@ export type NleStudioCatalogEntry = NleStudioComponentCatalogEntry | NleStudioPr
 
 export type NleStudioCatalogProjection = {
   readonly entries: readonly NleStudioCatalogEntry[];
-  readonly diagnostics: readonly (NleStudioOfferingReference & {
-    readonly kind: "preview"; readonly asset: "poster" | "motion"; readonly path: string; readonly message: string;
-  })[];
   readonly componentDiagnostics?: readonly import("@hypit/project").ProjectComponentDiagnostic[];
 };
 
@@ -545,6 +568,7 @@ export type NleStudioInvalidation =
   | "inspector"
   | "media"
   | "catalog"
+  | "shelf"
   | "preview"
   | "delivery"
   | "clipboard";

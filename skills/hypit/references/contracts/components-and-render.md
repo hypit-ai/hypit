@@ -10,7 +10,7 @@ is ordinary video production. `ProjectComponentService` discovers, bundles (via 
 
 Before writing custom code, inspect what is already available. Under Hypit's copy-into-project rule,
 even components from the pre-seeded `hypit` core Pack must be adopted into a fresh project
-(`hypit pack adopt hypit --component audio-fine` or `hypit pack adopt <packId> --card <cardId>`) before
+(`hypit pack adopt hypit --component audio-fine` or `hypit pack adopt hypit --component color-fine --asset luts/warm.cube`) before
 materializing their offerings via `hypit nle place` / `hypit nle effects`:
 
 - **Pre-seeded `hypit` core Pack (`@hypit/*`)**:
@@ -29,7 +29,8 @@ materializing their offerings via `hypit nle place` / `hypit nle effects`:
     `audio-delay-*`, `audio-pitch-*`, `audio-denoise-*`, `audio-loudness-*`, bus sidechain
     `audio-duck`)
 - **Pack catalog**: run `hypit pack list` and adopt into the current project via
-  `hypit pack adopt <packId> --card <cardId>` or `hypit pack adopt <packId> --component <slug>`.
+  `hypit pack adopt <packId> --component <slug>` (optionally alongside `--asset <relPath>` or batch `--items`,
+  auto-closing any component `defaultAsset` companion files).
   Adopted components land as editable, hot-reloadable source in `components/packs/<packId>/<slug>`
   (deriving package ID `@<packId>/<slug>`).
 
@@ -56,13 +57,13 @@ Import from `@hypit/sdk` (bridged automatically by `ProjectComponentService`):
     `p.time` (`unit: "frames"`, `positive`), `p.timeRange`
   - Composites: `p.vec2` (`prefixes`, `animatable`), `p.path` (cubic Bezier, `animatable`)
   - Assets, Pictures & Fonts:
-    - `p.asset({ label, default?, kinds? })` (`kinds`: `"video" | "image" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data"`) — wires SVML `<asset-input>` and resolves in `render({ resources })` (e.g. `resources.media.<slot>`).
+    - `p.asset({ label, kinds?, required?, defaultAsset? })` (`kinds`: `"video" | "image" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data"`) — wires SVML `<asset-input>` and resolves in `render({ assets })` as a typed `SdkBoundAsset` (`asMediaInput`, `asDependency(id?)`, `readBytes()`, `readText()`, `readJson()`, `asLut(amount?)`, `asFont(options?)`). When `defaultAsset` is declared (e.g. `"assets/palette.json"` inside a Pack), `packs.adopt` automatically closes the companion asset and `component.materialize` binds its adopted project path automatically.
     - `p.picture({ label, required?, defaultFit?, space?: "frame" | "source" })` — declares a named
       live timeline Picture input port (SVML `<picture-input>`), readable via `render({ pictures })`
       as `{ bound, defaultFit, space, sourceSize? }`. Not allowed on audio processes; port names
       cannot be `"signal"`, `"outgoing"`, `"incoming"`, or collide with asset slots.
-    - `p.font({ label, default? })`
-  - Containers: `p.group({ label, collapsed?, shared?, fields })`, `p.list({ label, item, default?, minItems? })`,
+    - `p.font({ label, defaultAssets?, fallback? })` — unified project font `<asset-input>` slots plus pure system font families.
+  - Containers: `p.group({ label, collapsed?, shared?, flat?, fields })` (strictly 2-layer parameter tree; `shared: true` declares a root-level `<parameter-record>` subtree that atomically hosts both its value fields and its `<asset-input>` slots), `p.list({ label, item, default?, minItems? })`,
     `p.variant({ label, default, options, display? })`
 
 Always validate and inspect declared offerings, placement `uses`, asset slots, and animatable
@@ -88,9 +89,10 @@ hypit component write components/<slug>.ts --file ./draft.ts      # Write & hot-
   `"Main Captions"`) instead of leaving raw machine IDs.
 - **Reuse or share a local component across projects:** because `components/<slug>/` is pure
   zero-`node_modules` source, copy the folder directly into another project's `components/` for
-  instant hot-reload. Keep small static non-AV files beside it via `packageAsset()`, bind AV media /
-  fonts / 3D assets through `p.asset` so each project supplies its own assets, and mirror any
-  optional `package.json` browser libraries (such as `three`) into the destination project.
+  instant hot-reload. Bind all external media, fonts, LUTs, 3D models, Lottie files, and JSON data
+  through `p.asset` (using `defaultAsset` when packaging companion files in a Pack) so every asset is
+  tracked transparently by `ProjectAssetService`, and mirror any optional `package.json` browser
+  libraries (such as `three`) into the destination project.
 
 ---
 
@@ -103,7 +105,7 @@ where every frame is a pure function of exact rational time `t`:
 | --- | --- | --- |
 | Rich text, captions, lower thirds, badges, tables, static/light 2D cards, charts | **`canvas` (`OffscreenCanvas` 2D + `temporal: "static"` or GPU Sprite Atlas)** | Return `{ region, visual: { kind: "canvas", outset?, temporal: { mode: "static" }, data?, setup } }`. Worker-native `OffscreenCanvas` 2D / `Path2D` with `FontFace` font loading, quantized-density GPU caching, `render() === false` skip-upload, and `atlas()`/`draw(time, ctx)` GPU sprite quads. |
 | Card/board/layout combining static 2D UI with live video/image slots, rounding, shadows, 2.5D motion, nested isolation groups, or offscreen shader inputs | **`scene` (`NleComponentScene`)** | Return `{ kind: "scene", region, layers, motionBlur? }`. Layer content kinds: `media`, `canvas`, `shader`, or nested `group` (`isolate` defaults to `true`). Supports per-layer `rect`, `fit`, `clip`, `blendMode`, `opacity`, `offscreen`, `layerInputs` (downstream `canvas`/`shader` layers sample earlier layers' GPU textures), `spatial`, `motionBlur`, `processes`, and `controls`. Static `canvas` layers rasterize once; live video & 2.5D/3D run on GPU. |
-| Curved 3D video folding, 3D mockups, particles, Lottie, Canvas2D/WebGL procedural graphics | **`canvas` (`PictureCanvasVisual` / `scene.ts`)** | Worker-native `OffscreenCanvas` uploaded zero-readback via `copyExternalImageToTexture`. Use `clientModule()` in `index.ts` to bind bundled `scene.ts` (`dependencies: [client.dependency]`, `prepare: client.prepare`, `setup: client.setup`) — or inline string `setup` for tiny Canvas2D leaves. `scene.ts` exports optional `async function prepare(data, context)` and default `(canvas, data, context) => renderFn \| { seek?, render?, atlas?, draw?, captureState?, restoreState?, dispose? }`. Read live media/upstream signals via `context.input(name)`, static images via `context.loadImage(id)` (`Promise<ImageBitmap>`), and static package files via `packageAsset()` + `context.resource(id)`. Declare `temporal`: `static` \| `pure` \| `seekable` \| `sequential`. Active WebGL/WebGPU contexts are governed under a strict budget with automatic eviction outside active windows. |
+| Curved 3D video folding, 3D mockups, particles, Lottie, Canvas2D/WebGL procedural graphics | **`canvas` (`PictureCanvasVisual` / `scene.ts`)** | Worker-native `OffscreenCanvas` uploaded zero-readback via `copyExternalImageToTexture`. Use `clientModule()` in `index.ts` (available on components, picture processes, and picture transitions) to bind bundled `scene.ts` (`dependencies: [client.dependency]`, `prepare: client.prepare`, `setup: client.setup`) — or inline string `setup` for tiny Canvas2D leaves. `scene.ts` exports optional `async function prepare(data, context)` and default `(canvas, data, context) => renderFn \| { seek?, render?, atlas?, draw?, captureState?, restoreState?, dispose? }`. Read live media/upstream signals via `context.input(name)`, static images via `context.loadImage(id)` (`Promise<ImageBitmap>`), and bound project assets via `assets.<slot>.asDependency(id)` + `context.resource(id)`. Declare `temporal`: `static` \| `pure` \| `seekable` \| `sequential`. Active WebGL/WebGPU contexts are governed under a strict budget with automatic eviction outside active windows. |
 | Color grading, 3D LUTs, blur, border, shadow, rounding, vector/channel masks, dissolves, custom GPU FX | **WebGPU Kernel Primitives & WGSL Shaders** | Prefer first-class renderer-neutral IR primitives (`rgbTransfer`, `spatial` with 4×4 2.5D pose & `clipRadius`, `blur`, `border`, `shadow`, `dissolve`, `pathMask`, `mediaMatte`, `temporal`) over hand-written shaders. Custom `shader` passes author **WGSL** with optional `precision: "rgba16f"` for unclamped float16 intermediate math. |
 
 ---
@@ -124,9 +126,9 @@ Treat `canvas-leaf` as an **isolated, offline, deterministic Worker-native `Offs
    subframes with zero re-rasterization), and reserve `sequential` (`preroll` + `checkpointable: true`)
    for stateful simulations.
 3. **Declare all local fonts, images, and bundles explicitly**: bind project assets via `p.asset` / `p.font`
-   (`dependencies: [{ kind: "font", ... }]` loaded into `self.fonts`) or `packageAsset()` (loaded via
-   `context.loadImage(id)` → `ImageBitmap` or `context.resource(id)`). Never fetch external network URLs
-   at render time.
+   and convert them via `assets.<slot>.asFont()` / `assets.<slot>.asDependency(id)` (loaded into
+   `self.fonts`, `context.loadImage(id)` → `ImageBitmap`, or `context.resource(id)`). Never fetch
+   external network URLs at render time.
 4. **Stay strictly Worker-safe and frame-deterministic**: drive every frame purely from `(time, density, ctx)`
    without `window`, `document`, `requestAnimationFrame`, `setInterval`, or `Date.now()`.
 
@@ -251,10 +253,10 @@ export default defineComponent({
     caption: p.text({ label: "Caption", default: "LIVE DEMO" }),
     clip: p.asset({ label: "Clip", kinds: ["image", "video"] }),
   },
-  render: ({ props, resources, sourceSize }) => {
+  render: ({ props, assets, sourceSize }) => {
     const width = sourceSize?.width ?? 640;
     const height = sourceSize?.height ?? 420;
-    const media = resources.media.clip;
+    const clipInput = assets.clip?.asMediaInput({ fit: "cover", timing: { mode: "loop" } });
     const layers: NleComponentSceneLayer[] = [
       {
         id: "frame",
@@ -285,11 +287,11 @@ export default defineComponent({
           },
         },
       },
-      ...(media?.interpretation?.picture !== undefined ? [{
+      ...(clipInput !== undefined ? [{
         id: "video-slot",
         rect: { x: 16, y: 16, width: width - 32, height: height - 76 },
         fit: "cover" as const,
-        content: { kind: "media" as const, input: { media, fit: "cover" as const, timing: { mode: "loop" as const } } },
+        content: { kind: "media" as const, input: clipInput },
         processes: [{ spatial: { state: { clip: "reference" as const, clipRadius: 12 } } }],
       }] : []),
     ];
@@ -298,12 +300,7 @@ export default defineComponent({
 });
 ```
 
-### C. Folder Canvas Component with `clientModule()` (`components/sweep-card/{index.ts, scene.ts, palette.json}`)
-
-```json
-// components/sweep-card/palette.json
-{ "accent": "#78ff18" }
-```
+### C. Folder Canvas Component with `clientModule()` and `p.asset` (`components/sweep-card/{index.ts, scene.ts}`)
 
 ```ts
 // components/sweep-card/index.ts
@@ -317,18 +314,18 @@ export default defineComponent({
   sourceTime: () => ({ kind: "timed" }),
   props: {
     bg: p.color({ label: "Background", default: "#102040" }),
+    palette: p.asset({ label: "Palette JSON", kinds: ["data"] }),
   },
-  render: ({ props, clientModule, packageAsset }) => {
+  render: ({ props, assets, clientModule }) => {
     const client = clientModule();
-    // Package-local static JSON/WASM/GLB file (audiovisual media always uses p.asset):
-    const palette = packageAsset("palette.json", { id: "palette" });
+    const palette = assets.palette?.asDependency("palette");
     return {
       region: { x: 0, y: 0, width: 640, height: 360 },
       visual: {
         kind: "canvas",
         temporal: { mode: "pure" }, // or { mode: "sequential", preroll: ..., checkpointable: true }
-        dependencies: [client.dependency, palette.dependency],
-        data: { bg: props.bg },
+        dependencies: [client.dependency, ...(palette ? [palette.dependency] : [])],
+        data: { bg: props.bg, hasPalette: palette !== undefined },
         prepare: client.prepare,
         setup: client.setup,
       },
@@ -339,7 +336,8 @@ export default defineComponent({
 
 ```ts
 // components/sweep-card/scene.ts (bundled as browser ESM; may import ./helpers.js or npm packages like three)
-export async function prepare(_data: unknown, context: { resource(id: string): string }) {
+export async function prepare(data: { hasPalette: boolean }, context: { resource(id: string): string }) {
+  if (!data.hasPalette) return { accent: "#78ff18" };
   const res = await fetch(context.resource("palette"));
   return await res.json() as { accent: string };
 }

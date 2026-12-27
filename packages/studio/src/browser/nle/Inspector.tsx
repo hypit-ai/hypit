@@ -8,6 +8,7 @@ import {
   type NleInspectorEditValue,
   type NleInspectorEffectMask,
   type NleInspectorField,
+  type NleInspectorFontValue,
   type NleInspectorListEdit,
   type NleInspectorRowAction,
   type NleInspectorScene,
@@ -16,9 +17,10 @@ import {
   type NleInspectorTimeRange,
 } from "@hypit/nle/surface";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
-import { ArrowDown, ArrowUp, GripVertical, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, GripVertical, Plus, Trash2, Upload } from "lucide-react";
 import { Fragment, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { NleStudioMediaEntry, NleStudioProcessEdit } from "@hypit/nle/session/protocol";
+import { useNleClient } from "./api.js";
 import { IconButton } from "./common.js";
 import { InspectorDraftContext, ProjectAssetsContext } from "./draft-context.js";
 import { ColorPicker } from "./ColorPicker.js";
@@ -113,10 +115,17 @@ function Field({ section, field, disabled, onEdit, onTextEdit, commitEqualInput 
         onEdit={edit => onEdit(section, field.id, edit)}/>
     </Row>;
   }
-  if (field.control === "font-stack") return <Row label={field.label}>
-    <FontPicker label={field.label} sources={Array.isArray(field.value) ? field.value : []} disabled={disabled || !field.editable}
-      onChange={sources => onEdit(section, field.id, sources)}/>
-  </Row>;
+  if (field.control === "font-stack") {
+    const rawFont = field.value;
+    const fontValue: NleInspectorFontValue = rawFont !== null && typeof rawFont === "object" && !Array.isArray(rawFont)
+      && "assets" in rawFont && "families" in rawFont
+      ? rawFont as NleInspectorFontValue
+      : { assets: [], families: [] };
+    return <Row label={field.label}>
+      <FontPicker label={field.label} value={fontValue} disabled={disabled || !field.editable}
+        onChange={next => onEdit(section, field.id, next)}/>
+    </Row>;
+  }
   if (field.control === "multiline") return <MultilineField onPreview={driven ? undefined : onPreview} label={field.label}
     labelAction={inlineBadge} value={driven ? liveText : String(field.value)} disabled={disabled}
     onCommit={field.editable && !driven && onTextEdit !== undefined ? edit => onTextEdit(section, field.id, edit) : undefined}/>;
@@ -451,21 +460,64 @@ function matchesAssetKind(entry: NleStudioMediaEntry, kinds: readonly string[] |
   return false;
 }
 
+function acceptForAssetKinds(kinds: readonly string[] | undefined): string | undefined {
+  if (kinds === undefined || kinds.length === 0) return undefined;
+  const parts: string[] = [];
+  for (const kind of kinds) {
+    switch (kind) {
+      case "image": parts.push("image/*"); break;
+      case "video": parts.push("video/*"); break;
+      case "audio": parts.push("audio/*"); break;
+      case "lut": parts.push(".cube"); break;
+      case "font": parts.push(".woff2,.woff,.ttf,.otf"); break;
+      case "lottie": parts.push(".lottie,.json"); break;
+      case "model-3d": parts.push(".glb,.gltf"); break;
+      case "data": parts.push(".json,.csv,.srt,.vtt"); break;
+    }
+  }
+  return parts.length > 0 ? parts.join(",") : undefined;
+}
+
 function InlineAssetInput({ section, field, disabled, onEdit }: Pick<FieldProps, "section" | "field" | "disabled" | "onEdit">) {
   const t = useNleT();
+  const client = useNleClient();
   const assets = useContext(ProjectAssetsContext);
+  const uploadRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
   const options = assets.filter(entry => entry.state === "available" && matchesAssetKind(entry, field.assetKinds));
   const selected = String(field.value ?? "");
-  const canEdit = !disabled && field.editable === true;
+  const canEdit = !disabled && !uploading && field.editable === true;
+  const accept = acceptForAssetKinds(field.assetKinds);
+  const handleImport = async (file: File) => {
+    setUploading(true);
+    try {
+      const imported = await client.importMedia(file, null);
+      await onEdit(section, field.id, imported.reference.path);
+    } finally {
+      setUploading(false);
+    }
+  };
   return <Row label={field.label}>
-    <SelectField label={field.label} size="long" disabled={!canEdit}
-      value={selected} onChange={value => void onEdit(section, field.id, value)}
-      options={[
-        { value: "", label: t("inspector.notSelected") },
-        ...(selected !== "" && !options.some(entry => entry.id === selected)
-          ? [{ value: selected, label: selected }] : []),
-        ...options.map(entry => ({ value: entry.id, label: entry.name })),
-      ]}/>
+    <div className="nle-driver-wrap">
+      <SelectField label={field.label} size="long" disabled={!canEdit}
+        value={selected} onChange={value => void onEdit(section, field.id, value)}
+        options={[
+          { value: "", label: t("inspector.notSelected") },
+          ...(selected !== "" && !options.some(entry => entry.id === selected)
+            ? [{ value: selected, label: selected }] : []),
+          ...options.map(entry => ({ value: entry.id, label: entry.name })),
+        ]}/>
+      {field.editable === true && <>
+        <IconButton label={t("bin.media.import")} disabled={!canEdit} onClick={() => uploadRef.current?.click()}>
+          <Upload size={13}/>
+        </IconButton>
+        <input ref={uploadRef} type="file" hidden accept={accept} onChange={event => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file !== undefined) void handleImport(file);
+        }}/>
+      </>}
+    </div>
   </Row>;
 }
 

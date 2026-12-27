@@ -20,6 +20,7 @@ export const PICTURE_CST_TRANSFER_ID: Readonly<Record<PictureColorTransfer, numb
   "s-log3": 5,
   "d-log-m": 6,
   "c-log3": 7,
+  linear: 8,
 };
 
 /** Exact CIE 1931 D65 3x3 linear RGB gamut matrices mapping source primaries into Rec.709 / sRGB. */
@@ -66,7 +67,7 @@ export function pictureNeedsColorSpaceTransform(
 
 /** True when a picture transfer encodes HDR or scene-linear camera Log requiring highlight roll-off to SDR. */
 export function pictureTransferNeedsToneMap(transfer: PictureColorTransfer): boolean {
-  return transfer !== "bt709" && transfer !== "srgb";
+  return transfer !== "bt709" && transfer !== "srgb" && transfer !== "linear";
 }
 
 const OBSERVED_HDR_OR_LOG_TRANSFERS = new Set<string>([
@@ -262,6 +263,8 @@ function decodeTransferRgb(
       return [decodeDLogMChannel(r), decodeDLogMChannel(g), decodeDLogMChannel(b)];
     case "c-log3":
       return [decodeCLog3Channel(r), decodeCLog3Channel(g), decodeCLog3Channel(b)];
+    case "linear":
+      return [Math.max(0, r), Math.max(0, g), Math.max(0, b)];
   }
 }
 

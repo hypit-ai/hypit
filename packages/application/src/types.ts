@@ -106,7 +106,6 @@ export type ApplicationSettings = {
   readonly previewTransport: ApplicationPreviewTransport;
   /** Maximum concurrent in-flight AIGC generations on the local Execution Environment. */
   readonly executionConcurrency: number;
-  readonly registryUrl?: string;
   /** Pinned Pack IDs shown at the top of the local Pack shelf. */
   readonly pinnedPacks?: readonly string[];
   /** Explicit choices for Agent requests. An absent key means no saved preference. */
@@ -287,6 +286,7 @@ export type ApplicationProductProvider = {
   readonly title: string;
   readonly launchParameters?: readonly ApplicationProductLaunchParameter[];
   open(project: ProjectHost, input: unknown): ApplicationProductSession | Promise<ApplicationProductSession>;
+  close?(): void | Promise<void>;
 };
 
 export type ApplicationProjectLease = {
