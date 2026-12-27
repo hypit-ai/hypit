@@ -25,6 +25,8 @@ type BuildResultRepositoryOpened = {
 };
 
 export type CreateLocalRuntimeOptions = {
+  /** Host-managed runtimes recheck their coordinator while the submission is visible. */
+  readonly onSubmissionPrepared?: () => Promise<void>;
   /** Already assigned by the local coordinator. Embeddings omit this and start fresh work. */
   readonly executionBuild?: string;
   readonly executionContext?: import("@hypit/hypit/protocol").CanonicalValue;

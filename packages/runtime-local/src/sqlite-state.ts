@@ -1076,6 +1076,23 @@ export class SqliteRuntimeState {
     this.submissions = new SqlitePendingBuildStore(database);
   }
 
+  #idleProbe?: ReturnType<DatabaseSync["prepare"]>;
+
+  /** One snapshot includes work that is not runnable yet, even before Build commit. */
+  isIdle(): boolean {
+    this.#idleProbe ??= this.#database.prepare(`
+      SELECT NOT (
+        EXISTS (SELECT 1 FROM hypit_submissions)
+        OR EXISTS (SELECT 1 FROM hypit_executions)
+        OR EXISTS (SELECT 1 FROM hypit_operations WHERE status = 'pending')
+        OR EXISTS (SELECT 1 FROM hypit_resource_waits)
+        OR EXISTS (SELECT 1 FROM hypit_command_executions WHERE status = 'started')
+        OR EXISTS (SELECT 1 FROM hypit_capacity)
+      ) AS idle
+    `);
+    return this.#idleProbe.get()?.idle === 1;
+  }
+
   /** Remove the complete active Runtime aggregate in one transaction, deleting its root last. */
   async removeActiveBuild(build: string): Promise<import("./execution.js").BuildCompletion> {
     return transaction(this.#database, () => {

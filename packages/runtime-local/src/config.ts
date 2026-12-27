@@ -88,6 +88,7 @@ export type ProjectBuildResultDoctorResult = {
 };
 
 export type LoadRuntimeConfigOptions = {
+  readonly onSubmissionPrepared?: (dataRoot: string) => Promise<void>;
   readonly registry?: RuntimeAdapterRegistry;
   /** Execution-owned module bindings; omitted for ordinary short-lived CLI calls. */
   readonly importModule?: (url: string) => Promise<unknown>;
@@ -1147,8 +1148,12 @@ async function createRuntimeFromOpened(opened: OpenedRuntimeConfig, options: Loa
       profile: { format: document.format, dataRoot: root, credentials: selections(document.credentials),
         endpoints: selections(document.endpoints), bindings: document.bindings },
     } as CanonicalValue;
+    const { onSubmissionPrepared } = options;
     return await createLocalRuntime({
       ...(execution === undefined ? {} : { executionBuild: execution.build }),
+      ...(onSubmissionPrepared === undefined ? {} : {
+        onSubmissionPrepared: () => onSubmissionPrepared(root),
+      }),
       executionContext: context,
       buildStore: state.builds,
       buildCatalog: state.catalog,

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
 
@@ -114,7 +114,7 @@ async function acquireLaunch(path: string, timeoutMs: number): Promise<() => Pro
       await file.close();
       return async () => await rm(path, { force: true });
     } catch (error) {
-      if (!nodeError(error, "EEXIST")) throw error;
+      if (!nodeError(error, "EEXIST") || timeoutMs === 0) throw error;
       let owner: LaunchRecord | undefined;
       try {
         owner = JSON.parse(await readFile(path, "utf8")) as LaunchRecord;
@@ -170,6 +170,30 @@ async function waitForProcessExit(pid: number, timeoutMs: number): Promise<boole
   return !processAlive(pid);
 }
 
+/** Retire under the launch lock so a concurrent start either renews this Worker or replaces it. */
+export async function retireIdleWorker(
+  dataRoot: string,
+  owner: string,
+  idleMs: number,
+  stillIdle: () => boolean,
+): Promise<boolean> {
+  const location = paths(dataRoot);
+  // Never wait for a launcher. It may itself be waiting for this Worker.
+  const release = await acquireLaunch(location.launch, 0).catch(() => undefined);
+  if (release === undefined) return false;
+  try {
+    const current = await record(dataRoot);
+    if (current?.pid !== process.pid || current.owner !== owner || await readyOwner(location.ready) !== owner) return false;
+    if (Date.now() - (await stat(location.pid)).mtimeMs < idleMs || !stillIdle()) return false;
+    // Once unregistered this Worker must exit, even if removing a stale marker fails.
+    await rm(location.pid);
+    await rm(location.ready, { force: true }).catch(() => undefined);
+    return true;
+  } finally {
+    await release().catch(() => undefined);
+  }
+}
+
 export async function ensureRuntimeProcess(
   profile: string,
   dataRoot: string,
@@ -183,6 +207,9 @@ export async function ensureRuntimeProcess(
   try {
     const current = await runtimeProcessStatus(profile, dataRoot);
     if (current.state === "running") {
+      // A caller can reuse a Worker before its Build becomes visible in SQLite.
+      const now = new Date();
+      await utimes(location.pid, now, now);
       return current;
     }
     const stale = await record(dataRoot).catch(() => undefined);
