@@ -10,7 +10,6 @@ on:
       - "packages/media/**"
       - "packages/application/**"
       - "packages/project/**"
-      - "packages/studio/**"
       - "packages/picture-elements/**"
       - "packages/text-fine/**"
       - "packages/motion-fine/**"
@@ -20,7 +19,6 @@ on:
       - "src/application-node.ts"
       - "scripts/verify-render.mjs"
       - "scripts/verify-webgl2-contract.mjs"
-      - "scripts/verify-backend-parity.mjs"
       - ".github/workflows/render-verify.yml"
   pull_request:
     paths:
@@ -30,7 +28,6 @@ on:
       - "packages/media/**"
       - "packages/application/**"
       - "packages/project/**"
-      - "packages/studio/**"
       - "packages/picture-elements/**"
       - "packages/text-fine/**"
       - "packages/motion-fine/**"
@@ -40,7 +37,6 @@ on:
       - "src/application-node.ts"
       - "scripts/verify-render.mjs"
       - "scripts/verify-webgl2-contract.mjs"
-      - "scripts/verify-backend-parity.mjs"
       - ".github/workflows/render-verify.yml"
   workflow_dispatch:
     inputs:
@@ -85,98 +81,8 @@ jobs:
       - name: Verify backend isolation, WGSL->GLSL translation & routing policy
         run: pnpm run verify:webgl2-contract
 
-  render-matrix-webgpu:
-    name: Render Matrix WebGPU (${{ matrix.os }})
-    needs: contract-and-shaders
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node.js 24
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: pnpm
-
-      - name: Install FFmpeg (macOS)
-        if: runner.os == 'macOS'
-        run: brew install ffmpeg
-
-      - name: Install FFmpeg (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-
-      - name: Install FFmpeg (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: choco install ffmpeg --no-progress
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build workspace
-        run: pnpm run build
-
-      - name: Run full 14-case render matrix (strict WebGPU)
-        run: pnpm run verify:render -- --backend=webgpu
-
-  render-matrix-webgl2:
-    name: Render Matrix WebGL 2 (${{ matrix.os }})
-    needs: contract-and-shaders
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node.js 24
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: pnpm
-
-      - name: Install FFmpeg (macOS)
-        if: runner.os == 'macOS'
-        run: brew install ffmpeg
-
-      - name: Install FFmpeg (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-
-      - name: Install FFmpeg (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: choco install ffmpeg --no-progress
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build workspace
-        run: pnpm run build
-
-      - name: Run full 14-case render matrix (strict WebGL 2)
-        run: pnpm run verify:render -- --backend=webgl2
-
-  backend-pixel-parity:
-    name: WebGPU vs WebGL 2 Pixel Parity (${{ matrix.os }})
+  render-matrix:
+    name: Render Matrix (${{ matrix.os }})
     needs: contract-and-shaders
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -217,14 +123,14 @@ jobs:
       - name: Build workspace
         run: pnpm run build
 
-      - name: Verify frame-by-frame WebGPU vs WebGL 2 pixel parity
-        run: pnpm run verify:backend-parity
+      - name: Run orthogonal black-box render matrix
+        run: pnpm run verify:render
 
   windows-gpu-hw:
     name: Render Matrix (Windows Real GPU --require-hw)
     if: github.event_name == 'workflow_dispatch' && inputs.run_windows_gpu == true
     runs-on: [self-hosted, windows, gpu]
-    timeout-minutes: 30
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -247,11 +153,5 @@ jobs:
           pnpm run check
           pnpm run build
 
-      - name: Run strict hardware render matrix (WebGPU)
-        run: pnpm run verify:render -- --require-hw --backend=webgpu
-
-      - name: Run strict hardware render matrix (WebGL 2)
-        run: pnpm run verify:render -- --require-hw --backend=webgl2
-
-      - name: Verify hardware WebGPU vs WebGL 2 pixel parity
-        run: pnpm run verify:backend-parity
+      - name: Run strict hardware render matrix
+        run: pnpm run verify:render -- --require-hw
