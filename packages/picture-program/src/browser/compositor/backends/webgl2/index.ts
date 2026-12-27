@@ -231,6 +231,14 @@ export async function createWebGl2Backend(
   const vendor = rawVendor || device.info.vendor || "";
   const renderer = rawRenderer || device.info.renderer || "WebGL 2";
   const isFallback = SOFTWARE_RENDERER_RE.test(renderer) || SOFTWARE_RENDERER_RE.test(vendor);
+  const ua = typeof navigator !== "undefined" ? (navigator.userAgent || "") : "";
+  const plat = typeof navigator !== "undefined"
+    ? ((navigator as { readonly userAgentData?: { readonly platform?: string }; readonly platform?: string }).userAgentData?.platform ?? navigator.platform ?? "")
+    : "";
+  const isLinux = /linux/i.test(plat) || /linux/i.test(ua);
+  // Headless Linux SwiftShader's software OpenH264 encoder mis-converts opaque WebGL 2 canvas VideoFrames
+  // without BT.709 limited-range I420 coefficients; match WebGPU's 2D readback presentation on Linux SwiftShader.
+  const brokenCanvasSwapchain = isFallback && isLinux;
   const backendReason = options?.backendReason ?? "webgl2";
 
   const hasFloat16Render = Boolean(
@@ -1559,6 +1567,27 @@ export async function createWebGl2Backend(
     }
   }
 
+  // Headless Linux SwiftShader 2D readback OffscreenCanvas presentation (exact parity with WebGPU)
+  let readbackCanvas: OffscreenCanvas | null = null;
+  let readbackCtx: OffscreenCanvasRenderingContext2D | null = null;
+  let readbackImageData: ImageData | null = null;
+
+  function ensureReadbackCanvas(w: number, h: number): OffscreenCanvas {
+    if (!readbackCanvas) {
+      readbackCanvas = new OffscreenCanvas(w, h);
+      readbackCtx = readbackCanvas.getContext("2d", { willReadFrequently: true });
+    }
+    if (readbackCanvas.width !== w || readbackCanvas.height !== h) {
+      readbackCanvas.width = w;
+      readbackCanvas.height = h;
+      readbackImageData = null;
+    }
+    if (!readbackImageData) {
+      readbackImageData = readbackCtx!.createImageData(w, h);
+    }
+    return readbackCanvas;
+  }
+
   let externalUploadTex: UploadTextureEntry | null = null;
   function presentExternalSource(source: CanvasImageSource | VideoFrame, outputDensity = 1): boolean {
     assertAlive("presentExternalSource-enter");
@@ -1585,6 +1614,12 @@ export async function createWebGl2Backend(
       ? Math.max(0.05, Math.min(4, outputDensity)) : 1;
     const pixelW = Math.abs(requestedDensity - 1) < 1e-6 ? canvasW : Math.max(2, Math.floor(canvasW * requestedDensity / 2) * 2);
     const pixelH = Math.abs(requestedDensity - 1) < 1e-6 ? canvasH : Math.max(2, Math.floor(canvasH * requestedDensity / 2) * 2);
+    if (brokenCanvasSwapchain) {
+      ensureReadbackCanvas(pixelW, pixelH);
+      readbackCtx!.globalCompositeOperation = "copy";
+      readbackCtx!.drawImage(source as CanvasImageSource, 0, 0, pixelW, pixelH);
+      return true;
+    }
     const screenTarget = acquireScreenTarget(pixelW, pixelH);
     const canvasRegion: PictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
     clearTarget(screenTarget, [0, 0, 0, 0]);
@@ -1599,16 +1634,46 @@ export async function createWebGl2Backend(
     return true;
   }
 
-  async function presentTextureViaReadback(): Promise<void> {
-    // WebGL 2 always presents directly to its OffscreenCanvas swapchain via blitFramebuffer.
+  async function presentTextureViaReadback(
+    tex: BackendTexture,
+    w: number,
+    h: number,
+    unpremultiply: boolean,
+  ): Promise<void> {
+    assertAlive("presentTextureViaReadback");
+    flushAllPendingClears();
+    ensureReadbackCanvas(w, h);
+    const out = readbackImageData!.data;
+    const fb = getFramebuffer(tex as WebGl2TextureHandle);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb.handle);
+    gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
+    gl.pixelStorei(gl.PACK_ROW_LENGTH, 0);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, out);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    if (unpremultiply) {
+      for (let i = 0; i < out.length; i += 4) {
+        const a = out[i + 3]!;
+        if (a === 0) {
+          out[i] = 0;
+          out[i + 1] = 0;
+          out[i + 2] = 0;
+        } else if (a < 255) {
+          const inv = 255 / a;
+          out[i] = Math.min(255, Math.round(out[i]! * inv));
+          out[i + 1] = Math.min(255, Math.round(out[i + 1]! * inv));
+          out[i + 2] = Math.min(255, Math.round(out[i + 2]! * inv));
+        }
+      }
+    }
+    readbackCtx!.putImageData(readbackImageData!, 0, 0);
   }
 
   function getOutputCanvas(): OffscreenCanvas {
-    return canvas;
+    return brokenCanvasSwapchain && readbackCanvas ? readbackCanvas : canvas;
   }
 
   function isCpuReadbackOutput(): boolean {
-    return false;
+    return brokenCanvasSwapchain;
   }
 
   async function waitSubmittedWorkDone(): Promise<void> {
@@ -1645,7 +1710,7 @@ export async function createWebGl2Backend(
     backendKind: "webgl2",
     canvas,
     presentationFormat: OFFSCREEN_FORMAT,
-    brokenCanvasSwapchain: false,
+    brokenCanvasSwapchain,
     brokenCopyExternalImage: false,
     supportsExternalVideoTexture: false,
     maxTexSize,
@@ -1724,7 +1789,7 @@ export async function createWebGl2Backend(
         vendor,
         renderer,
         hardwareAccelerated: !isFallback,
-        brokenCanvasSwapchain: false,
+        brokenCanvasSwapchain,
         brokenCopyExternalImage: false,
       };
     },
@@ -1738,6 +1803,9 @@ export async function createWebGl2Backend(
       clearInputCanvases();
       if (externalUploadTex) { destroyResource(externalUploadTex.tex); externalUploadTex = null; }
       if (quadUploadScratch) { destroyResource(quadUploadScratch.tex); quadUploadScratch = null; }
+      readbackImageData = null;
+      readbackCtx = null;
+      readbackCanvas = null;
       if (screenBackbuffer) { screenBackbuffer.destroy(); screenBackbuffer = null; screenBackbufferView = null; }
       for (const s of surfaceLru) { destroyResource(surfTex(s)); }
       if (packSurf) { destroyResource(packSurf.tex); packSurf = null; }
