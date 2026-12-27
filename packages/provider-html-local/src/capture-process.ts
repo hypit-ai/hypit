@@ -14,10 +14,11 @@ export async function runCaptureProcess(
   onProgress: (event: HtmlRasterProgress) => void,
   entry = new URL("./capture-worker.js", import.meta.url),
   onDiagnostic?: (diagnostic: ExecutionDiagnostic) => Promise<void>,
+  spawnProcess: typeof spawn = spawn,
 ): Promise<void> {
   signal.throwIfAborted();
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(process.execPath, [
+    const child = spawnProcess(process.execPath, [
       "--import", import.meta.resolve("tsx"),
       "--import", new URL("./capture-exit.js", import.meta.url).href,
       fileURLToPath(entry),
@@ -29,6 +30,15 @@ export async function runCaptureProcess(
     let completed = false;
     let closed = false;
     let exited = false;
+    let ipcOpen = child.connected;
+    const ipcDrained = ipcOpen
+      ? new Promise<void>((done) => {
+          child.once("disconnect", () => {
+            ipcOpen = false;
+            done();
+          });
+        })
+      : Promise.resolve();
     let outputBytes = 0;
     let stderr = "";
     let diagnostics = Promise.resolve();
@@ -42,6 +52,7 @@ export async function runCaptureProcess(
       if (exited) {
         child.stdout?.destroy();
         child.stderr?.destroy();
+        if (child.connected) child.disconnect();
         return Promise.resolve();
       }
       killing ??= (child.pid === undefined ? Promise.resolve() : killRenderTree(child.pid)).catch((error) => {
@@ -63,6 +74,7 @@ export async function runCaptureProcess(
         .catch((error) => stop(error instanceof Error ? error : new Error(String(error))));
     };
     const awaitExit = () => {
+      if (closed && !ipcOpen) return;
       grace ??= setTimeout(() => {
         diagnostic({ level: "warning", message: exited
           ? `Rasterizer process exited but its output pipes did not close within ${cleanupMs} ms; closing this execution's pipes`
@@ -93,7 +105,7 @@ export async function runCaptureProcess(
         completed = value.type === "completed";
         if (completed) {
           // Successful capture has closed its resources and will disconnect after this message.
-          awaitExit();
+          if (!closed) awaitExit();
         } else {
           failure ??= new Error(value.error);
           // Resource cleanup may itself have failed. Keep the worker alive until
@@ -103,11 +115,8 @@ export async function runCaptureProcess(
       }
     });
     child.on("error", (error) => { failure ??= error; void kill(); });
-    child.once("exit", (code, exitSignal) => {
+    child.once("exit", (_code, exitSignal) => {
       exited = true;
-      if (!completed && failure === undefined) {
-        failure = new Error(`HTML renderer process exited before completion (${exitSignal ?? `code ${String(code)}`})`);
-      }
       if (exitSignal !== null && killing === undefined) {
         diagnostic({ level: "warning", message: `Rasterizer process was terminated by ${exitSignal}; descendant cleanup could not be confirmed` });
       }
@@ -116,13 +125,23 @@ export async function runCaptureProcess(
     });
     child.on("close", (code, exitSignal) => {
       closed = true;
-      if (grace !== undefined) clearTimeout(grace);
+      if (!ipcOpen && grace !== undefined) {
+        clearTimeout(grace);
+        grace = undefined;
+      }
       signal.removeEventListener("abort", abort);
       void (killing ?? Promise.resolve()).then(async () => {
+        await ipcDrained;
+        if (grace !== undefined) {
+          clearTimeout(grace);
+          grace = undefined;
+        }
         await diagnostics;
         if (failure !== undefined) reject(new Error(`${failure.message}${stderr ? `\n${stderr}` : ""}`, { cause: failure }));
-        else if (!completed) reject(new Error(`HTML renderer process exited before completion (${exitSignal ?? `code ${String(code)}`}): ${stderr}`));
-        else resolve();
+        else if (!completed) {
+          const exitDetail = exitSignal ?? `code ${String(code)}`;
+          reject(new Error(`HTML renderer process exited before completion (${exitDetail})${stderr ? `\n${stderr}` : ""}`));
+        } else resolve();
       });
     });
     child.send({ type: "start", input }, (error) => { if (error) { failure ??= error; void kill(); } });
