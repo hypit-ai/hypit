@@ -12,6 +12,8 @@ export { computeH264TargetBitrate };
 const execFileAsync = promisify(execFile);
 
 export type GpuRendererInfo = {
+  readonly backend?: "webgpu" | "webgl2";
+  readonly backendReason?: string;
   readonly vendor: string;
   readonly renderer: string;
   readonly hardwareAccelerated: boolean;
@@ -40,6 +42,8 @@ export type RenderClientProfile = {
   readonly locality: "loopback" | "remote";
   readonly platform?: string;
   readonly arch?: string;
+  readonly gpuBackend?: "webgpu" | "webgl2";
+  readonly gpuBackendReason?: string;
   readonly gpuVendor?: string;
   readonly gpuRenderer?: string;
   readonly hardwareGpu?: boolean;
@@ -288,6 +292,8 @@ export function enrichRenderClientProfile(
     ? client
     : {
         ...client,
+        ...(observedGpu.backend === undefined ? {} : { gpuBackend: observedGpu.backend }),
+        ...(observedGpu.backendReason === undefined ? {} : { gpuBackendReason: observedGpu.backendReason }),
         gpuVendor: observedGpu.vendor,
         gpuRenderer: observedGpu.renderer,
         hardwareGpu: observedGpu.hardwareAccelerated,
@@ -304,6 +310,8 @@ export function localRenderClientProfile(gpuInfo?: GpuRendererInfo, clientId = "
     hardwareConcurrency: availableParallelism(),
     deviceMemoryGiB: totalmem() / (1024 * 1024 * 1024),
     ...(gpuInfo === undefined ? {} : {
+      ...(gpuInfo.backend === undefined ? {} : { gpuBackend: gpuInfo.backend }),
+      ...(gpuInfo.backendReason === undefined ? {} : { gpuBackendReason: gpuInfo.backendReason }),
       gpuVendor: gpuInfo.vendor,
       gpuRenderer: gpuInfo.renderer,
       hardwareGpu: gpuInfo.hardwareAccelerated,

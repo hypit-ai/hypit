@@ -6,7 +6,7 @@ import {
   type PictureWorkerRpcMessage,
 } from "@hypit/picture-program";
 import type { PictureClientDownloadPlan, PictureClientDownloadSegment } from "@hypit/picture-program/video";
-import { terminatePictureWorkerGracefully } from "../render-worker-host.js";
+import { resolveStudioGpuBackendOverride, terminatePictureWorkerGracefully } from "../render-worker-host.js";
 
 export type LocalSaveWritableLike = {
   write(data: Uint8Array | { readonly type: "write"; readonly position: number; readonly data: Uint8Array }): Promise<void>;
@@ -204,7 +204,12 @@ export async function executeClientLocalDownload(input: {
     }
     loadedStatePromise ??= (async () => {
       const baseUrl = new URL(plan.stagePath!, window.location.origin).href;
-      const workerUrl = new URL("__hypit_runtime/picture-worker.js", baseUrl).href;
+      const rawGpuBackend = resolveStudioGpuBackendOverride();
+      const workerUrlObj = new URL("__hypit_runtime/picture-worker.js", baseUrl);
+      if (rawGpuBackend !== undefined) {
+        workerUrlObj.searchParams.set("gpuBackend", rawGpuBackend);
+      }
+      const workerUrl = workerUrlObj.href;
       const stateUrl = new URL("__hypit_runtime/state.json", baseUrl).href;
       const res = await fetch(stateUrl, {
         cache: "no-store",

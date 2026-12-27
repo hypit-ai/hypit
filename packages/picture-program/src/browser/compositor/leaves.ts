@@ -11,8 +11,13 @@ import {
 } from "../animation-eval.js";
 import { mat4Identity, mat4Multiply } from "../../space-math.js";
 import { ratToExact } from "../time-map-eval.js";
-import { GPU_TEXTURE_USAGE, type GpuTexture, type GpuTextureView } from "../webgpu-types.js";
-import { surfTarget, type GpuContext, type TextureLedgerHandle } from "./gpu-context.js";
+import {
+  surfTarget,
+  type BackendTexture,
+  type BackendTextureView,
+  type GpuContext,
+  type TextureLedgerHandle,
+} from "./backend-contract.js";
 import {
   OFFSCREEN_FORMAT,
   type CanvasLeafRenderContext,
@@ -35,8 +40,8 @@ type CanvasLeafNode = Extract<PictureCompositorNode, { readonly kind: "canvas-le
 type PathMaskNode = Extract<PictureCompositorNode, { readonly kind: "path-mask" }>;
 
 type SpriteAtlasBuiltPage = {
-  readonly tex: GpuTexture;
-  readonly view: GpuTextureView;
+  readonly tex: BackendTexture;
+  readonly view: BackendTextureView;
   readonly width: number;
   readonly height: number;
   readonly pixelW: number;
@@ -855,16 +860,12 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
       let entry = pathMaskFinalTextures.get(nodeId);
       if (!entry || entry.width !== fw || entry.height !== fh) {
         if (entry) deletePathMaskFinalTexture(nodeId);
-        const tex = gpu.device.createTexture({
-          size: [fw, fh, 1],
-          format: OFFSCREEN_FORMAT,
-          usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.TEXTURE_BINDING,
-        });
+        const created = gpu.createPersistentRenderTexture(fw, fh, OFFSCREEN_FORMAT);
         const ledger = gpu.textureLedger.register({
           bytes: fw * fh * 4,
           evict: () => deletePathMaskFinalTexture(nodeId),
         });
-        entry = { tex, view: tex.createView(), width: fw, height: fh, format: OFFSCREEN_FORMAT, key: null, ledger };
+        entry = { tex: created.tex, view: created.view, width: fw, height: fh, format: OFFSCREEN_FORMAT, key: null, ledger };
         pathMaskFinalTextures.set(nodeId, entry);
         gpu.textureLedger.enforceBudget(ledger);
       } else {

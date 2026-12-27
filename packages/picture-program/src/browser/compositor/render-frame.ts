@@ -47,7 +47,6 @@ import {
   ratToSec,
   type BigRat,
 } from "../time-map-eval.js";
-import type { GpuBindGroupEntry, GpuTexture } from "../webgpu-types.js";
 import { MAX_RENDER_DENSITY, MIN_RENDER_DENSITY } from "../display-surface.js";
 import {
   srgbToLinearRgb,
@@ -55,7 +54,7 @@ import {
   surfTarget,
   surfView,
   type GpuContext,
-} from "./gpu-context.js";
+} from "./backend-contract.js";
 import { PATH_MASK_AA_MARGIN_PX, type LeafRenderer } from "./leaves.js";
 import type { MediaSurfaces } from "./media-surfaces.js";
 import type { ShaderAndGradePasses } from "./passes.js";
@@ -1548,23 +1547,7 @@ export function createFrameRenderer(
           gpu.borderU[4] = bRef.x; gpu.borderU[5] = bRef.y; gpu.borderU[6] = bRef.width; gpu.borderU[7] = bRef.height;
           gpu.borderU[8] = bColor[0]; gpu.borderU[9] = bColor[1]; gpu.borderU[10] = bColor[2]; gpu.borderU[11] = width;
           gpu.borderU[12] = q.width; gpu.borderU[13] = q.height; gpu.borderU[14] = 0; gpu.borderU[15] = 0;
-          const uBinding = gpu.writeUniformFloats(gpu.borderU);
-          const bg = gpu.device.createBindGroup({
-            layout: gpu.bglU1Tex1Samp,
-            entries: [
-              { binding: 0, resource: uBinding },
-              { binding: 1, resource: gpu.linearSampler },
-              { binding: 2, resource: inp.view! },
-            ],
-          });
-          gpu.flushPendingClear(inp.view);
-          const enc = gpu.ensureEncoder();
-          const pass = enc.beginRenderPass({ colorAttachments: [{ view: out.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-          pass.setViewport(0, 0, q.width, q.height, 0, 1);
-          pass.setPipeline(gpu.getFullPipeline("border", fmt));
-          pass.setBindGroup(0, bg);
-          pass.draw(3);
-          pass.end();
+          gpu.runFullPass("border", { view: out.view!, width: q.width, height: q.height, format: fmt }, gpu.borderU, [inp.view!]);
           return out;
         } catch (err) {
           gpu.releaseSurface(out);
@@ -1618,23 +1601,7 @@ export function createFrameRenderer(
           gpu.shadowCompU[0] = q.region.x; gpu.shadowCompU[1] = q.region.y; gpu.shadowCompU[2] = q.region.width; gpu.shadowCompU[3] = q.region.height;
           gpu.shadowCompU[4] = sColor[0]; gpu.shadowCompU[5] = sColor[1]; gpu.shadowCompU[6] = sColor[2]; gpu.shadowCompU[7] = shadowOpacity;
           gpu.shadowCompU[8] = ox; gpu.shadowCompU[9] = oy; gpu.shadowCompU[10] = 0; gpu.shadowCompU[11] = 0;
-          const uBinding = gpu.writeUniformFloats(gpu.shadowCompU);
-          const bg = gpu.device.createBindGroup({
-            layout: gpu.bglU1Tex2Samp,
-            entries: [
-              { binding: 0, resource: uBinding },
-              { binding: 1, resource: gpu.linearSampler },
-              { binding: 2, resource: inp.view! },
-              { binding: 3, resource: blurY.view! },
-            ],
-          });
-          const enc = gpu.ensureEncoder();
-          const pass = enc.beginRenderPass({ colorAttachments: [{ view: out.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-          pass.setViewport(0, 0, q.width, q.height, 0, 1);
-          pass.setPipeline(gpu.getFullPipeline("shadowComp", fmt));
-          pass.setBindGroup(0, bg);
-          pass.draw(3);
-          pass.end();
+          gpu.runFullPass("shadowComp", { view: out.view!, width: q.width, height: q.height, format: fmt }, gpu.shadowCompU, [inp.view!, blurY.view!]);
           return out;
         } catch (err) {
           gpu.releaseSurface(out);
@@ -1677,25 +1644,7 @@ export function createFrameRenderer(
           inSurf = await acquireInputSurfaceOrHandoff(node.incoming, q, inFmt, density, f);
           res = gpu.acquireSurface(q.width, q.height, q.region, fmt);
           gpu.dissolveU[0] = progress; gpu.dissolveU[1] = 0; gpu.dissolveU[2] = 0; gpu.dissolveU[3] = 0;
-          const uBinding = gpu.writeUniformFloats(gpu.dissolveU);
-          const bg = gpu.device.createBindGroup({
-            layout: gpu.bglU1Tex2Samp,
-            entries: [
-              { binding: 0, resource: uBinding },
-              { binding: 1, resource: gpu.linearSampler },
-              { binding: 2, resource: outSurf.view! },
-              { binding: 3, resource: inSurf.view! },
-            ],
-          });
-          gpu.flushPendingClear(outSurf.view);
-          gpu.flushPendingClear(inSurf.view);
-          const enc = gpu.ensureEncoder();
-          const pass = enc.beginRenderPass({ colorAttachments: [{ view: res.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-          pass.setViewport(0, 0, q.width, q.height, 0, 1);
-          pass.setPipeline(gpu.getFullPipeline("dissolve", fmt));
-          pass.setBindGroup(0, bg);
-          pass.draw(3);
-          pass.end();
+          gpu.runFullPass("dissolve", { view: res.view!, width: q.width, height: q.height, format: fmt }, gpu.dissolveU, [outSurf.view!, inSurf.view!]);
           return res;
         } catch (err) {
           if (res) gpu.releaseSurface(res);
@@ -1744,27 +1693,12 @@ export function createFrameRenderer(
           gpu.matteU[1] = node.invert ? 1 : 0;
           gpu.matteU[2] = preparedMatte.effectiveOpacity;
           gpu.matteU[3] = hasContent ? 1 : 0;
-          const uBinding = gpu.writeUniformFloats(gpu.matteU);
-          const bg = gpu.device.createBindGroup({
-            layout: gpu.bglU1Tex3Samp,
-            entries: [
-              { binding: 0, resource: uBinding },
-              { binding: 1, resource: gpu.linearSampler },
-              { binding: 2, resource: contentSurf ? contentSurf.view! : gpu.empty2dView },
-              { binding: 3, resource: effectSurf.view! },
-              { binding: 4, resource: preparedMatte.surf.view! },
-            ],
-          });
-          gpu.flushPendingClear(contentSurf?.view);
-          gpu.flushPendingClear(effectSurf.view);
-          gpu.flushPendingClear(preparedMatte.surf.view);
-          const enc = gpu.ensureEncoder();
-          const pass = enc.beginRenderPass({ colorAttachments: [{ view: out.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-          pass.setViewport(0, 0, q.width, q.height, 0, 1);
-          pass.setPipeline(gpu.getFullPipeline("alphaMix", fmt));
-          pass.setBindGroup(0, bg);
-          pass.draw(3);
-          pass.end();
+          gpu.runFullPass(
+            "alphaMix",
+            { view: out.view!, width: q.width, height: q.height, format: fmt },
+            gpu.matteU,
+            [contentSurf ? contentSurf.view! : gpu.empty2dView, effectSurf.view!, preparedMatte.surf.view!],
+          );
           return out;
         } finally {
           if (preparedMatte && preparedMatte.owned) gpu.releaseSurface(preparedMatte.surf);
@@ -1837,36 +1771,20 @@ export function createFrameRenderer(
             gpu.customBuiltinsU[13] = sourceTimeSec;
             gpu.customBuiltinsU[14] = 0; gpu.customBuiltinsU[15] = 0;
 
-            const bBinding = gpu.writeUniformFloats(gpu.customBuiltinsU);
-            const bg0Entries: GpuBindGroupEntry[] = [
-              { binding: 0, resource: bBinding },
-              { binding: 1, resource: gpu.linearSampler },
-            ];
-            for (let idx = 0; idx < entry.sortedNames.length; idx++) {
-              const bindingName = entry.sortedNames[idx]!;
+            const inputViews = entry.sortedNames.map(bindingName => {
               const sourceKey = pass.inputs[bindingName]!;
               const src = buffers.get(sourceKey);
               if (!src) throw new Error("Missing shader pass input " + sourceKey);
-              gpu.flushPendingClear(src.view);
-              bg0Entries.push({ binding: 2 + idx, resource: src.view! });
-            }
-            const bg0 = gpu.device.createBindGroup({ layout: entry.bgl0, entries: bg0Entries });
-            let bg1 = null;
-            if (entry.layout) {
-              const uBinding = passes.packCustomParams(entry, ev?.uniforms);
-              bg1 = gpu.device.createBindGroup({ layout: gpu.customGroup1Bgl, entries: [{ binding: 0, resource: uBinding }] });
-            }
-
-            const enc = gpu.ensureEncoder();
-            const rPass = enc.beginRenderPass({
-              colorAttachments: [{ view: outSurf.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
+              return src.view!;
             });
-            rPass.setViewport(0, 0, passW, passH, 0, 1);
-            rPass.setPipeline(entry.pipeline);
-            rPass.setBindGroup(0, bg0);
-            if (bg1) rPass.setBindGroup(1, bg1);
-            rPass.draw(3);
-            rPass.end();
+            const paramsBytes = entry.layout ? passes.packCustomParams(entry, ev?.uniforms) : null;
+            gpu.runCustomPass(
+              entry,
+              { view: outSurf.view!, width: passW, height: passH, format: passFmt },
+              gpu.customBuiltinsU,
+              inputViews,
+              paramsBytes,
+            );
 
             buffers.set(pass.id, outSurf);
             ownedBuffers.add(outSurf);
@@ -2061,33 +1979,12 @@ export function createFrameRenderer(
             }
             gpu.flushPendingClear(target.view);
             gpu.flushPendingClear(layer.view);
-            const enc = gpu.ensureEncoder();
-            enc.copyTextureToTexture(
-              { texture: target.tex! },
-              { texture: backdrop.tex as GpuTexture },
-              [targetW, targetH, 1],
-            );
+            gpu.copySurfaceToSurface(target.tex!, backdrop.tex!, targetW, targetH);
             gpu.blendU[0] = BLEND_MODES[blendMode] ?? 0;
             gpu.blendU[1] = opacity * boxOpacity;
             gpu.blendU[2] = blendFmt === FLOAT16_FORMAT ? 1 : 0;
             gpu.blendU[3] = 0;
-            const uBinding = gpu.writeUniformFloats(gpu.blendU);
-            const bg = gpu.device.createBindGroup({
-              layout: gpu.bglBlend,
-              entries: [
-                { binding: 0, resource: uBinding },
-                { binding: 1, resource: backdrop.view! },
-                { binding: 2, resource: layer.view! },
-              ],
-            });
-            const pass = enc.beginRenderPass({
-              colorAttachments: [{ view: target.view, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
-            });
-            pass.setViewport(0, 0, targetW, targetH, 0, 1);
-            pass.setPipeline(gpu.getFullPipeline("blend", blendFmt));
-            pass.setBindGroup(0, bg);
-            pass.draw(3);
-            pass.end();
+            gpu.runFullPass("blend", { view: target.view, width: targetW, height: targetH, format: blendFmt }, gpu.blendU, [backdrop.view!, layer.view!]);
           } finally {
             gpu.releaseSurface(layer);
             gpu.releaseSurface(backdrop);
@@ -2488,10 +2385,7 @@ export function createFrameRenderer(
         return { hit: "miss", provisional: gpu.currentFrameProvisional, cached: false, presented: false };
       }
       if (directFastPath) {
-        if (gpu.canvas.width !== pixelW) gpu.canvas.width = pixelW;
-        if (gpu.canvas.height !== pixelH) gpu.canvas.height = pixelH;
-        const screenTex = gpu.ctx!.getCurrentTexture();
-        const screenTarget: RenderTarget = { tex: screenTex, view: screenTex.createView(), format: gpu.presentationFormat, isScreen: true };
+        const screenTarget = gpu.acquireScreenTarget(pixelW, pixelH);
         gpu.clearTarget(screenTarget, bgRgba);
         await renderIntoTarget(comp.root, screenTarget, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, 0, rootDensity);
         gpu.flushEncoder();
@@ -2519,15 +2413,12 @@ export function createFrameRenderer(
                   gpu.clearTarget(presentT, bgRgba);
                   gpu.drawQuad(presentT, canvasRegion, pixelW, pixelH, rootSurf.view!, canvasRegion, mat4Identity(), 1, null, 0);
                 }
-                await gpu.presentTextureViaReadback(presentSurf.tex as GpuTexture, pixelW, pixelH, alpha === "straight", signal);
+                await gpu.presentTextureViaReadback(presentSurf.tex!, pixelW, pixelH, alpha === "straight", signal);
               } finally {
                 gpu.releaseSurface(presentSurf);
               }
             } else {
-              if (gpu.canvas.width !== pixelW) gpu.canvas.width = pixelW;
-              if (gpu.canvas.height !== pixelH) gpu.canvas.height = pixelH;
-              const screenTex = gpu.ctx!.getCurrentTexture();
-              const screenTarget: RenderTarget = { tex: screenTex, view: screenTex.createView(), format: gpu.presentationFormat, isScreen: true };
+              const screenTarget = gpu.acquireScreenTarget(pixelW, pixelH);
               if (rootIsLinear) {
                 gpu.runPackPass(screenTarget.view, gpu.presentationFormat, pixelW, pixelH, rootSurf.view!, workingBgRgba, effectiveAlpha === "straight" ? 2 : 0, true);
               } else {

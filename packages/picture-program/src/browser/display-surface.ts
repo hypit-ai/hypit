@@ -135,10 +135,10 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
   function formatUnavailableMessage(error: unknown): string {
     const text = error instanceof Error ? error.message : String(error ?? "");
     if (/secure context|navigator\.gpu/i.test(text)) {
-      return "当前浏览器上下文不支持 WebGPU（请使用 localhost / HTTPS 及支持 WebGPU 的现代浏览器）。";
+      return "当前浏览器上下文无法初始化图形加速（请使用 localhost / HTTPS 及支持 WebGPU 或 WebGL 2 的现代浏览器）。";
     }
-    if (/adapter/i.test(text)) {
-      return "无法初始化 WebGPU 图形适配器，请检查浏览器硬件加速设置。";
+    if (/adapter|webgl\s*2/i.test(text)) {
+      return "无法初始化图形适配器，请检查浏览器硬件加速设置。";
     }
     return "预览画面暂时中断，请点击重新加载预览。";
   }

@@ -441,6 +441,8 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
           pending.cleanup?.();
           if (msg.gpuInfo !== undefined && typeof msg.gpuInfo.renderer === "string") {
             const info: GpuRendererInfo = {
+              ...(msg.gpuInfo.backend === "webgpu" || msg.gpuInfo.backend === "webgl2" ? { backend: msg.gpuInfo.backend } : {}),
+              ...(typeof msg.gpuInfo.backendReason === "string" ? { backendReason: msg.gpuInfo.backendReason } : {}),
               vendor: msg.gpuInfo.vendor ?? "",
               renderer: msg.gpuInfo.renderer,
               hardwareAccelerated: Boolean(msg.gpuInfo.hardwareAccelerated),
@@ -722,6 +724,8 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
 
     const resolvedGpuInfo: GpuRendererInfo | undefined = openedGpuInfo !== undefined
       ? {
+          ...(openedGpuInfo.backend === "webgpu" || openedGpuInfo.backend === "webgl2" ? { backend: openedGpuInfo.backend } : {}),
+          ...(typeof openedGpuInfo.backendReason === "string" ? { backendReason: openedGpuInfo.backendReason } : {}),
           vendor: openedGpuInfo.vendor,
           renderer: openedGpuInfo.renderer,
           hardwareAccelerated: openedGpuInfo.hardwareAccelerated,

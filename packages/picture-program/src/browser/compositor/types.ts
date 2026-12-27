@@ -14,9 +14,14 @@ import type { PictureLinearRgbTransfer, PictureDetail, PictureRgbCorrection } fr
 import type { PictureTemporalSemantics } from "../../types.js";
 import type { PictureCompositorHandle } from "../display-surface.js";
 import type { TimeMapEvaluator } from "../time-map-eval.js";
-import type { GpuTexture, GpuTextureFormat, GpuTextureView } from "../webgpu-types.js";
+import type {
+  BackendTexture,
+  BackendTextureFormat,
+  BackendTextureView,
+  CompositorBackendKind,
+} from "./backend-contract.js";
 
-/** Shared types for the modular WebGPU browser compositor. */
+/** Shared backend-agnostic types for the modular browser compositor. */
 
 export const OFFSCREEN_FORMAT = "rgba8unorm" as const;
 export const FLOAT16_FORMAT = "rgba16float" as const;
@@ -171,8 +176,8 @@ export type RgbTransferOverride = {
 };
 
 export type UploadTextureEntry = {
-  readonly tex: GpuTexture;
-  readonly view: GpuTextureView;
+  readonly tex: BackendTexture;
+  readonly view: BackendTextureView;
   readonly width: number;
   readonly height: number;
   readonly mipLevelCount?: number;
@@ -181,9 +186,9 @@ export type UploadTextureEntry = {
 };
 
 export type CompositorSurface = {
-  readonly tex: GpuTexture | null;
-  readonly view?: GpuTextureView | null;
-  readonly renderView?: GpuTextureView | null;
+  readonly tex: BackendTexture | null;
+  readonly view?: BackendTextureView | null;
+  readonly renderView?: BackendTextureView | null;
   readonly externalSource?: VideoFrame | null;
   readonly uvRot?: number;
   readonly width: number;
@@ -197,9 +202,9 @@ export type CompositorSurface = {
 };
 
 export type RenderTarget = {
-  readonly tex: GpuTexture | null;
-  readonly view: GpuTextureView;
-  readonly format: GpuTextureFormat;
+  readonly tex: BackendTexture | null;
+  readonly view: BackendTextureView;
+  readonly format: BackendTextureFormat;
   readonly isScreen: boolean;
 };
 
@@ -256,7 +261,8 @@ export type RenderFrameResult = {
 };
 
 export type GpuInfo = {
-  readonly backend: "webgpu";
+  readonly backend: CompositorBackendKind;
+  readonly backendReason?: string;
   readonly vendor: string;
   readonly renderer: string;
   readonly hardwareAccelerated: boolean;

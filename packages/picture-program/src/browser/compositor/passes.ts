@@ -13,17 +13,14 @@ import { createBuiltinEvaluator } from "../builtin-evaluators.js";
 import { prepareCorrection } from "../rgb-correction.js";
 import { mat4Identity } from "../../space-math.js";
 import {
-  GPU_SHADER_STAGE,
-  GPU_TEXTURE_USAGE,
-  type GpuBindGroupLayout,
-  type GpuBindGroupLayoutEntry,
-  type GpuBufferBinding,
-  type GpuRenderPipeline,
-  type GpuRenderPipelineDescriptor,
-  type GpuTexture,
-  type GpuTextureView,
-} from "../webgpu-types.js";
-import { surfTarget, surfView, type GpuContext } from "./gpu-context.js";
+  surfTarget,
+  surfView,
+  type BackendCustomPipeline,
+  type BackendLut3d,
+  type BackendTextureView,
+  type CustomShaderPrep,
+  type GpuContext,
+} from "./backend-contract.js";
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
@@ -37,13 +34,7 @@ import {
 
 /** Custom WGSL shader pipelines, dynamic evaluator cache, and RGB color grading. */
 
-export type CustomPipelineEntry = {
-  readonly pipeline: GpuRenderPipeline;
-  readonly bgl0: GpuBindGroupLayout;
-  readonly sortedNames: readonly string[];
-  readonly layout: WgslParamsLayout | null;
-  readonly scratchBuf: ArrayBuffer | null;
-};
+export type CustomPipelineEntry = BackendCustomPipeline;
 
 type EvaluatorCacheEntry = {
   readonly key: string;
@@ -56,7 +47,7 @@ type EvaluatorCacheEntry = {
 
 export type ShaderAndGradePasses = {
   getCustomPipeline(shaderIndex: number, passInputs: Readonly<Record<string, string>>, format?: OffscreenSurfaceFormat): CustomPipelineEntry;
-  packCustomParams(entry: CustomPipelineEntry, uniforms: Readonly<Record<string, PictureUniformValue>> | undefined): GpuBufferBinding;
+  packCustomParams(entry: CustomPipelineEntry, uniforms: Readonly<Record<string, PictureUniformValue>> | undefined): Uint8Array;
   precompileShaders(): void;
   getEvaluator(nodeId: string, node: RuntimeCompositorNode): ((...args: unknown[]) => unknown) | null;
   runRgbTransfer(
@@ -76,33 +67,16 @@ export type ShaderAndGradePasses = {
 };
 
 export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHostDeps): ShaderAndGradePasses {
-  const lutTexCache = new Map<LutTableEntry, { readonly tex: GpuTexture; readonly view: GpuTextureView }>();
+  const lutTexCache = new Map<LutTableEntry, BackendLut3d>();
   const evaluatorCache = new Map<string, EvaluatorCacheEntry>();
   const customPipelineCache = new Map<string, CustomPipelineEntry>();
   const customPipelinePending = new Set<string>();
-  const customGroup0BglCache = new Map<number, GpuBindGroupLayout>();
-
-  function getCustomGroup0Layout(texCount: number): GpuBindGroupLayout {
-    let bgl = customGroup0BglCache.get(texCount);
-    if (!bgl) {
-      const entries: GpuBindGroupLayoutEntry[] = [
-        { binding: 0, visibility: GPU_SHADER_STAGE.FRAGMENT, buffer: { type: "uniform" } },
-        { binding: 1, visibility: GPU_SHADER_STAGE.FRAGMENT, sampler: { type: "filtering" } },
-      ];
-      for (let i = 0; i < texCount; i++) {
-        entries.push({ binding: 2 + i, visibility: GPU_SHADER_STAGE.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d" } });
-      }
-      bgl = gpu.device.createBindGroupLayout({ entries });
-      customGroup0BglCache.set(texCount, bgl);
-    }
-    return bgl;
-  }
 
   function prepareCustomPipelineDesc(
     shaderIndex: number,
     passInputs: Readonly<Record<string, string>>,
     format: OffscreenSurfaceFormat = OFFSCREEN_FORMAT,
-  ) {
+  ): { readonly key: string; readonly prep: CustomShaderPrep } {
     const comp = host.getState().document.compositor;
     const src = comp.shaders[shaderIndex]!;
     const layout = comp.shaderLayouts?.[shaderIndex] ?? null;
@@ -112,9 +86,16 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     const texDecls = sortedNames.map((name, idx) => "@group(0) @binding(" + (2 + idx) + ") var " + name + ": texture_2d<f32>;").join("\n");
     const paramsDecl = layout ? "\n@group(1) @binding(0) var<uniform> u: Params;\n" : "\n";
     const code = wgslCustomShaderHeader + texDecls + paramsDecl + src;
-    const bgl0 = getCustomGroup0Layout(sortedNames.length);
-    const bgls = layout ? [bgl0, gpu.customGroup1Bgl] : [bgl0];
-    return { key, code, bgl0, bgls, sortedNames, layout, format: fmt };
+    return {
+      key,
+      prep: {
+        label: "custom-shader-" + shaderIndex,
+        code,
+        sortedNames,
+        layout,
+        format: fmt,
+      },
+    };
   }
 
   function getCustomPipeline(
@@ -130,22 +111,8 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     const key = src + "\0" + sortedNames.join(",") + "\0" + (layout ? "1" : "0") + "\0" + fmt;
     let entry = customPipelineCache.get(key);
     if (!entry) {
-      const prep = prepareCustomPipelineDesc(shaderIndex, passInputs, fmt);
-      const module = gpu.device.createShaderModule({ label: "custom-shader-" + shaderIndex, code: prep.code });
-      const pipeline = gpu.device.createRenderPipeline({
-        label: "custom-pipe-" + shaderIndex + ":" + fmt,
-        layout: gpu.device.createPipelineLayout({ bindGroupLayouts: prep.bgls }),
-        vertex: { module, entryPoint: "vs_full" },
-        fragment: { module, entryPoint: "main", targets: [{ format: fmt }] },
-        primitive: { topology: "triangle-list", cullMode: "none" },
-      });
-      entry = {
-        pipeline,
-        bgl0: prep.bgl0,
-        sortedNames: prep.sortedNames,
-        layout: prep.layout,
-        scratchBuf: prep.layout ? new ArrayBuffer(prep.layout.byteLength) : null,
-      };
+      const { prep } = prepareCustomPipelineDesc(shaderIndex, passInputs, fmt);
+      entry = gpu.compileCustomShader(prep);
       customPipelineCache.set(key, entry);
       customPipelinePending.delete(key);
     }
@@ -155,7 +122,7 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
   function packCustomParams(
     entry: CustomPipelineEntry,
     uniforms: Readonly<Record<string, PictureUniformValue>> | undefined,
-  ): GpuBufferBinding {
+  ): Uint8Array {
     const layout = entry.layout!;
     const buf = entry.scratchBuf!;
     const u8 = new Uint8Array(buf);
@@ -200,7 +167,7 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
         }
       }
     }
-    return gpu.writeUniformBytes(u8);
+    return u8;
   }
 
   function precompileShaders(): void {
@@ -220,29 +187,15 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
               ? OFFSCREEN_FORMAT
               : (node.precision === "rgba16f" || (i === lastIdx && nodeFmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT);
           try {
-            const prep = prepareCustomPipelineDesc(pass.shader, pass.inputs, passFmt);
-            if (customPipelineCache.has(prep.key) || customPipelinePending.has(prep.key)) continue;
-            customPipelinePending.add(prep.key);
-            const module = gpu.device.createShaderModule({ label: "custom-shader-" + pass.shader, code: prep.code });
-            const desc: GpuRenderPipelineDescriptor = {
-              label: "custom-pipe-" + pass.shader + ":" + prep.format,
-              layout: gpu.device.createPipelineLayout({ bindGroupLayouts: prep.bgls }),
-              vertex: { module, entryPoint: "vs_full" },
-              fragment: { module, entryPoint: "main", targets: [{ format: prep.format }] },
-              primitive: { topology: "triangle-list", cullMode: "none" },
-            };
-            void gpu.createPipeAsync(desc).then(pipeline => {
-              customPipelinePending.delete(prep.key);
-              if (!gpu.isAlive() || customPipelineCache.has(prep.key)) return;
-              customPipelineCache.set(prep.key, {
-                pipeline,
-                bgl0: prep.bgl0,
-                sortedNames: prep.sortedNames,
-                layout: prep.layout,
-                scratchBuf: prep.layout ? new ArrayBuffer(prep.layout.byteLength) : null,
-              });
+            const { key, prep } = prepareCustomPipelineDesc(pass.shader, pass.inputs, passFmt);
+            if (customPipelineCache.has(key) || customPipelinePending.has(key)) continue;
+            customPipelinePending.add(key);
+            void gpu.compileCustomShaderAsync(prep).then(entry => {
+              customPipelinePending.delete(key);
+              if (!gpu.isAlive() || customPipelineCache.has(key)) return;
+              customPipelineCache.set(key, entry);
             }, () => {
-              customPipelinePending.delete(prep.key);
+              customPipelinePending.delete(key);
             });
           } catch {}
         }
@@ -362,19 +315,7 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     if (hasValidLut && table) {
       let lutEntry = lutTexCache.get(table);
       if (!lutEntry) {
-        const tex = gpu.device.createTexture({
-          size: [table.size, table.size, table.size],
-          dimension: "3d",
-          format: "rgba16float",
-          usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST,
-        });
-        gpu.device.queue.writeTexture(
-          { texture: tex },
-          gpu.packLutRgba16f(table.rgb as Float32Array),
-          { bytesPerRow: table.size * 8, rowsPerImage: table.size },
-          [table.size, table.size, table.size],
-        );
-        lutEntry = { tex, view: tex.createView({ dimension: "3d" }) };
+        lutEntry = gpu.createLut3dTexture(table.size, table.rgb as Float32Array);
         lutTexCache.set(table, lutEntry);
       }
       lutView = lutEntry.view;
@@ -422,29 +363,12 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     rgbTransferU32[35] = (gradedFmt === FLOAT16_FORMAT ? 1 : 0) | (isLinearSpace ? 2 : 0);
     rgbTransferF32[36] = linear?.highlightRolloff ?? 0;
 
-    const uBinding = gpu.writeUniformBytes(new Uint8Array(rgbTransferBuf));
-    const bg = gpu.device.createBindGroup({
-      layout: gpu.bglRgbTransfer,
-      entries: [
-        { binding: 0, resource: uBinding },
-        { binding: 1, resource: gpu.linearSampler },
-        { binding: 2, resource: surfView(inputSurf)! },
-        { binding: 3, resource: lutView },
-        { binding: 4, resource: corr.rowsView },
-        { binding: 5, resource: corr.boundaryView },
-        { binding: 6, resource: corr.rangesView },
-      ],
-    });
-    gpu.flushPendingClear(inputSurf.view);
-    const enc = gpu.ensureEncoder();
-    const pass = enc.beginRenderPass({
-      colorAttachments: [{ view: graded.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
-    });
-    pass.setViewport(0, 0, width, height, 0, 1);
-    pass.setPipeline(gpu.getFullPipeline("rgbTransfer", gradedFmt));
-    pass.setBindGroup(0, bg);
-    pass.draw(3);
-    pass.end();
+    gpu.runFullPass(
+      "rgbTransfer",
+      { view: graded.view!, width, height, format: gradedFmt },
+      new Uint8Array(rgbTransferBuf),
+      [surfView(inputSurf)!, lutView, corr.rowsView, corr.boundaryView, corr.rangesView],
+    );
 
     if (sharpen === 0 && clarity === 0) {
       gpu.releaseSurface(inputSurf);
@@ -455,7 +379,7 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     const sy = height / region.height;
     const fineRadius = Math.max(0.75, Math.min(reference.width * sx, reference.height * sy) / 720);
 
-    const runDetailBlur = (srcView: GpuTextureView, radius: number, scale = 1): CompositorSurface => {
+    const runDetailBlur = (srcView: BackendTextureView, radius: number, scale = 1): CompositorSurface => {
       const bw = scale < 1 ? Math.max(2, Math.round(width * scale)) : width;
       const bh = scale < 1 ? Math.max(2, Math.round(height * scale)) : height;
       const effRadius = radius * (bw / width);
@@ -470,41 +394,18 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
       }
       const tmp = gpu.acquireSurface(bw, bh, region, gradedFmt);
       const dst = gpu.acquireSurface(bw, bh, region, gradedFmt);
-      const detailBlurPipe = gpu.getFullPipeline("detailBlur", gradedFmt);
       const unclampedFlag = gradedFmt === FLOAT16_FORMAT ? 1 : 0;
       gpu.detailBlurU[0] = effRadius / bw;
       gpu.detailBlurU[1] = 0;
       gpu.detailBlurU[2] = unclampedFlag;
       gpu.detailBlurU[3] = 0;
-      const uX = gpu.writeUniformFloats(gpu.detailBlurU);
-      const bgX = gpu.device.createBindGroup({
-        layout: gpu.bglU1Tex1Samp,
-        entries: [{ binding: 0, resource: uX }, { binding: 1, resource: gpu.linearSampler }, { binding: 2, resource: inView }],
-      });
-      let pEnc = gpu.ensureEncoder();
-      const p1 = pEnc.beginRenderPass({ colorAttachments: [{ view: tmp.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-      p1.setViewport(0, 0, bw, bh, 0, 1);
-      p1.setPipeline(detailBlurPipe);
-      p1.setBindGroup(0, bgX);
-      p1.draw(3);
-      p1.end();
+      gpu.runFullPass("detailBlur", { view: tmp.view!, width: bw, height: bh, format: gradedFmt }, gpu.detailBlurU, [inView]);
 
       gpu.detailBlurU[0] = 0;
       gpu.detailBlurU[1] = effRadius / bh;
       gpu.detailBlurU[2] = unclampedFlag;
       gpu.detailBlurU[3] = 0;
-      const uY = gpu.writeUniformFloats(gpu.detailBlurU);
-      const bgY = gpu.device.createBindGroup({
-        layout: gpu.bglU1Tex1Samp,
-        entries: [{ binding: 0, resource: uY }, { binding: 1, resource: gpu.linearSampler }, { binding: 2, resource: tmp.view! }],
-      });
-      pEnc = gpu.ensureEncoder();
-      const p2 = pEnc.beginRenderPass({ colorAttachments: [{ view: dst.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-      p2.setViewport(0, 0, bw, bh, 0, 1);
-      p2.setPipeline(detailBlurPipe);
-      p2.setBindGroup(0, bgY);
-      p2.draw(3);
-      p2.end();
+      gpu.runFullPass("detailBlur", { view: dst.view!, width: bw, height: bh, format: gradedFmt }, gpu.detailBlurU, [tmp.view!]);
 
       gpu.releaseSurface(tmp);
       if (downSurf) gpu.releaseSurface(downSurf);
@@ -526,26 +427,12 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     detailU32[7] = (gradedFmt === FLOAT16_FORMAT ? 1 : 0) | (outFmt === FLOAT16_FORMAT ? 2 : 0);
     detailF32[8] = region.x; detailF32[9] = region.y; detailF32[10] = region.width; detailF32[11] = region.height;
     detailF32[12] = reference.x; detailF32[13] = reference.y; detailF32[14] = reference.width; detailF32[15] = reference.height;
-    const uDetail = gpu.writeUniformBytes(new Uint8Array(detailBuf));
-    const bgDetail = gpu.device.createBindGroup({
-      layout: gpu.bglU1Tex3Samp,
-      entries: [
-        { binding: 0, resource: uDetail },
-        { binding: 1, resource: gpu.linearSampler },
-        { binding: 2, resource: graded.view! },
-        { binding: 3, resource: fineSurf ? fineSurf.view! : graded.view! },
-        { binding: 4, resource: coarseSurf ? coarseSurf.view! : graded.view! },
-      ],
-    });
-    const dEnc = gpu.ensureEncoder();
-    const dPass = dEnc.beginRenderPass({
-      colorAttachments: [{ view: out.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
-    });
-    dPass.setViewport(0, 0, width, height, 0, 1);
-    dPass.setPipeline(gpu.getFullPipeline("detail", outFmt));
-    dPass.setBindGroup(0, bgDetail);
-    dPass.draw(3);
-    dPass.end();
+    gpu.runFullPass(
+      "detail",
+      { view: out.view!, width, height, format: outFmt },
+      new Uint8Array(detailBuf),
+      [graded.view!, fineSurf ? fineSurf.view! : graded.view!, coarseSurf ? coarseSurf.view! : graded.view!],
+    );
 
     gpu.releaseSurface(inputSurf);
     gpu.releaseSurface(graded);
@@ -576,7 +463,6 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
       lutTexCache.clear();
       customPipelineCache.clear();
       customPipelinePending.clear();
-      customGroup0BglCache.clear();
       evaluatorCache.clear();
     },
   };

@@ -672,6 +672,12 @@ export class ChromiumPicturePage {
     const gpuInfo: GpuRendererInfo | undefined = rawGpuInfo !== null && typeof rawGpuInfo === "object"
       && typeof (rawGpuInfo as { renderer?: unknown }).renderer === "string"
       ? {
+          ...(((rawGpuInfo as { backend?: unknown }).backend === "webgpu" || (rawGpuInfo as { backend?: unknown }).backend === "webgl2")
+            ? { backend: (rawGpuInfo as { backend: "webgpu" | "webgl2" }).backend }
+            : {}),
+          ...(typeof (rawGpuInfo as { backendReason?: unknown }).backendReason === "string"
+            ? { backendReason: (rawGpuInfo as { backendReason: string }).backendReason }
+            : {}),
           vendor: String((rawGpuInfo as { vendor?: unknown }).vendor ?? ""),
           renderer: (rawGpuInfo as { renderer: string }).renderer,
           hardwareAccelerated: Boolean((rawGpuInfo as { hardwareAccelerated?: unknown }).hardwareAccelerated),

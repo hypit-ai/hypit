@@ -9,6 +9,8 @@ import type { PictureFrameSpan } from "../types.js";
 import type {
   PictureWorkerDeviceStateEvent,
   PictureWorkerExportRequest,
+  PictureWorkerGpuBackendPreference,
+  PictureWorkerHostGpuDriverInfo,
   PictureWorkerPresentOptions,
   PictureWorkerRpcMessage,
   PictureWorkerRpcRequest,
@@ -105,11 +107,22 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as
   ...args: string[]
 ) => (...fnArgs: unknown[]) => Promise<unknown>;
 
+function resolveQueryGpuBackend(): PictureWorkerGpuBackendPreference | undefined {
+  try {
+    if (typeof self === "undefined" || typeof self.location?.search !== "string") return undefined;
+    const raw = new URLSearchParams(self.location.search).get("gpuBackend")?.trim().toLowerCase();
+    if (raw === "webgpu" || raw === "webgl2" || raw === "auto") return raw;
+  } catch { /* ignore */ }
+  return undefined;
+}
+
 function createPictureRuntime(input: {
   readonly initialState: PictureProgramState;
   readonly baseUrl: string;
   readonly mode?: DisplaySurfaceMode;
   readonly canvas?: OffscreenCanvas;
+  readonly preferredBackend?: PictureWorkerGpuBackendPreference;
+  readonly hostGpuDriverInfo?: PictureWorkerHostGpuDriverInfo;
   readonly onDeviceState?: (event: PictureWorkerDeviceStateEvent) => void;
 }) {
   let state: PictureProgramState = input.initialState;
@@ -1558,11 +1571,16 @@ function createPictureRuntime(input: {
     readonly promise: Promise<{ readonly values: AcquiredVideoSample[] }>;
   } | null = null;
 
+  const resolvedPreferredBackend = input.preferredBackend ?? resolveQueryGpuBackend();
   const gpuDevice = createDisplaySurface({
     getCanvasSize: () => state.canvas,
     ...(input.canvas === undefined ? {} : { externalCanvas: input.canvas }),
     ...(input.mode === undefined ? {} : { initialMode: input.mode }),
-    createCompositor: (canvas, epoch, onDeviceLost) => createPictureCompositor(canvas, epoch, onDeviceLost, compositorHostDeps),
+    createCompositor: (canvas, epoch, onDeviceLost) =>
+      createPictureCompositor(canvas, epoch, onDeviceLost, compositorHostDeps, {
+        ...(resolvedPreferredBackend === undefined ? {} : { preferredBackend: resolvedPreferredBackend }),
+        ...(input.hostGpuDriverInfo === undefined ? {} : { hostGpuDriverInfo: input.hostGpuDriverInfo }),
+      }),
     createDeviceLostError: stage => createDeviceLostError(stage),
     onInvalidate: () => {
       clearCapturePrefetch();
@@ -2412,6 +2430,8 @@ workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcReq
           baseUrl: req.baseUrl,
           ...(req.mode === undefined ? {} : { mode: req.mode }),
           ...(req.canvas instanceof OffscreenCanvas ? { canvas: req.canvas } : {}),
+          ...(req.preferredBackend === undefined ? {} : { preferredBackend: req.preferredBackend }),
+          ...(req.hostGpuDriverInfo === undefined ? {} : { hostGpuDriverInfo: req.hostGpuDriverInfo }),
           onDeviceState(detail) {
             postWorkerMessage({ kind: "device-state", detail });
           },

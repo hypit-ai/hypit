@@ -1,6 +1,6 @@
 import { createOklabMath, oklabHueSamples, oklabLightnessSamples } from "../oklab.js";
 import { pictureRgbCurveNames, pictureRgbCurveSamples, type PictureRgbCorrection } from "../rgb-transfer.js";
-import { GPU_TEXTURE_USAGE, type GpuDevice, type GpuTexture, type GpuTextureFormat, type GpuTextureView } from "./webgpu-types.js";
+import type { BackendResource, BackendTexture, BackendTextureFormat, BackendTextureView } from "./compositor/backend-contract.js";
 
 const FULL_TURN = Math.PI * 2;
 const { decodeSigned, toOklab, getSaturationBoundary } = createOklabMath(oklabHueSamples, oklabLightnessSamples);
@@ -20,9 +20,9 @@ export type ResolvedCorrectionTextures = {
   readonly useSaturationAxis: 0 | 1;
   readonly colorRangeCount: number;
   readonly vibrance: number;
-  readonly rowsView: GpuTextureView;
-  readonly boundaryView: GpuTextureView;
-  readonly rangesView: GpuTextureView;
+  readonly rowsView: BackendTextureView;
+  readonly boundaryView: BackendTextureView;
+  readonly rangesView: BackendTextureView;
 };
 
 export type CorrectionTextureResolver = {
@@ -67,29 +67,30 @@ export function prepareCorrection(correction: PictureRgbCorrection | undefined):
   return prepared;
 }
 
-type TexEntry = { readonly tex: GpuTexture; readonly view: GpuTextureView };
+type TexEntry = { readonly tex: BackendTexture; readonly view: BackendTextureView };
+
+export type CorrectionTextureBackendOps = {
+  createDataTexture2d(
+    width: number,
+    height: number,
+    format: BackendTextureFormat,
+    data: Float32Array | null,
+    bytesPerRow: number,
+  ): TexEntry;
+  destroyResource(res: BackendResource | null | undefined): void;
+};
 
 export function createCorrectionTextures(
-  device: GpuDevice,
-  destroyTexture: (tex: GpuTexture) => void,
+  ops: CorrectionTextureBackendOps,
 ): CorrectionTextureResolver {
   const makeTex = (
     width: number,
     height: number,
-    format: GpuTextureFormat,
+    format: BackendTextureFormat,
     data: Float32Array | null,
     bytesPerRow: number,
-  ): TexEntry => {
-    const tex = device.createTexture({
-      size: [width, height, 1],
-      format,
-      usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST,
-    });
-    if (data) {
-      device.queue.writeTexture({ texture: tex }, data, { bytesPerRow, rowsPerImage: height }, [width, height, 1]);
-    }
-    return { tex, view: tex.createView() };
-  };
+  ): TexEntry => ops.createDataTexture2d(width, height, format, data, bytesPerRow);
+  const destroyTexture = (tex: BackendTexture): void => ops.destroyResource(tex);
 
   const emptyRows = makeTex(1, 1, "r32float", new Float32Array(1), 4);
   const emptyBoundary = makeTex(1, 1, "r32float", new Float32Array(1), 4);

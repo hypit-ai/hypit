@@ -20,6 +20,11 @@
       "hypit-source": "./src/video/index.ts",
       "types": "./dist/video/index.d.ts",
       "import": "./dist/video/index.js"
+    },
+    "./runtime-assets": {
+      "hypit-source": "./src/runtime-assets-node.ts",
+      "types": "./dist/runtime-assets-node.d.ts",
+      "import": "./dist/runtime-assets-node.js"
     }
   },
   "files": [
@@ -32,6 +37,8 @@
   },
   "dependencies": {
     "@hypit/media": "workspace:^1.0.0",
-    "@hypit/temporal": "workspace:^1.0.0"
+    "@hypit/temporal": "workspace:^1.0.0",
+    "@luma.gl/core": "10.0.7",
+    "naga-wasm": "31.1.0"
   }
 }

@@ -11,7 +11,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { pipeline } from "node:stream/promises";
 import { serveApplicationEventStream, type NodeApplicationProductAdapter, type NodeApplicationProjectHttpRequest } from "@hypit/application/node";
 import { encodePreviewBlocks, isPicturePreviewRate, isWaveformPreviewResolution, type MediaResource, type PicturePreviewRate } from "@hypit/media";
-import { pictureWorkerRuntime } from "@hypit/picture-program";
+import { resolvePictureRuntimeAsset } from "@hypit/picture-program/runtime-assets";
 import { PICTURE_AUDIO_FORMATS, PICTURE_VIDEO_FORMATS } from "@hypit/picture-program/video";
 import { assertNlePictureCropInsets } from "../index.js";
 import type { NleEditingSurfaceCommand } from "../surface/index.js";
@@ -578,20 +578,24 @@ async function sendProgramme(
   studio: NleStudioProductSession, request: IncomingMessage, response: ServerResponse, url: URL, pathname: string,
 ): Promise<boolean> {
   const programme = studio.programme;
-  if (pathname === "/api/programme-runtime/picture-worker.js" && (request.method === "GET" || request.method === "HEAD")) {
-    const assets = new URL("../programme-assets/", url).href;
-    const segments = new URL("../programme-segments/", url).href;
-    const programmeRoot = new URL("../programme/", url).href;
-    const body = Buffer.from(pictureWorkerRuntime, "utf8");
-    response.writeHead(200, {
-      "content-type": "text/javascript; charset=utf-8",
-      "content-length": body.byteLength,
-      "cache-control": "no-store",
-      "content-security-policy": `default-src 'none'; script-src 'self' 'unsafe-eval' ${assets}; img-src ${assets} data: blob:; font-src ${assets} data:; media-src ${assets}; connect-src ${assets} ${segments} ${programmeRoot}`,
-    });
-    if (request.method === "HEAD") response.end();
-    else response.end(body);
-    return true;
+  if (pathname.startsWith("/api/programme-runtime/") && (request.method === "GET" || request.method === "HEAD")) {
+    const assetName = pathname.slice("/api/programme-runtime/".length);
+    const runtimeAsset = resolvePictureRuntimeAsset(assetName);
+    if (runtimeAsset !== null) {
+      const assets = new URL("../programme-assets/", url).href;
+      const segments = new URL("../programme-segments/", url).href;
+      const programmeRoot = new URL("../programme/", url).href;
+      const runtimeRoot = new URL("./", url).href;
+      response.writeHead(200, {
+        "content-type": runtimeAsset.contentType,
+        "content-length": runtimeAsset.body.byteLength,
+        "cache-control": "no-store",
+        "content-security-policy": `default-src 'none'; script-src 'self' 'unsafe-eval' ${assets} 'wasm-unsafe-eval'; img-src ${assets} data: blob:; font-src ${assets} data:; media-src ${assets}; connect-src 'self' ${runtimeRoot} ${assets} ${segments} ${programmeRoot}`,
+      });
+      if (request.method === "HEAD") response.end();
+      else response.end(runtimeAsset.body);
+      return true;
+    }
   }
   const resourceKey = /^\/api\/programme-assets\/([a-f0-9]{64})$/u.exec(pathname)?.[1];
   if (programme !== undefined && resourceKey !== undefined && (request.method === "GET" || request.method === "HEAD")) {
@@ -863,7 +867,7 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         response.writeHead(204, { "cache-control": "no-store" }).end();
         return true;
       }
-      if ((pathname.startsWith("/api/programme/") || pathname.startsWith("/api/programme-assets/") || pathname.startsWith("/api/programme-segments/") || pathname === "/api/programme-runtime/picture-worker.js") && await sendProgramme(studio, request, response, url, pathname)) return true;
+      if ((pathname.startsWith("/api/programme/") || pathname.startsWith("/api/programme-assets/") || pathname.startsWith("/api/programme-segments/") || pathname.startsWith("/api/programme-runtime/")) && await sendProgramme(studio, request, response, url, pathname)) return true;
       return false;
     } catch (error) {
       const { message, ...failure } = hypitError(
