@@ -828,7 +828,11 @@ export function createProgrammeWorkerHost(input: {
     send(request: ParentToProgrammeMessage) {
       if (disposed) return;
       if (initFailure !== undefined) {
-        if (request.kind === "programme-seek" && request.generation === generation) {
+        if (request.kind === "programme-update") {
+          // An uninitialized worker cannot apply incremental updates; surface an install error
+          // so useProgrammePreview clears `updating` and remounts cleanly on the latest generation.
+          report({ kind: "programme-install-error", generation, target: request.generation, message: initFailure });
+        } else if (request.kind === "programme-seek" && request.generation === generation) {
           report({ kind: "programme-error", generation, sequence: request.sequence, message: initFailure });
         }
         return;

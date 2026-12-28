@@ -460,6 +460,7 @@ export function useProgrammePreview(
       if (data.kind === "programme-error" && typeof data.message === "string") {
         setError({ generation: programme.generation, frame: target, message: data.message });
       } else if (data.kind === "programme-presented" && Number.isSafeInteger(data.frame) && Number.isSafeInteger(data.frameCount)) {
+        installErrorRemounted.current = undefined;
         if (errorRef.current !== undefined) setError(undefined);
         page.editable = new Map(data.editable);
         const nextPresented = { generation: programme.generation, target, frame: data.frame, frameCount: data.frameCount };
