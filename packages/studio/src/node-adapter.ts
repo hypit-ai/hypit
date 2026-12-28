@@ -148,6 +148,8 @@ export function createStudioAppNodeAdapter(options: StudioAppNodeAdapterOptions 
           ? rawHtml.replace("<html>", `<html data-theme="${resolvedTheme}">`)
           : rawHtml;
         const metaTags = [
+          `    <link rel="dns-prefetch" href="${escapeHtmlAttr(discoverUrl.origin)}" />\n`,
+          `    <link rel="preconnect" href="${escapeHtmlAttr(discoverUrl.origin)}" crossorigin />\n`,
           `    <meta name="hypit-discover-url" content="${escapeHtmlAttr(discoverUrl.toString())}" />\n`,
           ...(frameAncestors.length > 0
             ? [`    <meta name="hypit-host-origins" content="${escapeHtmlAttr(frameAncestors.join(" "))}" />\n`]

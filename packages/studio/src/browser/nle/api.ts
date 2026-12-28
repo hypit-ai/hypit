@@ -99,6 +99,27 @@ export function packAssetMediaUrl(packId: string, relPath: string): string {
   return `/api/packs/${encodeURIComponent(packId)}/assets/${encodedRel}`;
 }
 
+export class PackInstallError extends Error {
+  readonly status: number;
+  readonly code?: string | undefined;
+  readonly unlockUrl?: string | undefined;
+
+  constructor(
+    message: string,
+    options: {
+      readonly status: number;
+      readonly code?: string | undefined;
+      readonly unlockUrl?: string | undefined;
+    },
+  ) {
+    super(message);
+    this.name = "PackInstallError";
+    this.status = options.status;
+    this.code = options.code;
+    this.unlockUrl = options.unlockUrl;
+  }
+}
+
 export async function installPack(input: {
   readonly packId: string;
   readonly update?: boolean;
@@ -117,7 +138,7 @@ export async function installPack(input: {
     headers: { "content-type": "application/json" },
     body: JSON.stringify(input),
   });
-  const data = await response.json() as {
+  const data = await response.json().catch(() => ({})) as {
     readonly packId: string;
     readonly version: string;
     readonly directory: string;
@@ -125,8 +146,17 @@ export async function installPack(input: {
     readonly updated: boolean;
     readonly bytes?: number;
     readonly error?: string;
+    readonly message?: string;
+    readonly code?: string;
+    readonly unlockUrl?: string;
   };
-  if (!response.ok) throw new Error(data.error ?? `Pack install failed (${response.status}).`);
+  if (!response.ok) {
+    throw new PackInstallError(data.error ?? data.message ?? `Pack install failed (${response.status}).`, {
+      status: response.status,
+      ...(typeof data.code === "string" ? { code: data.code } : {}),
+      ...(typeof data.unlockUrl === "string" ? { unlockUrl: data.unlockUrl } : {}),
+    });
+  }
   return data;
 }
 

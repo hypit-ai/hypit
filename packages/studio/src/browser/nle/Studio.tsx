@@ -178,7 +178,13 @@ export function Studio({
 
   // Shared session ref, failure banner, playhead clock, and transport state
   const sessionRef = useRef<NleStudioOpenProjection | undefined>(undefined);
-  const [failure, setFailure] = useState<string>();
+  type FailureAction = { readonly label: string; readonly onClick: () => void };
+  const [failure, setFailureState] = useState<string>();
+  const [failureAction, setFailureAction] = useState<FailureAction>();
+  const setFailure = useCallback((message: string | undefined, action?: FailureAction) => {
+    setFailureState(message);
+    setFailureAction(message === undefined ? undefined : action);
+  }, []);
   const [softwareGpuDismissed, setSoftwareGpuDismissed] = useState(false);
   const [diagnosticsCopyState, setDiagnosticsCopyState] = useState<"idle" | "copying" | "copied" | "failed">("idle");
   const diagnosticsCopyTimerRef = useRef<number | undefined>(undefined);
@@ -880,7 +886,17 @@ export function Studio({
               closeLabel={t("common.dismissError")}
               message={!active ? undefined : failure}
               onClose={() => setFailure(undefined)}
-            />
+            >
+              {failureAction !== undefined && (
+                <button
+                  type="button"
+                  className="button primary"
+                  onClick={failureAction.onClick}
+                >
+                  {failureAction.label}
+                </button>
+              )}
+            </Notice>
             <div className="nle-split-layout" style={{ "--nle-timeline-share": layout.timelineShare } as React.CSSProperties}>
               <div className="nle-upper">
                 <aside className="nle-bin">
@@ -893,6 +909,7 @@ export function Studio({
                         media={session.media}
                         shelf={catalogCtrl.shelf}
                         ensuringKey={catalogCtrl.ensuringKey}
+                        installingPacks={catalogCtrl.installingPacks}
                         usedMedia={session.project.usedMedia}
                         disabled={false}
                         folderDrop={catalogCtrl.assetDrag.drag?.folder}

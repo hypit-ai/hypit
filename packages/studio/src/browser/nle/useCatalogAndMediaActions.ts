@@ -15,10 +15,12 @@ import type { TimelineIndex } from "@hypit/nle/timeline";
 import { parsePackPackageName } from "@hypit/application/projection";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { launchAccountLoginInNewTab, openExternalUrl } from "../api.js";
 import {
   adoptPackItems,
   installPack,
   packCardKey,
+  PackInstallError,
   type NleAudioMixInspectorScene,
   type NleSessionClient,
   type StudioShelfAssetCard,
@@ -84,7 +86,10 @@ export type CatalogAndMediaActionsOptions = {
   readonly setTrackSelection: (trackId: string | undefined) => void;
   readonly focusBus: (busId: string, bumpToken?: boolean) => void;
   readonly requestInspectorTab: (id: string, target: string) => void;
-  readonly onFailure: (message: string | undefined) => void;
+  readonly onFailure: (
+    message: string | undefined,
+    action?: { readonly label: string; readonly onClick: () => void },
+  ) => void;
 };
 
 /**
@@ -128,6 +133,8 @@ export function useCatalogAndMediaActions({
 }: CatalogAndMediaActionsOptions) {
   const [shelf, setShelf] = useState<StudioShelfProjection>();
   const [ensuringKey, setEnsuringKey] = useState<string>();
+  const [installingPacks, setInstallingPacks] = useState<ReadonlySet<string>>(() => new Set());
+  const installingPacksRef = useRef<Set<string>>(new Set());
   const [fileDragOverTimeline, setFileDragOverTimeline] = useState(false);
   const [filePlacement, setFilePlacement] = useState<MediaPlacementAt>();
   const [pendingMediaDrop, setPendingMediaDrop] = useState<{ composition: string; draft: TimelinePlacementDraft; item?: string }>();
@@ -287,16 +294,58 @@ export function useCatalogAndMediaActions({
   };
 
   const downloadShelfCard = (card: StudioShelfCard) => {
-    const key = packCardKey(card.packId, card.id);
-    void perform(async () => {
-      setEnsuringKey(key);
+    const { packId } = card;
+    if (installingPacksRef.current.has(packId)) return;
+    installingPacksRef.current.add(packId);
+    setInstallingPacks(new Set(installingPacksRef.current));
+    onFailure(undefined);
+    void (async () => {
       try {
-        await installPack({ packId: card.packId });
+        await installPack({ packId });
         await refreshShelf();
+      } catch (error) {
+        if (error instanceof PackInstallError) {
+          if (
+            error.status === 401
+            || error.code === "auth_required"
+            || error.code === "missing_token"
+            || error.code === "invalid_token"
+          ) {
+            onFailure(nleT("bin.packError.signIn"), {
+              label: nleT("bin.packError.signInAction"),
+              onClick: () => {
+                onFailure(undefined);
+                void launchAccountLoginInNewTab().catch(loginError => {
+                  onFailure(loginError instanceof Error ? loginError.message : String(loginError));
+                });
+              },
+            });
+            return;
+          }
+          if (error.code === "entitlement_required") {
+            const unlockUrl = error.unlockUrl !== undefined
+              && (error.unlockUrl.startsWith("https://") || error.unlockUrl.startsWith("http://"))
+              ? error.unlockUrl
+              : undefined;
+            onFailure(
+              unlockUrl !== undefined ? nleT("bin.packError.unlock") : error.message,
+              unlockUrl === undefined ? undefined : {
+                label: nleT("bin.packError.unlockAction"),
+                onClick: () => {
+                  onFailure(undefined);
+                  openExternalUrl(unlockUrl);
+                },
+              },
+            );
+            return;
+          }
+        }
+        onFailure(error instanceof Error ? error.message : String(error));
       } finally {
-        setEnsuringKey(prev => (prev === key ? undefined : prev));
+        installingPacksRef.current.delete(packId);
+        setInstallingPacks(new Set(installingPacksRef.current));
       }
-    });
+    })();
   };
 
   const materialize = (
@@ -673,6 +722,7 @@ export function useCatalogAndMediaActions({
     shelf,
     refreshShelf,
     ensuringKey,
+    installingPacks,
     assetDrag,
     catalogDrag,
     floatingDrag,
