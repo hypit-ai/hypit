@@ -544,6 +544,23 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
     };
   };
 
+  const ensureAudioRunning = async (context: AudioContext): Promise<boolean> => {
+    if (context.state === "running") return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        context.resume().catch(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 250);
+          controller.signal.addEventListener("abort", () => resolve(), { once: true });
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+    return (context.state as AudioContextState) === "running";
+  };
+
   const runSilentClock = () => {
     const pacer = createClockPacer();
     const anchorTime = performance.now() / 1000;
@@ -616,8 +633,14 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
         const result = await fetchAudioChunk(audio.context, chunkUrl, controller.signal);
         controller.signal.throwIfAborted();
         const { context } = audio;
-        if (context.state !== "running") await context.resume();
+        const audioRunning = await ensureAudioRunning(context);
         controller.signal.throwIfAborted();
+        if (!audioRunning) {
+          cancelAnimationFrame(animation);
+          clearAudioNodes(sources, nodes);
+          runSilentClock();
+          return;
+        }
         if (result === "silent") {
           scheduleSilentChunk(frame, chunkStart);
           return;
@@ -762,8 +785,12 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
         return;
       }
       controller.signal.throwIfAborted();
-      if (context.state !== "running") await context.resume();
+      const audioRunning = await ensureAudioRunning(context);
       controller.signal.throwIfAborted();
+      if (!audioRunning) {
+        runSilentClock();
+        return;
+      }
       scheduleMix(buffers);
     })().catch(() => {
       clearAudioNodes(sources, nodes);
