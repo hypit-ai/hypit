@@ -1,10 +1,8 @@
 import { isAbsolute } from "node:path";
 import type { PackLocalizedText } from "@hypit/application";
 import { classifyProjectAssetFile } from "@hypit/media";
-import { assertPackId, corePackId, parsePackPackageName } from "@hypit/application";
+import { assertPackId, parsePackPackageName } from "@hypit/application";
 import { assertNpmPackageName } from "@hypit/project";
-import type { ExactTemporalValue } from "@hypit/temporal/algebra";
-import type { NleComponentTimelineAppearance, NleProcessScope } from "../index.js";
 import {
   shelfAssetKinds,
   shelfCardCategories,
@@ -13,8 +11,6 @@ import {
   type ShelfAudioPreview,
   type ShelfCard,
   type ShelfCardCategory,
-  type ShelfCardOverrides,
-  type ShelfCardRuntime,
   type ShelfSnapshot,
   type ShelfSubcategoryEntry,
   type ShelfVisualPreview,
@@ -22,16 +18,59 @@ import {
 
 export type ParseShelfOptions = {
   readonly strict?: boolean;
+  readonly onWarning?: (message: string) => void;
 };
 
+const allowedSnapshotKeys = new Set([
+  "format",
+  "updatedAt",
+  "subcategories",
+  "cards",
+]);
 const validCategories = new Set<string>(shelfCardCategories);
 const validAssetKinds = new Set<string>(shelfAssetKinds);
-const validProcessScopes = new Set<string>(["item", "adjust", "track", "bus"]);
-const validTimelines = new Set<string>(["card", "text", "stamp"]);
+const allowedOfferingCardKeys = new Set([
+  "id",
+  "packId",
+  "category",
+  "subcategories",
+  "title",
+  "description",
+  "kind",
+  "package",
+  "offering",
+  "preview",
+]);
+const allowedAssetCardKeys = new Set([
+  "id",
+  "packId",
+  "category",
+  "subcategories",
+  "title",
+  "description",
+  "kind",
+  "asset",
+  "assetKind",
+  "durationSeconds",
+  "preview",
+]);
 const maxShelfWaveformSamples = 256;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isIsoUtcTimestamp(value: unknown): value is string {
+  if (typeof value !== "string" || value.trim() === "") return false;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
+}
+
+function cardIdHint(raw: unknown, index: number): string {
+  if (isPlainObject(raw) && typeof raw.id === "string" && raw.id.trim().length > 0) {
+    return raw.id.trim();
+  }
+  return `cards[${index}]`;
 }
 
 function parseLocalizedText(raw: unknown, label: string): PackLocalizedText {
@@ -106,29 +145,41 @@ function parseVisualPreview(raw: unknown, baseUrl: string | undefined, label: st
   };
 }
 
-function parseAudioPreview(raw: unknown, label: string): ShelfAudioPreview | undefined {
+function parseAudioPreview(raw: unknown, baseUrl: string | undefined, label: string): ShelfAudioPreview | undefined {
   if (raw === undefined) return undefined;
   if (!isPlainObject(raw)) {
     throw new Error(`${label}.preview must be an object.`);
   }
   for (const key of Object.keys(raw)) {
-    if (key !== "waveform") {
-      throw new Error(`${label}.preview only allows "waveform" on audio asset cards (got "${key}").`);
+    if (key !== "waveform" && key !== "audio") {
+      throw new Error(`${label}.preview only allows "waveform" and "audio" on audio asset cards (got "${key}").`);
     }
   }
-  if (raw.waveform === undefined) return undefined;
-  if (!Array.isArray(raw.waveform) || raw.waveform.length === 0 || raw.waveform.length > maxShelfWaveformSamples) {
-    throw new Error(`${label}.preview.waveform must be an array of 1..${maxShelfWaveformSamples} numbers in [0, 1].`);
-  }
-  const waveform: number[] = [];
-  for (let i = 0; i < raw.waveform.length; i += 1) {
-    const sample = raw.waveform[i];
-    if (typeof sample !== "number" || !Number.isFinite(sample) || sample < 0 || sample > 1) {
-      throw new Error(`${label}.preview.waveform[${i}] must be a finite number in [0, 1].`);
+  let waveform: number[] | undefined;
+  if (raw.waveform !== undefined) {
+    if (!Array.isArray(raw.waveform) || raw.waveform.length === 0 || raw.waveform.length > maxShelfWaveformSamples) {
+      throw new Error(`${label}.preview.waveform must be an array of 1..${maxShelfWaveformSamples} numbers in [0, 1].`);
     }
-    waveform.push(sample);
+    waveform = [];
+    for (let i = 0; i < raw.waveform.length; i += 1) {
+      const sample = raw.waveform[i];
+      if (typeof sample !== "number" || !Number.isFinite(sample) || sample < 0 || sample > 1) {
+        throw new Error(`${label}.preview.waveform[${i}] must be a finite number in [0, 1].`);
+      }
+      waveform.push(sample);
+    }
   }
-  return { waveform };
+  const audio = typeof raw.audio === "string" && raw.audio.trim().length > 0
+    ? resolveMaybeUrl(raw.audio, baseUrl)
+    : undefined;
+  if (raw.audio !== undefined && audio === undefined) {
+    throw new Error(`${label}.preview.audio must be a non-empty string.`);
+  }
+  if (waveform === undefined && audio === undefined) return undefined;
+  return {
+    ...(waveform === undefined ? {} : { waveform }),
+    ...(audio === undefined ? {} : { audio }),
+  };
 }
 
 function assertCleanPackAssetRelPath(raw: unknown, label: string): string {
@@ -148,68 +199,7 @@ function assertCleanPackAssetRelPath(raw: unknown, label: string): string {
   return segments.join("/");
 }
 
-function parseExactTime(raw: unknown, label: string): ExactTemporalValue {
-  if (!isPlainObject(raw) || typeof raw.ticks !== "string" || !/^\d+$/u.test(raw.ticks) || BigInt(raw.ticks) <= 0n) {
-    throw new Error(`${label}.ticks must be a positive integer string.`);
-  }
-  if (!isPlainObject(raw.timeBase)
-    || typeof raw.timeBase.numerator !== "number" || !Number.isSafeInteger(raw.timeBase.numerator) || raw.timeBase.numerator <= 0
-    || typeof raw.timeBase.denominator !== "number" || !Number.isSafeInteger(raw.timeBase.denominator) || raw.timeBase.denominator <= 0) {
-    throw new Error(`${label}.timeBase requires positive integer numerator and denominator.`);
-  }
-  return {
-    ticks: raw.ticks,
-    timeBase: { numerator: raw.timeBase.numerator, denominator: raw.timeBase.denominator },
-  };
-}
-
-function parseRuntime(raw: unknown, expectedKind: "component" | "process" | "transition", label: string): ShelfCardRuntime {
-  if (!isPlainObject(raw)) {
-    throw new Error(`${label}.runtime must be an object.`);
-  }
-  if (raw.kind !== expectedKind) {
-    throw new Error(`${label}.runtime.kind must be "${expectedKind}".`);
-  }
-  if (raw.kind === "component") {
-    if (typeof raw.timeline !== "string" || !validTimelines.has(raw.timeline)) {
-      throw new Error(`${label}.runtime.timeline must be "card", "text", or "stamp".`);
-    }
-    return {
-      kind: "component",
-      timeline: raw.timeline as NleComponentTimelineAppearance,
-      defaultDuration: parseExactTime(raw.defaultDuration, `${label}.runtime.defaultDuration`),
-    };
-  }
-  if (raw.kind === "process") {
-    if (raw.medium !== "picture" && raw.medium !== "audio") {
-      throw new Error(`${label}.runtime.medium must be "picture" or "audio".`);
-    }
-    if (!Array.isArray(raw.scopes) || raw.scopes.length === 0
-      || !raw.scopes.every(scope => typeof scope === "string" && validProcessScopes.has(scope))) {
-      throw new Error(`${label}.runtime.scopes requires a non-empty list of valid scopes.`);
-    }
-    if (typeof raw.temporal !== "boolean") {
-      throw new Error(`${label}.runtime.temporal must be a boolean.`);
-    }
-    const defaultDuration = raw.defaultDuration === undefined
-      ? undefined
-      : parseExactTime(raw.defaultDuration, `${label}.runtime.defaultDuration`);
-    return {
-      kind: "process",
-      medium: raw.medium,
-      scopes: [...(raw.scopes as readonly NleProcessScope[])],
-      temporal: raw.temporal,
-      ...(raw.edgeTimed === true ? { edgeTimed: true } : {}),
-      ...(defaultDuration === undefined ? {} : { defaultDuration }),
-    };
-  }
-  return {
-    kind: "transition",
-    defaultDuration: parseExactTime(raw.defaultDuration, `${label}.runtime.defaultDuration`),
-  };
-}
-
-function parseShelfCard(raw: unknown, index: number, baseUrl: string | undefined): ShelfCard {
+function parseShelfCard(raw: unknown, index: number, baseUrl: string | undefined, strict: boolean): ShelfCard {
   if (!isPlainObject(raw)) {
     throw new Error(`Shelf card[${index}] must be an object.`);
   }
@@ -228,9 +218,6 @@ function parseShelfCard(raw: unknown, index: number, baseUrl: string | undefined
   const subcategories = Array.isArray(raw.subcategories)
     ? raw.subcategories.filter((s): s is string => typeof s === "string" && s.trim().length > 0).map(s => s.trim())
     : undefined;
-  const tags = Array.isArray(raw.tags)
-    ? raw.tags.filter((s): s is string => typeof s === "string" && s.trim().length > 0).map(s => s.trim())
-    : undefined;
 
   const base = {
     id,
@@ -239,10 +226,16 @@ function parseShelfCard(raw: unknown, index: number, baseUrl: string | undefined
     title,
     ...(description === undefined ? {} : { description }),
     ...(subcategories === undefined || subcategories.length === 0 ? {} : { subcategories }),
-    ...(tags === undefined || tags.length === 0 ? {} : { tags }),
   };
 
   if (raw.kind === "asset") {
+    if (strict) {
+      for (const key of Object.keys(raw)) {
+        if (!allowedAssetCardKeys.has(key)) {
+          throw new Error(`Shelf asset card "${id}" has unexpected field "${key}".`);
+        }
+      }
+    }
     const asset = assertCleanPackAssetRelPath(raw.asset, `Shelf asset card "${id}".asset`);
     const inferred = classifyProjectAssetFile(asset)?.kind;
     const rawKind = typeof raw.assetKind === "string" ? raw.assetKind : inferred;
@@ -263,7 +256,7 @@ function parseShelfCard(raw: unknown, index: number, baseUrl: string | undefined
       ? { durationSeconds: raw.durationSeconds }
       : {};
     if (assetKind === "audio") {
-      const preview = parseAudioPreview(raw.preview, `Shelf audio asset card "${id}"`);
+      const preview = parseAudioPreview(raw.preview, baseUrl, `Shelf audio asset card "${id}"`);
       return {
         ...base,
         kind: "asset",
@@ -281,81 +274,45 @@ function parseShelfCard(raw: unknown, index: number, baseUrl: string | undefined
       assetKind,
       ...(preview === undefined ? {} : { preview }),
       ...duration,
-      ...(typeof raw.width === "number" && Number.isSafeInteger(raw.width) && raw.width > 0 ? { width: raw.width } : {}),
-      ...(typeof raw.height === "number" && Number.isSafeInteger(raw.height) && raw.height > 0 ? { height: raw.height } : {}),
     };
   }
 
-  if (raw.kind !== "component" && raw.kind !== "process" && raw.kind !== "transition") {
+  if (raw.kind !== "offering") {
     throw new Error(`Shelf card "${id}" has invalid kind "${String(raw.kind)}".`);
   }
+  if (strict) {
+    for (const key of Object.keys(raw)) {
+      if (!allowedOfferingCardKeys.has(key)) {
+        throw new Error(`Shelf offering card "${id}" has unexpected field "${key}".`);
+      }
+    }
+  }
+  if (category === "asset" || category === "audio") {
+    throw new Error(`Shelf offering card "${id}" cannot belong to media category "${category}".`);
+  }
   if (typeof raw.package !== "string" || raw.package.trim().length === 0) {
-    throw new Error(`Shelf card "${id}" requires a non-empty package.`);
+    throw new Error(`Shelf offering card "${id}" requires a non-empty package.`);
   }
   const pkg = raw.package.trim();
-  assertNpmPackageName(pkg, `Shelf card "${id}".package`);
+  assertNpmPackageName(pkg, `Shelf offering card "${id}".package`);
   const parsedPkg = parsePackPackageName(pkg);
-  if (parsedPkg === undefined || (parsedPkg.packId !== packId && parsedPkg.packId !== corePackId)) {
+  if (parsedPkg === undefined || parsedPkg.packId !== packId) {
     throw new Error(
-      `Shelf card "${id}" violates single-Pack ownership: package "${pkg}" must belong to "@${packId}/*" or "@${corePackId}/*".`,
+      `Shelf offering card "${id}" package "${pkg}" must belong to "@${packId}/*".`,
     );
   }
   if (typeof raw.offering !== "string" || raw.offering.trim().length === 0) {
-    throw new Error(`Shelf card "${id}" requires a non-empty offering.`);
+    throw new Error(`Shelf offering card "${id}" requires a non-empty offering.`);
   }
   const offering = raw.offering.trim();
-  const runtime = parseRuntime(raw.runtime, raw.kind, `Shelf card "${id}"`);
-
-  if (category === "asset") {
-    throw new Error(`Shelf card "${id}" in category "asset" must have kind "asset".`);
-  }
-  if (category === "text" || category === "component") {
-    if (raw.kind !== "component") {
-      throw new Error(`Shelf card "${id}" in category "${category}" must have kind "component".`);
-    }
-  } else if (category === "effect") {
-    if (runtime.kind !== "process" || runtime.medium !== "picture") {
-      throw new Error(`Shelf card "${id}" in category "effect" must be a picture process.`);
-    }
-  } else if (category === "audio") {
-    if (runtime.kind !== "process" || runtime.medium !== "audio") {
-      throw new Error(`Shelf card "${id}" in category "audio" must be an audio asset or audio process.`);
-    }
-  } else if (category === "transition") {
-    if (raw.kind !== "transition") {
-      throw new Error(`Shelf card "${id}" in category "transition" must have kind "transition".`);
-    }
-  }
-
-  let overrides: ShelfCardOverrides | undefined;
-  if (isPlainObject(raw.overrides)) {
-    const rawAssets = raw.overrides.assets;
-    let normalizedAssets: Record<string, string> | undefined;
-    if (rawAssets !== undefined) {
-      if (!isPlainObject(rawAssets)) {
-        throw new Error(`Shelf card "${id}".overrides.assets must be an object.`);
-      }
-      normalizedAssets = {};
-      for (const [slot, assetRel] of Object.entries(rawAssets)) {
-        normalizedAssets[slot] = assertCleanPackAssetRelPath(assetRel, `Shelf card "${id}".overrides.assets.${slot}`);
-      }
-    }
-    overrides = {
-      ...(raw.overrides as Record<string, unknown>),
-      ...(normalizedAssets === undefined ? {} : { assets: normalizedAssets }),
-    } as ShelfCardOverrides;
-  }
-
-  const preview = parseVisualPreview(raw.preview, baseUrl, `Shelf card "${id}"`);
+  const preview = parseVisualPreview(raw.preview, baseUrl, `Shelf offering card "${id}"`);
 
   return {
     ...base,
-    kind: raw.kind,
+    kind: "offering",
     package: pkg,
     offering,
     ...(preview === undefined ? {} : { preview }),
-    runtime,
-    ...(overrides === undefined ? {} : { overrides }),
   };
 }
 
@@ -372,6 +329,20 @@ export function parseShelfSnapshot(
   if (raw.format !== shelfFormat) {
     throw new Error(`Shelf snapshot requires format "${shelfFormat}".`);
   }
+  if (strict) {
+    for (const key of Object.keys(raw)) {
+      if (!allowedSnapshotKeys.has(key)) {
+        throw new Error(`Shelf snapshot has unexpected field "${key}".`);
+      }
+    }
+  }
+  let updatedAt: string | undefined;
+  if (raw.updatedAt !== undefined) {
+    if (!isIsoUtcTimestamp(raw.updatedAt)) {
+      throw new Error("Shelf snapshot updatedAt must be a canonical ISO-8601 UTC timestamp.");
+    }
+    updatedAt = raw.updatedAt;
+  }
   const subcategories: Partial<Record<ShelfCardCategory, readonly ShelfSubcategoryEntry[]>> = {};
   if (raw.subcategories !== undefined) {
     if (!isPlainObject(raw.subcategories)) {
@@ -379,23 +350,36 @@ export function parseShelfSnapshot(
     }
     for (const [category, list] of Object.entries(raw.subcategories)) {
       if (!validCategories.has(category)) {
-        if (strict) throw new Error(`Shelf snapshot subcategories references unknown category "${category}".`);
+        const message = `Shelf snapshot subcategories references unknown category "${category}".`;
+        if (strict) throw new Error(message);
+        options.onWarning?.(`Skipped ${message}`);
         continue;
       }
       if (!Array.isArray(list)) {
-        if (strict) throw new Error(`Shelf snapshot subcategories.${category} must be an array.`);
+        const message = `Shelf snapshot subcategories.${category} must be an array.`;
+        if (strict) throw new Error(message);
+        options.onWarning?.(`Skipped ${message}`);
         continue;
       }
       const parsedSubs: ShelfSubcategoryEntry[] = [];
       for (const entry of list) {
         if (!isPlainObject(entry) || typeof entry.id !== "string" || entry.id.trim().length === 0) {
-          if (strict) throw new Error(`Shelf snapshot subcategories.${category} contains invalid entry.`);
+          const message = `Shelf snapshot subcategories.${category} contains invalid entry.`;
+          if (strict) throw new Error(message);
+          options.onWarning?.(`Skipped ${message}`);
           continue;
         }
-        parsedSubs.push({
-          id: entry.id.trim(),
-          label: parseLocalizedText(entry.label, `Shelf subcategories.${category}.${entry.id}`),
-        });
+        try {
+          parsedSubs.push({
+            id: entry.id.trim(),
+            label: parseLocalizedText(entry.label, `Shelf subcategories.${category}.${entry.id}`),
+          });
+        } catch (error) {
+          if (strict) throw error;
+          options.onWarning?.(
+            `Skipped shelf subcategory "${category}.${entry.id.trim()}": ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
       }
       if (parsedSubs.length > 0) {
         subcategories[category as ShelfCardCategory] = parsedSubs;
@@ -410,7 +394,7 @@ export function parseShelfSnapshot(
   const seenCardIds = new Set<string>();
   for (let i = 0; i < raw.cards.length; i += 1) {
     try {
-      const card = parseShelfCard(raw.cards[i], i, baseUrl);
+      const card = parseShelfCard(raw.cards[i], i, baseUrl, strict);
       if (seenCardIds.has(card.id)) {
         throw new Error(`Shelf snapshot repeats card id "${card.id}".`);
       }
@@ -418,12 +402,15 @@ export function parseShelfSnapshot(
       cards.push(card);
     } catch (error) {
       if (strict) throw error;
+      options.onWarning?.(
+        `Skipped shelf card ${cardIdHint(raw.cards[i], i)}: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   }
 
   return {
     format: shelfFormat,
-    ...(typeof raw.updatedAt === "string" && raw.updatedAt.trim().length > 0 ? { updatedAt: raw.updatedAt.trim() } : {}),
+    ...(updatedAt === undefined ? {} : { updatedAt }),
     subcategories,
     cards,
   };

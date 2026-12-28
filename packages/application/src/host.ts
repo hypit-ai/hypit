@@ -401,6 +401,7 @@ export class ApplicationHost {
       this.#emit({
         kind: "packs.changed",
         ...(event.packId === undefined ? {} : { packId: event.packId }),
+        ...(event.catalogUpdated === true ? { catalogUpdated: true } : {}),
         invalidated: ["application"],
       })) ?? (() => {});
     this.#unsubscribeJobs = this.jobs.subscribe(() =>

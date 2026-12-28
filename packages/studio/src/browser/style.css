@@ -119,17 +119,21 @@ textarea,
 }
 .studio-topbar-left { justify-self: start; gap: 10px; max-width: 100%; }
 .studio-topbar-center { justify-self: center; }
-.studio-topbar-right { justify-self: end; gap: calc(var(--action-gap, 20px) * 2); }
-.studio-topbar-icons { display: flex; align-items: center; gap: 24px; }
-.studio-topbar-personal { display: flex; align-items: center; gap: 24px; }
+.studio-topbar-right { justify-self: end; gap: calc(var(--action-gap, 16px) * 1.5); }
+.studio-topbar-icons { display: flex; align-items: center; gap: 16px; }
+.studio-topbar-personal { display: flex; align-items: center; gap: 16px; }
 .studio-topbar:not([data-surface="workspace"]) {
   --browse-icon: 32px;
-  --browse-gap: 20px;
-  --browse-tight: 10px;
-  --action-gap: var(--browse-tight);
-  column-gap: 20px;
+  --browse-gap: 16px;
+  --action-gap: var(--browse-gap);
+  column-gap: 16px;
 }
-.studio-topbar:not([data-surface="workspace"])[data-layout="wide"] { --action-gap: var(--browse-gap); }
+@media (max-width: 1024px) {
+  .studio-topbar:not([data-surface="workspace"]) {
+    --browse-gap: 10px;
+    column-gap: 12px;
+  }
+}
 .studio-topbar:not([data-surface="workspace"]) .studio-chrome-btn { width: var(--browse-icon); }
 .studio-topbar:not([data-surface="workspace"]) :is(.studio-topbar-icons, .studio-topbar-personal) {
   gap: var(--action-gap);
@@ -330,52 +334,13 @@ textarea,
   display: none;
 }
 
-/* ── Home Discover Remote Format Tabs (colleague .home-nav, left of right cluster) ── */
-.studio-topbar[data-surface="home"] .studio-topbar-left {
-  justify-self: stretch;
-}
+/* ── Home Discover Tabs (2 primary tabs: Explore & Community) ──────────── */
 .home-nav {
-  container: discover-nav / inline-size;
-  flex: 1;
-  position: relative;
   display: flex;
   align-items: center;
-  /* 46px from the wordmark, as on hypit.ai (the left cluster already has a 10px gap). */
+  flex: none;
+  gap: 28px;
   margin-left: 36px;
-  min-width: 0;
-}
-.home-nav-scroll {
-  display: flex;
-  align-items: center;
-  /* Room for the 2px current-page underline at bottom:-7px inside the scroll clip. */
-  padding-bottom: 8px;
-  margin-bottom: -8px;
-  min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  overscroll-behavior-x: none;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-  scroll-behavior: smooth;
-  scroll-snap-type: x proximity;
-  scroll-padding-inline: 40px;
-}
-.home-nav-items { display: flex; align-items: center; width: max-content; flex: none; gap: 30px; }
-.home-nav-picker { display: none; }
-.home-nav-menu { min-width: min(200px, calc(100vw - 24px)); }
-.home-nav-menu .dropdown-item { overflow-wrap: anywhere; }
-.home-nav-scroll::-webkit-scrollbar { display: none; }
-.home-nav.is-right .home-nav-scroll {
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent calc(100% - 24px));
-  mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent calc(100% - 24px));
-}
-.home-nav.is-left .home-nav-scroll {
-  -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent calc(100% - 24px));
-  mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent calc(100% - 24px));
-}
-.home-nav.is-left.is-right .home-nav-scroll {
-  -webkit-mask-image: linear-gradient(to right, transparent 24px, #000 56px, #000 calc(100% - 56px), transparent calc(100% - 24px));
-  mask-image: linear-gradient(to right, transparent 24px, #000 56px, #000 calc(100% - 56px), transparent calc(100% - 24px));
 }
 .home-nav-item {
   position: relative;
@@ -393,7 +358,6 @@ textarea,
   white-space: nowrap;
   color: color-mix(in srgb, var(--light-ink-1), #e4e4ec var(--studio-theme-ink-weight));
   background: transparent;
-  scroll-snap-align: start;
   cursor: pointer;
   transition: color 140ms ease;
 }
@@ -416,65 +380,14 @@ textarea,
   content: "";
 }
 @media (max-width: 1024px) {
-  .home-nav { margin-left: 24px; }
-  .home-nav-items { gap: 24px; }
+  .home-nav { margin-left: 22px; gap: 22px; }
 }
-.home-nav-arrow {
-  position: absolute;
-  top: 50%;
-  z-index: 1;
-  translate: 0 -50%;
-  display: inline-flex;
-  align-items: center;
-  width: 40px;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  color: var(--studio-text-3);
-  cursor: pointer;
-  transition: color 0.12s ease;
+@media (max-width: 640px) {
+  .home-nav { margin-left: 12px; gap: 16px; }
 }
-.home-nav-arrow:hover { color: var(--studio-text); }
-.home-nav-arrow--left {
-  left: 0;
-  justify-content: flex-start;
-  padding-left: 2px;
-  background: linear-gradient(to right, var(--studio-paper) 62%, transparent 100%);
-}
-.home-nav-arrow--right {
-  right: 0;
-  justify-content: flex-end;
-  padding-right: 2px;
-  background: linear-gradient(to left, var(--studio-paper) 62%, transparent 100%);
-}
-
-@media (max-width: 599px) {
-  .studio-topbar[data-surface="home"] .home-nav { margin-left: 4px; }
-  .home-nav-items { gap: 16px; }
-}
-
-/* Keep scrolling until the navigation itself has less than two short tabs and an arrow. */
-@container discover-nav (width < 200px) {
-  .home-nav-arrow { display: none; }
-  /* Keep the intrinsic row measurable while the picker owns navigation. */
-  .home-nav-scroll { position: absolute; visibility: hidden; width: 100%; }
-  .home-nav-picker {
-    margin-inline: auto;
-    display: inline-flex;
-    align-items: center;
-    min-width: 0;
-    gap: 5px;
-    height: 36px;
-    padding: 0 6px;
-    color: var(--studio-text);
-    font-size: 14px;
-    font-weight: 500;
-    background: transparent;
-    border: 0;
-  }
-  .home-nav-picker span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .home-nav-picker svg { flex: none; }
+@media (max-width: 420px) {
+  .home-nav { margin-left: 6px; gap: 12px; }
+  .home-nav-item { font-size: 14px; }
 }
 
 /* Account trigger and preferences */

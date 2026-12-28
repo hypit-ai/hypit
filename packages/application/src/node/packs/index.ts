@@ -17,8 +17,10 @@ import {
   assertPackComponentSlug,
   assertPackId,
   corePackId,
+  packComponentPackageName,
   PackNotInstalledError,
   packsIndexFormat,
+  parsePackPackageName,
   resolvePackText,
   type AdoptedPackAssetEntry,
   type AdoptedPackComponentEntry,
@@ -358,7 +360,52 @@ function extractDeclaredDefaultAssets(
     if (Array.isArray(record.operators)) record.operators.forEach(visitEntry);
     if (Array.isArray(record.transitions)) record.transitions.forEach(visitEntry);
   }
+  for (const offering of environment.catalog()) {
+    if (offering.package !== packageName) continue;
+    const value = offering.value;
+    if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
+    const assets = (value as { readonly assets?: unknown }).assets;
+    if (assets === null || typeof assets !== "object" || Array.isArray(assets)) continue;
+    for (const relPath of Object.values(assets as Readonly<Record<string, unknown>>)) {
+      if (typeof relPath === "string" && relPath.trim().length > 0) {
+        out.add(relPath.trim());
+      }
+    }
+  }
   return [...out];
+}
+
+function extractOfferingDependencyComponents(
+  environment: ProjectPackageEnvironment,
+  packageName: string,
+  ownerPackId: string,
+): readonly { readonly packId: string; readonly slug: string }[] {
+  const out: { readonly packId: string; readonly slug: string }[] = [];
+  const seen = new Set<string>();
+  for (const offering of environment.catalog()) {
+    if (offering.package !== packageName) continue;
+    const value = offering.value;
+    if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
+    const record = value as {
+      readonly component?: { readonly package?: unknown };
+      readonly operator?: { readonly package?: unknown };
+    };
+    const symbolPkg = typeof record.component?.package === "string"
+      ? record.component.package
+      : typeof record.operator?.package === "string"
+        ? record.operator.package
+        : undefined;
+    if (symbolPkg === undefined || symbolPkg === packageName) continue;
+    const parsed = parsePackPackageName(symbolPkg);
+    if (parsed === undefined) continue;
+    if (parsed.packId !== corePackId && parsed.packId !== ownerPackId) continue;
+    const key = `${parsed.packId}/${parsed.slug}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(parsed);
+    }
+  }
+  return out;
 }
 
 export function openNodeApplicationPacks(
@@ -425,7 +472,7 @@ export function openNodeApplicationPacks(
       revision: emptyIndexRevision,
       rawBytes: emptyIndexBytes,
     }),
-    onUpdated: () => emit({}),
+    onUpdated: () => emit({ catalogUpdated: true }),
   });
 
   function startWatcher(): void {
@@ -1025,7 +1072,64 @@ export function openNodeApplicationPacks(
         await input.project.components.refresh();
       }
 
-      // Step 2: discover declared `defaultAsset` companion assets for every adopted component.
+      // Step 1b: auto-adopt any `@hypit.core/*` or same-Pack symbol dependencies declared by adopted Offerings.
+      const envAfterFirstRefresh = input.project.components.environment;
+      const loadedAfterFirstRefresh = new Set(envAfterFirstRefresh.packages());
+      const adoptedComponentKeys = new Set(adoptedComponents.map(entry => `${entry.packId}/${entry.slug}`));
+      const depComponents: { readonly packId: string; readonly slug: string }[] = [];
+      for (const comp of adoptedComponents) {
+        for (const dep of extractOfferingDependencyComponents(envAfterFirstRefresh, comp.package, comp.packId)) {
+          const depKey = `${dep.packId}/${dep.slug}`;
+          const depPkgName = packComponentPackageName(dep.packId, dep.slug);
+          if (adoptedComponentKeys.has(depKey) || loadedAfterFirstRefresh.has(depPkgName)) continue;
+          adoptedComponentKeys.add(depKey);
+          depComponents.push(dep);
+        }
+      }
+      if (depComponents.length > 0) {
+        const missingDepPacks: string[] = [];
+        for (const dep of depComponents) {
+          if (!localPacks.has(dep.packId)) {
+            const pack = await readLocalPackDirectory(join(packsDir, dep.packId), dep.packId);
+            if (pack === undefined) missingDepPacks.push(dep.packId);
+            else localPacks.set(dep.packId, pack);
+          }
+        }
+        if (missingDepPacks.length > 0) {
+          throw new PackNotInstalledError(missingDepPacks);
+        }
+        let anyDepWritten = false;
+        for (const dep of depComponents) {
+          const pack = localPacks.get(dep.packId)!;
+          const entry = pack.components.find(c => c.slug === dep.slug);
+          if (entry === undefined) {
+            throw new Error(`Pack "${dep.packId}" does not contain required dependency component "${dep.slug}".`);
+          }
+          const adopted = await copyPackComponentIntoProject({
+            projectRoot: input.project.boundary.root,
+            packId: dep.packId,
+            slug: dep.slug,
+            sourcePath: join(pack.directory, entry.path),
+            ...(pack.hasSharedComponents ? { sharedDir: join(pack.directory, "components", "_shared") } : {}),
+            ...(input.overwrite === undefined ? {} : { overwrite: input.overwrite }),
+          });
+          if (!adopted.reused) anyDepWritten = true;
+          adoptedComponents.push({
+            kind: "component",
+            packId: dep.packId,
+            slug: dep.slug,
+            package: adopted.package,
+            adoptedPath: adopted.adoptedPath,
+            reused: adopted.reused,
+          });
+        }
+        const loadedNow = new Set(input.project.components.environment.packages());
+        if (anyDepWritten || depComponents.some(dep => !loadedNow.has(packComponentPackageName(dep.packId, dep.slug)))) {
+          await input.project.components.refresh();
+        }
+      }
+
+      // Step 2: discover declared `defaultAsset` and Offering-level `assets` companions for every adopted component.
       const env = input.project.components.environment;
       for (const comp of adoptedComponents) {
         const pack = localPacks.get(comp.packId)!;

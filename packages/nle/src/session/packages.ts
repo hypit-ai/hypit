@@ -1,3 +1,4 @@
+import { corePackId, parsePackPackageName } from "@hypit/application";
 import { assertImplementationBinding, assertNlePicturePlacement, assertPackageSymbol,
   type NleCanvas, type NleComponentTimelineAppearance, type NlePicturePlacement, type NleProcessControlTime, type NleProcessScope, type PackageSymbol } from "../index.js";
 import {
@@ -27,6 +28,8 @@ export type NleStudioComponentOfferingValue = {
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly duration: ExactTemporalValue;
   readonly placement?: NlePicturePlacement | ((canvas: NleCanvas) => NlePicturePlacement);
+  /** Optional Pack-relative asset bindings under the offering package's Pack `assets/` directory (`slot -> relPath`). */
+  readonly assets?: Readonly<Record<string, string>>;
 };
 
 export type NleStudioComponentOffering = {
@@ -41,6 +44,7 @@ type NleStudioOperatorRecipe = {
   readonly medium: "picture" | "audio";
   readonly operator: PackageSymbol;
   readonly parameters: Readonly<Record<string, unknown>>;
+  readonly assets?: Readonly<Record<string, string>>;
 };
 
 type NleStudioProcessTiming = Extract<NleProcessControlTime, { edge: "start" | "end" }>;
@@ -67,6 +71,7 @@ export type NleStudioTransitionOfferingValue = {
   readonly operator: PackageSymbol;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly duration: ExactTemporalValue;
+  readonly assets?: Readonly<Record<string, string>>;
 };
 
 export type NleStudioTransitionOffering = {
@@ -96,6 +101,52 @@ function assertClosedRecord(value: unknown, label: string): asserts value is Rea
   assert(value !== null && typeof value === "object" && !Array.isArray(value), `${label} must be an object.`);
 }
 
+function assertAllowedOfferingSymbolOwner(
+  offeringPackage: string,
+  symbolPackage: string,
+  packages: ProjectPackageEnvironment,
+  label: string,
+): void {
+  if (symbolPackage !== offeringPackage) {
+    const symbolPack = parsePackPackageName(symbolPackage);
+    const offeringPack = parsePackPackageName(offeringPackage);
+    const allowedCrossPackage = symbolPack?.packId === corePackId
+      || (symbolPack !== undefined && offeringPack !== undefined && symbolPack.packId === offeringPack.packId);
+    assert(
+      allowedCrossPackage,
+      `${label} symbol package "${symbolPackage}" must belong to "${offeringPackage}", the same Pack, or "@${corePackId}/*".`,
+    );
+    assert(
+      packages.module(symbolPackage) !== undefined,
+      `${label} requires package ${symbolPackage} to be selected in the Project Boundary.`,
+    );
+  }
+}
+
+function parseOfferingAssets(raw: unknown, label: string): Readonly<Record<string, string>> | undefined {
+  if (raw === undefined) return undefined;
+  assertClosedRecord(raw, `${label} assets`);
+  const entries = Object.entries(raw);
+  if (entries.length === 0) return undefined;
+  const out: Record<string, string> = {};
+  for (const [rawSlot, rawPath] of entries) {
+    const slot = rawSlot.trim();
+    assert(slot.length > 0, `${label} assets contains an empty slot name.`);
+    assert(typeof rawPath === "string" && rawPath.trim().length > 0, `${label} assets["${slot}"] must be a non-empty path.`);
+    const normalized = rawPath.trim().replaceAll("\\", "/");
+    const segments = normalized.split("/");
+    assert(
+      !normalized.startsWith("/")
+      && !normalized.startsWith("assets/")
+      && !normalized.includes(":")
+      && !segments.some(seg => seg.length === 0 || seg === "." || seg === ".." || seg.startsWith(".")),
+      `${label} assets["${slot}"] must be a clean Pack-relative path under assets/: "${rawPath}".`,
+    );
+    out[slot] = segments.join("/");
+  }
+  return out;
+}
+
 function contribution<Value extends { readonly kind: string; readonly package: string }>(
   packages: ProjectPackageEnvironment,
   kind: string,
@@ -111,17 +162,21 @@ function contribution<Value extends { readonly kind: string; readonly package: s
   });
 }
 
-function componentOffering(entry: ProjectPackageCatalogResolution, definitions: NleComponentDefinitions): NleStudioComponentOffering {
+function componentOffering(
+  entry: ProjectPackageCatalogResolution,
+  definitions: NleComponentDefinitions,
+  packages: ProjectPackageEnvironment,
+): NleStudioComponentOffering {
   const label = `NLE Studio Component offering ${entry.package}#${entry.id}`;
   assert(entry.value !== null && typeof entry.value === "object" && !Array.isArray(entry.value),
     `${label} value must be an object.`);
   const value = entry.value as Readonly<Record<string, unknown>>;
-  assert(Object.keys(value).every((field) => ["component", "parameters", "duration", "placement"].includes(field))
+  assert(Object.keys(value).every((field) => ["component", "parameters", "duration", "placement", "assets"].includes(field))
     && ["component", "parameters", "duration"].every((field) => Object.hasOwn(value, field)),
   `${label} fields are invalid.`);
   assertPackageSymbol(value.component as PackageSymbol, `${label} Component`);
   const symbol = value.component as PackageSymbol;
-  assert(symbol.package === entry.package, `${label} Component must be owned by its package.`);
+  assertAllowedOfferingSymbolOwner(entry.package, symbol.package, packages, label);
   assertClosedRecord(value.parameters, `${label} parameters`);
   assertImplementationBinding({ implementation: symbol, parameters: value.parameters }, label);
   assertExactTemporalValue(value.duration as ExactTemporalValue, `${label} duration`);
@@ -132,6 +187,7 @@ function componentOffering(entry: ProjectPackageCatalogResolution, definitions: 
     ? value.placement as (canvas: NleCanvas) => NlePicturePlacement
     : value.placement as NlePicturePlacement | undefined;
   if (placement !== undefined && typeof placement !== "function") assertNlePicturePlacement(placement, `${label} placement`);
+  const assets = parseOfferingAssets(value.assets, label);
   return {
     package: entry.package,
     id: entry.id,
@@ -142,18 +198,24 @@ function componentOffering(entry: ProjectPackageCatalogResolution, definitions: 
       parameters: structuredClone(value.parameters),
       duration: structuredClone(value.duration as ExactTemporalValue),
       ...(placement === undefined ? {} : { placement: typeof placement === "function" ? placement : structuredClone(placement) }),
+      ...(assets === undefined ? {} : { assets }),
     },
   };
 }
 
-function processRecipe(value: unknown, owner: string, label: string): NleStudioProcessRecipe {
+function processRecipe(
+  value: unknown,
+  owner: string,
+  packages: ProjectPackageEnvironment,
+  label: string,
+): NleStudioProcessRecipe {
   assertClosedRecord(value, label);
-  assert(Object.keys(value).every(key => ["medium", "operator", "parameters", "timing"].includes(key)),
+  assert(Object.keys(value).every(key => ["medium", "operator", "parameters", "timing", "assets"].includes(key)),
     `${label} fields are invalid.`);
   assert(value.medium === "picture" || value.medium === "audio", `${label} medium is invalid.`);
   const operator = value.operator as PackageSymbol;
   assertPackageSymbol(operator, `${label} Operator`);
-  assert(operator.package === owner, `${label} Operator must be owned by its package.`);
+  assertAllowedOfferingSymbolOwner(owner, operator.package, packages, label);
   assertClosedRecord(value.parameters, `${label} parameters`);
   assertImplementationBinding({ implementation: operator, parameters: value.parameters }, label);
   let timing: NleStudioProcessTiming | undefined;
@@ -169,17 +231,22 @@ function processRecipe(value: unknown, owner: string, label: string): NleStudioP
       && compareExactTemporalValues(controlDuration, exactTemporalZero()) > 0, `${label} timing durations must be positive.`);
     timing = structuredClone({ edge: seed.edge, duration, controlDuration });
   }
+  const assets = parseOfferingAssets(value.assets, label);
   return {
     medium: value.medium, operator: structuredClone(operator), parameters: structuredClone(value.parameters),
     ...(timing === undefined ? {} : { timing }),
+    ...(assets === undefined ? {} : { assets }),
   };
 }
 
-function processOffering(entry: ProjectPackageCatalogResolution): NleStudioProcessOffering {
+function processOffering(
+  entry: ProjectPackageCatalogResolution,
+  packages: ProjectPackageEnvironment,
+): NleStudioProcessOffering {
   const label = `NLE Studio Process offering ${entry.package}#${entry.id}`;
   assertClosedRecord(entry.value, label);
   const { scopes, temporal, duration, ...recipe } = entry.value;
-  const parsed = processRecipe(recipe, entry.package, label);
+  const parsed = processRecipe(recipe, entry.package, packages, label);
   const validScope = (scope: unknown) => parsed.medium === "audio"
     ? (scope === "item" || scope === "track" || scope === "bus")
     : (scope === "item" || scope === "adjust");
@@ -211,22 +278,26 @@ function processOffering(entry: ProjectPackageCatalogResolution): NleStudioProce
   };
 }
 
-function transitionOffering(entry: ProjectPackageCatalogResolution): NleStudioTransitionOffering {
+function transitionOffering(
+  entry: ProjectPackageCatalogResolution,
+  packages: ProjectPackageEnvironment,
+): NleStudioTransitionOffering {
   const label = `NLE Studio Transition offering ${entry.package}#${entry.id}`;
   assert(entry.value !== null && typeof entry.value === "object" && !Array.isArray(entry.value),
     `${label} value must be an object.`);
   const value = entry.value as Readonly<Record<string, unknown>>;
-  assert(Object.keys(value).length === 3
+  assert(Object.keys(value).every((field) => ["operator", "parameters", "duration", "assets"].includes(field))
     && ["operator", "parameters", "duration"].every((field) => Object.hasOwn(value, field)),
     `${label} fields are invalid.`);
   assertPackageSymbol(value.operator as PackageSymbol, `${label} Operator`);
   const operator = value.operator as PackageSymbol;
-  assert(operator.package === entry.package, `${label} Operator must be owned by its package.`);
+  assertAllowedOfferingSymbolOwner(entry.package, operator.package, packages, label);
   assertClosedRecord(value.parameters, `${label} parameters`);
   assertImplementationBinding({ implementation: operator, parameters: value.parameters }, label);
   assertExactTemporalValue(value.duration as ExactTemporalValue, `${label} duration`);
   assert(compareExactTemporalValues(value.duration as ExactTemporalValue, exactTemporalZero()) > 0,
     `${label} duration must be positive.`);
+  const assets = parseOfferingAssets(value.assets, label);
   return {
     package: entry.package,
     id: entry.id,
@@ -235,6 +306,7 @@ function transitionOffering(entry: ProjectPackageCatalogResolution): NleStudioTr
       operator: structuredClone(operator),
       parameters: structuredClone(value.parameters),
       duration: structuredClone(value.duration as ExactTemporalValue),
+      ...(assets === undefined ? {} : { assets }),
     },
   };
 }
@@ -246,9 +318,9 @@ export function createNleStudioPackageBridge(packages: ProjectPackageEnvironment
   const inspectorPresentations = contribution<NleInspectorPresentationContribution>(
     packages, nleInspectorPresentationContributionKind,
   );
-  const components = packages.catalog(nleStudioComponentOfferingKind).map(entry => componentOffering(entry, componentDefinitions));
-  const processes = packages.catalog(nleStudioProcessOfferingKind).map(processOffering);
-  const transitions = packages.catalog(nleStudioTransitionOfferingKind).map(transitionOffering);
+  const components = packages.catalog(nleStudioComponentOfferingKind).map(entry => componentOffering(entry, componentDefinitions, packages));
+  const processes = packages.catalog(nleStudioProcessOfferingKind).map(entry => processOffering(entry, packages));
+  const transitions = packages.catalog(nleStudioTransitionOfferingKind).map(entry => transitionOffering(entry, packages));
   const keys = new Set<string>();
   for (const entry of [...components, ...processes, ...transitions]) {
     const key = `${entry.package}#${entry.id}`;

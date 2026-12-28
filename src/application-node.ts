@@ -444,6 +444,10 @@ export function openNodeHypitApplication(
   let lastPrerender = state.settings().prerender;
   let lastPreviewQuality = state.settings().previewQuality;
   host.subscribe((event) => {
+    if (event.kind === "packs.changed" && event.catalogUpdated === true) {
+      shelf.checkNow?.();
+      return;
+    }
     if (event.kind !== "settings.changed") return;
     const settings = host.settings();
     const nextPrerender = settings.prerender;

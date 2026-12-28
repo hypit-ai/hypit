@@ -33,7 +33,7 @@ import {
 import { readNleProject } from "../packages/nle/src/project.ts";
 import { collectNleProjectPackageSymbols } from "../packages/nle/src/references.ts";
 import { classifyProjectAssetFile } from "../packages/media/src/media-types.ts";
-import { corePackOfferingRuntimes } from "virtual:core-pack-offering-runtimes";
+import { corePackOfferings } from "virtual:core-pack-offerings";
 
 export {
   assertPackId,
@@ -41,7 +41,7 @@ export {
   classifyProjectAssetFile,
   collectNleProjectPackageSymbols,
   corePackId,
-  corePackOfferingRuntimes,
+  corePackOfferings,
   createNleStudioPackageBridge,
   createProjectPackageEnvironment,
   isCapabilityId,
@@ -600,90 +600,16 @@ export function validateDiscoverCatalog(value, options = {}) {
 }
 
 /**
- * Extract static Shelf `runtime` metadata and declared `<asset-input>` slots from any loaded `HypitPackageModule`.
- * Used by `hypit-content` CI to generate and cross-check `shelf/v1` without hand-writing `runtime`.
+ * Extract exported Offering IDs from any loaded `HypitPackageModule`.
+ * Used by `hypit-content` CI to cross-check `shelf/v1` Offering cards against Pack packages.
  */
-export function extractPackageOfferingRuntimes(pkgModule) {
-  const env = createProjectPackageEnvironment(createProjectManifest({ name: "Hypit Validator" }), [pkgModule]);
-  const bridge = createNleStudioPackageBridge(env);
-  const offerings = {};
-
-  for (const entry of bridge.components) {
-    offerings[entry.id] = {
-      kind: "component",
-      runtime: {
-        kind: "component",
-        timeline: entry.timeline,
-        defaultDuration: structuredClone(entry.value.duration),
-      },
-      declaredAssetSlots: structuredClone(bridge.authoring.declaredAssetSlots("component", entry.value.component)),
-    };
-  }
-  for (const entry of bridge.processes) {
-    offerings[entry.id] = {
-      kind: "process",
-      runtime: {
-        kind: "process",
-        medium: entry.value.medium,
-        scopes: [...entry.value.scopes],
-        temporal: entry.value.temporal,
-        ...(entry.value.timing === undefined ? {} : { edgeTimed: true }),
-        ...(entry.value.duration === undefined ? {} : { defaultDuration: structuredClone(entry.value.duration) }),
-      },
-      declaredAssetSlots: structuredClone(bridge.authoring.declaredAssetSlots("operator", entry.value.operator)),
-    };
-  }
-  for (const entry of bridge.transitions) {
-    offerings[entry.id] = {
-      kind: "transition",
-      runtime: {
-        kind: "transition",
-        defaultDuration: structuredClone(entry.value.duration),
-      },
-      declaredAssetSlots: structuredClone(bridge.authoring.declaredAssetSlots("transition", entry.value.operator)),
-    };
-  }
-  return offerings;
-}
-
-function matchesDeclaredAssetSlot(slotName, declaredSlots) {
-  if (!Array.isArray(declaredSlots) || declaredSlots.length === 0) return false;
-  for (const decl of declaredSlots) {
-    if (decl.slot === slotName) return true;
-    // Allow multi-slot font fallbacks (e.g. `style.font.1` for `style.font`).
-    if (decl.kinds.includes("font") && slotName.startsWith(`${decl.slot}.`) && /^\d+$/u.test(slotName.slice(decl.slot.length + 1))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function deepEqual(a, b) {
-  if (Object.is(a, b)) return true;
-  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i += 1) {
-      if (!deepEqual(a[i], b[i])) return false;
-    }
-    return true;
-  }
-  const keysA = Object.keys(a).filter(k => a[k] !== undefined);
-  const keysB = Object.keys(b).filter(k => b[k] !== undefined);
-  if (keysA.length !== keysB.length) return false;
-  for (const key of keysA) {
-    if (!Object.prototype.hasOwnProperty.call(b, key) || !deepEqual(a[key], b[key])) return false;
-  }
-  return true;
-}
-
-function sameRuntime(actual, expected) {
-  return deepEqual(actual, expected);
+export function extractPackageOfferingIds(pkgModule) {
+  return (pkgModule?.catalog ?? []).map(entry => entry.id);
 }
 
 /**
  * Cross-check a parsed or raw `shelf/v1` snapshot against `packs/v1`, Pack `assets/` inventories,
- * static offering `runtime` metadata, declared subcategories, and public display blob paths.
+ * package Offering IDs, declared subcategories, and public display blob paths.
  */
 export function validateShelfCrossReferences(rawOrSnapshot, options = {}) {
   const snapshot = validateShelfSnapshot(rawOrSnapshot, options.baseUrl);
@@ -692,13 +618,15 @@ export function validateShelfCrossReferences(rawOrSnapshot, options = {}) {
     ? undefined
     : new Set([corePackId, ...options.knownPackIds]);
   const packAssetsByPackId = options.packAssetsByPackId;
-  const offeringsByPackage = new Map(Object.entries(corePackOfferingRuntimes));
+  const offeringsByPackage = new Map(
+    Object.entries(corePackOfferings).map(([pkg, ids]) => [pkg, new Set(ids)]),
+  );
   if (options.offeringsByPackage !== undefined) {
     const entries = options.offeringsByPackage instanceof Map
       ? options.offeringsByPackage.entries()
       : Object.entries(options.offeringsByPackage);
-    for (const [pkg, map] of entries) {
-      offeringsByPackage.set(pkg, map);
+    for (const [pkg, ids] of entries) {
+      offeringsByPackage.set(pkg, ids instanceof Set ? ids : new Set(Array.isArray(ids) ? ids : Object.keys(ids)));
     }
   }
 
@@ -725,9 +653,13 @@ export function validateShelfCrossReferences(rawOrSnapshot, options = {}) {
       if (packAssets !== undefined && !packAssets.has(card.asset)) {
         throw new Error(`Shelf asset card "${card.id}" references missing asset "${card.asset}" in Pack "${card.packId}".`);
       }
-      if (card.assetKind !== "audio" && requirePublicBlobPaths && card.preview !== undefined) {
-        if (card.preview.poster !== undefined) validatePublicBlobPath(card.preview.poster, `Shelf card "${card.id}".preview.poster`);
-        if (card.preview.motion !== undefined) validatePublicBlobPath(card.preview.motion, `Shelf card "${card.id}".preview.motion`);
+      if (requirePublicBlobPaths && card.preview !== undefined) {
+        if (card.assetKind === "audio") {
+          if (card.preview.audio !== undefined) validatePublicBlobPath(card.preview.audio, `Shelf card "${card.id}".preview.audio`);
+        } else {
+          if (card.preview.poster !== undefined) validatePublicBlobPath(card.preview.poster, `Shelf card "${card.id}".preview.poster`);
+          if (card.preview.motion !== undefined) validatePublicBlobPath(card.preview.motion, `Shelf card "${card.id}".preview.motion`);
+        }
       }
       continue;
     }
@@ -738,37 +670,8 @@ export function validateShelfCrossReferences(rawOrSnapshot, options = {}) {
     }
 
     const pkgOfferings = offeringsByPackage.get(card.package);
-    if (pkgOfferings !== undefined) {
-      const offering = pkgOfferings[card.offering];
-      if (offering === undefined) {
-        throw new Error(`Shelf card "${card.id}" references unknown offering "${card.offering}" on "${card.package}".`);
-      }
-      if (offering.kind !== card.kind) {
-        throw new Error(`Shelf card "${card.id}" declares kind "${card.kind}" but "${card.package}#${card.offering}" is "${offering.kind}".`);
-      }
-      if (!sameRuntime(card.runtime, offering.runtime)) {
-        throw new Error(
-          `Shelf card "${card.id}" runtime metadata drifted from "${card.package}#${card.offering}".`,
-        );
-      }
-      if (card.overrides?.assets !== undefined) {
-        const packAssets = packAssetsByPackId?.get(card.packId);
-        for (const [slot, relAsset] of Object.entries(card.overrides.assets)) {
-          if (!matchesDeclaredAssetSlot(slot, offering.declaredAssetSlots)) {
-            throw new Error(`Shelf card "${card.id}".overrides.assets references undeclared slot "${slot}" on "${card.package}#${card.offering}".`);
-          }
-          if (packAssets !== undefined && !packAssets.has(relAsset)) {
-            throw new Error(`Shelf card "${card.id}".overrides.assets.${slot} references missing asset "${relAsset}" in Pack "${card.packId}".`);
-          }
-        }
-      }
-    } else if (card.overrides?.assets !== undefined && packAssetsByPackId?.has(card.packId)) {
-      const packAssets = packAssetsByPackId.get(card.packId);
-      for (const [slot, relAsset] of Object.entries(card.overrides.assets)) {
-        if (!packAssets.has(relAsset)) {
-          throw new Error(`Shelf card "${card.id}".overrides.assets.${slot} references missing asset "${relAsset}" in Pack "${card.packId}".`);
-        }
-      }
+    if (pkgOfferings !== undefined && !pkgOfferings.has(card.offering)) {
+      throw new Error(`Shelf card "${card.id}" references unknown offering "${card.offering}" on "${card.package}".`);
     }
   }
 

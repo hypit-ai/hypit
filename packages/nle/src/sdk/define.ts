@@ -63,6 +63,7 @@ import {
   type NleProcessControlTime,
   type NleProcessScope,
   type NleSourceTimeBounds,
+  type PackageSymbol,
 } from "../index.js";
 import type {
   NleAudioEffect,
@@ -462,6 +463,8 @@ export type SdkComponentPreset<S extends SdkSchemaShape> = {
   readonly duration?: SdkDuration;
   readonly placement?: NlePicturePlacement | ((canvas: NleCanvas) => NlePicturePlacement);
   readonly props?: Readonly<Record<string, unknown>> | Partial<InferSchema<S>>;
+  /** Optional Pack-relative asset bindings under the owning Pack's `assets/` directory (`slot -> relPath`). */
+  readonly assets?: Readonly<Record<string, string>>;
 };
 
 type ComponentTimelineFields<S extends SdkSchemaShape> =
@@ -496,6 +499,8 @@ export type SdkProcessPreset<S extends SdkSchemaShape> = {
   readonly duration?: SdkDuration;
   readonly timing?: Extract<NleProcessControlTime, { readonly edge: "start" | "end" }>;
   readonly props?: Readonly<Record<string, unknown>> | Partial<InferSchema<S>>;
+  /** Optional Pack-relative asset bindings under the owning Pack's `assets/` directory (`slot -> relPath`). */
+  readonly assets?: Readonly<Record<string, string>>;
 };
 
 export type SdkProcessRenderContext<S extends SdkSchemaShape> = {
@@ -547,6 +552,8 @@ export type SdkTransitionPreset<S extends SdkSchemaShape> = {
   readonly title: LocalizedLabel;
   readonly duration?: SdkDuration;
   readonly props?: Readonly<Record<string, unknown>> | Partial<InferSchema<S>>;
+  /** Optional Pack-relative asset bindings under the owning Pack's `assets/` directory (`slot -> relPath`). */
+  readonly assets?: Readonly<Record<string, string>>;
 };
 
 export type SdkTransitionRenderContext<S extends SdkSchemaShape> = {
@@ -576,8 +583,43 @@ export type SdkTransitionSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly render: (ctx: SdkTransitionRenderContext<S>) => NlePictureTransitionEffect;
 };
 
+export type SdkComponentOfferingSpec = {
+  readonly id: string;
+  readonly title: LocalizedLabel;
+  readonly component: PackageSymbol;
+  readonly duration?: SdkDuration;
+  readonly placement?: NlePicturePlacement | ((canvas: NleCanvas) => NlePicturePlacement);
+  readonly props?: Readonly<Record<string, unknown>>;
+  /** Optional Pack-relative asset bindings under this Pack's `assets/` directory (`slot -> relPath`). */
+  readonly assets?: Readonly<Record<string, string>>;
+};
+
+export type SdkProcessOfferingSpec = {
+  readonly id: string;
+  readonly title: LocalizedLabel;
+  readonly medium?: "picture" | "audio";
+  readonly operator: PackageSymbol;
+  readonly scopes?: readonly NleProcessScope[];
+  readonly temporal?: boolean;
+  readonly timing?: Extract<NleProcessControlTime, { readonly edge: "start" | "end" }>;
+  readonly duration?: SdkDuration;
+  readonly props?: Readonly<Record<string, unknown>>;
+  /** Optional Pack-relative asset bindings under this Pack's `assets/` directory (`slot -> relPath`). */
+  readonly assets?: Readonly<Record<string, string>>;
+};
+
+export type SdkTransitionOfferingSpec = {
+  readonly id: string;
+  readonly title: LocalizedLabel;
+  readonly operator: PackageSymbol;
+  readonly duration?: SdkDuration;
+  readonly props?: Readonly<Record<string, unknown>>;
+  /** Optional Pack-relative asset bindings under this Pack's `assets/` directory (`slot -> relPath`). */
+  readonly assets?: Readonly<Record<string, string>>;
+};
+
 export type HypitSdkDescriptor = {
-  readonly hypitSdkKind: "component" | "process" | "transition" | "reconstruction" | "package";
+  readonly hypitSdkKind: "component" | "process" | "transition" | "offering" | "reconstruction" | "package";
   readonly toHypitPackage: (packageName: string) => HypitPackageModule;
 };
 
@@ -671,6 +713,37 @@ function normalizeDuration(value: SdkDuration | undefined, fallbackSeconds: numb
 
 function defaultComponentPlacement(canvas: NleCanvas): NlePicturePlacement {
   return { frame: { width: canvas.width, height: canvas.height, fit: "fill" } };
+}
+
+function normalizeOfferingAssets(
+  raw: Readonly<Record<string, string>> | undefined,
+  label: string,
+): Readonly<Record<string, string>> | undefined {
+  if (raw === undefined) return undefined;
+  const entries = Object.entries(raw);
+  if (entries.length === 0) return undefined;
+  const out: Record<string, string> = {};
+  for (const [rawSlot, rawPath] of entries) {
+    const slot = rawSlot.trim();
+    if (slot.length === 0) {
+      throw new Error(`${label} assets contains an empty slot name.`);
+    }
+    if (typeof rawPath !== "string" || rawPath.trim().length === 0) {
+      throw new Error(`${label} assets["${slot}"] must be a non-empty relative path.`);
+    }
+    const normalized = rawPath.trim().replaceAll("\\", "/");
+    const segments = normalized.split("/");
+    if (
+      normalized.startsWith("/")
+      || normalized.startsWith("assets/")
+      || normalized.includes(":")
+      || segments.some(seg => seg.length === 0 || seg === "." || seg === ".." || seg.startsWith("."))
+    ) {
+      throw new Error(`${label} assets["${slot}"] must be a clean Pack-relative path under assets/: "${rawPath}".`);
+    }
+    out[slot] = segments.join("/");
+  }
+  return out;
 }
 
 function sanitizeDependencyId(path: string, fallback: string): string {
@@ -982,6 +1055,7 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
         }) as Record<string, unknown>;
         const placement = preset.placement ?? spec.placement ?? ((canvas: NleCanvas) => defaultComponentPlacement(canvas));
         const presetTitle = resolveTitleBinding(`sdk.catalog.${preset.id}.title`, preset.title, locBag);
+        const assets = normalizeOfferingAssets(preset.assets, `Component preset ${packageName}#${preset.id}`);
         return {
           id: preset.id,
           kind: "hypit.nle-component",
@@ -992,6 +1066,7 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
             duration: normalizeDuration(preset.duration ?? spec.duration, 5),
             parameters: mergedParams,
             placement,
+            ...(assets === undefined ? {} : { assets }),
           },
         };
       });
@@ -1161,6 +1236,7 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
         const presetTitle = resolveTitleBinding(`sdk.catalog.${preset.id}.title`, preset.title, locBag);
         const timing = preset.timing ?? spec.timing;
         const temporal = timing !== undefined || spec.processTiming !== false;
+        const assets = normalizeOfferingAssets(preset.assets, `Process preset ${packageName}#${preset.id}`);
         return {
           id: preset.id,
           kind: "hypit.nle-process",
@@ -1174,6 +1250,7 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
             parameters: readSchemaValues(schema, { ...defaults, ...(preset.props ?? {}) }) as Record<string, unknown>,
             ...(allowsAdjust ? { duration: normalizeDuration(preset.duration ?? specDuration, 5) } : {}),
             ...(timing === undefined ? {} : { timing }),
+            ...(assets === undefined ? {} : { assets }),
           },
         };
       });
@@ -1282,6 +1359,7 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
       const presets = spec.presets ?? [{ id: spec.id, title: spec.title }];
       const catalog: HypitPackageCatalogOffering[] = presets.map(preset => {
         const presetTitle = resolveTitleBinding(`sdk.catalog.${preset.id}.title`, preset.title, locBag);
+        const assets = normalizeOfferingAssets(preset.assets, `Transition preset ${packageName}#${preset.id}`);
         return {
           id: preset.id,
           kind: "hypit.nle-transition",
@@ -1291,6 +1369,7 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
             operator,
             parameters: readSchemaValues(schema, { ...defaults, ...(preset.props ?? {}) }) as Record<string, unknown>,
             duration: normalizeDuration(preset.duration ?? spec.duration, 1),
+            ...(assets === undefined ? {} : { assets }),
           },
         };
       });
@@ -1468,6 +1547,110 @@ export function definePictureReconstruction(spec: {
           },
         ],
         catalog: [],
+      };
+    },
+  };
+}
+
+export function defineComponentOffering(spec: SdkComponentOfferingSpec): HypitSdkDescriptor {
+  return {
+    hypitSdkKind: "offering",
+    toHypitPackage(packageName: string): HypitPackageModule {
+      const locBag: LocalizationBag = new Map();
+      const title = resolveTitleBinding(`sdk.catalog.${spec.id}.title`, spec.title, locBag);
+      const assets = normalizeOfferingAssets(spec.assets, `Component offering ${packageName}#${spec.id}`);
+      const localization = finalizeLocalizationBag(locBag);
+      return {
+        package: packageName,
+        ...(localization === undefined ? {} : { localization }),
+        contributions: [],
+        catalog: [{
+          id: spec.id,
+          kind: "hypit.nle-component",
+          title: title.title,
+          ...(title.titleMessage === undefined ? {} : { titleMessage: title.titleMessage }),
+          value: {
+            component: structuredClone(spec.component),
+            duration: normalizeDuration(spec.duration, 5),
+            parameters: structuredClone(spec.props ?? {}),
+            ...(spec.placement === undefined ? {} : { placement: spec.placement }),
+            ...(assets === undefined ? {} : { assets }),
+          },
+        }],
+      };
+    },
+  };
+}
+
+export function defineProcessOffering(spec: SdkProcessOfferingSpec): HypitSdkDescriptor {
+  const medium = spec.medium ?? "picture";
+  const scopes: readonly NleProcessScope[] = spec.scopes === undefined ? ["item"] : [...spec.scopes];
+  const validScope = (scope: NleProcessScope) => medium === "audio"
+    ? (scope === "item" || scope === "track" || scope === "bus")
+    : (scope === "item" || scope === "adjust");
+  if (scopes.length === 0 || new Set(scopes).size !== scopes.length || !scopes.every(validScope)) {
+    throw new Error(
+      `SDK Process offering ${spec.id} scopes must be non-empty distinct values (${medium === "audio" ? '"item", "track", or "bus"' : '"item" or "adjust"'}).`,
+    );
+  }
+  const allowsAdjust = medium === "picture" && scopes.includes("adjust");
+  return {
+    hypitSdkKind: "offering",
+    toHypitPackage(packageName: string): HypitPackageModule {
+      const locBag: LocalizationBag = new Map();
+      const title = resolveTitleBinding(`sdk.catalog.${spec.id}.title`, spec.title, locBag);
+      const temporal = spec.timing !== undefined ? true : (spec.temporal ?? true);
+      const assets = normalizeOfferingAssets(spec.assets, `Process offering ${packageName}#${spec.id}`);
+      const localization = finalizeLocalizationBag(locBag);
+      return {
+        package: packageName,
+        ...(localization === undefined ? {} : { localization }),
+        contributions: [],
+        catalog: [{
+          id: spec.id,
+          kind: "hypit.nle-process",
+          title: title.title,
+          ...(title.titleMessage === undefined ? {} : { titleMessage: title.titleMessage }),
+          value: {
+            medium,
+            scopes,
+            temporal,
+            operator: structuredClone(spec.operator),
+            parameters: structuredClone(spec.props ?? {}),
+            ...(allowsAdjust ? { duration: normalizeDuration(spec.duration, 5) } : {}),
+            ...(spec.timing === undefined ? {} : { timing: structuredClone(spec.timing) }),
+            ...(assets === undefined ? {} : { assets }),
+          },
+        }],
+      };
+    },
+  };
+}
+
+export function defineTransitionOffering(spec: SdkTransitionOfferingSpec): HypitSdkDescriptor {
+  return {
+    hypitSdkKind: "offering",
+    toHypitPackage(packageName: string): HypitPackageModule {
+      const locBag: LocalizationBag = new Map();
+      const title = resolveTitleBinding(`sdk.catalog.${spec.id}.title`, spec.title, locBag);
+      const assets = normalizeOfferingAssets(spec.assets, `Transition offering ${packageName}#${spec.id}`);
+      const localization = finalizeLocalizationBag(locBag);
+      return {
+        package: packageName,
+        ...(localization === undefined ? {} : { localization }),
+        contributions: [],
+        catalog: [{
+          id: spec.id,
+          kind: "hypit.nle-transition",
+          title: title.title,
+          ...(title.titleMessage === undefined ? {} : { titleMessage: title.titleMessage }),
+          value: {
+            operator: structuredClone(spec.operator),
+            parameters: structuredClone(spec.props ?? {}),
+            duration: normalizeDuration(spec.duration, 1),
+            ...(assets === undefined ? {} : { assets }),
+          },
+        }],
       };
     },
   };

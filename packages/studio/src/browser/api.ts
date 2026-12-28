@@ -216,6 +216,49 @@ export function createProject(input: { readonly name: string; readonly parentDir
   });
 }
 
+export type StudioPackStateEntry = {
+  readonly id: string;
+  readonly version: string;
+  readonly state: "available" | "ready";
+  readonly updateAvailable?: boolean;
+};
+
+export async function fetchPacks(): Promise<readonly StudioPackStateEntry[]> {
+  const data = await fetchJson<{ readonly packs?: readonly StudioPackStateEntry[] }>("/api/packs");
+  return Array.isArray(data.packs) ? data.packs : [];
+}
+
+export function installHostPack(input: {
+  readonly packId: string;
+  readonly update?: boolean;
+  readonly claimCode?: string;
+}): Promise<{
+  readonly packId: string;
+  readonly version: string;
+  readonly downloaded: boolean;
+  readonly updated: boolean;
+}> {
+  return fetchJson("/api/packs/install", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function createProjectFromPack(
+  packId: string,
+  input: { readonly name?: string } = {},
+): Promise<{
+  readonly packId: string;
+  readonly project: RegisteredProject;
+  readonly hasTimeline: boolean;
+  readonly hasCanvas: boolean;
+}> {
+  return fetchJson(`/api/packs/${encodeURIComponent(packId)}/new-project`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
 export function registerProject(root: string): Promise<RegisteredProject> {
   return fetchJson<RegisteredProject>("/api/application/projects/register", {
     method: "POST",

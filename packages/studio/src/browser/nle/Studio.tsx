@@ -1,6 +1,7 @@
 import type { SurfaceFocusTarget } from "@hypit/application";
 import { defaultNleAudioBusId } from "@hypit/nle";
 import type {
+  NleStudioCatalogEntry,
   NleStudioMediaEntry,
   NleStudioOpenProjection,
   NleStudioProgrammeProjection,
@@ -21,10 +22,9 @@ import {
   resolvePackText,
   useNleClient,
   type StudioShelfAssetCard,
-  type StudioShelfCard,
 } from "./api.js";
 import { CanvasControls } from "./CanvasControls.js";
-import { findAdoptedPackAsset, type StudioCatalogActivation } from "./catalogDrag.js";
+import { findAdoptedPackAsset } from "./catalogDrag.js";
 import { InspectorDraftContext } from "./draft-context.js";
 import { ExportVideo } from "./ExportVideo.js";
 import { nleT, useNleT } from "./i18n.js";
@@ -56,7 +56,7 @@ import { useReviewController } from "./useReviewController.js";
 import { useStudioShortcuts, type StudioShortcutsInput } from "./useStudioShortcuts.js";
 import { useWorkspaceLayout } from "./useWorkspaceLayout.js";
 
-function catalogDragIcon(entry: StudioCatalogActivation) {
+function catalogDragIcon(entry: NleStudioCatalogEntry) {
   switch (entry.kind) {
     case "component":
       switch (entry.timeline) {
@@ -235,6 +235,7 @@ export function Studio({
         readonly mediaKind: "audio" | "video" | "image";
         readonly title: string;
         readonly resource: string;
+        readonly waveform?: readonly number[] | undefined;
         readonly durationSeconds?: number | undefined;
         readonly mediaType?: string | undefined;
         readonly autoplay?: boolean | undefined;
@@ -335,6 +336,7 @@ export function Studio({
       mediaKind: sourcePreview.mediaKind,
       title: sourcePreview.title,
       resource: sourcePreview.resource,
+      ...(sourcePreview.waveform === undefined ? {} : { waveform: sourcePreview.waveform }),
       ...(sourcePreview.durationSeconds === undefined ? {} : { durationSeconds: sourcePreview.durationSeconds }),
       ...(sourcePreview.mediaType === undefined ? {} : { mediaType: sourcePreview.mediaType }),
       ...(sourcePreview.autoplay === undefined ? {} : { autoplay: sourcePreview.autoplay }),
@@ -558,7 +560,6 @@ export function Studio({
 
   const catalogCtrl = useCatalogAndMediaActions({
     client,
-    locale,
     session,
     sessionRef,
     timelineIndex,
@@ -720,42 +721,70 @@ export function Studio({
     });
   };
   const previewPackAsset = (card: StudioShelfAssetCard) => {
-    stopPlayback();
-    monitorIntentRef.current += 1;
-    sourceTokenRef.current += 1;
-    setDrawerSide("none");
     const adopted = findAdoptedPackAsset(sessionRef.current?.media.entries ?? [], card.packId, card.asset);
     if (adopted !== undefined && adopted.state === "available") {
+      previewAsset(adopted);
+      return;
+    }
+    const title = resolvePackText(card.title, locale) || card.asset.split("/").at(-1) || card.asset;
+    if (card.ready) {
+      stopPlayback();
+      monitorIntentRef.current += 1;
+      sourceTokenRef.current += 1;
+      setDrawerSide("none");
+      const waveform = card.assetKind === "audio" ? card.preview?.waveform : undefined;
       setSourcePreview({
-        kind: "project-media",
-        id: adopted.id,
+        kind: "pack-asset",
+        packId: card.packId,
+        cardId: card.id,
+        assetRelPath: card.asset,
+        mediaKind: card.assetKind,
+        title,
+        resource: packAssetMediaUrl(card.packId, card.asset),
+        ...(waveform === undefined ? {} : { waveform }),
+        ...(card.durationSeconds === undefined ? {} : { durationSeconds: card.durationSeconds }),
         autoplay: card.assetKind === "audio",
         token: sourceTokenRef.current,
       });
       return;
     }
-    const title = resolvePackText(card.title, locale) || card.asset.split("/").at(-1) || card.asset;
+    let mediaKind: "audio" | "video" | "image" | undefined;
+    let resource: string | undefined;
+    let waveform: readonly number[] | undefined;
+    if (card.assetKind === "audio") {
+      if (card.preview?.audio !== undefined) {
+        mediaKind = "audio";
+        resource = card.preview.audio;
+        waveform = card.preview.waveform;
+      }
+    } else if (card.assetKind === "video") {
+      if (card.preview?.motion !== undefined) {
+        mediaKind = "video";
+        resource = card.preview.motion;
+      } else if (card.preview?.poster !== undefined) {
+        mediaKind = "image";
+        resource = card.preview.poster;
+      }
+    } else if (card.preview?.poster !== undefined) {
+      mediaKind = "image";
+      resource = card.preview.poster;
+    }
+    if (mediaKind === undefined || resource === undefined) return;
+    stopPlayback();
+    monitorIntentRef.current += 1;
+    sourceTokenRef.current += 1;
+    setDrawerSide("none");
     setSourcePreview({
       kind: "pack-asset",
       packId: card.packId,
       cardId: card.id,
       assetRelPath: card.asset,
-      mediaKind: card.assetKind,
+      mediaKind,
       title,
-      resource: packAssetMediaUrl(card.packId, card.asset),
-      ...(card.durationSeconds === undefined ? {} : { durationSeconds: card.durationSeconds }),
-      autoplay: card.assetKind === "audio",
+      resource,
+      ...(waveform === undefined ? {} : { waveform }),
+      autoplay: mediaKind === "audio" || mediaKind === "video",
       token: sourceTokenRef.current,
-    });
-  };
-  const downloadShelfCardWithGuard = (card: StudioShelfCard, onDownloaded?: () => void) => {
-    if (onDownloaded === undefined) {
-      catalogCtrl.downloadShelfCard(card);
-      return;
-    }
-    const capturedIntent = monitorIntentRef.current;
-    catalogCtrl.downloadShelfCard(card, () => {
-      if (monitorIntentRef.current === capturedIntent) onDownloaded();
     });
   };
   const activePreviewMediaId = source?.kind === "project-media" ? source.entry.id : undefined;
@@ -861,7 +890,6 @@ export function Studio({
                       <StudioBin
                         tab={binTab}
                         catalog={session.catalog}
-                        editRate={scene.editRate}
                         media={session.media}
                         shelf={catalogCtrl.shelf}
                         ensuringKey={catalogCtrl.ensuringKey}
@@ -884,9 +912,9 @@ export function Studio({
                         onEditMedia={catalogCtrl.changeMediaAsset}
                         onPlaceMedia={catalogCtrl.addProjectMedia}
                         onActivate={catalogCtrl.activateCatalogEntry}
-                        onAdoptShelfComponent={catalogCtrl.adoptAndActivateShelfCard}
-                        onAdoptShelfAsset={catalogCtrl.adoptAndPlaceShelfAsset}
-                        onDownloadShelfCard={downloadShelfCardWithGuard}
+                        onAdoptShelfOffering={catalogCtrl.adoptShelfOffering}
+                        onAdoptShelfAsset={catalogCtrl.adoptShelfAsset}
+                        onDownloadShelfCard={catalogCtrl.downloadShelfCard}
                         onPreviewMedia={previewAsset}
                         onPreviewPackAsset={previewPackAsset}
                         onOpenMediaFolder={showProgramme}

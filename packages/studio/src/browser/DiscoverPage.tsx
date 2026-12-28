@@ -1,20 +1,27 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, WifiOff } from "lucide-react";
 import {
+  ApplicationApiError,
   createProject,
+  createProjectFromPack,
+  fetchPacks,
+  installHostPack,
   openExternalUrl,
   type ApplicationProjection,
   type ApplicationTheme,
+  type StudioPackStateEntry,
 } from "./api.js";
 import {
   buildDiscoverIframeUrl,
   DISCOVER_READY_TIMEOUT_MS,
   parseDiscoverMessage,
   readCachedDiscoverTabs,
+  readDiscoverRouteFromSearch,
   readDiscoverTabFromSearch,
   resolveClientDiscoverTarget,
   resolveDiscoverPromptMode,
   resolveStudioBgHex,
+  syncDiscoverRouteToUrl,
   syncDiscoverTabToUrl,
   writeCachedDiscoverTabs,
   type DiscoverTab,
@@ -92,8 +99,10 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
   const [tabs, setTabs] = useState<readonly DiscoverTab[]>(() => readCachedDiscoverTabs(target.origin));
   const [activeTab, setActiveTab] = useState<string | null>(() =>
-    typeof window !== "undefined" ? readDiscoverTabFromSearch(window.location.search) : null,
+    typeof window !== "undefined" ? (readDiscoverTabFromSearch(window.location.search) ?? "explore") : "explore",
   );
+  const [packsState, setPacksState] = useState<readonly StudioPackStateEntry[]>([]);
+  const [installingPackIds, setInstallingPackIds] = useState<readonly string[]>([]);
   const [notice, setNotice] = useState<DiscoverNotice>();
   const noticeIdRef = useRef(0);
   const showNotice = useCallback((message: string, kind: DiscoverNotice["kind"]) => {
@@ -103,6 +112,9 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const initialTabRef = useRef<string | null>(activeTab);
+  const initialRouteRef = useRef<string>(
+    typeof window !== "undefined" ? readDiscoverRouteFromSearch(window.location.search) : "",
+  );
   const pendingTabRef = useRef<string | null | undefined>(undefined);
   const creatingProjectRef = useRef(false);
   const readySyncedRef = useRef(false);
@@ -125,10 +137,9 @@ export function DiscoverPage(props: DiscoverPageProps) {
       locale: latestContextRef.current.locale,
       bg,
       tab: initialTabRef.current,
+      route: initialRouteRef.current,
       promptMode: latestContextRef.current.promptMode,
     });
-    // Intentionally recomputed only when target URL or retry attempt changes;
-    // subsequent theme/locale/tab/promptMode updates sync live over postMessage without reloading the iframe.
   }, [target.url, attempt]);
 
   const postToEmbed = useCallback((message: ShellToDiscoverMessage) => {
@@ -136,6 +147,40 @@ export function DiscoverPage(props: DiscoverPageProps) {
     if (!contentWindow) return;
     contentWindow.postMessage(message, target.origin);
   }, [target.origin]);
+
+  const refreshHostPacks = useCallback(async () => {
+    try {
+      const next = await fetchPacks();
+      setPacksState(next);
+    } catch {
+      // Ignore transient local host pack polling failures.
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshHostPacks();
+  }, [refreshHostPacks, props.app]);
+
+  useEffect(() => {
+    if (status !== "ready") return;
+    postToEmbed({
+      type: "hypit:packs-state",
+      packs: packsState,
+      installingPackIds,
+    });
+  }, [status, packsState, installingPackIds, postToEmbed]);
+
+  useEffect(() => {
+    if (status !== "ready") return;
+    const onPopState = () => {
+      const routeQuery = readDiscoverRouteFromSearch(window.location.search);
+      const nextTab = readDiscoverTabFromSearch(window.location.search);
+      if (nextTab !== null) setActiveTab(nextTab);
+      postToEmbed({ type: "hypit:navigate", route: routeQuery });
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [status, postToEmbed]);
 
   const handleRetry = useCallback(() => {
     setTopbarOverlayOpen(false);
@@ -165,9 +210,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
     return () => window.clearTimeout(timer);
   }, [status, attempt]);
 
-  // Live-sync theme, locale, and exact resolved background color to the loaded Discover embed.
-  // Runs in useLayoutEffect before parent App's applyStudioTheme so the postMessage enters the
-  // iframe queue on the same pre-paint frame as the host's 160ms --studio-theme-weight animation.
   useLayoutEffect(() => {
     if (status !== "ready") {
       readySyncedRef.current = false;
@@ -193,7 +235,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
     });
   }, [status, props.resolvedTheme, locale, promptMode, postToEmbed]);
 
-  // Auto-dismiss transient feedback notices (e.g. prompt copied).
   useEffect(() => {
     if (!notice) return;
     const ms = notice.kind === "success" ? 2400 : 4000;
@@ -221,16 +262,19 @@ export function DiscoverPage(props: DiscoverPageProps) {
           if (pendingTabRef.current !== undefined) {
             postToEmbed({ type: "hypit:select-tab", tab: pendingTabRef.current });
             pendingTabRef.current = undefined;
-          } else if (initialTabRef.current !== null) {
-            postToEmbed({ type: "hypit:select-tab", tab: initialTabRef.current });
           }
+          break;
+        }
+        case "hypit:route": {
+          initialRouteRef.current = message.route;
+          syncDiscoverRouteToUrl(message.route, { push: true });
           break;
         }
         case "hypit:home-tabs": {
           setTabs(message.tabs);
-          setActiveTab(message.active);
-          initialTabRef.current = message.active;
-          syncDiscoverTabToUrl(message.active);
+          const resolvedActive = message.active ?? message.tabs[0]?.id ?? "explore";
+          setActiveTab(resolvedActive);
+          initialTabRef.current = resolvedActive;
           writeCachedDiscoverTabs(target.origin, message.tabs);
           break;
         }
@@ -239,9 +283,9 @@ export function DiscoverPage(props: DiscoverPageProps) {
             case "copyPrompt": {
               void bridge.sendPrompt({ source: "prompt", text: message.text }).then((outcome) => {
                 if (!isSurfacePromptDelivered(outcome) && !message.copied) {
-                  // Fall back to host clipboard + Notice when standalone or rejected by the shell and the embed did not copy locally.
                   void copyTextToClipboard(message.text)
                     .then((ok) => {
+                      if (latestContextRef.current.promptMode !== "use") return;
                       if (ok) showNotice(t("discover.copiedPrompt"), "success");
                       else showNotice("Clipboard access was denied.", "error");
                     });
@@ -271,6 +315,60 @@ export function DiscoverPage(props: DiscoverPageProps) {
                 });
               break;
             }
+            case "installPack": {
+              const { packId, claimCode } = message;
+              setInstallingPackIds((prev) => (prev.includes(packId) ? prev : [...prev, packId]));
+              void installHostPack({
+                packId,
+                ...(claimCode === undefined ? {} : { claimCode }),
+              })
+                .then(async (result) => {
+                  await refreshHostPacks();
+                  showNotice(`${result.packId}@${result.version}`, "success");
+                })
+                .catch((error) => {
+                  showNotice(error instanceof Error ? error.message : String(error), "error");
+                })
+                .finally(() => {
+                  setInstallingPackIds((prev) => prev.filter((id) => id !== packId));
+                });
+              break;
+            }
+            case "newProjectFromPack": {
+              if (creatingProjectRef.current) return;
+              creatingProjectRef.current = true;
+              const { packId, name, mode } = message;
+              const runCreate = async () => {
+                try {
+                  return await createProjectFromPack(packId, name === undefined ? {} : { name });
+                } catch (error) {
+                  if (error instanceof ApplicationApiError && error.code === "pack-not-installed") {
+                    setInstallingPackIds((prev) => (prev.includes(packId) ? prev : [...prev, packId]));
+                    try {
+                      await installHostPack({ packId });
+                      await refreshHostPacks();
+                    } finally {
+                      setInstallingPackIds((prev) => prev.filter((id) => id !== packId));
+                    }
+                    return await createProjectFromPack(packId, name === undefined ? {} : { name });
+                  }
+                  throw error;
+                }
+              };
+              void runCreate()
+                .then(async (created) => {
+                  await props.onRefresh();
+                  const targetMode = mode ?? (created.hasTimeline ? "timeline" : created.hasCanvas ? "canvas" : "comments");
+                  props.onNavigate(`/projects/${encodeURIComponent(created.project.id)}/${targetMode}`);
+                })
+                .catch((error) => {
+                  showNotice(error instanceof Error ? error.message : String(error), "error");
+                })
+                .finally(() => {
+                  creatingProjectRef.current = false;
+                });
+              break;
+            }
             case "navigate": {
               props.onNavigate(message.route);
               break;
@@ -283,16 +381,17 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [target.origin, postToEmbed, props.onNavigate, props.onRefresh, showNotice, t, bridge]);
+  }, [target.origin, postToEmbed, props.onNavigate, props.onRefresh, refreshHostPacks, showNotice, t, bridge]);
 
   const handleSelectTab = useCallback((tab: string | null) => {
-    setActiveTab(tab);
-    initialTabRef.current = tab;
-    syncDiscoverTabToUrl(tab);
+    const resolved = tab === "community" ? "community" : "explore";
+    setActiveTab(resolved);
+    initialTabRef.current = resolved;
+    syncDiscoverTabToUrl(resolved);
     if (status === "ready") {
-      postToEmbed({ type: "hypit:select-tab", tab });
+      postToEmbed({ type: "hypit:select-tab", tab: resolved });
     } else if (status === "loading") {
-      pendingTabRef.current = tab;
+      pendingTabRef.current = resolved;
     }
   }, [status, postToEmbed]);
 

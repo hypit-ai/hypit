@@ -2828,6 +2828,8 @@ export class NleStudioProductSession {
     const resolveMaterializedAssets = async (
       kind: "component" | "operator" | "transition",
       symbol: PackageSymbol,
+      offeringPackage: string,
+      offeringAssets: Readonly<Record<string, string>> | undefined,
       explicit: Readonly<Record<string, string>> | undefined,
       parameterRefs: readonly string[] | undefined,
     ): Promise<Readonly<Record<string, NleAssetReference>> | undefined> => {
@@ -2838,6 +2840,34 @@ export class NleStudioProductSession {
         for (const refId of parameterRefs) {
           const rec = byId.get(refId);
           if (rec !== undefined) ownedGroups.add(rec.group);
+        }
+      }
+      if (offeringAssets !== undefined) {
+        const offeringPackRef = parsePackPackageName(offeringPackage);
+        for (const [slot, relPath] of Object.entries(offeringAssets)) {
+          if (Object.hasOwn(merged, slot)) continue;
+          const dot = slot.indexOf(".");
+          if (dot > 0 && ownedGroups.has(slot.slice(0, dot))) continue;
+          const candidates = offeringPackRef !== undefined
+            ? [`assets/packs/${offeringPackRef.packId}/${relPath}`, `assets/${relPath}`]
+            : [`assets/${relPath}`];
+          let resolved: NleAssetReference | undefined;
+          for (const candidate of candidates) {
+            try {
+              const asset = await this.#project.assets.resolveAsset({ path: candidate });
+              resolved = { path: asset.reference.path };
+              break;
+            } catch {
+              // Try next candidate path
+            }
+          }
+          if (resolved !== undefined) {
+            merged[slot] = resolved;
+          } else {
+            throw new Error(
+              `${offeringPackage} requires offering asset "${relPath}" for slot "${slot}" (checked ${candidates.join(", ")}).`,
+            );
+          }
         }
       }
       const declared = this.#packages.authoring.declaredAssetSlots(kind, symbol);
@@ -4226,7 +4256,14 @@ export class NleStudioProductSession {
           operation.parameterRefs,
           operation.replaceParameters,
         );
-        const assets = await resolveMaterializedAssets("component", offering.value.component, operation.assets, resolvedParams.parameterRefs);
+        const assets = await resolveMaterializedAssets(
+          "component",
+          offering.value.component,
+          offering.package,
+          offering.value.assets,
+          operation.assets,
+          resolvedParams.parameterRefs,
+        );
         const pictureInputs = await resolvePictureInputsSeeds(operation.pictureInputs, length);
         const creation = {
           id: item, track: placement.track,
@@ -4268,7 +4305,14 @@ export class NleStudioProductSession {
           operation.parameterRefs,
           operation.replaceParameters,
         );
-        const assets = await resolveMaterializedAssets("operator", offering.operator, operation.assets, resolvedParams.parameterRefs);
+        const assets = await resolveMaterializedAssets(
+          "operator",
+          offering.operator,
+          operation.package,
+          offering.assets,
+          operation.assets,
+          resolvedParams.parameterRefs,
+        );
         const pictureInputs = await resolvePictureInputsSeeds(operation.pictureInputs, length);
         const resolvedMask = await resolveEffectMaskInput(operation.mask, length);
         const materialization = createAdjustMaterialization(placement.project, {
@@ -4302,7 +4346,14 @@ export class NleStudioProductSession {
           operation.parameterRefs,
           operation.replaceParameters,
         );
-        const assets = await resolveMaterializedAssets("operator", operator, operation.assets, resolvedParams.parameterRefs);
+        const assets = await resolveMaterializedAssets(
+          "operator",
+          operator,
+          operation.package,
+          offering.assets,
+          operation.assets,
+          resolvedParams.parameterRefs,
+        );
         const target = operation.target;
         if (target.kind === "items") {
           if (operation.busInputs !== undefined) {
@@ -4843,7 +4894,14 @@ export class NleStudioProductSession {
           operation.parameterRefs,
           operation.replaceParameters,
         );
-        const assets = await resolveMaterializedAssets("transition", offering.value.operator, operation.assets, resolvedParams.parameterRefs);
+        const assets = await resolveMaterializedAssets(
+          "transition",
+          offering.value.operator,
+          offering.package,
+          offering.value.assets,
+          operation.assets,
+          resolvedParams.parameterRefs,
+        );
         const transitionDuration = duration ?? offering.value.duration;
         const pictureInputs = await resolvePictureInputsSeeds(operation.pictureInputs, transitionDuration);
         const commands = planTimelineTransitionMaterialization(context, {
@@ -4927,7 +4985,14 @@ export class NleStudioProductSession {
           operation.parameterRefs,
           operation.replaceParameters,
         );
-        const assets = await resolveMaterializedAssets("transition", offering.value.operator, operation.assets, resolvedParams.parameterRefs);
+        const assets = await resolveMaterializedAssets(
+          "transition",
+          offering.value.operator,
+          offering.package,
+          offering.value.assets,
+          operation.assets,
+          resolvedParams.parameterRefs,
+        );
         const nextDuration = duration ?? transition.duration;
         const pictureInputs = await resolvePictureInputsSeeds(operation.pictureInputs, nextDuration);
         const { assets: _prevAssets, parameterRefs: _prevRefs, pictureInputs: _prevPictureInputs, ...base } = transition;

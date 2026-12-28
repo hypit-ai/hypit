@@ -10,7 +10,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Reac
 import type { NleStudioMediaEntry, NleStudioPlayableMediaProjection } from "@hypit/nle/session/protocol";
 import { nleStudioPreviewPreferences, type NleStudioPreviewPreference, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
 import type { ProgrammePlaybackMode } from "./programme-playback.js";
-import { PackAudioWaveform, SourceWaveform } from "./SourceWaveform.js";
+import { PackAudioWaveform, SourceWaveform, StaticWaveform } from "./SourceWaveform.js";
 import { IconButton } from "./common.js";
 import { useNleT } from "./i18n.js";
 import { libraryMediaType } from "./library-media.js";
@@ -48,6 +48,7 @@ export type MonitorSource =
       readonly mediaKind: "audio" | "video" | "image";
       readonly title: string;
       readonly resource: string;
+      readonly waveform?: readonly number[] | undefined;
       readonly durationSeconds?: number | undefined;
       readonly mediaType?: string | undefined;
       readonly autoplay?: boolean | undefined;
@@ -728,6 +729,9 @@ export function PreviewMonitor({ projectName, source, onCloseSource, mediaGenera
             {source.kind === "project-media" ? (
               <SourceWaveform source={{ projectId: client.projectId, media: source.entry.id, generation: mediaGeneration, version: source.entry.audioVersion }}
                 duration={sourceEnd} centered placeholder={<AudioLines size={30} aria-hidden="true"/>}/>
+            ) : source.waveform !== undefined && source.waveform.length > 0 ? (
+              <StaticWaveform peaks={source.waveform}
+                centered placeholder={<AudioLines size={30} aria-hidden="true"/>}/>
             ) : (
               <PackAudioWaveform url={client.resolveUrl(sourceResource)}
                 centered placeholder={<AudioLines size={30} aria-hidden="true"/>}/>

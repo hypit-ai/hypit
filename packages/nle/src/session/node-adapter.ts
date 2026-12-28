@@ -4,6 +4,7 @@ export {
   defaultOfficialShelfCatalogUrl,
   loadDefaultNleShelfSnapshot,
   parseShelfSnapshot,
+  resolveOfficialShelfCatalogUrl,
   type CreateNleShelfCatalogOptions,
   type NleShelfPacksSource,
   type ParseShelfOptions,

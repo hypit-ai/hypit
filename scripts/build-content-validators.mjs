@@ -3,9 +3,9 @@
  * Builds `scripts/dist/hypit-content-validators.mjs` as a self-contained, zero-third-party-dep
  * Node 24 ESM validator bundle for `hypit-content` CI and local verification.
  *
- * Pre-computes `corePackOfferingRuntimes` from the 5 live `hypit.core` TypeScript packages so the
- * emitted bundle never drags in delivery/render/esbuild internals, then immediately imports the
- * emitted bundle to verify Node ESM compatibility and `packages/nle/shelf/default.json` parity.
+ * Pre-extracts `corePackOfferings` (package -> Offering IDs) from the 5 live `hypit.core` TypeScript
+ * packages so the emitted bundle never drags in delivery/render/esbuild internals, then immediately
+ * imports the emitted bundle to verify Node ESM compatibility and `packages/nle/shelf/default.json` parity.
  */
 import { build as esbuild } from "esbuild";
 import { mkdir, readFile, rm, stat } from "node:fs/promises";
@@ -20,10 +20,9 @@ const extractFile = join(outDir, `.extract-core-offerings.${process.pid}.mjs`);
 
 await mkdir(outDir, { recursive: true });
 
-let corePackOfferingRuntimes;
+let corePackOfferings;
 try {
-  // 1. Compile a tiny ephemeral extractor against live TypeScript sources (with packages external)
-  // so `pnpm content:validators` works identically before or after `pnpm build`.
+  // 1. Extract the Offering ID table from the 5 live hypit.core packages and verify bridge health.
   await esbuild({
     stdin: {
       contents: `
@@ -40,47 +39,11 @@ try {
 
         function extract(pkgModule) {
           const env = createProjectPackageEnvironment(validatorManifest, [pkgModule]);
-          const bridge = createNleStudioPackageBridge(env);
-          const offerings = {};
-          for (const entry of bridge.components) {
-            offerings[entry.id] = {
-              kind: "component",
-              runtime: {
-                kind: "component",
-                timeline: entry.timeline,
-                defaultDuration: structuredClone(entry.value.duration),
-              },
-              declaredAssetSlots: structuredClone(bridge.authoring.declaredAssetSlots("component", entry.value.component)),
-            };
-          }
-          for (const entry of bridge.processes) {
-            offerings[entry.id] = {
-              kind: "process",
-              runtime: {
-                kind: "process",
-                medium: entry.value.medium,
-                scopes: [...entry.value.scopes],
-                temporal: entry.value.temporal,
-                ...(entry.value.timing === undefined ? {} : { edgeTimed: true }),
-                ...(entry.value.duration === undefined ? {} : { defaultDuration: structuredClone(entry.value.duration) }),
-              },
-              declaredAssetSlots: structuredClone(bridge.authoring.declaredAssetSlots("operator", entry.value.operator)),
-            };
-          }
-          for (const entry of bridge.transitions) {
-            offerings[entry.id] = {
-              kind: "transition",
-              runtime: {
-                kind: "transition",
-                defaultDuration: structuredClone(entry.value.duration),
-              },
-              declaredAssetSlots: structuredClone(bridge.authoring.declaredAssetSlots("transition", entry.value.operator)),
-            };
-          }
-          return offerings;
+          createNleStudioPackageBridge(env);
+          return pkgModule.catalog.map(entry => entry.id);
         }
 
-        export const corePackOfferingRuntimes = {
+        export const corePackOfferings = {
           [textFine.package]: extract(textFine),
           [pictureElements.package]: extract(pictureElements),
           [colorFine.package]: extract(colorFine),
@@ -101,21 +64,21 @@ try {
   });
 
   const extracted = await import(`${pathToFileURL(extractFile).href}?t=${Date.now()}`);
-  corePackOfferingRuntimes = extracted.corePackOfferingRuntimes;
+  corePackOfferings = extracted.corePackOfferings;
 } finally {
   await rm(extractFile, { force: true }).catch(() => undefined);
 }
 
 // 2. Bundle pure contract validators with the pre-extracted core offerings table injected statically.
 const virtualPlugin = {
-  name: "hypit-core-pack-offering-runtimes",
+  name: "hypit-core-pack-offerings",
   setup(build) {
-    build.onResolve({ filter: /^virtual:core-pack-offering-runtimes$/ }, args => ({
+    build.onResolve({ filter: /^virtual:core-pack-offerings$/ }, args => ({
       path: args.path,
       namespace: "hypit-virtual",
     }));
     build.onLoad({ filter: /.*/, namespace: "hypit-virtual" }, () => ({
-      contents: `export const corePackOfferingRuntimes = Object.freeze(${JSON.stringify(corePackOfferingRuntimes, null, 2)});`,
+      contents: `export const corePackOfferings = Object.freeze(${JSON.stringify(corePackOfferings, null, 2)});`,
       loader: "js",
     }));
   },
@@ -138,10 +101,12 @@ const defaultShelfRaw = JSON.parse(
   await readFile(join(repoRoot, "packages", "nle", "shelf", "default.json"), "utf8"),
 );
 const checkedShelf = bundled.validateShelfCrossReferences(defaultShelfRaw, {
-  knownPackIds: [bundled.corePackId],
   requirePublicBlobPaths: true,
 });
+if (checkedShelf.updatedAt === undefined) {
+  throw new Error("Bundled packages/nle/shelf/default.json requires a canonical ISO-8601 UTC updatedAt timestamp.");
+}
 const info = await stat(outFile);
 console.log(
-  `Built ${outFile} (${(info.size / 1024).toFixed(1)} KB) · verified ${Object.keys(bundled.corePackOfferingRuntimes).length} hypit.core packages and ${checkedShelf.cards.length} default Shelf cards.`,
+  `Built ${outFile} (${(info.size / 1024).toFixed(1)} KB) · verified ${Object.keys(bundled.corePackOfferings).length} hypit.core packages and ${checkedShelf.cards.length} default Shelf cards.`,
 );

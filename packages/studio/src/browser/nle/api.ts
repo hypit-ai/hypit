@@ -38,11 +38,9 @@ import type {
   NleStudioTransitionPictureRoom,
   ProjectedShelfAssetCard,
   ProjectedShelfCard,
-  ProjectedShelfComponentCard,
+  ProjectedShelfOfferingCard,
   ShelfAssetKind,
   ShelfCardCategory,
-  ShelfCardOverrides,
-  ShelfCardRuntime,
   ShelfSubcategoryEntry,
 } from "@hypit/nle/session/protocol";
 import type { NleStudioPreviewTier } from "@hypit/nle/session/shared";
@@ -81,9 +79,7 @@ export function resolvePackText(
 export type StudioShelfCategory = ShelfCardCategory;
 export type StudioShelfAssetKind = ShelfAssetKind;
 export type StudioShelfSubcategory = ShelfSubcategoryEntry;
-export type StudioShelfCardOverrides = ShelfCardOverrides;
-export type StudioShelfCardRuntime = ShelfCardRuntime;
-export type StudioShelfComponentCard = ProjectedShelfComponentCard;
+export type StudioShelfOfferingCard = ProjectedShelfOfferingCard;
 export type StudioShelfAssetCard = ProjectedShelfAssetCard;
 export type StudioShelfCard = ProjectedShelfCard;
 export type StudioShelfProjection = NleShelfProjection;

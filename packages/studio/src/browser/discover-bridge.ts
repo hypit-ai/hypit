@@ -4,8 +4,20 @@ import type { ResolvedStudioTheme } from "./shared/theme.js";
 export const DEFAULT_DISCOVER_URL = "https://cdn.hypit.ai/discover/";
 export const DISCOVER_READY_TIMEOUT_MS = 30_000;
 
-const TABS_CACHE_KEY = "hypit:discover-tabs:v1";
+const TABS_CACHE_KEY = "hypit:discover-tabs:v2";
 const MAX_CACHED_TABS = 16;
+const DISCOVER_ROUTE_QUERY_KEYS = [
+  "view",
+  "tab",
+  "id",
+  "handle",
+  "q",
+  "cat",
+  "slot",
+  "access",
+  "sort",
+  "section",
+] as const;
 
 export type DiscoverTab = {
   readonly id: string;
@@ -29,6 +41,13 @@ export type DiscoverThemeTransition = {
   readonly easing: string;
 };
 
+export type DiscoverPackState = {
+  readonly id: string;
+  readonly version: string;
+  readonly state: "available" | "ready";
+  readonly updateAvailable?: boolean;
+};
+
 export type ShellToDiscoverMessage =
   | {
     readonly type: "hypit:context";
@@ -42,18 +61,30 @@ export type ShellToDiscoverMessage =
   | {
     readonly type: "hypit:select-tab";
     readonly tab: string | null;
+  }
+  | {
+    readonly type: "hypit:navigate";
+    readonly route: string;
+  }
+  | {
+    readonly type: "hypit:packs-state";
+    readonly packs: readonly DiscoverPackState[];
+    readonly installingPackIds: readonly string[];
   };
 
 export type DiscoverAction =
   | { readonly action: "copyPrompt"; readonly text: string; readonly copied?: boolean }
   | { readonly action: "openExternal"; readonly url: string }
   | { readonly action: "createProject"; readonly name?: string; readonly mode?: WorkspaceMode }
+  | { readonly action: "installPack"; readonly packId: string; readonly claimCode?: string }
+  | { readonly action: "newProjectFromPack"; readonly packId: string; readonly name?: string; readonly mode?: WorkspaceMode }
   | { readonly action: "navigate"; readonly route: "/projects" | "/settings" };
 
 export type DiscoverToShellMessage =
   | { readonly type: "hypit:ready" }
   | { readonly type: "hypit:error" }
   | { readonly type: "hypit:overlay"; readonly open: boolean }
+  | { readonly type: "hypit:route"; readonly route: string }
   | { readonly type: "hypit:home-tabs"; readonly tabs: readonly DiscoverTab[]; readonly active: string | null }
   | ({ readonly type: "hypit:action" } & DiscoverAction);
 
@@ -105,6 +136,20 @@ export function resolveStudioBgHex(theme: ResolvedStudioTheme): string {
   return `#${toHex(match[1]!)}${toHex(match[2]!)}${toHex(match[3]!)}`;
 }
 
+export function readDiscoverRouteFromSearch(search: string): string {
+  try {
+    const incoming = new URLSearchParams(search);
+    const out = new URLSearchParams();
+    for (const key of DISCOVER_ROUTE_QUERY_KEYS) {
+      const value = incoming.get(key)?.trim();
+      if (value && value.length > 0) out.set(key, value);
+    }
+    return out.toString();
+  } catch {
+    return "";
+  }
+}
+
 export function buildDiscoverIframeUrl(
   baseUrl: string,
   context: {
@@ -112,6 +157,7 @@ export function buildDiscoverIframeUrl(
     readonly locale: string;
     readonly bg: string;
     readonly tab?: string | null;
+    readonly route?: string;
     readonly promptMode?: DiscoverPromptMode;
   },
 ): string {
@@ -119,10 +165,14 @@ export function buildDiscoverIframeUrl(
   url.searchParams.set("theme", context.theme);
   url.searchParams.set("locale", context.locale);
   url.searchParams.set("bg", context.bg);
-  if (context.tab) {
+  if (context.route) {
+    const routeParams = new URLSearchParams(context.route);
+    for (const key of DISCOVER_ROUTE_QUERY_KEYS) {
+      const val = routeParams.get(key)?.trim();
+      if (val && val.length > 0) url.searchParams.set(key, val);
+    }
+  } else if (context.tab) {
     url.searchParams.set("tab", context.tab);
-  } else {
-    url.searchParams.delete("tab");
   }
   if (context.promptMode === "use") {
     url.searchParams.set("promptMode", "use");
@@ -134,10 +184,16 @@ export function buildDiscoverIframeUrl(
 
 export function readDiscoverTabFromSearch(search: string): string | null {
   try {
-    const value = new URLSearchParams(search).get("tab")?.trim() ?? "";
-    return value.length > 0 ? value : null;
+    const params = new URLSearchParams(search);
+    const view = params.get("view")?.trim();
+    if (view === "community") return "community";
+    if (view === "explore") return "explore";
+    if (view === "pack" || view === "user") return null;
+    const value = params.get("tab")?.trim() ?? "";
+    if (value === "community") return "community";
+    return value.length > 0 ? value : "explore";
   } catch {
-    return null;
+    return "explore";
   }
 }
 
@@ -145,15 +201,42 @@ export function syncDiscoverTabToUrl(tab: string | null): void {
   if (typeof window === "undefined") return;
   try {
     const next = new URL(window.location.href);
-    const current = next.searchParams.get("tab");
-    if (tab && tab.length > 0) {
-      if (current === tab) return;
-      next.searchParams.set("tab", tab);
-    } else {
-      if (current === null) return;
-      next.searchParams.delete("tab");
+    for (const key of DISCOVER_ROUTE_QUERY_KEYS) {
+      next.searchParams.delete(key);
     }
-    window.history.replaceState(null, "", `${next.pathname}${next.search}${next.hash}`);
+    if (tab === "explore" || tab === "community") {
+      if (tab === "community") next.searchParams.set("view", tab);
+    } else if (tab && tab.length > 0) {
+      next.searchParams.set("tab", tab);
+    }
+    const target = `${next.pathname}${next.search}${next.hash}`;
+    if (target !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+      window.history.replaceState(null, "", target);
+    }
+  } catch {
+    // Ignore history restrictions in sandboxed/opaque origins.
+  }
+}
+
+export function syncDiscoverRouteToUrl(routeQuery: string, options: { readonly push?: boolean } = {}): void {
+  if (typeof window === "undefined") return;
+  try {
+    const next = new URL(window.location.href);
+    for (const key of DISCOVER_ROUTE_QUERY_KEYS) {
+      next.searchParams.delete(key);
+    }
+    const parsed = new URLSearchParams(routeQuery);
+    for (const key of DISCOVER_ROUTE_QUERY_KEYS) {
+      const value = parsed.get(key)?.trim();
+      if (!value) continue;
+      if (key === "view" && value === "explore" && !parsed.get("section")) continue;
+      next.searchParams.set(key, value);
+    }
+    const target = `${next.pathname}${next.search}${next.hash}`;
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (target === current) return;
+    if (options.push) window.history.pushState(null, "", target);
+    else window.history.replaceState(null, "", target);
   } catch {
     // Ignore history restrictions in sandboxed/opaque origins.
   }
@@ -196,6 +279,13 @@ export function writeCachedDiscoverTabs(origin: string, tabs: readonly DiscoverT
   }
 }
 
+function isValidPackIdSyntax(raw: unknown): raw is string {
+  return typeof raw === "string"
+    && raw.trim().length > 0
+    && raw.trim().length <= 64
+    && /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/u.test(raw.trim());
+}
+
 export function parseDiscoverMessage(raw: unknown): DiscoverToShellMessage | undefined {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const record = raw as Record<string, unknown>;
@@ -206,6 +296,10 @@ export function parseDiscoverMessage(raw: unknown): DiscoverToShellMessage | und
     case "hypit:overlay": {
       if (typeof record.open !== "boolean") return undefined;
       return { type: "hypit:overlay", open: record.open };
+    }
+    case "hypit:route": {
+      if (typeof record.route !== "string") return undefined;
+      return { type: "hypit:route", route: readDiscoverRouteFromSearch(record.route) };
     }
     case "hypit:home-tabs": {
       const tabs = normalizeTabs(record.tabs);
@@ -241,6 +335,34 @@ export function parseDiscoverMessage(raw: unknown): DiscoverToShellMessage | und
           return {
             type: "hypit:action",
             action: "createProject",
+            ...(name === undefined ? {} : { name }),
+            ...(mode === undefined ? {} : { mode }),
+          };
+        }
+        case "installPack": {
+          if (!isValidPackIdSyntax(record.packId)) return undefined;
+          const claimCode = typeof record.claimCode === "string" && record.claimCode.trim().length > 0
+            ? record.claimCode.trim()
+            : undefined;
+          return {
+            type: "hypit:action",
+            action: "installPack",
+            packId: record.packId.trim(),
+            ...(claimCode === undefined ? {} : { claimCode }),
+          };
+        }
+        case "newProjectFromPack": {
+          if (!isValidPackIdSyntax(record.packId)) return undefined;
+          const name = typeof record.name === "string" && record.name.trim().length > 0
+            ? record.name.trim()
+            : undefined;
+          const mode = record.mode === "canvas" || record.mode === "timeline" || record.mode === "comments"
+            ? record.mode
+            : undefined;
+          return {
+            type: "hypit:action",
+            action: "newProjectFromPack",
+            packId: record.packId.trim(),
             ...(name === undefined ? {} : { name }),
             ...(mode === undefined ? {} : { mode }),
           };

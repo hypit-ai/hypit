@@ -1,7 +1,7 @@
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Check, ChevronDown, Monitor, ChevronsLeft, ChevronsRight, ExternalLink, FolderKanban, LogIn, Moon, RefreshCw, Settings, Sun } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Check, ChevronDown, Monitor, ExternalLink, FolderKanban, LogIn, Moon, RefreshCw, Settings, Sun } from "lucide-react";
 import {
   cancelAccountLogin,
   completeAccountLogin,
@@ -52,8 +52,8 @@ export type TopbarProps = {
   readonly onHomeClick?: () => void;
 };
 
-// Each step releases space for the full, localized Discover row before it starts scrolling.
-const browsingLayouts = ["wide", "tight", "preferences", "projects", "account"] as const;
+// Progressive right-cluster collapse on browsing surfaces (home / projects / settings).
+const browsingLayouts = ["wide", "preferences", "projects", "account"] as const;
 const workspaceLayouts = ["wide", "projects", "account", "compact"] as const;
 type BrowsingLayout = typeof browsingLayouts[number];
 type WorkspaceLayout = typeof workspaceLayouts[number];
@@ -126,22 +126,21 @@ function useTopbarLayout(
 
     const brand = bar.querySelector<HTMLElement>(".studio-brand-link")!;
     const account = bar.querySelector<HTMLElement>(".studio-avatar-btn")!;
-    const nav = bar.querySelector<HTMLElement>(".home-nav");
-    const items = bar.querySelector<HTMLElement>(".home-nav-items, .studio-topbar-crumb");
+    const nav = bar.querySelector<HTMLElement>(".home-nav, .studio-topbar-crumb");
     const measure = () => {
       const style = getComputedStyle(bar);
       const available = bar.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
         - parseFloat(style.columnGap) - brand.offsetWidth - account.offsetWidth;
-      const content = items ? items.offsetWidth + parseFloat(getComputedStyle(brand.parentElement!).columnGap)
-        + (nav ? parseFloat(getComputedStyle(nav).marginLeft) : 0) : 0;
+      const content = nav
+        ? nav.offsetWidth + parseFloat(getComputedStyle(brand.parentElement!).columnGap) + (parseFloat(getComputedStyle(nav).marginLeft) || 0)
+        : 0;
       const room = available - content;
-      // Five equal chrome buttons, four intra-group gaps and one double-width group gap.
-      const icon = parseFloat(style.getPropertyValue("--browse-icon"));
-      const gap = parseFloat(style.getPropertyValue("--browse-gap"));
-      const tight = parseFloat(style.getPropertyValue("--browse-tight"));
+      const icon = parseFloat(style.getPropertyValue("--browse-icon")) || 32;
+      const gap = parseFloat(style.getPropertyValue("--browse-gap")) || 16;
+      const groupGap = gap * 1.5;
       const costs = embedded
-        ? [3 * icon + 4 * gap, 3 * icon + 4 * tight, icon + tight, icon + tight, 0]
-        : [5 * icon + 6 * gap, 5 * icon + 6 * tight, 3 * icon + 4 * tight, icon + tight, 0];
+        ? [3 * icon + 2 * gap + groupGap, icon + gap, icon + gap, 0]
+        : [5 * icon + 4 * gap + groupGap, 3 * icon + 2 * gap + groupGap, icon + gap, 0];
       setLayout(previous => {
         const current = browsingLayouts.indexOf(previous as BrowsingLayout);
         const safeCurrent = current === -1 ? 0 : current;
@@ -151,8 +150,13 @@ function useTopbarLayout(
     };
     measure();
     const observer = new ResizeObserver(measure);
-    for (const node of [bar, brand, account, items]) if (node) observer.observe(node);
-    return () => observer.disconnect();
+    for (const node of [bar, brand, account, nav]) if (node) observer.observe(node);
+    let cancelled = false;
+    void document.fonts?.ready.then(() => { if (!cancelled) measure(); });
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
   }, [surface, tabs, projectName, renaming, embedded]);
   const safeLayout: TopbarLayout = surface === "workspace"
     ? (workspaceLayouts.includes(layout as WorkspaceLayout) ? layout : "wide")
@@ -192,119 +196,30 @@ function ThemeMenu({ themeSetting, onSetTheme }: Pick<TopbarProps, "themeSetting
   );
 }
 
-function HomeFormatNav({
+function HomeTabsNav({
   tabs,
   activeTab,
   onSelectTab,
-  onOpenChange,
 }: {
-  readonly onOpenChange: (open: boolean) => void;
   readonly tabs: readonly DiscoverTab[];
   readonly activeTab: string | null;
   readonly onSelectTab: (tab: string | null) => void;
 }) {
   const { t } = useI18n();
-  const scrollRef = useRef<HTMLElement>(null);
-  const [pickerOpen, setPickerOpen] = useState(false);
-  useEffect(() => {
-    onOpenChange(pickerOpen);
-    return () => onOpenChange(false);
-  }, [pickerOpen, onOpenChange]);
-  const [navScroll, setNavScroll] = useState({ left: false, right: false });
-
-  const syncNavScroll = useCallback(() => {
-    const row = scrollRef.current;
-    if (!row) return;
-    const left = row.scrollLeft > 4;
-    const right = row.scrollLeft + row.clientWidth < row.scrollWidth - 4;
-    setNavScroll((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
-  }, []);
-
-  useEffect(() => {
-    const row = scrollRef.current;
-    if (!row) return;
-    syncNavScroll();
-    row.addEventListener("scroll", syncNavScroll, { passive: true });
-    const observer = new ResizeObserver(() => {
-      syncNavScroll();
-      if (getComputedStyle(row).visibility === "hidden") return;
-      setPickerOpen(false);
-      row.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView({
-        block: "nearest", inline: "nearest", behavior: "instant",
-      });
-    });
-    observer.observe(row);
-    void document.fonts?.ready.then(() => syncNavScroll());
-    return () => {
-      row.removeEventListener("scroll", syncNavScroll);
-      observer.disconnect();
-    };
-  }, [syncNavScroll, tabs, activeTab]);
-
-  const scrollNav = (direction: -1 | 1) => {
-    const row = scrollRef.current;
-    if (!row) return;
-    row.scrollBy({ left: direction * Math.round(row.clientWidth * 0.8), behavior: "smooth" });
-  };
-
   return (
-    <div className={`home-nav${navScroll.left ? " is-left" : ""}${navScroll.right ? " is-right" : ""}`}>
-      {navScroll.left && (
+    <nav className="home-nav" aria-label={t("nav.discoverTabsAria")}>
+      {tabs.map((tab) => (
         <button
+          key={tab.id}
           type="button"
-          className="home-nav-arrow home-nav-arrow--left"
-          aria-label={t("nav.scrollLeft")}
-          title={t("nav.scrollLeft")}
-          onClick={() => scrollNav(-1)}
+          className="home-nav-item"
+          aria-current={activeTab === tab.id ? "page" : undefined}
+          onClick={() => onSelectTab(tab.id)}
         >
-          <ChevronsLeft size={16} strokeWidth={2} aria-hidden="true" />
+          {tab.label}
         </button>
-      )}
-      <nav className="home-nav-scroll" ref={scrollRef} aria-label={t("nav.discoverTabsAria")}>
-        <div className="home-nav-items">
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              className="home-nav-item"
-              aria-current={activeTab === tab.id ? "page" : undefined}
-              onClick={() => onSelectTab(tab.id)}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-      </nav>
-      <Menu.Root open={pickerOpen} onOpenChange={setPickerOpen}>
-        <Menu.Trigger className="home-nav-picker">
-          <span>{tabs.find(tab => tab.id === activeTab)?.label ?? t("nav.discoverTabsAria")}</span>
-          <ChevronDown size={15} />
-        </Menu.Trigger>
-        <Menu.Portal>
-          <Menu.Positioner className="dropdown-positioner" sideOffset={6}>
-            <Menu.Popup className="dropdown-content dropdown-list home-nav-menu">
-              {tabs.map(tab => (
-                <Menu.Item key={tab.id} className="dropdown-item" onClick={() => onSelectTab(tab.id)}
-                  data-selected={activeTab === tab.id || undefined}>
-                  {tab.label}
-                </Menu.Item>
-              ))}
-            </Menu.Popup>
-          </Menu.Positioner>
-        </Menu.Portal>
-      </Menu.Root>
-      {navScroll.right && (
-        <button
-          type="button"
-          className="home-nav-arrow home-nav-arrow--right"
-          aria-label={t("nav.scrollRight")}
-          title={t("nav.scrollRight")}
-          onClick={() => scrollNav(1)}
-        >
-          <ChevronsRight size={16} strokeWidth={2} aria-hidden="true" />
-        </button>
-      )}
-    </div>
+      ))}
+    </nav>
   );
 }
 
@@ -346,14 +261,13 @@ export function Topbar(props: TopbarProps) {
   const workspace = props.workspace;
 
   const [accountOpen, setAccountOpen] = useState(false);
-  const [navOpen, setNavOpen] = useState(false);
   const [languageOpen, setLanguageOpen] = useState(false);
   const onOverlayOpenChange = props.onOverlayOpenChange;
 
   useEffect(() => {
-    onOverlayOpenChange?.(accountOpen || languageOpen || navOpen);
+    onOverlayOpenChange?.(accountOpen || languageOpen);
     return () => onOverlayOpenChange?.(false);
-  }, [accountOpen, languageOpen, navOpen, onOverlayOpenChange]);
+  }, [accountOpen, languageOpen, onOverlayOpenChange]);
   const [prefersDark, setPrefersDark] = useState(() =>
     typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches,
   );
@@ -497,10 +411,10 @@ export function Topbar(props: TopbarProps) {
 
   const isWorkspace = props.surface === "workspace";
   const { ref, layout } = useTopbarLayout(props.surface, props.home?.tabs, workspace?.projectName, renaming, bridge.embedded);
-  const showCommunity = !isWorkspace && (layout === "wide" || layout === "tight");
+  const showCommunity = !isWorkspace && layout === "wide";
   const showPreferences = isWorkspace
     ? layout === "wide"
-    : (layout === "wide" || layout === "tight" || layout === "preferences");
+    : (layout === "wide" || layout === "preferences");
   const showProjects = layout !== "account" && layout !== "compact";
   useEffect(() => {
     if (!showPreferences) setLanguageOpen(false);
@@ -547,7 +461,7 @@ export function Topbar(props: TopbarProps) {
               if (props.onHomeClick) {
                 props.onHomeClick();
               } else if (props.surface === "home" && props.home) {
-                props.home.onSelectTab(null);
+                props.home.onSelectTab("explore");
               } else {
                 props.onNavigate("/new-tab");
               }
@@ -557,8 +471,7 @@ export function Topbar(props: TopbarProps) {
           </a>
 
           {props.surface === "home" && props.home && props.home.tabs.length > 0 && (
-            <HomeFormatNav
-              onOpenChange={setNavOpen}
+            <HomeTabsNav
               tabs={props.home.tabs}
               activeTab={props.home.activeTab}
               onSelectTab={props.home.onSelectTab}

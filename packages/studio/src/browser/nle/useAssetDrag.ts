@@ -1,5 +1,5 @@
 import type { NleTimelineAppearance } from "@hypit/nle";
-import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
+import type { NleStudioCatalogEntry, NleStudioMediaEntry } from "@hypit/nle/session/protocol";
 import { defaultMediaPlacementFrames, studioGridPosition, studioPositionTime } from "@hypit/nle/session/shared";
 import type { NleTimelineSceneTrack } from "@hypit/nle/surface";
 import {
@@ -26,14 +26,14 @@ import {
   type ExactTemporalValue,
 } from "@hypit/temporal/algebra";
 import { useState, type PointerEvent as ReactPointerEvent } from "react";
-import { catalogDragId, isEdgeTimedProcessBlockedForStack, stockAssetDragPrefix, type StudioCatalogActivation } from "./catalogDrag.js";
+import { catalogDragId, isEdgeTimedProcessBlockedForStack } from "./catalogDrag.js";
 import type { MediaDrop, TimelinePlacementPosition } from "./mediaDrag.js";
 import { readHorizontalScrollLeft, readVerticalScrollTop } from "./timeline-camera.js";
 import type { TimelineInteraction, TimelineInteractiveSurface } from "./timeline-interaction.js";
 
 type AssetDragSource =
   | { readonly kind: "media"; readonly entry: NleStudioMediaEntry }
-  | { readonly kind: "catalog"; readonly entry: StudioCatalogActivation };
+  | { readonly kind: "catalog"; readonly entry: NleStudioCatalogEntry };
 
 export function useAssetDrag(
   index: TimelineIndex | undefined,
@@ -249,7 +249,7 @@ export function useAssetDrag(
       }
       if (!viewport && !drop) {
         const hit = document.elementFromPoint(pointer.x, pointer.y);
-        if (asset && !asset.id.startsWith(stockAssetDragPrefix)) {
+        if (asset) {
           const folderId = hit?.closest<HTMLElement>("[data-media-folder-drop]")?.dataset.mediaFolderDrop;
           folder = folderId === "" ? null : folderId;
         }

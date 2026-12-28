@@ -227,6 +227,7 @@ export type PacksProjection = {
 
 export type ApplicationPacksChangeEvent = {
   readonly packId?: string;
+  readonly catalogUpdated?: boolean;
 };
 
 export type ApplicationPacksChangeListener = (event: ApplicationPacksChangeEvent) => void;

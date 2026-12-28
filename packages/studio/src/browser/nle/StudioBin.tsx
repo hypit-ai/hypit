@@ -2,9 +2,9 @@ import { mediaFileLabel } from "@hypit/nle/session/shared";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import type { ProjectAssetChange, ProjectAssetFolder } from "@hypit/media/asset/service";
-import { ArrowDownToLine, Check, ChevronRight, LoaderCircle, Plus, Search } from "lucide-react";
+import { ChevronRight, CloudDownload, Import, LoaderCircle, Plus, Search } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
-import { exactTemporalRational, type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
+import { exactTemporalRational, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import type {
   NleStudioCatalogEntry,
   NleStudioCatalogProjection,
@@ -15,16 +15,12 @@ import { useLocale } from "../shared/i18n.js";
 import {
   canApplyCatalogProcessToStack,
   findAdoptedPackAsset,
-  resolveCardAdoptedAssets,
-  shelfCardToActivation,
-  stockAssetToDragEntry,
-  type StudioCatalogActivation,
   type StudioCatalogTab,
 } from "./catalogDrag.js";
 import { IconButton } from "./common.js";
 import { useNleT, type NleMessageKey } from "./i18n.js";
 import { MediaThumbnail } from "./MediaThumbnail.js";
-import { PackAudioWaveform, SourceWaveform, StaticWaveform } from "./SourceWaveform.js";
+import { SourceWaveform, StaticWaveform } from "./SourceWaveform.js";
 import { mediaSeconds } from "../shared/source-preview.js";
 import type { BinTab } from "./StudioBinTabs.js";
 import { EditorDialog } from "./EditorDialog.js";
@@ -32,13 +28,12 @@ import { LibraryDisplayOptions } from "./LibraryDisplayOptions.js";
 import { arrangeLibraryItems, filterLibraryFolders, libraryMediaType, type LibraryFilter, type LibrarySort } from "./library-media.js";
 import { useMarqueeSelection } from "./useMarqueeSelection.js";
 import {
-  packAssetMediaUrl,
   packCardKey,
   resolvePackText,
   useNleClient,
   type StudioShelfAssetCard,
   type StudioShelfCard,
-  type StudioShelfComponentCard,
+  type StudioShelfOfferingCard,
   type StudioShelfProjection,
 } from "./api.js";
 import { studioIcons } from "./studio-icons.js";
@@ -80,7 +75,7 @@ function MediaCardName({ name, extensionLength }: { readonly name: string; reado
 }
 
 type BinCardAction = {
-  readonly state: "download" | "loading" | "ready" | "added";
+  readonly state: "download" | "adopt" | "loading" | "ready";
   readonly label: string;
   readonly disabled?: boolean | undefined;
   readonly onClick: () => void;
@@ -168,8 +163,8 @@ function BinCard({
           onClick={action.onClick}
         >
           {action.state === "loading" ? <LoaderCircle size={13} className="nle-spin"/>
-            : action.state === "download" ? <ArrowDownToLine size={13}/>
-              : action.state === "added" ? <Check size={13}/>
+            : action.state === "download" ? <CloudDownload size={13}/>
+              : action.state === "adopt" ? <Import size={13}/>
                 : <Plus size={14}/>}
         </IconButton>
       )}
@@ -239,10 +234,6 @@ function useSectionScrollSpy(
   useEffect(() => {
     const container = containerRef.current;
     if (!container || sectionIds.length <= 1) return;
-    const stickyOffset = () => {
-      const toolbar = container.querySelector<HTMLElement>(":scope > .nle-bin-toolbar");
-      return toolbar ? toolbar.offsetHeight : 0;
-    };
     const sectionTop = (el: HTMLElement) =>
       el.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
     const unlock = () => {
@@ -257,7 +248,7 @@ function useSectionScrollSpy(
         setActiveId(sectionIds[sectionIds.length - 1]!);
         return;
       }
-      const threshold = top + stickyOffset() + 12;
+      const threshold = top + 12;
       let current = sectionIds[0]!;
       for (const id of sectionIds) {
         const el = sectionRefs.current.get(id);
@@ -289,12 +280,10 @@ function useSectionScrollSpy(
     const container = containerRef.current;
     const target = sectionRefs.current.get(id);
     if (!container || !target) return;
-    const toolbar = container.querySelector<HTMLElement>(":scope > .nle-bin-toolbar");
-    const offset = toolbar ? toolbar.offsetHeight : 0;
     const targetTop = target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     container.scrollTo({
-      top: Math.max(0, targetTop - offset),
+      top: Math.max(0, targetTop - 12),
       behavior: reduced ? "instant" : "smooth",
     });
   };
@@ -309,63 +298,55 @@ function CatalogMotionPreview({ source }: { readonly source: string }) {
     onPlaying={() => setPlaying(true)} onError={() => setPlaying(false)}/>;
 }
 
-type ShelfCatalogCardItem = {
+type ShelfOfferingCardItem = {
   readonly key: string;
-  readonly card: StudioShelfComponentCard;
+  readonly card: StudioShelfOfferingCard;
   readonly title: string;
   readonly subcategories: readonly string[];
   readonly ready: boolean;
-  readonly fullyAdopted: boolean;
+  readonly adopted: boolean;
   readonly incompatible: boolean;
   readonly adoptedEntry?: NleStudioCatalogEntry;
-  readonly dragActivation?: StudioCatalogActivation;
 };
 
-function buildShelfCatalogCardItem(
-  card: StudioShelfComponentCard,
+function buildShelfOfferingCardItem(
+  card: StudioShelfOfferingCard,
   activeByOffering: ReadonlyMap<string, NleStudioCatalogEntry>,
-  mediaEntries: readonly NleStudioMediaEntry[],
-  editRate: TemporalRate,
   locale: string,
-): ShelfCatalogCardItem {
+): ShelfOfferingCardItem {
   const adoptedEntry = activeByOffering.get(`${card.package}#${card.offering}`);
-  const companions = resolveCardAdoptedAssets(card, mediaEntries);
-  const fullyAdopted = adoptedEntry !== undefined && companions.allResolved;
-  const ready = card.ready || fullyAdopted;
-  const incompatible = card.incompatible === true && adoptedEntry === undefined;
+  const adopted = adoptedEntry !== undefined;
+  const ready = card.ready || adopted;
+  const incompatible = card.incompatible === true && !adopted;
   const title = resolvePackText(card.title, locale) || adoptedEntry?.title || card.offering;
-  const dragActivation = ready && !incompatible
-    ? shelfCardToActivation(card, editRate, locale, adoptedEntry)
-    : undefined;
   return {
     key: packCardKey(card.packId, card.id),
     card,
     title,
     subcategories: card.subcategories ?? [],
     ready,
-    fullyAdopted,
+    adopted,
     incompatible,
     ...(adoptedEntry === undefined ? {} : { adoptedEntry }),
-    ...(dragActivation === undefined ? {} : { dragActivation }),
   };
 }
 
-function ShelfCatalogCard({ item, disabled, processSignals, ensuringKey, onBeginDrag, onActivate, onAdopt, onDownload }: {
-  readonly item: ShelfCatalogCardItem;
+function ShelfOfferingCard({ item, disabled, processSignals, ensuringKey, onBeginDrag, onActivate, onAdopt, onDownload }: {
+  readonly item: ShelfOfferingCardItem;
   readonly disabled: boolean;
   readonly processSignals: ProcessSignals | undefined;
   readonly ensuringKey: string | undefined;
-  readonly onBeginDrag: (event: PointerEvent, entry: StudioCatalogActivation, onClick?: () => void) => void;
-  readonly onActivate: (entry: StudioCatalogActivation) => void;
-  readonly onAdopt?: ((card: StudioShelfComponentCard) => void) | undefined;
-  readonly onDownload?: ((card: StudioShelfCard, onDownloaded?: () => void) => void) | undefined;
+  readonly onBeginDrag: (event: PointerEvent, entry: NleStudioCatalogEntry, onClick?: () => void) => void;
+  readonly onActivate: (entry: NleStudioCatalogEntry) => void;
+  readonly onAdopt?: ((card: StudioShelfOfferingCard) => void) | undefined;
+  readonly onDownload?: ((card: StudioShelfCard) => void) | undefined;
 }) {
   const t = useNleT();
   const client = useNleClient();
-  const runtime = item.card.runtime;
-  const isProcess = runtime.kind === "process";
-  const medium = isProcess ? runtime.medium : "picture";
-  const scopes = isProcess ? runtime.scopes : [];
+  const entry = item.adoptedEntry;
+  const isProcess = entry?.kind === "process";
+  const medium = isProcess ? entry.medium : "picture";
+  const scopes = isProcess ? entry.scopes : [];
   const canAdjust = isProcess && medium === "picture" && scopes.includes("adjust");
   const canApplyItem = isProcess && (
     medium === "audio"
@@ -374,23 +355,32 @@ function ShelfCatalogCard({ item, disabled, processSignals, ensuringKey, onBegin
         || (scopes.includes("item") && processSignals?.picture === true)
         || (scopes.includes("adjust") && processSignals?.pictureAdjust === true)
   );
-  const canApplyStack = processSignals?.pictureStack === true
-    && canApplyCatalogProcessToStack(item.dragActivation, item.card);
+  const canApplyStack = processSignals?.pictureStack === true && canApplyCatalogProcessToStack(entry);
   const canApplyTrack = isProcess && medium === "audio" && scopes.includes("track") && processSignals?.audioTrack === true;
   const canApplyBus = isProcess && medium === "audio" && scopes.includes("bus") && processSignals?.audioBus === true;
   const canApplyProcess = canAdjust || canApplyItem || canApplyStack || canApplyTrack || canApplyBus;
   const incompatible = item.incompatible;
-  const unavailable = disabled || incompatible || (item.ready && isProcess && !canApplyProcess);
+  const unavailable = disabled || incompatible || (item.adopted && isProcess && !canApplyProcess);
   const loading = ensuringKey === item.key;
 
   const fallbackIconKey = (() => {
-    switch (runtime.kind) {
-      case "component":
-        return runtime.timeline === "text" ? "text" : runtime.timeline === "stamp" ? "sticker" : "component";
-      case "process":
-        return runtime.medium === "audio" ? "audioEffect" : runtime.temporal ? "animation" : "effect";
-      case "transition":
-        return "transition";
+    if (entry !== undefined) {
+      switch (entry.kind) {
+        case "component":
+          return entry.timeline === "text" ? "text" : entry.timeline === "stamp" ? "sticker" : "component";
+        case "process":
+          return entry.medium === "audio" ? "audioEffect" : entry.temporal ? "animation" : "effect";
+        case "transition":
+          return "transition";
+      }
+    }
+    switch (item.card.category) {
+      case "text": return "text";
+      case "effect": return "effect";
+      case "transition": return "transition";
+      case "audio": return "audio";
+      case "asset": return "assets";
+      default: return "component";
     }
   })();
   const Icon = studioIcons[fallbackIconKey] ?? studioIcons.component;
@@ -415,39 +405,49 @@ function ShelfCatalogCard({ item, disabled, processSignals, ensuringKey, onBegin
       onDownload?.(item.card);
       return;
     }
-    if (item.fullyAdopted && item.dragActivation !== undefined) {
-      onActivate(item.dragActivation);
-    } else {
+    if (entry === undefined) {
       onAdopt?.(item.card);
+      return;
     }
+    onActivate(entry);
   };
+
+  const actionState = loading
+    ? "loading"
+    : !item.ready
+      ? "download"
+      : !item.adopted
+        ? "adopt"
+        : "ready";
 
   const actionLabel = incompatible
     ? t("bin.incompatibleEngine")
     : !item.ready
       ? t("bin.download")
-      : isProcess
-        ? (canApplyItem
-          ? t("bin.applyToSelected")
-          : canApplyStack
-            ? t("bin.stack.applyToStack")
-            : canAdjust
-              ? t("bin.addToTimeline")
-              : canApplyTrack
-                ? t("bin.audio.applyToTrack")
-                : canApplyBus && processSignals?.audioBusName !== undefined
-                  ? t("bin.audio.applyToBus", { name: processSignals.audioBusName })
-                  : medium === "audio" ? t("bin.audio.applyToTarget") : t("bin.applyToSelected"))
-        : runtime.kind === "transition"
-          ? t("bin.applyTransition")
-          : t("bin.addToTimeline");
+      : !item.adopted
+        ? t("bin.adopt")
+        : isProcess
+          ? (canApplyItem
+            ? t("bin.applyToSelected")
+            : canApplyStack
+              ? t("bin.stack.applyToStack")
+              : canAdjust
+                ? t("bin.addToTimeline")
+                : canApplyTrack
+                  ? t("bin.audio.applyToTrack")
+                  : canApplyBus && processSignals?.audioBusName !== undefined
+                    ? t("bin.audio.applyToBus", { name: processSignals.audioBusName })
+                    : medium === "audio" ? t("bin.audio.applyToTarget") : t("bin.applyToSelected"))
+          : entry?.kind === "transition"
+            ? t("bin.applyTransition")
+            : t("bin.addToTimeline");
 
   return <BinCard
     disabled={disabled || loading || incompatible}
-    draggable={item.dragActivation !== undefined && !incompatible}
+    draggable={entry !== undefined && !incompatible}
     title={incompatible ? t("bin.incompatibleEngine") : undefined}
     action={incompatible ? undefined : {
-      state: loading ? "loading" : item.ready ? "ready" : "download",
+      state: actionState,
       label: actionLabel,
       disabled: unavailable || loading,
       onClick: invoke,
@@ -460,13 +460,13 @@ function ShelfCatalogCard({ item, disabled, processSignals, ensuringKey, onBegin
     onPointerCancel={stopPreview}
     onPointerDown={event => {
       stopPreview();
-      if (item.dragActivation !== undefined && !incompatible) {
-        onBeginDrag(event, item.dragActivation, invoke);
+      if (entry !== undefined && !incompatible) {
+        onBeginDrag(event, entry, invoke);
       }
     }}
     onClick={event => {
       if (loading || incompatible) return;
-      if (item.dragActivation !== undefined) {
+      if (entry !== undefined) {
         if (event.detail === 0) invoke();
       } else {
         invoke();
@@ -484,13 +484,12 @@ function ShelfCatalogCard({ item, disabled, processSignals, ensuringKey, onBegin
 }
 
 function ShelfAssetCard({
-  card, media, editRate, ensuringKey, added, disabled,
+  card, media, ensuringKey, added, disabled,
   activePreviewMediaId, activePreviewCardKey,
   onPlaceMedia, onPreviewMedia, onPreviewPackAsset, onBeginMediaDrag, onAdoptShelfAsset, onDownloadShelfCard,
 }: {
   readonly card: StudioShelfAssetCard;
   readonly media: NleStudioMediaProjection;
-  readonly editRate: TemporalRate;
   readonly ensuringKey?: string | undefined;
   readonly added: ReadonlySet<string>;
   readonly disabled: boolean;
@@ -501,7 +500,7 @@ function ShelfAssetCard({
   readonly onPreviewPackAsset?: ((card: StudioShelfAssetCard) => void) | undefined;
   readonly onBeginMediaDrag: (event: PointerEvent, entry: NleStudioMediaEntry, onClick: () => void) => void;
   readonly onAdoptShelfAsset?: ((card: StudioShelfAssetCard) => void) | undefined;
-  readonly onDownloadShelfCard?: ((card: StudioShelfCard, onDownloaded?: () => void) => void) | undefined;
+  readonly onDownloadShelfCard?: ((card: StudioShelfCard) => void) | undefined;
 }) {
   const t = useNleT();
   const client = useNleClient();
@@ -509,51 +508,24 @@ function ShelfAssetCard({
   const cardKey = packCardKey(card.packId, card.id);
   const loading = ensuringKey === cardKey;
   const adopted = findAdoptedPackAsset(media.entries, card.packId, card.asset);
-  const ready = card.ready || adopted !== undefined;
-  const used = adopted !== undefined && added.has(adopted.id);
-  const isSelected = ready && (
-    activePreviewCardKey === cardKey
-    || (adopted !== undefined && activePreviewMediaId === adopted.id)
-  );
+  const adoptedAvailable = adopted !== undefined && adopted.state === "available";
+  const ready = card.ready || adoptedAvailable;
+  const used = adoptedAvailable && added.has(adopted.id);
+  const isSelected = activePreviewCardKey === cardKey
+    || (adoptedAvailable && activePreviewMediaId === adopted.id);
   const assetTitle = resolvePackText(card.title, locale) || card.asset.split("/").at(-1) || card.asset;
-  const dragEntry = ready ? (adopted ?? stockAssetToDragEntry(card, assetTitle, editRate, locale)) : undefined;
-  const durationLabel = adopted?.state === "available" && adopted.duration !== undefined
+  const durationLabel = adoptedAvailable && adopted.duration !== undefined
     ? mediaDuration(adopted.duration)
     : card.durationSeconds !== undefined ? secondsDuration(card.durationSeconds) : undefined;
   const visualPoster = card.assetKind === "audio" ? undefined : card.preview?.poster;
   const visualMotion = card.assetKind === "audio" ? undefined : card.preview?.motion;
   const staticWaveform = card.assetKind === "audio" ? card.preview?.waveform : undefined;
   const [posterFailed, setPosterFailed] = useState<string>();
-  const [localMediaFailed, setLocalMediaFailed] = useState<string>();
   const [hovered, setHovered] = useState(false);
   const [playMotion, setPlayMotion] = useState(false);
-  const [everVisible, setEverVisible] = useState(false);
-  const localFallbackRef = useRef<HTMLSpanElement>(null);
 
   const activeVisualPoster = visualPoster !== undefined && posterFailed !== visualPoster ? visualPoster : undefined;
   const hasStaticWaveform = staticWaveform !== undefined && staticWaveform.length > 0;
-  const adoptedAvailable = adopted !== undefined && adopted.state === "available";
-  const localPackMediaUrl = card.ready ? packAssetMediaUrl(card.packId, card.asset) : undefined;
-  const needsState2AudioFallback = card.assetKind === "audio" && !hasStaticWaveform && !adoptedAvailable && localPackMediaUrl !== undefined;
-  const needsState2VisualFallback = card.assetKind !== "audio" && activeVisualPoster === undefined && !adoptedAvailable && localPackMediaUrl !== undefined && localMediaFailed !== localPackMediaUrl;
-  const needsState2Observe = needsState2AudioFallback || needsState2VisualFallback;
-
-  useEffect(() => {
-    if (!needsState2Observe || everVisible) return;
-    const element = localFallbackRef.current;
-    if (element === null || typeof IntersectionObserver === "undefined") {
-      setEverVisible(true);
-      return;
-    }
-    const observer = new IntersectionObserver(entries => {
-      if (entries.at(-1)?.isIntersecting) {
-        setEverVisible(true);
-        observer.disconnect();
-      }
-    }, { rootMargin: "240px" });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [everVisible, needsState2Observe]);
 
   useEffect(() => {
     if (!hovered || visualMotion === undefined) return;
@@ -565,27 +537,31 @@ function ShelfAssetCard({
     setPlayMotion(false);
   };
 
-  const previewOrDownload = () => {
+  const previewCard = () => {
     if (loading) return;
-    if (!ready) {
-      onDownloadShelfCard?.(card, () => onPreviewPackAsset?.(card));
-      return;
-    }
     if (adoptedAvailable) onPreviewMedia(adopted);
     else onPreviewPackAsset?.(card);
   };
-  const placeStock = () => {
-    if (loading || !ready) return;
-    if (adopted !== undefined) onPlaceMedia(adopted);
-    else onAdoptShelfAsset?.(card);
-  };
 
-  // Archetype 1 (visual media) State 3 fallback: use cached local first-frame thumbnail when card.preview.poster is absent or unreachable.
-  const useState3VisualThumb = card.assetKind !== "audio" && activeVisualPoster === undefined && adoptedAvailable;
+  const actionState = loading
+    ? "loading"
+    : !ready
+      ? "download"
+      : !adoptedAvailable
+        ? "adopt"
+        : "ready";
+
+  const actionLabel = !ready
+    ? t("bin.download")
+    : !adoptedAvailable
+      ? t("bin.adopt")
+      : t("bin.addToTimeline");
+
+  const useAdoptedVisualThumb = card.assetKind !== "audio" && activeVisualPoster === undefined && adoptedAvailable;
 
   return <BinCard
     selected={isSelected}
-    draggable={dragEntry !== undefined}
+    draggable={adoptedAvailable}
     disabled={disabled || loading}
     ariaPressed={isSelected}
     badge={used ? t("bin.card.added") : undefined}
@@ -598,43 +574,25 @@ function ShelfAssetCard({
     onPointerCancel={stopPreview}
     onPointerDown={event => {
       stopPreview();
-      if (dragEntry !== undefined && event.button === 0) {
-        onBeginMediaDrag(event, dragEntry, previewOrDownload);
+      if (adoptedAvailable && event.button === 0) {
+        onBeginMediaDrag(event, adopted, previewCard);
       }
     }}
     onClick={event => {
       if (loading) return;
-      if (dragEntry !== undefined) {
-        if (event.detail === 0) previewOrDownload();
+      if (adoptedAvailable) {
+        if (event.detail === 0) previewCard();
       } else {
-        previewOrDownload();
+        previewCard();
       }
     }}
-    onDoubleClick={() => { if (ready) placeStock(); }}
-    renderThumb={useState3VisualThumb ? (overlays => (
+    onDoubleClick={() => { if (adoptedAvailable) onPlaceMedia(adopted); }}
+    renderThumb={useAdoptedVisualThumb ? (overlays => (
       <MediaThumbnail entry={adopted} mediaGeneration={media.derivedViews ? media.generation : undefined}>
         {overlays}
       </MediaThumbnail>
-    )) : needsState2Observe ? (overlays => (
-      <span ref={localFallbackRef} className="nle-bin-thumb" aria-hidden="true">
-        {card.assetKind === "audio" ? (
-          everVisible && localPackMediaUrl !== undefined
-            ? <PackAudioWaveform url={localPackMediaUrl} active={everVisible} placeholder={<studioIcons.audio size={22}/>}/>
-            : <studioIcons.audio size={22}/>
-        ) : everVisible && localPackMediaUrl !== undefined ? (
-          card.assetKind === "video"
-            ? <video className="nle-bin-media is-ready" src={localPackMediaUrl} muted playsInline preload="metadata"
-                onError={() => setLocalMediaFailed(localPackMediaUrl)}/>
-            : <img className="nle-bin-media is-ready" src={localPackMediaUrl} alt="" loading="lazy" decoding="async"
-                onError={() => setLocalMediaFailed(localPackMediaUrl)}/>
-        ) : (
-          <studioIcons.assets size={22}/>
-        )}
-        {overlays}
-      </span>
     )) : undefined}
-    media={useState3VisualThumb || needsState2Observe ? undefined : (card.assetKind === "audio"
-      // Archetype 2 (audio media) strict 3x3 priority: preview.waveform (all 3 states) -> State 3 SourceWaveform -> State 2 PackAudioWaveform -> icon
+    media={useAdoptedVisualThumb ? undefined : (card.assetKind === "audio"
       ? (hasStaticWaveform ? (
         <StaticWaveform peaks={staticWaveform} placeholder={<studioIcons.audio size={22}/>}/>
       ) : adoptedAvailable && adopted.duration !== undefined ? (
@@ -651,7 +609,6 @@ function ShelfAssetCard({
       ) : (
         <studioIcons.audio size={22}/>
       ))
-      // Archetype 1 (visual media) primary: card.preview.poster (+ optional hover motion), degrading to State 3/2 on error
       : <>
         {activeVisualPoster !== undefined
           ? <img className="nle-bin-media is-ready" src={client.resolveUrl(activeVisualPoster)} alt="" loading="lazy" decoding="async"
@@ -661,33 +618,33 @@ function ShelfAssetCard({
       </>)}
     name={<span className="nle-bin-card-name nle-bin-card-name-plain" title={assetTitle}>{assetTitle}</span>}
     action={{
-      state: loading ? "loading" : ready ? "ready" : "download",
-      label: ready ? t("bin.addToTimeline") : t("bin.download"),
+      state: actionState,
+      label: actionLabel,
       disabled: disabled || loading,
       onClick: () => {
         if (loading) return;
         if (!ready) onDownloadShelfCard?.(card);
-        else placeStock();
+        else if (!adoptedAvailable) onAdoptShelfAsset?.(card);
+        else onPlaceMedia(adopted);
       },
     }}
   />;
 }
 
 type ShelfBrowserItem =
-  | { readonly kind: "component"; readonly key: string; readonly title: string; readonly subcategories: readonly string[]; readonly item: ShelfCatalogCardItem }
+  | { readonly kind: "offering"; readonly key: string; readonly title: string; readonly subcategories: readonly string[]; readonly item: ShelfOfferingCardItem }
   | { readonly kind: "asset"; readonly key: string; readonly title: string; readonly subcategories: readonly string[]; readonly card: StudioShelfAssetCard };
 
 function Browser({
-  category, entries, media, usedMedia, editRate, componentDiagnostics, shelf, ensuringKey,
+  category, entries, media, usedMedia, componentDiagnostics, shelf, ensuringKey,
   activePreviewMediaId, activePreviewCardKey,
   onActivate, onPlaceMedia, onPreviewMedia, onPreviewPackAsset,
-  onAdoptShelfComponent, onAdoptShelfAsset, onDownloadShelfCard,
+  onAdoptShelfOffering, onAdoptShelfAsset, onDownloadShelfCard,
   disabled, onBeginPresetDrag, onBeginMediaDrag, processSignals,
 }: {
   readonly category: StudioCatalogTab;
-  readonly editRate: TemporalRate;
   readonly disabled: boolean;
-  readonly onBeginPresetDrag: (event: PointerEvent, entry: StudioCatalogActivation, onClick?: () => void) => void;
+  readonly onBeginPresetDrag: (event: PointerEvent, entry: NleStudioCatalogEntry, onClick?: () => void) => void;
   readonly onBeginMediaDrag: (event: PointerEvent, entry: NleStudioMediaEntry, onClick: () => void) => void;
   readonly entries: readonly NleStudioCatalogEntry[];
   readonly media: NleStudioMediaProjection;
@@ -698,17 +655,16 @@ function Browser({
   readonly activePreviewMediaId?: string | undefined;
   readonly activePreviewCardKey?: string | undefined;
   readonly processSignals: ProcessSignals | undefined;
-  readonly onActivate: (entry: StudioCatalogActivation) => void;
+  readonly onActivate: (entry: NleStudioCatalogEntry) => void;
   readonly onPlaceMedia: (entry: NleStudioMediaEntry) => void;
   readonly onPreviewMedia: (entry: NleStudioMediaEntry) => void;
   readonly onPreviewPackAsset?: ((card: StudioShelfAssetCard) => void) | undefined;
-  readonly onAdoptShelfComponent?: ((card: StudioShelfComponentCard) => void) | undefined;
+  readonly onAdoptShelfOffering?: ((card: StudioShelfOfferingCard) => void) | undefined;
   readonly onAdoptShelfAsset?: ((card: StudioShelfAssetCard) => void) | undefined;
-  readonly onDownloadShelfCard?: ((card: StudioShelfCard, onDownloaded?: () => void) => void) | undefined;
+  readonly onDownloadShelfCard?: ((card: StudioShelfCard) => void) | undefined;
 }) {
   const t = useNleT();
   const locale = useLocale();
-  const [query, setQuery] = useState("");
   const mainRef = useRef<HTMLDivElement>(null);
   const added = useMemo(() => new Set(usedMedia), [usedMedia]);
 
@@ -730,9 +686,9 @@ function Browser({
           card,
         };
       }
-      const built = buildShelfCatalogCardItem(card, activeByOffering, media.entries, editRate, locale);
+      const built = buildShelfOfferingCardItem(card, activeByOffering, locale);
       return {
-        kind: "component",
+        kind: "offering",
         key: built.key,
         title: built.title,
         subcategories: built.subcategories,
@@ -740,27 +696,19 @@ function Browser({
       };
     });
 
-    const search = query.trim().toLocaleLowerCase();
-    const matchItem = (entry: ShelfBrowserItem) => {
-      if (search === "") return true;
-      if (entry.title.toLocaleLowerCase().includes(search)) return true;
-      const tags = entry.kind === "asset" ? entry.card.tags : entry.item.card.tags;
-      return tags?.some(tag => tag.toLocaleLowerCase().includes(search)) === true;
-    };
-
     const built: { readonly id: string; readonly label: string; readonly items: readonly ShelfBrowserItem[] }[] = [];
     const declaredSubs = shelf?.subcategories[category] ?? [];
     const assigned = new Set<string>();
 
     for (const sub of declaredSubs) {
-      const groupItems = items.filter(entry => entry.subcategories.includes(sub.id) && matchItem(entry));
+      const groupItems = items.filter(entry => entry.subcategories.includes(sub.id));
       if (groupItems.length > 0) {
         for (const entry of groupItems) assigned.add(entry.key);
         built.push({ id: `sub:${sub.id}`, label: resolvePackText(sub.label, locale) || sub.id, items: groupItems });
       }
     }
 
-    const remaining = items.filter(entry => !assigned.has(entry.key) && matchItem(entry));
+    const remaining = items.filter(entry => !assigned.has(entry.key));
     if (remaining.length > 0) {
       const defaultLabel = t(defaultCategoryLabelKeys[category] ?? "bin.general");
       const fallbackLabel = declaredSubs.length > 0 ? t("bin.other") : defaultLabel;
@@ -768,7 +716,7 @@ function Browser({
     }
 
     return built;
-  }, [shelf, category, activeByOffering, media.entries, editRate, locale, query, t]);
+  }, [shelf, category, activeByOffering, locale, t]);
 
   const navChoices = useMemo(() => {
     if (sections.length > 0) return sections.map(({ id, label }) => ({ id, label }));
@@ -778,7 +726,6 @@ function Browser({
   const sectionIds = useMemo(() => navChoices.map(c => c.id), [navChoices]);
   const { activeId, registerSection, jumpTo } = useSectionScrollSpy(mainRef, sectionIds);
   const showSectionHeaders = sections.length > 1;
-  const search = query.trim();
 
   return <div className="nle-bin-subpanel">
     <BinCategories
@@ -786,13 +733,6 @@ function Browser({
       onSelect={sections.length > 1 ? jumpTo : undefined}
       choices={navChoices}/>
     <div className="nle-bin-main" ref={mainRef}>
-      <div className="nle-bin-toolbar">
-        <label className="nle-preset-search">
-          <Search size={14} aria-hidden="true"/>
-          <input value={query} aria-label={t("bin.searchOfferings")}
-            placeholder={t("bin.search")} onChange={event => setQuery(event.target.value)}/>
-        </label>
-      </div>
       {category === "component" && (componentDiagnostics?.length ?? 0) > 0 && (
         <div className="nle-bin-diagnostics" role="status">
           {componentDiagnostics!.map(diag => (
@@ -802,8 +742,7 @@ function Browser({
           ))}
         </div>
       )}
-      {sections.length === 0 ? <p className="nle-preset-empty">{search
-        ? t("bin.noMatchingOfferings") : t("bin.noOfferings")}</p>
+      {sections.length === 0 ? <p className="nle-preset-empty">{t("bin.noOfferings")}</p>
         : sections.map(section => (
           <section key={section.id} ref={registerSection(section.id)} className="nle-bin-section">
             {showSectionHeaders && <h4 className="nle-bin-section-title">{section.label}</h4>}
@@ -813,7 +752,6 @@ function Browser({
                   key={entry.key}
                   card={entry.card}
                   media={media}
-                  editRate={editRate}
                   ensuringKey={ensuringKey}
                   added={added}
                   disabled={disabled}
@@ -827,7 +765,7 @@ function Browser({
                   onDownloadShelfCard={onDownloadShelfCard}
                 />
               ) : (
-                <ShelfCatalogCard
+                <ShelfOfferingCard
                   key={entry.key}
                   item={entry.item}
                   disabled={disabled}
@@ -835,7 +773,7 @@ function Browser({
                   ensuringKey={ensuringKey}
                   onBeginDrag={onBeginPresetDrag}
                   onActivate={onActivate}
-                  onAdopt={onAdoptShelfComponent}
+                  onAdopt={onAdoptShelfOffering}
                   onDownload={onDownloadShelfCard}
                 />
               )
@@ -889,12 +827,11 @@ function LibraryItemMenu({ target, canRename = true, canRemove = true, onSelect 
 }
 
 function Assets({
-  media, editRate, shelf, ensuringKey, usedMedia, disabled, folderDrop,
+  media, shelf, ensuringKey, usedMedia, disabled, folderDrop,
   activePreviewMediaId, activePreviewCardKey,
   onImport, onEditMedia, onPlace, onPreview, onPreviewPackAsset, onOpenFolder, onBeginDrag, onAdoptShelfAsset, onDownloadShelfCard,
 }: {
   readonly media: NleStudioMediaProjection;
-  readonly editRate: TemporalRate;
   readonly shelf?: StudioShelfProjection | undefined;
   readonly ensuringKey?: string | undefined;
   readonly usedMedia: readonly string[];
@@ -910,14 +847,12 @@ function Assets({
   readonly onOpenFolder: () => void;
   readonly onBeginDrag: (event: PointerEvent, entry: NleStudioMediaEntry, onClick: () => void) => void;
   readonly onAdoptShelfAsset?: ((card: StudioShelfAssetCard) => void) | undefined;
-  readonly onDownloadShelfCard?: ((card: StudioShelfCard, onDownloaded?: () => void) => void) | undefined;
+  readonly onDownloadShelfCard?: ((card: StudioShelfCard) => void) | undefined;
 }) {
   const [viewMode, setViewMode] = useState<"local" | "browse">("local");
   const [pendingJumpId, setPendingJumpId] = useState<string | null>(null);
-  const [stockQuery, setStockQuery] = useState("");
   const stockMainRef = useRef<HTMLDivElement>(null);
   const t = useNleT();
-  const client = useNleClient();
   const locale = useLocale();
   const [query, setQuery] = useState("");
   const [folderId, setFolderId] = useState<string | null>(null);
@@ -935,14 +870,9 @@ function Assets({
 
   // Pure audiovisual (`video` / `image`) Shelf asset cards in the `asset` tab.
   const stockSections = useMemo(() => {
-    const stockSearch = stockQuery.trim().toLocaleLowerCase();
     const assetCards = (shelf?.cards ?? []).filter(
       (card): card is StudioShelfAssetCard => card.kind === "asset" && card.category === "asset",
     );
-    const matchCard = (card: StudioShelfAssetCard) =>
-      stockSearch === ""
-        || resolvePackText(card.title, locale).toLocaleLowerCase().includes(stockSearch)
-        || (card.tags?.some(tag => tag.toLocaleLowerCase().includes(stockSearch)) === true);
 
     const curatedSubs = shelf?.subcategories.asset ?? [];
     const sections: { readonly id: string; readonly label: string; readonly items: readonly StudioShelfAssetCard[] }[] = [];
@@ -955,7 +885,7 @@ function Assets({
         sections.push({
           id: `stock:sub:${sub.id}`,
           label: resolvePackText(sub.label, locale) || sub.id,
-          items: raw.filter(matchCard),
+          items: raw,
         });
       }
       const uncategorized = assetCards.filter(card => !assigned.has(packCardKey(card.packId, card.id)));
@@ -963,14 +893,14 @@ function Assets({
         sections.push({
           id: "stock:other",
           label: t("bin.other"),
-          items: uncategorized.filter(matchCard),
+          items: uncategorized,
         });
       }
     } else if (assetCards.length > 0) {
-      sections.push({ id: "stock:media", label: t("bin.stock.media"), items: assetCards.filter(matchCard) });
+      sections.push({ id: "stock:media", label: t("bin.stock.media"), items: assetCards });
     }
     return sections;
-  }, [shelf, locale, stockQuery, t]);
+  }, [shelf, locale, t]);
 
   const stockNavIds = useMemo(() => stockSections.map(s => s.id), [stockSections]);
   const { activeId: stockActiveId, registerSection: registerStockSection, jumpTo: jumpToStock } = useSectionScrollSpy(
@@ -1079,7 +1009,6 @@ function Assets({
 
   if (viewMode === "browse" && stockSections.length > 0) {
     const showHeaders = stockSections.length > 1;
-    const hasMatches = stockSections.some(s => s.items.length > 0);
     return <div ref={libraryElement} className="nle-bin-subpanel">
       <BinCategories
         current={stockActiveId}
@@ -1087,41 +1016,29 @@ function Assets({
         onSelect={handleSelectAssetNav}
         choices={assetNavChoices}/>
       <div className="nle-bin-main" ref={stockMainRef}>
-        <div className="nle-bin-toolbar">
-          <label className="nle-preset-search">
-            <Search size={14} aria-hidden="true"/>
-            <input value={stockQuery} aria-label={t("bin.stock.search")}
-              placeholder={t("bin.search")} onChange={event => setStockQuery(event.target.value)}/>
-          </label>
-        </div>
-        {!hasMatches ? (
-          <p className="nle-preset-empty">{t("bin.stock.noMatch")}</p>
-        ) : (
-          stockSections.map(section => section.items.length === 0 ? null : (
-            <section key={section.id} ref={registerStockSection(section.id)} className="nle-bin-section">
-              {showHeaders && <h4 className="nle-bin-section-title">{section.label}</h4>}
-              <div className="nle-preset-grid">{section.items.map(card => (
-                <ShelfAssetCard
-                  key={packCardKey(card.packId, card.id)}
-                  card={card}
-                  media={media}
-                  editRate={editRate}
-                  ensuringKey={ensuringKey}
-                  added={added}
-                  disabled={disabled}
-                  activePreviewMediaId={activePreviewMediaId}
-                  activePreviewCardKey={activePreviewCardKey}
-                  onPlaceMedia={onPlace}
-                  onPreviewMedia={onPreview}
-                  onPreviewPackAsset={onPreviewPackAsset}
-                  onBeginMediaDrag={onBeginDrag}
-                  onAdoptShelfAsset={onAdoptShelfAsset}
-                  onDownloadShelfCard={onDownloadShelfCard}
-                />
-              ))}</div>
-            </section>
-          ))
-        )}
+        {stockSections.map(section => section.items.length === 0 ? null : (
+          <section key={section.id} ref={registerStockSection(section.id)} className="nle-bin-section">
+            {showHeaders && <h4 className="nle-bin-section-title">{section.label}</h4>}
+            <div className="nle-preset-grid">{section.items.map(card => (
+              <ShelfAssetCard
+                key={packCardKey(card.packId, card.id)}
+                card={card}
+                media={media}
+                ensuringKey={ensuringKey}
+                added={added}
+                disabled={disabled}
+                activePreviewMediaId={activePreviewMediaId}
+                activePreviewCardKey={activePreviewCardKey}
+                onPlaceMedia={onPlace}
+                onPreviewMedia={onPreview}
+                onPreviewPackAsset={onPreviewPackAsset}
+                onBeginMediaDrag={onBeginDrag}
+                onAdoptShelfAsset={onAdoptShelfAsset}
+                onDownloadShelfCard={onDownloadShelfCard}
+              />
+            ))}</div>
+          </section>
+        ))}
       </div>
     </div>;
   }
@@ -1279,15 +1196,14 @@ function Assets({
 }
 
 export function StudioBin({
-  tab, catalog, editRate, media, shelf, ensuringKey, usedMedia, disabled, folderDrop,
+  tab, catalog, media, shelf, ensuringKey, usedMedia, disabled, folderDrop,
   activePreviewMediaId, activePreviewCardKey,
   onImportMedia, onEditMedia, onPlaceMedia,
   onPreviewMedia, onPreviewPackAsset, onOpenMediaFolder, onBeginMediaDrag, onBeginPresetDrag,
-  processSignals, onActivate, onAdoptShelfComponent, onAdoptShelfAsset, onDownloadShelfCard,
+  processSignals, onActivate, onAdoptShelfOffering, onAdoptShelfAsset, onDownloadShelfCard,
 }: {
   readonly tab: BinTab;
   readonly catalog: NleStudioCatalogProjection;
-  readonly editRate: TemporalRate;
   readonly media: NleStudioMediaProjection;
   readonly shelf?: StudioShelfProjection | undefined;
   readonly ensuringKey?: string | undefined;
@@ -1302,15 +1218,15 @@ export function StudioBin({
   readonly onPreviewMedia: (entry: NleStudioMediaEntry) => void;
   readonly onPreviewPackAsset?: ((card: StudioShelfAssetCard) => void) | undefined;
   readonly onOpenMediaFolder: () => void;
-  readonly onBeginPresetDrag: (event: PointerEvent, value: StudioCatalogActivation, onClick?: () => void) => void;
+  readonly onBeginPresetDrag: (event: PointerEvent, value: NleStudioCatalogEntry, onClick?: () => void) => void;
   readonly onBeginMediaDrag: (event: PointerEvent, entry: NleStudioMediaEntry, onClick: () => void) => void;
   readonly processSignals: ProcessSignals | undefined;
-  readonly onActivate: (entry: StudioCatalogActivation) => void;
-  readonly onAdoptShelfComponent?: ((card: StudioShelfComponentCard) => void) | undefined;
+  readonly onActivate: (entry: NleStudioCatalogEntry) => void;
+  readonly onAdoptShelfOffering?: ((card: StudioShelfOfferingCard) => void) | undefined;
   readonly onAdoptShelfAsset?: ((card: StudioShelfAssetCard) => void) | undefined;
-  readonly onDownloadShelfCard?: ((card: StudioShelfCard, onDownloaded?: () => void) => void) | undefined;
+  readonly onDownloadShelfCard?: ((card: StudioShelfCard) => void) | undefined;
 }) {
-  if (tab === "assets") return <Assets media={media} editRate={editRate} shelf={shelf} ensuringKey={ensuringKey}
+  if (tab === "assets") return <Assets media={media} shelf={shelf} ensuringKey={ensuringKey}
     usedMedia={usedMedia} disabled={disabled} folderDrop={folderDrop}
     activePreviewMediaId={activePreviewMediaId} activePreviewCardKey={activePreviewCardKey}
     onImport={onImportMedia} onEditMedia={onEditMedia} onPlace={onPlaceMedia}
@@ -1319,7 +1235,6 @@ export function StudioBin({
   return <Browser category={tab} entries={catalog.entries}
     media={media}
     usedMedia={usedMedia}
-    editRate={editRate}
     componentDiagnostics={catalog.componentDiagnostics}
     shelf={shelf} ensuringKey={ensuringKey}
     activePreviewMediaId={activePreviewMediaId} activePreviewCardKey={activePreviewCardKey}
@@ -1327,6 +1242,6 @@ export function StudioBin({
     onBeginPresetDrag={onBeginPresetDrag} onBeginMediaDrag={onBeginMediaDrag}
     onActivate={onActivate} onPlaceMedia={onPlaceMedia}
     onPreviewMedia={onPreviewMedia} onPreviewPackAsset={onPreviewPackAsset}
-    onAdoptShelfComponent={onAdoptShelfComponent} onAdoptShelfAsset={onAdoptShelfAsset}
+    onAdoptShelfOffering={onAdoptShelfOffering} onAdoptShelfAsset={onAdoptShelfAsset}
     onDownloadShelfCard={onDownloadShelfCard}/>;
 }
