@@ -79,7 +79,6 @@ function localizedDeviceFailureCopy(data: {
 type Mounted = {
   readonly host: ProgrammeWorkerHost;
   generation: string;
-  samples?: ReadonlyMap<string, NlePictureExtent>;
   editable?: ReadonlyMap<string, NlePictureRect>;
   overridden?: boolean;
   sent?: { readonly frame: number; readonly sequence: number; readonly transport?: number };
@@ -110,7 +109,6 @@ export function useProgrammePreview(
   const [surface, setSurface] = useState<NleStudioProgrammeProjection>();
   const [installation, setInstallation] = useState(0);
   const [mountRevision, setMountRevision] = useState(0);
-  const updating = useRef<string | undefined>(undefined);
   const installErrorRemounted = useRef<string | undefined>(undefined);
   const [active, setActive] = useState<NleStudioProgrammeProjection>();
   const [presented, setPresented] = useState<{ generation: string; target: number; frame: number; frameCount: number }>();
@@ -128,6 +126,7 @@ export function useProgrammePreview(
   const [gpuBusyGeneration, setGpuBusyGeneration] = useState<string>();
   const [hibernated, setHibernated] = useState<boolean>(() => getGpuHibernationState().hibernated);
   const mounted = useRef<Mounted>(undefined);
+  const compositionSamples = useRef<{ readonly composition: string; readonly samples: ReadonlyMap<string, NlePictureExtent> }>(undefined);
   const sequence = useRef(0);
   const interaction = useRef<{
     composition: string;
@@ -188,7 +187,8 @@ export function useProgrammePreview(
   }, [postToPage]);
 
   const flushLiveOverrides = useCallback((page: Mounted | undefined, target: number, draft: boolean) => {
-    if (!page?.sent || page.sent.frame !== target || page.sent.transport !== undefined || updating.current !== undefined) return;
+    if (!page?.sent || page.sent.frame !== target || page.sent.transport !== undefined
+      || page.generation !== current.current.programme?.generation) return;
     const transforms = !draft ? interaction.current?.transforms : undefined;
     const nodeOverrides = nodeOverrideState.current?.generation === page.generation
       && (nodeOverrideState.current.frame === undefined || nodeOverrideState.current.frame === target)
@@ -269,7 +269,7 @@ export function useProgrammePreview(
     if (!programme || running.current?.generation === programme.generation) return;
     const { generation } = programme;
     const page = mounted.current;
-    if (!page || page.generation !== generation || updating.current !== undefined || (!seeking && page.sent?.transport === undefined)
+    if (!page || page.generation !== generation || (!seeking && page.sent?.transport === undefined)
       || (page.sent?.frame === target && page.sent.transport === undefined)) return;
     const request = { frame: target, sequence: ++sequence.current };
     page.sent = request;
@@ -342,27 +342,22 @@ export function useProgrammePreview(
         client.reportPreviewPlayhead({ slowFrame: data.frame, durationMs: data.durationMs });
         return;
       }
-      if (data.kind === "programme-installed" && data.generation === updating.current) {
-        installErrorRemounted.current = undefined;
+      if (data.kind === "programme-installed") {
         shared.generation = data.generation;
         if (nodeOverrideState.current?.generation !== data.generation) nodeOverrideState.current = undefined;
         shared.overridden = false;
-        delete shared.samples;
         delete shared.sent;
-        updating.current = undefined;
         setInstallation(value => value + 1);
         if (programme?.generation !== data.generation) return;
+        installErrorRemounted.current = undefined;
         pushSegmentsToPage(shared, data.generation);
         send();
         return;
       }
       if (data.kind === "programme-install-error") {
         const failed = typeof data.target === "string" ? data.target : data.generation;
-        if (updating.current !== undefined && failed !== undefined && failed !== updating.current) return;
-        updating.current = undefined;
         const latest = current.current.programme;
         if (latest !== undefined && failed !== undefined && latest.generation !== failed) {
-          setInstallation(value => value + 1);
           return;
         }
         if (
@@ -424,8 +419,8 @@ export function useProgrammePreview(
       }
       if (data.kind !== "programme-presented" && data.kind !== "programme-error") return;
       const page = shared;
-      if (page.generation !== data.generation || !page.sent || updating.current !== undefined) return;
-      if (data.kind === "programme-presented" && Array.isArray(data.samples)) {
+      if (page.generation !== data.generation || !page.sent || programme?.generation !== data.generation) return;
+      if (data.kind === "programme-presented" && Array.isArray(data.samples) && programme !== undefined) {
         const samples = new Map<string, NlePictureExtent>();
         for (const entry of data.samples) {
           if (!Array.isArray(entry)) continue;
@@ -433,7 +428,7 @@ export function useProgrammePreview(
           if (typeof item === "string" && extent && Number.isFinite(extent.width) && extent.width > 0
             && Number.isFinite(extent.height) && extent.height > 0) samples.set(item, extent);
         }
-        page.samples = samples;
+        compositionSamples.current = { composition: programme.composition, samples };
       }
       if (data.transport !== undefined) {
         const run = running.current;
@@ -481,16 +476,19 @@ export function useProgrammePreview(
   }, [isPlaying, scrubbing, programme?.draft, programme?.composition, programme?.generation, target]);
   const generation = programme?.generation;
   const visibleGeneration = visible?.generation;
-  const ready = generation !== undefined && updating.current === undefined && mounted.current?.generation === generation
+  const ready = generation !== undefined && mounted.current?.generation === generation
     && presented?.generation === generation && presented.target === target;
   useLayoutEffect(() => {
+    if (programme === undefined || compositionSamples.current?.composition !== programme.composition) {
+      compositionSamples.current = undefined;
+    }
     if (presentedRef.current?.generation !== generation) {
       presentedRef.current = undefined;
       setPresented(undefined);
+      if (mounted.current !== undefined) delete mounted.current.sent;
     }
     if (programme === undefined || surface === undefined) {
       mounted.current = undefined;
-      updating.current = undefined;
       setDeviceStatus(undefined);
       setGpuBusyGeneration(undefined);
       setSurface(programme === undefined ? undefined : {
@@ -499,12 +497,11 @@ export function useProgrammePreview(
     }
   }, [client, generation, programme, surface]);
   useEffect(() => {
-    // Finish the in-flight installation before sending the latest requested composition.
-    // Returning to a cached generation can otherwise leave the worker on an intermediate revision.
-    if (programme === undefined || surface === undefined || updating.current !== undefined) return;
+    // Declaratively sync the desired generation to ProgrammeWorkerHost (Single Owner of
+    // reconciliation, Phase-2 atomicity, and idempotency).
+    if (programme === undefined || surface === undefined) return;
     const page = mounted.current;
-    if (!page?.host.isConnected || page.generation === programme.generation) return;
-    updating.current = programme.generation;
+    if (!page?.host.isConnected) return;
     postToPage(page, {
       kind: "programme-update",
       generation: programme.generation,
@@ -591,8 +588,10 @@ export function useProgrammePreview(
   }, [programme?.generation, isPlaying, target, schedulePlayheadLease]);
 
   const sourceExtent = useCallback((item: string) => {
-    const generation = current.current.visible?.generation;
-    return mounted.current?.generation === generation ? mounted.current?.samples?.get(item) : undefined;
+    const composition = current.current.programme?.composition;
+    return composition !== undefined && compositionSamples.current?.composition === composition
+      ? compositionSamples.current.samples.get(item)
+      : undefined;
   }, []);
 
   useEffect(() => {
@@ -793,7 +792,6 @@ export function useProgrammePreview(
     if (latest === undefined) return;
     const safeFrame = clampPreviewTarget(current.current.target, current.current.playbackEnd);
     mounted.current = undefined;
-    updating.current = undefined;
     setActive(undefined);
     presentedRef.current = undefined;
     setPresented(undefined);
