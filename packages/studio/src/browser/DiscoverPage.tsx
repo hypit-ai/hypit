@@ -37,6 +37,7 @@ export type DiscoverPageProps = {
   readonly resolvedTheme: ResolvedStudioTheme;
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => void | Promise<void>;
+  readonly onRemoveProject: (projectId: string, mode: "trash" | "unregister") => Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
 };
 
@@ -328,6 +329,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
           themeSetting={props.themeSetting ?? props.app.settings.theme}
           onNavigate={props.onNavigate}
           onRefresh={props.onRefresh}
+          onRemoveProject={props.onRemoveProject}
           onSetTheme={props.onSetTheme}
           embedded
           banner={(

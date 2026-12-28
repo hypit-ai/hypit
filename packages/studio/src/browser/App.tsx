@@ -4,7 +4,9 @@ import { parseLocalePreference } from "@hypit/project";
 import {
   fetchApplication,
   publishSurfaceState,
+  removeProjectFromRegistry,
   subscribeApplicationEvents,
+  trashProject,
   updateSettings,
   type ApplicationLocale,
   type ApplicationPreviewQuality,
@@ -83,6 +85,7 @@ function AppContent({
   windowFocused,
   onNavigate,
   onRefresh,
+  onRemoveProject,
   onSetTheme,
   onSetPrerender,
   onSetPreviewQuality,
@@ -97,6 +100,7 @@ function AppContent({
   readonly windowFocused: boolean;
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => Promise<void>;
+  readonly onRemoveProject: (projectId: string, mode: "trash" | "unregister") => Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
   readonly onSetPrerender: (enabled: boolean) => void;
   readonly onSetPreviewQuality: (quality: ApplicationPreviewQuality) => void;
@@ -165,6 +169,7 @@ function AppContent({
         themeSetting={themeSetting}
         onNavigate={onNavigate}
         onRefresh={onRefresh}
+        onRemoveProject={onRemoveProject}
         onSetTheme={onSetTheme}
       />
     );
@@ -207,6 +212,7 @@ function AppContent({
       resolvedTheme={resolvedTheme}
       onNavigate={onNavigate}
       onRefresh={onRefresh}
+      onRemoveProject={onRemoveProject}
       onSetTheme={onSetTheme}
     />
   );
@@ -229,6 +235,7 @@ function StudioAppShell() {
 
   const reloadSeqRef = useRef(0);
   const appliedSeqRef = useRef(0);
+  const pendingRemovedProjectIdsRef = useRef<Set<string>>(new Set());
 
   const reload = useCallback(async () => {
     const seq = ++reloadSeqRef.current;
@@ -236,7 +243,10 @@ function StudioAppShell() {
       const data = await fetchApplication();
       if (seq < appliedSeqRef.current) return;
       appliedSeqRef.current = seq;
-      setApp(data);
+      const pending = pendingRemovedProjectIdsRef.current;
+      setApp(pending.size > 0
+        ? { ...data, projects: data.projects.filter((project) => !pending.has(project.id)) }
+        : data);
       setLoadError(undefined);
     } catch (error) {
       if (seq < appliedSeqRef.current) return;
@@ -244,6 +254,24 @@ function StudioAppShell() {
       setLoadError(error instanceof Error ? error.message : String(error));
     }
   }, []);
+
+  const removeProject = useCallback(async (projectId: string, mode: "trash" | "unregister") => {
+    pendingRemovedProjectIdsRef.current.add(projectId);
+    setApp((prev) => prev ? { ...prev, projects: prev.projects.filter((project) => project.id !== projectId) } : prev);
+    try {
+      if (mode === "trash") {
+        await trashProject(projectId);
+      } else {
+        await removeProjectFromRegistry(projectId);
+      }
+      await reload();
+      pendingRemovedProjectIdsRef.current.delete(projectId);
+    } catch (error) {
+      pendingRemovedProjectIdsRef.current.delete(projectId);
+      void reload();
+      throw error;
+    }
+  }, [reload]);
 
   useEffect(() => {
     void reload();
@@ -361,6 +389,7 @@ function StudioAppShell() {
         windowFocused={windowFocused}
         onNavigate={navigate}
         onRefresh={reload}
+        onRemoveProject={removeProject}
         onSetTheme={setTheme}
         onSetPrerender={setPrerender}
         onSetPreviewQuality={setPreviewQuality}

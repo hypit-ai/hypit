@@ -794,12 +794,14 @@ export class ApplicationHost {
       await Promise.resolve(this.#covers?.cancelProject?.(id, root)).catch(() => undefined);
     }
     await this.#releaseIdleProjectForRemoval(id);
-    await this.#state.removeProject(id);
     if (root !== undefined) {
       this.#ephemeralProjects.delete(id);
       if (this.#ephemeralByRoot.get(root) === id) this.#ephemeralByRoot.delete(root);
     }
-    await this.runtime?.clearProjectCache(id).catch(() => undefined);
+    await Promise.all([
+      this.#state.removeProject(id),
+      this.runtime?.clearProjectCache(id).catch(() => undefined) ?? Promise.resolve(),
+    ]);
     this.#emit({ kind: "projects.changed", project: id, invalidated: ["application"] });
   }
 
@@ -818,10 +820,12 @@ export class ApplicationHost {
     if (existing === undefined || existing.exists) {
       await this.#projectProvider.trash({ root });
     }
-    await this.#state.removeProject(id);
     this.#ephemeralProjects.delete(id);
     if (this.#ephemeralByRoot.get(root) === id) this.#ephemeralByRoot.delete(root);
-    await this.runtime?.clearProjectCache(id).catch(() => undefined);
+    await Promise.all([
+      this.#state.removeProject(id),
+      this.runtime?.clearProjectCache(id).catch(() => undefined) ?? Promise.resolve(),
+    ]);
     this.#emit({ kind: "projects.changed", project: id, invalidated: ["application"] });
   }
 

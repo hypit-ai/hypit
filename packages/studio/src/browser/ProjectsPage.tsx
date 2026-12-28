@@ -5,9 +5,7 @@ import {
   initializeProject,
   patchProjectMeta,
   registerProject,
-  removeProjectFromRegistry,
   renameProjectManifest,
-  trashProject,
   type ApplicationProjection,
   type ApplicationTheme,
   type RegisteredProject,
@@ -25,6 +23,7 @@ export type ProjectsPageProps = {
   readonly themeSetting?: ApplicationTheme;
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => void | Promise<void>;
+  readonly onRemoveProject: (projectId: string, mode: "trash" | "unregister") => Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
   /** Omit the outer shell and Topbar when rendered as an in-place fallback inside DiscoverPage. */
   readonly embedded?: boolean;
@@ -46,8 +45,6 @@ export function ProjectsPage(props: ProjectsPageProps) {
   const [openPathError, setOpenPathError] = useState("");
 
   const [deleteTarget, setDeleteTarget] = useState<RegisteredProject | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
-  const [deleteError, setDeleteError] = useState("");
 
   const [projectError, setProjectError] = useState<string>();
 
@@ -111,19 +108,14 @@ export function ProjectsPage(props: ProjectsPageProps) {
     }
   };
 
-  const handleConfirmDelete = async () => {
-    if (!deleteTarget || deleteBusy) return;
-    setDeleteBusy(true);
-    setDeleteError("");
-    try {
-      await trashProject(deleteTarget.id);
-      await props.onRefresh();
-      setDeleteTarget(null);
-    } catch (error) {
-      setDeleteError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setDeleteBusy(false);
-    }
+  const handleConfirmDelete = () => {
+    if (!deleteTarget) return;
+    const target = deleteTarget;
+    setDeleteTarget(null);
+    setProjectError(undefined);
+    void props.onRemoveProject(target.id, "trash").catch((error) => {
+      setProjectError(error instanceof Error ? error.message : String(error));
+    });
   };
 
   const body = (
@@ -246,13 +238,13 @@ export function ProjectsPage(props: ProjectsPageProps) {
                       .catch((error) => setProjectError(error instanceof Error ? error.message : String(error)));
                   }}
                   onDelete={() => {
-                    setDeleteError("");
                     setDeleteTarget(project);
                   }}
                   onRemove={() => {
-                    void removeProjectFromRegistry(project.id)
-                      .then(() => props.onRefresh())
-                      .catch((error) => setProjectError(error instanceof Error ? error.message : String(error)));
+                    setProjectError(undefined);
+                    void props.onRemoveProject(project.id, "unregister").catch((error) => {
+                      setProjectError(error instanceof Error ? error.message : String(error));
+                    });
                   }}
                 />
               ))}
@@ -272,9 +264,8 @@ export function ProjectsPage(props: ProjectsPageProps) {
         title={t("home.project.deleteDialog.title")}
         className="studio-modal"
         onOpenChange={(open) => {
-          if (!open && !deleteBusy) {
+          if (!open) {
             setDeleteTarget(null);
-            setDeleteError("");
           }
         }}
       >
@@ -285,8 +276,7 @@ export function ProjectsPage(props: ProjectsPageProps) {
               <button
                 type="button"
                 className="studio-chrome-btn"
-                disabled={deleteBusy}
-                onClick={() => { setDeleteTarget(null); setDeleteError(""); }}
+                onClick={() => setDeleteTarget(null)}
                 aria-label={t("common.close")}
               >
                 <X size={15} />
@@ -298,21 +288,18 @@ export function ProjectsPage(props: ProjectsPageProps) {
             {capabilities.localFilesystem && (
               <p className="studio-modal-path" title={deleteTarget.root}>{deleteTarget.root}</p>
             )}
-            {deleteError && <p className="studio-field-error">{deleteError}</p>}
             <footer className="studio-modal-footer">
               <button
                 type="button"
                 className="studio-btn-secondary"
-                disabled={deleteBusy}
-                onClick={() => { setDeleteTarget(null); setDeleteError(""); }}
+                onClick={() => setDeleteTarget(null)}
               >
                 {t("common.cancel")}
               </button>
               <button
                 type="button"
                 className="button danger studio-btn-danger"
-                disabled={deleteBusy}
-                onClick={() => void handleConfirmDelete()}
+                onClick={handleConfirmDelete}
               >
                 <Trash2 size={13} strokeWidth={1.8} aria-hidden="true" />
                 <span>{t("home.project.deleteDialog.confirm")}</span>
