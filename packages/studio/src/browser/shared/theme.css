@@ -196,7 +196,6 @@
   --border-strong: color-mix(in srgb, var(--light-border-strong), var(--dark-border-strong) var(--studio-theme-weight));
   --card-selection: color-mix(in srgb, rgb(24 16 20 / 46%), rgb(255 255 255 / 48%) var(--studio-theme-weight));
   --control-focus: color-mix(in srgb, var(--light-ink-2), rgb(228 228 242 / 34%) var(--studio-theme-weight));
-  --focus-ring: color-mix(in srgb, var(--brand-fill) 78%, transparent);
   --scrollbar: color-mix(in srgb, rgb(24 16 20 / 22%), rgb(255 255 255 / 18%) var(--studio-theme-weight));
 
   /* 2E. Semantic Status, Media Scrims & Shadows */

@@ -888,13 +888,6 @@ textarea,
   text-align: left;
   cursor: pointer;
 }
-.project-new-card:focus-visible {
-  outline: none;
-}
-.project-new-card:focus-visible .project-new-media {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
 .project-new-card:disabled {
   opacity: 0.56;
   cursor: default;
@@ -1610,11 +1603,6 @@ textarea,
   opacity: 0.4;
   cursor: default;
 }
-.settings-stepper-btn:focus-visible,
-.settings-stepper-input:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
-}
 .settings-stepper-input,
 .settings-stepper-input:is(:hover, :focus) {
   width: 44px;
@@ -1796,14 +1784,6 @@ textarea,
   text-align: left;
   box-shadow: none;
 }
-.settings-theme-card:focus-visible {
-  outline: none;
-}
-.settings-theme-card:focus-visible .settings-theme-swatch {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-
 .settings-theme-swatch {
   position: relative;
   display: block;
