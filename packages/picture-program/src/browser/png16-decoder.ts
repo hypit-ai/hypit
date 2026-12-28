@@ -183,6 +183,45 @@ const PLANAR_YUV_FORMAT_SPECS: Readonly<Record<string, PlanarYuvFormatSpec>> = {
   NV12: { format: "NV12", bitDepth: 8, bitShift: 0, biplanar: true, subX: 2, subY: 2, bytesPerSample: 1, highBitDepth: false },
 };
 
+const MAX_POOLED_YUV_BUFFERS = 4;
+const MAX_POOLED_YUV_TOTAL_BYTES = 64 * 1024 * 1024;
+const pooledYuvBuffers: Uint8Array[] = [];
+let pooledYuvTotalBytes = 0;
+
+function acquireYuvBuffer(byteLength: number): Uint8Array {
+  for (let i = pooledYuvBuffers.length - 1; i >= 0; i -= 1) {
+    const candidate = pooledYuvBuffers[i]!;
+    if (candidate.byteLength >= byteLength && candidate.byteLength <= byteLength * 2) {
+      pooledYuvBuffers.splice(i, 1);
+      pooledYuvTotalBytes = Math.max(0, pooledYuvTotalBytes - candidate.byteLength);
+      return candidate.byteLength === byteLength ? candidate : candidate.subarray(0, byteLength);
+    }
+  }
+  return new Uint8Array(byteLength);
+}
+
+function recycleYuvBuffer(buf: Uint8Array): void {
+  const full = buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength
+    ? buf
+    : new Uint8Array(buf.buffer);
+  if (full.byteLength === 0 || full.byteLength > MAX_POOLED_YUV_TOTAL_BYTES) return;
+  while (
+    pooledYuvBuffers.length >= MAX_POOLED_YUV_BUFFERS
+    || pooledYuvTotalBytes + full.byteLength > MAX_POOLED_YUV_TOTAL_BYTES
+  ) {
+    const evicted = pooledYuvBuffers.shift();
+    if (!evicted) break;
+    pooledYuvTotalBytes = Math.max(0, pooledYuvTotalBytes - evicted.byteLength);
+  }
+  pooledYuvBuffers.push(full);
+  pooledYuvTotalBytes += full.byteLength;
+}
+
+export function clearPlanarYuvBufferPool(): void {
+  pooledYuvBuffers.length = 0;
+  pooledYuvTotalBytes = 0;
+}
+
 export async function maybeExtractPlanarYuvFrame(
   frame: VideoFrame,
   interpretation: PictureProgramVideoSourceState["interpretation"] | undefined,
@@ -201,12 +240,16 @@ export async function maybeExtractPlanarYuvFrame(
   const width = vis ? vis.width : frame.codedWidth;
   const height = vis ? vis.height : frame.codedHeight;
   if (width <= 0 || height <= 0) return null;
+  const alloc = frame.allocationSize();
+  if (alloc <= 0) return null;
+  const buffer = acquireYuvBuffer(alloc);
   try {
-    const alloc = frame.allocationSize();
-    if (alloc <= 0) return null;
-    const buffer = new Uint8Array(alloc);
     const layouts = await frame.copyTo(buffer);
-    if (!layouts || layouts.length < (spec.biplanar ? 2 : 3)) return null;
+    if (!layouts || layouts.length < (spec.biplanar ? 2 : 3)) {
+      recycleYuvBuffer(buffer);
+      return null;
+    }
+    let released = false;
     return {
       format: spec.format,
       bitDepth: spec.bitDepth,
@@ -219,8 +262,14 @@ export async function maybeExtractPlanarYuvFrame(
       bytesPerSample: spec.bytesPerSample,
       buffer,
       planes: layouts.map(l => ({ offset: l.offset, stride: l.stride })),
+      release() {
+        if (released) return;
+        released = true;
+        recycleYuvBuffer(buffer);
+      },
     };
   } catch {
+    recycleYuvBuffer(buffer);
     return null;
   }
 }

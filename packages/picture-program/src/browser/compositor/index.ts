@@ -112,6 +112,7 @@ export async function createPictureCompositor(
     }),
     staticSignatureAt: frame => frameRenderer.staticSignatureAt(frame),
     presentExternalSource: (source, outputDensity) => gpu.presentExternalSource(source, outputDensity),
+    flushPendingWork: () => gpu.flushEncoder(),
     acquireCachedVideoFrame: key => media.acquireCachedVideoFrame(key),
     bakeVideoFrameToCache: input => media.bakeVideoFrameToCache(input),
     releaseCachedVideoFramesForUrl: url => media.releaseCachedVideoFramesForUrl(url),

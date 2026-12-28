@@ -159,6 +159,7 @@ export type WebCodecsPrefetchTarget = {
 export type WebCodecsVideoPool = {
   readonly supported: boolean;
   readonly maxActiveDecoders: number;
+  setMaxActiveDecoders(limit: number): void;
   probe(url: string, signal?: AbortSignal): Promise<boolean>;
   /** Synchronous coded track dimensions when the container has already been parsed. */
   getTrackDimensions(url: string): { readonly width: number; readonly height: number } | null;
@@ -211,11 +212,10 @@ export type WebCodecsVideoPool = {
  * Shared identically by Export (Headless Chromium), Segment Cache, and Interactive Preview (Studio).
  */
 export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodecsVideoPool {
-  const maxActiveDecoders = Math.max(1, Math.min(12, Math.floor(deps.maxActiveDecoders ?? 6)));
+  let maxActiveDecoders = Math.max(1, Math.min(12, Math.floor(deps.maxActiveDecoders ?? 6)));
   // Keep global raw hardware VideoFrame staging tightly bounded inside D3D11/DXVA DPB limits
-  // while leaving +1 transient overlap frame per decoder so N concurrent tracks never evict
-  // each other's unconsumed sequential lookahead before sibling streams prune frame k.
-  const MAX_GLOBAL_L1_FRAMES = Math.max(20, Math.min(24, maxActiveDecoders * 5));
+  // while scaling down proportionally on constrained integrated GPUs (`maxActiveDecoders <= 3`).
+  let maxGlobalL1Frames = Math.max(12, Math.min(24, maxActiveDecoders * 5));
   const MAX_INTERNAL_PIPELINE_AHEAD = 32;
 
   const supported = typeof VideoDecoder === "function" && typeof EncodedVideoChunk === "function";
@@ -394,9 +394,9 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     return false;
   }
 
-  function evictGlobalL1Overflow(protectedStream: DecoderStream, protectedDecodeIndex: number): void {
+  function evictGlobalL1Overflow(protectedStream: DecoderStream | null, protectedDecodeIndex: number): void {
     let total = totalGlobalL1Count();
-    while (total > MAX_GLOBAL_L1_FRAMES) {
+    while (total > maxGlobalL1Frames) {
       let victimStream: DecoderStream | null = null;
       let victimKey: number | undefined;
       let victimSeq = Infinity;
@@ -485,7 +485,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         }
       }
       // 3. Last resort: reclaim already-past or already-consumed frames from `protectedStream` itself.
-      if (victimStream === null || victimKey === undefined) {
+      if ((victimStream === null || victimKey === undefined) && protectedStream !== null) {
         const protectedFloor = Number.isFinite(protectedStream.minKeepPtsUs) ? protectedStream.minKeepPtsUs : -Infinity;
         for (const [decodeIndex, entry] of protectedStream.l1Frames.entries()) {
           if (decodeIndex === protectedDecodeIndex || hasWaiterForDecodeIndex(protectedStream, decodeIndex)) continue;
@@ -1050,7 +1050,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     // Always reserve at least 1 slot for the target frame itself (even before it emits into L1).
     const reservedAtOrBefore = Math.max(1, keptAtOrBefore);
     const liveDecoders = Math.max(1, activeDecoders.size + pendingDecoderSlots.size);
-    const effectiveCap = Math.min(l1CapForTrack(track), Math.floor(MAX_GLOBAL_L1_FRAMES / liveDecoders));
+    const effectiveCap = Math.min(l1CapForTrack(track), Math.floor(maxGlobalL1Frames / liveDecoders));
     return Math.max(0, effectiveCap - reservedAtOrBefore - track.reorderDepth);
   }
 
@@ -2194,6 +2194,13 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
   return {
     supported,
     get maxActiveDecoders() { return maxActiveDecoders; },
+    setMaxActiveDecoders(limit: number) {
+      const next = Math.max(1, Math.min(12, Math.floor(limit)));
+      if (next === maxActiveDecoders) return;
+      maxActiveDecoders = next;
+      maxGlobalL1Frames = Math.max(12, Math.min(24, maxActiveDecoders * 5));
+      evictGlobalL1Overflow(null, -1);
+    },
     async probe(url, signal) {
       if (!supported || !url) return false;
       const tc = getOrCreateTrack(url);
@@ -2253,7 +2260,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         }
         // Non-preemptive slot and L1 headroom guard: never evict or pressure active live tracks.
         if (activeDecoders.size + pendingDecoderSlots.size >= maxActiveDecoders) return;
-        if (totalGlobalL1Count() + 4 > MAX_GLOBAL_L1_FRAMES) return;
+        if (totalGlobalL1Count() + 4 > maxGlobalL1Frames) return;
         const decodeMode: WebCodecsDecodeMode = target?.mode ?? "sequential";
         const parentSignal = target?.signal;
         if (parentSignal?.aborted) return;

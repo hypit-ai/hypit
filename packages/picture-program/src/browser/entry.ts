@@ -54,7 +54,7 @@ import {
 } from "./compositor/index.js";
 import { createDisplaySurface, type DisplaySurfaceMode } from "./display-surface.js";
 import { createImageAndFontCatalog } from "./image-font-catalog.js";
-import { maybeExtractPlanarYuvFrame } from "./png16-decoder.js";
+import { clearPlanarYuvBufferPool, maybeExtractPlanarYuvFrame } from "./png16-decoder.js";
 import { createTimeMapEvaluator } from "./time-map-eval.js";
 import { createBrowserVisualExporter } from "./visual-exporter.js";
 import {
@@ -1044,6 +1044,18 @@ function createPictureRuntime(input: {
                     if (rawRefCount <= 0) acq.release();
                   };
                 };
+                let planarRefs = 0;
+                const retainPlanar = (): (() => void) => {
+                  planarRefs += 1;
+                  let released = false;
+                  return () => {
+                    if (released) return;
+                    released = true;
+                    planarRefs -= 1;
+                    if (planarRefs <= 0) planarYuv?.release?.();
+                  };
+                };
+                let bakedAnyInBatch = false;
                 try {
                   for (const linear of toBake) {
                     const k = videoL2CacheKey(rendition.url, idx, rendition, linear);
@@ -1058,9 +1070,11 @@ function createPictureRuntime(input: {
                           packedAlpha: rendition.packedAlpha,
                           outputLinear: linear,
                           ...(info.maxDelta > 0 ? { retainFrames: info.maxDelta + 1 } : {}),
+                          deferFlush: true,
                         })
                       : null;
                     if (baked !== null) {
+                      bakedAnyInBatch = true;
                       if (isCurrentNeed) {
                         resolvedParts.set(partKey(idx, linear), {
                           part: { source: null, gpuCacheKey: baked.key, decodeIndex: idx, release: baked.release },
@@ -1072,13 +1086,17 @@ function createPictureRuntime(input: {
                     } else if (isCurrentNeed) {
                       resolvedParts.set(partKey(idx, linear), {
                         part: planarYuv
-                          ? { source: null, planarYuv, gpuCacheKey: null, decodeIndex: idx, release: () => {} }
+                          ? { source: null, planarYuv, gpuCacheKey: null, decodeIndex: idx, release: retainPlanar() }
                           : { source: acq.frame, gpuCacheKey: null, decodeIndex: idx, release: retainRaw() },
                         refs: 0,
                       });
                     }
                   }
                 } finally {
+                  if (bakedAnyInBatch && comp!.isAlive()) {
+                    try { comp!.flushPendingWork(); } catch {}
+                  }
+                  if (planarRefs === 0) planarYuv?.release?.();
                   if (rawRefCount === 0) acq.release();
                 }
               }
@@ -1184,6 +1202,7 @@ function createPictureRuntime(input: {
             }
             const planarYuv = await maybeExtractPlanarYuvFrame(acquired.frame, rendition.interpretation);
             const unbakedLinear: boolean[] = [];
+            let bakedAnyInBatch = false;
             try {
               for (const linear of remainingLinear) {
                 if (canBakeL2 && comp!.isAlive()) {
@@ -1197,8 +1216,10 @@ function createPictureRuntime(input: {
                       interpretation: rendition.interpretation,
                       packedAlpha: rendition.packedAlpha,
                       outputLinear: linear,
+                      deferFlush: true,
                     });
                     if (baked !== null) {
+                      bakedAnyInBatch = true;
                       resolvedParts.set(partKey(decodeIndex, linear), {
                         part: { source: null, gpuCacheKey: baked.key, decodeIndex, release: baked.release },
                         refs: 0,
@@ -1213,7 +1234,14 @@ function createPictureRuntime(input: {
                 }
                 unbakedLinear.push(linear);
               }
+              if (bakedAnyInBatch && comp!.isAlive()) {
+                comp!.flushPendingWork();
+              }
             } catch (err) {
+              if (bakedAnyInBatch && comp?.isAlive()) {
+                try { comp.flushPendingWork(); } catch {}
+              }
+              planarYuv?.release?.();
               acquired.release();
               throw err;
             }
@@ -1222,11 +1250,23 @@ function createPictureRuntime(input: {
               // — release hardware/software DPB VideoFrame immediately.
               acquired.release();
               if (planarYuv !== null) {
-                for (const linear of unbakedLinear) {
-                  resolvedParts.set(partKey(decodeIndex, linear), {
-                    part: { source: null, planarYuv, gpuCacheKey: null, decodeIndex, release: () => {} },
-                    refs: 0,
-                  });
+                if (unbakedLinear.length === 0) {
+                  planarYuv.release?.();
+                } else {
+                  let planarRefs = unbakedLinear.length;
+                  for (const linear of unbakedLinear) {
+                    let slotReleased = false;
+                    const releasePlanarSlot = (): void => {
+                      if (slotReleased) return;
+                      slotReleased = true;
+                      planarRefs -= 1;
+                      if (planarRefs <= 0) planarYuv.release?.();
+                    };
+                    resolvedParts.set(partKey(decodeIndex, linear), {
+                      part: { source: null, planarYuv, gpuCacheKey: null, decodeIndex, release: releasePlanarSlot },
+                      refs: 0,
+                    });
+                  }
                 }
               }
             } else {
@@ -1345,6 +1385,8 @@ function createPictureRuntime(input: {
   function promoteBatchToL2(values: AcquiredVideoSample[]): void {
     const comp = getCurrentCompositor();
     if (!comp || !comp.isAlive()) return;
+    const pendingRawReleases: (() => void)[] = [];
+    let bakedAnyTotal = false;
     for (let i = 0; i < values.length; i++) {
       const val = values[i]!;
       const slot = val.slot;
@@ -1375,6 +1417,7 @@ function createPictureRuntime(input: {
             interpretation: slot.interpretation,
             packedAlpha: slot.packedAlpha,
             outputLinear,
+            deferFlush: true,
           });
           if (baked !== null) {
             nextSource = null;
@@ -1382,6 +1425,7 @@ function createPictureRuntime(input: {
             nextKey = baked.key;
             cleanups.push(baked.release);
             bakedAny = true;
+            bakedAnyTotal = true;
           }
         } catch { /* leave original source intact */ }
       }
@@ -1399,6 +1443,7 @@ function createPictureRuntime(input: {
             interpretation: slot.interpretation,
             packedAlpha: slot.packedAlpha,
             outputLinear,
+            deferFlush: true,
           });
           if (baked !== null) {
             nextSecondarySource = null;
@@ -1406,6 +1451,7 @@ function createPictureRuntime(input: {
             nextSecondaryKey = baked.key;
             cleanups.push(baked.release);
             bakedAny = true;
+            bakedAnyTotal = true;
           }
         } catch { /* leave original secondarySource intact */ }
       }
@@ -1420,7 +1466,7 @@ function createPictureRuntime(input: {
         secondaryGpuCacheKey: nextSecondaryKey,
       };
       if (nextSource === null && nextSecondarySource === null && nextPlanarYuv === null && nextSecondaryPlanarYuv === null) {
-        try { val.release(); } catch {}
+        pendingRawReleases.push(val.release);
         let released = false;
         values[i] = {
           ...val,
@@ -1445,6 +1491,13 @@ function createPictureRuntime(input: {
           },
         };
       }
+    }
+    // Single batched submit for all synchronously baked external VideoFrames before releasing them.
+    if (bakedAnyTotal && comp.isAlive()) {
+      try { comp.flushPendingWork(); } catch {}
+    }
+    for (const releaseRaw of pendingRawReleases) {
+      try { releaseRaw(); } catch {}
     }
   }
 
@@ -1678,11 +1731,18 @@ function createPictureRuntime(input: {
     },
   });
 
+  const baseMaxActiveDecoders = input.mode === "headless" ? 4 : 6;
+
   gpuDevice.subscribe((event) => {
     const gpuInfo = event.state === "ready"
       ? gpuDevice.getCurrentCompositor()?.getGpuInfo()
       : undefined;
     if (event.state === "ready") {
+      if (gpuInfo?.constrainedGpu === true) {
+        videoPool?.setMaxActiveDecoders(Math.min(baseMaxActiveDecoders, 3));
+      } else if (gpuInfo !== undefined) {
+        videoPool?.setMaxActiveDecoders(baseMaxActiveDecoders);
+      }
       pushDiagnostic("device-ready", gpuInfo?.renderer, {
         epoch: event.epoch,
         ...(gpuInfo === undefined ? {} : {
@@ -1725,7 +1785,7 @@ function createPictureRuntime(input: {
   videoPool = createWebCodecsVideoPool({
     waitForFrame,
     presentExternalFrame: (source, density) => gpuDevice.presentExternalFrame(source, density),
-    maxActiveDecoders: input.mode === "headless" ? 4 : 6,
+    maxActiveDecoders: baseMaxActiveDecoders,
     preferSoftware: isSoftwareGpu,
     onDiagnostic: (event) => {
       pushDiagnostic(event.kind, event.detail, event.data);
@@ -2543,6 +2603,7 @@ function createPictureRuntime(input: {
     releaseInteractiveFrame();
     clearCapturePrefetch();
     videoPool.resetDecoders();
+    clearPlanarYuvBufferPool();
     disposeCanvasLeaves();
     gpuDevice.getCurrentCompositor()?.invalidateAllLeaves();
     gpuDevice.getCurrentCompositor()?.clearSurfacePool?.(true);

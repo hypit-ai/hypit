@@ -54,6 +54,8 @@ export type PlanarYuvFrame = {
   readonly bytesPerSample: 1 | 2;
   readonly buffer: Uint8Array;
   readonly planes: readonly { readonly offset: number; readonly stride: number }[];
+  /** Optional idempotent hook returning `buffer` to the planar YUV scratch pool once uploaded. */
+  readonly release?: () => void;
 };
 
 export type DecodedImage16 = {
@@ -81,6 +83,8 @@ export type BakeVideoFrameInput = {
   readonly outputLinear: boolean;
   /** Optional lookahead frame retention horizon (e.g. reverse block-window prefill). */
   readonly retainFrames?: number;
+  /** When true, caller keeps `source` open and will invoke `flushPendingWork()` before releasing it. */
+  readonly deferFlush?: boolean;
 };
 
 export type VideoFrameSlot = {
@@ -283,6 +287,7 @@ export type GpuInfo = {
   readonly renderer: string;
   readonly hardwareAccelerated: boolean;
   readonly isFallbackAdapter: boolean;
+  readonly constrainedGpu?: boolean;
   readonly brokenCanvasSwapchain: boolean;
   readonly brokenCopyExternalImage: boolean;
 };
@@ -358,6 +363,7 @@ export type PictureCompositor = {
   clearSurfacePool(releaseCachedAssets?: boolean): void;
   staticSignatureAt(frame: number): string | null;
   presentExternalSource(source: CanvasImageSource | VideoFrame, outputDensity?: number): boolean;
+  flushPendingWork(): void;
   waitSubmittedWorkDone(): Promise<void>;
   getOutputCanvas(): OffscreenCanvas;
   isCpuReadbackOutput(): boolean;

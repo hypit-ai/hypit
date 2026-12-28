@@ -222,32 +222,50 @@ function createI420VideoFrameFromRgba(
     scratchHolder.i420 = new Uint8Array(total);
   }
   const i420 = scratchHolder.i420;
-  for (let y = 0; y < height; y++) {
-    const row = y * width;
-    for (let x = 0; x < width; x++) {
-      const p = (row + x) * 4;
-      const r = rgba[p]!;
-      const g = rgba[p + 1]!;
-      const b = rgba[p + 2]!;
-      i420[row + x] = Math.round(16 + (0.182586 * r + 0.614231 * g + 0.062007 * b));
-    }
-  }
-  for (let y = 0; y < ch; y++) {
-    const y0 = y * 2;
-    const y1 = Math.min(height - 1, y0 + 1);
-    for (let x = 0; x < cw; x++) {
-      const x0 = x * 2;
-      const x1 = Math.min(width - 1, x0 + 1);
-      const p00 = (y0 * width + x0) * 4;
-      const p01 = (y0 * width + x1) * 4;
-      const p10 = (y1 * width + x0) * 4;
-      const p11 = (y1 * width + x1) * 4;
-      const r = (rgba[p00]! + rgba[p01]! + rgba[p10]! + rgba[p11]!) * 0.25;
-      const g = (rgba[p00 + 1]! + rgba[p01 + 1]! + rgba[p10 + 1]! + rgba[p11 + 1]!) * 0.25;
-      const b = (rgba[p00 + 2]! + rgba[p01 + 2]! + rgba[p10 + 2]! + rgba[p11 + 2]!) * 0.25;
-      const ci = y * cw + x;
-      i420[ySize + ci] = Math.round(128 + (-0.100644 * r - 0.338572 * g + 0.439216 * b));
-      i420[ySize + uSize + ci] = Math.round(128 + (0.439216 * r - 0.398942 * g - 0.040274 * b));
+  const uBase = ySize;
+  const vBase = ySize + uSize;
+  const rowBytes = width * 4;
+
+  // Single-pass 2x2 block conversion using exact 16-bit fixed-point ITU-R BT.709 limited-range weights.
+  for (let cy = 0; cy < ch; cy += 1) {
+    const y0 = cy << 1;
+    const y1 = y0 + 1;
+    const yRow0 = y0 * width;
+    const yRow1 = y1 * width;
+    const pRow0 = y0 * rowBytes;
+    const pRow1 = y1 * rowBytes;
+    const cRow = cy * cw;
+    for (let cx = 0; cx < cw; cx += 1) {
+      const x0 = cx << 1;
+      const p00 = pRow0 + (x0 << 2);
+      const p01 = p00 + 4;
+      const p10 = pRow1 + (x0 << 2);
+      const p11 = p10 + 4;
+
+      const r00 = rgba[p00]!;
+      const g00 = rgba[p00 + 1]!;
+      const b00 = rgba[p00 + 2]!;
+      const r01 = rgba[p01]!;
+      const g01 = rgba[p01 + 1]!;
+      const b01 = rgba[p01 + 2]!;
+      const r10 = rgba[p10]!;
+      const g10 = rgba[p10 + 1]!;
+      const b10 = rgba[p10 + 2]!;
+      const r11 = rgba[p11]!;
+      const g11 = rgba[p11 + 1]!;
+      const b11 = rgba[p11 + 2]!;
+
+      i420[yRow0 + x0] = 16 + ((11966 * r00 + 40254 * g00 + 4064 * b00 + 32768) >> 16);
+      i420[yRow0 + x0 + 1] = 16 + ((11966 * r01 + 40254 * g01 + 4064 * b01 + 32768) >> 16);
+      i420[yRow1 + x0] = 16 + ((11966 * r10 + 40254 * g10 + 4064 * b10 + 32768) >> 16);
+      i420[yRow1 + x0 + 1] = 16 + ((11966 * r11 + 40254 * g11 + 4064 * b11 + 32768) >> 16);
+
+      const sr = r00 + r01 + r10 + r11;
+      const sg = g00 + g01 + g10 + g11;
+      const sb = b00 + b01 + b10 + b11;
+      const ci = cRow + cx;
+      i420[uBase + ci] = 128 + ((-1649 * sr - 5547 * sg + 7196 * sb + 32768) >> 16);
+      i420[vBase + ci] = 128 + ((7196 * sr - 6536 * sg - 660 * sb + 32768) >> 16);
     }
   }
   return new VideoFrame(i420, {

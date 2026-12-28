@@ -74,6 +74,9 @@ import {
   GPU_CACHE_BUDGET_1080P_BYTES,
   GPU_CACHE_BUDGET_4K_BYTES,
   GPU_CACHE_BUDGET_4K_LINEAR_BYTES,
+  GPU_CACHE_BUDGET_CONSTRAINED_1080P_BYTES,
+  GPU_CACHE_BUDGET_CONSTRAINED_4K_BYTES,
+  GPU_CACHE_BUDGET_CONSTRAINED_4K_LINEAR_BYTES,
   computeMipLevelCount,
   createGpuResourceAllocator,
   estimateTextureBytes,
@@ -366,6 +369,7 @@ export type GpuContext = {
     outputLinear?: boolean,
     packedAlphaMode?: 0 | 1 | 2,
     halfPixelV?: number,
+    deferFlush?: boolean,
   ): void;
   runVideoNormYuvPass(
     outSurf: { readonly view: GpuTextureView; readonly width: number; readonly height: number; readonly format?: OffscreenSurfaceFormat },
@@ -378,6 +382,7 @@ export type GpuContext = {
     outputLinear?: boolean,
     packedAlphaMode?: 0 | 1 | 2,
     halfPixelV?: number,
+    deferFlush?: boolean,
   ): void;
   runImageNorm16Pass(
     outSurf: { readonly view: GpuTextureView; readonly width: number; readonly height: number; readonly format?: OffscreenSurfaceFormat },
@@ -438,6 +443,16 @@ export async function createGpuContext(
   const vendor = adapterInfo.vendor || "";
   const architecture = adapterInfo.architecture || "";
   const renderer = adapterInfo.description || adapterInfo.device || adapterInfo.architecture || adapterInfo.vendor || "WebGPU";
+  const deviceMemoryGiB = typeof navigator !== "undefined"
+    ? (navigator as { readonly deviceMemory?: number }).deviceMemory
+    : undefined;
+  const isIntelIntegrated = /\bintel\b/i.test(desc) && !/\barc\b/i.test(desc);
+  const isConstrainedGpu = !isMacPlatform && (
+    isFallback
+    || isIntelIntegrated
+    || /\b(?:uhd|hd graphics|iris)\b/i.test(desc)
+    || (typeof deviceMemoryGiB === "number" && deviceMemoryGiB > 0 && deviceMemoryGiB <= 8)
+  );
 
   const desiredLimits: Record<string, number> = {};
   if (adapter.limits) {
@@ -674,6 +689,10 @@ export async function createGpuContext(
     const st = host.getState();
     const is4k = st.canvas.width * st.canvas.height > GPU_CACHE_4K_PIXEL_THRESHOLD;
     const isLinear = st.document.compositor.workingSpace?.colorSpace === "linear-srgb";
+    if (isConstrainedGpu) {
+      if (is4k) return isLinear ? GPU_CACHE_BUDGET_CONSTRAINED_4K_LINEAR_BYTES : GPU_CACHE_BUDGET_CONSTRAINED_4K_BYTES;
+      return isLinear ? GPU_CACHE_BUDGET_CONSTRAINED_4K_BYTES : GPU_CACHE_BUDGET_CONSTRAINED_1080P_BYTES;
+    }
     if (is4k) return isLinear ? GPU_CACHE_BUDGET_4K_LINEAR_BYTES : GPU_CACHE_BUDGET_4K_BYTES;
     return isLinear ? GPU_CACHE_BUDGET_4K_BYTES : GPU_CACHE_BUDGET_1080P_BYTES;
   }
@@ -831,11 +850,12 @@ export async function createGpuContext(
       }
     }
     activeVertexChunkIdx = 0;
-      if (currentEncoder) {
+    if (currentEncoder) {
       const cmd = currentEncoder.finish();
       currentEncoder = null;
       device.queue.submit([cmd]);
     }
+    yuvScratchNextSlot = 0;
     if (pendingDestroy.length > 0) {
       const list = pendingDestroy.splice(0);
       for (const res of list) { try { res.destroy(); } catch {} }
@@ -844,6 +864,7 @@ export async function createGpuContext(
   function discardPendingEncoder(): void {
     pendingClears.clear();
     endActivePass();
+    yuvScratchNextSlot = 0;
     if (currentEncoder) {
       currentEncoder = null;
       for (let i = 0; i <= activeChunkIdx && i < uniformChunks.length; i++) uniformChunks[i]!.offset = 0;
@@ -1329,16 +1350,26 @@ export async function createGpuContext(
     readonly format: GpuTextureFormat;
     readonly ledger: TextureLedgerHandle;
   };
-  let yuvScratchY: YuvPlaneScratch | null = null;
-  let yuvScratchU: YuvPlaneScratch | null = null;
-  let yuvScratchV: YuvPlaneScratch | null = null;
+  type YuvScratchSlot = {
+    y: YuvPlaneScratch | null;
+    u: YuvPlaneScratch | null;
+    v: YuvPlaneScratch | null;
+  };
+  const YUV_SCRATCH_RING_SIZE = 3;
+  const yuvScratchRing: YuvScratchSlot[] = Array.from({ length: YUV_SCRATCH_RING_SIZE }, () => ({
+    y: null,
+    u: null,
+    v: null,
+  }));
+  let yuvScratchNextSlot = 0;
   function ensureYuvScratchPlane(
-    slotName: "y" | "u" | "v",
-    current: YuvPlaneScratch | null,
+    slot: YuvScratchSlot,
+    plane: "y" | "u" | "v",
     width: number,
     height: number,
     format: GpuTextureFormat,
   ): YuvPlaneScratch {
+    const current = slot[plane];
     if (current && current.width === width && current.height === height && current.format === format) {
       current.ledger.touch();
       textureLedger.pinForFrame(current.ledger);
@@ -1347,6 +1378,7 @@ export async function createGpuContext(
     if (current) {
       current.ledger.remove();
       destroyResource(current.tex);
+      slot[plane] = null;
     }
     const tracked = allocTrackedTexture({
       width,
@@ -1354,13 +1386,16 @@ export async function createGpuContext(
       format,
       usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST,
       evict: () => {
-        if (slotName === "y" && yuvScratchY?.tex === tracked.tex) { yuvScratchY = null; destroyResource(tracked.tex); }
-        else if (slotName === "u" && yuvScratchU?.tex === tracked.tex) { yuvScratchU = null; destroyResource(tracked.tex); }
-        else if (slotName === "v" && yuvScratchV?.tex === tracked.tex) { yuvScratchV = null; destroyResource(tracked.tex); }
+        if (slot[plane]?.tex === tracked.tex) {
+          slot[plane] = null;
+          destroyResource(tracked.tex);
+        }
       },
     });
     textureLedger.pinForFrame(tracked.ledger);
-    return { tex: tracked.tex, view: tracked.view, width: tracked.width, height: tracked.height, format, ledger: tracked.ledger };
+    const created: YuvPlaneScratch = { tex: tracked.tex, view: tracked.view, width: tracked.width, height: tracked.height, format, ledger: tracked.ledger };
+    slot[plane] = created;
+    return created;
   }
   const resolveCorrection = createCorrectionTextures(device, allocTrackedTexture, textureLedger);
 
@@ -1970,6 +2005,7 @@ export async function createGpuContext(
     outputLinear = false,
     packedAlphaMode: 0 | 1 | 2 = 0,
     halfPixelV = 0,
+    deferFlush = false,
   ): void {
     if (colorRemap) {
       const m = colorRemap.matrix;
@@ -2026,7 +2062,7 @@ export async function createGpuContext(
     pass.setBindGroup(0, bg);
     pass.draw(3);
     pass.end();
-    if (isExternal) flushEncoder();
+    if (isExternal && !deferFlush) flushEncoder();
   }
 
   function runVideoNormYuvPass(
@@ -2040,6 +2076,7 @@ export async function createGpuContext(
     outputLinear = false,
     packedAlphaMode: 0 | 1 | 2 = 0,
     halfPixelV = 0,
+    deferFlush = false,
   ): void {
     const planeY = yuv.planes[0];
     const planeU = yuv.planes[1];
@@ -2048,16 +2085,23 @@ export async function createGpuContext(
     const uFmt: GpuTextureFormat = yuv.biplanar
       ? (yuv.bytesPerSample === 2 ? "rg16uint" : "rg8uint")
       : (yuv.bytesPerSample === 2 ? "r16uint" : "r8uint");
-    yuvScratchY = ensureYuvScratchPlane("y", yuvScratchY, yuv.width, yuv.height, yFmt);
-    yuvScratchU = ensureYuvScratchPlane("u", yuvScratchU, yuv.chromaWidth, yuv.chromaHeight, uFmt);
+    // Rotate across `YUV_SCRATCH_RING_SIZE` scratch plane sets so multiple YUV uploads inside one
+    // encoder do not overwrite in-flight planes or force per-frame queue submission.
+    if (yuvScratchNextSlot >= YUV_SCRATCH_RING_SIZE) {
+      flushEncoder();
+    }
+    const scratchSlot = yuvScratchRing[yuvScratchNextSlot]!;
+    yuvScratchNextSlot += 1;
+    const planeTexY = ensureYuvScratchPlane(scratchSlot, "y", yuv.width, yuv.height, yFmt);
+    const planeTexU = ensureYuvScratchPlane(scratchSlot, "u", yuv.chromaWidth, yuv.chromaHeight, uFmt);
     device.queue.writeTexture(
-      { texture: yuvScratchY.tex },
+      { texture: planeTexY.tex },
       yuv.buffer,
       { offset: planeY.offset, bytesPerRow: planeY.stride, rowsPerImage: yuv.height },
       [yuv.width, yuv.height, 1],
     );
     device.queue.writeTexture(
-      { texture: yuvScratchU.tex },
+      { texture: planeTexU.tex },
       yuv.buffer,
       { offset: planeU.offset, bytesPerRow: planeU.stride, rowsPerImage: yuv.chromaHeight },
       [yuv.chromaWidth, yuv.chromaHeight, 1],
@@ -2066,14 +2110,14 @@ export async function createGpuContext(
     if (!yuv.biplanar) {
       const planeV = yuv.planes[2];
       if (!planeV) return;
-      yuvScratchV = ensureYuvScratchPlane("v", yuvScratchV, yuv.chromaWidth, yuv.chromaHeight, yFmt);
+      const planeTexV = ensureYuvScratchPlane(scratchSlot, "v", yuv.chromaWidth, yuv.chromaHeight, yFmt);
       device.queue.writeTexture(
-        { texture: yuvScratchV.tex },
+        { texture: planeTexV.tex },
         yuv.buffer,
         { offset: planeV.offset, bytesPerRow: planeV.stride, rowsPerImage: yuv.chromaHeight },
         [yuv.chromaWidth, yuv.chromaHeight, 1],
       );
-      viewV = yuvScratchV.view;
+      viewV = planeTexV.view;
     }
 
     // Identity colorRemap (authoritative ITU-R matrix + range applied directly from raw YUV planes).
@@ -2131,8 +2175,8 @@ export async function createGpuContext(
       layout: bglVideoNormYuv,
       entries: [
         { binding: 0, resource: uBinding },
-        { binding: 1, resource: yuvScratchY.view },
-        { binding: 2, resource: yuvScratchU.view },
+        { binding: 1, resource: planeTexY.view },
+        { binding: 2, resource: planeTexU.view },
         { binding: 3, resource: viewV },
       ],
     });
@@ -2146,8 +2190,6 @@ export async function createGpuContext(
     pass.setBindGroup(0, bg);
     pass.draw(3);
     pass.end();
-    // Flush immediately so subsequent YUV uploads cannot overwrite the shared scratch planes before GPU execution.
-    flushEncoder();
   }
 
   function runImageNorm16Pass(
@@ -2414,6 +2456,7 @@ export async function createGpuContext(
         renderer,
         hardwareAccelerated: !isFallback,
         isFallbackAdapter: isFallback,
+        constrainedGpu: isConstrainedGpu,
         brokenCanvasSwapchain,
         brokenCopyExternalImage,
       };
@@ -2437,9 +2480,12 @@ export async function createGpuContext(
       emptyLutTex.destroy(true);
       empty2dTex.destroy(true);
       emptyU16Tex.destroy(true);
-      if (yuvScratchY) { yuvScratchY.ledger.remove(); try { yuvScratchY.tex.destroy(); } catch {} yuvScratchY = null; }
-      if (yuvScratchU) { yuvScratchU.ledger.remove(); try { yuvScratchU.tex.destroy(); } catch {} yuvScratchU = null; }
-      if (yuvScratchV) { yuvScratchV.ledger.remove(); try { yuvScratchV.tex.destroy(); } catch {} yuvScratchV = null; }
+      for (const slot of yuvScratchRing) {
+        if (slot.y) { slot.y.ledger.remove(); try { slot.y.tex.destroy(); } catch {} slot.y = null; }
+        if (slot.u) { slot.u.ledger.remove(); try { slot.u.tex.destroy(); } catch {} slot.u = null; }
+        if (slot.v) { slot.v.ledger.remove(); try { slot.v.tex.destroy(); } catch {} slot.v = null; }
+      }
+      yuvScratchNextSlot = 0;
       resolveCorrection.dispose();
       surfaceLru.length = 0;
       surfaceBuckets.clear();

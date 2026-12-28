@@ -595,6 +595,7 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
       readonly mipLevelCount: number;
     },
     uploadView?: GpuTextureView,
+    deferFlush = false,
   ): void {
     const passTarget = { view: target.mip0View, width: target.width, height: target.height, format: target.format };
     if (spec.planarYuv !== null) {
@@ -624,6 +625,7 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
         spec.outputLinear,
         spec.packedAlphaMode,
         spec.halfPixelV,
+        true,
       );
     } else {
       gpu.runVideoNormPass(
@@ -642,6 +644,9 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
     }
     if (target.mipLevelCount > 1 && target.tex) {
       gpu.generateMipmaps(target.tex, target.width, target.height, target.format, target.mipLevelCount, target.mip0View);
+    }
+    if (spec.externalVideoFrame !== null && !deferFlush) {
+      gpu.flushEncoder();
     }
   }
 
@@ -698,10 +703,13 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
         spec,
         { tex: tracked.tex, mip0View, width: tracked.width, height: tracked.height, format: spec.outFmt, mipLevelCount: tracked.mipLevelCount },
         uploadView,
+        true,
       );
-      // Submit immediately while `src` (VideoFrame) is still open so the caller can close it right away
-      // and return hardware DPB surfaces to the OS decoder pool.
-      gpu.flushEncoder();
+      // Submit immediately unless caller holds the VideoFrame open across a synchronous batch and
+      // calls `flushPendingWork()` right before releasing it.
+      if (input.deferFlush !== true) {
+        gpu.flushEncoder();
+      }
     } catch (err) {
       tracked.destroy();
       throw err;
@@ -781,10 +789,15 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps, o
       null,
       true,
       needsUndoBt709Apple(surf.externalSource),
+      false,
+      0,
+      0,
+      true,
     );
     if ((out.mipLevelCount ?? 1) > 1 && out.tex) {
       gpu.generateMipmaps(out.tex as GpuTexture, out.width, out.height, out.format ?? OFFSCREEN_FORMAT, out.mipLevelCount!, mip0View);
     }
+    gpu.flushEncoder();
     out.contentToken = surf.contentToken;
     return out;
   }

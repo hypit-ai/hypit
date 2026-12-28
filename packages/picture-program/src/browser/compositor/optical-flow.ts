@@ -599,6 +599,14 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
 
       // 4. Coarse-to-fine bidirectional variational Lucas-Kanade refinement + median + joint bilateral smoothing
       for (let lvl = topIdx; lvl >= 0; lvl--) {
+        // Submit coarse feature extraction + coarse pyramid passes before heavy fine-level (L1/L0)
+        // refinement so a single pyramid submission never approaches Windows WDDM 2s TDR on iGPUs.
+        if (lvl === 1 && levels.length >= 4) {
+          cPass.end();
+          cPass = null;
+          gpu.flushEncoder();
+          cPass = gpu.ensureEncoder().beginComputePass({ label: "optical-flow-pyramid-fine" });
+        }
         const cur = levels[lvl]!;
         const wgx = Math.ceil(cur.w / 8);
         const wgy = Math.ceil(cur.h / 8);
@@ -640,7 +648,7 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
 
       // 6. Materialize final cached or transient flow handle
       if (cacheKey !== null && cachedFlow !== null && cachedCut !== null) {
-        enc.copyTextureToTexture(
+        gpu.ensureEncoder().copyTextureToTexture(
           { texture: currentFlow.tex! },
           { texture: cachedFlow.tex },
           [flowW, flowH, 1],
