@@ -579,30 +579,24 @@ async function sendProgramme(
   studio: NleStudioProductSession, request: IncomingMessage, response: ServerResponse, url: URL, pathname: string,
 ): Promise<boolean> {
   const programme = studio.programme;
-  const runtimeAssetMatch = /^\/api\/programme-runtime\/([A-Za-z0-9._-]+)$/u.exec(pathname);
-  if (runtimeAssetMatch !== null && (request.method === "GET" || request.method === "HEAD")) {
-    const filename = runtimeAssetMatch[1]!;
-    const asset = resolvePictureRuntimeAsset(filename);
-    if (asset === null) {
-      response.writeHead(404, { "cache-control": "no-store" }).end();
-      return true;
-    }
-    const headers: Record<string, string | number> = {
-      "content-type": asset.contentType,
-      "content-length": asset.body.byteLength,
-      "cache-control": asset.cacheable ? "public, max-age=86400" : "no-store",
-    };
-    if (filename === "picture-worker.js") {
-      const runtimeRoot = new URL("./", url).href;
+  if (pathname.startsWith("/api/programme-runtime/") && (request.method === "GET" || request.method === "HEAD")) {
+    const assetName = pathname.slice("/api/programme-runtime/".length);
+    const runtimeAsset = resolvePictureRuntimeAsset(assetName);
+    if (runtimeAsset !== null) {
       const assets = new URL("../programme-assets/", url).href;
       const segments = new URL("../programme-segments/", url).href;
       const programmeRoot = new URL("../programme/", url).href;
-      headers["content-security-policy"] = `default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' ${assets}; img-src ${assets} data: blob:; font-src ${assets} data:; media-src ${assets}; connect-src ${runtimeRoot} ${assets} ${segments} ${programmeRoot}`;
+      const runtimeRoot = new URL("./", url).href;
+      response.writeHead(200, {
+        "content-type": runtimeAsset.contentType,
+        "content-length": runtimeAsset.body.byteLength,
+        "cache-control": "no-store",
+        "content-security-policy": `default-src 'none'; script-src 'self' 'unsafe-eval' ${assets} 'wasm-unsafe-eval'; img-src ${assets} data: blob:; font-src ${assets} data:; media-src ${assets}; connect-src 'self' ${runtimeRoot} ${assets} ${segments} ${programmeRoot}`,
+      });
+      if (request.method === "HEAD") response.end();
+      else response.end(runtimeAsset.body);
+      return true;
     }
-    response.writeHead(200, headers);
-    if (request.method === "HEAD") response.end();
-    else response.end(asset.body);
-    return true;
   }
   const resourceKey = /^\/api\/programme-assets\/([a-f0-9]{64})$/u.exec(pathname)?.[1];
   if (programme !== undefined && resourceKey !== undefined && (request.method === "GET" || request.method === "HEAD")) {
@@ -713,7 +707,7 @@ async function sendProgramme(
 }
 
 // Programme state, runtime Worker, and content-key asset addresses are capability-scoped to their session.
-const programmeCapabilityRoute = /^\/api\/(?:programme\/[0-9a-f-]{36}\/.+|programme-assets\/[a-f0-9]{64}|programme-segments\/[a-f0-9]{32}\.mp4|programme-runtime\/(?:picture-worker\.js|picture-webgl2-backend\.js|naga_bg\.wasm))$/u;
+const programmeCapabilityRoute = /^\/api\/(?:programme\/[0-9a-f-]{36}\/.+|programme-assets\/[a-f0-9]{64}|programme-segments\/[a-f0-9]{32}\.mp4|programme-runtime\/picture-worker\.js)$/u;
 
 export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
   product: nleStudioProduct,

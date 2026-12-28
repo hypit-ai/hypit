@@ -2,10 +2,11 @@ import type { PictureShaderFeedback } from "../../gpu-compositor.js";
 import type { PictureRect } from "../../picture-space.js";
 import { mat4Identity } from "../../space-math.js";
 import {
-  computeMipLevelCount,
-  type CompositorCore,
-  type GpuTextureHandle,
-} from "./compositor-core.js";
+  texTarget,
+  type BackendTexture,
+  type CompositorBackend,
+} from "./backend-contract.js";
+import { computeMipLevelCount } from "./gpu-ledger.js";
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
@@ -39,8 +40,7 @@ export type FeedbackBufferSpec = {
   readonly mipmapped: boolean;
 };
 
-type FeedbackTextureSlot = {
-  readonly tex: GpuTextureHandle;
+type FeedbackTextureSlot = BackendTexture & {
   readonly format: OffscreenSurfaceFormat;
 };
 
@@ -99,12 +99,12 @@ export type ShaderFeedbackManager = {
   dispose(): void;
 };
 
-export function createShaderFeedbackManager(gpu: CompositorCore): ShaderFeedbackManager {
+export function createShaderFeedbackManager(gpu: CompositorBackend): ShaderFeedbackManager {
   const gpuBuffersByNode = new Map<string, FeedbackGpuBuffers>();
 
   function destroySlot(slot: FeedbackTextureSlot | null | undefined, immediate = false): void {
     if (!slot) return;
-    slot.tex.destroy(immediate);
+    slot.destroy(immediate);
   }
 
   const history = createSequentialHistoryEngine<FeedbackCheckpointPayload>({
@@ -127,58 +127,50 @@ export function createShaderFeedbackManager(gpu: CompositorCore): ShaderFeedback
     const w = Math.max(1, Math.min(gpu.maxTexSize, width | 0));
     const h = Math.max(1, Math.min(gpu.maxTexSize, height | 0));
     const mipLevelCount = mipmapped ? computeMipLevelCount(w, h) : 1;
-    const tex = gpu.createTexture({
+    const tracked = gpu.createPersistentTexture({
       width: w,
       height: h,
       format: fmt,
       mipLevelCount,
-      renderTarget: true,
-      storage: true,
-      copySrc: true,
-      copyDst: true,
+      renderable: true,
       ...(opts.pinned !== undefined ? { pinned: opts.pinned } : {}),
       evict: opts.evict,
     });
-    return { tex, format: fmt };
+    return { ...tracked, format: fmt };
   }
 
   function clearSlotToZero(slot: FeedbackTextureSlot): void {
-    gpu.clearTexture(slot.tex, [0, 0, 0, 0]);
-    if (slot.tex.mipLevelCount > 1) {
-      gpu.generateMipmaps(slot.tex);
+    const target = texTarget(slot);
+    gpu.clearTarget(target, [0, 0, 0, 0]);
+    gpu.flushPendingClear(target.view);
+    if (slot.mipLevelCount > 1) {
+      gpu.generateMipmaps(slot);
     }
   }
 
   function copySlotToSlot(src: FeedbackTextureSlot, dst: FeedbackTextureSlot): void {
-    gpu.copyTexture(src.tex, dst.tex);
-    if (dst.tex.mipLevelCount > 1) {
-      gpu.generateMipmaps(dst.tex);
+    gpu.copySurface(src, dst);
+    if (dst.mipLevelCount > 1) {
+      gpu.generateMipmaps(dst);
     }
   }
 
   function copySurfaceToSlot(src: CompositorSurface, dst: FeedbackTextureSlot): void {
-    gpu.flushPendingClear(src.tex);
+    gpu.flushPendingClear(src.renderView ?? src.view);
     const srcFmt = src.format ?? OFFSCREEN_FORMAT;
-    if (src.tex && src.width === dst.tex.width && src.height === dst.tex.height && srcFmt === dst.format) {
-      gpu.copyTexture(src.tex, dst.tex);
-    } else if (src.tex) {
-      const target = {
-        kind: "texture" as const,
-        tex: dst.tex,
-        format: dst.format,
-        width: dst.tex.width,
-        height: dst.tex.height,
-        isScreen: false as const,
-      };
+    if (src.tex && src.width === dst.width && src.height === dst.height && srcFmt === dst.format) {
+      gpu.copySurface(src, dst);
+    } else if (src.view) {
+      const target = texTarget(dst);
       gpu.clearTarget(target, [0, 0, 0, 0]);
-      gpu.drawQuad(target, src.region, dst.tex.width, dst.tex.height, src.tex, src.region, mat4Identity(), 1, null, 0, "none");
-      gpu.flushPendingClear(dst.tex);
+      gpu.drawQuad(target, src.region, dst.width, dst.height, src.view, src.region, mat4Identity(), 1, null, 0, "none");
+      gpu.flushPendingClear(target.view);
     } else {
       clearSlotToZero(dst);
       return;
     }
-    if (dst.tex.mipLevelCount > 1) {
-      gpu.generateMipmaps(dst.tex);
+    if (dst.mipLevelCount > 1) {
+      gpu.generateMipmaps(dst);
     }
   }
 
@@ -224,7 +216,7 @@ export function createShaderFeedbackManager(gpu: CompositorCore): ShaderFeedback
       && bufs.lastOutputProgFrame === targetPf
       && bufs.lastOutput !== null
       && bufs.lastOutputRegion !== null
-      && (!wantMipmappedOutput || bufs.lastOutput.tex.mipLevelCount > 1),
+      && (!wantMipmappedOutput || bufs.lastOutput.mipLevelCount > 1),
     );
   }
 
@@ -257,7 +249,7 @@ export function createShaderFeedbackManager(gpu: CompositorCore): ShaderFeedback
       for (const spec of specs) {
         const slot = bufs.currentBuffers.get(spec.name);
         const wantMips = spec.mipmapped ? computeMipLevelCount(spec.width, spec.height) : 1;
-        if (!slot || slot.tex.width !== spec.width || slot.tex.height !== spec.height || slot.format !== spec.format || slot.tex.mipLevelCount !== wantMips) {
+        if (!slot || slot.width !== spec.width || slot.height !== spec.height || slot.format !== spec.format || slot.mipLevelCount !== wantMips) {
           matches = false;
           break;
         }
@@ -265,8 +257,8 @@ export function createShaderFeedbackManager(gpu: CompositorCore): ShaderFeedback
     }
     if (matches) {
       for (const slot of bufs.currentBuffers.values()) {
-        slot.tex.ledger.setPinned(true);
-        slot.tex.ledger.touch();
+        slot.ledger.setPinned(true);
+        slot.ledger.touch();
       }
       return false;
     }
@@ -320,21 +312,23 @@ export function createShaderFeedbackManager(gpu: CompositorCore): ShaderFeedback
     const sameFrameReady = hasValidSameFrameOutput(bufs, targetPf, wantMipmappedOutput);
     if (sameFrameReady && history.getState(nodeId)?.lastProgFrame === targetPf) {
       for (const slot of bufs.currentBuffers.values()) {
-        slot.tex.ledger.touch();
-        gpu.textureLedger.pinForFrame(slot.tex.ledger);
+        slot.ledger.touch();
+        gpu.textureLedger.pinForFrame(slot.ledger);
       }
       const out = bufs.lastOutput!;
-      out.tex.ledger.touch();
-      gpu.textureLedger.pinForFrame(out.tex.ledger);
+      out.ledger.touch();
+      gpu.textureLedger.pinForFrame(out.ledger);
       return {
         kind: "same-frame",
         output: {
-          tex: out.tex,
-          width: out.tex.width,
-          height: out.tex.height,
-          mipLevelCount: out.tex.mipLevelCount,
+          tex: out,
+          view: out.view,
+          ...(out.renderView ? { renderView: out.renderView } : {}),
+          width: out.width,
+          height: out.height,
+          mipLevelCount: out.mipLevelCount,
           format: out.format,
-          bytes: out.tex.bytes,
+          bytes: out.bytes,
           region: { ...bufs.lastOutputRegion! },
           pooled: false,
           contentToken: `fb:${nodeId}:${historyKey}@${targetPf}`,
@@ -358,7 +352,7 @@ export function createShaderFeedbackManager(gpu: CompositorCore): ShaderFeedback
         for (const spec of bufferSpecs) {
           const src = cp.payload.buffers.get(spec.name);
           const dst = bufs.currentBuffers.get(spec.name);
-          if (!src || !dst || src.tex.width !== dst.tex.width || src.tex.height !== dst.tex.height || src.format !== dst.format) {
+          if (!src || !dst || src.width !== dst.width || src.height !== dst.height || src.format !== dst.format) {
             return false;
           }
         }
@@ -373,8 +367,8 @@ export function createShaderFeedbackManager(gpu: CompositorCore): ShaderFeedback
       const cp = plan.checkpoint;
       for (const [name, src] of cp.payload.buffers) {
         copySlotToSlot(src, bufs.currentBuffers.get(name)!);
-        src.tex.ledger.touch();
-        gpu.textureLedger.pinForFrame(src.tex.ledger);
+        src.ledger.touch();
+        gpu.textureLedger.pinForFrame(src.ledger);
       }
       history.markRestored(nodeId, cp.progFrame, clipOriginPf);
       return { kind: "step", startPf: plan.startPf };
@@ -395,14 +389,16 @@ export function createShaderFeedbackManager(gpu: CompositorCore): ShaderFeedback
     const st = history.getState(nodeId);
     if (!bufs || !st) return out;
     for (const [name, slot] of bufs.currentBuffers) {
-      gpu.textureLedger.pinForFrame(slot.tex.ledger);
+      gpu.textureLedger.pinForFrame(slot.ledger);
       out.set(name, {
-        tex: slot.tex,
-        width: slot.tex.width,
-        height: slot.tex.height,
-        mipLevelCount: slot.tex.mipLevelCount,
+        tex: slot,
+        view: slot.view,
+        ...(slot.renderView ? { renderView: slot.renderView } : {}),
+        width: slot.width,
+        height: slot.height,
+        mipLevelCount: slot.mipLevelCount,
         format: slot.format,
-        bytes: slot.tex.bytes,
+        bytes: slot.bytes,
         region,
         pooled: false,
         contentToken: `fb-read:${nodeId}:${name}@${st.lastProgFrame}`,
@@ -433,7 +429,7 @@ export function createShaderFeedbackManager(gpu: CompositorCore): ShaderFeedback
       }
     }
     history.commitFrame(nodeId, pf, st.fullHistoryValid);
-    for (const slot of bufs.currentBuffers.values()) slot.tex.ledger.touch();
+    for (const slot of bufs.currentBuffers.values()) slot.ledger.touch();
 
     const shouldCheckpoint = shouldSaveSequentialCheckpoint(
       pf,
@@ -446,7 +442,7 @@ export function createShaderFeedbackManager(gpu: CompositorCore): ShaderFeedback
       let rec: SequentialCheckpointRecord<FeedbackCheckpointPayload> | null = null;
       try {
         for (const [name, slot] of bufs.currentBuffers) {
-          const clone = allocSlot(slot.tex.width, slot.tex.height, slot.format, false, {
+          const clone = allocSlot(slot.width, slot.height, slot.format, false, {
             pinned: true,
             evict: () => {
               if (rec) history.removeCheckpoint(nodeId, rec);
@@ -462,8 +458,8 @@ export function createShaderFeedbackManager(gpu: CompositorCore): ShaderFeedback
       }
       rec = history.saveCheckpoint(nodeId, pf, { buffers: cpBuffers });
       for (const slot of cpBuffers.values()) {
-        slot.tex.ledger.setPinned(false);
-        gpu.textureLedger.pinForFrame(slot.tex.ledger);
+        slot.ledger.setPinned(false);
+        gpu.textureLedger.pinForFrame(slot.ledger);
       }
       gpu.textureLedger.enforceBudget();
     }
@@ -477,10 +473,10 @@ export function createShaderFeedbackManager(gpu: CompositorCore): ShaderFeedback
         const wantMip = outMips > 1;
         if (
           !bufs.lastOutput
-          || bufs.lastOutput.tex.width !== finalOutput.width
-          || bufs.lastOutput.tex.height !== finalOutput.height
+          || bufs.lastOutput.width !== finalOutput.width
+          || bufs.lastOutput.height !== finalOutput.height
           || bufs.lastOutput.format !== outFmt
-          || bufs.lastOutput.tex.mipLevelCount !== outMips
+          || bufs.lastOutput.mipLevelCount !== outMips
         ) {
           clearLastOutput(bufs);
           bufs.lastOutput = allocSlot(finalOutput.width, finalOutput.height, outFmt, wantMip, {
@@ -494,8 +490,8 @@ export function createShaderFeedbackManager(gpu: CompositorCore): ShaderFeedback
         copySurfaceToSlot(finalOutput, bufs.lastOutput);
         bufs.lastOutputProgFrame = pf;
         bufs.lastOutputRegion = { ...finalOutput.region };
-        bufs.lastOutput.tex.ledger.touch();
-        gpu.textureLedger.pinForFrame(bufs.lastOutput.tex.ledger);
+        bufs.lastOutput.ledger.touch();
+        gpu.textureLedger.pinForFrame(bufs.lastOutput.ledger);
       }
     } else if (bufs.lastOutput !== null) {
       // Clear any earlier target output when stepping an intermediate preroll frame so an abort
@@ -507,7 +503,7 @@ export function createShaderFeedbackManager(gpu: CompositorCore): ShaderFeedback
   function finishNodeStep(nodeId: string): void {
     const bufs = gpuBuffersByNode.get(nodeId);
     if (bufs) {
-      for (const slot of bufs.currentBuffers.values()) slot.tex.ledger.setPinned(false);
+      for (const slot of bufs.currentBuffers.values()) slot.ledger.setPinned(false);
     }
   }
 

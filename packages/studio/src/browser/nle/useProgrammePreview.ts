@@ -20,6 +20,7 @@ import {
   subscribeGpuHibernationState,
 } from "../render-worker-host.js";
 import { notifyGpuContextRestored } from "../shared/gpu-context-recovery.js";
+import { withStudioGpuBackendParam } from "../shared/render-diagnostics.js";
 import { useNleClient } from "./api.js";
 import { nleT } from "./i18n.js";
 import type { PlayheadClock } from "./playhead-clock.js";
@@ -742,7 +743,7 @@ export function useProgrammePreview(
     send();
   }, [pushSegmentsToPage, send]);
 
-  const workerUrl = client.resolveUrl("api/programme-runtime/picture-worker.js");
+  const workerUrl = withStudioGpuBackendParam(client.resolveUrl("api/programme-runtime/picture-worker.js"));
 
   const activeDeviceStatus: ProgrammeDeviceStatus | undefined = deviceStatus !== undefined && deviceStatus.generation === generation
     ? {

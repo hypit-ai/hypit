@@ -1,7 +1,6 @@
 import { createOklabMath, oklabHueSamples, oklabLightnessSamples } from "../oklab.js";
 import { pictureRgbCurveNames, pictureRgbCurveSamples, type PictureRgbCorrection } from "../rgb-transfer.js";
-import type { CreateGpuTextureDesc, GpuTextureHandle } from "./compositor/gpu-driver.js";
-import type { GpuTextureFormat, GpuTextureLedger } from "./compositor/gpu-ledger.js";
+import type { BackendTexture, BackendTextureView, CompositorBackend } from "./compositor/backend-contract.js";
 
 const FULL_TURN = Math.PI * 2;
 const { decodeSigned, toOklab, getSaturationBoundary } = createOklabMath(oklabHueSamples, oklabLightnessSamples);
@@ -21,9 +20,9 @@ export type ResolvedCorrectionTextures = {
   readonly useSaturationAxis: 0 | 1;
   readonly colorRangeCount: number;
   readonly vibrance: number;
-  readonly rowsTex: GpuTextureHandle;
-  readonly boundaryTex: GpuTextureHandle;
-  readonly rangesTex: GpuTextureHandle;
+  readonly rowsView: BackendTextureView;
+  readonly boundaryView: BackendTextureView;
+  readonly rangesView: BackendTextureView;
 };
 
 export type CorrectionTextureResolver = {
@@ -68,47 +67,38 @@ export function prepareCorrection(correction: PictureRgbCorrection | undefined):
   return prepared;
 }
 
-export function createCorrectionTextures(deps: {
-  readonly createTexture: (desc: CreateGpuTextureDesc) => GpuTextureHandle;
-  readonly uploadTextureData: (
-    tex: GpuTextureHandle,
-    data: ArrayBufferView,
-    layout: { readonly bytesPerRow: number; readonly rowsPerImage: number },
-  ) => void;
-  readonly ledger: GpuTextureLedger;
-}): CorrectionTextureResolver {
-  const { createTexture, uploadTextureData, ledger } = deps;
+export function createCorrectionTextures(
+  backend: Pick<CompositorBackend, "createPersistentTexture" | "uploadFloatData" | "textureLedger">,
+): CorrectionTextureResolver {
+  const ledger = backend.textureLedger;
   const makeTex = (
     width: number,
     height: number,
-    format: GpuTextureFormat,
+    format: "r32float" | "rgba32float",
     data: Float32Array | null,
-    bytesPerRow: number,
     evict?: () => void,
-  ): GpuTextureHandle => {
-    const tex = createTexture({
+  ): BackendTexture => {
+    const tracked = backend.createPersistentTexture({
       width,
       height,
       format,
-      copyDst: true,
-      filterable: false,
       ...(evict ? { evict } : { pinned: true }),
     });
     if (data) {
-      uploadTextureData(tex, data, { bytesPerRow, rowsPerImage: height });
+      backend.uploadFloatData(tracked, data);
     }
-    if (evict) ledger.pinForFrame(tex.ledger);
-    return tex;
+    if (evict) ledger.pinForFrame(tracked.ledger);
+    return tracked;
   };
 
-  const emptyRows = makeTex(1, 1, "r32float", new Float32Array(1), 4);
-  const emptyBoundary = makeTex(1, 1, "r32float", new Float32Array(1), 4);
-  const emptyRanges = makeTex(2, 1, "rgba32float", new Float32Array(8), 32);
-  let boundaryEntry: GpuTextureHandle | null = null;
-  const rowsCache = new Map<PreparedCorrection, GpuTextureHandle>();
-  const rangeCache = new Map<PreparedCorrection, GpuTextureHandle>();
+  const emptyRows = makeTex(1, 1, "r32float", new Float32Array(1));
+  const emptyBoundary = makeTex(1, 1, "r32float", new Float32Array(1));
+  const emptyRanges = makeTex(2, 1, "rgba32float", new Float32Array(8));
+  let boundaryEntry: BackendTexture | null = null;
+  const rowsCache = new Map<PreparedCorrection, BackendTexture>();
+  const rangeCache = new Map<PreparedCorrection, BackendTexture>();
 
-  const touchEntry = (entry: GpuTextureHandle): void => {
+  const touchEntry = (entry: BackendTexture): void => {
     entry.ledger.touch();
     ledger.pinForFrame(entry.ledger);
   };
@@ -122,9 +112,9 @@ export function createCorrectionTextures(deps: {
         useSaturationAxis: 0,
         colorRangeCount: 0,
         vibrance: 0,
-        rowsTex: emptyRows,
-        boundaryTex: emptyBoundary,
-        rangesTex: emptyRanges,
+        rowsView: emptyRows.view,
+        boundaryView: emptyBoundary.view,
+        rangesView: emptyRanges.view,
       };
     }
     let rowsEntry = rowsCache.get(correction);
@@ -140,7 +130,6 @@ export function createCorrectionTextures(deps: {
         pictureRgbCurveNames.length,
         "r32float",
         rows,
-        pictureRgbCurveSamples * 4,
         () => {
           const cur = rowsCache.get(correction);
           if (cur) {
@@ -159,7 +148,6 @@ export function createCorrectionTextures(deps: {
         oklabLightnessSamples,
         "r32float",
         getSaturationBoundary(),
-        oklabHueSamples * 4,
         () => {
           if (boundaryEntry) {
             const cur = boundaryEntry;
@@ -178,7 +166,6 @@ export function createCorrectionTextures(deps: {
         correction.rangeCount,
         "rgba32float",
         correction.packedRanges,
-        32,
         () => {
           const cur = rangeCache.get(correction);
           if (cur) {
@@ -198,9 +185,9 @@ export function createCorrectionTextures(deps: {
       useSaturationAxis: correction.useSaturationAxis ? 1 : 0,
       colorRangeCount: correction.rangeCount,
       vibrance: correction.vibrance ?? 0,
-      rowsTex: rowsEntry,
-      boundaryTex: boundaryEntry ? boundaryEntry : emptyBoundary,
-      rangesTex: rangeEntry ? rangeEntry : emptyRanges,
+      rowsView: rowsEntry.view,
+      boundaryView: boundaryEntry ? boundaryEntry.view : emptyBoundary.view,
+      rangesView: rangeEntry ? rangeEntry.view : emptyRanges.view,
     };
   }) as CorrectionTextureResolver;
 

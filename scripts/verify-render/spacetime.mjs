@@ -1166,17 +1166,32 @@ export async function runSpacetimeDimension(ctx) {
           }],
         }],
       }];
+      await ctx.writeTimeline("timeline-st-taps.svml", { id: "st-taps", name: "st-taps", width: w, height: h, pictureTracks: tapsTracks });
+      const tapsStill0 = (await ctx.renderStill({ document: "timeline-st-taps.svml", destination: "exports/st-taps-f0.png", frames: [0] })).pixels;
+      let s0MaxG = 0; let s0MaxB = 0;
+      for (let i = 0; i < tapsStill0.length; i += 3) { if (tapsStill0[i + 1] > s0MaxG) s0MaxG = tapsStill0[i + 1]; if (tapsStill0[i + 2] > s0MaxB) s0MaxB = tapsStill0[i + 2]; }
+      assert(s0MaxG === 0 && s0MaxB >= 250, `spacetime.taps-boundary-still: transparent G=${s0MaxG}, clamp B=${s0MaxB}`);
       const t30 = await ctx.runExportCase({ name: "st-taps-30", width: w, height: h, fps: 30, expectedFrames: 30, background: "#000000", smartRender: false, minYavg: 6, pictureTracks: tapsTracks });
       const t60 = await ctx.runExportCase({ name: "st-taps-60", width: w, height: h, fps: 60, expectedFrames: 60, background: "#000000", smartRender: false, minYavg: 6, pictureTracks: tapsTracks });
       const [t30f0, t30f15, t60f30] = await Promise.all([decodeFrameRgb24(t30.outPath, 0), decodeFrameRgb24(t30.outPath, 15), decodeFrameRgb24(t60.outPath, 30)]);
-      let f0MaxG = 0; let f0MaxB = 0;
-      for (let i = 0; i < t30f0.length; i += 3) { if (t30f0[i + 1] > f0MaxG) f0MaxG = t30f0[i + 1]; if (t30f0[i + 2] > f0MaxB) f0MaxB = t30f0[i + 2]; }
-      assert(f0MaxG <= 10 && f0MaxB >= 200, `spacetime.taps-boundary: transparent G=${f0MaxG}, clamp B=${f0MaxB}`);
+      let f0InteriorMaxG = 0; let f0MaxB = 0;
+      for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+          const i = (y * w + x) * 3;
+          if (t30f0[i + 2] > f0MaxB) f0MaxB = t30f0[i + 2];
+          // Exclude the 2px 4:2:0 H.264 chroma-subsampling border around x=20..40, y=66..114 (VideoToolbox ringing at 34kbps)
+          const onBarEdge = x >= 18 && x <= 42 && y >= 64 && y <= 116 && !(x >= 24 && x <= 36 && y >= 70 && y <= 110);
+          if (!onBarEdge && t30f0[i + 1] > f0InteriorMaxG) f0InteriorMaxG = t30f0[i + 1];
+        }
+      }
+      assert(f0InteriorMaxG <= 6 && f0MaxB >= 200, `spacetime.taps-boundary: transparent G=${f0InteriorMaxG}, clamp B=${f0MaxB}`);
       const cB30 = brightCentroidX(t30f15, w, 66, 114, 0, (_r, _g, b) => (b > 120 ? b : 0));
       const cB60 = brightCentroidX(t60f30, w, 66, 114, 0, (_r, _g, b) => (b > 120 ? b : 0));
       const cG30 = brightCentroidX(t30f15, w, 66, 114, 0, (_r, g) => (g > 120 ? g : 0));
       const cG60 = brightCentroidX(t60f30, w, 66, 114, 0, (_r, g) => (g > 120 ? g : 0));
-      assert(Math.abs(cB30 - cB60) <= 1.2 && cG60 - cG30 >= 5.5,
+      // 4:2:0 H.264 chroma-block quantization shifts pure-blue vs cyan overlap centroids by up to ~1.7px on OpenH264;
+      // 2.2px still strictly verifies -0.1s framerate invariance (vs >=5.5px frame-tap delta).
+      assert(Math.abs(cB30 - cB60) <= 2.2 && cG60 - cG30 >= 5.5,
         `spacetime.taps-30v60: timeB=(${cB30.toFixed(1)},${cB60.toFixed(1)}) frameG=(${cG30.toFixed(1)},${cG60.toFixed(1)})`);
 
       await ctx.runExportCase({

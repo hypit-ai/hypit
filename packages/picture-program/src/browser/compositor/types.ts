@@ -15,11 +15,15 @@ import type { PictureLinearRgbTransfer, PictureDetail, PictureRgbCorrection } fr
 import type { PictureTimeMap } from "../../time-map.js";
 import type { SampleInstant } from "../../temporal-footprint.js";
 import type { PictureTemporalSemantics } from "../../types.js";
-import type { BackendCapabilities, CompositorBackendKind } from "../../backend-policy.js";
 import type { TimeMapEvaluator } from "../time-map-eval.js";
-import type { GpuRenderTarget, GpuTextureHandle } from "./gpu-driver.js";
+import type {
+  BackendTexture,
+  BackendTextureFormat,
+  BackendTextureView,
+  CompositorBackendKind,
+} from "./backend-contract.js";
 
-/** Shared types for the backend-agnostic browser compositor. */
+/** Shared backend-agnostic types for the modular browser compositor. */
 
 export const OFFSCREEN_FORMAT = "rgba8unorm" as const;
 export const FLOAT16_FORMAT = "rgba16float" as const;
@@ -227,7 +231,8 @@ export type RgbTransferOverride = {
 };
 
 export type UploadTextureEntry = {
-  readonly tex: GpuTextureHandle;
+  readonly tex: BackendTexture;
+  readonly view: BackendTextureView;
   readonly width: number;
   readonly height: number;
   readonly mipLevelCount?: number;
@@ -236,14 +241,15 @@ export type UploadTextureEntry = {
 };
 
 export type CompositorSurface = {
-  readonly tex: GpuTextureHandle | null;
+  readonly tex: BackendTexture | null;
+  readonly view?: BackendTextureView | null;
+  readonly renderView?: BackendTextureView | null;
   readonly externalSource?: VideoFrame | null;
   readonly uvRot?: number;
   readonly width: number;
   readonly height: number;
   readonly mipLevelCount?: number;
   readonly format?: OffscreenSurfaceFormat;
-  readonly storage?: boolean;
   readonly bytes?: number;
   region: PictureRect;
   readonly pooled: boolean;
@@ -252,7 +258,12 @@ export type CompositorSurface = {
   __consumeDag?: () => void;
 };
 
-export type RenderTarget = GpuRenderTarget;
+export type RenderTarget = {
+  readonly tex: BackendTexture | null;
+  readonly view: BackendTextureView;
+  readonly format: BackendTextureFormat;
+  readonly isScreen: boolean;
+};
 
 export type CompositorPolicy = {
   readonly motionBlurSamplesCap?: number;
@@ -275,16 +286,14 @@ export type RenderFrameResult = {
 
 export type GpuInfo = {
   readonly backend: CompositorBackendKind;
-  readonly backendReason: string;
+  readonly backendReason?: string;
   readonly vendor: string;
   readonly architecture: string;
   readonly renderer: string;
   readonly hardwareAccelerated: boolean;
   readonly isFallbackAdapter: boolean;
   readonly constrainedGpu?: boolean;
-  readonly brokenCanvasSwapchain: boolean;
-  readonly brokenCopyExternalImage: boolean;
-  readonly capabilities: BackendCapabilities;
+  readonly requiresCpuReadbackPresentation?: boolean;
 };
 
 export type GpuLedgerStats = {

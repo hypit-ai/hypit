@@ -24,11 +24,8 @@ const WGSL_TIME_UNIFORM_RE = /\bb\.(?:u_time|u_frame|u_source_time|u_source_velo
 const WGSL_SPATIAL_VELOCITY_RE = /\bb\.u_spatial_velocity\b/u;
 const WGSL_PARAMS_STRUCT_RE = /\bstruct\s+Params\s*\{([\s\S]*?)\}/u;
 const WGSL_FRAGMENT_MAIN_RE = /((?:@[A-Za-z_][A-Za-z0-9_]*(?:\s*\([^)]*\))?\s*)+)fn\s+main\s*\(/u;
-const WGSL_COMPUTE_MAIN_RE = /((?:@[A-Za-z_][A-Za-z0-9_]*(?:\s*\([^)]*\))?\s*)+)fn\s+main\s*\(/u;
-const WGSL_WORKGROUP_SIZE_RE = /@workgroup_size\s*\(\s*([^)]+)\s*\)/u;
 const WGSL_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 const WGSL_RESERVED_HEADER_STRUCT_RE = /\bstruct\s+(FullOut|Builtins)\b/u;
-const WGSL_RESERVED_COMPUTE_STRUCT_RE = /\bstruct\s+Builtins\b/u;
 const WGSL_RESERVED_VERTEX_FN_RE = /\bfn\s+vs_full\s*\(/u;
 const WGSL_ANY_GROUP_RE = /@group\s*\(\s*([^)]*)\s*\)/iu;
 const WGSL_MODULE_DECL_RE = /\b(?:var(?:\s*<[^>]*>)?|let|const|override|fn|struct|alias)\s+([A-Za-z_][A-Za-z0-9_]*)\b/gu;
@@ -43,15 +40,6 @@ const WGSL_RESERVED_FRAGMENT_INPUT_NAMES = new Set([
   "Builtins",
   "Params",
   "vs_full",
-  "main",
-]);
-const WGSL_RESERVED_COMPUTE_INPUT_NAMES = new Set([
-  "b",
-  "u",
-  "samp",
-  "u_out",
-  "Builtins",
-  "Params",
   "main",
 ]);
 
@@ -196,12 +184,12 @@ function parseWgslPositiveIntAttr(raw: string, attrName: string, label: string):
 }
 
 /**
- * Parse an optional `struct Params { ... }` declaration from a WGSL fragment or compute pass
+ * Parse an optional `struct Params { ... }` declaration from a WGSL fragment pass
  * (already stripped of comments) and compute exact WGSL uniform-address-space byte offsets.
  */
 function parseWgslParamsLayoutFromStripped(stripped: string, label: string): WgslParamsLayout | null {
-  if (!/@(?:fragment|compute)\b/u.test(stripped)) {
-    throw new Error(`${label} requires a WGSL @fragment or @compute entry point.`);
+  if (!/@fragment\b/u.test(stripped)) {
+    throw new Error(`${label} requires a WGSL @fragment entry point.`);
   }
   const match = WGSL_PARAMS_STRUCT_RE.exec(stripped);
   if (match === null) return null;
@@ -269,45 +257,6 @@ function parseWgslParamsLayoutFromStripped(stripped: string, label: string): Wgs
   const structAlign = Math.max(16, maxAlign);
   const byteLength = Math.max(16, Math.ceil(cursor / structAlign) * structAlign);
   return { byteLength, fields };
-}
-
-const WGSL_TEXTURE_SAMPLE_CALL_RE = /\btextureSample(?:Level|Bias|Grad|Compare|CompareLevel)?\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)/gu;
-
-function validateSingleSamplerPerTexture(
-  stripped: string,
-  inputNames: ReadonlySet<string>,
-  samplerNames: ReadonlySet<string>,
-  label: string,
-): void {
-  const samplersByTexture = new Map<string, Set<string>>();
-  const record = (tex: string, sampler: string): void => {
-    let set = samplersByTexture.get(tex);
-    if (set === undefined) {
-      set = new Set<string>();
-      samplersByTexture.set(tex, set);
-    }
-    set.add(sampler);
-  };
-  for (const match of stripped.matchAll(WGSL_TEXTURE_SAMPLE_CALL_RE)) {
-    const tex = match[1]!;
-    const sampler = match[2]!;
-    if (inputNames.has(tex)) record(tex, sampler);
-  }
-  for (const sName of samplerNames) {
-    if (!inputNames.has(sName)) continue;
-    const helperRe = new RegExp(`\\bsample_${sName}\\s*\\(`, "u");
-    if (helperRe.test(stripped)) {
-      record(sName, `samp_${sName}`);
-    }
-  }
-  for (const [tex, used] of samplersByTexture) {
-    if (used.size > 1) {
-      const list = [...used].sort().join(", ");
-      throw createFatalGpuRenderError(
-        `${label} samples texture "${tex}" with multiple samplers (${list}) in the same pass; each input texture may use at most one sampler per pass for cross-backend WGSL compatibility.`,
-      );
-    }
-  }
 }
 
 export type WgslFragmentPassValidation = {
@@ -399,142 +348,7 @@ export function validateWgslFragmentPass(
       );
     }
   }
-  validateSingleSamplerPerTexture(
-    stripped,
-    new Set(inputEntries.map(([name]) => name)),
-    new Set(samplerKeys),
-    label,
-  );
   return { layout, usesTimeUniforms: WGSL_TIME_UNIFORM_RE.test(stripped) };
-}
-
-export type WgslComputePassValidation = {
-  readonly layout: WgslParamsLayout | null;
-  readonly workgroupSize: readonly [number, number];
-  readonly usesTimeUniforms: boolean;
-};
-
-function parseWgslWorkgroupInt(token: string, label: string): number {
-  const cleaned = token.trim().replace(/[iu]$/u, "");
-  if (!/^(?:[1-9]\d*|0[xX][0-9a-fA-F]+)$/u.test(cleaned)) {
-    throw createFatalGpuRenderError(`${label} @workgroup_size component "${token.trim()}" must be a positive integer literal.`);
-  }
-  const value = Number(cleaned);
-  if (!Number.isSafeInteger(value) || value < 1 || value > 256) {
-    throw createFatalGpuRenderError(`${label} @workgroup_size component ${value} must be in [1, 256].`);
-  }
-  return value;
-}
-
-/**
- * Validate structural WGSL compute-pass contracts at compile time before WebGPU/Dawn compilation:
- * `@compute @workgroup_size(wx, wy, 1) fn main(...)`, `wx * wy <= 256`, reserved header collisions
- * (`Builtins`, `b`, `samp`, `u_out`, `u`), binding names, upstream source resolution, and `struct Params` layout.
- */
-export function validateWgslComputePass(
-  source: string,
-  passInputs: Readonly<Record<string, string>>,
-  availableInputs?: ReadonlySet<string>,
-  label = "WGSL compute shader",
-  passSamplers?: Readonly<Record<string, unknown>>,
-  declaredWorkgroupSize?: readonly [number, number],
-): WgslComputePassValidation {
-  if (hasUnclosedWgslBlockComment(source)) {
-    throw createFatalGpuRenderError(`${label} contains an unclosed WGSL /* block comment.`);
-  }
-  const stripped = stripWgslComments(source);
-  if (/@(?:fragment|vertex)\b/u.test(stripped)) {
-    throw createFatalGpuRenderError(`${label} compute pass cannot declare @vertex or @fragment entry points.`);
-  }
-  const mainMatch = WGSL_COMPUTE_MAIN_RE.exec(stripped);
-  if (mainMatch === null || !/@compute\b/u.test(mainMatch[1]!)) {
-    throw createFatalGpuRenderError(`${label} requires a WGSL @compute @workgroup_size(wx, wy, 1) fn main(...) entry point.`);
-  }
-  const wgMatch = WGSL_WORKGROUP_SIZE_RE.exec(mainMatch[1]!);
-  if (wgMatch === null) {
-    throw createFatalGpuRenderError(`${label} requires an explicit @workgroup_size(wx, wy, 1) attribute on fn main.`);
-  }
-  const wgParts = wgMatch[1]!.split(",").map(part => part.trim()).filter(part => part.length > 0);
-  if (wgParts.length < 1 || wgParts.length > 3) {
-    throw createFatalGpuRenderError(`${label} @workgroup_size must have 1 to 3 positive integer arguments.`);
-  }
-  const wx = parseWgslWorkgroupInt(wgParts[0]!, label);
-  const wy = wgParts.length >= 2 ? parseWgslWorkgroupInt(wgParts[1]!, label) : 1;
-  const wz = wgParts.length === 3 ? parseWgslWorkgroupInt(wgParts[2]!, label) : 1;
-  if (wz !== 1) {
-    throw createFatalGpuRenderError(`${label} @workgroup_size z dimension must be 1 for 2D image compute passes.`);
-  }
-  if (wx * wy > 256) {
-    throw createFatalGpuRenderError(`${label} @workgroup_size(${wx}, ${wy}, 1) exceeds WebGPU baseline 256 invocations per workgroup.`);
-  }
-  if (declaredWorkgroupSize !== undefined && (declaredWorkgroupSize[0] !== wx || declaredWorkgroupSize[1] !== wy)) {
-    throw createFatalGpuRenderError(
-      `${label} workgroupSize [${declaredWorkgroupSize[0]}, ${declaredWorkgroupSize[1]}] disagrees with WGSL @workgroup_size(${wx}, ${wy}, 1).`,
-    );
-  }
-  if (WGSL_RESERVED_COMPUTE_STRUCT_RE.test(stripped)) {
-    throw createFatalGpuRenderError(`${label} cannot redeclare auto-injected WGSL struct Builtins.`);
-  }
-  const groupCollision = WGSL_ANY_GROUP_RE.exec(stripped);
-  if (groupCollision !== null) {
-    throw createFatalGpuRenderError(
-      `${label} cannot declare explicit @group(${groupCollision[1]!.trim()}) bindings; Hypit injects @group(0) builtins/u_out/textures and @group(1) Params automatically.`,
-    );
-  }
-  let layout: WgslParamsLayout | null;
-  try {
-    layout = parseWgslParamsLayoutFromStripped(stripped, label);
-  } catch (err) {
-    throw createFatalGpuRenderError(err instanceof Error ? err.message : String(err), { cause: err });
-  }
-  const inputEntries = Object.entries(passInputs);
-  if (inputEntries.length > WGSL_MAX_SAMPLED_TEXTURES) {
-    throw createFatalGpuRenderError(
-      `${label} binds ${inputEntries.length} textures, exceeding WebGPU baseline limit of ${WGSL_MAX_SAMPLED_TEXTURES} sampled textures per stage.`,
-    );
-  }
-  const samplerKeys = passSamplers !== undefined ? Object.keys(passSamplers) : [];
-  if (samplerKeys.length > WGSL_MAX_EXTRA_SAMPLERS) {
-    throw createFatalGpuRenderError(
-      `${label} declares ${samplerKeys.length} extra samplers, exceeding WebGPU baseline limit of ${WGSL_MAX_EXTRA_SAMPLERS} (plus default samp = 16).`,
-    );
-  }
-  const samplerGeneratedNames = new Set<string>();
-  for (const sName of samplerKeys) {
-    samplerGeneratedNames.add(`samp_${sName}`);
-    samplerGeneratedNames.add(`sample_${sName}`);
-  }
-  const reservedGlobals = new Set<string>(["b", "samp", "u_out", "Builtins"]);
-  if (layout !== null) reservedGlobals.add("u");
-  for (const [bindingName, sourceKey] of inputEntries) {
-    if (!WGSL_IDENTIFIER_RE.test(bindingName)) {
-      throw createFatalGpuRenderError(`${label} input binding "${bindingName}" is not a valid WGSL identifier.`);
-    }
-    if (WGSL_RESERVED_COMPUTE_INPUT_NAMES.has(bindingName) || samplerGeneratedNames.has(bindingName)) {
-      throw createFatalGpuRenderError(`${label} input binding "${bindingName}" collides with a reserved Hypit WGSL symbol.`);
-    }
-    if (availableInputs !== undefined && !availableInputs.has(sourceKey)) {
-      throw createFatalGpuRenderError(`${label} input "${bindingName}" references unknown source "${sourceKey}".`);
-    }
-    reservedGlobals.add(bindingName);
-  }
-  for (const gen of samplerGeneratedNames) reservedGlobals.add(gen);
-  const moduleScope = extractWgslModuleScope(stripped);
-  for (const match of moduleScope.matchAll(WGSL_MODULE_DECL_RE)) {
-    const name = match[1]!;
-    if (reservedGlobals.has(name)) {
-      throw createFatalGpuRenderError(
-        `${label} cannot redeclare auto-injected module-scope WGSL binding "${name}".`,
-      );
-    }
-  }
-  validateSingleSamplerPerTexture(
-    stripped,
-    new Set(inputEntries.map(([name]) => name)),
-    new Set(samplerKeys),
-    label,
-  );
-  return { layout, workgroupSize: [wx, wy], usesTimeUniforms: WGSL_TIME_UNIFORM_RE.test(stripped) };
 }
 
 export const FATAL_GPU_RENDER_ERROR_CODE = "FATAL_GPU_RENDER_ERROR" as const;
@@ -559,32 +373,6 @@ export function isFatalGpuRenderError(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < 8 && current !== null && typeof current === "object"; depth += 1) {
     if ((current as { readonly code?: unknown }).code === FATAL_GPU_RENDER_ERROR_CODE) return true;
-    current = (current as { readonly cause?: unknown }).cause;
-  }
-  return false;
-}
-
-export const UNSUPPORTED_GPU_CAPABILITY_ERROR_CODE = "UNSUPPORTED_GPU_CAPABILITY" as const;
-
-export type UnsupportedGpuCapabilityError = Error & {
-  readonly code: typeof UNSUPPORTED_GPU_CAPABILITY_ERROR_CODE;
-};
-
-/** Create a structured error when a shader or pass requires a GPU capability unavailable on the active backend (e.g. custom compute on WebGL 2). */
-export function createUnsupportedGpuCapabilityError(
-  message: string,
-  options?: { readonly cause?: unknown },
-): UnsupportedGpuCapabilityError {
-  const err = new Error(message, options) as Error & { code: typeof UNSUPPORTED_GPU_CAPABILITY_ERROR_CODE };
-  err.name = "UnsupportedGpuCapabilityError";
-  err.code = UNSUPPORTED_GPU_CAPABILITY_ERROR_CODE;
-  return err;
-}
-
-export function isUnsupportedGpuCapabilityError(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < 8 && current !== null && typeof current === "object"; depth += 1) {
-    if ((current as { readonly code?: unknown }).code === UNSUPPORTED_GPU_CAPABILITY_ERROR_CODE) return true;
     current = (current as { readonly cause?: unknown }).cause;
   }
   return false;

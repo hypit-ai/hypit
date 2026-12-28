@@ -1,127 +1,238 @@
-import {
-  detectWorkerPlatform,
-  isConstrainedGpuDevice,
-  isSoftwareGpuText,
-  type BackendCapabilities,
-} from "../../../../backend-policy.js";
-import {
-  BUILTIN_BLIT_2D_PIPELINE,
-  BUILTIN_FULL_PIPELINE_BY_NAME,
-  BUILTIN_POLY_3D_DEPTH_PIPELINE,
-  BUILTIN_POLY_3D_PIPELINE,
-  type BuiltinFullPipelineName,
-} from "../../../../builtin-pipeline-specs.js";
 import type { PictureSamplerSpec } from "../../../../gpu-compositor.js";
+import type { PictureRect } from "../../../../picture-space.js";
+import { mat4Identity, type Mat4 } from "../../../../space-math.js";
 import {
-  createFatalGpuRenderError,
-  createUnsupportedGpuCapabilityError,
-} from "../../../../wgsl-params.js";
-import type {
-  BlitBlendMode,
-  CompileCustomShaderDesc,
-  CompiledCustomShaderHandle,
-  CreateGpuTextureDesc,
-  GpuDriver,
-  GpuRenderTarget,
-  GpuTextureHandle,
-  Poly3dDrawBatchItem,
-} from "../../gpu-driver.js";
+  wgslBlit2dSource,
+  wgslRgbaPack16Source,
+  wgslRgbaPackSource,
+  wgslVideoNorm2dSource,
+} from "../../../../webgpu-shaders.js";
+import { createFatalGpuRenderError } from "../../../../wgsl-params.js";
 import {
+  isOpaqueVideoSource,
+  surfTarget,
+  type BackendFragmentProgram,
+  type BackendPoly3dProgram,
+  type BackendTexture,
+  type BackendTextureFormat,
+  type BackendTextureView,
+  type BlitBlendMode,
+  type CompositorBackend,
+  type CreatePersistentTextureInput,
+  type DrawPoly3dInput,
+  type FragmentProgramSpec,
+  type FragmentSamplerBindingSpec,
+  type MutableCompositorRenderStats,
+  type PackedReadbackParams,
+  type Poly3dProgramSpec,
+  type PresentSurfaceOptions,
+  type RunFragmentPassInput,
+} from "../../backend-contract.js";
+import {
+  classifyGpuProfile,
+  computeGpuCacheBudgetBytes,
+  detectDeviceMemoryGiB,
+  detectForceOffscreenReadbackFlag,
+  detectWorkerPlatform,
+} from "../../backend-policy.js";
+import { computeRootOutputDimensions } from "../../frame-overrides.js";
+import {
+  createTextureLedgerController,
   estimateTextureBytes,
-  type GpuLedgerController,
-  type GpuTextureFormat,
   type TextureLedgerHandle,
 } from "../../gpu-ledger.js";
+import {
+  createCompositorRenderStats,
+  extractMediaSourceDimensions,
+  packBlitQuadUniforms,
+  packExternalMaterializeUniforms,
+  packInternalPackUniforms,
+  resetCompositorRenderStats,
+  unpremultiplyRgbaBytesInPlace,
+} from "../../quad-geometry.js";
+import { createSurfacePool } from "../../surface-pool.js";
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
   createDeviceLostError,
   type CompositorHostDeps,
-  type DecodedImage16,
+  type CompositorRenderStats,
+  type CompositorSurface,
   type GpuInfo,
+  type OffscreenSurfaceFormat,
   type PlanarYuvFrame,
+  type RenderTarget,
   type VideoSourceLike,
 } from "../../types.js";
-import { createWebGl2OpticalFlowDriver } from "./optical-flow.js";
-import { createWebGl2ReadbackController } from "./readback.js";
-import {
-  asWebGl2Tex,
-  type WebGl2CustomShaderHandle,
-  type WebGl2FormatSpec,
-  type WebGl2ProgramHandle,
-  type WebGl2ProgramTexBinding,
-  type WebGl2ProgramUboBinding,
-  type WebGl2TextureHandle,
-} from "./types.js";
-import {
-  ensureNagaTranslatorReady,
-  formatNagaWgslError,
-  translateWgslToGlsl300,
-} from "./wgsl-to-glsl.js";
+import { ensureNagaTranslatorReady, translateWgslToGlsl300, type TranslatedGlslProgram } from "./wgsl-to-glsl.js";
 
 /**
- * Layer 4 isolated native WebGL 2 thin `GpuDriver` implementation.
+ * Completely isolated, zero-framework thin native WebGL 2 implementation of `CompositorBackend`,
+ * powered directly by `WebGL2RenderingContext` + `naga-wasm`.
  *
- * Uses raw `WebGL2RenderingContext` + `naga-wasm` (lazy-loaded external chunk, zero `@luma.gl/core`,
- * zero `webgpu-types.ts`, zero GPU vendor/model/driver routing conditionals).
+ * Architectural invariants:
+ * - ZERO WebGPU imports, ZERO `navigator.gpu` access, ZERO Dawn / D3D12 initialization.
+ * - ZERO third-party WebGL wrapper dependencies (`@luma.gl` completely removed).
+ * - ZERO business passes (all passes, uniform packing, and WGSL live in upper modules).
+ * - ZERO duplicated platform / GPU-classification / budget / surface-pool / quad-geometry rules.
  *
- * Coordinate invariant: every Naga-translated vertex shader uses `adjustCoordinateSpace: true`,
- * keeping all offscreen FBOs strictly top-down (`row 0 = top`, matching WebGPU). Final screen
- * presentation renders into an internal top-down `screenBackbuffer` FBO and performs one Y-flipped
- * `gl.blitFramebuffer` to the WebGL default framebuffer on `flush()`.
+ * Coordinate convention:
+ * - `naga-wasm` emits `gl_Position.yz = vec2(-gl_Position.y, gl_Position.z * 2.0 - gl_Position.w)`
+ *   on every translated vertex shader (`adjustCoordinateSpace: true`).
+ * - Every offscreen FBO and texture lives natively in top-down WebGPU orientation
+ *   (`row 0 = top`, `v = 0 = top`, `texelFetch y = 0 = top`, `readPixels row 0 = top`).
+ * - Only on final screen presentation does a single hardware Y-flipped `gl.blitFramebuffer` copy
+ *   the top-down `screenBackbuffer` FBO into the default bottom-up WebGL 2 backbuffer.
  */
 
-export type CreateWebGl2DriverInput = {
-  readonly canvas: OffscreenCanvas;
-  readonly onDeviceLost: ((reason: string) => void) | null;
-  readonly host: CompositorHostDeps;
-  readonly ledger: GpuLedgerController;
-  readonly backendReason: string;
+export type CreateWebGl2BackendOptions = {
+  readonly wasmUrl?: string | URL;
+  readonly backendReason?: string;
 };
 
-const PREMUL_VS_GLSL = `#version 300 es
-precision highp float;
-void main() {
-  vec2 c = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-  gl_Position = vec4(c * 2.0 - 1.0, 0.0, 1.0);
-}`;
+type GlFormatSpec = {
+  readonly internalFormat: number;
+  readonly format: number;
+  readonly type: number;
+  readonly filterable: boolean;
+  readonly unpackAlignment: 1 | 2 | 4;
+};
 
-const PREMUL_FS_GLSL = `#version 300 es
-precision highp float;
-uniform sampler2D u_src;
-layout(location = 0) out vec4 o_color;
-void main() {
-  vec4 c = texelFetch(u_src, ivec2(gl_FragCoord.xy), 0);
-  o_color = vec4(c.rgb * c.a, c.a);
-}`;
+type WebGl2BackendTexture = BackendTexture & {
+  readonly raw: WebGLTexture;
+  readonly glTarget: number;
+  readonly dimension: "2d" | "3d";
+  readonly filterable: boolean;
+  fb: WebGLFramebuffer | null;
+  destroyed: boolean;
+};
 
-function getVideoFrameDims(source: VideoSourceLike): { readonly w: number; readonly h: number } {
-  const s = source as {
-    readonly visibleRect?: { readonly width: number; readonly height: number };
-    readonly codedWidth?: number;
-    readonly codedHeight?: number;
-    readonly displayWidth?: number;
-    readonly displayHeight?: number;
-    readonly width?: number;
-    readonly height?: number;
-  };
-  return {
-    w: s.visibleRect?.width || s.codedWidth || s.displayWidth || s.width || 0,
-    h: s.visibleRect?.height || s.codedHeight || s.displayHeight || s.height || 0,
-  };
+type WebGl2TextureView = BackendTextureView & {
+  readonly tex: WebGl2BackendTexture;
+};
+
+type CompiledUniformBinding = {
+  readonly name: string;
+  readonly group: 0 | 1;
+  readonly minByteSize: number;
+};
+
+type CompiledTextureBinding = {
+  readonly name: string;
+  readonly binding: number;
+  readonly samplerBinding: number | null;
+  readonly textureUnit: number;
+};
+
+type CompiledGlPipeline = {
+  readonly program: WebGLProgram;
+  readonly blendMode: BlitBlendMode;
+  readonly translated: TranslatedGlslProgram;
+  readonly uniformBindings: readonly CompiledUniformBinding[];
+  readonly textureBindings: readonly CompiledTextureBinding[];
+  readonly group0MinBytes: number;
+  readonly group1MinBytes: number;
+};
+
+type WebGl2FragmentProgram = BackendFragmentProgram & {
+  readonly spec: FragmentProgramSpec;
+  readonly compiled: CompiledGlPipeline;
+  readonly samplersByBinding: ReadonlyMap<number, FragmentSamplerBindingSpec["spec"]>;
+};
+
+type WebGl2Poly3dProgram = BackendPoly3dProgram & {
+  readonly spec: Poly3dProgramSpec;
+  readonly compiled: CompiledGlPipeline;
+  vao: WebGLVertexArrayObject | null;
+  vaoVbo: WebGLBuffer | null;
+};
+
+type ReadbackSlot = {
+  pbo: WebGLBuffer | null;
+  sync: WebGLSync | null;
+  byteLength: number;
+  width: number;
+  height: number;
+  bitDepth: 8 | 16;
+  pending: boolean;
+  ledger: TextureLedgerHandle | null;
+};
+
+type CanvasInputEntry = {
+  ownerNodeId: string;
+  readonly canvas: OffscreenCanvas;
+  readonly ctx: OffscreenCanvasRenderingContext2D;
+  imageData: ImageData | null;
+  width: number;
+  height: number;
+};
+
+function unwrapTex(tex: BackendTexture): WebGl2BackendTexture {
+  return tex as WebGl2BackendTexture;
 }
 
-export async function createWebGl2Driver(input: CreateWebGl2DriverInput): Promise<GpuDriver> {
-  const { canvas, onDeviceLost, host, ledger, backendReason } = input;
-  const { textureLedger } = ledger;
+function unwrapView(view: BackendTextureView): WebGl2TextureView {
+  return view as WebGl2TextureView;
+}
 
-  await ensureNagaTranslatorReady();
+function padToBytes(src: Uint8Array, minBytes: number, scratch: Uint8Array): Uint8Array {
+  const paddedLen = Math.max(16, minBytes, Math.ceil(src.byteLength / 16) * 16);
+  if (paddedLen === src.byteLength) return src;
+  const out = scratch.byteLength >= paddedLen ? scratch.subarray(0, paddedLen) : new Uint8Array(paddedLen);
+  out.fill(0);
+  out.set(src, 0);
+  return out;
+}
 
-  const forceOffscreen = Boolean(
-    (globalThis as unknown as { readonly __hypitForceWebGpuOffscreenReadback?: boolean }).__hypitForceWebGpuOffscreenReadback === true,
-  );
-  const glCanvas = forceOffscreen ? new OffscreenCanvas(1, 1) : canvas;
-  const gl = glCanvas.getContext("webgl2", {
+function glWrapMode(gl: WebGL2RenderingContext, mode: string | undefined): number {
+  if (mode === "repeat") return gl.REPEAT;
+  if (mode === "mirror-repeat") return gl.MIRRORED_REPEAT;
+  return gl.CLAMP_TO_EDGE;
+}
+
+function mapGlFormat(gl: WebGL2RenderingContext, fmt: BackendTextureFormat): GlFormatSpec {
+  switch (fmt) {
+    case "rgba16float":
+      return { internalFormat: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT, filterable: true, unpackAlignment: 2 };
+    case "r32float":
+      return { internalFormat: gl.R32F, format: gl.RED, type: gl.FLOAT, filterable: false, unpackAlignment: 4 };
+    case "rg32float":
+      return { internalFormat: gl.RG32F, format: gl.RG, type: gl.FLOAT, filterable: false, unpackAlignment: 4 };
+    case "rgba32float":
+      return { internalFormat: gl.RGBA32F, format: gl.RGBA, type: gl.FLOAT, filterable: false, unpackAlignment: 4 };
+    case "r8uint":
+      return { internalFormat: gl.R8UI, format: gl.RED_INTEGER, type: gl.UNSIGNED_BYTE, filterable: false, unpackAlignment: 1 };
+    case "rg8uint":
+      return { internalFormat: gl.RG8UI, format: gl.RG_INTEGER, type: gl.UNSIGNED_BYTE, filterable: false, unpackAlignment: 1 };
+    case "r16uint":
+      return { internalFormat: gl.R16UI, format: gl.RED_INTEGER, type: gl.UNSIGNED_SHORT, filterable: false, unpackAlignment: 2 };
+    case "rg16uint":
+      return { internalFormat: gl.RG16UI, format: gl.RG_INTEGER, type: gl.UNSIGNED_SHORT, filterable: false, unpackAlignment: 2 };
+    case "rgba16uint":
+      return { internalFormat: gl.RGBA16UI, format: gl.RGBA_INTEGER, type: gl.UNSIGNED_SHORT, filterable: false, unpackAlignment: 2 };
+    case "rgba8unorm":
+    default:
+      return { internalFormat: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE, filterable: true, unpackAlignment: 4 };
+  }
+}
+
+function vertexAttributeComponentCount(format: Poly3dProgramSpec["attributes"][number]["format"]): number {
+  const f: string = format;
+  if (f === "float32") return 1;
+  if (f === "float32x2") return 2;
+  if (f === "float32x3") return 3;
+  return 4;
+}
+
+export async function createWebGl2Backend(
+  canvas: OffscreenCanvas,
+  onDeviceLost: ((reason: string) => void) | null,
+  host: CompositorHostDeps,
+  options?: CreateWebGl2BackendOptions,
+): Promise<CompositorBackend> {
+  await ensureNagaTranslatorReady(options?.wasmUrl);
+
+  const rawGl = canvas.getContext("webgl2", {
     alpha: true,
     premultipliedAlpha: true,
     preserveDrawingBuffer: false,
@@ -129,1264 +240,688 @@ export async function createWebGl2Driver(input: CreateWebGl2DriverInput): Promis
     depth: false,
     stencil: false,
     powerPreference: "high-performance",
-  }) as WebGL2RenderingContext | null;
-  if (!gl) {
-    throw new Error("WebGL 2 is unavailable in this browser context.");
+    failIfMajorPerformanceCaveat: false,
+  });
+  if (!rawGl) {
+    throw new Error("Failed to acquire a WebGL 2 context on OffscreenCanvas.");
   }
+  const gl: WebGL2RenderingContext = rawGl;
 
-  // Probe extensions and runtime capabilities honestly
-  const extColorBufFloat = gl.getExtension("EXT_color_buffer_float");
-  const extColorBufHalfFloat = gl.getExtension("EXT_color_buffer_half_float");
-  const extFloatBlend = gl.getExtension("EXT_float_blend");
+  // Enable float16 / float32 color buffer and anisotropic extensions up front
+  const extFloatBuf = gl.getExtension("EXT_color_buffer_float");
+  const extHalfFloatBuf = gl.getExtension("EXT_color_buffer_half_float");
   gl.getExtension("OES_texture_float_linear");
-  const extAniso = (
-    gl.getExtension("EXT_texture_filter_anisotropic")
-    || gl.getExtension("WEBKIT_EXT_texture_filter_anisotropic")
-    || gl.getExtension("MOZ_EXT_texture_filter_anisotropic")
-  ) as { readonly TEXTURE_MAX_ANISOTROPY_EXT: number; readonly MAX_TEXTURE_MAX_ANISOTROPY_EXT: number } | null;
-  const maxAnisotropy = extAniso
+  const extAniso = gl.getExtension("EXT_texture_filter_anisotropic");
+  const maxAniso = extAniso
     ? Math.min(8, Number(gl.getParameter(extAniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)) || 1)
     : 1;
 
-  const debugInfo = gl.getExtension("WEBGL_debug_renderer_info") as {
-    readonly UNMASKED_VENDOR_WEBGL: number;
-    readonly UNMASKED_RENDERER_WEBGL: number;
-  } | null;
-  const vendor = String(
-    (debugInfo ? gl.getParameter(debugInfo.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR)) || "",
-  ).trim();
-  const renderer = String(
-    (debugInfo ? gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || "WebGL 2",
-  ).trim();
-  const desc = `${vendor} ${renderer}`.trim();
-  const isFallback = isSoftwareGpuText(desc);
+  const debugExt = gl.getExtension("WEBGL_debug_renderer_info");
+  const rawVendor = debugExt ? String(gl.getParameter(debugExt.UNMASKED_VENDOR_WEBGL) || "") : "";
+  const rawRenderer = debugExt ? String(gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL) || "") : "";
+  const vendor = rawVendor || String(gl.getParameter(gl.VENDOR) || "");
+  const renderer = rawRenderer || String(gl.getParameter(gl.RENDERER) || "WebGL 2");
   const platform = detectWorkerPlatform();
-  const deviceMemoryGiB = typeof navigator !== "undefined"
-    ? (navigator as { readonly deviceMemory?: number }).deviceMemory
-    : undefined;
-  const constrainedGpu = isConstrainedGpuDevice({
+  const profile = classifyGpuProfile({
     platform,
-    rendererText: desc,
-    isFallback,
-    ...(deviceMemoryGiB === undefined ? {} : { deviceMemoryGiB }),
-  });
-
-  const hasFloatRenderTarget = Boolean(extColorBufFloat || extColorBufHalfFloat);
-  const capabilities: BackendCapabilities = Object.freeze({
-    compute: false,
-    floatRenderTarget: hasFloatRenderTarget,
-    floatBlend: hasFloatRenderTarget && (Boolean(extFloatBlend) || Boolean(extColorBufFloat) || Boolean(extColorBufHalfFloat)),
-    integerTexture: true,
-    readback16Bit: true,
-    zeroCopyExternalVideo: false,
-  });
-
-  const brokenCanvasSwapchain = forceOffscreen;
-  const info: GpuInfo = {
-    backend: "webgl2",
-    backendReason,
     vendor,
-    architecture: "",
+    architecture: "webgl2",
     renderer,
-    hardwareAccelerated: !isFallback,
-    isFallbackAdapter: isFallback,
-    constrainedGpu,
-    brokenCanvasSwapchain,
-    brokenCopyExternalImage: false,
-    capabilities,
-  };
+    deviceMemoryGiB: detectDeviceMemoryGiB(),
+    forceOffscreen: detectForceOffscreenReadbackFlag(),
+  });
+  const { isFallbackAdapter, hardwareAccelerated, constrainedGpu, requiresCpuReadbackPresentation } = profile;
+
+  const hasFloat16Render = Boolean(extFloatBuf || extHalfFloatBuf);
+  const maxTexSize = Math.min(8192, Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 4096);
+  const maxCubeSize = Math.min(256, Number(gl.getParameter(gl.MAX_3D_TEXTURE_SIZE)) || 64);
+
+  // Baseline static GL state
+  gl.disable(gl.DEPTH_TEST);
+  gl.disable(gl.STENCIL_TEST);
+  gl.disable(gl.CULL_FACE);
+  gl.disable(gl.SCISSOR_TEST);
+  gl.colorMask(true, true, true, true);
 
   let disposed = false;
   let contextLost = false;
   let pendingGpuError: string | null = null;
-
-  const onContextLost = (ev: Event): void => {
-    try { ev.preventDefault(); } catch {}
+  const onContextLost = (event: Event): void => {
+    try { event.preventDefault(); } catch {}
     contextLost = true;
     if (!disposed && typeof onDeviceLost === "function") {
       onDeviceLost("webglcontextlost");
     }
   };
-  if (typeof glCanvas.addEventListener === "function") {
-    glCanvas.addEventListener("webglcontextlost", onContextLost);
-  }
+  canvas.addEventListener("webglcontextlost", onContextLost);
+
+  const stats: MutableCompositorRenderStats = createCompositorRenderStats();
 
   function isAlive(): boolean {
-    return !disposed && !contextLost && !gl!.isContextLost();
+    return !disposed && !contextLost && !gl.isContextLost();
   }
-  function assertAlive(stage: string): void {
+  function assertAlive(stage?: string): void {
     if (!isAlive()) throw createDeviceLostError(stage);
   }
-  function reportError(message: string): void {
+  function reportGpuError(message: string): void {
     if (pendingGpuError === null) pendingGpuError = message;
   }
-  function consumeError(stage: string): void {
+  function consumeGpuError(stage = "webgl2"): void {
     if (pendingGpuError !== null) {
       const message = pendingGpuError;
       pendingGpuError = null;
       throw createFatalGpuRenderError(`WebGL 2 error (${stage}): ${message}`);
     }
   }
-  async function runValidatedWork(label: string, fn: () => void): Promise<void> {
+  async function runValidatedGpuWork<T>(label: string, fn: () => T): Promise<T> {
     assertAlive(label);
-    while (gl!.getError() !== gl!.NO_ERROR) {}
-    fn();
-    const err = gl!.getError();
-    if (err !== gl!.NO_ERROR) {
-      throw createFatalGpuRenderError(`WebGL 2 validation error (${label}): GL error 0x${err.toString(16)}`);
-    }
-    consumeError(label);
+    const result = fn();
+    consumeGpuError(label);
+    return result;
   }
 
-  const glMaxTexSize = Math.max(2048, Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 4096);
-  const maxTexSize = Math.min(8192, glMaxTexSize);
-  const maxCubeSize = Math.min(256, Number(gl.getParameter(gl.MAX_3D_TEXTURE_SIZE)) || 64);
+  const ledgerCtrl = createTextureLedgerController({
+    getBudgetBytes: () => {
+      const st = host.getState();
+      return computeGpuCacheBudgetBytes({
+        width: st.canvas.width,
+        height: st.canvas.height,
+        linear: st.document.compositor.workingSpace?.colorSpace === "linear-srgb",
+        constrainedGpu,
+      });
+    },
+  });
+  const { textureLedger } = ledgerCtrl;
 
-  // Baseline GL state
-  gl.disable(gl.DEPTH_TEST);
-  gl.disable(gl.STENCIL_TEST);
-  gl.disable(gl.CULL_FACE);
-  gl.disable(gl.SCISSOR_TEST);
-  gl.disable(gl.DITHER);
-  gl.colorMask(true, true, true, true);
+  // Empty VAO for attribute-less fullscreen & quad draws
+  const emptyVao = gl.createVertexArray();
+  if (!emptyVao) throw new Error("Failed to allocate WebGL 2 empty VAO.");
 
-  // Format mapping
-  function mapTextureFormat(format: GpuTextureFormat): WebGl2FormatSpec {
-    switch (format) {
-      case "rgba8unorm":
-      case "bgra8unorm":
-        return { internalFormat: gl!.RGBA8, glFormat: gl!.RGBA, glType: gl!.UNSIGNED_BYTE, isInteger: false, bpp: 4 };
-      case "rgba16float":
-        return { internalFormat: gl!.RGBA16F, glFormat: gl!.RGBA, glType: gl!.HALF_FLOAT, isInteger: false, bpp: 8 };
-      case "r16float":
-        return { internalFormat: gl!.R16F, glFormat: gl!.RED, glType: gl!.HALF_FLOAT, isInteger: false, bpp: 2 };
-      case "r32float":
-        return { internalFormat: gl!.R32F, glFormat: gl!.RED, glType: gl!.FLOAT, isInteger: false, bpp: 4 };
-      case "rg32float":
-        return { internalFormat: gl!.RG32F, glFormat: gl!.RG, glType: gl!.FLOAT, isInteger: false, bpp: 8 };
-      case "rgba32float":
-        return { internalFormat: gl!.RGBA32F, glFormat: gl!.RGBA, glType: gl!.FLOAT, isInteger: false, bpp: 16 };
-      case "r8unorm":
-        return { internalFormat: gl!.R8, glFormat: gl!.RED, glType: gl!.UNSIGNED_BYTE, isInteger: false, bpp: 1 };
-      case "rg8unorm":
-        return { internalFormat: gl!.RG8, glFormat: gl!.RG, glType: gl!.UNSIGNED_BYTE, isInteger: false, bpp: 2 };
-      case "r8uint":
-        return { internalFormat: gl!.R8UI, glFormat: gl!.RED_INTEGER, glType: gl!.UNSIGNED_BYTE, isInteger: true, bpp: 1 };
-      case "rg8uint":
-        return { internalFormat: gl!.RG8UI, glFormat: gl!.RG_INTEGER, glType: gl!.UNSIGNED_BYTE, isInteger: true, bpp: 2 };
-      case "r16uint":
-        return { internalFormat: gl!.R16UI, glFormat: gl!.RED_INTEGER, glType: gl!.UNSIGNED_SHORT, isInteger: true, bpp: 2 };
-      case "rg16uint":
-        return { internalFormat: gl!.RG16UI, glFormat: gl!.RG_INTEGER, glType: gl!.UNSIGNED_SHORT, isInteger: true, bpp: 4 };
-      case "rgba16uint":
-        return { internalFormat: gl!.RGBA16UI, glFormat: gl!.RGBA_INTEGER, glType: gl!.UNSIGNED_SHORT, isInteger: true, bpp: 8 };
-      default:
-        return { internalFormat: gl!.RGBA8, glFormat: gl!.RGBA, glType: gl!.UNSIGNED_BYTE, isInteger: false, bpp: 4 };
-    }
-  }
-
-  // Samplers
-  function mapWrap(mode: string): number {
-    if (mode === "repeat") return gl!.REPEAT;
-    if (mode === "mirror-repeat") return gl!.MIRRORED_REPEAT;
-    return gl!.CLAMP_TO_EDGE;
-  }
-  function makeSampler(minFilter: number, magFilter: number, wrapS: number, wrapT: number, aniso = 1): WebGLSampler {
-    const s = gl!.createSampler()!;
-    gl!.samplerParameteri(s, gl!.TEXTURE_MIN_FILTER, minFilter);
-    gl!.samplerParameteri(s, gl!.TEXTURE_MAG_FILTER, magFilter);
-    gl!.samplerParameteri(s, gl!.TEXTURE_WRAP_S, wrapS);
-    gl!.samplerParameteri(s, gl!.TEXTURE_WRAP_T, wrapT);
-    gl!.samplerParameteri(s, gl!.TEXTURE_WRAP_R, gl!.CLAMP_TO_EDGE);
-    if (extAniso && aniso > 1) {
-      gl!.samplerParameterf(s, extAniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(maxAnisotropy, aniso));
-    }
-    return s;
-  }
-
-  const linearSampler = makeSampler(gl.LINEAR, gl.LINEAR, gl.CLAMP_TO_EDGE, gl.CLAMP_TO_EDGE);
-  const mipSampler = makeSampler(gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR, gl.CLAMP_TO_EDGE, gl.CLAMP_TO_EDGE, maxAnisotropy);
-  const nearestSampler = makeSampler(gl.NEAREST, gl.NEAREST, gl.CLAMP_TO_EDGE, gl.CLAMP_TO_EDGE);
-  const customSamplerCache = new Map<string, WebGLSampler>();
-
-  function getSampler(spec: PictureSamplerSpec): WebGLSampler {
-    const rawU = spec.addressModeU ?? spec.addressMode ?? "clamp-to-edge";
-    const rawV = spec.addressModeV ?? spec.addressMode ?? "clamp-to-edge";
-    const addressModeU = rawU === "transparent-border" ? "clamp-to-edge" : rawU;
-    const addressModeV = rawV === "transparent-border" ? "clamp-to-edge" : rawV;
-    const filter = spec.filter ?? "linear";
-    if (addressModeU === "clamp-to-edge" && addressModeV === "clamp-to-edge") {
-      if (filter === "linear") return linearSampler;
-      if (filter === "mipmap-linear") return mipSampler;
-      if (filter === "nearest") return nearestSampler;
+  // Cached WebGLSampler objects keyed by address modes + filter
+  const glSamplerCache = new Map<string, WebGLSampler>();
+  function getGlSampler(spec: PictureSamplerSpec | "linear" | "nearest" | "mip"): WebGLSampler {
+    let addressModeU = "clamp-to-edge";
+    let addressModeV = "clamp-to-edge";
+    let filter: "linear" | "nearest" | "mipmap-linear" = "linear";
+    if (spec === "nearest") {
+      filter = "nearest";
+    } else if (spec === "mip") {
+      filter = "mipmap-linear";
+    } else if (spec !== "linear") {
+      const rawU = spec.addressModeU ?? spec.addressMode ?? "clamp-to-edge";
+      const rawV = spec.addressModeV ?? spec.addressMode ?? "clamp-to-edge";
+      addressModeU = rawU === "transparent-border" ? "clamp-to-edge" : rawU;
+      addressModeV = rawV === "transparent-border" ? "clamp-to-edge" : rawV;
+      filter = spec.filter ?? "linear";
     }
     const key = `${addressModeU}|${addressModeV}|${filter}`;
-    let sampler = customSamplerCache.get(key);
+    let sampler = glSamplerCache.get(key);
     if (!sampler) {
-      const ws = mapWrap(addressModeU);
-      const wt = mapWrap(addressModeV);
-      sampler = filter === "nearest"
-        ? makeSampler(gl!.NEAREST, gl!.NEAREST, ws, wt)
-        : filter === "mipmap-linear"
-          ? makeSampler(gl!.LINEAR_MIPMAP_LINEAR, gl!.LINEAR, ws, wt, maxAnisotropy)
-          : makeSampler(gl!.LINEAR, gl!.LINEAR, ws, wt);
-      customSamplerCache.set(key, sampler);
+      sampler = gl.createSampler()!;
+      gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_S, glWrapMode(gl, addressModeU));
+      gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_T, glWrapMode(gl, addressModeV));
+      gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+      if (filter === "nearest") {
+        gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      } else if (filter === "mipmap-linear") {
+        gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        if (extAniso && maxAniso > 1) {
+          gl.samplerParameterf(sampler, extAniso.TEXTURE_MAX_ANISOTROPY_EXT, maxAniso);
+        }
+      } else {
+        gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      }
+      glSamplerCache.set(key, sampler);
     }
     return sampler;
   }
 
-  // Texture unit tracking to prevent accidental FBO feedback loops
-  const MAX_TRACKED_UNITS = 16;
-  const boundTexByUnit: (WebGLTexture | null)[] = new Array<WebGLTexture | null>(MAX_TRACKED_UNITS).fill(null);
-  const boundTargetByUnit: number[] = new Array<number>(MAX_TRACKED_UNITS).fill(gl.TEXTURE_2D);
-
-  function bindTextureUnit(unit: number, target: number, rawTex: WebGLTexture, sampler: WebGLSampler): void {
-    gl!.activeTexture(gl!.TEXTURE0 + unit);
-    if (unit < MAX_TRACKED_UNITS && boundTargetByUnit[unit] !== target && boundTexByUnit[unit] !== null) {
-      gl!.bindTexture(boundTargetByUnit[unit]!, null);
+  function applyBlendMode(mode: BlitBlendMode): void {
+    if (mode === "none") {
+      gl.disable(gl.BLEND);
+      return;
     }
-    gl!.bindTexture(target, rawTex);
-    gl!.bindSampler(unit, sampler);
-    if (unit < MAX_TRACKED_UNITS) {
-      boundTexByUnit[unit] = rawTex;
-      boundTargetByUnit[unit] = target;
-    }
-  }
-
-  function unbindTextureFromAllUnits(rawTex: WebGLTexture): void {
-    for (let u = 0; u < MAX_TRACKED_UNITS; u++) {
-      if (boundTexByUnit[u] === rawTex) {
-        gl!.activeTexture(gl!.TEXTURE0 + u);
-        gl!.bindTexture(boundTargetByUnit[u]!, null);
-        boundTexByUnit[u] = null;
-      }
-    }
-  }
-
-  // VAOs, VBO, UBOs
-  const emptyVao = gl.createVertexArray()!;
-  const poly3dVao = gl.createVertexArray()!;
-  const poly3dVbo = gl.createBuffer()!;
-  let poly3dVboBytes = 0;
-  const poly3dVboLedger: TextureLedgerHandle = textureLedger.register({
-    bytes: 0,
-    pinned: true,
-    evict: () => {},
-  });
-  gl.bindVertexArray(poly3dVao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, poly3dVbo);
-  gl.enableVertexAttribArray(0);
-  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
-  gl.enableVertexAttribArray(1);
-  gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
-  gl.bindVertexArray(emptyVao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, null);
-
-  const uboSlotBuffers: WebGLBuffer[] = [];
-  const uboSlotSizes: number[] = [];
-  let uboPadScratch = new Uint8Array(256);
-
-  function uploadUboSlot(slot: number, data: Uint8Array | Float32Array, minByteSize: number): void {
-    while (uboSlotBuffers.length <= slot) {
-      uboSlotBuffers.push(gl!.createBuffer()!);
-      uboSlotSizes.push(0);
-    }
-    const raw = data instanceof Uint8Array
-      ? data
-      : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-    const needed = Math.max(16, Math.ceil(Math.max(raw.byteLength, minByteSize) / 16) * 16);
-    let upload: Uint8Array;
-    if (raw.byteLength >= needed) {
-      upload = raw;
+    gl.enable(gl.BLEND);
+    if (mode === "add") {
+      gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+      gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE);
+    } else if (mode === "max") {
+      gl.blendEquationSeparate(gl.MAX, gl.MAX);
+      gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE);
     } else {
-      if (uboPadScratch.byteLength < needed) {
-        uboPadScratch = new Uint8Array(needed);
-      }
-      uboPadScratch.fill(0, raw.byteLength, needed);
-      uboPadScratch.set(raw, 0);
-      upload = uboPadScratch.subarray(0, needed);
+      gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+      gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     }
-    const buf = uboSlotBuffers[slot]!;
-    gl!.bindBuffer(gl!.UNIFORM_BUFFER, buf);
-    gl!.bufferData(gl!.UNIFORM_BUFFER, upload, gl!.STREAM_DRAW);
-    gl!.bindBufferBase(gl!.UNIFORM_BUFFER, slot, buf);
-    uboSlotSizes[slot] = upload.byteLength;
   }
 
-  // Texture & FBO management
-  const noopEvict = (): void => {};
-  let activeDrawFbo: WebGLFramebuffer | null = null;
+  function makeTrackedTexture(input: {
+    readonly width: number;
+    readonly height: number;
+    readonly format: BackendTextureFormat;
+    readonly mipLevelCount?: number;
+    readonly dimension?: "2d" | "3d";
+    readonly depthOrArrayLayers?: number;
+    readonly renderable?: boolean;
+    readonly pinned?: boolean;
+    readonly evict?: () => void;
+    readonly data?: Uint8Array | Uint16Array | Float32Array | null;
+  }): WebGl2BackendTexture {
+    const dimension = input.dimension ?? "2d";
+    const w = Math.max(1, Math.min(maxTexSize, input.width | 0));
+    const h = Math.max(1, Math.min(maxTexSize, input.height | 0));
+    const depth = Math.max(1, (input.depthOrArrayLayers ?? 1) | 0);
+    const mipLevelCount = dimension === "3d" ? 1 : Math.max(1, (input.mipLevelCount ?? 1) | 0);
+    const effectiveFmt: BackendTextureFormat =
+      input.format === FLOAT16_FORMAT && input.renderable && !hasFloat16Render
+        ? OFFSCREEN_FORMAT
+        : input.format;
+    const spec = mapGlFormat(gl, effectiveFmt);
+    const glTarget = dimension === "3d" ? gl.TEXTURE_3D : gl.TEXTURE_2D;
 
-  function getTextureFbo(tex: WebGl2TextureHandle): WebGLFramebuffer {
-    if (tex.fbo !== null) return tex.fbo;
-    const fbo = gl!.createFramebuffer();
-    if (!fbo) throw new Error("Failed to create WebGL 2 framebuffer.");
-    gl!.bindFramebuffer(gl!.FRAMEBUFFER, fbo);
-    gl!.framebufferTexture2D(gl!.FRAMEBUFFER, gl!.COLOR_ATTACHMENT0, gl!.TEXTURE_2D, tex.raw, 0);
-    gl!.bindFramebuffer(gl!.FRAMEBUFFER, activeDrawFbo);
-    tex.fbo = fbo;
-    return fbo;
-  }
+    const raw = gl.createTexture();
+    if (!raw) throw new Error("Failed to allocate WebGL 2 texture.");
 
-  function createTexture(descTex: CreateGpuTextureDesc): WebGl2TextureHandle {
-    const dimension = descTex.dimension ?? "2d";
-    const width = Math.max(1, Math.min(glMaxTexSize, descTex.width | 0));
-    const height = Math.max(1, Math.min(glMaxTexSize, descTex.height | 0));
-    const depthOrArrayLayers = Math.max(1, (descTex.depthOrArrayLayers ?? 1) | 0);
-    const mipLevelCount = dimension === "3d" ? 1 : Math.max(1, (descTex.mipLevelCount ?? 1) | 0);
-    const spec = mapTextureFormat(descTex.format);
-    const glTarget = dimension === "3d" ? gl!.TEXTURE_3D : gl!.TEXTURE_2D;
-    const filterable = !spec.isInteger && descTex.filterable !== false;
-
-    const raw = gl!.createTexture();
-    if (!raw) throw new Error("Failed to create WebGL 2 texture.");
-
-    gl!.activeTexture(gl!.TEXTURE0);
-    gl!.bindTexture(glTarget, raw);
-    boundTexByUnit[0] = raw;
-    boundTargetByUnit[0] = glTarget;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(glTarget, raw);
+    gl.texParameteri(glTarget, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(glTarget, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (dimension === "3d") {
+      gl.texParameteri(glTarget, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    }
+    gl.texParameteri(
+      glTarget,
+      gl.TEXTURE_MIN_FILTER,
+      !spec.filterable ? gl.NEAREST : (mipLevelCount > 1 ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR),
+    );
+    gl.texParameteri(glTarget, gl.TEXTURE_MAG_FILTER, !spec.filterable ? gl.NEAREST : gl.LINEAR);
+    if (spec.filterable && mipLevelCount > 1 && extAniso && maxAniso > 1) {
+      gl.texParameterf(glTarget, extAniso.TEXTURE_MAX_ANISOTROPY_EXT, maxAniso);
+    }
+    gl.texParameteri(glTarget, gl.TEXTURE_BASE_LEVEL, 0);
+    gl.texParameteri(glTarget, gl.TEXTURE_MAX_LEVEL, Math.max(0, mipLevelCount - 1));
 
     if (dimension === "3d") {
-      gl!.texStorage3D(gl!.TEXTURE_3D, 1, spec.internalFormat, width, height, depthOrArrayLayers);
-      gl!.texParameteri(gl!.TEXTURE_3D, gl!.TEXTURE_WRAP_R, gl!.CLAMP_TO_EDGE);
+      gl.texStorage3D(gl.TEXTURE_3D, 1, spec.internalFormat, w, h, depth);
+      if (input.data) {
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, spec.unpackAlignment);
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+        gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, 0);
+        try {
+          gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, w, h, depth, spec.format, spec.type, input.data);
+        } finally {
+          gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+        }
+      }
     } else {
-      gl!.texStorage2D(gl!.TEXTURE_2D, mipLevelCount, spec.internalFormat, width, height);
+      gl.texStorage2D(gl.TEXTURE_2D, mipLevelCount, spec.internalFormat, w, h);
+      if (input.data) {
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, spec.unpackAlignment);
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+        try {
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, spec.format, spec.type, input.data);
+        } finally {
+          gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+        }
+      }
     }
-    gl!.texParameteri(glTarget, gl!.TEXTURE_BASE_LEVEL, 0);
-    gl!.texParameteri(glTarget, gl!.TEXTURE_MAX_LEVEL, mipLevelCount - 1);
-    gl!.texParameteri(glTarget, gl!.TEXTURE_WRAP_S, gl!.CLAMP_TO_EDGE);
-    gl!.texParameteri(glTarget, gl!.TEXTURE_WRAP_T, gl!.CLAMP_TO_EDGE);
-    if (filterable) {
-      gl!.texParameteri(glTarget, gl!.TEXTURE_MIN_FILTER, mipLevelCount > 1 ? gl!.LINEAR_MIPMAP_LINEAR : gl!.LINEAR);
-      gl!.texParameteri(glTarget, gl!.TEXTURE_MAG_FILTER, gl!.LINEAR);
-    } else {
-      gl!.texParameteri(glTarget, gl!.TEXTURE_MIN_FILTER, gl!.NEAREST);
-      gl!.texParameteri(glTarget, gl!.TEXTURE_MAG_FILTER, gl!.NEAREST);
-    }
+    gl.bindTexture(glTarget, null);
 
-    const bytes = estimateTextureBytes(width, height, descTex.format, mipLevelCount, depthOrArrayLayers);
-    const ledgerHandle = textureLedger.register({
-      bytes,
-      ...(descTex.pinned !== undefined ? { pinned: descTex.pinned } : {}),
-      evict: descTex.evict ?? noopEvict,
-    });
-
-    const handle: WebGl2TextureHandle = {
+    const bytes = estimateTextureBytes(w, h, effectiveFmt, mipLevelCount, depth);
+    let ledger!: TextureLedgerHandle;
+    const handle: WebGl2BackendTexture = {
       raw,
       glTarget,
-      spec,
-      filterable,
-      fbo: null,
-      destroyed: false,
-      width,
-      height,
-      depthOrArrayLayers,
       dimension,
-      format: descTex.format,
+      filterable: spec.filterable,
+      width: w,
+      height: h,
+      format: effectiveFmt,
       mipLevelCount,
-      storage: false,
       bytes,
-      ledger: ledgerHandle,
+      fb: null,
+      destroyed: false,
+      view: null as unknown as BackendTextureView,
+      renderView: null,
+      ledger: null as unknown as TextureLedgerHandle,
       destroy(): void {
         if (handle.destroyed) return;
         handle.destroyed = true;
-        ledgerHandle.remove();
-        if (!isAlive()) {
-          handle.fbo = null;
-          return;
+        pendingClears.delete(handle);
+        ledger.remove();
+        if (handle.fb) {
+          try { gl.deleteFramebuffer(handle.fb); } catch {}
+          handle.fb = null;
         }
-        unbindTextureFromAllUnits(raw);
-        if (handle.fbo !== null) {
-          if (activeDrawFbo === handle.fbo) {
-            gl!.bindFramebuffer(gl!.DRAW_FRAMEBUFFER, null);
-            activeDrawFbo = null;
-          }
-          try { gl!.deleteFramebuffer(handle.fbo); } catch {}
-          handle.fbo = null;
-        }
-        try { gl!.deleteTexture(raw); } catch {}
+        try { gl.deleteTexture(handle.raw); } catch {}
       },
     };
+    const view: WebGl2TextureView = { tex: handle };
+    (handle as { view: BackendTextureView }).view = view;
+    ledger = textureLedger.register({
+      bytes,
+      pinned: input.pinned === true,
+      evict: () => {
+        if (input.evict) input.evict();
+        else handle.destroy();
+      },
+    });
+    (handle as { ledger: TextureLedgerHandle }).ledger = ledger;
+    textureLedger.enforceBudget(ledger);
     return handle;
   }
 
-  // Raw GLSL program compiler
-  function linkRawProgram(label: string, vsSource: string, fsSource: string): WebGLProgram {
-    const vs = gl!.createShader(gl!.VERTEX_SHADER)!;
-    gl!.shaderSource(vs, vsSource);
-    gl!.compileShader(vs);
-    const fs = gl!.createShader(gl!.FRAGMENT_SHADER)!;
-    gl!.shaderSource(fs, fsSource);
-    gl!.compileShader(fs);
-    const prog = gl!.createProgram()!;
-    gl!.attachShader(prog, vs);
-    gl!.attachShader(prog, fs);
-    gl!.linkProgram(prog);
-    const ok = gl!.getProgramParameter(prog, gl!.LINK_STATUS);
-    if (!ok) {
-      const vsLog = gl!.getShaderParameter(vs, gl!.COMPILE_STATUS) ? "" : `VS: ${gl!.getShaderInfoLog(vs) || "compile failed"}`;
-      const fsLog = gl!.getShaderParameter(fs, gl!.COMPILE_STATUS) ? "" : `FS: ${gl!.getShaderInfoLog(fs) || "compile failed"}`;
-      const linkLog = gl!.getProgramInfoLog(prog) || "";
-      gl!.deleteShader(vs);
-      gl!.deleteShader(fs);
-      gl!.deleteProgram(prog);
-      const detail = [vsLog, fsLog, linkLog].filter(Boolean).join("\n");
-      throw createFatalGpuRenderError(`WebGL 2 shader '${label}' failed compilation/link:\n${detail}`);
-    }
-    gl!.deleteShader(vs);
-    gl!.deleteShader(fs);
-    return prog;
+  function createPersistentTexture(input: CreatePersistentTextureInput): BackendTexture {
+    return makeTrackedTexture({
+      width: input.width,
+      height: input.height,
+      format: input.format,
+      ...(input.mipLevelCount !== undefined ? { mipLevelCount: input.mipLevelCount } : {}),
+      ...(input.dimension !== undefined ? { dimension: input.dimension } : {}),
+      ...(input.depthOrArrayLayers !== undefined ? { depthOrArrayLayers: input.depthOrArrayLayers } : {}),
+      ...(input.renderable !== undefined ? { renderable: input.renderable } : {}),
+      ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
+      ...(input.evict !== undefined ? { evict: input.evict } : {}),
+    });
   }
 
-  // Internal ImageBitmap premul program
-  const premulProgram = linkRawProgram("premul", PREMUL_VS_GLSL, PREMUL_FS_GLSL);
-  gl.useProgram(premulProgram);
-  gl.uniform1i(gl.getUniformLocation(premulProgram, "u_src"), 0);
-  gl.useProgram(null);
+  function getFramebuffer(texHandle: WebGl2BackendTexture): WebGLFramebuffer {
+    if (!texHandle.fb) {
+      const fb = gl.createFramebuffer();
+      if (!fb) throw new Error("Failed to allocate WebGL 2 framebuffer.");
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texHandle.raw, 0);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      texHandle.fb = fb;
+    }
+    return texHandle.fb;
+  }
 
-  // WGSL -> GLSL program compiler with Naga reflection binding
-  function compileWgslProgram(
+  // Reusable native UBOs for group 0 and group 1
+  const uboGroup0 = gl.createBuffer();
+  const uboGroup1 = gl.createBuffer();
+  if (!uboGroup0 || !uboGroup1) throw new Error("Failed to allocate WebGL 2 uniform buffers.");
+  let uboGroup0Size = 256;
+  let uboGroup1Size = 256;
+  gl.bindBuffer(gl.UNIFORM_BUFFER, uboGroup0);
+  gl.bufferData(gl.UNIFORM_BUFFER, uboGroup0Size, gl.DYNAMIC_DRAW);
+  gl.bindBuffer(gl.UNIFORM_BUFFER, uboGroup1);
+  gl.bufferData(gl.UNIFORM_BUFFER, uboGroup1Size, gl.DYNAMIC_DRAW);
+  gl.bindBuffer(gl.UNIFORM_BUFFER, null);
+  const padScratch = new Uint8Array(1024);
+
+  function bindUbo(slot: 0 | 1, data: Float32Array | Uint8Array, minBytes: number): void {
+    const rawBytes = data instanceof Uint8Array
+      ? data
+      : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    const bytes = padToBytes(rawBytes, minBytes, padScratch);
+    const needed = bytes.byteLength;
+    const buf = slot === 0 ? uboGroup0 : uboGroup1;
+    gl.bindBuffer(gl.UNIFORM_BUFFER, buf);
+    if (slot === 0) {
+      if (needed > uboGroup0Size) {
+        uboGroup0Size = Math.ceil(needed / 256) * 256;
+        gl.bufferData(gl.UNIFORM_BUFFER, uboGroup0Size, gl.DYNAMIC_DRAW);
+      }
+    } else if (needed > uboGroup1Size) {
+      uboGroup1Size = Math.ceil(needed / 256) * 256;
+      gl.bufferData(gl.UNIFORM_BUFFER, uboGroup1Size, gl.DYNAMIC_DRAW);
+    }
+    gl.bufferSubData(gl.UNIFORM_BUFFER, 0, bytes);
+    gl.bindBufferRange(gl.UNIFORM_BUFFER, slot, buf, 0, needed);
+  }
+
+  // Reusable native VBO for poly3d
+  let poly3dVbo: WebGLBuffer | null = null;
+  let poly3dVboSize = 0;
+  const trackedPrograms: WebGLProgram[] = [];
+  const trackedPoly3dVaos: WebGLVertexArrayObject[] = [];
+
+  // Pending lazy clears
+  const pendingClears = new Map<WebGl2BackendTexture, readonly [number, number, number, number]>();
+
+  function consumePendingClear(texHandle: WebGl2BackendTexture): readonly [number, number, number, number] | null {
+    const rgba = pendingClears.get(texHandle);
+    if (!rgba) return null;
+    pendingClears.delete(texHandle);
+    stats.fusedClearPasses += 1;
+    return rgba;
+  }
+
+  function clearFramebufferHandle(texHandle: WebGl2BackendTexture, rgba: readonly [number, number, number, number]): void {
+    const fb = getFramebuffer(texHandle);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fb);
+    gl.viewport(0, 0, texHandle.width, texHandle.height);
+    gl.clearColor(rgba[0], rgba[1], rgba[2], rgba[3]);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+  }
+
+  function flushPendingClearHandle(texHandle: WebGl2BackendTexture | null | undefined): void {
+    if (!texHandle || pendingClears.size === 0) return;
+    const rgba = pendingClears.get(texHandle);
+    if (!rgba) return;
+    pendingClears.delete(texHandle);
+    if (texHandle.destroyed) return;
+    clearFramebufferHandle(texHandle, rgba);
+  }
+
+  function flushPendingClear(view: BackendTextureView | null | undefined): void {
+    if (view) flushPendingClearHandle(unwrapView(view).tex);
+  }
+
+  function flushAllPendingClears(): void {
+    if (pendingClears.size === 0) return;
+    for (const [texHandle, rgba] of [...pendingClears]) {
+      pendingClears.delete(texHandle);
+      if (texHandle.destroyed) continue;
+      clearFramebufferHandle(texHandle, rgba);
+    }
+  }
+
+  // Top-down screen backbuffer FBO (Y-flipped to default GL backbuffer on present/flush)
+  let screenBackbuffer: WebGl2BackendTexture | null = null;
+  let screenDirty = false;
+
+  function acquireScreenTarget(pixelW: number, pixelH: number): RenderTarget | null {
+    if (requiresCpuReadbackPresentation) return null;
+    if (canvas.width !== pixelW) canvas.width = pixelW;
+    if (canvas.height !== pixelH) canvas.height = pixelH;
+    if (!screenBackbuffer || screenBackbuffer.width !== pixelW || screenBackbuffer.height !== pixelH) {
+      if (screenBackbuffer) {
+        pendingClears.delete(screenBackbuffer);
+        screenBackbuffer.destroy();
+      }
+      screenBackbuffer = makeTrackedTexture({
+        width: pixelW,
+        height: pixelH,
+        format: OFFSCREEN_FORMAT,
+        renderable: true,
+        pinned: true,
+      });
+    }
+    screenDirty = true;
+    return { tex: screenBackbuffer, view: screenBackbuffer.view, format: OFFSCREEN_FORMAT, isScreen: true };
+  }
+
+  function presentScreenBackbuffer(): void {
+    if (!screenDirty || !screenBackbuffer || screenBackbuffer.destroyed) return;
+    screenDirty = false;
+    const w = screenBackbuffer.width;
+    const h = screenBackbuffer.height;
+    const srcFb = getFramebuffer(screenBackbuffer);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, srcFb);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.blitFramebuffer(0, h, w, 0, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+  }
+
+  function flush(): void {
+    flushAllPendingClears();
+    presentScreenBackbuffer();
+    gl.flush();
+  }
+
+  function discardPendingWork(): void {
+    pendingClears.clear();
+    screenDirty = false;
+  }
+
+  // Generic shader compilation via naga-wasm + native WebGL 2 WebGLProgram
+  function compileShaderStage(stage: number, source: string, label: string): WebGLShader {
+    const shader = gl.createShader(stage);
+    if (!shader) throw createFatalGpuRenderError(`${label}: Failed to allocate WebGL 2 shader.`);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(shader) || "unknown GLSL compile error";
+      gl.deleteShader(shader);
+      throw createFatalGpuRenderError(`${label}: GLSL shader compilation failed (${log.trim()})`);
+    }
+    return shader;
+  }
+
+  function compileGlPipeline(
     label: string,
-    wgslSource: string,
+    wgsl: string,
     vsEntry: string,
     fsEntry: string,
-    customErrorCtx?: { readonly headerLineCount: number; readonly failurePrefix: string },
-  ): WebGl2ProgramHandle {
-    let translated;
+    blendMode: BlitBlendMode,
+    headerLineCount?: number,
+  ): CompiledGlPipeline {
+    let translated: TranslatedGlslProgram;
     try {
-      translated = translateWgslToGlsl300(wgslSource, vsEntry, fsEntry);
+      translated = translateWgslToGlsl300(wgsl, vsEntry, fsEntry);
     } catch (err) {
-      if (customErrorCtx) {
-        throw createFatalGpuRenderError(
-          formatNagaWgslError(err, customErrorCtx.headerLineCount, customErrorCtx.failurePrefix),
-          { cause: err },
-        );
+      const formatted = typeof (err as { readonly formatted?: unknown })?.formatted === "string"
+        ? (err as { readonly formatted: string }).formatted
+        : (err instanceof Error ? err.message : String(err));
+      const locMatch = /wgsl:(\d+):(\d+)/u.exec(formatted);
+      let locPart = "";
+      if (locMatch) {
+        const rawLine = Number.parseInt(locMatch[1]!, 10);
+        const col = Number.parseInt(locMatch[2]!, 10);
+        const userLine = headerLineCount !== undefined && rawLine > headerLineCount ? rawLine - headerLineCount : rawLine;
+        locPart = `line ${Math.max(1, userLine)}:${col} `;
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      throw createFatalGpuRenderError(`WebGL 2 WGSL->GLSL translation failed for '${label}': ${msg}`, { cause: err });
+      throw createFatalGpuRenderError(`${label}: WGSL shader compilation failed (${locPart}${formatted})`, { cause: err });
     }
 
-    const program = linkRawProgram(label, translated.vertexCode, translated.fragmentCode);
+    const vs = compileShaderStage(gl.VERTEX_SHADER, translated.vertexCode, `${label}:vs`);
+    let fs: WebGLShader;
+    try {
+      fs = compileShaderStage(gl.FRAGMENT_SHADER, translated.fragmentCode, `${label}:fs`);
+    } catch (err) {
+      gl.deleteShader(vs);
+      throw err;
+    }
 
-    // Assign UBO binding slots by unique (group, binding)
-    const uboSlotByKey = new Map<string, { group: number; binding: number; uboSlot: number; minByteSize: number }>();
-    let nextExtraUboSlot = 2;
-    const assignUboSlot = (group: number, binding: number): number => {
-      if (group === 0 && binding === 0) return 0;
-      if (group === 1 && binding === 0) return 1;
-      return nextExtraUboSlot++;
-    };
-    const bindUniformsFrom = (uniforms: Record<string, { readonly group: number; readonly binding: number } | undefined>): void => {
-      for (const [blockName, rb] of Object.entries(uniforms)) {
-        if (!rb) continue;
-        const idx = gl!.getUniformBlockIndex(program, blockName);
-        if (idx === gl!.INVALID_INDEX) continue;
-        const key = `${rb.group}:${rb.binding}`;
-        let entry = uboSlotByKey.get(key);
-        if (!entry) {
-          entry = {
-            group: rb.group,
-            binding: rb.binding,
-            uboSlot: assignUboSlot(rb.group, rb.binding),
-            minByteSize: 16,
-          };
-          uboSlotByKey.set(key, entry);
-        }
-        gl!.uniformBlockBinding(program, idx, entry.uboSlot);
-        const blockSize = Number(gl!.getActiveUniformBlockParameter(program, idx, gl!.UNIFORM_BLOCK_DATA_SIZE)) || 16;
-        if (blockSize > entry.minByteSize) entry.minByteSize = blockSize;
-      }
-    };
-    bindUniformsFrom(translated.vertexReflection.uniforms);
-    bindUniformsFrom(translated.fragmentReflection.uniforms);
+    const program = gl.createProgram();
+    if (!program) {
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      throw createFatalGpuRenderError(`${label}: Failed to allocate WebGL 2 program.`);
+    }
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
 
-    // Assign texture units & bind sampler uniforms once
-    const texBindings: WebGl2ProgramTexBinding[] = [];
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      const log = gl.getProgramInfoLog(program) || "unknown GLSL link error";
+      gl.deleteProgram(program);
+      throw createFatalGpuRenderError(`${label}: GLSL program link failed (${log.trim()})`);
+    }
+    trackedPrograms.push(program);
+
+    const uniformBindings: CompiledUniformBinding[] = [];
     const seenUniforms = new Set<string>();
-    let nextUnit = 0;
-    gl!.useProgram(program);
-    const bindTexturesFrom = (
-      textures: Record<string, { readonly texture?: { readonly group: number; readonly binding: number }; readonly sampler?: { readonly group: number; readonly binding: number } }>,
-    ): void => {
-      for (const [uniformName, infoTex] of Object.entries(textures)) {
-        if (!infoTex.texture || seenUniforms.has(uniformName)) continue;
-        seenUniforms.add(uniformName);
-        const loc = gl!.getUniformLocation(program, uniformName);
-        if (loc === null) continue;
-        const unit = nextUnit++;
-        gl!.uniform1i(loc, unit);
-        texBindings.push({
-          unit,
-          texGroup: infoTex.texture.group,
-          texBinding: infoTex.texture.binding,
-          samplerBinding: infoTex.sampler ? infoTex.sampler.binding : null,
-        });
+    let group0MinBytes = 0;
+    let group1MinBytes = 0;
+    for (const refl of [translated.vertexReflection, translated.fragmentReflection]) {
+      for (const [name, rb] of Object.entries(refl.uniforms)) {
+        if (!rb || seenUniforms.has(name)) continue;
+        seenUniforms.add(name);
+        const idx = gl.getUniformBlockIndex(program, name);
+        if (idx === gl.INVALID_INDEX) continue;
+        const group: 0 | 1 = rb.group === 1 ? 1 : 0;
+        gl.uniformBlockBinding(program, idx, group);
+        const minByteSize = Number(gl.getActiveUniformBlockParameter(program, idx, gl.UNIFORM_BLOCK_DATA_SIZE)) || 16;
+        if (group === 0) group0MinBytes = Math.max(group0MinBytes, minByteSize);
+        else group1MinBytes = Math.max(group1MinBytes, minByteSize);
+        uniformBindings.push({ name, group, minByteSize });
       }
-    };
-    bindTexturesFrom(translated.vertexReflection.textures);
-    bindTexturesFrom(translated.fragmentReflection.textures);
-    gl!.useProgram(null);
+    }
 
-    const uboBindings: WebGl2ProgramUboBinding[] = [...uboSlotByKey.values()];
+    const textureBindings: CompiledTextureBinding[] = [];
+    gl.useProgram(program);
+    let nextUnit = 0;
+    for (const [name, entry] of Object.entries(translated.fragmentReflection.textures)) {
+      if (!entry?.texture) continue;
+      const loc = gl.getUniformLocation(program, name);
+      if (loc === null) continue;
+      const unit = nextUnit;
+      nextUnit += 1;
+      gl.uniform1i(loc, unit);
+      textureBindings.push({
+        name,
+        binding: entry.texture.binding,
+        samplerBinding: entry.sampler ? entry.sampler.binding : null,
+        textureUnit: unit,
+      });
+    }
+    gl.useProgram(null);
+
     return {
-      label,
       program,
-      uboBindings,
-      texBindings,
-      destroy(): void {
-        if (isAlive()) {
-          try { gl!.deleteProgram(program); } catch {}
-        }
-      },
+      blendMode,
+      translated,
+      uniformBindings,
+      textureBindings,
+      group0MinBytes,
+      group1MinBytes,
     };
   }
 
-  // Built-in program caches (lazy + eager warm of blit2d & rgbaPack)
-  const fullProgramCache = new Map<BuiltinFullPipelineName, WebGl2ProgramHandle>();
-  function getFullProgram(name: BuiltinFullPipelineName): WebGl2ProgramHandle {
-    let prog = fullProgramCache.get(name);
-    if (!prog) {
-      const spec = BUILTIN_FULL_PIPELINE_BY_NAME[name];
-      prog = compileWgslProgram(spec.name, spec.wgsl, spec.vsEntry, spec.fsEntry);
-      fullProgramCache.set(name, prog);
+  function compileFragmentProgram(spec: FragmentProgramSpec): BackendFragmentProgram {
+    const compiled = compileGlPipeline(
+      spec.label,
+      spec.wgsl,
+      spec.vsEntry ?? "vs_full",
+      spec.fsEntry,
+      spec.blend ?? "none",
+      spec.headerLineCount,
+    );
+    const samplersByBinding = new Map<number, FragmentSamplerBindingSpec["spec"]>();
+    if (spec.samplers) {
+      for (const s of spec.samplers) samplersByBinding.set(s.binding, s.spec);
     }
+    const prog: WebGl2FragmentProgram = {
+      label: spec.label,
+      format: spec.format,
+      spec,
+      compiled,
+      samplersByBinding,
+    };
     return prog;
   }
 
-  const progBlit2d = compileWgslProgram(
-    BUILTIN_BLIT_2D_PIPELINE.name,
-    BUILTIN_BLIT_2D_PIPELINE.wgsl,
-    BUILTIN_BLIT_2D_PIPELINE.vsEntry,
-    BUILTIN_BLIT_2D_PIPELINE.fsEntry,
-  );
-  getFullProgram("rgbaPack");
-  let progPoly3d: WebGl2ProgramHandle | null = null;
-  let progPoly3dDepth: WebGl2ProgramHandle | null = null;
-  function getPoly3dProgram(): WebGl2ProgramHandle {
-    if (!progPoly3d) {
-      progPoly3d = compileWgslProgram(
-        BUILTIN_POLY_3D_PIPELINE.name,
-        BUILTIN_POLY_3D_PIPELINE.wgsl,
-        BUILTIN_POLY_3D_PIPELINE.vsEntry,
-        BUILTIN_POLY_3D_PIPELINE.fsEntry,
-      );
-    }
-    return progPoly3d;
-  }
-  function getPoly3dDepthProgram(): WebGl2ProgramHandle {
-    if (!progPoly3dDepth) {
-      progPoly3dDepth = compileWgslProgram(
-        BUILTIN_POLY_3D_DEPTH_PIPELINE.name,
-        BUILTIN_POLY_3D_DEPTH_PIPELINE.wgsl,
-        BUILTIN_POLY_3D_DEPTH_PIPELINE.vsEntry,
-        BUILTIN_POLY_3D_DEPTH_PIPELINE.fsEntry,
-      );
-    }
-    return progPoly3dDepth;
+  async function compileFragmentProgramAsync(spec: FragmentProgramSpec): Promise<BackendFragmentProgram> {
+    assertAlive(`compileFragmentProgramAsync:${spec.label}`);
+    return compileFragmentProgram(spec);
   }
 
-  // Top-down screen backbuffer FBO (single Y-flip blit to default framebuffer on flush)
-  let screenBackbuffer: WebGl2TextureHandle | null = null;
-  let screenBackbufferDirty = false;
-
-  function ensureScreenBackbuffer(width: number, height: number): WebGl2TextureHandle {
-    if (screenBackbuffer && !screenBackbuffer.destroyed && screenBackbuffer.width === width && screenBackbuffer.height === height) {
-      return screenBackbuffer;
-    }
-    if (screenBackbuffer) {
-      screenBackbuffer.destroy(true);
-      screenBackbuffer = null;
-    }
-    screenBackbuffer = createTexture({
-      width,
-      height,
-      format: OFFSCREEN_FORMAT,
-      renderTarget: true,
-      copySrc: true,
-      pinned: true,
-    });
-    return screenBackbuffer;
+  function compilePoly3dProgram(spec: Poly3dProgramSpec): BackendPoly3dProgram {
+    const compiled = compileGlPipeline(
+      spec.label,
+      spec.wgsl,
+      spec.vsEntry,
+      spec.fsEntry,
+      spec.blend,
+    );
+    const prog: WebGl2Poly3dProgram = {
+      label: spec.label,
+      format: spec.format,
+      spec,
+      compiled,
+      vao: null,
+      vaoVbo: null,
+    };
+    return prog;
   }
 
-  function bindDrawTarget(target: GpuRenderTarget): WebGl2TextureHandle {
-    let dstTex: WebGl2TextureHandle;
-    if (target.kind === "screen") {
-      dstTex = ensureScreenBackbuffer(target.width, target.height);
-      screenBackbufferDirty = true;
-    } else {
-      dstTex = asWebGl2Tex(target.tex);
-    }
-    unbindTextureFromAllUnits(dstTex.raw);
-    const fbo = getTextureFbo(dstTex);
-    if (activeDrawFbo !== fbo) {
-      gl!.bindFramebuffer(gl!.DRAW_FRAMEBUFFER, fbo);
-      activeDrawFbo = fbo;
-    }
-    gl!.viewport(0, 0, target.width, target.height);
-    return dstTex;
+  async function compilePoly3dProgramAsync(spec: Poly3dProgramSpec): Promise<BackendPoly3dProgram> {
+    assertAlive(`compilePoly3dProgramAsync:${spec.label}`);
+    return compilePoly3dProgram(spec);
   }
 
-  function setBlendMode(mode: BlitBlendMode): void {
-    if (mode === "none") {
-      gl!.disable(gl!.BLEND);
-      return;
+  // Internal hardware primitive pipelines (blit2d, pack8, pack16, external video fallback)
+  const blitPipeCache = new Map<BlitBlendMode, CompiledGlPipeline>();
+  function getBlitPipeline(blendMode: BlitBlendMode): CompiledGlPipeline {
+    let compiled = blitPipeCache.get(blendMode);
+    if (!compiled) {
+      compiled = compileGlPipeline(`blit:${blendMode}`, wgslBlit2dSource, "vs_blit", "fs_blit", blendMode);
+      blitPipeCache.set(blendMode, compiled);
     }
-    gl!.enable(gl!.BLEND);
-    if (mode === "over") {
-      gl!.blendEquationSeparate(gl!.FUNC_ADD, gl!.FUNC_ADD);
-      gl!.blendFuncSeparate(gl!.ONE, gl!.ONE_MINUS_SRC_ALPHA, gl!.ONE, gl!.ONE_MINUS_SRC_ALPHA);
-    } else if (mode === "add") {
-      gl!.blendEquationSeparate(gl!.FUNC_ADD, gl!.FUNC_ADD);
-      gl!.blendFuncSeparate(gl!.ONE, gl!.ONE, gl!.ONE, gl!.ONE);
-    } else {
-      gl!.blendEquationSeparate(gl!.MAX, gl!.MAX);
-      gl!.blendFuncSeparate(gl!.ONE, gl!.ONE, gl!.ONE, gl!.ONE);
+    return compiled;
+  }
+  const pack8Pipe = compileGlPipeline("rgbaPack8", wgslRgbaPackSource, "vs_full", "fs_pack", "none");
+  let pack16Pipe: CompiledGlPipeline | null = null;
+  function getPack16Pipeline(): CompiledGlPipeline {
+    if (!pack16Pipe) {
+      pack16Pipe = compileGlPipeline("rgbaPack16", wgslRgbaPack16Source, "vs_full", "fs_pack16", "none");
     }
+    return pack16Pipe;
+  }
+  let videoNorm2dPipe: CompiledGlPipeline | null = null;
+  function getVideoNorm2dPipeline(): CompiledGlPipeline {
+    if (!videoNorm2dPipe) {
+      videoNorm2dPipe = compileGlPipeline("videoNorm2d:internal", wgslVideoNorm2dSource, "vs_full", "fs_video_norm", "none");
+    }
+    return videoNorm2dPipe;
   }
 
-  // Empty sentinel textures (pinned in shared ledger)
-  const emptyLutTex = createTexture({
+  // Empty fallback textures
+  const emptyLutTex = makeTrackedTexture({
     width: 1,
     height: 1,
     depthOrArrayLayers: 1,
     dimension: "3d",
-    format: "rgba16float",
-    copyDst: true,
+    format: FLOAT16_FORMAT,
+    data: new Uint16Array([0, 0, 0, 0x3c00]),
     pinned: true,
   });
-  uploadTextureData(emptyLutTex, new Uint16Array([0, 0, 0, 0x3c00]), { bytesPerRow: 8, rowsPerImage: 1 });
-
-  const empty2dTex = createTexture({
+  const empty2dTex = makeTrackedTexture({
     width: 1,
     height: 1,
     format: OFFSCREEN_FORMAT,
-    copyDst: true,
+    data: new Uint8Array([0, 0, 0, 0]),
     pinned: true,
   });
-  uploadTextureData(empty2dTex, new Uint8Array([0, 0, 0, 0]), { bytesPerRow: 4, rowsPerImage: 1 });
-
-  const emptyU16Tex = createTexture({
+  const emptyU16Tex = makeTrackedTexture({
     width: 1,
     height: 1,
     format: "r16uint",
-    copyDst: true,
+    data: new Uint16Array([0]),
     pinned: true,
   });
-  uploadTextureData(emptyU16Tex, new Uint16Array([0]), { bytesPerRow: 2, rowsPerImage: 1 });
 
-  // TypedArray view coercion for WebGL 2 `texSubImage2D` / `texSubImage3D`
-  function viewForGlType(
-    data: ArrayBufferView,
-    offsetBytes: number,
-    byteLength: number,
-    glType: number,
-  ): ArrayBufferView {
-    const absOffset = data.byteOffset + offsetBytes;
-    const availBytes = Math.max(0, Math.min(byteLength, data.byteLength - offsetBytes));
-    if (glType === gl!.UNSIGNED_BYTE) {
-      return new Uint8Array(data.buffer, absOffset, availBytes);
-    }
-    if (glType === gl!.UNSIGNED_SHORT || glType === gl!.HALF_FLOAT) {
-      const count = availBytes >>> 1;
-      if ((absOffset & 1) === 0) {
-        return new Uint16Array(data.buffer, absOffset, count);
-      }
-      const copy = new Uint8Array(count * 2);
-      copy.set(new Uint8Array(data.buffer, absOffset, count * 2));
-      return new Uint16Array(copy.buffer);
-    }
-    if (glType === gl!.FLOAT) {
-      const count = availBytes >>> 2;
-      if ((absOffset & 3) === 0) {
-        return new Float32Array(data.buffer, absOffset, count);
-      }
-      const copy = new Uint8Array(count * 4);
-      copy.set(new Uint8Array(data.buffer, absOffset, count * 4));
-      return new Float32Array(copy.buffer);
-    }
-    return new Uint8Array(data.buffer, absOffset, availBytes);
-  }
-
-  function uploadTextureData(
-    tex: GpuTextureHandle,
-    data: ArrayBufferView,
-    layout: {
-      readonly offset?: number;
-      readonly bytesPerRow: number;
-      readonly rowsPerImage: number;
-      readonly width?: number;
-      readonly height?: number;
-      readonly depthOrArrayLayers?: number;
-    },
-  ): void {
-    const wt = asWebGl2Tex(tex);
-    const w = layout.width ?? wt.width;
-    const h = layout.height ?? wt.height;
-    const d = layout.depthOrArrayLayers ?? wt.depthOrArrayLayers;
-    const offset = layout.offset ?? 0;
-    const bpp = wt.spec.bpp;
-    const tightRowBytes = w * bpp;
-    const bytesPerRow = layout.bytesPerRow || tightRowBytes;
-
-    let srcView: ArrayBufferView;
-    let rowLengthPx = 0;
-
-    if (bytesPerRow === tightRowBytes) {
-      const neededBytes = bytesPerRow * Math.max(1, layout.rowsPerImage) * d;
-      srcView = viewForGlType(data, offset, neededBytes, wt.spec.glType);
-    } else if (bytesPerRow % bpp === 0) {
-      rowLengthPx = bytesPerRow / bpp;
-      const neededBytes = bytesPerRow * Math.max(1, layout.rowsPerImage) * d;
-      srcView = viewForGlType(data, offset, neededBytes, wt.spec.glType);
+  // Pooled 2D scratch texture for uploading VideoFrame passed as `{ externalVideo }`
+  let externalVideoScratch: WebGl2BackendTexture | null = null;
+  function uploadExternalVideoToScratch(vf: VideoFrame): WebGl2BackendTexture {
+    const w = Math.max(1, vf.displayWidth || vf.codedWidth || 1);
+    const h = Math.max(1, vf.displayHeight || vf.codedHeight || 1);
+    if (!externalVideoScratch || externalVideoScratch.width !== w || externalVideoScratch.height !== h || externalVideoScratch.destroyed) {
+      if (externalVideoScratch) externalVideoScratch.destroy();
+      externalVideoScratch = makeTrackedTexture({
+        width: w,
+        height: h,
+        format: OFFSCREEN_FORMAT,
+        evict: () => {
+          if (externalVideoScratch) {
+            const old = externalVideoScratch;
+            externalVideoScratch = null;
+            old.destroy();
+          }
+        },
+      });
     } else {
-      // Unaligned row stride: repack tightly row-by-row
-      const packed = new Uint8Array(tightRowBytes * h * d);
-      const srcU8 = new Uint8Array(data.buffer, data.byteOffset + offset, data.byteLength - offset);
-      for (let z = 0; z < d; z++) {
-        for (let y = 0; y < h; y++) {
-          const sOff = (z * layout.rowsPerImage + y) * bytesPerRow;
-          const dOff = (z * h + y) * tightRowBytes;
-          packed.set(srcU8.subarray(sOff, sOff + tightRowBytes), dOff);
-        }
-      }
-      srcView = viewForGlType(packed, 0, packed.byteLength, wt.spec.glType);
+      externalVideoScratch.ledger.touch();
     }
-
-    gl!.activeTexture(gl!.TEXTURE0);
-    gl!.bindTexture(wt.glTarget, wt.raw);
-    boundTexByUnit[0] = wt.raw;
-    boundTargetByUnit[0] = wt.glTarget;
-
-    gl!.pixelStorei(gl!.UNPACK_ALIGNMENT, 1);
-    gl!.pixelStorei(gl!.UNPACK_ROW_LENGTH, rowLengthPx);
-    if (wt.dimension === "3d") {
-      gl!.pixelStorei(gl!.UNPACK_IMAGE_HEIGHT, layout.rowsPerImage);
-    }
-    try {
-      if (wt.dimension === "3d") {
-        gl!.texSubImage3D(
-          gl!.TEXTURE_3D,
-          0,
-          0,
-          0,
-          0,
-          w,
-          h,
-          d,
-          wt.spec.glFormat,
-          wt.spec.glType,
-          srcView,
-        );
-      } else {
-        gl!.texSubImage2D(
-          gl!.TEXTURE_2D,
-          0,
-          0,
-          0,
-          w,
-          h,
-          wt.spec.glFormat,
-          wt.spec.glType,
-          srcView,
-        );
-      }
-    } finally {
-      gl!.pixelStorei(gl!.UNPACK_ROW_LENGTH, 0);
-      gl!.pixelStorei(gl!.UNPACK_IMAGE_HEIGHT, 0);
-      gl!.pixelStorei(gl!.UNPACK_ALIGNMENT, 4);
-    }
+    textureLedger.pinForFrame(externalVideoScratch.ledger);
+    uploadImage(externalVideoScratch, vf, { opaque: isOpaqueVideoSource(vf) });
+    return externalVideoScratch;
   }
 
-  // Scratch textures for ImageBitmap premul & external video fallback
-  let premulScratchTex: WebGl2TextureHandle | null = null;
-  let extVideoScratchTex: WebGl2TextureHandle | null = null;
-
-  function ensurePremulScratch(w: number, h: number): WebGl2TextureHandle {
-    if (premulScratchTex && !premulScratchTex.destroyed && premulScratchTex.width === w && premulScratchTex.height === h) {
-      premulScratchTex.ledger.touch();
-      textureLedger.pinForFrame(premulScratchTex.ledger);
-      return premulScratchTex;
-    }
-    if (premulScratchTex) {
-      const old = premulScratchTex;
-      premulScratchTex = null;
-      old.destroy(true);
-    }
-    const created = createTexture({
-      width: w,
-      height: h,
-      format: OFFSCREEN_FORMAT,
-      copyDst: true,
-      evict: () => {
-        if (premulScratchTex === created) {
-          premulScratchTex = null;
-          created.destroy(true);
-        }
-      },
-    });
-    textureLedger.pinForFrame(created.ledger);
-    premulScratchTex = created;
-    return created;
-  }
-
-  function ensureExtVideoScratch(w: number, h: number): WebGl2TextureHandle {
-    if (extVideoScratchTex && !extVideoScratchTex.destroyed && extVideoScratchTex.width === w && extVideoScratchTex.height === h) {
-      extVideoScratchTex.ledger.touch();
-      textureLedger.pinForFrame(extVideoScratchTex.ledger);
-      return extVideoScratchTex;
-    }
-    if (extVideoScratchTex) {
-      const old = extVideoScratchTex;
-      extVideoScratchTex = null;
-      old.destroy(true);
-    }
-    const created = createTexture({
-      width: w,
-      height: h,
-      format: OFFSCREEN_FORMAT,
-      copyDst: true,
-      evict: () => {
-        if (extVideoScratchTex === created) {
-          extVideoScratchTex = null;
-          created.destroy(true);
-        }
-      },
-    });
-    textureLedger.pinForFrame(created.ledger);
-    extVideoScratchTex = created;
-    return created;
-  }
-
-  function uploadExternalImage(
-    tex: GpuTextureHandle,
-    source: VideoSourceLike,
-    opts?: { readonly opaque?: boolean; readonly premultiplied?: boolean },
-  ): void {
-    const wt = asWebGl2Tex(tex);
-    const opaque = opts?.opaque === true;
-    const premultiplied = opts?.premultiplied === true;
-    const needsPremul = !opaque && !premultiplied;
-    const isImageBitmap = typeof ImageBitmap === "function" && source instanceof ImageBitmap;
-
-    // WebGL 2 ignores `UNPACK_PREMULTIPLY_ALPHA_WEBGL` for `ImageBitmap` (created with `premultiplyAlpha: "none"`).
-    // Perform an exact GPU-side premul pass from a scratch texture so semi-transparent PNGs match WebGPU.
-    if (isImageBitmap && needsPremul) {
-      const scratch = ensurePremulScratch(wt.width, wt.height);
-      gl!.activeTexture(gl!.TEXTURE0);
-      gl!.bindTexture(gl!.TEXTURE_2D, scratch.raw);
-      boundTexByUnit[0] = scratch.raw;
-      boundTargetByUnit[0] = gl!.TEXTURE_2D;
-      gl!.pixelStorei(gl!.UNPACK_FLIP_Y_WEBGL, 0);
-      gl!.pixelStorei(gl!.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
-      gl!.texSubImage2D(gl!.TEXTURE_2D, 0, 0, 0, wt.width, wt.height, gl!.RGBA, gl!.UNSIGNED_BYTE, source as TexImageSource);
-
-      unbindTextureFromAllUnits(wt.raw);
-      const fbo = getTextureFbo(wt);
-      if (activeDrawFbo !== fbo) {
-        gl!.bindFramebuffer(gl!.DRAW_FRAMEBUFFER, fbo);
-        activeDrawFbo = fbo;
-      }
-      gl!.viewport(0, 0, wt.width, wt.height);
-      gl!.disable(gl!.BLEND);
-      gl!.useProgram(premulProgram);
-      bindTextureUnit(0, gl!.TEXTURE_2D, scratch.raw, nearestSampler);
-      gl!.bindVertexArray(emptyVao);
-      gl!.drawArrays(gl!.TRIANGLES, 0, 3);
-      return;
-    }
-
-    gl!.activeTexture(gl!.TEXTURE0);
-    gl!.bindTexture(gl!.TEXTURE_2D, wt.raw);
-    boundTexByUnit[0] = wt.raw;
-    boundTargetByUnit[0] = gl!.TEXTURE_2D;
-    gl!.pixelStorei(gl!.UNPACK_FLIP_Y_WEBGL, 0);
-    gl!.pixelStorei(gl!.UNPACK_PREMULTIPLY_ALPHA_WEBGL, needsPremul ? 1 : 0);
-    try {
-      gl!.texSubImage2D(gl!.TEXTURE_2D, 0, 0, 0, wt.width, wt.height, gl!.RGBA, gl!.UNSIGNED_BYTE, source as TexImageSource);
-    } catch (error) {
-      if (error && typeof error === "object" && "name" in error && (error as { name: string }).name === "SecurityError") {
-        throw new Error("Canvas visual was tainted by a cross-origin image; use context.input(name) or context.loadImage(id).", { cause: error });
-      }
-      throw error;
-    } finally {
-      gl!.pixelStorei(gl!.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
-    }
-  }
-
-  function copyTexture(src: GpuTextureHandle, dst: GpuTextureHandle): void {
-    const s = asWebGl2Tex(src);
-    const d = asWebGl2Tex(dst);
-    unbindTextureFromAllUnits(d.raw);
-    const rFbo = getTextureFbo(s);
-    const wFbo = getTextureFbo(d);
-    gl!.bindFramebuffer(gl!.READ_FRAMEBUFFER, rFbo);
-    gl!.bindFramebuffer(gl!.DRAW_FRAMEBUFFER, wFbo);
-    activeDrawFbo = wFbo;
-    gl!.blitFramebuffer(0, 0, s.width, s.height, 0, 0, d.width, d.height, gl!.COLOR_BUFFER_BIT, gl!.NEAREST);
-    gl!.bindFramebuffer(gl!.READ_FRAMEBUFFER, null);
-  }
-
-  function clearTexture(tex: GpuTextureHandle, rgba: readonly [number, number, number, number]): void {
-    const wt = asWebGl2Tex(tex);
-    unbindTextureFromAllUnits(wt.raw);
-    const fbo = getTextureFbo(wt);
-    if (activeDrawFbo !== fbo) {
-      gl!.bindFramebuffer(gl!.DRAW_FRAMEBUFFER, fbo);
-      activeDrawFbo = fbo;
-    }
-    gl!.clearColor(rgba[0], rgba[1], rgba[2], rgba[3]);
-    gl!.clear(gl!.COLOR_BUFFER_BIT);
-  }
-
-  function clearScreenTarget(target: GpuRenderTarget, rgba: readonly [number, number, number, number]): void {
-    bindDrawTarget(target);
-    gl!.clearColor(rgba[0], rgba[1], rgba[2], rgba[3]);
-    gl!.clear(gl!.COLOR_BUFFER_BIT);
-  }
-
-  function generateMipmaps(tex: GpuTextureHandle): void {
-    const wt = asWebGl2Tex(tex);
-    if (wt.mipLevelCount <= 1 || wt.dimension !== "2d" || !wt.filterable || !isAlive()) return;
-    if (wt.format === FLOAT16_FORMAT && !hasFloatRenderTarget) return;
-    if (wt.fbo !== null && activeDrawFbo === wt.fbo) {
-      gl!.bindFramebuffer(gl!.DRAW_FRAMEBUFFER, null);
-      activeDrawFbo = null;
-    }
-    gl!.activeTexture(gl!.TEXTURE0);
-    gl!.bindTexture(gl!.TEXTURE_2D, wt.raw);
-    boundTexByUnit[0] = wt.raw;
-    boundTargetByUnit[0] = gl!.TEXTURE_2D;
-    gl!.generateMipmap(gl!.TEXTURE_2D);
-  }
-
-  // Generic fullscreen program runner (used by built-in pipelines & optical-flow fragment kernels)
-  function runFullscreenProgram(
-    prog: WebGl2ProgramHandle,
-    target: GpuRenderTarget,
-    uniformBytes: Uint8Array | Float32Array | null,
-    textures: readonly GpuTextureHandle[],
-    firstTextureBinding: number,
-  ): void {
-    bindDrawTarget(target);
-    gl!.disable(gl!.BLEND);
-    gl!.useProgram(prog.program);
-    if (uniformBytes !== null) {
-      for (let i = 0; i < prog.uboBindings.length; i++) {
-        const ub = prog.uboBindings[i]!;
-        if (ub.group === 0 && ub.binding === 0) {
-          uploadUboSlot(ub.uboSlot, uniformBytes, ub.minByteSize);
-        }
-      }
-    }
-    for (let i = 0; i < prog.texBindings.length; i++) {
-      const tb = prog.texBindings[i]!;
-      const idx = tb.texBinding - firstTextureBinding;
-      const texHandle = asWebGl2Tex(textures[idx] ?? empty2dTex);
-      const sampler = tb.samplerBinding === null || !texHandle.filterable ? nearestSampler : linearSampler;
-      bindTextureUnit(tb.unit, texHandle.glTarget, texHandle.raw, sampler);
-    }
-    gl!.bindVertexArray(emptyVao);
-    gl!.drawArrays(gl!.TRIANGLES, 0, 3);
-  }
-
-  function runBuiltinFullscreenPass(
-    name: BuiltinFullPipelineName,
-    target: GpuRenderTarget,
-    uniformBytes: Uint8Array | Float32Array | null,
-    textures: readonly GpuTextureHandle[],
-  ): void {
-    const spec = BUILTIN_FULL_PIPELINE_BY_NAME[name];
-    const prog = getFullProgram(name);
-    runFullscreenProgram(prog, target, uniformBytes, textures, spec.firstTextureBinding);
-  }
-
-  function drawBlitQuad(
-    target: GpuRenderTarget,
-    uniformFloats: Float32Array,
-    srcTex: GpuTextureHandle | null,
-    opts: {
-      readonly blendMode: BlitBlendMode;
-      readonly nearest: boolean;
-      readonly externalVideoFrame: VideoFrame | null;
-      readonly pendingClear: readonly [number, number, number, number] | null;
-    },
-  ): void {
-    let resolvedSrc = srcTex ? asWebGl2Tex(srcTex) : null;
-    if (!resolvedSrc && opts.externalVideoFrame) {
-      const { w, h } = getVideoFrameDims(opts.externalVideoFrame);
-      const scratch = ensureExtVideoScratch(Math.max(1, w), Math.max(1, h));
-      uploadExternalImage(scratch, opts.externalVideoFrame, { opaque: true });
-      resolvedSrc = scratch;
-    }
-    bindDrawTarget(target);
-    if (opts.pendingClear) {
-      gl!.clearColor(opts.pendingClear[0], opts.pendingClear[1], opts.pendingClear[2], opts.pendingClear[3]);
-      gl!.clear(gl!.COLOR_BUFFER_BIT);
-    }
-    setBlendMode(opts.blendMode);
-    gl!.useProgram(progBlit2d.program);
-    for (let i = 0; i < progBlit2d.uboBindings.length; i++) {
-      const ub = progBlit2d.uboBindings[i]!;
-      uploadUboSlot(ub.uboSlot, uniformFloats, ub.minByteSize);
-    }
-    const src = resolvedSrc ?? empty2dTex;
-    const sampler = opts.nearest || !src.filterable
-      ? nearestSampler
-      : (src.mipLevelCount > 1 ? mipSampler : linearSampler);
-    for (let i = 0; i < progBlit2d.texBindings.length; i++) {
-      const tb = progBlit2d.texBindings[i]!;
-      bindTextureUnit(tb.unit, src.glTarget, src.raw, tb.samplerBinding === null ? nearestSampler : sampler);
-    }
-    gl!.bindVertexArray(emptyVao);
-    gl!.drawArrays(gl!.TRIANGLES, 0, 6);
-  }
-
-  const poly3dU = new Float32Array(20);
-  const poly3dDepthU = new Float32Array(28);
-  const polyBlendU = new Float32Array(4);
-
-  function uploadPoly3dVertices(vertexFloats: Float32Array): void {
-    gl!.bindBuffer(gl!.ARRAY_BUFFER, poly3dVbo);
-    gl!.bufferData(gl!.ARRAY_BUFFER, vertexFloats, gl!.STREAM_DRAW);
-    if (vertexFloats.byteLength !== poly3dVboBytes) {
-      poly3dVboBytes = vertexFloats.byteLength;
-      poly3dVboLedger.resize(poly3dVboBytes);
-    }
-    gl!.bindBuffer(gl!.ARRAY_BUFFER, null);
-  }
-
-  function drawPoly3dColorBatch(
-    target: GpuRenderTarget,
-    vertexFloats: Float32Array,
-    vpMatrix: ArrayLike<number>,
-    items: readonly Poly3dDrawBatchItem[],
-    isLinear: boolean,
-    pendingClear: readonly [number, number, number, number] | null,
-    acquireScratchSurface: () => GpuTextureHandle,
-    releaseScratchSurface: (tex: GpuTextureHandle) => void,
-  ): void {
-    let remainingClear = pendingClear;
-    if (items.length === 0) {
-      if (remainingClear) clearScreenTarget(target, remainingClear);
-      return;
-    }
-    uploadPoly3dVertices(vertexFloats);
-    const prog = getPoly3dProgram();
-    for (let i = 0; i < 16; i++) poly3dU[i] = vpMatrix[i]!;
-
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i]!;
-      const itemTex = asWebGl2Tex(item.tex);
-      const itemSampler = itemTex.filterable
-        ? (itemTex.mipLevelCount > 1 ? mipSampler : linearSampler)
-        : nearestSampler;
-      if (item.blendModeIndex < 0) {
-        bindDrawTarget(target);
-        if (remainingClear) {
-          gl!.clearColor(remainingClear[0], remainingClear[1], remainingClear[2], remainingClear[3]);
-          gl!.clear(gl!.COLOR_BUFFER_BIT);
-          remainingClear = null;
-        }
-        setBlendMode("over");
-        gl!.useProgram(prog.program);
-        poly3dU[16] = item.opacity;
-        poly3dU[17] = item.edgeAa ? 1 : 0;
-        poly3dU[18] = 0;
-        poly3dU[19] = 0;
-        for (let u = 0; u < prog.uboBindings.length; u++) {
-          const ub = prog.uboBindings[u]!;
-          uploadUboSlot(ub.uboSlot, poly3dU, ub.minByteSize);
-        }
-        for (let t = 0; t < prog.texBindings.length; t++) {
-          const tb = prog.texBindings[t]!;
-          bindTextureUnit(tb.unit, itemTex.glTarget, itemTex.raw, tb.samplerBinding === null ? nearestSampler : itemSampler);
-        }
-        gl!.bindVertexArray(poly3dVao);
-        gl!.drawArrays(gl!.TRIANGLES, item.firstVert, item.vertCount);
-      } else {
-        if (remainingClear) {
-          clearScreenTarget(target, remainingClear);
-          remainingClear = null;
-        }
-        const layerTex = acquireScratchSurface();
-        const backdropTex = acquireScratchSurface();
-        try {
-          const layerTarget: GpuRenderTarget = {
-            kind: "texture",
-            tex: layerTex,
-            format: layerTex.format,
-            width: target.width,
-            height: target.height,
-            isScreen: false,
-          };
-          bindDrawTarget(layerTarget);
-          gl!.clearColor(0, 0, 0, 0);
-          gl!.clear(gl!.COLOR_BUFFER_BIT);
-          setBlendMode("none");
-          gl!.useProgram(prog.program);
-          poly3dU[16] = 1;
-          poly3dU[17] = item.edgeAa ? 1 : 0;
-          poly3dU[18] = 0;
-          poly3dU[19] = 0;
-          for (let u = 0; u < prog.uboBindings.length; u++) {
-            const ub = prog.uboBindings[u]!;
-            uploadUboSlot(ub.uboSlot, poly3dU, ub.minByteSize);
-          }
-          for (let t = 0; t < prog.texBindings.length; t++) {
-            const tb = prog.texBindings[t]!;
-            bindTextureUnit(tb.unit, itemTex.glTarget, itemTex.raw, tb.samplerBinding === null ? nearestSampler : itemSampler);
-          }
-          gl!.bindVertexArray(poly3dVao);
-          gl!.drawArrays(gl!.TRIANGLES, item.firstVert, item.vertCount);
-
-          copyTexture(target.tex!, backdropTex);
-          polyBlendU[0] = item.blendModeIndex;
-          polyBlendU[1] = item.opacity;
-          polyBlendU[2] = target.format === FLOAT16_FORMAT ? 1 : 0;
-          polyBlendU[3] = isLinear ? 1 : 0;
-          runBuiltinFullscreenPass("blend", target, polyBlendU, [backdropTex, layerTex]);
-        } finally {
-          releaseScratchSurface(layerTex);
-          releaseScratchSurface(backdropTex);
-        }
-      }
-    }
-    gl!.bindVertexArray(emptyVao);
-  }
-
-  function drawPoly3dDepthBatch(
-    target: GpuRenderTarget,
-    vertexFloats: Float32Array,
-    vpMatrix: ArrayLike<number>,
-    camPos: readonly [number, number, number],
-    near: number,
-    forward: readonly [number, number, number],
-    far: number,
-    items: readonly Poly3dDrawBatchItem[],
-    pendingClear: readonly [number, number, number, number] | null,
-  ): void {
-    if (items.length === 0) {
-      if (pendingClear) clearScreenTarget(target, pendingClear);
-      return;
-    }
-    uploadPoly3dVertices(vertexFloats);
-    const prog = getPoly3dDepthProgram();
-    bindDrawTarget(target);
-    if (pendingClear) {
-      gl!.clearColor(pendingClear[0], pendingClear[1], pendingClear[2], pendingClear[3]);
-      gl!.clear(gl!.COLOR_BUFFER_BIT);
-    }
-    setBlendMode("none");
-    gl!.useProgram(prog.program);
-    gl!.bindVertexArray(poly3dVao);
-    for (let i = 0; i < 16; i++) poly3dDepthU[i] = vpMatrix[i]!;
-    poly3dDepthU[16] = camPos[0];
-    poly3dDepthU[17] = camPos[1];
-    poly3dDepthU[18] = camPos[2];
-    poly3dDepthU[19] = near;
-    poly3dDepthU[20] = forward[0];
-    poly3dDepthU[21] = forward[1];
-    poly3dDepthU[22] = forward[2];
-    poly3dDepthU[23] = far;
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i]!;
-      const itemTex = asWebGl2Tex(item.tex);
-      const itemSampler = itemTex.filterable
-        ? (itemTex.mipLevelCount > 1 ? mipSampler : linearSampler)
-        : nearestSampler;
-      poly3dDepthU[24] = item.opacity;
-      poly3dDepthU[25] = item.edgeAa ? 1 : 0;
-      poly3dDepthU[26] = 0;
-      poly3dDepthU[27] = 0;
-      for (let u = 0; u < prog.uboBindings.length; u++) {
-        const ub = prog.uboBindings[u]!;
-        uploadUboSlot(ub.uboSlot, poly3dDepthU, ub.minByteSize);
-      }
-      for (let t = 0; t < prog.texBindings.length; t++) {
-        const tb = prog.texBindings[t]!;
-        bindTextureUnit(tb.unit, itemTex.glTarget, itemTex.raw, tb.samplerBinding === null ? nearestSampler : itemSampler);
-      }
-      gl!.drawArrays(gl!.TRIANGLES, item.firstVert, item.vertCount);
-    }
-    gl!.bindVertexArray(emptyVao);
-  }
-
-  async function compileCustomShader(cDesc: CompileCustomShaderDesc): Promise<CompiledCustomShaderHandle> {
-    assertAlive(`compile-${cDesc.kind}-shader:${cDesc.label}`);
-    if (cDesc.kind === "compute") {
-      throw createUnsupportedGpuCapabilityError(
-        `${cDesc.failurePrefix}: custom WGSL compute shaders require WebGPU and are not supported on the active WebGL 2 backend.`,
-      );
-    }
-    const program = compileWgslProgram(cDesc.label, cDesc.code, "vs_full", "main", {
-      headerLineCount: cDesc.headerLineCount,
-      failurePrefix: cDesc.failurePrefix,
-    });
-    const handle: WebGl2CustomShaderHandle = {
-      kind: "fragment",
-      program,
-      sortedNames: cDesc.sortedNames,
-      sortedSamplerNames: cDesc.sortedSamplerNames,
-      samplerSpecs: cDesc.samplerSpecs,
-      usesSpatialVelocity: cDesc.usesSpatialVelocity,
-      layout: cDesc.layout,
-      scratchBuf: cDesc.layout ? new ArrayBuffer(cDesc.layout.byteLength) : null,
-      validatedRun: false,
-    };
-    return handle;
-  }
-
-  function runCustomFragmentPass(
-    handle: CompiledCustomShaderHandle,
-    target: GpuRenderTarget,
-    builtinsF32: Float32Array,
-    textures: readonly GpuTextureHandle[],
-    paramsBytes: Uint8Array | null,
-  ): void {
-    const h = handle as WebGl2CustomShaderHandle;
-    const prog = h.program;
-    bindDrawTarget(target);
-    gl!.disable(gl!.BLEND);
-    gl!.useProgram(prog.program);
-    for (let i = 0; i < prog.uboBindings.length; i++) {
-      const ub = prog.uboBindings[i]!;
-      if (ub.group === 0 && ub.binding === 0) {
-        uploadUboSlot(ub.uboSlot, builtinsF32, ub.minByteSize);
-      } else if (ub.group === 1 && ub.binding === 0 && paramsBytes !== null) {
-        uploadUboSlot(ub.uboSlot, paramsBytes, ub.minByteSize);
-      }
-    }
-    const extraSamplerBase = 2 + textures.length;
-    for (let i = 0; i < prog.texBindings.length; i++) {
-      const tb = prog.texBindings[i]!;
-      const texIdx = tb.texBinding - 2;
-      const texHandle = asWebGl2Tex(textures[texIdx] ?? empty2dTex);
-      let sampler: WebGLSampler;
-      if (tb.samplerBinding === null || !texHandle.filterable) {
-        sampler = nearestSampler;
-      } else if (tb.samplerBinding === 1) {
-        sampler = linearSampler;
-      } else {
-        const sSpec = h.samplerSpecs[tb.samplerBinding - extraSamplerBase];
-        sampler = sSpec ? getSampler(sSpec) : linearSampler;
-      }
-      bindTextureUnit(tb.unit, texHandle.glTarget, texHandle.raw, sampler);
-    }
-    gl!.bindVertexArray(emptyVao);
-    gl!.drawArrays(gl!.TRIANGLES, 0, 3);
-  }
-
-  function runCustomComputePass(): void {
-    throw createUnsupportedGpuCapabilityError(
-      "Custom WGSL compute shaders require WebGPU and are not supported on the active WebGL 2 backend.",
-    );
-  }
-
-  // Video & 16-bit integer ingestion
+  // 3-slot YUV scratch ring (preserves R4.8 optimization with native WebGL 2 integer textures)
   type YuvScratchSlot = {
-    y: WebGl2TextureHandle | null;
-    u: WebGl2TextureHandle | null;
-    v: WebGl2TextureHandle | null;
+    y: WebGl2BackendTexture | null;
+    u: WebGl2BackendTexture | null;
+    v: WebGl2BackendTexture | null;
   };
   const YUV_SCRATCH_RING_SIZE = 3;
   const yuvScratchRing: YuvScratchSlot[] = Array.from({ length: YUV_SCRATCH_RING_SIZE }, () => ({
@@ -1395,14 +930,15 @@ export async function createWebGl2Driver(input: CreateWebGl2DriverInput): Promis
     v: null,
   }));
   let yuvScratchNextSlot = 0;
+  let yuvUnalignedScratch: Uint16Array | null = null;
 
   function ensureYuvScratchPlane(
     slot: YuvScratchSlot,
     plane: "y" | "u" | "v",
     width: number,
     height: number,
-    format: GpuTextureFormat,
-  ): WebGl2TextureHandle {
+    format: BackendTextureFormat,
+  ): WebGl2BackendTexture {
     const current = slot[plane];
     if (current && !current.destroyed && current.width === width && current.height === height && current.format === format) {
       current.ledger.touch();
@@ -1410,18 +946,17 @@ export async function createWebGl2Driver(input: CreateWebGl2DriverInput): Promis
       return current;
     }
     if (current) {
-      current.destroy(true);
+      current.destroy();
       slot[plane] = null;
     }
-    const created = createTexture({
+    const created = makeTrackedTexture({
       width,
       height,
       format,
-      copyDst: true,
       evict: () => {
         if (slot[plane] === created) {
           slot[plane] = null;
-          created.destroy(true);
+          created.destroy();
         }
       },
     });
@@ -1430,297 +965,1019 @@ export async function createWebGl2Driver(input: CreateWebGl2DriverInput): Promis
     return created;
   }
 
-  function runExternalVideoNormPass(
-    dstTex: GpuTextureHandle,
-    videoFrame: VideoFrame,
-    uniformFloats: Float32Array,
-    deferFlush: boolean,
+  function uploadYuvPlaneToGl(
+    tex: WebGl2BackendTexture,
+    buffer: Uint8Array,
+    offset: number,
+    stride: number,
+    width: number,
+    height: number,
+    bytesPerSample: 1 | 2,
+    biplanar: boolean,
   ): void {
-    const { w, h } = getVideoFrameDims(videoFrame);
-    const scratch = ensureExtVideoScratch(Math.max(1, w), Math.max(1, h));
-    uploadExternalImage(scratch, videoFrame, { opaque: true });
-    const target: GpuRenderTarget = {
-      kind: "texture",
-      tex: dstTex,
-      format: dstTex.format,
-      width: dstTex.width,
-      height: dstTex.height,
-      isScreen: false,
-    };
-    runBuiltinFullscreenPass("videoNorm2d", target, uniformFloats, [scratch]);
-    if (!deferFlush) flush();
+    const glFormat = biplanar ? gl.RG_INTEGER : gl.RED_INTEGER;
+    const glType = bytesPerSample === 2 ? gl.UNSIGNED_SHORT : gl.UNSIGNED_BYTE;
+    const pixelBytes = bytesPerSample * (biplanar ? 2 : 1);
+    const rowLength = Math.floor(stride / pixelBytes);
+    const totalBytes = stride * height;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex.raw);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, rowLength);
+    try {
+      if (bytesPerSample === 1) {
+        const view = buffer.subarray(offset, offset + totalBytes);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, glFormat, glType, view);
+      } else {
+        const byteOff = buffer.byteOffset + offset;
+        const count = totalBytes >> 1;
+        let u16: Uint16Array;
+        if ((byteOff & 1) === 0) {
+          u16 = new Uint16Array(buffer.buffer, byteOff, count);
+        } else {
+          if (!yuvUnalignedScratch || yuvUnalignedScratch.length < count) {
+            yuvUnalignedScratch = new Uint16Array(count);
+          }
+          new Uint8Array(yuvUnalignedScratch.buffer, 0, count * 2).set(buffer.subarray(offset, offset + count * 2));
+          u16 = yuvUnalignedScratch.subarray(0, count);
+        }
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, glFormat, glType, u16);
+      }
+    } finally {
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+    }
   }
 
-  function runPlanarYuvNormPass(
-    dstTex: GpuTextureHandle,
-    yuv: PlanarYuvFrame,
-    uniformFloats: Float32Array,
-    _deferFlush: boolean,
-  ): void {
+  function uploadPlanarYuv(yuv: PlanarYuvFrame): {
+    readonly yView: BackendTextureView;
+    readonly uView: BackendTextureView;
+    readonly vView: BackendTextureView;
+  } {
     const planeY = yuv.planes[0];
     const planeU = yuv.planes[1];
-    if (!planeY || !planeU) return;
-    const yFmt: GpuTextureFormat = yuv.bytesPerSample === 2 ? "r16uint" : "r8uint";
-    const uFmt: GpuTextureFormat = yuv.biplanar
+    if (!planeY || !planeU) {
+      return { yView: emptyU16Tex.view, uView: emptyU16Tex.view, vView: emptyU16Tex.view };
+    }
+    const yFmt: BackendTextureFormat = yuv.bytesPerSample === 2 ? "r16uint" : "r8uint";
+    const uFmt: BackendTextureFormat = yuv.biplanar
       ? (yuv.bytesPerSample === 2 ? "rg16uint" : "rg8uint")
       : (yuv.bytesPerSample === 2 ? "r16uint" : "r8uint");
-    if (yuvScratchNextSlot >= YUV_SCRATCH_RING_SIZE) yuvScratchNextSlot = 0;
-    const slot = yuvScratchRing[yuvScratchNextSlot]!;
-    yuvScratchNextSlot += 1;
+    const slot = yuvScratchRing[yuvScratchNextSlot % YUV_SCRATCH_RING_SIZE]!;
+    yuvScratchNextSlot = (yuvScratchNextSlot + 1) % YUV_SCRATCH_RING_SIZE;
 
     const planeTexY = ensureYuvScratchPlane(slot, "y", yuv.width, yuv.height, yFmt);
     const planeTexU = ensureYuvScratchPlane(slot, "u", yuv.chromaWidth, yuv.chromaHeight, uFmt);
-    uploadTextureData(planeTexY, yuv.buffer, {
-      offset: planeY.offset,
-      bytesPerRow: planeY.stride,
-      rowsPerImage: yuv.height,
-      width: yuv.width,
-      height: yuv.height,
-    });
-    uploadTextureData(planeTexU, yuv.buffer, {
-      offset: planeU.offset,
-      bytesPerRow: planeU.stride,
-      rowsPerImage: yuv.chromaHeight,
-      width: yuv.chromaWidth,
-      height: yuv.chromaHeight,
-    });
-    let texV: WebGl2TextureHandle = emptyU16Tex;
+    uploadYuvPlaneToGl(planeTexY, yuv.buffer, planeY.offset, planeY.stride, yuv.width, yuv.height, yuv.bytesPerSample, false);
+    uploadYuvPlaneToGl(planeTexU, yuv.buffer, planeU.offset, planeU.stride, yuv.chromaWidth, yuv.chromaHeight, yuv.bytesPerSample, yuv.biplanar);
+
+    let vView = emptyU16Tex.view;
     if (!yuv.biplanar) {
       const planeV = yuv.planes[2];
-      if (!planeV) return;
-      texV = ensureYuvScratchPlane(slot, "v", yuv.chromaWidth, yuv.chromaHeight, yFmt);
-      uploadTextureData(texV, yuv.buffer, {
-        offset: planeV.offset,
-        bytesPerRow: planeV.stride,
-        rowsPerImage: yuv.chromaHeight,
-        width: yuv.chromaWidth,
-        height: yuv.chromaHeight,
-      });
+      if (planeV) {
+        const planeTexV = ensureYuvScratchPlane(slot, "v", yuv.chromaWidth, yuv.chromaHeight, yFmt);
+        uploadYuvPlaneToGl(planeTexV, yuv.buffer, planeV.offset, planeV.stride, yuv.chromaWidth, yuv.chromaHeight, yuv.bytesPerSample, false);
+        vView = planeTexV.view;
+      }
     }
-    const target: GpuRenderTarget = {
-      kind: "texture",
-      tex: dstTex,
-      format: dstTex.format,
-      width: dstTex.width,
-      height: dstTex.height,
-      isScreen: false,
-    };
-    runBuiltinFullscreenPass("videoNormYuv", target, uniformFloats, [planeTexY, planeTexU, texV]);
+    return { yView: planeTexY.view, uView: planeTexU.view, vView };
   }
 
-  function runImageNorm16Pass(
-    dstTex: GpuTextureHandle,
-    image16: DecodedImage16,
-    uniformFloats: Float32Array,
+  function uploadImage(
+    tex: BackendTexture,
+    source: VideoSourceLike,
+    opts?: { readonly opaque?: boolean; readonly premultiplied?: boolean },
   ): void {
-    const rawTracked = createTexture({
-      width: image16.width,
-      height: image16.height,
-      format: "rgba16uint",
-      copyDst: true,
-      pinned: true,
-    });
+    const texHandle = unwrapTex(tex);
+    const opaque = opts?.opaque === true;
+    const premultiplied = opts?.premultiplied === true;
+    const needsPremul = !opaque && !premultiplied;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texHandle.raw);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, needsPremul ? 1 : 0);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
     try {
-      uploadTextureData(rawTracked, image16.data, {
-        bytesPerRow: image16.width * 8,
-        rowsPerImage: image16.height,
-        width: image16.width,
-        height: image16.height,
-      });
-      const target: GpuRenderTarget = {
-        kind: "texture",
-        tex: dstTex,
-        format: dstTex.format,
-        width: dstTex.width,
-        height: dstTex.height,
-        isScreen: false,
-      };
-      runBuiltinFullscreenPass("imageNorm16", target, uniformFloats, [rawTracked]);
+      gl.texSubImage2D(
+        gl.TEXTURE_2D,
+        0,
+        0,
+        0,
+        tex.width,
+        tex.height,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        source as TexImageSource,
+      );
+    } catch (error) {
+      if (error && typeof error === "object" && "name" in error && (error as { name: string }).name === "SecurityError") {
+        throw new Error('Canvas visual was tainted by a cross-origin image; use context.input(name) or context.loadImage(id).', { cause: error });
+      }
+      throw error;
     } finally {
-      rawTracked.destroy(true);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+      gl.bindTexture(gl.TEXTURE_2D, null);
     }
   }
 
-  const opticalFlow = createWebGl2OpticalFlowDriver({
-    gl,
+  function uploadFloatData(tex: BackendTexture, data: Float32Array): void {
+    const texHandle = unwrapTex(tex);
+    const glFormat = tex.format === "rgba32float" ? gl.RGBA : tex.format === "rg32float" ? gl.RG : gl.RED;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texHandle.raw);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, tex.width, tex.height, glFormat, gl.FLOAT, data);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  function uploadRgba16Data(tex: BackendTexture, data: Uint16Array): void {
+    const texHandle = unwrapTex(tex);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texHandle.raw);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+    try {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, tex.width, tex.height, gl.RGBA_INTEGER, gl.UNSIGNED_SHORT, data);
+    } finally {
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+    }
+  }
+
+  function uploadLut3dData(tex: BackendTexture, size: number, rgba16fData: Uint16Array): void {
+    const texHandle = unwrapTex(tex);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_3D, texHandle.raw);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+    gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, 0);
+    try {
+      gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, size, size, size, gl.RGBA, gl.HALF_FLOAT, rgba16fData);
+    } finally {
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.bindTexture(gl.TEXTURE_3D, null);
+    }
+  }
+
+  function extractTexHandle(target: CompositorSurface | BackendTexture): WebGl2BackendTexture | null {
+    if ("tex" in target) return target.tex ? unwrapTex(target.tex) : null;
+    return unwrapTex(target);
+  }
+
+  function generateMipmaps(target: CompositorSurface | BackendTexture): void {
+    const texHandle = extractTexHandle(target);
+    if (!texHandle || texHandle.mipLevelCount <= 1 || !isAlive()) return;
+    flushPendingClearHandle(texHandle);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texHandle.raw);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 0);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, Math.max(0, texHandle.mipLevelCount - 1));
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  function copySurface(src: CompositorSurface | BackendTexture, dst: CompositorSurface | BackendTexture): void {
+    const srcHandle = extractTexHandle(src);
+    const dstHandle = extractTexHandle(dst);
+    if (!srcHandle || !dstHandle) return;
+    flushPendingClearHandle(srcHandle);
+    pendingClears.delete(dstHandle);
+    const w = Math.min(srcHandle.width, dstHandle.width);
+    const h = Math.min(srcHandle.height, dstHandle.height);
+    const srcFb = getFramebuffer(srcHandle);
+    const dstFb = getFramebuffer(dstHandle);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, srcFb);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, dstFb);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+  }
+
+  function clearTarget(target: RenderTarget, rgba: readonly [number, number, number, number]): void {
+    const h = unwrapView(target.view).tex;
+    if (h === screenBackbuffer) screenDirty = true;
+    pendingClears.set(h, [rgba[0], rgba[1], rgba[2], rgba[3]]);
+  }
+
+  const surfacePool = createSurfacePool({
+    maxTexSize,
+    hasFloat16Render,
     textureLedger,
+    ledgerCtrl,
+    stats,
     isAlive,
     assertAlive,
-    createTexture,
-    compileProgram: (label, wgsl, vsEntry, fsEntry) => compileWgslProgram(label, wgsl, vsEntry, fsEntry),
-    runFullscreenProgram,
-    ensureInterpCompiled: () => { getFullProgram("opticalFlowInterp"); },
+    createSurfaceTexture: ({ width, height, format, mipLevelCount, evict }) =>
+      makeTrackedTexture({
+        width,
+        height,
+        format,
+        mipLevelCount,
+        renderable: true,
+        pinned: true,
+        evict,
+      }),
+    onBeforeRelease: surface => {
+      if (surface.tex) pendingClears.delete(unwrapTex(surface.tex));
+    },
+    onBeforeClear: () => {
+      pendingClears.clear();
+    },
   });
+  const { acquireSurface, releaseSurface, clearSurfacePool, beginFrame, endFrame } = surfacePool;
 
-  const readback = createWebGl2ReadbackController({
-    gl,
-    canvas,
-    brokenCanvasSwapchain,
-    host,
-    textureLedger,
-    createTexture,
-    getTextureFbo,
-    runBuiltinFullscreenPass,
-    isAlive,
-    assertAlive,
-  });
+  // Core native WebGL 2 draw helper (binds FBO, program, UBOs, textures + samplers, VAO, draws, unbinds)
+  function drawCompiled(
+    compiled: CompiledGlPipeline,
+    targetHandle: WebGl2BackendTexture,
+    targetW: number,
+    targetH: number,
+    clearColor: readonly [number, number, number, number] | false,
+    uniforms0: Float32Array | Uint8Array | null,
+    uniforms1: Float32Array | Uint8Array | null,
+    texturesByBinding: ReadonlyMap<number, WebGl2BackendTexture>,
+    samplerForUnit: ((tb: CompiledTextureBinding) => WebGLSampler | null) | null,
+    vertexCount: number,
+    firstVertex = 0,
+    vao: WebGLVertexArrayObject = emptyVao,
+  ): void {
+    if (targetHandle === screenBackbuffer) screenDirty = true;
+    const fb = getFramebuffer(targetHandle);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fb);
+    gl.viewport(0, 0, targetW, targetH);
+    if (clearColor) {
+      gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
 
-  function presentScreenBackbufferIfDirty(): void {
-    if (!screenBackbufferDirty || !screenBackbuffer || brokenCanvasSwapchain || !isAlive()) return;
-    const w = screenBackbuffer.width;
-    const h = screenBackbuffer.height;
-    gl!.bindFramebuffer(gl!.READ_FRAMEBUFFER, getTextureFbo(screenBackbuffer));
-    gl!.bindFramebuffer(gl!.DRAW_FRAMEBUFFER, null);
-    activeDrawFbo = null;
-    gl!.blitFramebuffer(0, h, w, 0, 0, 0, w, h, gl!.COLOR_BUFFER_BIT, gl!.NEAREST);
-    gl!.bindFramebuffer(gl!.READ_FRAMEBUFFER, null);
-    screenBackbufferDirty = false;
+    applyBlendMode(compiled.blendMode);
+    gl.useProgram(compiled.program);
+
+    if (compiled.group0MinBytes > 0 && uniforms0) {
+      bindUbo(0, uniforms0, compiled.group0MinBytes);
+    }
+    if (compiled.group1MinBytes > 0 && uniforms1) {
+      bindUbo(1, uniforms1, compiled.group1MinBytes);
+    }
+
+    const boundUnits: { readonly unit: number; readonly target: number; readonly hadSampler: boolean }[] = [];
+    for (let i = 0; i < compiled.textureBindings.length; i += 1) {
+      const tb = compiled.textureBindings[i]!;
+      const texHandle = texturesByBinding.get(tb.binding);
+      if (!texHandle) {
+        throw new Error(`Missing WebGL 2 texture binding @binding(${tb.binding}) for ${tb.name}`);
+      }
+      gl.activeTexture(gl.TEXTURE0 + tb.textureUnit);
+      gl.bindTexture(texHandle.glTarget, texHandle.raw);
+      const glSamp = samplerForUnit ? samplerForUnit(tb) : null;
+      if (glSamp) {
+        gl.bindSampler(tb.textureUnit, glSamp);
+      }
+      boundUnits.push({ unit: tb.textureUnit, target: texHandle.glTarget, hadSampler: glSamp !== null });
+    }
+
+    try {
+      gl.bindVertexArray(vao);
+      gl.drawArrays(gl.TRIANGLES, firstVertex, vertexCount);
+    } finally {
+      gl.bindVertexArray(null);
+      for (let i = 0; i < boundUnits.length; i += 1) {
+        const b = boundUnits[i]!;
+        gl.activeTexture(gl.TEXTURE0 + b.unit);
+        gl.bindTexture(b.target, null);
+        if (b.hadSampler) gl.bindSampler(b.unit, null);
+      }
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    }
   }
 
-  function flush(): void {
-    opticalFlow.flushBatch();
-    presentScreenBackbufferIfDirty();
-    if (isAlive()) gl!.flush();
+  function runFragmentPass(input: RunFragmentPassInput): void {
+    const prog = input.program as WebGl2FragmentProgram;
+    const texMap = new Map<number, WebGl2BackendTexture>();
+    for (const tb of input.textures) {
+      if ("externalVideo" in tb) {
+        const scratch = uploadExternalVideoToScratch(tb.externalVideo);
+        texMap.set(tb.binding, scratch);
+      } else {
+        const th = unwrapView(tb.view).tex;
+        flushPendingClearHandle(th);
+        texMap.set(tb.binding, th);
+      }
+    }
+    const u0 = prog.spec.hasUniform0 ? (input.uniforms0 ?? new Float32Array(4)) : null;
+    const u1 = prog.spec.hasUniform1 ? (input.uniforms1 ?? new Uint8Array(16)) : null;
+    const dstHandle = unwrapView(input.target.view).tex;
+    let clearColor: readonly [number, number, number, number] | false = false;
+    if (input.clear) {
+      pendingClears.delete(dstHandle);
+      clearColor = input.clear;
+    } else if (input.consumePendingClear) {
+      clearColor = consumePendingClear(dstHandle) ?? false;
+    } else {
+      flushPendingClearHandle(dstHandle);
+    }
+    const samplerForUnit = prog.samplersByBinding.size > 0
+      ? (tb: CompiledTextureBinding): WebGLSampler | null => {
+          if (tb.samplerBinding === null) return null;
+          const spec = prog.samplersByBinding.get(tb.samplerBinding);
+          return spec ? getGlSampler(spec) : null;
+        }
+      : null;
+    drawCompiled(prog.compiled, dstHandle, input.width, input.height, clearColor, u0, u1, texMap, samplerForUnit, 3);
   }
 
-  function discardPending(): void {
-    opticalFlow.flushBatch();
-    screenBackbufferDirty = false;
+  function ensurePoly3dVao(prog: WebGl2Poly3dProgram, vbo: WebGLBuffer): WebGLVertexArrayObject {
+    if (prog.vao && prog.vaoVbo === vbo) return prog.vao;
+    if (prog.vao) {
+      try { gl.deleteVertexArray(prog.vao); } catch {}
+      prog.vao = null;
+      prog.vaoVbo = null;
+    }
+    const vao = gl.createVertexArray();
+    if (!vao) throw new Error("Failed to allocate WebGL 2 poly3d VAO.");
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    const stride = prog.spec.vertexStrideFloats * 4;
+    for (const attr of prog.spec.attributes) {
+      gl.enableVertexAttribArray(attr.shaderLocation);
+      gl.vertexAttribPointer(
+        attr.shaderLocation,
+        vertexAttributeComponentCount(attr.format),
+        gl.FLOAT,
+        false,
+        stride,
+        attr.offsetFloats * 4,
+      );
+    }
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    prog.vao = vao;
+    prog.vaoVbo = vbo;
+    trackedPoly3dVaos.push(vao);
+    return vao;
   }
 
-  function prepareScreenCanvas(width: number, height: number): void {
-    if (brokenCanvasSwapchain) return;
-    if (canvas.width !== width) canvas.width = width;
-    if (canvas.height !== height) canvas.height = height;
+  function drawPoly3d(input: DrawPoly3dInput): void {
+    const prog = input.program as WebGl2Poly3dProgram;
+    if (input.items.length === 0) return;
+    for (const item of input.items) {
+      flushPendingClearHandle(unwrapView(item.texture).tex);
+    }
+    const vertBytes = new Uint8Array(input.vertices.buffer, input.vertices.byteOffset, input.vertices.byteLength);
+    if (!poly3dVbo || poly3dVboSize < vertBytes.byteLength) {
+      if (poly3dVbo) { try { gl.deleteBuffer(poly3dVbo); } catch {} }
+      poly3dVboSize = Math.max(4096, Math.ceil(vertBytes.byteLength / 4096) * 4096);
+      poly3dVbo = gl.createBuffer();
+      if (!poly3dVbo) throw new Error("Failed to allocate WebGL 2 poly3d VBO.");
+      gl.bindBuffer(gl.ARRAY_BUFFER, poly3dVbo);
+      gl.bufferData(gl.ARRAY_BUFFER, poly3dVboSize, gl.STREAM_DRAW);
+    } else {
+      gl.bindBuffer(gl.ARRAY_BUFFER, poly3dVbo);
+    }
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, vertBytes);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    const vao = ensurePoly3dVao(prog, poly3dVbo);
+
+    const dstHandle = unwrapView(input.target.view).tex;
+    let firstClear: readonly [number, number, number, number] | false = false;
+    if (input.clear) {
+      pendingClears.delete(dstHandle);
+      firstClear = input.clear;
+    } else if (input.consumePendingClear) {
+      firstClear = consumePendingClear(dstHandle) ?? false;
+    } else {
+      flushPendingClearHandle(dstHandle);
+    }
+    const mipSamp = getGlSampler("mip");
+    const samplerForUnit = (tb: CompiledTextureBinding): WebGLSampler | null =>
+      tb.samplerBinding !== null ? mipSamp : null;
+    const texMap = new Map<number, WebGl2BackendTexture>();
+    for (let i = 0; i < input.items.length; i += 1) {
+      const item = input.items[i]!;
+      texMap.set(2, unwrapView(item.texture).tex);
+      drawCompiled(
+        prog.compiled,
+        dstHandle,
+        input.width,
+        input.height,
+        i === 0 ? firstClear : false,
+        item.uniforms,
+        null,
+        texMap,
+        samplerForUnit,
+        item.vertCount,
+        item.firstVert,
+        vao,
+      );
+    }
   }
 
-  function acquireScreenTarget(width: number, height: number): GpuRenderTarget {
-    prepareScreenCanvas(width, height);
-    ensureScreenBackbuffer(width, height);
-    return {
-      kind: "screen",
-      tex: null,
-      format: OFFSCREEN_FORMAT,
+  const blitU = new Float32Array(36);
+  const packU = new Float32Array(8);
+  const extMatU = new Float32Array(36);
+
+  function drawQuad(
+    target: RenderTarget,
+    targetRegion: PictureRect,
+    targetW: number,
+    targetH: number,
+    srcView: BackendTextureView | null,
+    quadRect: PictureRect,
+    worldMatrix: Mat4,
+    opacity: number,
+    clipRect: PictureRect | null,
+    clipRadius = 0,
+    blendMode: BlitBlendMode = "over",
+    uvRect: readonly [number, number, number, number] | null = null,
+    uvRot = 0,
+    externalSource: VideoFrame | null = null,
+    nearest = false,
+  ): void {
+    const isExternal = externalSource !== null;
+    packBlitQuadUniforms(blitU, {
+      targetRegion,
+      targetW,
+      targetH,
+      quadRect,
+      worldMatrix,
+      opacity,
+      clipRect,
+      clipRadius,
+      blendMode,
+      uvRect,
+      uvRot,
+      externalSource,
+      backendKind: "webgl2",
+      platform,
+    });
+
+    let srcHandle: WebGl2BackendTexture;
+    if (isExternal) {
+      srcHandle = uploadExternalVideoToScratch(externalSource);
+    } else {
+      srcHandle = unwrapView(srcView!).tex;
+      flushPendingClearHandle(srcHandle);
+    }
+    const dstHandle = unwrapView(target.view).tex;
+    const clearColor = consumePendingClear(dstHandle) ?? false;
+    const compiled = getBlitPipeline(blendMode);
+    const texMap = new Map<number, WebGl2BackendTexture>([[2, srcHandle]]);
+    const chosenSampler = nearest ? getGlSampler("nearest") : (isExternal ? getGlSampler("linear") : getGlSampler("mip"));
+    drawCompiled(
+      compiled,
+      dstHandle,
+      targetW,
+      targetH,
+      clearColor,
+      blitU,
+      null,
+      texMap,
+      tb => (tb.samplerBinding !== null ? chosenSampler : null),
+      6,
+    );
+  }
+
+  function runInternalPack(
+    dstHandle: WebGl2BackendTexture,
+    dstW: number,
+    dstH: number,
+    srcHandle: WebGl2BackendTexture,
+    bgRgba: readonly [number, number, number, number],
+    alphaMode: number,
+    encodeSrgb: boolean,
+    displayTransform: number,
+    ditherStep: number,
+    bitDepth: 8 | 16 = 8,
+  ): void {
+    packInternalPackUniforms(packU, bgRgba, alphaMode, encodeSrgb, displayTransform, ditherStep);
+    flushPendingClearHandle(srcHandle);
+    pendingClears.delete(dstHandle);
+    const pipe = bitDepth === 16 ? getPack16Pipeline() : pack8Pipe;
+    const texMap = new Map<number, WebGl2BackendTexture>([[1, srcHandle]]);
+    drawCompiled(pipe, dstHandle, dstW, dstH, [0, 0, 0, 0], packU, null, texMap, null, 3);
+  }
+
+  // Double-buffered PBO readback slots (Sink B: both 8-bit rgba8 and 16-bit rgba64le)
+  let packSurf8: WebGl2BackendTexture | null = null;
+  let packSurf16: WebGl2BackendTexture | null = null;
+  let readbackU32Scratch: Uint32Array | null = null;
+  const readbackSlots: [ReadbackSlot, ReadbackSlot] = [
+    { pbo: null, sync: null, byteLength: 0, width: 0, height: 0, bitDepth: 8, pending: false, ledger: null },
+    { pbo: null, sync: null, byteLength: 0, width: 0, height: 0, bitDepth: 8, pending: false, ledger: null },
+  ];
+
+  function ensurePackSurf(width: number, height: number, bitDepth: 8 | 16): WebGl2BackendTexture {
+    const cur = bitDepth === 16 ? packSurf16 : packSurf8;
+    if (cur && !cur.destroyed && cur.width === width && cur.height === height) {
+      cur.ledger.touch();
+      textureLedger.pinForFrame(cur.ledger);
+      return cur;
+    }
+    if (cur) cur.destroy();
+    const created = makeTrackedTexture({
       width,
       height,
-      isScreen: true,
+      format: bitDepth === 16 ? "rgba16uint" : OFFSCREEN_FORMAT,
+      renderable: true,
+      evict: () => {
+        if (bitDepth === 16 && packSurf16 === created) {
+          packSurf16 = null;
+          created.destroy();
+        } else if (bitDepth === 8 && packSurf8 === created) {
+          packSurf8 = null;
+          created.destroy();
+        }
+      },
+    });
+    textureLedger.pinForFrame(created.ledger);
+    if (bitDepth === 16) packSurf16 = created;
+    else packSurf8 = created;
+    return created;
+  }
+
+  function discardPackedSlot(slotIndex: 0 | 1): void {
+    const slot = readbackSlots[slotIndex];
+    if (!slot) return;
+    if (slot.sync) {
+      try { gl.deleteSync(slot.sync); } catch {}
+      slot.sync = null;
+    }
+    slot.pending = false;
+    slot.ledger?.setPinned(false);
+  }
+
+  function startPackedReadback(slotIndex: 0 | 1, srcView: BackendTextureView, params: PackedReadbackParams): void {
+    const slot = readbackSlots[slotIndex];
+    if (!slot) throw new Error("Invalid readback slot " + slotIndex);
+    discardPackedSlot(slotIndex);
+    const { width, height, bgRgba, alphaMode, encodeSrgb, displayTransform, bitDepth, ditherStep } = params;
+    const packDst = ensurePackSurf(width, height, bitDepth);
+    runInternalPack(
+      packDst,
+      width,
+      height,
+      unwrapView(srcView).tex,
+      bgRgba,
+      alphaMode,
+      encodeSrgb,
+      displayTransform,
+      ditherStep,
+      bitDepth,
+    );
+    // OpenGL ES 3.0 / WebGL 2 guarantees `(RGBA_INTEGER, UNSIGNED_INT)` (16 B/px) for integer FBO readPixels.
+    const pboBytes = bitDepth === 16 ? width * height * 16 : width * height * 4;
+    if (!slot.pbo || slot.byteLength < pboBytes) {
+      if (slot.pbo) {
+        slot.ledger?.remove();
+        slot.ledger = null;
+        try { gl.deleteBuffer(slot.pbo); } catch {}
+      }
+      slot.pbo = gl.createBuffer();
+      if (!slot.pbo) throw new Error("Failed to create WebGL 2 PIXEL_PACK_BUFFER.");
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.pbo);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, pboBytes, gl.STREAM_READ);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      slot.byteLength = pboBytes;
+      slot.ledger = textureLedger.register({
+        bytes: pboBytes,
+        pinned: true,
+        evict: () => {
+          if (!slot.pending && slot.pbo) {
+            try { gl.deleteBuffer(slot.pbo); } catch {}
+            slot.pbo = null;
+            slot.byteLength = 0;
+            slot.ledger = null;
+          }
+        },
+      });
+    } else {
+      slot.ledger?.setPinned(true);
+      slot.ledger?.touch();
+    }
+    textureLedger.pinForFrame(slot.ledger);
+    slot.width = width;
+    slot.height = height;
+    slot.bitDepth = bitDepth;
+    flushAllPendingClears();
+    presentScreenBackbuffer();
+    const fb = getFramebuffer(packDst);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.pbo);
+    gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
+    gl.pixelStorei(gl.PACK_ROW_LENGTH, 0);
+    if (bitDepth === 16) {
+      gl.readPixels(0, 0, width, height, gl.RGBA_INTEGER, gl.UNSIGNED_INT, 0);
+    } else {
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    }
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    slot.sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    slot.pending = true;
+    assertAlive("startPackedReadback");
+  }
+
+  async function waitSyncObject(sync: WebGLSync, signal?: AbortSignal): Promise<void> {
+    while (true) {
+      signal?.throwIfAborted();
+      assertAlive("readPackedSlot-wait");
+      const status = gl.clientWaitSync(sync, 0, 0);
+      if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) return;
+      if (status === gl.WAIT_FAILED) return;
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    }
+  }
+
+  async function readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number> {
+    const slot = readbackSlots[slotIndex];
+    if (!slot || !slot.pbo || !slot.pending) throw new Error("Readback slot " + slotIndex + " has no pending readback.");
+    const packedBytes = slot.width * slot.height * (slot.bitDepth === 16 ? 8 : 4);
+    if (dst.byteLength < packedBytes) throw new Error("Readback destination buffer too small.");
+    const sync = slot.sync;
+    try {
+      if (sync) {
+        await host.waitForFrame(waitSyncObject(sync, signal), signal);
+      }
+      assertAlive("readPackedSlot");
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.pbo);
+      if (slot.bitDepth === 16) {
+        const elemCount = slot.width * slot.height * 4;
+        if (!readbackU32Scratch || readbackU32Scratch.length < elemCount) {
+          readbackU32Scratch = new Uint32Array(elemCount);
+        }
+        const u32 = readbackU32Scratch.subarray(0, elemCount);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, u32, 0, elemCount);
+        const u16 = new Uint16Array(dst.buffer, dst.byteOffset, elemCount);
+        for (let i = 0; i < elemCount; i += 1) {
+          u16[i] = u32[i]!;
+        }
+      } else {
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, dst, 0, packedBytes);
+      }
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      return packedBytes;
+    } finally {
+      discardPackedSlot(slotIndex);
+    }
+  }
+
+  // Headless Linux SwiftShader 2D readback presentation
+  let readbackCanvas: OffscreenCanvas | null = null;
+  let readbackCtx: OffscreenCanvasRenderingContext2D | null = null;
+  let readbackImageData: ImageData | null = null;
+
+  function ensureReadbackCanvas(w: number, h: number): OffscreenCanvas {
+    if (!readbackCanvas) {
+      readbackCanvas = new OffscreenCanvas(w, h);
+      readbackCtx = readbackCanvas.getContext("2d", { willReadFrequently: true });
+    }
+    if (readbackCanvas.width !== w || readbackCanvas.height !== h) {
+      readbackCanvas.width = w;
+      readbackCanvas.height = h;
+      readbackImageData = null;
+    }
+    if (!readbackImageData) {
+      readbackImageData = readbackCtx!.createImageData(w, h);
+    }
+    return readbackCanvas;
+  }
+
+  function readTexToReadbackCanvas(tex: WebGl2BackendTexture, w: number, h: number, unpremultiply: boolean): void {
+    assertAlive("presentTextureViaReadback");
+    flushAllPendingClears();
+    ensureReadbackCanvas(w, h);
+    const out = readbackImageData!.data;
+    const fb = getFramebuffer(tex);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
+    gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
+    gl.pixelStorei(gl.PACK_ROW_LENGTH, 0);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, out);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    if (unpremultiply) unpremultiplyRgbaBytesInPlace(out);
+    readbackCtx!.putImageData(readbackImageData!, 0, 0);
+  }
+
+  async function presentSurface(surf: CompositorSurface, opts: PresentSurfaceOptions): Promise<void> {
+    const { width, height, region, bgRgba, workingBgRgba, rootIsLinear, straightAlpha, displayTransform, ditherStep8 } = opts;
+    const finishToTarget = (destTarget: RenderTarget): void => {
+      if (rootIsLinear) {
+        runInternalPack(
+          unwrapView(destTarget.view).tex,
+          width,
+          height,
+          unwrapView(surf.view!).tex,
+          workingBgRgba,
+          straightAlpha ? 2 : 0,
+          true,
+          displayTransform,
+          ditherStep8,
+          8,
+        );
+      } else {
+        clearTarget(destTarget, bgRgba);
+        drawQuad(destTarget, region, width, height, surf.view!, region, mat4Identity(), 1, null, 0);
+      }
     };
+    if (requiresCpuReadbackPresentation) {
+      const presentSurf = acquireSurface(width, height, region);
+      try {
+        finishToTarget(surfTarget(presentSurf));
+        readTexToReadbackCanvas(unwrapTex(presentSurf.tex!), width, height, straightAlpha);
+      } finally {
+        releaseSurface(presentSurf);
+      }
+      return;
+    }
+    const screenTarget = acquireScreenTarget(width, height)!;
+    finishToTarget(screenTarget);
+    presentScreenBackbuffer();
+  }
+
+  let externalUploadTex: WebGl2BackendTexture | null = null;
+  function presentExternalSource(source: CanvasImageSource | VideoFrame, outputDensity = 1): boolean {
+    assertAlive("presentExternalSource-enter");
+    if (!source) return false;
+    const { width: srcW, height: srcH } = extractMediaSourceDimensions(source);
+    if (srcW <= 0 || srcH <= 0) return false;
+    const state = host.getState();
+    const canvasW = state.canvas.width;
+    const canvasH = state.canvas.height;
+    const { pixelW, pixelH } = computeRootOutputDimensions(canvasW, canvasH, outputDensity);
+    if (requiresCpuReadbackPresentation) {
+      ensureReadbackCanvas(pixelW, pixelH);
+      readbackCtx!.globalCompositeOperation = "copy";
+      readbackCtx!.drawImage(source as CanvasImageSource, 0, 0, pixelW, pixelH);
+      return true;
+    }
+    const screenTarget = acquireScreenTarget(pixelW, pixelH)!;
+    const canvasRegion: PictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
+    clearTarget(screenTarget, [0, 0, 0, 0]);
+    if (!externalUploadTex || externalUploadTex.width !== srcW || externalUploadTex.height !== srcH || externalUploadTex.destroyed) {
+      if (externalUploadTex) externalUploadTex.destroy();
+      externalUploadTex = makeTrackedTexture({
+        width: srcW,
+        height: srcH,
+        format: OFFSCREEN_FORMAT,
+        evict: () => {
+          if (externalUploadTex) {
+            const old = externalUploadTex;
+            externalUploadTex = null;
+            old.destroy();
+          }
+        },
+      });
+    } else {
+      externalUploadTex.ledger.touch();
+    }
+    externalUploadTex.ledger.setPinned(true);
+    try {
+      uploadImage(externalUploadTex, source as VideoSourceLike, { opaque: isOpaqueVideoSource(source) });
+      drawQuad(screenTarget, canvasRegion, pixelW, pixelH, externalUploadTex.view, canvasRegion, mat4Identity(), 1, null, 0, "none");
+      flush();
+    } finally {
+      externalUploadTex.ledger.setPinned(false);
+    }
+    assertAlive("presentExternalSource-commit");
+    return true;
+  }
+
+  // Canvas-input materialization (`context.input(name)`)
+  const canvasInputCanvases = new Map<string, CanvasInputEntry>();
+  function invalidateCanvasInputs(ownerNodeId?: string): void {
+    if (ownerNodeId === undefined) {
+      for (const e of canvasInputCanvases.values()) {
+        e.canvas.width = 0;
+        e.canvas.height = 0;
+      }
+      canvasInputCanvases.clear();
+      return;
+    }
+    for (const [k, e] of [...canvasInputCanvases]) {
+      if (e.ownerNodeId !== ownerNodeId) continue;
+      canvasInputCanvases.delete(k);
+      e.canvas.width = 0;
+      e.canvas.height = 0;
+    }
+  }
+
+  function materializeExternalToSurface8(surf: CompositorSurface): CompositorSurface {
+    const out = acquireSurface(surf.width, surf.height, surf.region, OFFSCREEN_FORMAT, false);
+    const scratch = uploadExternalVideoToScratch(surf.externalSource!);
+    packExternalMaterializeUniforms(extMatU, surf.uvRot, surf.externalSource, "webgl2", platform);
+    const pipe = getVideoNorm2dPipeline();
+    const texMap = new Map<number, WebGl2BackendTexture>([[2, scratch]]);
+    const linSamp = getGlSampler("linear");
+    drawCompiled(pipe, unwrapTex(out.tex!), out.width, out.height, [0, 0, 0, 0], extMatU, null, texMap, tb => (tb.samplerBinding !== null ? linSamp : null), 3);
+    return out;
+  }
+
+  async function materializeSurfaceToCanvas(
+    key: string,
+    ownerNodeId: string,
+    surface: CompositorSurface,
+    encodeSrgb: boolean,
+  ): Promise<OffscreenCanvas> {
+    assertAlive("materializeSurfaceToCanvas-enter");
+    stats.canvasInputCpuReadbacks += 1;
+    const width = Math.max(1, surface.width | 0);
+    const height = Math.max(1, surface.height | 0);
+    let owned: CompositorSurface | null = null;
+    const srcSurf = surface.externalSource ? (owned = materializeExternalToSurface8(surface)) : surface;
+    const unpacked = acquireSurface(width, height, srcSurf.region, OFFSCREEN_FORMAT);
+    let entry = canvasInputCanvases.get(key);
+    if (!entry) {
+      const c = new OffscreenCanvas(width, height);
+      entry = { ownerNodeId, canvas: c, ctx: c.getContext("2d", { willReadFrequently: true })!, imageData: null, width: 0, height: 0 };
+      canvasInputCanvases.set(key, entry);
+    }
+    entry.ownerNodeId = ownerNodeId;
+    try {
+      runInternalPack(unwrapTex(unpacked.tex!), width, height, unwrapView(srcSurf.view!).tex, [0, 0, 0, 0], 1, encodeSrgb, 0, 0, 8);
+      flushAllPendingClears();
+      if (entry.width !== width || entry.height !== height || !entry.imageData) {
+        entry.canvas.width = width;
+        entry.canvas.height = height;
+        entry.width = width;
+        entry.height = height;
+        entry.imageData = entry.ctx.createImageData(width, height);
+      }
+      const fb = getFramebuffer(unwrapTex(unpacked.tex!));
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
+      gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
+      gl.pixelStorei(gl.PACK_ROW_LENGTH, 0);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, entry.imageData.data);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      entry.ctx.putImageData(entry.imageData, 0, 0);
+      return entry.canvas;
+    } finally {
+      releaseSurface(unpacked);
+      if (owned) releaseSurface(owned);
+    }
+  }
+
+  function getOutputCanvas(): OffscreenCanvas {
+    return requiresCpuReadbackPresentation && readbackCanvas ? readbackCanvas : canvas;
+  }
+
+  function isCpuReadbackOutput(): boolean {
+    return Boolean(requiresCpuReadbackPresentation && readbackCanvas);
   }
 
   async function waitSubmittedWorkDone(): Promise<void> {
     flush();
-    if (!isAlive()) return;
-    const sync = gl!.fenceSync(gl!.SYNC_GPU_COMMANDS_COMPLETE, 0);
-    if (sync) {
-      gl!.flush();
-      try {
-        await readback.waitFence(sync);
-      } finally {
-        try { gl!.deleteSync(sync); } catch {}
-      }
-    }
-    consumeError("waitSubmittedWorkDone");
+    gl.finish();
+    consumeGpuError("waitSubmittedWorkDone");
   }
 
-  function notifyTextureReleasing(tex: GpuTextureHandle): void {
-    const wt = asWebGl2Tex(tex);
-    if (wt.fbo !== null && activeDrawFbo === wt.fbo) {
-      gl!.bindFramebuffer(gl!.DRAW_FRAMEBUFFER, null);
-      activeDrawFbo = null;
-    }
+  function resetRenderStats(): void {
+    resetCompositorRenderStats(stats);
+  }
+
+  function getRenderStats(): CompositorRenderStats {
+    return { ...stats };
+  }
+
+  function getGpuInfo(): GpuInfo {
+    return {
+      backend: "webgl2",
+      ...(options?.backendReason ? { backendReason: options.backendReason } : {}),
+      vendor,
+      architecture: "webgl2",
+      renderer,
+      hardwareAccelerated,
+      isFallbackAdapter,
+      constrainedGpu,
+      requiresCpuReadbackPresentation,
+    };
   }
 
   function dispose(): void {
     if (disposed) return;
     disposed = true;
-    screenBackbufferDirty = false;
-    if (typeof glCanvas.removeEventListener === "function") {
-      glCanvas.removeEventListener("webglcontextlost", onContextLost);
+    canvas.removeEventListener("webglcontextlost", onContextLost);
+    pendingClears.clear();
+    invalidateCanvasInputs();
+    for (const slot of readbackSlots) {
+      if (slot.sync) { try { gl.deleteSync(slot.sync); } catch {} slot.sync = null; }
+      slot.ledger?.remove();
+      slot.ledger = null;
+      if (slot.pbo) { try { gl.deleteBuffer(slot.pbo); } catch {} slot.pbo = null; }
+      slot.pending = false;
+      slot.byteLength = 0;
     }
-    opticalFlow.dispose();
-    readback.dispose();
+    if (packSurf8) { packSurf8.destroy(); packSurf8 = null; }
+    if (packSurf16) { packSurf16.destroy(); packSurf16 = null; }
+    if (screenBackbuffer) { screenBackbuffer.destroy(); screenBackbuffer = null; }
+    if (externalUploadTex) { externalUploadTex.destroy(); externalUploadTex = null; }
+    if (externalVideoScratch) { externalVideoScratch.destroy(); externalVideoScratch = null; }
     for (const slot of yuvScratchRing) {
-      slot.y?.destroy(true); slot.y = null;
-      slot.u?.destroy(true); slot.u = null;
-      slot.v?.destroy(true); slot.v = null;
+      if (slot.y) { slot.y.destroy(); slot.y = null; }
+      if (slot.u) { slot.u.destroy(); slot.u = null; }
+      if (slot.v) { slot.v.destroy(); slot.v = null; }
     }
-    if (premulScratchTex) { premulScratchTex.destroy(true); premulScratchTex = null; }
-    if (extVideoScratchTex) { extVideoScratchTex.destroy(true); extVideoScratchTex = null; }
-    if (screenBackbuffer) { screenBackbuffer.destroy(true); screenBackbuffer = null; }
-    emptyLutTex.destroy(true);
-    empty2dTex.destroy(true);
-    emptyU16Tex.destroy(true);
-    poly3dVboLedger.remove();
-    if (!contextLost && !gl!.isContextLost()) {
-      for (const prog of fullProgramCache.values()) prog.destroy();
-      progBlit2d.destroy();
-      progPoly3d?.destroy();
-      progPoly3dDepth?.destroy();
-      try { gl!.deleteProgram(premulProgram); } catch {}
-      try { gl!.deleteVertexArray(emptyVao); } catch {}
-      try { gl!.deleteVertexArray(poly3dVao); } catch {}
-      try { gl!.deleteBuffer(poly3dVbo); } catch {}
-      for (const b of uboSlotBuffers) { try { gl!.deleteBuffer(b); } catch {} }
-      try { gl!.deleteSampler(linearSampler); } catch {}
-      try { gl!.deleteSampler(mipSampler); } catch {}
-      try { gl!.deleteSampler(nearestSampler); } catch {}
-      for (const s of customSamplerCache.values()) { try { gl!.deleteSampler(s); } catch {} }
-      try {
-        const lose = gl!.getExtension("WEBGL_lose_context") as { loseContext?: () => void } | null;
-        lose?.loseContext?.();
-      } catch {}
+    surfacePool.dispose();
+    emptyLutTex.destroy();
+    empty2dTex.destroy();
+    emptyU16Tex.destroy();
+    for (const samp of glSamplerCache.values()) {
+      try { gl.deleteSampler(samp); } catch {}
     }
-    fullProgramCache.clear();
-    customSamplerCache.clear();
-    uboSlotBuffers.length = 0;
+    glSamplerCache.clear();
+    for (const vao of trackedPoly3dVaos.splice(0)) {
+      try { gl.deleteVertexArray(vao); } catch {}
+    }
+    try { gl.deleteVertexArray(emptyVao); } catch {}
+    if (poly3dVbo) { try { gl.deleteBuffer(poly3dVbo); } catch {} poly3dVbo = null; }
+    try { gl.deleteBuffer(uboGroup0); } catch {}
+    try { gl.deleteBuffer(uboGroup1); } catch {}
+    for (const p of trackedPrograms.splice(0)) {
+      try { gl.deleteProgram(p); } catch {}
+    }
+    blitPipeCache.clear();
+    pack16Pipe = null;
+    videoNorm2dPipe = null;
+    readbackCanvas = null;
+    readbackCtx = null;
+    readbackImageData = null;
+    readbackU32Scratch = null;
+    yuvUnalignedScratch = null;
+    ledgerCtrl.clearAllLedgerState();
+    try {
+      const loseExt = gl.getExtension("WEBGL_lose_context");
+      loseExt?.loseContext();
+    } catch {}
   }
 
-  return {
-    info,
+  // Pre-warm hot blit pipelines
+  getBlitPipeline("over");
+  getBlitPipeline("none");
+
+  const backend: CompositorBackend = {
+    kind: "webgl2",
+    presentationFormat: OFFSCREEN_FORMAT,
     maxTexSize,
     maxCubeSize,
-    empty2dTex,
-    emptyLutTex,
-    opticalFlow,
+    hasFloat16Render,
+    canRenderDirectToScreen: !requiresCpuReadbackPresentation,
+    textureLedger,
+    empty2dView: empty2dTex.view,
+    emptyLutView: emptyLutTex.view,
+    emptyU16View: emptyU16Tex.view,
+    stats,
+    currentFrameProvisional: false,
+
     isAlive,
     assertAlive,
-    reportError,
-    consumeError,
-    runValidatedWork,
+    reportGpuError,
+    consumeGpuError,
+    runValidatedGpuWork,
+    beginFrame,
+    endFrame,
     flush,
-    discardPending,
+    discardPendingWork,
     waitSubmittedWorkDone,
+    getGpuInfo,
+    resetRenderStats,
+    getRenderStats,
     dispose,
-    createTexture,
-    uploadTextureData,
-    uploadExternalImage,
-    copyTexture,
-    clearTexture,
-    clearScreenTarget,
+
+    acquireSurface,
+    releaseSurface,
+    clearSurfacePool,
+    createPersistentTexture,
+    uploadImage,
+    uploadFloatData,
+    uploadRgba16Data,
+    uploadLut3dData,
+    uploadPlanarYuv,
     generateMipmaps,
-    runBuiltinFullscreenPass,
-    drawBlitQuad,
-    drawPoly3dColorBatch,
-    drawPoly3dDepthBatch,
-    compileCustomShader,
-    runCustomFragmentPass,
-    runCustomComputePass,
-    runExternalVideoNormPass,
-    runPlanarYuvNormPass,
-    runImageNorm16Pass,
-    prepareScreenCanvas,
+    copySurface,
+    clearTarget,
+    flushPendingClear,
+
+    compileFragmentProgram,
+    compileFragmentProgramAsync,
+    compilePoly3dProgram,
+    compilePoly3dProgramAsync,
+    runFragmentPass,
+    drawPoly3d,
+    drawQuad,
+
     acquireScreenTarget,
-    presentTextureViaReadback: readback.presentTextureViaReadback,
-    presentExternalToReadbackCanvas: readback.presentExternalToReadbackCanvas,
-    renderSurfaceToInputCanvas: readback.renderSurfaceToInputCanvas,
-    pruneInputCanvases: readback.pruneInputCanvases,
-    pruneInputCanvasesNotIn: readback.pruneInputCanvasesNotIn,
-    clearInputCanvases: readback.clearInputCanvases,
-    startPackedReadback: readback.startPackedReadback,
-    readPackedSlot: readback.readPackedSlot,
-    discardPackedSlot: readback.discardPackedSlot,
-    getOutputCanvas: readback.getOutputCanvas,
-    isCpuReadbackOutput: readback.isCpuReadbackOutput,
-    notifyTextureReleasing,
+    presentSurface,
+    presentExternalSource,
+    materializeSurfaceToCanvas,
+    invalidateCanvasInputs,
+    getOutputCanvas,
+    isCpuReadbackOutput,
+    startPackedReadback,
+    readPackedSlot,
+    discardPackedSlot,
   };
+
+  return backend;
 }

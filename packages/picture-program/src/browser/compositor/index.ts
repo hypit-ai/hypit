@@ -1,5 +1,7 @@
-import { createGpuDriverWithLedger, type CompositorBackendOptions } from "./backend-factory.js";
-import { createCompositorCore } from "./compositor-core.js";
+import {
+  createCompositorBackend,
+  type CreateCompositorBackendOptions,
+} from "./backend-factory.js";
 import {
   computeRootOutputDimensions,
   computeSubtreeOverrideSig,
@@ -22,7 +24,6 @@ import {
 } from "./types.js";
 
 export { createDeviceLostError };
-export type { CompositorBackendOptions } from "./backend-factory.js";
 export type {
   BakeVideoFrameInput,
   CachedVideoFrameHandle,
@@ -36,19 +37,25 @@ export type {
   VideoSourceLike,
 } from "./types.js";
 
+export type { CreateCompositorBackendOptions } from "./backend-factory.js";
+export type {
+  CompositorBackendKind,
+  CompositorBackendPreference,
+  HostGpuDriverInfo,
+} from "./backend-contract.js";
+
 export async function createPictureCompositor(
   canvas: OffscreenCanvas,
   epoch = 0,
   onDeviceLost: ((reason: string) => void) | null = null,
   host: CompositorHostDeps,
-  backendOptions?: CompositorBackendOptions,
+  backendOptions?: CreateCompositorBackendOptions,
 ): Promise<PictureCompositor> {
-  const { driver, ledger } = await createGpuDriverWithLedger(canvas, onDeviceLost, host, backendOptions);
-  const gpu = createCompositorCore(driver, ledger, host);
+  const gpu = await createCompositorBackend(canvas, onDeviceLost, host, backendOptions);
   const opticalFlow = createOpticalFlowEngine(gpu);
-  const media = createMediaSurfaces(gpu, host, opticalFlow);
-  const leaves = createLeafRenderer(gpu, host);
   const passes = createShaderAndGradePasses(gpu, host);
+  const media = createMediaSurfaces(gpu, host, opticalFlow, passes);
+  const leaves = createLeafRenderer(gpu, host, passes);
   const shaderFeedback = createShaderFeedbackManager(gpu);
   const frameRenderer = createFrameRenderer(gpu, host, media, leaves, passes, opticalFlow, shaderFeedback);
 
@@ -116,7 +123,7 @@ export async function createPictureCompositor(
     }),
     staticSignatureAt: frame => frameRenderer.staticSignatureAt(frame),
     presentExternalSource: (source, outputDensity) => gpu.presentExternalSource(source, outputDensity),
-    flushPendingWork: () => gpu.flushEncoder(),
+    flushPendingWork: () => gpu.flush(),
     acquireCachedVideoFrame: key => media.acquireCachedVideoFrame(key),
     bakeVideoFrameToCache: input => media.bakeVideoFrameToCache(input),
     releaseCachedVideoFramesForUrl: url => media.releaseCachedVideoFramesForUrl(url),

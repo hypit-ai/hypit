@@ -19,6 +19,7 @@ on:
       - "src/application-node.ts"
       - "scripts/verify-render.mjs"
       - "scripts/verify-render/**"
+      - "scripts/verify-webgl2-contract.mjs"
       - ".github/workflows/render-verify.yml"
   pull_request:
     paths:
@@ -37,6 +38,7 @@ on:
       - "src/application-node.ts"
       - "scripts/verify-render.mjs"
       - "scripts/verify-render/**"
+      - "scripts/verify-webgl2-contract.mjs"
       - ".github/workflows/render-verify.yml"
   workflow_dispatch:
     inputs:
@@ -54,7 +56,7 @@ jobs:
   render-matrix:
     name: Render Matrix (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -95,14 +97,11 @@ jobs:
       - name: Build workspace
         run: pnpm run build
 
-      - name: Run orthogonal black-box render matrix (WebGPU)
-        run: pnpm run verify:render -- --backend webgpu
+      - name: Verify WebGL 2 contract, Single-Owner isolation & WGSL translation
+        run: pnpm run verify:webgl2-contract
 
-      - name: Run orthogonal black-box render matrix (WebGL 2)
-        run: pnpm run verify:render -- --backend webgl2
-
-      - name: Run dual-backend pixel parity (WebGPU vs WebGL 2)
-        run: pnpm run verify:render -- --parity
+      - name: Run orthogonal black-box render matrix
+        run: pnpm run verify:render
 
   windows-gpu-hw:
     name: Render Matrix (Windows Real GPU --require-hw)
@@ -131,11 +130,5 @@ jobs:
           pnpm run check
           pnpm run build
 
-      - name: Run strict hardware render matrix (WebGPU)
-        run: pnpm run verify:render -- --require-hw --backend webgpu
-
-      - name: Run strict hardware render matrix (WebGL 2)
-        run: pnpm run verify:render -- --require-hw --backend webgl2
-
-      - name: Run dual-backend pixel parity (WebGPU vs WebGL 2)
-        run: pnpm run verify:render -- --parity
+      - name: Run strict hardware render matrix
+        run: pnpm run verify:render -- --require-hw

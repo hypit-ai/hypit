@@ -507,7 +507,7 @@ export async function loadPackages() {
   };
 }
 
-export async function openVerifyHarness({ requireHw = false, backend = "auto", checkFilters = [] } = {}) {
+export async function openVerifyHarness({ requireHw = false, checkFilters = [] } = {}) {
   const pkgs = await loadPackages();
   const encoders = await detectFfmpegEncoders();
   const workDir = await mkdtemp(join(tmpdir(), "hypit-verify-render-"));
@@ -1027,12 +1027,6 @@ export async function openVerifyHarness({ requireHw = false, backend = "auto", c
       assert(exec.hardwareGpu === true, `${name}: --require-hw set but hardwareGpu=${exec.hardwareGpu}`);
       assert(exec.hardwareEncoder === true, `${name}: --require-hw set but hardwareEncoder=${exec.hardwareEncoder}`);
     }
-    if ((backend === "webgpu" || backend === "webgl2") && exec.capture !== "stream-copy") {
-      assert(
-        exec.gpuBackend === backend,
-        `${name}: explicit --backend=${backend} required, but worker ran on ${exec.gpuBackend ?? "unknown"} (${exec.gpuBackendReason ?? ""})`,
-      );
-    }
     await check?.({ exec, probed, pixels, wallMs, outPath, warnings: obs.warnings });
 
     if (record) {
@@ -1085,13 +1079,6 @@ export async function openVerifyHarness({ requireHw = false, backend = "auto", c
       },
     });
     const obs = await awaitDeliveryObservation(handle, destination);
-    if (backend === "webgpu" || backend === "webgl2") {
-      const activeBackend = obs.result.execution?.gpuBackend;
-      assert(
-        activeBackend === backend,
-        `${destination}: explicit --backend=${backend} required, but worker ran on ${activeBackend ?? "unknown"} (${obs.result.execution?.gpuBackendReason ?? ""})`,
-      );
-    }
     const outPath = obs.result.outputs?.[0]?.address ?? obs.result.resource.address;
     const pixels = decodeRgba ? await decodeFrameRgba(outPath, 0) : await decodeFrameRgb24(outPath, 0);
     return { res: obs.result, obs, outPath, pixels };
@@ -1192,7 +1179,6 @@ export async function openVerifyHarness({ requireHw = false, backend = "auto", c
     delivery,
     renderRuntime,
     requireHw,
-    backend,
     paths,
     assets,
     results,

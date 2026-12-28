@@ -870,7 +870,7 @@ export function canonicalCompositorNodePayload(
         node.inputEncodings,
         resources,
         node.passes.map(pass => [
-          pass.id, pass.kind ?? "fragment", pass.kind === "compute" ? pass.workgroupSize : undefined, pass.inputs, pass.samplers,
+          pass.id, "fragment", undefined, pass.inputs, pass.samplers,
           pass.scale, pass.outset, pass.precision, pass.mipmapped, ctx.shaders[pass.shader],
         ]),
         node.evaluate === undefined ? undefined : ctx.evaluators[node.evaluate],

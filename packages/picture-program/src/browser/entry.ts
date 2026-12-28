@@ -13,7 +13,6 @@ import {
   type Rational,
 } from "@hypit/temporal/algebra";
 import { PICTURE_MOTION_BLUR_SAMPLES } from "../gpu-compositor.js";
-import type { CompositorBackendPreference, HostGpuDriverInfo } from "../backend-policy.js";
 import type { PictureDocument } from "../picture-program.js";
 import type { PictureProgramState, PictureProgramUpdate, PictureProgramVideoSourceOverride, PictureProgramVideoSourceState } from "../program.js";
 import {
@@ -31,6 +30,8 @@ import type {
   PictureWorkerDiagnosticEvent,
   PictureWorkerDiagnosticsSnapshot,
   PictureWorkerExportRequest,
+  PictureWorkerGpuBackendPreference,
+  PictureWorkerHostGpuDriverInfo,
   PictureWorkerPresentOptions,
   PictureWorkerRpcMessage,
   PictureWorkerRpcRequest,
@@ -98,13 +99,22 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as
   ...args: string[]
 ) => (...fnArgs: unknown[]) => Promise<unknown>;
 
+function resolveQueryGpuBackend(): PictureWorkerGpuBackendPreference | undefined {
+  try {
+    if (typeof self === "undefined" || typeof self.location?.search !== "string") return undefined;
+    const raw = new URLSearchParams(self.location.search).get("gpuBackend")?.trim().toLowerCase();
+    if (raw === "webgpu" || raw === "webgl2" || raw === "auto") return raw;
+  } catch { /* ignore */ }
+  return undefined;
+}
+
 function createPictureRuntime(input: {
   readonly initialState: PictureProgramState;
   readonly baseUrl: string;
   readonly mode?: DisplaySurfaceMode;
   readonly canvas?: OffscreenCanvas;
-  readonly preferredBackend?: CompositorBackendPreference;
-  readonly hostGpuDriverInfo?: HostGpuDriverInfo | null;
+  readonly preferredBackend?: PictureWorkerGpuBackendPreference;
+  readonly hostGpuDriverInfo?: PictureWorkerHostGpuDriverInfo;
   readonly onDeviceState?: (event: PictureWorkerDeviceStateEvent) => void;
 }) {
   let state: PictureProgramState = input.initialState;
@@ -1720,13 +1730,14 @@ function createPictureRuntime(input: {
     readonly promise: Promise<{ readonly values: AcquiredVideoSample[] }>;
   } | null = null;
 
+  const resolvedPreferredBackend = input.preferredBackend ?? resolveQueryGpuBackend();
   const gpuDevice = createDisplaySurface({
     getCanvasSize: () => state.canvas,
     ...(input.canvas === undefined ? {} : { externalCanvas: input.canvas }),
     ...(input.mode === undefined ? {} : { initialMode: input.mode }),
     createCompositor: (canvas, epoch, onDeviceLost) =>
       createPictureCompositor(canvas, epoch, onDeviceLost, compositorHostDeps, {
-        ...(input.preferredBackend === undefined ? {} : { preferredBackend: input.preferredBackend }),
+        ...(resolvedPreferredBackend === undefined ? {} : { preferredBackend: resolvedPreferredBackend }),
         ...(input.hostGpuDriverInfo === undefined ? {} : { hostGpuDriverInfo: input.hostGpuDriverInfo }),
       }),
     createDeviceLostError: stage => createDeviceLostError(stage),
@@ -1753,8 +1764,6 @@ function createPictureRuntime(input: {
       pushDiagnostic("device-ready", gpuInfo?.renderer, {
         epoch: event.epoch,
         ...(gpuInfo === undefined ? {} : {
-          backend: gpuInfo.backend,
-          backendReason: gpuInfo.backendReason,
           hardwareAccelerated: gpuInfo.hardwareAccelerated,
           isFallbackAdapter: gpuInfo.isFallbackAdapter,
           vendor: gpuInfo.vendor,
@@ -1776,9 +1785,6 @@ function createPictureRuntime(input: {
       input.onDeviceState({
         ...event,
         ...(gpuInfo === undefined ? {} : {
-          gpuBackend: gpuInfo.backend,
-          gpuBackendReason: gpuInfo.backendReason,
-          gpuCapabilities: gpuInfo.capabilities,
           hardwareGpu: gpuInfo.hardwareAccelerated,
           gpuVendor: gpuInfo.vendor,
           gpuArchitecture: gpuInfo.architecture,
@@ -2681,13 +2687,12 @@ function createPictureRuntime(input: {
           ? null
           : {
               backend: gpuInfo.backend,
-              backendReason: gpuInfo.backendReason,
+              ...(gpuInfo.backendReason === undefined ? {} : { backendReason: gpuInfo.backendReason }),
               vendor: gpuInfo.vendor,
               architecture: gpuInfo.architecture,
               renderer: gpuInfo.renderer,
               hardwareAccelerated: gpuInfo.hardwareAccelerated,
               isFallbackAdapter: gpuInfo.isFallbackAdapter,
-              capabilities: gpuInfo.capabilities,
             },
         ledger,
         videoPool: {

@@ -773,19 +773,7 @@ function effectToNodeOverride(
     for (let i = 0; i < afterS.passes.length; i += 1) {
       const installedPass = installedNode.passes[i]!;
       const nextPass = afterS.passes[i]!;
-      if (nextPass.kind === "compute") {
-        if (installedPass.kind !== "compute") return undefined;
-        if (shaders[installedPass.shader] !== nextPass.compute) return undefined;
-        if (
-          nextPass.workgroupSize !== undefined
-          && JSON.stringify(installedPass.workgroupSize) !== JSON.stringify(nextPass.workgroupSize)
-        ) {
-          return undefined;
-        }
-      } else {
-        if (installedPass.kind === "compute") return undefined;
-        if (shaders[installedPass.shader] !== nextPass.fragment) return undefined;
-      }
+      if (shaders[installedPass.shader] !== nextPass.fragment) return undefined;
       if (JSON.stringify(installedPass.inputs) !== JSON.stringify(nextPass.inputs)) return undefined;
       if (JSON.stringify(installedPass.samplers ?? null) !== JSON.stringify(nextPass.samplers ?? null)) return undefined;
       if ((installedPass.scale ?? 1) !== (nextPass.scale ?? 1)) return undefined;

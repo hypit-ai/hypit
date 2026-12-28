@@ -545,50 +545,7 @@ struct ImageNorm16Uniforms {
 }
 `;
 
-const WGSL_PACK_RGBA_CORE = `${WGSL_OUTPUT_FINISH_HELPERS}
-fn finishPackedRgba(
-  fg: vec4<f32>,
-  bgRgba: vec4<f32>,
-  alphaMode: i32,
-  encodeSrgb: bool,
-  displayTransform: i32,
-  pos: vec2<f32>,
-  ditherStep: f32,
-) -> vec4<f32> {
-  let comp = fg + bgRgba * (1.0 - fg.a);
-  if (alphaMode <= 0) {
-    let rgb = finishDisplayOutput(comp.rgb, encodeSrgb, displayTransform, pos, ditherStep);
-    return vec4<f32>(rgb, 1.0);
-  }
-  let a = clamp(comp.a, 0.0, 1.0);
-  let posRgb = max(comp.rgb, vec3<f32>(0.0));
-  let peak = max(posRgb.r, max(posRgb.g, posRgb.b));
-  if (peak <= a + 1e-6) {
-    let rawStraight = select(vec3<f32>(0.0), posRgb / max(a, 1e-6), a > 1e-6);
-    let straight = finishDisplayOutput(rawStraight, encodeSrgb, displayTransform, pos, ditherStep);
-    if (alphaMode == 2) {
-      return vec4<f32>(straight * a, a);
-    }
-    return vec4<f32>(straight, a);
-  }
-  let covSrgb = select(
-    vec3<f32>(0.0),
-    finishDisplayOutput(min(posRgb, vec3<f32>(a)) / max(a, 1e-6), encodeSrgb, displayTransform, pos, ditherStep) * a,
-    a > 1e-6,
-  );
-  let totalSrgb = finishDisplayOutput(posRgb, encodeSrgb, displayTransform, pos, ditherStep);
-  let glowT = clamp((peak - a) / max(peak, 1e-6), 0.0, 1.0);
-  let premulOut = covSrgb + max(totalSrgb - covSrgb, vec3<f32>(0.0)) * glowT;
-  let outA = clamp(max(a, max(premulOut.r, max(premulOut.g, premulOut.b))), 0.0, 1.0);
-  if (alphaMode == 2) {
-    return vec4<f32>(min(premulOut, vec3<f32>(outA)), outA);
-  }
-  let straightOut = select(vec3<f32>(0.0), clamp(premulOut / max(outA, 1e-6), vec3<f32>(0.0), vec3<f32>(1.0)), outA > 1e-6);
-  return vec4<f32>(straightOut, outA);
-}
-`;
-
-export const wgslRgbaPackSource = `${wgslFullscreenVertex}${WGSL_PACK_RGBA_CORE}
+export const wgslRgbaPackSource = `${wgslFullscreenVertex}${WGSL_OUTPUT_FINISH_HELPERS}
 struct PackUniforms {
   bgRgba: vec4<f32>,
   params: vec4<f32>,
@@ -597,23 +554,24 @@ struct PackUniforms {
 @group(0) @binding(1) var u_tex: texture_2d<f32>;
 
 @fragment fn fs_pack(in: FullOut) -> @location(0) vec4<f32> {
-  let alphaMode = i32(round(u.params.x));
-  let encodeSrgb = u.params.y > 0.5;
-  let displayTransform = i32(round(u.params.z));
-  let ditherStep = u.params.w;
-  let p = vec2<i32>(in.pos.xy);
-  let fg = textureLoad(u_tex, p, 0);
-  return finishPackedRgba(fg, u.bgRgba, alphaMode, encodeSrgb, displayTransform, in.pos.xy, ditherStep);
+  let fg = textureLoad(u_tex, vec2<i32>(in.pos.xy), 0);
+  return finishPackedRgba(
+    fg,
+    u.bgRgba,
+    i32(round(u.params.x)),
+    u.params.y > 0.5,
+    i32(round(u.params.z)),
+    in.pos.xy,
+    u.params.w,
+  );
 }
 `;
 
 /**
- * Fragment-based 16-bit little-endian `rgba64le` packer for backends without compute storage buffers
- * (e.g. WebGL 2). Renders into a `(2 * width) x height` `rgba8unorm` target where even X pixels emit
- * `(R_lo, R_hi, G_lo, G_hi)` and odd X pixels emit `(B_lo, B_hi, A_lo, A_hi)`, matching `cs_pack_buffer`
- * bit-for-bit.
+ * 16-bit integer FBO Sink B pack wrapper (`RGBA16UI` -> `rgba64le`) for WebGL 2 readback.
+ * Shares `finishPackedRgba` verbatim with `wgslRgbaPackSource` and `wgslPackBufferComputeSource`.
  */
-export const wgslRgbaPack16Source = `${wgslFullscreenVertex}${WGSL_PACK_RGBA_CORE}
+export const wgslRgbaPack16Source = `${wgslFullscreenVertex}${WGSL_OUTPUT_FINISH_HELPERS}
 struct PackUniforms {
   bgRgba: vec4<f32>,
   params: vec4<f32>,
@@ -621,45 +579,31 @@ struct PackUniforms {
 @group(0) @binding(0) var<uniform> u: PackUniforms;
 @group(0) @binding(1) var u_tex: texture_2d<f32>;
 
-@fragment fn fs_pack16(in: FullOut) -> @location(0) vec4<f32> {
-  let outPx = vec2<i32>(in.pos.xy);
-  let srcX = outPx.x >> 1;
-  let srcY = outPx.y;
-  let isSecondHalf = (outPx.x & 1) != 0;
-  let alphaMode = i32(round(u.params.x));
-  let encodeSrgb = u.params.y > 0.5;
-  let displayTransform = i32(round(u.params.z));
-  let ditherStep = u.params.w;
-  let fg = textureLoad(u_tex, vec2<i32>(srcX, srcY), 0);
-  let srcPos = vec2<f32>(f32(srcX) + 0.5, f32(srcY) + 0.5);
-  let outRgba = finishPackedRgba(fg, u.bgRgba, alphaMode, encodeSrgb, displayTransform, srcPos, ditherStep);
-  if (!isSecondHalf) {
-    let r = u32(round(clamp(outRgba.r, 0.0, 1.0) * 65535.0));
-    let g = u32(round(clamp(outRgba.g, 0.0, 1.0) * 65535.0));
-    return vec4<f32>(
-      f32(r & 0xffu),
-      f32((r >> 8u) & 0xffu),
-      f32(g & 0xffu),
-      f32((g >> 8u) & 0xffu),
-    ) / 255.0;
-  }
-  let b = u32(round(clamp(outRgba.b, 0.0, 1.0) * 65535.0));
-  let a = u32(round(clamp(outRgba.a, 0.0, 1.0) * 65535.0));
-  return vec4<f32>(
-    f32(b & 0xffu),
-    f32((b >> 8u) & 0xffu),
-    f32(a & 0xffu),
-    f32((a >> 8u) & 0xffu),
-  ) / 255.0;
+@fragment fn fs_pack16(in: FullOut) -> @location(0) vec4<u32> {
+  let fg = textureLoad(u_tex, vec2<i32>(in.pos.xy), 0);
+  let outRgba = finishPackedRgba(
+    fg,
+    u.bgRgba,
+    i32(round(u.params.x)),
+    u.params.y > 0.5,
+    i32(round(u.params.z)),
+    in.pos.xy,
+    u.params.w,
+  );
+  return vec4<u32>(
+    u32(round(clamp(outRgba.r, 0.0, 1.0) * 65535.0)),
+    u32(round(clamp(outRgba.g, 0.0, 1.0) * 65535.0)),
+    u32(round(clamp(outRgba.b, 0.0, 1.0) * 65535.0)),
+    u32(round(clamp(outRgba.a, 0.0, 1.0) * 65535.0)),
+  );
 }
 `;
 
 /**
- * Single authoritative Sink B Compute Buffer Pack kernel.
- * Shares `WGSL_PACK_RGBA_CORE` verbatim and writes tightly-packed little-endian `rgba` (8-bit, 4 B/px)
- * or `rgba64le` (16-bit, 8 B/px) straight into a storage buffer with zero row-stride padding.
+ * WebGPU-internal Sink B storage-buffer pack wrapper (zero row-stride padding for `MAP_READ`).
+ * Shares `finishPackedRgba` verbatim with `wgslRgbaPackSource` and `wgslRgbaPack16Source`.
  */
-export const wgslPackBufferComputeSource = `${WGSL_PACK_RGBA_CORE}
+export const wgslPackBufferComputeSource = `${WGSL_OUTPUT_FINISH_HELPERS}
 struct PackBufferUniforms {
   bgRgba: vec4<f32>,
   params: vec4<f32>,
@@ -675,11 +619,15 @@ fn cs_pack_buffer(@builtin(global_invocation_id) gid: vec3<u32>) {
   let p = vec2<i32>(i32(gid.x), i32(gid.y));
   let pos = vec2<f32>(f32(gid.x) + 0.5, f32(gid.y) + 0.5);
   let fg = textureLoad(u_tex, p, 0);
-  let alphaMode = i32(round(u.params.x));
-  let encodeSrgb = u.params.y > 0.5;
-  let displayTransform = i32(round(u.params.z));
-  let ditherStep = u.params.w;
-  let outRgba = finishPackedRgba(fg, u.bgRgba, alphaMode, encodeSrgb, displayTransform, pos, ditherStep);
+  let outRgba = finishPackedRgba(
+    fg,
+    u.bgRgba,
+    i32(round(u.params.x)),
+    u.params.y > 0.5,
+    i32(round(u.params.z)),
+    pos,
+    u.params.w,
+  );
 
   let idx = gid.y * u.dims.x + gid.x;
   if (u.dims.z >= 16u) {
@@ -1295,7 +1243,3 @@ struct Builtins {
 `;
 
 export const wgslCustomShaderHeader = `${wgslFullscreenVertex}${wgslCustomBuiltins}`;
-
-export function wgslComputeShaderHeader(storageFormat: "rgba8unorm" | "rgba16float"): string {
-  return `${wgslCustomBuiltins}@group(0) @binding(2) var u_out: texture_storage_2d<${storageFormat}, write>;\n`;
-}

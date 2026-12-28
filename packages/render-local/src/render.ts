@@ -92,7 +92,6 @@ export async function openStaged(
     server = await servePictureProgram(directory, {
       getState: () => files.state,
       referencedArtifacts: files.referencedArtifacts,
-      ...(options.preferredBackend === undefined ? {} : { preferredBackend: options.preferredBackend }),
       ...(options.stageRegistry === undefined ? {} : { stageRegistry: options.stageRegistry }),
     });
     signal.throwIfAborted();
@@ -353,8 +352,6 @@ async function runEncodedH264ExportChunk(input: {
       ...(timings === undefined ? {} : { timings }),
       ...(summary.encoderFallback === undefined ? {} : { fallbackReason: summary.encoderFallback }),
       ...(gpuInfo === undefined ? {} : {
-        ...(gpuInfo.backend === undefined ? {} : { gpuBackend: gpuInfo.backend }),
-        ...(gpuInfo.backendReason === undefined ? {} : { gpuBackendReason: gpuInfo.backendReason }),
         gpuRenderer: gpuInfo.renderer,
         hardwareGpu: gpuInfo.hardwareAccelerated,
       }),
@@ -488,8 +485,6 @@ export async function runRawRgbaExportChunk(input: {
       hardwareEncoder: input.hardwareEncoder,
       ...(timings === undefined ? {} : { timings }),
       ...(gpuInfo === undefined ? {} : {
-        ...(gpuInfo.backend === undefined ? {} : { gpuBackend: gpuInfo.backend }),
-        ...(gpuInfo.backendReason === undefined ? {} : { gpuBackendReason: gpuInfo.backendReason }),
         gpuRenderer: gpuInfo.renderer,
         hardwareGpu: gpuInfo.hardwareAccelerated,
       }),
@@ -911,8 +906,6 @@ async function executeDeliveryPlan(input: {
         ...(requiredCodec === undefined ? {} : { codec: requiredCodec }),
         hardwareEncoder: firstOut.detail.hardwareEncoder,
         ...(firstOut.detail.latencyMode === undefined ? {} : { latencyMode: firstOut.detail.latencyMode }),
-        ...(firstOut.detail.gpuBackend === undefined ? {} : { gpuBackend: firstOut.detail.gpuBackend }),
-        ...(firstOut.detail.gpuBackendReason === undefined ? {} : { gpuBackendReason: firstOut.detail.gpuBackendReason }),
         ...(firstOut.detail.gpuRenderer === undefined ? {} : { gpuRenderer: firstOut.detail.gpuRenderer }),
         ...(firstOut.detail.hardwareGpu === undefined ? {} : { hardwareGpu: firstOut.detail.hardwareGpu }),
         ...(firstOut.detail.fallbackReason === undefined ? {} : { fallbackReason: firstOut.detail.fallbackReason }),
@@ -1085,8 +1078,6 @@ export async function renderPictureStillDeliveryLocally(input: {
         hardwareEncoder: false,
         ...(timings === undefined ? {} : { timings }),
         ...(gpuInfo === undefined ? {} : {
-          ...(gpuInfo.backend === undefined ? {} : { gpuBackend: gpuInfo.backend }),
-          ...(gpuInfo.backendReason === undefined ? {} : { gpuBackendReason: gpuInfo.backendReason }),
           gpuRenderer: gpuInfo.renderer,
           hardwareGpu: gpuInfo.hardwareAccelerated,
         }),

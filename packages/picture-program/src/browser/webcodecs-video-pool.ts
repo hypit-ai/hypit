@@ -524,14 +524,27 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     }
   }
 
-  function reclaimIdleL1Frames(keepStream: DecoderStream): number {
+  function reclaimIdleL1Frames(keepStream: DecoderStream, onlyConsumedOrPast = false): number {
     let reclaimed = 0;
     for (const s of streams.values()) {
       if (s === keepStream || s.activeOps > 0 || s.waiters.size > 0 || s.l1Frames.size === 0) continue;
+      const keepFloor = Number.isFinite(s.minKeepPtsUs) ? s.minKeepPtsUs : -Infinity;
       for (const [decodeIndex, entry] of [...s.l1Frames.entries()]) {
+        if (onlyConsumedOrPast && entry.ptsUs >= keepFloor && entry.lastAccessSeq <= entry.insertedSeq) {
+          continue;
+        }
         s.l1Frames.delete(decodeIndex);
         closeL1Entry(entry);
-        noteStreamEvictedPts(s, entry.ptsUs);
+        let hasEarlierRemaining = false;
+        for (const rem of s.l1Frames.values()) {
+          if (rem.ptsUs < entry.ptsUs) {
+            hasEarlierRemaining = true;
+            break;
+          }
+        }
+        if (!hasEarlierRemaining) {
+          noteStreamEvictedPts(s, entry.ptsUs);
+        }
         reclaimed += 1;
       }
     }
@@ -1561,8 +1574,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         return;
       }
       const nudgeMs = stream.ewmaDecodeMs > 0
-        ? Math.max(50, Math.min(250, Math.round(stream.ewmaDecodeMs * 6)))
-        : 120;
+        ? Math.max(150, Math.min(400, Math.round(stream.ewmaDecodeMs * 10)))
+        : 200;
       nudgeTimer = setTimeout(() => {
         nudgeTimer = undefined;
         if (done || cancelled || flushed || signal?.aborted || !isStillMyDecoder() || stream.lifecycle !== "configured") {
@@ -1657,8 +1670,9 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
             const forced = forceStepRequested;
             if (forced) {
               forceStepRequested = false;
-              // Release L1 surfaces held by idle sibling streams first to relieve DXVA DPB pressure.
-              reclaimIdleL1Frames(stream);
+              // Release already-past/consumed L1 surfaces held by idle sibling streams without
+              // evicting their unconsumed future lookahead (which would force sequential resets).
+              reclaimIdleL1Frames(stream, true);
             }
             if (room <= 0) {
               if (forced) {
@@ -1677,9 +1691,14 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
                     break;
                   }
                 } else {
-                  if (ahead >= MAX_INTERNAL_PIPELINE_AHEAD || activeDec.decodeQueueSize >= stream.windowSize + 4) {
+                  if (ahead >= MAX_INTERNAL_PIPELINE_AHEAD) {
                     requestFlush();
                     return;
+                  }
+                  if (activeDec.decodeQueueSize >= stream.windowSize + 4) {
+                    // Decoder already has a deep backlog (busy HW/VM); wait for output/stall watchdog
+                    // rather than prematurely flushing mid-stream and forcing a sequential GOP reset.
+                    break;
                   }
                   room = 1;
                 }
@@ -1705,12 +1724,11 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
               } else if (activeDec.decodeQueueSize === 0) {
                 maxFeedThisStep = Math.min(1, MAX_INTERNAL_PIPELINE_AHEAD - ahead);
               } else if (forced) {
-                if (ahead < MAX_INTERNAL_PIPELINE_AHEAD && activeDec.decodeQueueSize < stream.windowSize + 4) {
-                  maxFeedThisStep = 1;
-                } else {
+                if (ahead >= MAX_INTERNAL_PIPELINE_AHEAD) {
                   requestFlush();
                   return;
                 }
+                maxFeedThisStep = activeDec.decodeQueueSize < stream.windowSize + 4 ? 1 : 0;
               } else {
                 maxFeedThisStep = 0;
               }
