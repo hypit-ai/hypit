@@ -1,4 +1,4 @@
-import type { InvocationAddress, JsonValue } from "@hypit/execution";
+import type { JsonValue } from "@hypit/execution";
 import type {
   CanvasChange, CanvasCurrent, CanvasFailureRecord, CanvasHistoryState, CanvasMedia, CanvasPlacement, CanvasSource, CanvasTransaction,
   CanvasValue, CanvasWire, MediaReference,
@@ -100,8 +100,8 @@ export type CanvasStudioOperation = CanvasOperationBase & (
   | { readonly kind: "input.set-resource"; readonly node: string; readonly input: string; readonly mutation: CanvasResourceMutation }
   | { readonly kind: "result.select"; readonly node: string; readonly media: MediaReference }
   | { readonly kind: "result.remove"; readonly node: string; readonly media: MediaReference }
-  | { readonly kind: "result.follow"; readonly node: string; readonly address: InvocationAddress }
-  | { readonly kind: "result.detach"; readonly node: string; readonly address: InvocationAddress }
+  | { readonly kind: "result.follow"; readonly node: string; readonly invocation: string }
+  | { readonly kind: "result.detach"; readonly node: string; readonly invocation: string }
   | { readonly kind: "result.clear"; readonly node: string }
 );
 
@@ -138,7 +138,7 @@ type CanvasHistoryObservation = Extract<CanvasObservation, { readonly kind: "his
 export type CanvasWaitReceipt = {
   readonly revision: string;
   readonly node: string;
-  readonly waited?: InvocationAddress;
+  readonly waited?: string;
   readonly current?: CanvasCurrent;
   readonly lastFailure?: CanvasFailureRecord;
   readonly runs: CanvasHistoryObservation["runs"];
@@ -152,4 +152,5 @@ export type CanvasInvokeReceipt = Awaited<ReturnType<NodeCanvas["invoke"]>>;
 export type CanvasCancelReceipt = Awaited<ReturnType<NodeCanvas["cancel"]>>;
 export type CanvasStudioEvent =
   | ({ readonly kind: "canvas" } & CanvasChange)
-  | { readonly kind: "media" };
+  | { readonly kind: "media" }
+  | { readonly kind: "catalog" };

@@ -10,16 +10,17 @@ import {
   type ProjectManifest,
 } from "@hypit/project";
 import {
-  ApplicationExecutionDirectory,
-  openApplicationExecutionDirectory,
+  ApplicationExecutionService,
+  openApplicationExecutionService,
 } from "./execution.js";
 import type { InvocationObservation } from "@hypit/execution";
 import { ApplicationJobTracker, createApplicationJobTracker, type ApplicationJobHandle, type BeginApplicationJobInput } from "./jobs.js";
 import type { ApplicationPacksService } from "./packs.js";
 import type { ApplicationHardwareProfile, ApplicationMediaRuntime } from "./runtime.js";
-import { isSemanticRoute, parseSurfaceFocusTarget, type SurfaceFocusTarget } from "./bridge/index.js";
+import { isSemanticRoute } from "./bridge/index.js";
 import {
   defaultWorkspaceMode,
+  parseSurfaceFocusTarget,
   type AgentModelCatalog,
   type AgentModelOption,
   type AgentModelPreferences,
@@ -55,6 +56,7 @@ import {
   type RegisteredApplicationProject,
   type SurfaceContextObservation,
   type SurfaceDescriptor,
+  type SurfaceFocusTarget,
   type SurfaceStateReport,
 } from "./types.js";
 
@@ -112,7 +114,7 @@ export type ApplicationProjectCoverHooks = {
 export type OpenApplicationHostOptions = {
   readonly projects: ApplicationProjectProvider;
   readonly products?: readonly ApplicationProductProvider[];
-  readonly execution?: ApplicationExecutionDirectory;
+  readonly execution?: ApplicationExecutionService;
   readonly closeExecution?: boolean;
   readonly packs?: ApplicationPacksService;
   readonly closePacks?: boolean;
@@ -120,10 +122,6 @@ export type OpenApplicationHostOptions = {
   readonly closeRuntime?: boolean;
   readonly jobs?: ApplicationJobTracker;
   readonly state?: ApplicationStateStore;
-  /** Fallback local model options when no live Execution Environment is connected. */
-  readonly agentModelOptions?: () => Promise<readonly AgentModelOption[]>;
-  /** Fallback local model catalog (active options + official defaults) when no Execution Environment is connected. */
-  readonly agentModelCatalog?: () => Promise<AgentModelCatalog>;
   readonly account?: ApplicationAccountController;
   readonly capabilities?: ApplicationCapabilitiesInput;
   /** Optional lazy initializer invoked before launching a Product Session over a canonical document. */
@@ -331,7 +329,7 @@ function createSignedOutAccountController(): ApplicationAccountController {
 }
 
 export class ApplicationHost {
-  readonly execution: ApplicationExecutionDirectory;
+  readonly execution: ApplicationExecutionService;
   readonly #closeExecution: boolean;
   readonly packs: ApplicationPacksService | undefined;
   readonly #closePacks: boolean;
@@ -340,8 +338,6 @@ export class ApplicationHost {
   readonly jobs: ApplicationJobTracker;
   readonly #projectProvider: ApplicationProjectProvider;
   readonly #state: ApplicationStateStore;
-  readonly #agentModelOptions: OpenApplicationHostOptions["agentModelOptions"];
-  readonly #agentModelCatalog: OpenApplicationHostOptions["agentModelCatalog"];
   readonly #account: ApplicationAccountController;
   readonly #capabilities: ApplicationCapabilities;
   readonly #ensureDocument: ((project: ProjectHost, product: string, document: string) => Promise<void>) | undefined;
@@ -377,8 +373,6 @@ export class ApplicationHost {
   constructor(options: OpenApplicationHostOptions) {
     this.#projectProvider = options.projects;
     this.#state = options.state ?? createMemoryStateStore();
-    this.#agentModelOptions = options.agentModelOptions;
-    this.#agentModelCatalog = options.agentModelCatalog;
     this.#account = options.account ?? createSignedOutAccountController();
     const rawCapabilities = options.capabilities ?? { deployment: "local", localFilesystem: true };
     this.#capabilities = {
@@ -388,7 +382,7 @@ export class ApplicationHost {
     };
     this.#ensureDocument = options.ensureDocument;
     this.#covers = options.covers;
-    this.execution = options.execution ?? openApplicationExecutionDirectory();
+    this.execution = options.execution ?? openApplicationExecutionService();
     this.#closeExecution = options.execution === undefined || options.closeExecution === true;
     this.packs = options.packs;
     this.#closePacks = options.closePacks === true;
@@ -413,7 +407,7 @@ export class ApplicationHost {
       this.#emit({ kind: "jobs.changed", invalidated: ["application"] }));
     const syncInvocationJob = (observation: InvocationObservation): void => {
       if (this.#closed) return;
-      const key = `${observation.address.environment}:${observation.address.invocation}`;
+      const key = observation.invocation;
       const isTerminal = observation.phase === "complete" || observation.phase === "failed" || observation.phase === "cancelled";
       if (isTerminal) {
         const handle = this.#invocationJobs.get(key);
@@ -431,11 +425,11 @@ export class ApplicationHost {
         return;
       }
       const handle = this.jobs.begin({
-        id: `invocation:${observation.address.invocation}`,
+        id: `invocation:${observation.invocation}`,
         kind: "invocation",
         title,
         cancel: async () => {
-          await this.execution.cancelInvocation(observation.address);
+          await this.execution.cancelInvocation(observation.invocation);
         },
       });
       this.#invocationJobs.set(key, handle);
@@ -511,10 +505,7 @@ export class ApplicationHost {
   }
 
   async #activeModelCatalog(signal?: AbortSignal): Promise<AgentModelCatalog> {
-    const live = await this.execution.catalog(signal);
-    if (live !== undefined) return live;
-    if (this.#agentModelCatalog !== undefined) return await this.#agentModelCatalog();
-    return { models: await this.#agentModelOptions?.() ?? [], officialDefaults: {} };
+    return (await this.execution.catalog(signal)) ?? { models: [], officialDefaults: {} };
   }
 
   async agentModelOptions(signal?: AbortSignal): Promise<readonly AgentModelOption[]> {
@@ -591,10 +582,10 @@ export class ApplicationHost {
     this.#assertOpen();
     const updates = Object.entries(patch.defaultModels ?? {}).filter(([, id]) => id !== null);
     if (updates.length) {
-      const options = await this.agentModelOptions();
-      if (options.length > 0 || this.#agentModelCatalog !== undefined || this.#agentModelOptions !== undefined) {
+      const catalog = await this.execution.catalog();
+      if (catalog !== undefined) {
         for (const [protocol, id] of updates) {
-          if (typeof id !== "string" || !options.some(model => model.protocol === protocol && model.id === id.trim())) {
+          if (typeof id !== "string" || !catalog.models.some(model => model.protocol === protocol && model.id === id.trim())) {
             throw new InvalidDefaultModel(`Choose an active model for ${protocol}. Received "${id}".`);
           }
         }
@@ -845,12 +836,12 @@ export class ApplicationHost {
     if (opening === undefined) {
       opening = (async () => {
         const projectId = this.#resolveOrAllocateProjectId(identified.boundary.root);
-        const clients = await this.execution.openProjectClients(identified.boundary);
+        const execution = await this.execution.openProjectClient(identified.boundary);
         let host: ProjectHost;
         try {
-          host = await this.#projectProvider.open(identified.input, clients, this.execution.discoveryFor(identified.boundary));
+          host = await this.#projectProvider.open(identified.input, execution);
         } catch (error) {
-          await Promise.allSettled([...clients].reverse().map(async (client) => await client.close()));
+          await Promise.resolve(execution?.close()).catch(() => undefined);
           throw error;
         }
         if (host.boundary.root !== identified.boundary.root) {
@@ -1152,14 +1143,24 @@ export class ApplicationHost {
       }
     }
 
+    const structuralFocusKey = (target: SurfaceFocusTarget | undefined): string => {
+      if (target === undefined) return "";
+      return JSON.stringify({
+        ...(target.scope === undefined ? {} : { scope: target.scope }),
+        ...(target.ids === undefined ? {} : { ids: target.ids }),
+        ...(target.details === undefined ? {} : { details: target.details }),
+      });
+    };
+
     const now = new Date().toISOString();
-    const changed = existing === undefined
+    const structuralChanged = existing === undefined
       || clearedOtherFocus
       || existing.route !== report.route
       || existing.projectId !== projectId
       || existing.mode !== mode
       || existing.focused !== focused
-      || JSON.stringify(existing.focus ?? null) !== JSON.stringify(focus ?? null);
+      || structuralFocusKey(existing.focus) !== structuralFocusKey(focus);
+    const anyChanged = structuralChanged || existing?.focus?.at !== focus?.at;
 
     const next: SurfaceEntry = {
       surfaceId,
@@ -1169,10 +1170,10 @@ export class ApplicationHost {
       ...(mode === undefined ? {} : { mode }),
       focused,
       ...(focus === undefined ? {} : { focus }),
-      updatedAt: changed ? now : existing.updatedAt,
+      updatedAt: anyChanged ? now : existing.updatedAt,
     };
     this.#surfaces.set(surfaceId, next);
-    if (changed) {
+    if (structuralChanged) {
       this.#emit({
         kind: "context.changed",
         surfaceId,
@@ -1227,10 +1228,6 @@ export class ApplicationHost {
    */
   async openNavigation(input: OpenNavigationInput = {}): Promise<OpenNavigationResult> {
     this.#assertOpen();
-    const focus = input.focus === undefined ? undefined : parseSurfaceFocusTarget(input.focus);
-    if (input.focus !== undefined && focus === undefined) {
-      throw new HypitError("invalid-request", "invalid-focus", "Navigation focus target is invalid.");
-    }
     const requestedMode = typeof input.mode === "string" && input.mode.trim().length > 0
       ? input.mode.trim()
       : undefined;
@@ -1274,14 +1271,12 @@ export class ApplicationHost {
       route,
       ...(projectId === undefined ? {} : { projectId }),
       ...(mode === undefined ? {} : { mode }),
-      ...(focus === undefined ? {} : { focus }),
       invalidated: ["application"],
     });
     return {
       route,
       ...(projectId === undefined ? {} : { projectId }),
       ...(mode === undefined ? {} : { mode }),
-      ...(focus === undefined ? {} : { focus }),
     };
   }
 
@@ -1496,11 +1491,6 @@ export class ApplicationHost {
     return await this.execution.refresh(signal);
   }
 
-  async doctorExecution(environment: string, signal?: AbortSignal) {
-    this.#assertOpen();
-    return await this.execution.doctor(environment, signal);
-  }
-
   async hardwareProfile(): Promise<ApplicationHardwareProfile | undefined> {
     this.#assertOpen();
     return this.runtime === undefined ? undefined : await this.runtime.hardwareProfile();
@@ -1558,6 +1548,45 @@ export class ApplicationHost {
       });
     this.#backgroundTasks.add(work);
     void work.finally(() => { this.#backgroundTasks.delete(work); });
+  }
+
+  /**
+   * Wait up to `timeoutMs` for active tracked jobs, background tasks, and cover renders
+   * to complete naturally before aborting stragglers during graceful shutdown.
+   */
+  async drainActiveWork(timeoutMs = 10_000): Promise<void> {
+    const isIdle = () =>
+      this.jobs.count() === 0
+      && this.#backgroundTasks.size === 0
+      && (this.#covers?.activeCount?.() ?? 0) === 0;
+    if (isIdle() || timeoutMs <= 0) return;
+    const deadline = Date.now() + timeoutMs;
+    await new Promise<void>((resolveDrain) => {
+      let settled = false;
+      let pollTimer: ReturnType<typeof setInterval> | undefined;
+      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+      let unsubscribeJobs: (() => void) | undefined;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        unsubscribeJobs?.();
+        if (pollTimer !== undefined) clearInterval(pollTimer);
+        if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
+        resolveDrain();
+      };
+      const check = () => {
+        if (isIdle()) finish();
+      };
+      unsubscribeJobs = this.jobs.subscribe(check);
+      for (const task of this.#backgroundTasks) {
+        void task.finally(check);
+      }
+      pollTimer = setInterval(check, 50);
+      pollTimer.unref?.();
+      deadlineTimer = setTimeout(finish, Math.max(0, deadline - Date.now()));
+      deadlineTimer.unref?.();
+      check();
+    });
   }
 
   close(): Promise<void> {

@@ -58,7 +58,12 @@ export type CreateCdnChannelSyncerOptions<T> = {
 };
 
 export type CdnChannelSyncer<T> = {
-  load(options?: { readonly refresh?: boolean; readonly signal?: AbortSignal }): Promise<CdnChannelSnapshot<T>>;
+  load(options?: {
+    readonly refresh?: boolean;
+    readonly strict?: boolean;
+    readonly offline?: boolean;
+    readonly signal?: AbortSignal;
+  }): Promise<CdnChannelSnapshot<T>>;
   /** Trigger an immediate non-blocking background check against the configured CDN URL. */
   checkNow(): void;
   close(): void;
@@ -72,13 +77,22 @@ type CacheMeta = {
   readonly revision: string;
   readonly etag?: string;
   readonly publishedAt?: string;
+  readonly seededFromBundledRevision?: string;
   readonly cachedAt: string;
+};
+
+type BundledPayload<T> = {
+  readonly value: T;
+  readonly revision: string;
+  readonly rawBytes?: Buffer;
+  readonly publishedAt?: string;
 };
 
 type CachedEntry<T> = {
   readonly snapshot: CdnChannelSnapshot<T>;
   readonly rawBytes: Buffer;
   readonly etag?: string;
+  readonly seededFromBundledRevision?: string;
 };
 
 function sha256Hex(bytes: Uint8Array): string {
@@ -183,7 +197,7 @@ async function atomicWriteFile(filePath: string, data: string | Uint8Array): Pro
 async function readTarget(
   target: string,
   fetcher: typeof globalThis.fetch,
-  options: { readonly etag?: string; readonly timeoutMs: number; readonly signal?: AbortSignal },
+  options: { readonly etag?: string; readonly noCache?: boolean; readonly timeoutMs: number; readonly signal?: AbortSignal },
 ): Promise<
   | { readonly status: 304; readonly etag?: string }
   | { readonly status: 200; readonly bytes: Buffer; readonly etag?: string }
@@ -202,9 +216,16 @@ async function readTarget(
   if (options.etag !== undefined && options.etag !== "") {
     headers["if-none-match"] = options.etag;
   }
+  if (options.noCache === true) {
+    headers["cache-control"] = "no-cache";
+  }
   const timeout = AbortSignal.timeout(options.timeoutMs);
   const effectiveSignal = options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout]);
-  const response = await fetcher(target, { headers, signal: effectiveSignal });
+  const response = await fetcher(target, {
+    headers,
+    ...(options.noCache === true ? { cache: "no-cache" as const } : {}),
+    signal: effectiveSignal,
+  });
   const responseEtag = response.headers.get("etag") ?? undefined;
   if (response.status === 304) {
     return { status: 304, ...(responseEtag === undefined ? {} : { etag: responseEtag }) };
@@ -236,12 +257,45 @@ export function createCdnChannelSyncer<T>(options: CreateCdnChannelSyncerOptions
 
   let memoryEntry: CachedEntry<T> | undefined;
   let memoryUrl: string | undefined;
+  let bundledPromise: Promise<BundledPayload<T>> | undefined;
+  let bundledForUrl: string | undefined;
   let lastCheckedAt = 0;
   let consecutiveFailures = 0;
   let nextRetryAfter = 0;
   let inFlight: Promise<CachedEntry<T>> | undefined;
   let closed = false;
   const lifecycle = new AbortController();
+
+  function getBundled(baseUrl: string | undefined): Promise<BundledPayload<T>> {
+    if (bundledPromise !== undefined && bundledForUrl === baseUrl) return bundledPromise;
+    const task = options.loadBundled(baseUrl).catch(error => {
+      if (bundledPromise === task) bundledPromise = undefined;
+      throw error;
+    });
+    bundledPromise = task;
+    bundledForUrl = baseUrl;
+    return task;
+  }
+
+  async function getBundledSafe(baseUrl: string | undefined): Promise<BundledPayload<T> | undefined> {
+    try {
+      return await getBundled(baseUrl);
+    } catch {
+      return undefined;
+    }
+  }
+
+  function isNewerBundledThanCache(bundled: BundledPayload<T>, cached: CachedEntry<T>): boolean {
+    if (bundled.revision === cached.seededFromBundledRevision) return false;
+    if (bundled.revision === cached.snapshot.revision) return false;
+    if (bundled.publishedAt === undefined) return false;
+    const bundledTime = Date.parse(bundled.publishedAt);
+    if (!Number.isFinite(bundledTime)) return false;
+    if (cached.snapshot.publishedAt === undefined) return true;
+    const cachedTime = Date.parse(cached.snapshot.publishedAt);
+    if (!Number.isFinite(cachedTime)) return true;
+    return bundledTime > cachedTime;
+  }
 
   async function readDiskCache(expectedUrl: string): Promise<CachedEntry<T> | undefined> {
     try {
@@ -266,6 +320,9 @@ export function createCdnChannelSyncer<T>(options: CreateCdnChannelSyncerOptions
       return {
         rawBytes,
         ...(typeof meta.etag === "string" && meta.etag !== "" ? { etag: meta.etag } : {}),
+        ...(isSha256Hex(meta.seededFromBundledRevision)
+          ? { seededFromBundledRevision: meta.seededFromBundledRevision }
+          : {}),
         snapshot: {
           value,
           revision: meta.revision,
@@ -286,13 +343,20 @@ export function createCdnChannelSyncer<T>(options: CreateCdnChannelSyncerOptions
     await atomicWriteFile(metaCachePath, JSON.stringify(meta, null, 2) + "\n");
   }
 
-  async function fetchRemote(targetUrl: string, baseline: CachedEntry<T> | undefined, timeoutMs: number): Promise<CachedEntry<T>> {
+  async function fetchRemote(
+    targetUrl: string,
+    baseline: CachedEntry<T> | undefined,
+    timeoutMs: number,
+    noCache = false,
+  ): Promise<CachedEntry<T>> {
     const first = await readTarget(targetUrl, fetcher, {
       ...(baseline?.etag === undefined ? {} : { etag: baseline.etag }),
+      ...(noCache ? { noCache: true } : {}),
       timeoutMs,
       signal: lifecycle.signal,
     });
     const checkedAt = new Date().toISOString();
+    const currentBundledRevision = (await getBundledSafe(targetUrl))?.revision ?? baseline?.seededFromBundledRevision;
     if (first.status === 304 && baseline !== undefined) {
       const nextEtag = first.etag ?? baseline.etag;
       const snapshot: CdnChannelSnapshot<T> = {
@@ -303,6 +367,7 @@ export function createCdnChannelSyncer<T>(options: CreateCdnChannelSyncerOptions
       const updated: CachedEntry<T> = {
         rawBytes: baseline.rawBytes,
         ...(nextEtag === undefined ? {} : { etag: nextEtag }),
+        ...(currentBundledRevision === undefined ? {} : { seededFromBundledRevision: currentBundledRevision }),
         snapshot,
       };
       if (snapshot.url !== undefined && snapshot.snapshotUrl !== undefined) {
@@ -314,6 +379,7 @@ export function createCdnChannelSyncer<T>(options: CreateCdnChannelSyncerOptions
           revision: snapshot.revision,
           ...(nextEtag === undefined ? {} : { etag: nextEtag }),
           ...(snapshot.publishedAt === undefined ? {} : { publishedAt: snapshot.publishedAt }),
+          ...(currentBundledRevision === undefined ? {} : { seededFromBundledRevision: currentBundledRevision }),
           cachedAt: checkedAt,
         } satisfies CacheMeta, null, 2) + "\n").catch(() => undefined);
       }
@@ -382,23 +448,30 @@ export function createCdnChannelSyncer<T>(options: CreateCdnChannelSyncerOptions
       revision,
       ...(etag === undefined ? {} : { etag }),
       ...(publishedAt === undefined ? {} : { publishedAt }),
+      ...(currentBundledRevision === undefined ? {} : { seededFromBundledRevision: currentBundledRevision }),
       cachedAt: checkedAt,
     }, snapshotBytes).catch(() => undefined);
 
     return {
       rawBytes: snapshotBytes,
       ...(etag === undefined ? {} : { etag }),
+      ...(currentBundledRevision === undefined ? {} : { seededFromBundledRevision: currentBundledRevision }),
       snapshot,
     };
   }
 
-  function runRefresh(targetUrl: string, timeoutMs: number, notifyOnChange: boolean): Promise<CachedEntry<T>> {
+  function runRefresh(
+    targetUrl: string,
+    timeoutMs: number,
+    notifyOnChange: boolean,
+    noCache = false,
+  ): Promise<CachedEntry<T>> {
     if (inFlight !== undefined && memoryUrl === targetUrl) return inFlight;
     const baseline = memoryUrl === targetUrl ? memoryEntry : undefined;
     const task = (async () => {
       try {
         const effectiveBaseline = baseline ?? await readDiskCache(targetUrl);
-        const fresh = await fetchRemote(targetUrl, effectiveBaseline, timeoutMs);
+        const fresh = await fetchRemote(targetUrl, effectiveBaseline, timeoutMs, noCache);
         lastCheckedAt = Date.now();
         consecutiveFailures = 0;
         nextRetryAfter = 0;
@@ -447,7 +520,7 @@ export function createCdnChannelSyncer<T>(options: CreateCdnChannelSyncerOptions
 
   return {
     async load(loadOptions = {}): Promise<CdnChannelSnapshot<T>> {
-      const { refresh = false, signal } = loadOptions;
+      const { refresh = false, strict = false, offline = false, signal } = loadOptions;
       signal?.throwIfAborted();
       const targetUrl = options.resolveUrl();
       if (memoryEntry !== undefined && memoryUrl !== targetUrl) {
@@ -459,19 +532,21 @@ export function createCdnChannelSyncer<T>(options: CreateCdnChannelSyncerOptions
       }
 
       if (!refresh && memoryEntry !== undefined) {
-        if (targetUrl !== undefined) scheduleBackground(targetUrl, false);
+        if (!offline && targetUrl !== undefined) scheduleBackground(targetUrl, false);
         return memoryEntry.snapshot;
       }
 
-      if (refresh && targetUrl !== undefined) {
+      if (!offline && refresh && targetUrl !== undefined) {
         try {
-          const fresh = await waitFor(runRefresh(targetUrl, refreshTimeoutMs, true), signal);
+          const fresh = await waitFor(runRefresh(targetUrl, refreshTimeoutMs, true, true), signal);
           return fresh.snapshot;
         } catch (error) {
-          if (signal?.aborted) throw error;
+          if (signal?.aborted || strict) throw error;
           // Offline-safe fallback to memory / disk cache / bundled snapshot below.
         }
-      } else if (!refresh && targetUrl !== undefined && isLocalCdnUrl(targetUrl)) {
+      } else if (strict && refresh) {
+        throw new Error(`Cannot refresh CDN channel ${options.channel}: remote catalog URL is unavailable.`);
+      } else if (!offline && !refresh && targetUrl !== undefined && isLocalCdnUrl(targetUrl)) {
         try {
           const fresh = await waitFor(runRefresh(targetUrl, 2_000, false), signal);
           return fresh.snapshot;
@@ -485,14 +560,45 @@ export function createCdnChannelSyncer<T>(options: CreateCdnChannelSyncerOptions
       if (targetUrl !== undefined) {
         const cached = await readDiskCache(targetUrl);
         if (cached !== undefined) {
+          const bundled = await getBundledSafe(targetUrl);
+          if (bundled !== undefined && isNewerBundledThanCache(bundled, cached)) {
+            const snapshot: CdnChannelSnapshot<T> = {
+              value: bundled.value,
+              revision: bundled.revision,
+              source: "bundled",
+              url: targetUrl,
+              ...(bundled.publishedAt === undefined ? {} : { publishedAt: bundled.publishedAt }),
+            };
+            const rawBytes = bundled.rawBytes ?? Buffer.alloc(0);
+            if (bundled.rawBytes !== undefined && sha256Hex(bundled.rawBytes) === bundled.revision) {
+              await writeDiskCache({
+                format: cacheMetaFormat,
+                channel: options.channel,
+                url: targetUrl,
+                snapshotUrl: targetUrl,
+                revision: bundled.revision,
+                ...(bundled.publishedAt === undefined ? {} : { publishedAt: bundled.publishedAt }),
+                seededFromBundledRevision: bundled.revision,
+                cachedAt: new Date().toISOString(),
+              }, bundled.rawBytes).catch(() => undefined);
+            }
+            memoryEntry = {
+              rawBytes,
+              seededFromBundledRevision: bundled.revision,
+              snapshot,
+            };
+            memoryUrl = targetUrl;
+            if (!offline && !refresh) scheduleBackground(targetUrl, true);
+            return snapshot;
+          }
           memoryEntry = cached;
           memoryUrl = targetUrl;
-          if (!refresh) scheduleBackground(targetUrl, true);
+          if (!offline && !refresh) scheduleBackground(targetUrl, true);
           return cached.snapshot;
         }
       }
 
-      const bundled = await options.loadBundled(targetUrl);
+      const bundled = await getBundled(targetUrl);
       const snapshot: CdnChannelSnapshot<T> = {
         value: bundled.value,
         revision: bundled.revision,
@@ -502,10 +608,11 @@ export function createCdnChannelSyncer<T>(options: CreateCdnChannelSyncerOptions
       };
       memoryEntry = {
         rawBytes: bundled.rawBytes ?? Buffer.alloc(0),
+        seededFromBundledRevision: bundled.revision,
         snapshot,
       };
       memoryUrl = targetUrl;
-      if (!refresh && targetUrl !== undefined) scheduleBackground(targetUrl, true);
+      if (!offline && !refresh && targetUrl !== undefined) scheduleBackground(targetUrl, true);
       return snapshot;
     },
 

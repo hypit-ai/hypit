@@ -11,10 +11,11 @@ import {
   HypitError,
   openProjectHost,
   openProjectResourceGateway,
-  type ProjectExecutionClient,
-  type ProjectExecutionDiscovery,
+  type ProjectDocumentProbe,
+  type ProjectExecutionClientLease,
   type ProjectFiles,
   type ProjectHost,
+  type ProjectHostContext,
 } from "../index.js";
 import { openNodeProjectComponentService, type NodeProjectComponentService } from "./components.js";
 import { readNodeProjectManifest, writeNodeProjectManifest } from "./manifest.js";
@@ -39,8 +40,9 @@ export type OpenNodeProjectHostOptions = {
   readonly watchComponents?: boolean;
   /** Disable fs.watch for `<project>/assets/` and `assets.json` (defaults to true). */
   readonly watchAssets?: boolean;
-  readonly executionClients?: readonly ProjectExecutionClient[];
-  readonly discoverExecutionClients?: ProjectExecutionDiscovery;
+  readonly execution?: ProjectExecutionClientLease;
+  /** Optional stateless read-only probes for canonical project documents that are not currently open. */
+  readonly documentProbes?: readonly ProjectDocumentProbe<ProjectHostContext>[];
 };
 
 export type NodeProjectHost = ProjectHost & {
@@ -113,7 +115,7 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
     files,
     resources,
     persistManifest: next => writeNodeProjectManifest(root, next),
-    executionClients: options.executionClients ?? [],
-    ...(options.discoverExecutionClients === undefined ? {} : { discoverExecutionClients: options.discoverExecutionClients }),
+    ...(options.execution === undefined ? {} : { execution: options.execution }),
+    ...(options.documentProbes === undefined ? {} : { documentProbes: options.documentProbes }),
   }) as NodeProjectHost;
 }

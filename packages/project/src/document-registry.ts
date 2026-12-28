@@ -21,6 +21,12 @@ export type ProjectDocumentStateObservation = {
   readonly savedAt?: string;
 };
 
+export type ProjectDocumentProbe<Context> = {
+  readonly owner: string;
+  readonly path: string;
+  observeState(context: Context, path: string): ProjectDocumentStateObservation | Promise<ProjectDocumentStateObservation>;
+};
+
 export type ProjectOwnerProvider<Service, Context> = {
   readonly owner: string;
   /** The owner keeps nothing unsaved in an open Service, so the Service closes a while after its last lease ends. */
@@ -57,13 +63,19 @@ const unusedGrace = 60_000;
 
 export class ProjectDocumentRegistry<Context> {
   readonly #context: Context;
+  readonly #probes = new Map<string, ProjectDocumentProbe<Context>>();
   readonly #entries = new Map<string, Entry<Context>>();
   readonly #opening = new Map<string, Promise<Entry<Context>>>();
   readonly #listeners = new Set<() => void>();
   #closed = false;
 
-  constructor(context: Context) {
+  constructor(context: Context, probes: readonly ProjectDocumentProbe<Context>[] = []) {
     this.#context = context;
+    for (const probe of probes) {
+      ownerKind(probe.owner);
+      assertProjectRelativePath(probe.path);
+      this.#probes.set(`${probe.owner}\u0000${probe.path}`, probe);
+    }
   }
 
   #assertOpen(): void {
@@ -136,16 +148,24 @@ export class ProjectDocumentRegistry<Context> {
 
   async observeStates(): Promise<readonly OpenProjectDocumentObservation[]> {
     const entries = [...this.#entries.entries()];
-    return await Promise.all(entries.map(async ([key, entry]): Promise<OpenProjectDocumentObservation> => {
+    const openKeys = new Set(entries.map(([key]) => key));
+    const openObservations = await Promise.all(entries.map(async ([key, entry]): Promise<OpenProjectDocumentObservation> => {
       const separator = key.indexOf("\u0000");
       const owner = key.slice(0, separator);
       const path = key.slice(separator + 1);
       let state: ProjectDocumentStateObservation | undefined;
+      const fallbackProbe = this.#probes.get(key);
       if (entry.provider.observeState !== undefined) {
         try {
           state = await entry.provider.observeState(entry.service, this.#context, path);
         } catch {
           // A failing read-only state hook must not prevent observing other documents.
+        }
+      } else if (fallbackProbe !== undefined) {
+        try {
+          state = await fallbackProbe.observeState(this.#context, path);
+        } catch {
+          // Ignore probe errors for individual documents.
         }
       }
       return {
@@ -155,6 +175,22 @@ export class ProjectDocumentRegistry<Context> {
         ...(state === undefined ? {} : { state }),
       };
     }));
+    const unopenedProbes = [...this.#probes.entries()].filter(([key]) => !openKeys.has(key));
+    const probeObservations = await Promise.all(unopenedProbes.map(async ([, probe]): Promise<OpenProjectDocumentObservation> => {
+      let state: ProjectDocumentStateObservation | undefined;
+      try {
+        state = await probe.observeState(this.#context, probe.path);
+      } catch {
+        // Ignore probe errors for individual documents.
+      }
+      return {
+        owner: probe.owner,
+        path: probe.path,
+        leases: 0,
+        ...(state === undefined ? {} : { state }),
+      };
+    }));
+    return [...openObservations, ...probeObservations];
   }
 
   current<Service>(provider: ProjectOwnerProvider<Service, Context>, path: string): Service | undefined {

@@ -15,13 +15,13 @@ App, CLI, Bench and project programs are explicit callers and projections of tho
 - Canvas holds AIGC recipes, typed relations, Invocation attachments and explicit Publication selections.
 - The language runtime and operating system provide ordinary control flow, concurrency, processes and file
   I/O.
-- The selected Execution Environment owns Provider/model capacity and recoverable Capability Invocations.
+- The embedded HypiHub Execution Runtime owns official cloud model capacity and recoverable Capability Invocations; local inference tools stay in the same local operator/tool layer as local FFmpeg.
 - A completed recoverable Invocation closes typed outputs and owned resources as a Publication.
 - A target owner accepts a Publication through an explicit adoption or materialization Action.
 - NLE owns tracks, items, direct edit time, effects and audiovisual delivery.
 - Scene, Media, semantic evidence and Feedback each preserve their own authoring and evaluation
   boundaries.
-- Project-local `components/` (user-authored components and adopted official library packages) are the primary
+- Project-local `components/` (user-authored components and adopted official Pack components) are the primary
   runtime truth with zero `node_modules/`; npm and the project lockfile remain an optional escape hatch for
   external third-party dependencies.
 

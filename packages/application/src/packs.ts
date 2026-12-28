@@ -125,7 +125,7 @@ export const packAssetKinds = [
 
 export type PackAssetKind = typeof packAssetKinds[number];
 
-export const packEntitlements = ["free", "login", "claim", "pro"] as const;
+export const packEntitlements = ["login", "claim", "pro", "restricted"] as const;
 export type PackEntitlement = typeof packEntitlements[number];
 
 export type PackLocalizedText = string | Readonly<Record<string, string>>;
@@ -166,7 +166,6 @@ export type RemotePackIndexEntry = {
   readonly author?: PackAuthor;
   readonly entitlement: PackEntitlement;
   readonly bytes: number;
-  readonly sha256?: string;
   readonly minEngineVersion?: string;
   readonly slots?: Partial<PackSlotsSummary>;
   /** Optional direct `.zip` archive URL (used for local `file://` / test servers or public mirrors; protected paths go through content grant). */

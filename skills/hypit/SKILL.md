@@ -98,7 +98,7 @@ live Host (add `--json` when scripting or verifying, or call the equivalent MCP 
 | Inspect, read, or check project components | `hypit component inspect [pkg#offering\|--mode check]` / `component_inspect`, `component_read` |
 | Inspect timeline overview, item, track, mix, stack at `t`, or SVML | `hypit nle inspect [--mode overview\|item\|track\|mix\|at\|svml]` / `nle_inspect` |
 | Read exact closed JSON Schema for any action | `hypit <group> <action> --schema` (e.g. `hypit nle place --schema`, `hypit canvas edit --schema`) |
-| Check account/balance, environments, defaults, health & model fields | `hypit auth status`, `hypit execution catalog [--view capabilities\|environments\|defaults\|doctor] [<vendor/model>]` / `auth_status`, `execution_catalog` |
+| Check account/balance, defaults, health & model fields | `hypit auth status`, `hypit execution catalog [--view capabilities\|defaults\|doctor] [<vendor/model>]` / `auth_status`, `execution_catalog` |
 
 ---
 
@@ -144,7 +144,7 @@ live Host (add `--json` when scripting or verifying, or call the equivalent MCP 
   the model in order: **(1) user's per-task choice** (never alter saved global defaults unless asked)
   → **(2) `hypit execution catalog --view defaults --protocol <p> --json`** → **(3) `hypit execution catalog <model>`**.
   Check `hypit auth status` and `quote`. When signed in with sufficient balance and an executable quote
-  for normal task scope, **inform the user of model, mode, billing channel, and estimated cost, then
+  for normal task scope, **inform the user of model, mode, and estimated cost, then
   proceed without pausing** — always passing anti-drift locks (`--if-binding` or `--if-revision` +
   `--if-quote`). **Pause and ask** when auth is missing/expired or quote is `unavailable` (never treat a
   public `reference` price as an account quote), balance is tight, a much pricier fallback or heavy
@@ -178,8 +178,8 @@ Read only the references relevant to the current task:
 | Read | When the work involves |
 | --- | --- |
 | [Install & Machine Setup](references/contracts/install-and-setup.md) | Missing `hypit`, failed `hypit host status`, checking/updating Skill, CLI & Hypit Desktop (`host check-updates`), mirrors, three-tier tool policy, or headless/SSH hosts |
-| [Workspace, CLI & Local System](references/contracts/workspace-and-cli.md) | Projects, multi-project/resume discipline, Host/Library/Asset/Comments commands, env vars, error envelope & CLI exit codes |
-| [AIGC Execution & Canvas](references/contracts/aigc-and-canvas.md) | Interactive/`--manual` auth, defaults, capabilities, 6 quote states & Money policy, 7 protocols, direct Execution, `canvas.json`, or BYO APIs |
+| [Workspace, CLI & Local System](references/contracts/workspace-and-cli.md) | Projects, multi-project/resume discipline, Host/Packs/Asset/Comments commands, env vars, error envelope & CLI exit codes |
+| [AIGC Execution & Canvas](references/contracts/aigc-and-canvas.md) | Interactive/`--manual` auth, defaults, capabilities, explicit quote states & Money policy, 10 protocols, direct Execution, and `canvas.json` |
 | [NLE, SVML & Editing](references/contracts/nle-and-svml.md) | `<picture>`/`<audio>`, 2.5D pose & `<motion-blur>`, `<space>`/`<signal>`/`<rig>`/`<mask>`, `nle` atomic batch transactions, `<bus>` mix & bulk captions |
 | [Components & WebGPU Render](references/contracts/components-and-render.md) | `@hypit/sdk`, `PictureCanvasVisual`/`NleComponentScene`, `p.asset`/`p.picture()`, WGSL shaders, Studio editability & sharing |
 | [Review & Delivery](references/contracts/review-and-delivery.md) | Contact sheets (`--grid`/`--cell`), full-res stills (`--at`/`--every`), Studio Comments cycles, delivery formats & post-export QC |

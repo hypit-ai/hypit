@@ -544,7 +544,6 @@ export async function handleUnifiedProjectRoutes(
     try {
       const adopted = await adoptExecutionToProject(lease.host, {
         invocation: body.invocation.trim(),
-        ...(typeof body.environment === "string" && body.environment.trim().length > 0 ? { environment: body.environment.trim() } : {}),
         ...(body.wait === true ? { wait: true } : {}),
         ...(typeof body.output === "string" && body.output.trim().length > 0 ? { output: body.output.trim() } : {}),
         ...(typeof body.resource === "string" && body.resource.trim().length > 0 ? { resource: body.resource.trim() } : {}),

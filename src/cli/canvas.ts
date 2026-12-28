@@ -1,6 +1,5 @@
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { InvocationAddress } from "@hypit/execution";
 import { projectCanvasFile } from "@hypit/project";
 import {
   canvasStudioProduct,
@@ -21,30 +20,16 @@ type Options = {
   readonly projectId?: string;
   readonly historyKey?: string;
   readonly node?: string;
-  readonly environment?: string;
   readonly input?: string;
   readonly expectedRevision?: string;
   readonly expectedQuote?: string;
   readonly invocation?: string;
-  readonly endpoint?: string;
   readonly steps?: string;
 };
 
 type LaunchedSession = {
   readonly handle: string;
 };
-
-function parseAddressOption(raw: string, fallbackEnvironment?: string): InvocationAddress {
-  const trimmed = raw.trim();
-  const slash = trimmed.indexOf("/");
-  if (slash > 0 && slash < trimmed.length - 1) {
-    return { environment: trimmed.slice(0, slash), invocation: trimmed.slice(slash + 1) };
-  }
-  if (fallbackEnvironment !== undefined && fallbackEnvironment.trim().length > 0) {
-    return { environment: fallbackEnvironment.trim(), invocation: trimmed };
-  }
-  throw new CliUsageError("Specify --invocation-id as <environment>/<invocation> (or pass --environment <id>).");
-}
 
 function formatCanvasQuoteText(receipt: CanvasQuoteReceipt): string {
   const lines: string[] = [];
@@ -170,11 +155,7 @@ export async function canvasCommand(
       }
       case "quote":
       case "invoke": {
-        const request = {
-          node,
-          ...(options.environment === undefined ? {} : { environment: options.environment }),
-          ...(options.endpoint === undefined ? {} : { endpoint: options.endpoint }),
-        };
+        const request = { node };
         if (action === "quote") {
           const receipt = await post<CanvasQuoteReceipt>("quote", request);
           return { value: receipt, text: formatCanvasQuoteText(receipt), failed: receipt.quoteId === undefined };
@@ -187,19 +168,19 @@ export async function canvasCommand(
         });
         return {
           value,
-          text: `${value.address.environment}/${value.address.invocation} · ${value.admission}${"issue" in value ? "\n" + value.issue : ""}`,
+          text: `${value.invocation} · ${value.admission}${"issue" in value ? "\n" + value.issue : ""}`,
           failed: value.admission !== "accepted",
         };
       }
       case "wait": {
-        const address = options.invocation === undefined ? undefined : parseAddressOption(options.invocation, options.environment);
+        const invocation = options.invocation?.trim() || undefined;
         const value = await post<CanvasWaitReceipt>("invocations/wait", {
           node,
-          ...(address === undefined ? {} : { address }),
+          ...(invocation === undefined ? {} : { invocation }),
         });
         const waitedRun = value.waited === undefined
           ? undefined
-          : value.runs.find(run => run.address.environment === value.waited!.environment && run.address.invocation === value.waited!.invocation);
+          : value.runs.find(run => run.invocation === value.waited);
         if (value.current?.kind === "media" && value.lastFailure === undefined) {
           return {
             value,
@@ -222,19 +203,19 @@ export async function canvasCommand(
         };
       }
       case "cancel": {
-        let address = options.invocation === undefined ? undefined : parseAddressOption(options.invocation, options.environment);
-        if (address === undefined) {
+        let invocation = options.invocation?.trim() || undefined;
+        if (invocation === undefined) {
           const board = await post<CanvasObservation>("observe", { kind: "board" });
           if (board.kind !== "board") throw new Error("Canvas Host returned an unexpected observation.");
           const result = board.document.results[node!];
-          const target = result?.current?.kind === "invocation" ? result.current.address : result?.pending?.at(-1);
+          const target = result?.current?.kind === "invocation" ? result.current.invocation : result?.pending?.at(-1);
           if (target === undefined) {
-            throw new CliUsageError(`Node ${node} has no pending invocation to cancel (pass --invocation-id <env>/<id> to cancel a specific pending run).`);
+            throw new CliUsageError(`Node ${node} has no pending invocation to cancel (pass --invocation-id <id> to cancel a specific pending run).`);
           }
-          address = target;
+          invocation = target;
         }
-        const value = await post<unknown>("invocations/cancel", { node, address });
-        return { value, text: `Cancelled ${address.environment}/${address.invocation}` };
+        const value = await post<unknown>("invocations/cancel", { node, invocation });
+        return { value, text: `Cancelled ${invocation}` };
       }
       default: throw new CliUsageError("Unknown Canvas command.");
     }

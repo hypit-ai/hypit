@@ -1,6 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
-import type { SurfaceFocusTarget } from "@hypit/application/bridge";
 import {
   ApplicationApiError,
   attachProductSession,
@@ -14,9 +13,7 @@ import {
   type ApplicationTheme,
   type WorkspaceMode,
 } from "./api.js";
-import type { PendingSurfaceFocus } from "./App.js";
 import { useI18n } from "./shared/i18n.js";
-import { useSurfaceBridge } from "./surface-bridge.js";
 import { Topbar } from "./Topbar.js";
 
 const LazyCanvasWorkspace = lazy(() => import("./canvas/CanvasWorkspace.js"));
@@ -24,10 +21,10 @@ const LazyNleWorkspace = lazy(() => import("./nle/NleWorkspace.js"));
 
 export type ProjectWorkspaceProps = {
   readonly app: ApplicationProjection;
+  readonly themeSetting?: ApplicationTheme;
   readonly projectId: string;
   readonly mode: WorkspaceMode;
   readonly windowFocused: boolean;
-  readonly pendingFocus?: PendingSurfaceFocus;
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => void | Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
@@ -55,7 +52,6 @@ function KeepAliveWorkspaceStage({
   surfaceId,
   mode,
   windowFocused,
-  pendingFocus,
   locale,
   account,
   localFilesystem,
@@ -72,7 +68,6 @@ function KeepAliveWorkspaceStage({
   readonly surfaceId: string;
   readonly mode: WorkspaceMode;
   readonly windowFocused: boolean;
-  readonly pendingFocus?: { readonly token: number; readonly focus: SurfaceFocusTarget };
   readonly locale: string;
   readonly account: ApplicationAccountProjection;
   readonly localFilesystem: boolean;
@@ -82,7 +77,7 @@ function KeepAliveWorkspaceStage({
   readonly onSetPreviewQuality: (quality: ApplicationPreviewQuality) => void;
   readonly previewTransport: ApplicationPreviewTransport;
   readonly onSetPreviewTransport: (transport: ApplicationPreviewTransport) => void;
-  readonly onSignIn: () => void;
+  readonly onSignIn?: () => void;
   readonly onModeChange: (nextMode: "timeline" | "comments") => void;
 }) {
   const activeProduct: "canvas" | "nle" = mode === "canvas" ? "canvas" : "nle";
@@ -225,9 +220,8 @@ function KeepAliveWorkspaceStage({
             manageDocumentTitle={false}
             active={isActive}
             windowFocused={windowFocused}
-            {...(isActive && pendingFocus !== undefined ? { pendingFocus } : {})}
             account={account}
-            onSignIn={onSignIn}
+            {...(onSignIn === undefined ? {} : { onSignIn })}
           />
         ) : (
           <LazyNleWorkspace
@@ -249,7 +243,6 @@ function KeepAliveWorkspaceStage({
             locale={locale}
             active={isActive}
             windowFocused={windowFocused}
-            {...(isActive && pendingFocus !== undefined ? { pendingFocus } : {})}
           />
         )}
       </Suspense>
@@ -284,7 +277,6 @@ function KeepAliveWorkspaceStage({
 
 export function ProjectWorkspace(props: ProjectWorkspaceProps) {
   const { locale, t } = useI18n();
-  const bridge = useSurfaceBridge();
   const project = props.app.projects.find((item) => item.id === props.projectId);
   const [displayName, setDisplayName] = useState(project?.name ?? props.projectId);
   const [verifiedMissingId, setVerifiedMissingId] = useState<string>();
@@ -321,10 +313,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
   }, [props.mode, props.projectId, props.onNavigate]);
 
   const handleSignIn = useCallback(() => {
-    if (props.app.account.mode === "managed") {
-      bridge.requestAccountAction("signIn");
-      return;
-    }
+    if (props.app.account.mode === "managed") return;
     void launchAccountLoginInNewTab()
       .then(() => {
         props.onRefresh();
@@ -332,7 +321,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       .catch(() => {
         props.onNavigate("/settings");
       });
-  }, [bridge, props.app.account.mode, props.onRefresh, props.onNavigate]);
+  }, [props.app.account.mode, props.onRefresh, props.onNavigate]);
 
   useEffect(() => {
     if (project !== undefined) return;
@@ -350,7 +339,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       <div className="workspace-shell">
         <Topbar
           surface="workspace"
-          themeSetting={props.app.settings.theme}
+          themeSetting={props.themeSetting ?? props.app.settings.theme}
           capabilities={props.app.capabilities}
           account={props.app.account}
           onNavigate={props.onNavigate}
@@ -384,7 +373,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
     <div className={`workspace-shell workspace-shell--${props.mode}`}>
       <Topbar
         surface="workspace"
-        themeSetting={props.app.settings.theme}
+        themeSetting={props.themeSetting ?? props.app.settings.theme}
         capabilities={props.app.capabilities}
         account={props.app.account}
         onNavigate={props.onNavigate}
@@ -407,7 +396,6 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
           surfaceId={surfaceId}
           mode={props.mode}
           windowFocused={props.windowFocused}
-          {...(props.pendingFocus === undefined ? {} : { pendingFocus: props.pendingFocus })}
           locale={locale}
           account={props.app.account}
           localFilesystem={props.app.capabilities.localFilesystem}
@@ -417,7 +405,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
           onSetPreviewQuality={props.onSetPreviewQuality}
           previewTransport={props.app.settings.previewTransport}
           onSetPreviewTransport={props.onSetPreviewTransport}
-          onSignIn={handleSignIn}
+          {...(props.app.account.mode === "managed" ? {} : { onSignIn: handleSignIn })}
           onModeChange={handleModeChange}
         />
       </main>

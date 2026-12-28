@@ -1,32 +1,47 @@
 import {
+  createStaticHypiHubCredential,
+  HypiHubContentGrantError,
   requestHypiHubContentGrant,
-  type HypiHubAuthentication,
   type HypiHubContentGrantRequest,
   type HypiHubContentGrantResponse,
   type HypiHubCredentialSource,
-} from "@hypit/provider-hypihub";
+} from "@hypit/hypihub";
 import type { PackContentGrantResolver } from "@hypit/application/node";
 import { openNodeHypiHubOAuthConnection, type OpenNodeHypiHubOAuthConnectionOptions } from "./hypihub-auth-node.js";
 import { openManagedHypiHubCredentialSource } from "./hypihub-managed-credential.js";
 
 export type NodeContentGrantOptions = {
   readonly baseUrl?: string;
+  readonly expectedCdnOrigin?: string;
   readonly apiKey?: string;
   readonly credential?: HypiHubCredentialSource;
   readonly oauth?: OpenNodeHypiHubOAuthConnectionOptions;
   readonly fetch?: typeof globalThis.fetch;
 };
 
-async function resolveNodeHypiHubAuth(options: NodeContentGrantOptions = {}): Promise<{
+function resolveExpectedCdnOrigin(explicit?: string): string | undefined {
+  if (explicit?.trim()) return explicit.trim();
+  const configured = process.env.HYPIT_PACKS_CATALOG_URL?.trim();
+  if (!configured) return undefined;
+  try {
+    const parsed = new URL(configured);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.origin;
+    }
+  } catch {
+    // Ignore local filesystem overrides.
+  }
+  return undefined;
+}
+
+async function resolveNodeHypiHubCredential(options: NodeContentGrantOptions = {}): Promise<{
   readonly baseUrl: string;
-  readonly auth?: HypiHubAuthentication;
+  readonly credential?: HypiHubCredentialSource;
 }> {
   if (options.credential !== undefined) {
     const access = await options.credential.inspectAccess?.().catch(() => undefined);
-    if (access?.status === "connected") {
-      return { baseUrl: options.baseUrl?.trim() || options.credential.origin, auth: { credential: options.credential } };
-    }
-    return { baseUrl: options.baseUrl?.trim() || options.credential.origin };
+    const baseUrl = options.baseUrl?.trim() || options.credential.origin;
+    return access?.status === "connected" ? { baseUrl, credential: options.credential } : { baseUrl };
   }
   const managedFile = process.env.HYPIT_CREDENTIAL_FILE?.trim();
   if (managedFile !== undefined && managedFile.length > 0) {
@@ -34,10 +49,8 @@ async function resolveNodeHypiHubAuth(options: NodeContentGrantOptions = {}): Pr
       ...(options.baseUrl?.trim() ? { fallbackOrigin: options.baseUrl.trim() } : {}),
     });
     const access = await managed.inspectAccess?.().catch(() => undefined);
-    if (access?.status === "connected") {
-      return { baseUrl: options.baseUrl?.trim() || managed.origin, auth: { credential: managed } };
-    }
-    return { baseUrl: options.baseUrl?.trim() || managed.origin };
+    const baseUrl = options.baseUrl?.trim() || managed.origin;
+    return access?.status === "connected" ? { baseUrl, credential: managed } : { baseUrl };
   }
   const baseUrl = options.baseUrl?.trim()
     || process.env.HYPIHUB_BASE_URL?.trim()
@@ -45,7 +58,7 @@ async function resolveNodeHypiHubAuth(options: NodeContentGrantOptions = {}): Pr
     || "https://hypit.ai";
   const explicitKey = options.apiKey?.trim() || process.env.HYPIHUB_API_KEY?.trim();
   if (explicitKey !== undefined && explicitKey.length > 0) {
-    return { baseUrl, auth: { apiKey: explicitKey } };
+    return { baseUrl, credential: createStaticHypiHubCredential(explicitKey, { baseUrl }) };
   }
   try {
     const connection = openNodeHypiHubOAuthConnection({
@@ -55,10 +68,10 @@ async function resolveNodeHypiHubAuth(options: NodeContentGrantOptions = {}): Pr
     });
     const status = await connection.status();
     if (status.status === "connected" || status.status === "needs-refresh") {
-      return { baseUrl, auth: { credential: connection } };
+      return { baseUrl, credential: connection };
     }
   } catch {
-    // Fall through to unauthenticated grant (allows free entitlements or returns server auth_required).
+    // No local OAuth credential available; caller will fail with auth_required.
   }
   return { baseUrl };
 }
@@ -67,10 +80,19 @@ export async function requestNodeContentGrant(
   request: HypiHubContentGrantRequest,
   options: NodeContentGrantOptions = {},
 ): Promise<HypiHubContentGrantResponse> {
-  const { baseUrl, auth } = await resolveNodeHypiHubAuth(options);
+  const { baseUrl, credential } = await resolveNodeHypiHubCredential(options);
+  if (credential === undefined) {
+    throw new HypiHubContentGrantError(
+      "auth_required",
+      `Sign in to Hypit to install Pack "${request.packId}". Run \`hypit auth login\`.`,
+      401,
+    );
+  }
+  const expectedCdnOrigin = resolveExpectedCdnOrigin(options.expectedCdnOrigin);
   return await requestHypiHubContentGrant(request, {
     baseUrl,
-    ...(auth === undefined ? {} : { auth }),
+    ...(expectedCdnOrigin === undefined ? {} : { expectedCdnOrigin }),
+    credential,
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
   });
 }
@@ -80,18 +102,31 @@ export function createNodePackContentGrantResolver(
 ): PackContentGrantResolver {
   return {
     async resolvePack({ packId, revision, claimCode, signal }) {
-      const { baseUrl, auth } = await resolveNodeHypiHubAuth(options);
+      const { baseUrl, credential } = await resolveNodeHypiHubCredential(options);
+      if (credential === undefined) {
+        throw new HypiHubContentGrantError(
+          "auth_required",
+          `Sign in to Hypit to install Pack "${packId}". Run \`hypit auth login\`.`,
+          401,
+        );
+      }
+      const expectedCdnOrigin = resolveExpectedCdnOrigin(options.expectedCdnOrigin);
       const grant = await requestHypiHubContentGrant({
         packId,
         ...(revision === undefined ? {} : { revision }),
         ...(claimCode === undefined ? {} : { claimCode }),
       }, {
         baseUrl,
-        ...(auth === undefined ? {} : { auth }),
+        ...(expectedCdnOrigin === undefined ? {} : { expectedCdnOrigin }),
+        credential,
         ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
         ...(signal === undefined ? {} : { signal }),
       });
-      return grant.object;
+      return {
+        ...grant.object,
+        revision: grant.revision,
+        expiresAt: grant.expiresAt,
+      };
     },
   };
 }

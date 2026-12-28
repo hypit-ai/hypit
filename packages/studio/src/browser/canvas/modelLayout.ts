@@ -1,6 +1,7 @@
 import type { CanvasNode } from "@hypit/canvas";
 import { activeFields, type CanvasBoardCatalog, type CanvasModelField as Field } from "@hypit/canvas/board";
 import type { CanvasModel } from "@hypit/canvas/session/protocol";
+import { conditionFields } from "@hypit/execution/model";
 import { canvasT } from "./i18n.js";
 
 export type SettingControlKind = "select" | "number" | "text" | "color";
@@ -117,7 +118,7 @@ export function resolveModelLayout(model: CanvasModel | undefined, activeFields:
   );
 
   // 3. Controlling fields that govern primary structure (media slots, content blocks, or bar specs).
-  // Fields that only govern secondary parameters inside "More" (e.g. `format` -> `sampleRate`/`bitrate`)
+  // Fields that only govern secondary parameters inside "More" (e.g. `outputFormat` -> `sampleRate`/`bitrate`)
   // remain in "More" beside their dependents instead of leaking onto the primary bar.
   const barControllingFields = new Set<string>();
   const isPrimarySubject = (field: CanvasModel["authoring"][number]) =>
@@ -127,8 +128,10 @@ export function resolveModelLayout(model: CanvasModel | undefined, activeFields:
     || barSpecKeys.has(field.name);
   for (const field of model.authoring) {
     if (!isPrimarySubject(field)) continue;
-    if (field.when !== undefined) barControllingFields.add(field.when.field);
-    for (const override of field.overrides ?? []) barControllingFields.add(override.when.field);
+    if (field.when !== undefined) for (const name of conditionFields(field.when)) barControllingFields.add(name);
+    for (const override of field.overrides ?? []) {
+      for (const name of conditionFields(override.when)) barControllingFields.add(name);
+    }
   }
 
   // `quality` acts as the resolution tier when a model has no `resolution` field (e.g. Seedream 5 Lite 2K/3K/4K).
@@ -204,7 +207,7 @@ export function nodeSpecHint(node: CanvasNode, catalog: CanvasBoardCatalog): str
     if (raw === undefined || raw === null || raw === "") continue;
     const str = String(raw);
     const formatted = field.choiceLabels?.[str]
-      ?? (field.name === "format" || field.name === "outputFormat" ? str.toUpperCase() : field.unit ? `${str} ${field.unit}` : str);
+      ?? (field.name === "outputFormat" ? str.toUpperCase() : field.unit ? `${str} ${field.unit}` : str);
     parts.push(formatted);
     specs += 1;
   }

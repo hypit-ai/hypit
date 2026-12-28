@@ -23,9 +23,9 @@ booleans and `null` are allowed. Functions, `undefined`, non-finite numbers, cyc
 The package validates the fields and meaning of its values; NLE preserves the value without interpreting its paths.
 
 This is the extension seam. A new Component, filter, transform, animation, caption style or audio treatment can define
-a new closed value without adding an SVML element. Package versions remain selected by `hypit.project.json` (for official
-Global Library packages), local `components/` discovery, or optional `package.json` + lockfile, so package names and
-symbols in SVML are unversioned.
+a new closed value without adding an SVML element. Adopted official Pack components (`components/packs/<packId>/<slug>/`),
+local project components (`components/`), and optional `package.json` + lockfile provide the active package code, so package
+names and symbols in SVML are unversioned.
 
 ## XML subset
 

@@ -11,7 +11,6 @@ Options:
   --profile <full|core>              Tool exposure profile (default: full; env: HYPIT_MCP_PROFILE)
   --tiers <csv>                      Explicit tiers: core,paid,destructive,code (env: HYPIT_MCP_TIERS)
   --endpoint-file <path>             Explicit ApplicationHost endpoint file (env: HYPIT_ENDPOINT_FILE)
-  --execution-endpoint-file <path>   Explicit ExecutionHost endpoint file (env: HYPIT_EXECUTION_ENDPOINT_FILE)
   -v, --version                      Print release version
   -h, --help                         Show this help
 `;
@@ -23,7 +22,6 @@ export async function runMcpCli(argv: readonly string[]): Promise<void> {
       profile: { type: "string" },
       tiers: { type: "string" },
       "endpoint-file": { type: "string" },
-      "execution-endpoint-file": { type: "string" },
       help: { type: "boolean", short: "h" },
       version: { type: "boolean", short: "v" },
     },
@@ -43,12 +41,10 @@ export async function runMcpCli(argv: readonly string[]): Promise<void> {
   const profile = values.profile ?? process.env.HYPIT_MCP_PROFILE;
   const tiers = values.tiers ?? process.env.HYPIT_MCP_TIERS;
   const endpointFile = values["endpoint-file"] ?? process.env.HYPIT_ENDPOINT_FILE;
-  const executionEndpointFile = values["execution-endpoint-file"] ?? process.env.HYPIT_EXECUTION_ENDPOINT_FILE;
 
   await runHypitMcpServer({
     ...(profile === undefined ? {} : { profile }),
     ...(tiers === undefined ? {} : { tiers }),
     ...(endpointFile === undefined ? {} : { endpoint: { path: resolve(endpointFile) } }),
-    ...(executionEndpointFile === undefined ? {} : { executionEndpointFile: resolve(executionEndpointFile) }),
   });
 }

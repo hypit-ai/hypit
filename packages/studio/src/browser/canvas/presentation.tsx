@@ -1,5 +1,6 @@
 import { AudioLines, Box, Image, Mic, Music, Video } from "lucide-react";
 import type { CanvasNode, MediaReference } from "@hypit/canvas";
+import { capabilityProtocols } from "@hypit/execution/model";
 import {
   filename,
   type CanvasAudioWaveformRef,
@@ -19,16 +20,8 @@ export const categories = [
 
 export type Category = typeof categories[number]["id"];
 
-const protocolOrder: Readonly<Record<string, number>> = {
-  "image-generation.v1": 0,
-  "video-generation.v1": 1,
-  "speech-generation.v1": 2,
-  "music-generation.v1": 3,
-  "sound-effect.v1": 4,
-};
-
 export function protocolRank(protocol?: string): number {
-  return protocol !== undefined && Object.hasOwn(protocolOrder, protocol) ? protocolOrder[protocol]! : 99;
+  return protocol !== undefined ? (capabilityProtocols[protocol]?.order ?? 99) : 99;
 }
 
 export function sortModelsByProtocol<T extends { readonly protocol: string }>(models: readonly T[]): T[] {

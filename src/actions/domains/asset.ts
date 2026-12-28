@@ -116,7 +116,6 @@ export const assetActions: readonly ActionDefinition[] = [
       to: s.string({ minLength: 1, description: "Optional destination path/prefix under assets/." }),
       folder: s.string({ minLength: 1, description: "Optional destination subfolder path relative to assets/." }),
       keep: s.boolean("Keep Execution Delivery Spool intact after adopting (defaults to false for full adoption, true when filtering by output/resource)."),
-      environment: s.string({ minLength: 1, description: "Optional Execution environment ID." }),
     }, { required: ["invocation"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
@@ -130,7 +129,6 @@ export const assetActions: readonly ActionDefinition[] = [
         ...(typeof input.to === "string" ? { to: input.to } : {}),
         ...(typeof input.folder === "string" ? { folder: input.folder } : {}),
         ...(keep ? { keep: true } : {}),
-        ...(typeof input.environment === "string" ? { environment: input.environment } : {}),
       }, ctx.signal);
     },
   }),

@@ -1,4 +1,3 @@
-import type { NodeExecutionHostClient } from "@hypit/execution/node";
 import type { LocalHostClient } from "../cli/client.js";
 import type { LocalServiceEndpointOptions } from "../local-endpoint.js";
 import type { JsonSchema } from "./schema.js";
@@ -34,7 +33,6 @@ export type ActionContext = {
   readonly signal: AbortSignal;
   readonly progress: boolean;
   readonly endpoint: LocalServiceEndpointOptions;
-  readonly executionEndpointFile?: string;
   /** True when invoked over MCP (disables interactive stdin prompts and file overwrites where applicable). */
   readonly mode: "cli" | "mcp";
   /** True when the action must remain strictly side-effect free (never auto-start Host or register projects). */
@@ -42,10 +40,6 @@ export type ActionContext = {
   /** Caller-isolated undo/redo history key ("cli" for CLI, "mcp:<instanceId>" per MCP server). */
   readonly historyKey: string;
   connectHost(): Promise<LocalHostClient>;
-  connectExecution(): Promise<{
-    readonly host: NodeExecutionHostClient;
-    readonly accountHost?: LocalHostClient;
-  }>;
 };
 
 export type ActionCliSpec = {
@@ -80,7 +74,7 @@ export type ActionDefinition<Input extends Readonly<Record<string, unknown>> = R
   readonly cli: ActionCliSpec;
   /** Closed, static JSON Schema validated identically for both CLI and MCP. */
   readonly inputSchema: JsonSchema;
-  /** Execute the validated input against ApplicationHost / ExecutionHost. */
+  /** Execute the validated input against ApplicationHost. */
   execute(ctx: ActionContext, input: Input): Promise<ActionResult>;
 };
 

@@ -127,6 +127,14 @@ export type NodeApplicationServerAddress = {
 };
 
 const IN_FLIGHT_DRAIN_TIMEOUT_MS = 5_000;
+const ACTIVE_WORK_DRAIN_TIMEOUT_MS = 10_000;
+
+function isEventStreamPath(method: string | undefined, pathname: string): boolean {
+  if (method !== "GET") return false;
+  return /^\/api\/application\/project-leases\/[^/]+\/events$/u.test(pathname)
+    || /^\/(?:api\/)?sessions\/[^/]+\/api\/events$/u.test(pathname)
+    || /^\/api\/execution\/invocations\/[^/]+\/events$/u.test(pathname);
+}
 
 export class NodeApplicationServer {
   readonly application: ApplicationHost;
@@ -151,11 +159,13 @@ export class NodeApplicationServer {
   readonly #server: Server;
   readonly #socketServer: Server | undefined;
   readonly #shutdown = new AbortController();
+  readonly #sseShutdown = new AbortController();
   readonly #closeApplication: boolean;
   readonly #projectLeases = new Set<string>();
   readonly #headlessSessions = new Set<ApplicationProductSessionHandle>();
   readonly #unsubscribeIdle: (() => void) | undefined;
   #inFlightRequests = 0;
+  #sseConnections = 0;
   #wsConnections = 0;
   #idleTimer: ReturnType<typeof setTimeout> | undefined;
   #draining = false;
@@ -204,13 +214,19 @@ export class NodeApplicationServer {
     }
 
     const dispatch = (trustedSocket: boolean) => async (request: IncomingMessage, response: ServerResponse) => {
-      this.#inFlightRequests += 1;
+      const rawUrl = request.url ?? "/";
+      const queryIndex = rawUrl.indexOf("?");
+      const rawPathname = queryIndex === -1 ? rawUrl : rawUrl.slice(0, queryIndex);
+      const isEventStream = isEventStreamPath(request.method, rawPathname);
+      if (isEventStream) this.#sseConnections += 1;
+      else this.#inFlightRequests += 1;
       this.#clearIdleTimer();
       let settled = false;
       const done = () => {
         if (settled) return;
         settled = true;
-        this.#inFlightRequests = Math.max(0, this.#inFlightRequests - 1);
+        if (isEventStream) this.#sseConnections = Math.max(0, this.#sseConnections - 1);
+        else this.#inFlightRequests = Math.max(0, this.#inFlightRequests - 1);
         this.#scheduleIdleCheck();
       };
       response.once("close", done);
@@ -338,12 +354,11 @@ export class NodeApplicationServer {
   #activeWork(excludeCurrentRequest = false): HostHealthActiveWork {
     const appActive = this.application.activeWorkSummary();
     const activeRenderClients = this.#renderWorkerAdapter?.activeClientCount?.() ?? 0;
-    const activeSurfaces = Math.max(appActive.surfaces, this.#wsConnections - activeRenderClients);
     return {
       inFlightRequests: Math.max(0, this.#inFlightRequests - (excludeCurrentRequest ? 1 : 0)),
       jobs: appActive.jobs,
       activeCovers: appActive.activeCovers,
-      activeSurfaces,
+      activeSurfaces: appActive.surfaces,
       activeRenderClients,
     };
   }
@@ -360,7 +375,7 @@ export class NodeApplicationServer {
   }
 
   #isIdle(): boolean {
-    if (this.#inFlightRequests > 0 || this.#wsConnections > 0) return false;
+    if (this.#inFlightRequests > 0 || this.#sseConnections > 0 || this.#wsConnections > 0) return false;
     const active = this.application.activeWorkSummary();
     return active.projectLeases === 0 && active.sessions === 0 && active.jobs === 0 && active.activeCovers === 0;
   }
@@ -385,13 +400,13 @@ export class NodeApplicationServer {
       instance: this.instance,
       release: this.#release,
       shutdownSignal: this.#shutdown.signal,
+      sseShutdownSignal: this.#sseShutdown.signal,
       projectLeases: this.#projectLeases,
       headlessSessions: this.#headlessSessions,
       getOrigin: () => this.#address?.origin,
       sessionUrl: (handle) => this.sessionUrl(handle),
       initiateShutdown: (reason) => {
         this.#draining = true;
-        this.#renderStageAdapter?.unbindOrigin();
         this.#clearIdleTimer();
         if (this.#onShutdownRequested !== undefined) this.#onShutdownRequested(reason);
         else void this.close();
@@ -447,7 +462,7 @@ export class NodeApplicationServer {
       sessionHandle: handle,
       pathname: subpath,
       url,
-      signal: this.#shutdown.signal,
+      signal: request.method === "GET" && subpath === "/api/events" ? this.#sseShutdown.signal : this.#shutdown.signal,
     });
     if (!handled) fail(response, "not-found", "operation-unavailable", "Product operation is unavailable.");
     return true;
@@ -465,7 +480,8 @@ export class NodeApplicationServer {
     }
     const disconnected = new AbortController();
     response.once("close", () => disconnected.abort());
-    const handled = await this.#executionAdapter.handle(request, response, AbortSignal.any([this.#shutdown.signal, disconnected.signal]));
+    const baseSignal = isEventStreamPath(request.method, url.pathname) ? this.#sseShutdown.signal : this.#shutdown.signal;
+    const handled = await this.#executionAdapter.handle(request, response, AbortSignal.any([baseSignal, disconnected.signal]));
     if (!handled && !response.destroyed) {
       fail(response, "not-found", "route-unavailable", "Unknown Execution route.");
     }
@@ -485,6 +501,8 @@ export class NodeApplicationServer {
       sendJson(response, 200, this.#healthPayload(true));
       return;
     }
+    if (url.pathname.startsWith("/__render-stage/") && this.#renderStageAdapter !== undefined
+      && await this.#renderStageAdapter.handle(request, response, url)) return;
     if (this.#draining) {
       fail(response, "unavailable", "host-draining", "Hypit Host is shutting down.");
       return;
@@ -497,8 +515,6 @@ export class NodeApplicationServer {
       sendJson(response, 200, this.#security.issueWsTicket());
       return;
     }
-    if (url.pathname.startsWith("/__render-stage/") && this.#renderStageAdapter !== undefined
-      && await this.#renderStageAdapter.handle(request, response, url)) return;
     if (!trustedSocket && !this.#security.trustedProxy && request.method === "GET" && url.hostname === "localhost"
       && !url.pathname.startsWith("/api/") && this.#address !== undefined && this.#hostname === "127.0.0.1") {
       sendRedirect(response, `${this.#address.origin}${url.pathname}${url.search}`);
@@ -640,10 +656,12 @@ export class NodeApplicationServer {
   close(): Promise<void> {
     this.#closePromise ??= (async () => {
       this.#draining = true;
-      this.#renderStageAdapter?.unbindOrigin();
       this.#clearIdleTimer();
       this.#unsubscribeIdle?.();
+      this.#sseShutdown.abort();
       await this.#drainInFlightRequests();
+      await this.application.drainActiveWork(ACTIVE_WORK_DRAIN_TIMEOUT_MS);
+      this.#renderStageAdapter?.unbindOrigin();
       this.#shutdown.abort();
       try {
         await this.#listenPromise?.catch(() => undefined);

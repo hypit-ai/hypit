@@ -48,6 +48,7 @@ import { Topbar } from "./Topbar.js";
 
 export type SettingsPageProps = {
   readonly app: ApplicationProjection;
+  readonly themeSetting?: ApplicationTheme;
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => void | Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
@@ -84,6 +85,9 @@ const PROTOCOL_LABEL_KEYS: Readonly<Record<CapabilityProtocolId, StudioMessageKe
   "music-generation.v1": "settings.defaults.protocol.music",
   "sound-effect.v1": "settings.defaults.protocol.soundEffect",
   "video-matting.v1": "settings.defaults.protocol.matting",
+  "video-enhance.v1": "settings.defaults.protocol.videoEnhance",
+  "audio-separate.v1": "settings.defaults.protocol.audioSeparate",
+  "video-depth.v1": "settings.defaults.protocol.videoDepth",
   "transcription.v1": "settings.defaults.protocol.transcription",
 };
 
@@ -260,7 +264,7 @@ export function SettingsPage(props: SettingsPageProps) {
       ++preferenceRead.current;
       window.removeEventListener("focus", refresh);
     };
-  }, [activePane]);
+  }, [activePane, props.app.execution.catalogRevision]);
 
   const changeDefaultModel = async (protocol: CapabilityProtocolId, model: string) => {
     setSavingPreference(true);
@@ -296,11 +300,7 @@ export function SettingsPage(props: SettingsPageProps) {
   };
 
   const handleLogin = async () => {
-    if (managedAccount) {
-      bridge.requestAccountAction("signIn");
-      return;
-    }
-    if (authBusy) return;
+    if (managedAccount || authBusy) return;
     setAuthBusy(true);
     setAuthError("");
     try {
@@ -378,7 +378,7 @@ export function SettingsPage(props: SettingsPageProps) {
     <div className="settings-shell">
       <Topbar
         surface="settings"
-        themeSetting={settings.theme}
+        themeSetting={props.themeSetting ?? settings.theme}
         capabilities={capabilities}
         account={account}
         onNavigate={props.onNavigate}
@@ -489,7 +489,7 @@ export function SettingsPage(props: SettingsPageProps) {
                       >
                         <RefreshCw size={14} strokeWidth={1.75} className={refreshingAccount ? "spin" : undefined} aria-hidden="true" />
                       </button>
-                    ) : (!managedAccount || bridge.embedded) && (
+                    ) : !managedAccount && (
                       <div className="settings-row-actions">
                         <button
                           type="button"
@@ -585,26 +585,15 @@ export function SettingsPage(props: SettingsPageProps) {
                       <strong>{t("settings.account.manageBilling")}</strong>
                       <p>{t("settings.account.manageBillingDescription")}</p>
                     </div>
-                    {managedAccount && bridge.embedded ? (
-                      <button
-                        type="button"
-                        className={`${signedIn ? "studio-btn-primary" : "studio-btn-secondary"} settings-ext-link`}
-                        onClick={() => bridge.requestAccountAction("billing")}
-                      >
-                        <span>hypit.ai</span>
-                        <ExternalLink size={13} strokeWidth={2} aria-hidden="true" />
-                      </button>
-                    ) : (
-                      <a
-                        className={`${signedIn ? "studio-btn-primary" : "studio-btn-secondary"} settings-ext-link`}
-                        href={billingUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        <span>hypit.ai</span>
-                        <ExternalLink size={13} strokeWidth={2} aria-hidden="true" />
-                      </a>
-                    )}
+                    <a
+                      className={`${signedIn ? "studio-btn-primary" : "studio-btn-secondary"} settings-ext-link`}
+                      href={billingUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <span>hypit.ai</span>
+                      <ExternalLink size={13} strokeWidth={2} aria-hidden="true" />
+                    </a>
                   </div>
                 </section>
               </>
@@ -875,6 +864,7 @@ export function SettingsPage(props: SettingsPageProps) {
                       }
                       const models = agentSettings.models.filter(model => model.protocol === protocol);
                       const saved = agentSettings.defaultModels[protocol];
+                      if (models.length === 0 && !saved) return null;
                       const officialId = agentSettings.officialDefaults?.[protocol];
                       const officialTitle = officialId ? models.find(model => model.id === officialId)?.title ?? officialId : undefined;
                       const savedTitle = saved ? models.find(model => model.id === saved)?.title ?? saved : undefined;

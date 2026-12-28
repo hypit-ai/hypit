@@ -24,7 +24,7 @@ export const canvasEn = {
   "session.hostUnavailable": "The Host is temporarily unavailable. Retrying shortly.",
   "session.stillOpening": "Canvas is still opening.",
   "session.mediaImportFailed": "Media import failed.",
-  "session.cancelUnsupported": "This endpoint can't stop a running request.",
+  "session.cancelUnsupported": "This model can't stop a running request.",
   "session.cancelTooLate": "The result is already being collected.",
   "session.cancelFailed": "The request could not be stopped.",
 

@@ -1,4 +1,4 @@
-import type { InvocationAddress, JsonValue } from "@hypit/execution";
+import type { JsonValue } from "@hypit/execution";
 import { verifyMediaAssetReference } from "@hypit/media/asset";
 import { isCapabilityId } from "@hypit/execution/model";
 import type { ErrorCategory } from "@hypit/project";
@@ -11,7 +11,7 @@ export type CanvasValue =
   | { readonly media: MediaReference };
 export type CanvasBinding = CanvasValue | { readonly items: readonly CanvasValue[] };
 export type CanvasMedia = "image" | "video" | "audio";
-/** A recipe names its model by Capability Catalog id; Execution Environments decide where it runs. */
+/** A recipe names its model by Capability Catalog id; Hypit Execution runs it on HypiHub. */
 export type CanvasRecipe = { readonly model: string; readonly inputs: Readonly<Record<string, CanvasBinding>> };
 type NodeIdentity = { readonly id: string; readonly name?: string };
 export type CanvasRecipeNode = NodeIdentity & { readonly media: CanvasMedia; readonly recipe: CanvasRecipe };
@@ -23,7 +23,7 @@ export type CanvasOutputRecord = {
   readonly createdAt?: string;
 };
 export type CanvasCurrent =
-  | { readonly kind: "invocation"; readonly address: InvocationAddress }
+  | { readonly kind: "invocation"; readonly invocation: string }
   | { readonly kind: "media"; readonly media: MediaReference };
 export type CanvasFailurePhase = "failed" | "cancelled" | "empty" | "unavailable" | "materialize-failed";
 export type CanvasFailureRecord = {
@@ -32,7 +32,7 @@ export type CanvasFailureRecord = {
   readonly at: string;
 };
 export type CanvasResults = {
-  readonly pending?: readonly InvocationAddress[];
+  readonly pending?: readonly string[];
   readonly outputs?: readonly CanvasOutputRecord[];
   readonly current?: CanvasCurrent;
   readonly lastFailure?: CanvasFailureRecord;
@@ -58,7 +58,7 @@ const categories: Readonly<Record<string, ErrorCategory>> = {
   "missing-output": "not-found", "missing-recipe": "not-found",
   "missing-pending": "not-found", "revision-conflict": "conflict", "destination-exists": "conflict",
   "invocation-conflict": "conflict", "missing-result": "precondition", "missing-model": "precondition",
-  "upstream-pending": "precondition", "input-unavailable": "precondition", "missing-environment": "unavailable",
+  "upstream-pending": "precondition", "input-unavailable": "precondition", "missing-execution": "unavailable",
   "unavailable-capability": "unavailable", "unavailable-owner": "unavailable",
 };
 
@@ -164,17 +164,12 @@ export function readPlacement(value: unknown): CanvasPlacement {
   return { ...position, width, height };
 }
 
-export function readAddress(value: unknown): InvocationAddress {
-  const address = record(value, "Invocation address", ["environment", "invocation"]);
-  const environment = identity(address.environment, "Environment id");
-  const invocation = text(address.invocation, "Invocation id");
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(invocation)
-    || environment !== environment.toLowerCase()) throw new CanvasError("invalid-value", "Invocation address is invalid.");
-  return { environment, invocation };
-}
-
-export function sameAddress(a: InvocationAddress, b: InvocationAddress): boolean {
-  return a.environment === b.environment && a.invocation === b.invocation;
+export function readInvocationId(value: unknown): string {
+  const invocation = text(value, "Invocation id");
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(invocation)) {
+    throw new CanvasError("invalid-value", "Invocation id must be a UUID v4.");
+  }
+  return invocation;
 }
 
 export function sameMedia(a: MediaReference, b: MediaReference): boolean {
@@ -214,12 +209,12 @@ export function readFailureRecord(value: unknown): CanvasFailureRecord {
 
 function readResults(value: unknown): CanvasResults {
   const result = record(value, "Canvas results", ["pending", "outputs", "current", "lastFailure"]);
-  let pending: readonly InvocationAddress[] = [];
+  let pending: readonly string[] = [];
   if (result.pending !== undefined) {
     if (!Array.isArray(result.pending)) throw new CanvasError("invalid-value", "Pending Invocations must be an array.");
-    pending = result.pending.map(readAddress);
+    pending = result.pending.map(readInvocationId);
   }
-  const pendingIds = new Set(pending.map(({ environment, invocation }) => environment + "/" + invocation));
+  const pendingIds = new Set(pending);
   if (pendingIds.size !== pending.length) throw new CanvasError("duplicate-pending", "Canvas repeats a pending Invocation.");
 
   let outputs: readonly CanvasOutputRecord[] = [];
@@ -234,8 +229,8 @@ function readResults(value: unknown): CanvasResults {
   if (result.current !== undefined) {
     const valueCurrent = record(result.current, "Canvas current result");
     if (valueCurrent.kind === "invocation") {
-      current = { kind: "invocation", address: readAddress(record(valueCurrent, "Canvas current invocation", ["kind", "address"]).address) };
-      if (!pendingIds.has(current.address.environment + "/" + current.address.invocation)) {
+      current = { kind: "invocation", invocation: readInvocationId(record(valueCurrent, "Canvas current invocation", ["kind", "invocation"]).invocation) };
+      if (!pendingIds.has(current.invocation)) {
         throw new CanvasError("missing-pending", "Canvas current invocation must reference a pending Invocation.");
       }
     } else if (valueCurrent.kind === "media") {

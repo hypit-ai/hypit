@@ -22,7 +22,7 @@ export class InvalidExecutionConcurrency extends Error {
   readonly code = "invalid-execution-concurrency";
 }
 
-/** Read persisted IDs independently of installed models, credentials and provider availability. */
+/** Read persisted model preference IDs independently of active catalog and account availability. */
 export function readAgentModelPreferences(raw: unknown): AgentModelPreferences {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return {};
   return Object.fromEntries(Object.entries(raw).filter(([protocol, id]) =>

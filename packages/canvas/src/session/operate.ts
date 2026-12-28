@@ -8,7 +8,7 @@ import {
   canvasWires,
   identity,
   number,
-  readAddress,
+  readInvocationId,
   readBinding,
   readMediaReference,
   readModelId,
@@ -370,12 +370,12 @@ export function readCanvasStudioOperation(value: unknown): CanvasStudioOperation
     }
     case "result.follow":
     case "result.detach": {
-      exact("node", "address");
+      exact("node", "invocation");
       return {
         ...rev,
         kind: op.kind,
         node: identity(op.node, "Node ID"),
-        address: readAddress(op.address),
+        invocation: readInvocationId(op.invocation),
       };
     }
     case "result.clear": {
@@ -745,9 +745,9 @@ export function planCanvasStudioOperation(
     case "result.remove":
       return { commands: [{ kind: "result.remove", node: operation.node, media: operation.media }] };
     case "result.follow":
-      return { commands: [{ kind: "result.follow", node: operation.node, address: operation.address }] };
+      return { commands: [{ kind: "result.follow", node: operation.node, invocation: operation.invocation }] };
     case "result.detach":
-      return { commands: [{ kind: "result.detach", node: operation.node, address: operation.address }] };
+      return { commands: [{ kind: "result.detach", node: operation.node, invocation: operation.invocation }] };
     case "result.clear":
       return { commands: [{ kind: "result.clear", node: operation.node }] };
   }

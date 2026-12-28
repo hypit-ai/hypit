@@ -1,6 +1,6 @@
 # AIGC Execution & Canvas Recipes
 
-AIGC image/video/speech/music/SFX generation, video matting, and audio transcription run through
+AIGC image/video/speech/music/SFX generation and hosted media tools (video matting, video enhance, audio separation, video depth, audio transcription) run through
 `@hypit/execution` (embedded in `ApplicationHost` by default). Execution is a transient computation
 and handoff runtime — not a long-term media warehouse. Completed jobs close into an ephemeral
 **Delivery Spool** that is freed immediately once consumed:
@@ -15,18 +15,17 @@ and handoff runtime — not a long-term media warehouse. Completed jobs close in
 
 ---
 
-## 1. Auth, Environments, Defaults & Live Capability Catalog
+## 1. Auth, Defaults & Live Capability Catalog
 
 Always inspect live availability before picking a model or composing a request:
 
 ```sh
 hypit auth status [--json]                                             # Read-only auth state + Hypit account profile & credit balance
 hypit auth start-login [--no-open] [--json]                            # Non-blocking OAuth sign-in URL (use `hypit auth login` for interactive CLI wait)
-hypit execution catalog --view environments [--json]                   # Connected Execution Environments (for --environment <id>)
 hypit execution catalog --view defaults [--protocol <id>] [--json]     # Saved user preferences, official defaults & effective resolution
 hypit execution catalog --view doctor [vendor/model] [--json]          # Credential & catalog health diagnostics
 hypit execution catalog [--protocol <id>] [--json]                     # Compact table (or full JSON) of live models & modes
-hypit execution catalog <vendor/model> [--json]                        # Single model's endpoints, restrictions, fields & constraints
+hypit execution catalog <vendor/model> [--json]                        # Single model's live support, restrictions, fields & constraints
 ```
 
 Users manage persistent per-protocol Agent preferences via Studio (`Settings → Models`) or CLI
@@ -37,7 +36,7 @@ hypit execution set-default image-generation.v1 --model openai/gpt-image-2
 hypit execution set-default image-generation.v1 --model null
 ```
 
-If `auth status` is `disconnected` or `reconnect`, inform the user and initiate sign-in with
+If `auth status` is `signed-out` or `reconnect`, inform the user and initiate sign-in with
 `hypit auth login` (or direct them to `/settings` in Studio):
 - **Agent interactive login flow:** `hypit auth login [--no-open]` prints
   `Open this URL to authorize Hypit:\n<url>` to **stderr**, launches the browser unless `--no-open`
@@ -49,32 +48,27 @@ If `auth status` is `disconnected` or `reconnect`, inform the user and initiate 
 - Only change saved global defaults (`hypit execution set-default`) when the user explicitly asks to change
   their standing preference.
 
-### Bringing Your Own API or Local Model Service
+### Cloud Execution vs. Local Tools
 
-HypiHub is the recommended integrated default (one sign-in covering all 7 protocols, live quotes,
-balance tracking, and native Canvas integration). If the user explicitly prefers their own vendor
-API key (e.g. direct OpenAI, Gemini, Kling, Fal) or a local deployment (e.g. ComfyUI, local speech
-or alignment server):
-- **Never pass third-party vendor keys into HypiHub** and never echo or hardcode raw secrets in
-  logs, prompts, or project files.
-- Call the user's chosen API or local service from an external script (e.g. `comfy-cli` / HTTP API)
-  and adopt the clean outputs explicitly into the project via `hypit asset import` (or implement a
-  custom `@hypit/execution` Provider if repeated Canvas integration is requested).
+Hypit Execution and Canvas exclusively run Hypit's official hosted cloud capabilities via HypiHub (one sign-in covering all 10 protocols, live credit quotes, balance tracking, and native Canvas integration). Local inference or external media tools (e.g. ComfyUI, local speech/alignment scripts, FFmpeg) live in the local OS tool layer outside Execution — run them via ordinary scripts and bring finished files into the project explicitly with `hypit asset import`. Never echo or hardcode raw credentials in logs, prompts, or project files.
 
-### Seven Standard Protocols (`@hypit/execution/protocol`)
+### Ten Standard Protocols (`@hypit/execution/protocol`)
 
 - **Generative (offered in both Execution and Canvas)**:
   - `image-generation.v1` — `mode`: `text` | `edit`; outputs `image`
   - `video-generation.v1` — `mode`: `text` | `frames` | `references` | `edit` | `extend`; outputs `video`
-  - `speech-generation.v1` — unified speech & voice: `mode`: `voice` (TTS) | `design` (voice design from description or reference image) | `clone` (voice cloning from audio references); outputs `audio`
-  - `music-generation.v1` — `mode`: `text` | `cover`; outputs `audio`
-  - `sound-effect.v1` — sound effects from `prompt` (+ `duration`, `loop`, `format`); outputs `audio`
+  - `speech-generation.v1` — unified speech & voice: `mode`: `voice` (TTS) | `design` (voice design from description or reference image) | `clone` (voice cloning from audio references), optional `outputFormat`; outputs `audio`
+  - `music-generation.v1` — `mode`: `text` | `cover`, optional `outputFormat`; outputs `audio`
+  - `sound-effect.v1` — sound effects from `prompt` (+ `duration`, `loop`, `outputFormat`); outputs `audio`
 - **Processing & Analysis (Execution only — stay outside Canvas)**:
-  - `video-matting.v1` — foreground/alpha matte extraction (`source` video); outputs `video`
-  - `transcription.v1` — word-timed JSON transcript (`audio`, optional `language`, `diarization`); outputs `transcript` JSON
+  - `video-matting.v1` — foreground/alpha matte extraction (`source` video, optional `outputFormat`, `backgroundColor`); outputs `video`
+  - `video-enhance.v1` — video upscaling/enhancement and frame interpolation (`source` video, generic `scale`/`resolution`/`fps`/`fpsMultiplier`/`quality`/`outputFormat`, optional card-scoped `scene`/`style`/`bitrateLevel`/`alignSourceSpec`); outputs `video`
+  - `audio-separate.v1` — stem separation (`source` audio, optional lowercase `scene`, `outputFormat`); outputs named `audio` stems (`voice`/`background` or `voice`/`music`/`effects`)
+  - `video-depth.v1` — per-frame video depth estimation (`source` video, optional `quality`); outputs `video` with `depth` pixel-encoding metadata
+  - `transcription.v1` — word-timed JSON transcript (`source` audio, optional `language`, `diarization`); outputs `transcript` JSON
 
 Exact allowed `mode` values, `choices`, `resolution`, `duration`, `aspectRatio`, and reference
-limits come from `hypit execution catalog <vendor/model>` (including active Endpoint
+limits come from `hypit execution catalog <vendor/model>` (including active live
 `restrictions`). Never guess a field name or assume a model supports every protocol mode.
 
 ---
@@ -95,10 +89,10 @@ limits come from `hypit execution catalog <vendor/model>` (including active Endp
      with the official default `model` (mentioning they can update or clear it via
      `hypit execution set-default` or Studio `Settings → Models`).
    - `source: "none"` — no active default; inspect `hypit execution catalog --protocol <p>`.
-3. **Verify mode, parameters & endpoint support.** Run `hypit execution catalog <model>` to
+3. **Verify mode, parameters & live support.** Run `hypit execution catalog <model>` to
    confirm the resolved model is `active`, supports the required `mode` and fields (for example,
    video `edit`/`extend`, transparent PNG `background`, voice `clone`/`design`, or reference count
-   limits), and is not blocked by Endpoint `restrictions` or `unavailable` support. If the default
+   limits), and is not blocked by live `restrictions` or `unavailable` support. If the default
    cannot satisfy the needed mode/capability, inspect `hypit execution catalog --protocol <p>`,
    pick an active candidate that does, and clearly state why you deviated from the default.
 4. **Quote before every paid submission.** Check `hypit auth status` (connection + account balance)
@@ -108,28 +102,26 @@ limits come from `hypit execution catalog <vendor/model>` (including active Endp
 
 | Quote state | Meaning | Permitted action |
 | --- | --- | --- |
-| `estimate` / `rates` (`billing: "host"`) | Executable account quote for the signed-in Hypit account (includes `binding`; Canvas also issues `quoteId`) | Authorized to submit if within Money policy; pass `--if-binding <binding>` or `--if-quote <quoteId>` |
-| `external` (`billing: "provider"`) | Executable via a provider-billed channel outside Hypit host credits (includes `binding`) | Authorized if user expects this provider channel; pass `--if-binding` / `--if-quote` |
-| `unavailable` (`action: "sign-in"`, optional `reference`) | Signed out / reconnect required. Optional `reference` is a **public reference price** (`provider`, `freshness: "live"\|"cached"`, `updatedAt`), **never** an account price | **Never submit.** Clearly label any shown `reference` as a public reference price with source/freshness and guide `hypit auth login` |
+| `estimate` / `rates` | Executable account quote for the signed-in Hypit account (includes `binding`; Canvas also issues `quoteId`) | Authorized to submit if within Money policy; pass `--if-binding <binding>` or `--if-quote <quoteId>` |
+| `unavailable` (`action: "sign-in"`, optional `reference`) | Signed out / reconnect required. Optional `reference` is a **public reference price** (`origin`, `freshness: "live"\|"cached"`, `updatedAt`), **never** an account price | **Never submit.** Clearly label any shown `reference` as a public reference price with source/freshness and guide `hypit auth login` |
 | `unavailable` (other `reason`) | Offline, unsupported operation/spec, or account/offering restriction | **Never submit.** Report exact `reason` and propose a supported mode, resolution, or alternate model |
 
 ### Inform Without Blocking vs. Pause & Ask
 
 - **Inform clearly and proceed immediately** when all of the following hold:
-  - auth is connected (and visible account `credits` cover the quote);
+  - auth is `signed-in` (and visible account `credits` cover the quote);
   - the user's commission clearly calls for the generation, transcription, or matting;
   - the chosen model follows the resolution order above (explicit choice, saved preference, official
     default, or a comparable substitute required by `mode`); and
   - the quantity/duration is normal for the requested piece.
-  Tell the user in one concise line: **model, mode, billing channel (`host`/`provider`),
-  quantity/duration, and quoted cost** — then submit without waiting for confirmation.
+  Tell the user in one concise line: **model, mode, quantity/duration, and quoted cost** — then
+  submit without waiting for confirmation.
 - **Pause and ask the user** before submitting whenever:
   1. auth is missing or needs reconnect, or `quote` returns `unavailable`;
   2. `auth status` shows account balance is insufficient or too tight for the planned batch;
   3. the default cannot fulfill the mode and you must switch to a **significantly pricier** model,
-     or the work needs an unusually large batch / long total duration / repeated re-rolling;
-  4. the user stated an explicit budget cap or pre-spend approval rule; or
-  5. the quoted `billing` channel (`host` vs `provider`) differs from what the user expects.
+     or the work needs an unusually large batch / long total duration / repeated re-rolling; or
+  4. the user stated an explicit budget cap or pre-spend approval rule.
 - **Guard every submission against drift:** pass `--if-binding <binding>` to `execution submit` and
   `--if-revision <rev> --if-quote <quoteId>` to `canvas invoke`. If submission is rejected because
   the account, pricing, or catalog binding changed (exit code `7` / conflict), re-run `quote` and
@@ -165,9 +157,11 @@ JSON file, or `cwd` when reading from `-`):
 }
 ```
 
-For `audio` or `video` inputs where duration affects billing (such as `transcription.v1` or
-`video-matting.v1`), include `"durationSeconds": 12.4` in the resource entry so `quote` computes an
-exact estimate.
+For `audio` or `video` inputs where duration or source resolution affects billing (such as
+`transcription.v1`, `audio-separate.v1`, `video-matting.v1`, or `video-enhance.v1`), include
+`"durationSeconds": 12.4` (and `"width": 1920, "height": 1080`, optional `"frameRate": 30` for
+resolution-tiered or fps-multiplied video tools) in the resource entry so `quote` computes an exact
+estimate.
 
 ### Atomic Lifecycle: Quote → Submit → Adopt or Collect
 
@@ -176,7 +170,7 @@ exact estimate.
 hypit execution quote bytedance/seedance-2.5-flash \
   --input request.json --resources resources.json --json
 
-# 2. Submit with anti-drift binding lock (returns { environment, invocation })
+# 2. Submit with anti-drift binding lock (returns { invocation })
 #    Submit is instantaneous and non-blocking — fan out parallel calls freely
 #    (default local concurrency is 8, configurable in Studio Settings → Models
 #    or via HYPIT_EXECUTION_CONCURRENCY; HTTP 429 rate limits back off and retry automatically).
@@ -231,7 +225,7 @@ hypit canvas inspect --json                           # Current revision, nodes,
 hypit canvas inspect --view catalog --json            # Available Canvas models, restrictions & project media
 hypit canvas edit --schema                            # Exact closed JSON Schema of additive/modifying CanvasStudioOperations
 hypit canvas remove --schema                          # Exact closed JSON Schema of destructive Canvas removal/disconnect/clear ops
-hypit canvas inspect <node-id> --view node --json     # Evaluated fields, target endpoint & node issues
+hypit canvas inspect <node-id> --view node --json     # Evaluated fields, live support & node issues
 hypit canvas inspect <node-id> --view history --json  # Pending Invocations & materialized project outputs
 hypit canvas history undo|redo [--steps <n>] --json   # Undo/redo recent CLI canvas edits
 hypit studio open --mode canvas                       # Open canonical Canvas in Hypit Studio
@@ -322,8 +316,8 @@ hypit canvas wait hero-portrait --json
 - **Terminal failure convergence:** If an Invocation fails, is cancelled, expires, or cannot be
   materialized, it leaves `pending[]`, records a self-contained `lastFailure` summary on
   `results[node]`, releases the Execution Delivery Spool, and unblocks `canvas wait` immediately.
-- Pass `--invocation-id <environment>/<invocation>` (or `--environment <id>`) to `canvas wait` /
-  `canvas cancel` when targeting a specific pending run.
+- Pass `--invocation-id <uuid>` to `canvas wait` / `canvas cancel` when targeting a specific
+  pending run.
 - **Strong vs. weak reference protection:** `media` nodes, wired recipe inputs, and
   `results[node].current` are strong references protected by `hypit asset remove`. Unselected history
   entries in `results[node].outputs` are weak references and can be deleted directly from disk via
@@ -332,20 +326,15 @@ hypit canvas wait hero-portrait --json
 
 ---
 
-## 5. Model Catalog Distribution & Local Descriptors
+## 5. Official Model Catalog Distribution
 
-Official neutral model descriptors and protocol defaults ship as a single-file `hypit.models.v1`
+Official model descriptors and protocol defaults ship as a single-file `hypit.models.v1`
 snapshot distributed via `https://cdn.hypit.ai/models/v1/latest.json` (overridable via
 `HYPIT_MODELS_CATALOG_URL`, or `off` to stay offline):
 
-1. Cold-start bundled fallback (`models/snapshot.json` + `models/latest.json`) →
-2. Verified local disk cache (`<HYPIT_DATA_ROOT>/models/official/`) →
-3. Background `If-None-Match` ETag hot-update with atomic swap (incompatible future models are
-   isolated as warnings; in-flight Invocations keep their existing bindings while stale pre-update
-   quotes are invalidated).
+1. Cold-start bundled fallback (single-file `models/snapshot.json` with `updatedAt`) →
+2. Verified local disk cache (`<HYPIT_CACHE_ROOT>/channels/models/`, automatically refreshed when an upgraded app bundles a newer `updatedAt`) →
+3. Background `If-None-Match` ETag hot-update with atomic swap, immediate HypiHub `/v1/models` cache invalidation, and live Canvas/Settings propagation (incompatible future models are isolated as warnings; in-flight Invocations keep their existing handlers while stale pre-update quotes are invalidated).
 
-Custom local model descriptors placed under `<HYPIT_DATA_ROOT>/capabilities/` stay physically
-isolated from official CDN updates and require an installed Provider binding to run; on duplicate
-IDs, the official descriptor wins while preserving the local file and emitting a
-`capability-duplicate` diagnostic. Always persist concrete resolved `vendor/model` IDs into
-`canvas.json` and Execution invocations so project history stays reproducible.
+Always persist concrete resolved `vendor/model` IDs into `canvas.json` and Execution invocations so
+project history stays reproducible.

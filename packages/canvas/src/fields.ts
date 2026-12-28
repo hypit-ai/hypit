@@ -154,17 +154,6 @@ const sharedTerms: Readonly<Record<string, LocaleMap>> = {
     de: "Ausgabeformat",
     pt: "Formato de saída",
   },
-  format: {
-    "zh-CN": "输出格式",
-    "zh-TW": "輸出格式",
-    en: "Format",
-    ja: "形式",
-    ko: "형식",
-    es: "Formato",
-    fr: "Format",
-    de: "Format",
-    pt: "Formato",
-  },
   n: {
     "zh-CN": "组图张数",
     "zh-TW": "組圖張數",

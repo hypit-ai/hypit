@@ -5,7 +5,6 @@ import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { format as formatUtil } from "node:util";
 import { InvocationIdentityConflict, InvocationRejected } from "@hypit/execution";
-import { ExecutionHostError } from "@hypit/execution/node";
 import { hypitError } from "@hypit/project";
 import {
   actionsForTiers,
@@ -98,7 +97,6 @@ export type HypitMcpServerOptions = {
   readonly profile?: string;
   readonly tiers?: string;
   readonly endpoint?: LocalServiceEndpointOptions;
-  readonly executionEndpointFile?: string;
   readonly input?: NodeJS.ReadableStream;
   readonly output?: NodeJS.WritableStream;
 };
@@ -144,7 +142,6 @@ function formatErrorEnvelope(error: unknown): Readonly<Record<string, unknown>> 
     ? error.owner
     : undefined;
   const owner = error instanceof LocalHostError ? error.owner ?? "host"
-    : error instanceof ExecutionHostError ? error.owner ?? "execution"
     : explicitOwner ?? "mcp";
   return hypitError(error, owner);
 }
@@ -300,7 +297,6 @@ export async function runHypitMcpServer(options: HypitMcpServerOptions = {}): Pr
               progress: false,
               hostConnector,
               ...(options.endpoint === undefined ? {} : { endpoint: options.endpoint }),
-              ...(options.executionEndpointFile === undefined ? {} : { executionEndpointFile: options.executionEndpointFile }),
             });
             const result = await executeAction(action, ctx, params.arguments ?? {});
             if (!controller.signal.aborted) {

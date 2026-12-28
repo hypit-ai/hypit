@@ -26,7 +26,7 @@ const ko: CanvasMessages = {
   "session.hostUnavailable": "호스트를 일시적으로 사용할 수 없습니다. 곧 다시 시도합니다.",
   "session.stillOpening": "캔버스가 아직 열리는 중입니다.",
   "session.mediaImportFailed": "미디어 가져오기에 실패했습니다.",
-  "session.cancelUnsupported": "이 엔드포인트에서는 실행 중인 요청을 중지할 수 없습니다.",
+  "session.cancelUnsupported": "이 모델에서는 실행 중인 요청을 중지할 수 없습니다.",
   "session.cancelTooLate": "결과를 이미 수집 중이라 중지할 수 없습니다.",
   "session.cancelFailed": "요청을 중지하지 못했습니다.",
 

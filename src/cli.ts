@@ -3,7 +3,6 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs, type ParseArgsOptionDescriptor } from "node:util";
 import { InvocationIdentityConflict, InvocationRejected } from "@hypit/execution";
-import { ExecutionHostError } from "@hypit/execution/node";
 import { exitStatus, hypitError } from "@hypit/project";
 import {
   ALL_ACTIONS,
@@ -71,10 +70,9 @@ function formatRootUsage(): string {
     "Usage: hypit <group> <action> [args] [options]",
     "",
     "Daemon, Auth & MCP Transport:",
-    "  host start [--port <port>] [--endpoint-file <path>] [--execution-endpoint-file <path>]",
+    "  host start [--port <port>] [--endpoint-file <path>]",
     "  host stop [--force] [--endpoint-file <path>]",
-    "  execution start [--port <port>] [--data-root <dir>] [--concurrency <n>] [--endpoint-file <path>]",
-    "  auth login [--environment <id>] [--manual] [--no-open]",
+    "  auth login [--manual] [--no-open]",
     "  mcp [--profile full|core] [--tiers core,paid,destructive,code] [--endpoint-file <path>]",
     "",
     "Unified Actions (identical semantics in CLI and MCP):",
@@ -91,7 +89,7 @@ function formatRootUsage(): string {
   }
   lines.push(
     "",
-    "Global options: --json, --schema (on any action), --endpoint-file <path>, --execution-endpoint-file <path>, -h/--help, -v/--version.",
+    "Global options: --json, --schema (on any action), --endpoint-file <path>, -h/--help, -v/--version.",
     "Run `hypit <group> --help` or `hypit <group> <action> --help` for full flags and descriptions.",
   );
   return lines.join("\n") + "\n";
@@ -102,8 +100,6 @@ function formatGroupUsage(group: string): string {
   const lines = [`Usage: hypit ${group} <action> [options]`, ""];
   if (group === "host") {
     lines.push("  start  Start local ApplicationHost daemon", "  stop   Stop local ApplicationHost daemon");
-  } else if (group === "execution") {
-    lines.push("  start  Start standalone local ExecutionHost daemon");
   } else if (group === "auth") {
     lines.push("  login  Interactive OAuth browser or manual login");
   }
@@ -196,7 +192,6 @@ function buildActionParseOptions(action: ActionDefinition): Record<string, Parse
     schema: { type: "boolean" },
     input: { type: "string" },
     "endpoint-file": { type: "string" },
-    "execution-endpoint-file": { type: "string" },
   };
   if (action.cli.textFileField !== undefined) {
     options.file = { type: "string" };
@@ -223,8 +218,7 @@ function hasTopLevelJsonFlag(argv: readonly string[]): boolean {
   return false;
 }
 
-async function runDaemonStartOrStop(
-  group: "host" | "execution",
+async function runHostStartOrStop(
   action: "start" | "stop",
   rest: readonly string[],
   emit: (result: ActionResult, json: boolean) => void,
@@ -238,9 +232,6 @@ async function runDaemonStartOrStop(
       "hypihub-credential-slot": { type: "string" },
       "hypihub-client-id": { type: "string" },
       "hypihub-scopes": { type: "string" },
-      ...(group === "host"
-        ? { "execution-endpoint-file": { type: "string" } }
-        : { "data-root": { type: "string" }, concurrency: { type: "string" } }),
     }),
   };
   let parsed: ReturnType<typeof parseArgs>;
@@ -255,7 +246,7 @@ async function runDaemonStartOrStop(
   const values = parsed.values as Record<string, string | boolean | undefined>;
   const json = values.json === true;
   if (values.help === true) {
-    process.stdout.write(formatGroupUsage(group));
+    process.stdout.write(formatGroupUsage("host"));
     return json;
   }
   const str = (k: string) => (typeof values[k] === "string" ? (values[k] as string) : undefined);
@@ -283,18 +274,10 @@ async function runDaemonStartOrStop(
     return json;
   }
 
-  const service = group === "host" ? "application" : "execution";
-  const label = service === "application" ? "Hypit Host" : "Execution Host";
   const rawPort = str("port");
   const port = rawPort === undefined ? undefined : Number(rawPort);
   if (port !== undefined && (!Number.isSafeInteger(port) || port < 0 || port > 65535)) {
     throw new CliUsageError("--port must be an integer from 0 to 65535.");
-  }
-  const dataRoot = str("data-root");
-  const rawConcurrency = str("concurrency");
-  const accountConcurrency = rawConcurrency === undefined ? undefined : Number(rawConcurrency);
-  if (accountConcurrency !== undefined && (!Number.isSafeInteger(accountConcurrency) || accountConcurrency < 1)) {
-    throw new CliUsageError("--concurrency must be a positive integer.");
   }
   const credentialSlot = str("hypihub-credential-slot");
   const clientId = str("hypihub-client-id");
@@ -304,7 +287,6 @@ async function runDaemonStartOrStop(
     ...(clientId === undefined ? {} : { clientId }),
     ...(scopes === undefined ? {} : { scopes }),
   };
-  const executionEndpointFile = str("execution-endpoint-file");
 
   let watch: ReturnType<typeof setInterval> | undefined;
   let detachSignals: (() => void) | undefined;
@@ -316,21 +298,12 @@ async function runDaemonStartOrStop(
     detachSignals?.();
   };
 
-  const started = service === "execution"
-    ? await (await import("./local-execution.js")).startLocalExecution({
-        ...endpoint,
-        port: port ?? 0,
-        ...(dataRoot === undefined ? {} : { dataRoot: resolve(dataRoot) }),
-        ...(accountConcurrency === undefined ? {} : { accountConcurrency }),
-        ...(Object.keys(oauth).length > 0 ? { oauth } : {}),
-      })
-    : await (await import("./local-application.js")).startLocalApplication({
-        ...endpoint,
-        ...(port === undefined ? {} : { port }),
-        ...(executionEndpointFile === undefined ? {} : { executionEndpointFile: resolve(executionEndpointFile) }),
-        ...(Object.keys(oauth).length > 0 ? { oauth } : {}),
-        onShutdown,
-      });
+  const started = await (await import("./local-application.js")).startLocalApplication({
+    ...endpoint,
+    ...(port === undefined ? {} : { port }),
+    ...(Object.keys(oauth).length > 0 ? { oauth } : {}),
+    onShutdown,
+  });
 
   const close = started.close;
   if (close !== undefined) {
@@ -352,10 +325,10 @@ async function runDaemonStartOrStop(
     };
     const managedHost = process.env.HYPIT_HOST_MANAGED === "1"
       || process.env.HYPIT_DEPLOYMENT?.trim().toLowerCase() === "remote";
-    if (service === "application" && endpoint.path !== undefined && !managedHost) {
+    if (endpoint.path !== undefined && !managedHost) {
       const instance = started.endpoint.instance;
       watch = setInterval(() => {
-        void readLocalServiceEndpoint(service, endpoint).then(current => {
+        void readLocalServiceEndpoint("application", endpoint).then(current => {
           if (current?.instance === instance) return;
           shutdown();
         });
@@ -364,7 +337,7 @@ async function runDaemonStartOrStop(
     }
   }
 
-  const endpointPath = localServiceEndpointPath(service, endpoint);
+  const endpointPath = localServiceEndpointPath("application", endpoint);
   emit({
     value: {
       origin: started.endpoint.origin,
@@ -373,7 +346,7 @@ async function runDaemonStartOrStop(
       ...(started.endpoint.home === undefined ? {} : { home: started.endpoint.home }),
     },
     text: [
-      `${label} ${started.endpoint.socket ?? started.endpoint.origin}`,
+      `Hypit Host ${started.endpoint.socket ?? started.endpoint.origin}`,
       `http ${started.endpoint.origin}`,
       endpointPath,
       ...(started.endpoint.home === undefined ? [] : [started.endpoint.home]),
@@ -393,11 +366,9 @@ async function runAuthLogin(
       options: {
         help: { type: "boolean", short: "h" },
         json: { type: "boolean" },
-        environment: { type: "string" },
         manual: { type: "boolean" },
         "no-open": { type: "boolean" },
         "endpoint-file": { type: "string" },
-        "execution-endpoint-file": { type: "string" },
       },
       allowPositionals: false,
       strict: true,
@@ -416,8 +387,6 @@ async function runAuthLogin(
   }
   const str = (k: string) => (typeof values[k] === "string" ? (values[k] as string) : undefined);
   const endpointFile = str("endpoint-file");
-  const executionEndpointFile = str("execution-endpoint-file");
-  const environment = str("environment");
 
   const interruption = new AbortController();
   const interrupt = () => interruption.abort(new Error("Interrupted."));
@@ -429,14 +398,11 @@ async function runAuthLogin(
       historyKey: "cli",
       progress: !json && process.stderr.isTTY === true,
       ...(endpointFile === undefined ? {} : { endpoint: { path: resolve(endpointFile) } }),
-      ...(executionEndpointFile === undefined ? {} : { executionEndpointFile: resolve(executionEndpointFile) }),
     });
-    const { host, accountHost } = await ctx.connectExecution();
+    const host = await ctx.connectHost();
     const res = await authCommand(host, "login", {
-      ...(environment === undefined ? {} : { environment }),
       manual: values.manual === true,
       noOpen: values["no-open"] === true,
-      ...(accountHost !== undefined && environment === undefined ? { accountHost } : {}),
     }, interruption.signal);
     emit(res, json);
   } finally {
@@ -481,11 +447,7 @@ async function main(argv: readonly string[]): Promise<void> {
 
   // Local daemon / interactive commands
   if (group === "host" && (maybeAction === "start" || maybeAction === "stop")) {
-    await runDaemonStartOrStop("host", maybeAction, tail, emit);
-    return;
-  }
-  if (group === "execution" && maybeAction === "start") {
-    await runDaemonStartOrStop("execution", "start", tail, emit);
+    await runHostStartOrStop(maybeAction, tail, emit);
     return;
   }
   if (group === "auth" && maybeAction === "login") {
@@ -611,7 +573,6 @@ async function main(argv: readonly string[]): Promise<void> {
   }
 
   const endpointFile = typeof values["endpoint-file"] === "string" ? values["endpoint-file"] : undefined;
-  const executionEndpointFile = typeof values["execution-endpoint-file"] === "string" ? values["execution-endpoint-file"] : undefined;
 
   const interruption = new AbortController();
   const interrupt = () => interruption.abort(new Error("Interrupted."));
@@ -623,7 +584,6 @@ async function main(argv: readonly string[]): Promise<void> {
       historyKey: "cli",
       progress: !json && process.stderr.isTTY === true,
       ...(endpointFile === undefined ? {} : { endpoint: { path: resolve(endpointFile) } }),
-      ...(executionEndpointFile === undefined ? {} : { executionEndpointFile: resolve(executionEndpointFile) }),
     });
     const result = await executeAction(action, ctx, payload);
     emit(result, json);
@@ -658,7 +618,6 @@ main(argv).catch(error => {
       ? error.owner
       : undefined;
     const owner = error instanceof LocalHostError ? error.owner ?? "host"
-      : error instanceof ExecutionHostError ? error.owner ?? "execution"
       : explicitOwner ?? "cli";
     const envelope = hypitError(error, owner);
     if (emitJsonError) process.stdout.write(JSON.stringify(envelope) + "\n");

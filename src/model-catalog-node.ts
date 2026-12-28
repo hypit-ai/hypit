@@ -3,7 +3,6 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExecutionFinding } from "@hypit/execution";
-import { loadCapabilityCatalog, type CapabilityCatalog } from "@hypit/execution/node";
 import {
   isCapabilityProtocolId, readCapabilityDescriptor,
   type CapabilityDescriptor, type CapabilityProtocolId,
@@ -12,11 +11,9 @@ import {
   createCdnChannelSyncer,
   defaultOfficialCdnOrigin,
   normalizeCdnChannelUrl,
-  parseCdnPointer,
-  type CdnChannelPointer,
   type CdnChannelSyncer,
 } from "@hypit/application/node";
-import { nodeHypitDataRoot } from "./node-data-root.js";
+import { nodeHypitCacheRoot } from "./node-data-root.js";
 
 export const bundledModelDirectory = fileURLToPath(new URL("../models/", import.meta.url));
 export const modelPublicationFormat = "hypit.models.v1";
@@ -30,7 +27,9 @@ export type OfficialModelCatalog = {
   readonly publishedAt?: string;
 };
 
-export type NodeModelCatalogSnapshot = CapabilityCatalog & {
+export type NodeModelCatalogSnapshot = {
+  readonly descriptors: readonly CapabilityDescriptor[];
+  readonly findings: readonly ExecutionFinding[];
   readonly official: OfficialModelCatalog;
   readonly source: "bundled" | "cache" | "remote";
 };
@@ -41,6 +40,12 @@ function object(value: unknown, label: string): Record<string, unknown> {
 }
 
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+function isIsoUtcTimestamp(value: unknown): value is string {
+  if (typeof value !== "string" || value.trim() === "") return false;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
+}
 
 function modelIdHint(raw: unknown, index: number): string {
   if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
@@ -68,8 +73,15 @@ export function readOfficialModelsSnapshot(
 ): OfficialModelCatalog {
   const strict = options.strict ?? false;
   const root = object(raw, "models snapshot");
-  if (root.format !== modelPublicationFormat || Object.keys(root).some(key => !["format", "defaults", "models"].includes(key))) {
+  if (root.format !== modelPublicationFormat || Object.keys(root).some(key => !["format", "updatedAt", "defaults", "models"].includes(key))) {
     throw new Error("Unsupported models snapshot.");
+  }
+  let snapshotUpdatedAt: string | undefined;
+  if (root.updatedAt !== undefined) {
+    if (!isIsoUtcTimestamp(root.updatedAt)) {
+      throw new Error("Models snapshot updatedAt must be a canonical ISO-8601 UTC timestamp.");
+    }
+    snapshotUpdatedAt = root.updatedAt;
   }
   if (!Array.isArray(root.models) || root.models.length === 0) {
     throw new Error("The official model catalog is empty.");
@@ -142,35 +154,33 @@ export function readOfficialModelsSnapshot(
     });
   }
 
+  const publishedAt = options.publishedAt ?? snapshotUpdatedAt;
   return {
     revision: options.revision,
     descriptors,
     defaults,
     findings,
-    ...(options.publishedAt === undefined ? {} : { publishedAt: options.publishedAt }),
+    ...(publishedAt === undefined ? {} : { publishedAt }),
   };
 }
 
 async function readBundledSnapshot(directory: string): Promise<{
   readonly catalog: OfficialModelCatalog;
   readonly rawBytes: Buffer;
-  readonly pointer: CdnChannelPointer;
+  readonly publishedAt: string;
 }> {
-  const [snapshotBytes, pointerBytes] = await Promise.all([
-    readFile(join(directory, "snapshot.json")),
-    readFile(join(directory, "latest.json"), "utf8"),
-  ]);
-  const pointer = parseCdnPointer(JSON.parse(pointerBytes), "models/v1");
+  const snapshotBytes = await readFile(join(directory, "snapshot.json"));
   const actualRevision = digest(snapshotBytes);
-  if (actualRevision !== pointer.revision) {
-    throw new Error(`Bundled models snapshot digest mismatch: expected ${pointer.revision}, got ${actualRevision}.`);
+  const parsed = object(JSON.parse(snapshotBytes.toString("utf8")), "bundled models snapshot");
+  if (!isIsoUtcTimestamp(parsed.updatedAt)) {
+    throw new Error("Bundled models snapshot requires a canonical ISO-8601 UTC updatedAt timestamp.");
   }
-  const catalog = readOfficialModelsSnapshot(JSON.parse(snapshotBytes.toString("utf8")), {
+  const catalog = readOfficialModelsSnapshot(parsed, {
     revision: actualRevision,
     strict: true,
-    publishedAt: pointer.publishedAt,
+    publishedAt: parsed.updatedAt,
   });
-  return { catalog, rawBytes: snapshotBytes, pointer };
+  return { catalog, rawBytes: snapshotBytes, publishedAt: parsed.updatedAt };
 }
 
 /** Read and strictly verify the bundled single-file official models snapshot. */
@@ -179,15 +189,13 @@ export async function loadOfficialModelCatalog(directory = bundledModelDirectory
   return catalog;
 }
 
-async function mergeLocalCapabilities(
-  dataRoot: string,
+function toSnapshot(
   official: OfficialModelCatalog,
   source: "bundled" | "cache" | "remote",
-): Promise<NodeModelCatalogSnapshot> {
-  const local = await loadCapabilityCatalog([join(dataRoot, "capabilities")], official.descriptors);
+): NodeModelCatalogSnapshot {
   return {
-    descriptors: local.descriptors,
-    findings: [...official.findings, ...local.findings],
+    descriptors: official.descriptors,
+    findings: official.findings,
     official,
     source,
   };
@@ -203,7 +211,7 @@ export function resolveOfficialModelsCatalogUrl(override?: string | null): strin
 }
 
 export type OfficialModelCatalogSourceOptions = {
-  readonly dataRoot?: string;
+  readonly cacheRoot?: string;
   readonly bundledDirectory?: string;
   /** Explicit CDN URL override, callback, or `null` to disable remote sync. */
   readonly catalogUrl?: string | null | (() => string | null | undefined);
@@ -214,18 +222,21 @@ export type OfficialModelCatalogSourceOptions = {
 };
 
 export type OfficialModelCatalogSource = {
-  load(options?: { readonly refresh?: boolean; readonly signal?: AbortSignal }): Promise<NodeModelCatalogSnapshot>;
+  load(options?: {
+    readonly refresh?: boolean;
+    readonly offline?: boolean;
+    readonly signal?: AbortSignal;
+  }): Promise<NodeModelCatalogSnapshot>;
   checkNow(): void;
   close(): void;
 };
 
 /**
  * Open the live official model catalog syncer backed by `https://cdn.hypit.ai/models/v1/latest.json`,
- * atomic local disk cache (`<dataRoot>/models/official/`), bundled cold-start fallback,
- * and read-only merge with user descriptors in `<dataRoot>/capabilities/`.
+ * atomic local disk cache (`<cacheRoot>/channels/models/`), and bundled cold-start fallback.
  */
 export function openOfficialModelCatalogSource(options: OfficialModelCatalogSourceOptions = {}): OfficialModelCatalogSource {
-  const dataRoot = options.dataRoot ?? nodeHypitDataRoot();
+  const cacheRoot = options.cacheRoot ?? nodeHypitCacheRoot();
   const bundledDirectory = options.bundledDirectory ?? bundledModelDirectory;
   const resolveUrl = () => {
     const raw = typeof options.catalogUrl === "function" ? options.catalogUrl() : options.catalogUrl;
@@ -235,7 +246,7 @@ export function openOfficialModelCatalogSource(options: OfficialModelCatalogSour
   let closed = false;
   const syncer: CdnChannelSyncer<OfficialModelCatalog> = createCdnChannelSyncer<OfficialModelCatalog>({
     channel: "models/v1",
-    cacheDir: join(dataRoot, "models", "official"),
+    cacheDir: join(cacheRoot, "channels", "models"),
     resolveUrl,
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     revalidateIntervalMs: options.revalidateIntervalMs ?? 5 * 60_000,
@@ -246,23 +257,19 @@ export function openOfficialModelCatalogSource(options: OfficialModelCatalogSour
       ...(context.publishedAt === undefined ? {} : { publishedAt: context.publishedAt }),
     }),
     loadBundled: async () => {
-      const { catalog, rawBytes, pointer } = await readBundledSnapshot(bundledDirectory);
-      return { value: catalog, revision: catalog.revision, rawBytes, publishedAt: pointer.publishedAt };
+      const { catalog, rawBytes, publishedAt } = await readBundledSnapshot(bundledDirectory);
+      return { value: catalog, revision: catalog.revision, rawBytes, publishedAt };
     },
     onUpdated: snapshot => {
       if (closed || options.onUpdated === undefined) return;
-      void mergeLocalCapabilities(dataRoot, snapshot.value, snapshot.source)
-        .then(merged => {
-          if (!closed) options.onUpdated?.(merged);
-        })
-        .catch(() => undefined);
+      options.onUpdated(toSnapshot(snapshot.value, snapshot.source));
     },
   });
 
   return {
     async load(loadOptions = {}): Promise<NodeModelCatalogSnapshot> {
       const snapshot = await syncer.load(loadOptions);
-      return await mergeLocalCapabilities(dataRoot, snapshot.value, snapshot.source);
+      return toSnapshot(snapshot.value, snapshot.source);
     },
     checkNow() {
       syncer.checkNow();
@@ -275,52 +282,23 @@ export function openOfficialModelCatalogSource(options: OfficialModelCatalogSour
 }
 
 /**
- * One-shot load of the local model catalog (verified disk cache or bundled snapshot, merged with
- * `<dataRoot>/capabilities/`) without triggering background network timers.
+ * One-shot offline load of the official model catalog (verified disk cache reconciled against
+ * newer bundled snapshots, or bundled fallback) without making network calls or starting timers.
  */
 export async function loadNodeModelCatalog(
-  dataRoot = nodeHypitDataRoot(),
+  cacheRoot = nodeHypitCacheRoot(),
   directory = bundledModelDirectory,
 ): Promise<NodeModelCatalogSnapshot> {
   if (directory !== bundledModelDirectory) {
     const official = await loadOfficialModelCatalog(directory);
-    return await mergeLocalCapabilities(dataRoot, official, "bundled");
+    return toSnapshot(official, "bundled");
   }
   const source = openOfficialModelCatalogSource({
-    dataRoot,
+    cacheRoot,
     bundledDirectory: directory,
-    catalogUrl: null,
   });
   try {
-    // Check disk cache for the default CDN URL if present, without making network calls.
-    const cacheDir = join(dataRoot, "models", "official");
-    const targetUrl = resolveOfficialModelsCatalogUrl();
-    if (targetUrl !== undefined) {
-      try {
-        const meta = JSON.parse(await readFile(join(cacheDir, "meta.json"), "utf8")) as {
-          format?: unknown; channel?: unknown; url?: unknown; revision?: unknown; publishedAt?: unknown;
-        };
-        if (
-          meta.format === "hypit.cdn-cache-meta.v1"
-          && meta.channel === "models/v1"
-          && meta.url === targetUrl
-          && typeof meta.revision === "string"
-        ) {
-          const bytes = await readFile(join(cacheDir, "snapshot.json"));
-          if (digest(bytes) === meta.revision) {
-            const official = readOfficialModelsSnapshot(JSON.parse(bytes.toString("utf8")), {
-              revision: meta.revision,
-              strict: false,
-              ...(typeof meta.publishedAt === "string" ? { publishedAt: meta.publishedAt } : {}),
-            });
-            return await mergeLocalCapabilities(dataRoot, official, "cache");
-          }
-        }
-      } catch {
-        // Fall through to bundled snapshot cleanly.
-      }
-    }
-    return await source.load();
+    return await source.load({ offline: true });
   } finally {
     source.close();
   }

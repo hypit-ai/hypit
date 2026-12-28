@@ -1,6 +1,5 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
 import type { CanvasChange, CanvasCurrent, CanvasNode, MediaReference } from "@hypit/canvas";
-import type { InvocationAddress } from "@hypit/execution";
 import type {
   CanvasCancelReceipt, CanvasHistoryReceipt, CanvasInvokeReceipt,
   CanvasMediaVariant,
@@ -103,7 +102,7 @@ export type CanvasSessionClient = {
   readonly editMediaAsset: (edit: ProjectAssetEdit) => Promise<ProjectAssetEditResult>;
   readonly quote: (input: CanvasQuoteRequest, signal?: AbortSignal) => Promise<CanvasQuoteReceipt>;
   readonly invoke: (node: string, receipt: CanvasQuoteReceipt) => Promise<CanvasInvokeReceipt>;
-  readonly cancel: (node: string, address: InvocationAddress) => Promise<CanvasCancelReceipt>;
+  readonly cancel: (node: string, invocation: string) => Promise<CanvasCancelReceipt>;
 };
 
 export function createCanvasSessionClient(options: CanvasSessionClientOptions): CanvasSessionClient {
@@ -187,7 +186,7 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
     if (!disposed && value.kind === "catalog" && sequence === catalogRead) update({ catalog: value });
   };
 
-  /** Refresh Project Media & folder tree without re-querying Execution Environment capabilities. */
+  /** Refresh Project Media & folder tree without re-querying Hypit Execution capabilities. */
   const refreshMedia = async (readFreshMedia = false) => {
     if (state.catalog === undefined) {
       await refreshCatalog(readFreshMedia);
@@ -229,6 +228,7 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
       if (disposed) return;
       const change = JSON.parse(event.data) as CanvasStudioEvent;
       if (change.kind === "media") { void refreshMedia().catch(report); return; }
+      if (change.kind === "catalog") { void refreshCatalog().catch(report); return; }
       announce(change);
       const authored = change.nodes === "all" || Object.values(change.nodes).some(facets => facets.includes("document"));
       if (authored && pending === 0 && change.revision !== state.board?.revision) void refreshBoard().catch(report);
@@ -371,17 +371,16 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
     if (!canInvoke(receipt) || !q) throw new Error(receipt.needs[0]?.message ?? canvasT("board.completeRequiredInputs"));
     return serialized(async () => {
       const result = await request<CanvasInvokeReceipt>("invocations", {
-        node, environment: q.environment, endpoint: q.endpoint, expectedQuote: quoteId,
-        expectedRevision: revision, invocation: crypto.randomUUID(),
+        node, expectedQuote: quoteId, expectedRevision: revision, invocation: crypto.randomUUID(),
       });
       await refreshBoard();
       return result;
     });
   };
 
-  const cancel = async (node: string, address: InvocationAddress) => {
-    const receipt = await request<CanvasCancelReceipt>("invocations/cancel", { node, address });
-    // The run keeps going when its Endpoint cannot stop it; say so instead of leaving the click unanswered.
+  const cancel = async (node: string, invocation: string) => {
+    const receipt = await request<CanvasCancelReceipt>("invocations/cancel", { node, invocation });
+    // The run keeps going when this model cannot stop it; say so instead of leaving the click unanswered.
     if (receipt.cancellation === "unsupported") notify(canvasT("session.cancelUnsupported"), true);
     else if (receipt.cancellation === "too-late") notify(canvasT("session.cancelTooLate"), true);
     else if (receipt.cancellation === "failed") notify(canvasT("session.cancelFailed"), true);

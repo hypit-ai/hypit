@@ -29,6 +29,18 @@ const allowedManifestKeys = new Set([
   "author",
   "minEngineVersion",
 ]);
+const allowedRemoteIndexEntryKeys = new Set([
+  "id",
+  "version",
+  "title",
+  "description",
+  "author",
+  "entitlement",
+  "bytes",
+  "minEngineVersion",
+  "slots",
+  "archiveUrl",
+]);
 
 export function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -198,6 +210,13 @@ export function parsePacksIndex(
     const entry = raw.packs[i];
     try {
       if (!isPlainObject(entry)) throw new Error(`packs[${i}] must be an object.`);
+      if (strict) {
+        for (const key of Object.keys(entry)) {
+          if (!allowedRemoteIndexEntryKeys.has(key)) {
+            throw new Error(`Unexpected field "${key}" in packs[${i}].`);
+          }
+        }
+      }
       assertPackId(entry.id, `packs[${i}].id`);
       const id = entry.id;
       if (!isValidRemotePackId(id)) {
@@ -212,15 +231,9 @@ export function parsePacksIndex(
       const author = parseAuthor(entry.author, `Pack "${id}".author`);
       const entitlement: PackEntitlement = typeof entry.entitlement === "string" && validEntitlements.has(entry.entitlement)
         ? entry.entitlement as PackEntitlement
-        : (strict ? (() => { throw new Error(`Pack "${id}" has invalid entitlement "${String(entry.entitlement)}".`); })() : "free");
+        : (strict ? (() => { throw new Error(`Pack "${id}" has invalid entitlement "${String(entry.entitlement)}".`); })() : "restricted");
       if (typeof entry.bytes !== "number" || !Number.isSafeInteger(entry.bytes) || entry.bytes <= 0) {
         throw new Error(`Pack "${id}" requires positive integer bytes.`);
-      }
-      const sha256 = typeof entry.sha256 === "string" && /^[0-9a-f]{64}$/u.test(entry.sha256)
-        ? entry.sha256
-        : undefined;
-      if (strict && entry.sha256 !== undefined && sha256 === undefined) {
-        throw new Error(`Pack "${id}".sha256 must be a 64-character lowercase hex digest.`);
       }
       const minEngineVersion = typeof entry.minEngineVersion === "string" && entry.minEngineVersion.trim().length > 0
         ? entry.minEngineVersion.trim()
@@ -238,7 +251,6 @@ export function parsePacksIndex(
         ...(author === undefined ? {} : { author }),
         entitlement,
         bytes: entry.bytes,
-        ...(sha256 === undefined ? {} : { sha256 }),
         ...(minEngineVersion === undefined ? {} : { minEngineVersion }),
         ...(slots === undefined ? {} : { slots }),
         ...(archiveUrl === undefined ? {} : { archiveUrl }),

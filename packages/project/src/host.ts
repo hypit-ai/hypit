@@ -1,11 +1,16 @@
+import type { ExecutionClient } from "@hypit/execution";
 import type { ProjectAssetCatalog, ProjectAssetService } from "@hypit/media/asset/service";
 import type { ProjectComponentService } from "./components.js";
-import { ProjectDocumentRegistry, type OpenProjectDocumentObservation } from "./document-registry.js";
+import {
+  ProjectDocumentRegistry,
+  type OpenProjectDocumentObservation,
+  type ProjectDocumentProbe,
+} from "./document-registry.js";
 import type { ProjectPackageEnvironment } from "./package-environment.js";
 import type { ProjectFiles } from "./files.js";
 import { sealProjectManifest } from "./manifest.js";
 import type { ProjectResourceGateway } from "./resources.js";
-import type { ProjectBoundary, ProjectExecutionClient, ProjectManifest } from "./types.js";
+import type { ProjectBoundary, ProjectExecutionClientLease, ProjectManifest } from "./types.js";
 
 export type ProjectHostContext = {
   readonly boundary: ProjectBoundary;
@@ -16,21 +21,17 @@ export type ProjectHostContext = {
   readonly assets: ProjectAssetService;
   readonly files: ProjectFiles;
   readonly resources: ProjectResourceGateway;
-  readonly executionClients: readonly ProjectExecutionClient[];
-  refreshExecutionClients(): Promise<readonly ProjectExecutionClient[]>;
+  readonly execution?: ExecutionClient | undefined;
   readonly notifyDocumentSaved?: (owner: string, path: string, metadata?: { readonly revision?: string; readonly savedAt?: string }) => void;
   readonly notifyCoverChanged?: () => void;
 };
 
-export type ProjectExecutionDiscovery = (known: ReadonlySet<string>, signal: AbortSignal) => Promise<{
-  readonly available: readonly string[];
-  readonly clients: readonly ProjectExecutionClient[];
-}>;
-
-export type OpenProjectHostOptions = Omit<ProjectHostContext, "refreshExecutionClients"> & {
-  readonly discoverExecutionClients?: ProjectExecutionDiscovery;
+export type OpenProjectHostOptions = Omit<ProjectHostContext, "execution"> & {
+  readonly execution?: ProjectExecutionClientLease;
   /** Optional persistence writer invoked by `updateManifest()` before committing in-memory manifest changes. */
   readonly persistManifest?: (manifest: ProjectManifest) => Promise<void>;
+  /** Optional stateless read-only probes for canonical project documents that are not currently open. */
+  readonly documentProbes?: readonly ProjectDocumentProbe<ProjectHostContext>[];
 };
 
 export type ProjectHostEvent =
@@ -57,7 +58,7 @@ export type ProjectHostEventListener = (event: ProjectHostEvent) => void;
 export type ProjectHostProjection = {
   readonly name: string;
   readonly packages: readonly string[];
-  readonly executionEnvironments: readonly string[];
+  readonly executionAvailable: boolean;
   readonly catalog: readonly { readonly package: string; readonly id: string; readonly kind: string; readonly title: string }[];
   readonly documents: readonly OpenProjectDocumentObservation[];
   readonly media: ProjectAssetCatalog;
@@ -71,13 +72,9 @@ export class ProjectHost {
   readonly assets: ProjectAssetService;
   readonly files: ProjectFiles;
   readonly resources: ProjectResourceGateway;
-  readonly #initialExecutionClients: readonly ProjectExecutionClient[];
-  readonly #executionClients = new Map<string, ProjectExecutionClient>();
-  readonly #discoverExecutionClients: ProjectExecutionDiscovery | undefined;
+  readonly #execution: ProjectExecutionClientLease | undefined;
   readonly #persistManifest: ((manifest: ProjectManifest) => Promise<void>) | undefined;
   #manifestWriteChain: Promise<unknown> = Promise.resolve();
-  readonly #lifetime = new AbortController();
-  #refreshingExecution: Promise<readonly ProjectExecutionClient[]> | undefined;
   readonly documents: ProjectDocumentRegistry<ProjectHostContext>;
   readonly #listeners = new Set<ProjectHostEventListener>();
   readonly #unsubscribeMedia: () => void;
@@ -86,15 +83,8 @@ export class ProjectHost {
   #closePromise: Promise<void> | undefined;
 
   constructor(options: OpenProjectHostOptions) {
-    for (const entry of options.executionClients) {
-      if (!/^[a-z][a-z0-9.-]{0,191}$/u.test(entry.environment)
-        || entry.client?.environment !== entry.environment || typeof entry.close !== "function") {
-        throw new Error("ProjectHost AIGC execution client is invalid.");
-      }
-      if (this.#executionClients.has(entry.environment)) {
-        throw new Error(`ProjectHost repeats Execution Environment ${entry.environment}.`);
-      }
-      this.#executionClients.set(entry.environment, entry);
+    if (options.execution !== undefined && (options.execution.client === undefined || typeof options.execution.close !== "function")) {
+      throw new Error("ProjectHost AIGC execution client lease is invalid.");
     }
     this.#boundary = {
       root: options.boundary.root,
@@ -106,10 +96,9 @@ export class ProjectHost {
     this.assets = options.assets;
     this.files = options.files;
     this.resources = options.resources;
-    this.#initialExecutionClients = [...options.executionClients];
-    this.#discoverExecutionClients = options.discoverExecutionClients;
+    this.#execution = options.execution;
     this.#persistManifest = options.persistManifest;
-    this.documents = new ProjectDocumentRegistry<ProjectHostContext>(this);
+    this.documents = new ProjectDocumentRegistry<ProjectHostContext>(this, options.documentProbes);
     let catalogEntries: ReadonlyMap<string, string> | undefined;
     const unsubscribeCatalog = this.assets.subscribe(({ generation, entries }) => {
       const current = new Map(entries.map(entry => [entry.reference.path, JSON.stringify(entry)]));
@@ -132,6 +121,10 @@ export class ProjectHost {
 
   get packages(): ProjectPackageEnvironment {
     return this.components?.environment ?? this.#staticPackages;
+  }
+
+  get execution(): ExecutionClient | undefined {
+    return this.#execution?.client;
   }
 
   /** Single-writer update for `hypit.project.json`, keeping disk, live boundary, and components in sync. */
@@ -158,24 +151,6 @@ export class ProjectHost {
     return nextRun;
   }
 
-  get executionClients(): readonly ProjectExecutionClient[] { return [...this.#executionClients.values()]; }
-
-  async refreshExecutionClients(): Promise<readonly ProjectExecutionClient[]> {
-    this.#lifetime.signal.throwIfAborted();
-    const discover = this.#discoverExecutionClients;
-    if (discover === undefined) return this.executionClients;
-    const refreshing = this.#refreshingExecution ??= (async () => {
-      const { available, clients } = await discover(new Set(this.#executionClients.keys()), this.#lifetime.signal);
-      for (const entry of clients) this.#executionClients.set(entry.environment, entry);
-      return [...new Set([...this.#initialExecutionClients, ...available.flatMap(id => {
-        const entry = this.#executionClients.get(id);
-        return entry === undefined ? [] : [entry];
-      })])];
-    })();
-    try { return await refreshing; }
-    finally { if (this.#refreshingExecution === refreshing) this.#refreshingExecution = undefined; }
-  }
-
   subscribe(listener: ProjectHostEventListener): () => void {
     if (this.#closePromise !== undefined) throw new Error("ProjectHost is closed.");
     this.#listeners.add(listener);
@@ -190,16 +165,11 @@ export class ProjectHost {
     return {
       name: this.boundary.manifest.name,
       packages: this.packages.packages(),
-      executionEnvironments: this.executionClients.map(entry => entry.environment),
+      executionAvailable: this.#execution !== undefined,
       catalog: this.packages.catalog().map(({ package: name, id, kind, title }) => ({ package: name, id, kind, title })),
       documents,
       media,
     };
-  }
-
-  executionClient(environment: string): ProjectExecutionClient | undefined {
-    if (this.#closePromise !== undefined) throw new Error("ProjectHost is closed.");
-    return this.#executionClients.get(environment);
   }
 
   notifyDocumentSaved(owner: string, path: string, metadata?: { readonly revision?: string; readonly savedAt?: string }): void {
@@ -227,7 +197,6 @@ export class ProjectHost {
 
   close(): Promise<void> {
     this.#closePromise ??= (async () => {
-      this.#lifetime.abort();
       this.#unsubscribeMedia();
       this.#unsubscribeComponents();
       this.#unsubscribeDocuments();
@@ -240,9 +209,8 @@ export class ProjectHost {
       await this.assets.renditions?.close().catch((error) => failures.push(error));
       await this.assets.proxies?.close().catch((error) => failures.push(error));
       this.assets.close();
-      await this.#refreshingExecution?.catch(() => undefined);
-      for (const entry of [...this.executionClients].reverse()) {
-        try { await entry.close(); } catch (error) { failures.push(error); }
+      if (this.#execution !== undefined) {
+        try { await this.#execution.close(); } catch (error) { failures.push(error); }
       }
       if (failures.length > 0) throw failures[0];
     })();

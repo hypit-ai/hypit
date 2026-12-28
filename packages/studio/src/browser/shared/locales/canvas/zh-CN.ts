@@ -26,7 +26,7 @@ const zhCN: CanvasMessages = {
   "session.hostUnavailable": "服务暂时不可用，稍后自动重试。",
   "session.stillOpening": "画布仍在打开。",
   "session.mediaImportFailed": "素材导入失败。",
-  "session.cancelUnsupported": "该执行端点不支持中途停止。",
+  "session.cancelUnsupported": "该模型不支持中途停止。",
   "session.cancelTooLate": "结果已在收集，无法停止。",
   "session.cancelFailed": "停止请求失败。",
 

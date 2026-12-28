@@ -1,5 +1,5 @@
 import type { JsonValue } from "@hypit/execution";
-import { evaluateModelFields, type EffectiveModelField, type FieldRestriction, type ModelField } from "@hypit/execution/model";
+import { conditionFields, evaluateModelFields, type EffectiveModelField, type FieldRestriction, type ModelField } from "@hypit/execution/model";
 import { CanvasError, type CanvasBinding, type CanvasDocument, type CanvasNode, type CanvasRecipeNode, type CanvasSource, type CanvasValue } from "./document.js";
 import type { CanvasCommand } from "./transaction.js";
 
@@ -30,23 +30,9 @@ export type CanvasWiringMediaEntry =
   | { readonly state: "available"; readonly reference: { readonly path: string }; readonly mediaType: string }
   | { readonly state: string; readonly reference: { readonly path: string }; readonly mediaType?: string };
 
-export type CanvasWiringEnvironment = {
-  readonly id: string;
-  readonly capabilities: readonly {
-    readonly capability: string;
-    readonly endpoints: readonly {
-      readonly id: string;
-      readonly support:
-        | { readonly status: "available"; readonly restrictions: readonly FieldRestriction[] }
-        | { readonly status: string };
-    }[];
-  }[];
-};
-
 export type CanvasWiringCatalog<M extends CanvasWiringModel = CanvasWiringModel> = {
   readonly models: readonly M[];
   readonly media: { readonly entries: readonly CanvasWiringMediaEntry[] };
-  readonly environments: readonly CanvasWiringEnvironment[];
 };
 
 export function canvasBindingValues(binding: CanvasBinding | undefined): readonly CanvasValue[] {
@@ -91,18 +77,6 @@ export function canvasLiteralInputs(node: Pick<CanvasRecipeNode, "recipe">): Rea
   return out;
 }
 
-/** The model as one Execution target accepts it: that Endpoint's restrictions replace the catalog default. */
-export function canvasModelThrough<M extends CanvasWiringModel>(
-  model: M,
-  catalog: Pick<CanvasWiringCatalog, "environments">,
-  target?: { readonly environment: string; readonly endpoint: string },
-): M {
-  const endpoint = target === undefined ? undefined : catalog.environments.find(item => item.id === target.environment)?.capabilities
-    .find(item => item.capability === model.id)?.endpoints.find(item => item.id === target.endpoint);
-  if (endpoint === undefined) return model;
-  return { ...model, restrictions: endpoint.support.status === "available" && "restrictions" in endpoint.support ? endpoint.support.restrictions : [] };
-}
-
 export function canvasActiveFields<M extends CanvasWiringModel>(
   node: Pick<CanvasRecipeNode, "recipe">,
   model: M,
@@ -111,8 +85,10 @@ export function canvasActiveFields<M extends CanvasWiringModel>(
   if (model.restrictions.length === 0) return evaluateModelFields(model.authoring, raw, model.restrictions);
   const controls = new Set<string>();
   for (const field of model.authoring) {
-    if (field.when !== undefined) controls.add(field.when.field);
-    for (const override of field.overrides ?? []) controls.add(override.when.field);
+    if (field.when !== undefined) for (const name of conditionFields(field.when)) controls.add(name);
+    for (const override of field.overrides ?? []) {
+      for (const name of conditionFields(override.when)) controls.add(name);
+    }
   }
   if (controls.size === 0) return evaluateModelFields(model.authoring, raw, model.restrictions);
   const baseline = evaluateModelFields(model.authoring, {}, model.restrictions);

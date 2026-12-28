@@ -31,9 +31,10 @@ function respondGrantError(response: ServerResponse, error: unknown): boolean {
       readonly message?: unknown;
       readonly unlockUrl?: unknown;
       readonly retryAfterSeconds?: unknown;
+      readonly requestId?: unknown;
     };
     if (typeof candidate.status === "number" && typeof candidate.code === "string"
-      && [400, 401, 403, 404, 410, 429].includes(candidate.status)) {
+      && [400, 401, 403, 404, 409, 410, 429, 502, 503].includes(candidate.status)) {
       const message = typeof candidate.message === "string" ? candidate.message : "Pack request failed.";
       sendJson(response, candidate.status, {
         error: message,
@@ -42,6 +43,7 @@ function respondGrantError(response: ServerResponse, error: unknown): boolean {
         message,
         ...(typeof candidate.unlockUrl === "string" ? { unlockUrl: candidate.unlockUrl } : {}),
         ...(typeof candidate.retryAfterSeconds === "number" ? { retryAfterSeconds: candidate.retryAfterSeconds } : {}),
+        ...(typeof candidate.requestId === "string" ? { requestId: candidate.requestId } : {}),
       });
       return true;
     }

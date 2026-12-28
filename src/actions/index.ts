@@ -1,8 +1,6 @@
-import { resolve } from "node:path";
-import { NodeExecutionHostClient } from "@hypit/execution/node";
 import { HypitError } from "@hypit/project";
 import { createLocalHostConnector, type LocalHostClient, type LocalHostConnector } from "../cli/client.js";
-import { readLocalServiceEndpoint, type LocalServiceEndpointOptions } from "../local-endpoint.js";
+import type { LocalServiceEndpointOptions } from "../local-endpoint.js";
 import { assetActions } from "./domains/asset.js";
 import { canvasActions } from "./domains/canvas.js";
 import { commentActions } from "./domains/comments.js";
@@ -112,41 +110,14 @@ export function createActionContext(options: {
   readonly historyKey: string;
   readonly progress?: boolean;
   readonly endpoint?: LocalServiceEndpointOptions;
-  readonly executionEndpointFile?: string;
   readonly hostConnector?: LocalHostConnector;
 }): ActionContext {
   const endpoint: LocalServiceEndpointOptions = options.endpoint ?? {};
-  const executionEndpointFile = options.executionEndpointFile;
   const hostConnector = options.hostConnector ?? createLocalHostConnector(endpoint);
   const readOnly = options.readOnly === true;
 
   const connectHost = async (): Promise<LocalHostClient> => {
     return await hostConnector.connect(options.signal, readOnly ? { autoStart: false } : undefined);
-  };
-
-  const connectExecution = async (): Promise<{
-    readonly host: NodeExecutionHostClient;
-    readonly accountHost?: LocalHostClient;
-  }> => {
-    const targetStandaloneExecution = executionEndpointFile !== undefined
-      || (endpoint.path !== undefined && await readLocalServiceEndpoint("execution", endpoint) !== undefined);
-    if (targetStandaloneExecution) {
-      const { connectLocalExecution } = await import("../local-execution-client.js");
-      const execEndpoint = executionEndpointFile === undefined ? endpoint : { path: resolve(executionEndpointFile) };
-      return {
-        host: await connectLocalExecution(
-          readOnly ? { ...execEndpoint, autoStart: false } : execEndpoint,
-          options.signal,
-        ),
-      };
-    }
-    const accountHost = await connectHost();
-    const host = new NodeExecutionHostClient({
-      origin: accountHost.endpoint.origin,
-      token: accountHost.endpoint.token,
-      ...(accountHost.endpoint.socket === undefined ? {} : { socket: accountHost.endpoint.socket }),
-    });
-    return { host, accountHost };
   };
 
   return {
@@ -156,9 +127,7 @@ export function createActionContext(options: {
     historyKey: options.historyKey,
     progress: options.progress === true,
     endpoint,
-    ...(executionEndpointFile === undefined ? {} : { executionEndpointFile }),
     connectHost,
-    connectExecution,
   };
 }
 

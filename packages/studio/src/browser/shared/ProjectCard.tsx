@@ -35,6 +35,7 @@ export type ProjectCardProps = {
   readonly project: RegisteredProject;
   readonly locale: SupportedLocale;
   readonly t: I18nContextValue["t"];
+  readonly canTrash?: boolean;
   readonly onOpen: () => void;
   readonly onRename: (name: string) => Promise<void>;
   readonly onTogglePin: () => void;
@@ -51,6 +52,7 @@ export function ProjectCard({
   project,
   locale,
   t,
+  canTrash = true,
   onOpen,
   onRename,
   onTogglePin,
@@ -212,7 +214,7 @@ export function ProjectCard({
                   <FolderMinus size={13} strokeWidth={1.75} aria-hidden="true" />
                   <span>{t("home.project.remove")}</span>
                 </Menu.Item>
-                {project.exists && (
+                {project.exists && canTrash && (
                   <Menu.Item className="dropdown-item danger" onClick={onDelete}>
                     <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
                     <span>{t("home.project.delete")}</span>

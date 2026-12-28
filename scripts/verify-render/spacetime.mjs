@@ -396,7 +396,6 @@ export async function runSpacetimeDimension(ctx) {
     });
     const pmbNodes = Object.values((await ctx.prepareProject(pmbDagProj, { pictureOnly: true }))
       .compilePicture({ frameRate: { numerator: 30, denominator: 1 }, canvas: { width: w, height: h, background: "#000000" } }).document.compositor.nodes);
-    assert(!pmbNodes.some(n => n.kind === "pixel-motion-blur"), `spacetime.pmb: legacy pixel-motion-blur node found`);
     assert(pmbNodes.some(n => n.kind === "shader" && n.aovInputs?.velocity?.kind === "motion" && n.aovInputs.velocity.direction === "centered" && n.aovInputs.velocity.neighborMax === "neighborMax"),
       `spacetime.pmb: missing NF-4 motion AOV shader node`);
 

@@ -4,7 +4,7 @@ import { lstat, mkdir, open, rename, rm, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { HypiHubOAuthError, readHypiHubOAuthRecord, type HypiHubOAuthStore } from "@hypit/provider-hypihub";
+import { HypiHubOAuthError, readHypiHubOAuthRecord, type HypiHubOAuthStore } from "@hypit/hypihub";
 import { nodeHypitDataRoot } from "./node-data-root.js";
 
 type CredentialSlot = Omit<HypiHubOAuthStore, "withLock">;

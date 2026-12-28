@@ -358,6 +358,7 @@ type NumberFieldProps = {
 
 export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, whole = false, disabled, unit, prefix, label,
   commitEqualInput = false, suffix, onPreview, onCommit }: NumberFieldProps) {
+  const t = useNleT();
   const [draft, setDraft] = useState<string>();
   const [focused, setFocused] = useState(false);
   const pointerFocus = useRef(false);
@@ -372,26 +373,36 @@ export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, 
   const compactValue = format.display(value, precision);
   const fullValue = format.display(value);
   const clamp = (next: number) => Math.max(min, Math.min(max, next));
+  const externalConflict = draft !== undefined && baseValue.current !== undefined && value !== baseValue.current;
+  const parseValid = (raw: string | undefined): number | undefined => {
+    if (raw === undefined) return undefined;
+    const parsed = format.parse(raw);
+    if (parsed === undefined || !Number.isFinite(parsed) || (whole && !Number.isSafeInteger(parsed))) return undefined;
+    return clamp(parsed);
+  };
 
   useEffect(() => {
     if (disabled || pendingCommit.current === undefined) return;
     const next = pendingCommit.current;
     pendingCommit.current = undefined;
-    const sameFieldChanged = baseValue.current !== undefined && value !== baseValue.current;
-    baseValue.current = undefined;
-    setDraft(undefined);
-    if (sameFieldChanged) {
-      callbacks.current.onPreview?.(undefined);
+    if (externalConflict) {
+      // Preserve uncommitted draft when the same field changed externally so the user can choose Apply or Use Current.
       return;
     }
+    baseValue.current = undefined;
+    setDraft(undefined);
     if (callbacks.current.onCommit !== undefined && (next !== value || commitEqualInput)) {
       callbacks.current.onCommit(next, "input");
     } else {
       callbacks.current.onPreview?.(undefined);
     }
-  }, [disabled, value, commitEqualInput]);
+  }, [disabled, value, commitEqualInput, externalConflict]);
 
   const commit = (parsed: number | undefined, source: "input" | "step" = "input") => {
+    if (source === "input" && externalConflict) {
+      pendingCommit.current = undefined;
+      return;
+    }
     if (disabled) {
       if (source === "input" && parsed !== undefined && Number.isFinite(parsed) && (!whole || Number.isSafeInteger(parsed))) {
         pendingCommit.current = clamp(parsed);
@@ -419,7 +430,30 @@ export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, 
       : stepDecimal(base, direction * step);
     commit(clamp(next), "step");
   };
-  return <span className={`nle-number${inputDisabled ? " disabled" : ""}`} data-prefix={prefix || undefined}
+  const parsedDraft = parseValid(draft);
+  const conflictBar = externalConflict && (
+    <div className="nle-draft-conflict" role="alert">
+      <span>{t("draft.externalChanged")}</span>
+      <button type="button" disabled={disabled || parsedDraft === undefined} onMouseDown={event => event.preventDefault()} onClick={() => {
+        const next = parsedDraft;
+        pendingCommit.current = undefined;
+        baseValue.current = undefined;
+        setDraft(undefined);
+        if (next !== undefined && onCommit !== undefined && (next !== value || commitEqualInput)) {
+          onCommit(next, "input");
+        } else {
+          onPreview?.(undefined);
+        }
+      }}>{t("draft.apply")}</button>
+      <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => {
+        pendingCommit.current = undefined;
+        baseValue.current = undefined;
+        setDraft(undefined);
+        onPreview?.(undefined);
+      }}>{t("draft.useCurrent")}</button>
+    </div>
+  );
+  return <><span className={`nle-number${inputDisabled ? " disabled" : ""}`} data-prefix={prefix || undefined}
     data-wide-prefix={prefix !== undefined && prefix.length > 1 || undefined}
     data-driven={suffix !== undefined || undefined}>
     {prefix && <span className="nle-field-prefix" title={label} aria-hidden="true">{prefix}</span>}
@@ -479,7 +513,7 @@ export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, 
       <button type="button" tabIndex={-1} aria-label={`${label} -`} disabled={disabled || base <= min}
         onMouseDown={event => event.preventDefault()} onClick={() => nudge(-1)}><ChevronDown size={10}/></button>
     </span> : suffix}
-  </span>;
+  </span>{conflictBar}</>;
 }
 
 export function RangeField({ label, valueLabel = label, value, range, step = 1, whole = false, unit, slider, disabled,

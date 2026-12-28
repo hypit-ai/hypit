@@ -1,5 +1,5 @@
 /** A non-success HTTP response. It is evidence, not by itself a service verdict. */
-export class EndpointHttpError extends Error {
+export class HttpStatusError extends Error {
   constructor(
     readonly code: string,
     message: string,
@@ -11,7 +11,7 @@ export class EndpointHttpError extends Error {
 }
 
 /** The HTTP attempt produced no response: connection failure, interrupted read, or timeout. */
-export class EndpointTransportError extends Error {
+export class HypiHubTransportError extends Error {
   readonly code: string | undefined;
   readonly timeout: true | undefined;
 
@@ -22,8 +22,8 @@ export class EndpointTransportError extends Error {
   }
 }
 
-/** A successful HTTP response whose body cannot be interpreted by the Provider. */
-export class EndpointResponseError extends Error {}
+/** A successful HTTP response whose body cannot be interpreted by the HypiHub client. */
+export class HypiHubResponseError extends Error {}
 
 /**
  * Describe an HTTP request target without retaining URL capabilities or credentials.
@@ -67,21 +67,21 @@ function transportDetail(error: unknown): FailureDetail {
 }
 
 /** Convert a rejected HTTP send/read into structured transport evidence. */
-export function endpointTransportError(error: unknown): EndpointTransportError {
-  if (error instanceof EndpointTransportError) return error;
+export function hypiHubTransportError(error: unknown): HypiHubTransportError {
+  if (error instanceof HypiHubTransportError) return error;
   const detail = transportDetail(error);
-  return new EndpointTransportError(detail.message, {
+  return new HypiHubTransportError(detail.message, {
     cause: error,
     ...(detail.code === undefined ? {} : { code: detail.code }),
   });
 }
 
-/** Observe a rejected HTTP send/read without deciding the Endpoint action's outcome. */
+/** Observe a rejected HTTP send/read without deciding the HypiHub action's outcome. */
 export async function transport<T>(request: Promise<T>): Promise<T> {
   try {
     return await request;
   } catch (error) {
-    throw endpointTransportError(error);
+    throw hypiHubTransportError(error);
   }
 }
 
@@ -91,13 +91,13 @@ export type RequestDeadline = {
 };
 
 /**
- * Bound one Provider-owned HTTP exchange, including response-body consumption, and always release
+ * Bound one HypiHub HTTP exchange, including response-body consumption, and always release
  * the timer. This helper performs no request and makes no retry or service-verdict decision.
  */
 export async function withRequestDeadline<T>(
   timeoutMs: number,
   work: (deadline: RequestDeadline) => Promise<T>,
-  timeoutError: () => EndpointTransportError = () => new EndpointTransportError(
+  timeoutError: () => HypiHubTransportError = () => new HypiHubTransportError(
     "Request timed out",
     { timeout: true },
   ),
@@ -106,7 +106,7 @@ export async function withRequestDeadline<T>(
     throw new Error("Request timeout must be a positive integer");
   }
   const controller = new AbortController();
-  let reject!: (reason: EndpointTransportError) => void;
+  let reject!: (reason: HypiHubTransportError) => void;
   const expired = new Promise<never>((_resolve, fail) => { reject = fail; });
   const timer = setTimeout(() => {
     const reason = timeoutError();

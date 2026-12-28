@@ -1,14 +1,13 @@
-import type { InvocationAddress } from "@hypit/execution";
 import {
-  CanvasError, bindingValues, identity, number, readAddress, readBinding, readCanvas, readFailureRecord, readMediaReference, readModelId, readNode, readOutputRecord, readPlacement,
-  readRecipe, record, sameAddress, sameMedia, text,
+  CanvasError, bindingValues, identity, number, readBinding, readCanvas, readFailureRecord, readInvocationId, readMediaReference, readModelId, readNode, readOutputRecord, readPlacement,
+  readRecipe, record, sameMedia, text,
   type CanvasBinding, type CanvasDocument, type CanvasFailureRecord, type CanvasNode, type CanvasOutputRecord, type CanvasPlacement, type CanvasRecipe, type CanvasResults,
   type MediaReference,
 } from "./document.js";
 
 type Subject = { readonly node: string };
 type Input = Subject & { readonly input: string };
-type Address = Subject & { readonly address: InvocationAddress };
+type InvocationRef = Subject & { readonly invocation: string };
 
 export type CanvasCommand =
   | { readonly kind: "node.add"; readonly node: CanvasNode; readonly placement: CanvasPlacement }
@@ -21,7 +20,7 @@ export type CanvasCommand =
   | (Subject & { readonly kind: "node.set-media"; readonly media: MediaReference })
   | (Input & { readonly kind: "input.set"; readonly binding: CanvasBinding })
   | (Input & { readonly kind: "input.clear" })
-  | (Address & { readonly kind: "result.attach" | "result.detach" | "result.follow" })
+  | (InvocationRef & { readonly kind: "result.attach" | "result.detach" | "result.follow" })
   | (Subject & { readonly kind: "result.record"; readonly output: CanvasOutputRecord })
   | (Subject & { readonly kind: "result.remove"; readonly media: MediaReference })
   | (Subject & { readonly kind: "result.select"; readonly media: MediaReference })
@@ -60,7 +59,7 @@ function readCommand(value: unknown): CanvasCommand {
     case "result.attach":
     case "result.follow":
     case "result.detach":
-      exact("address"); return { kind, node, address: readAddress(command.address) };
+      exact("invocation"); return { kind, node, invocation: readInvocationId(command.invocation) };
     case "result.record":
       exact("output");
       return { kind, node, output: readOutputRecord(command.output) };
@@ -158,18 +157,18 @@ export function applyCanvasCommands(document: CanvasDocument, commands: readonly
         let current = previous.current;
         let lastFailure = previous.lastFailure;
         if (command.kind === "result.attach") {
-          if (!pending.some(address => sameAddress(command.address, address))) {
-            pending = [...pending, command.address];
+          if (!pending.includes(command.invocation)) {
+            pending = [...pending, command.invocation];
           }
           lastFailure = undefined;
         }
         if (command.kind === "result.detach") {
-          pending = pending.filter(address => !sameAddress(command.address, address));
-          if (current?.kind === "invocation" && sameAddress(command.address, current.address)) current = undefined;
+          pending = pending.filter(invocation => invocation !== command.invocation);
+          if (current?.kind === "invocation" && current.invocation === command.invocation) current = undefined;
         }
         if (command.kind === "result.follow") {
-          current = { kind: "invocation", address: command.address };
-          if (!pending.some(address => sameAddress(address, command.address))) pending = [...pending, command.address];
+          current = { kind: "invocation", invocation: command.invocation };
+          if (!pending.includes(command.invocation)) pending = [...pending, command.invocation];
           lastFailure = undefined;
         }
         if (command.kind === "result.record") {

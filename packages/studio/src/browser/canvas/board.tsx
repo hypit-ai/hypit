@@ -3,7 +3,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   ArrowLeft, ArrowLeftRight, BringToFront, CircleOff, ClipboardPaste, Copy, Expand, GitBranch, Hand, History, Images, Maximize, MousePointer2, Pencil, Plus, Search, SendToBack, Trash2, Unlink, Upload, X,
 } from "lucide-react";
-import type { SurfaceFocusTarget } from "@hypit/application/bridge";
 import type { CanvasDocument, CanvasNode, CanvasPlacement } from "@hypit/canvas";
 import {
   activeFields,
@@ -72,7 +71,6 @@ type BoardProps = {
   busy: boolean;
   active?: boolean;
   windowFocused?: boolean;
-  pendingFocus?: { readonly token: number; readonly focus: SurfaceFocusTarget };
 };
 
 const defaultViewport: CanvasViewport = { x: 0, y: 0, zoom: 1 };
@@ -141,7 +139,7 @@ export function CanvasBoard(props: BoardProps) {
   return <Canvas {...props}/>;
 }
 
-function Canvas({ board, catalog, revision, busy, active = true, windowFocused = true, pendingFocus }: BoardProps) {
+function Canvas({ board, catalog, revision, busy, active = true, windowFocused = true }: BoardProps) {
   const t = useCanvasT();
   const session = useCanvasSessionClient();
   const reduced = useReducedMotion();
@@ -472,8 +470,7 @@ function Canvas({ board, catalog, revision, busy, active = true, windowFocused =
       const current = nodeResults?.current;
       const lastFailure = nodeResults?.lastFailure;
       const run = current?.kind === "invocation"
-        ? history.runs.find(item => item.address.environment === current.address.environment
-          && item.address.invocation === current.address.invocation)
+        ? history.runs.find(item => item.invocation === current.invocation)
         : current === undefined && lastFailure !== undefined
           ? { phase: lastFailure.phase, issue: lastFailure.message }
           : undefined;
@@ -677,7 +674,6 @@ function Canvas({ board, catalog, revision, busy, active = true, windowFocused =
   };
   const selectedIds = picked.filter(id => byId.has(id));
   const selectedIdsKey = selectedIds.join("\u0000");
-  const handledFocusTokenRef = useRef<number>(0);
 
   useEffect(() => {
     if (!active) return;
@@ -689,23 +685,6 @@ function Canvas({ board, catalog, revision, busy, active = true, windowFocused =
       ...(selectedIds.length > 0 ? { focus: { ids: selectedIds } } : {}),
     });
   }, [active, windowFocused, session.projectId, selectedIdsKey]);
-
-  useEffect(() => {
-    if (!active || !surfaceReady || pendingFocus === undefined) return;
-    if (pendingFocus.token === handledFocusTokenRef.current) return;
-    const targetIds = (pendingFocus.focus.ids ?? []).filter(id => byId.has(id));
-    handledFocusTokenRef.current = pendingFocus.token;
-    if (targetIds.length === 1) {
-      focus(targetIds[0]!);
-    } else if (targetIds.length > 1) {
-      setPicked(targetIds);
-      bringToFront(targetIds);
-      setInspecting(undefined);
-      setWire(undefined);
-      setHistoryNode(undefined);
-      setLocating({ ids: targetIds });
-    }
-  }, [active, surfaceReady, pendingFocus, byId]);
 
   const recipeSpec = (model: Catalog["models"][number], mode?: string): CanvasNodeCreateSpec => ({
     kind: "recipe",
@@ -1354,11 +1333,10 @@ function Canvas({ board, catalog, revision, busy, active = true, windowFocused =
     const current = liveRef.current.board.results[id]?.current;
     const history = liveRef.current.entries[id] ?? emptyHistory;
     const run = current?.kind === "invocation"
-      ? history.runs.find(item => item.address.environment === current.address.environment
-        && item.address.invocation === current.address.invocation)
+      ? history.runs.find(item => item.invocation === current.invocation)
       : undefined;
     if (run !== undefined && activePhases.has(run.phase)) {
-      void session.cancel(id, run.address).then(liveRef.current.refreshRuns).catch(session.report);
+      void session.cancel(id, run.invocation).then(liveRef.current.refreshRuns).catch(session.report);
     }
   }, [session]);
 

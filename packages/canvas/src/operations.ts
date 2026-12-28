@@ -1,14 +1,18 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import {
-  InvocationIdentityConflict, InvocationRejected, type CapabilityConstraints, type CapabilityDescriptor, type CapabilityStatus, type ExecutionClient,
-  type ExecutionEndpointProjection, type ExecutionQuote, type ExecutionResourceSource, type FieldRestriction, type InvocationAddress, type InvocationRequest, type JsonValue, type Publication, type QuoteInputs,
+  InvocationIdentityConflict, InvocationRejected, type CapabilityConstraints, type CapabilityDescriptor, type CapabilityStatus,
+  type CapabilitySupport, type ExecutionCapabilityProjection, type ExecutionClient, type ExecutionQuote, type ExecutionResourceSource,
+  type FieldRestriction, type InvocationRequest, type JsonValue, type Publication, type QuoteInputMetadata, type QuoteInputs,
 } from "@hypit/execution";
-import { compileCapability, evaluateModelFields, type Capability, type ModelField, type ModelMediaRole } from "@hypit/execution/model";
+import {
+  capabilityProtocols, compileCapability, conditionFields, evaluateModelFields,
+  type Capability, type ModelField, type ModelMediaRole,
+} from "@hypit/execution/model";
 import { mediaFileExtension } from "@hypit/media";
 import { errorCategory, resolveDictionaryMessage, type ProjectHostContext } from "@hypit/project";
 import {
-  CanvasError, bindingValues, identity, readAddress, readModelId, record, sameAddress, sameMedia, text,
+  CanvasError, bindingValues, identity, readInvocationId, readModelId, record, sameMedia, text,
   type CanvasBinding, type CanvasDocument, type CanvasFailureRecord, type CanvasMedia, type CanvasOutputRecord, type CanvasRecipeNode,
   type CanvasValue, type MediaReference,
 } from "./document.js";
@@ -18,8 +22,7 @@ import type { CanvasCommand } from "./transaction.js";
 
 type NodeResults = CanvasDocument["results"][string];
 type BindingSource = { readonly input: string; readonly index: number; readonly binding: CanvasValue; readonly media?: MediaReference };
-type CanvasTarget = { readonly environment: string; readonly endpoint: ExecutionEndpointProjection };
-type PrepareOptions = { readonly node: string; readonly environment?: string; readonly endpoint?: string };
+type PrepareOptions = { readonly node: string };
 export type CanvasQuoteRequest = PrepareOptions;
 export type CanvasQuoteIssue = { readonly code: string; readonly message: string; readonly input?: string };
 /** A complete, executable quote carries an identifier for revalidation at admission. */
@@ -38,7 +41,7 @@ export type CanvasModel = {
   readonly media: CanvasMedia;
   readonly authoring: readonly CanvasField[];
   readonly constraints?: CapabilityConstraints;
-  /** Limits the Endpoint a request uses by default states about these fields; empty until an Environment is consulted. */
+  /** Live field restrictions reported by HypiHub for this model; empty until Execution is consulted. */
   readonly restrictions: readonly FieldRestriction[];
 };
 type RegisteredModel = {
@@ -47,37 +50,21 @@ type RegisteredModel = {
   readonly messages: CapabilityDescriptor["messages"];
   readonly publicationOutput: string;
 };
-/** Which Endpoints of one Execution Environment can run each Catalog model, in preference order. */
-export type CanvasEnvironmentCatalog = {
-  readonly id: string;
-  readonly capabilities: readonly { readonly capability: string; readonly defaultEndpoint?: string; readonly endpoints: readonly ExecutionEndpointProjection[] }[];
-};
-
-/** Protocols Canvas offers as generative recipe cards (processing/analysis tools like matting & transcription stay outside Canvas). */
-const canvasProtocols: ReadonlySet<string> = new Set([
-  "image-generation.v1",
-  "video-generation.v1",
-  "speech-generation.v1",
-  "music-generation.v1",
-  "sound-effect.v1",
-]);
-
-/** Deterministic intra-media palette order so multi-protocol media buckets (like audio) stay cleanly ordered. */
-const protocolOrder: Readonly<Record<string, number>> = {
-  "image-generation.v1": 0,
-  "video-generation.v1": 1,
-  "speech-generation.v1": 2,
-  "music-generation.v1": 3,
-  "sound-effect.v1": 4,
+/** Live availability and binding state for one Catalog model on Hypit Execution. */
+export type CanvasCapabilityListing = {
+  readonly capability: string;
+  readonly binding?: string;
+  readonly support: CapabilitySupport;
 };
 
 function protocolRank(protocol: string): number {
-  return Object.hasOwn(protocolOrder, protocol) ? protocolOrder[protocol]! : 99;
+  return capabilityProtocols[protocol]?.order ?? 99;
 }
 
-/** Compile one Catalog descriptor as a Canvas model: it must use a generative protocol and publish one image, video or audio output. */
+/** Compile one Catalog descriptor as a Canvas model: its protocol must expose the `canvas` surface and publish one image, video or audio output. */
 function canvasModel(descriptor: CapabilityDescriptor): RegisteredModel | undefined {
-  if (!canvasProtocols.has(descriptor.protocol)) return undefined;
+  const protocol = capabilityProtocols[descriptor.protocol];
+  if (protocol === undefined || !protocol.surfaces.includes("canvas")) return undefined;
   const model = compileCapability(descriptor);
   const outputs = Object.entries(model.outputs).filter(([, output]) => output.media !== undefined);
   const media = outputs[0]?.[1].media;
@@ -96,13 +83,8 @@ function localMessage(messages: CapabilityDescriptor["messages"], locale: string
   return resolveDictionaryMessage(messages, locale, key, fallback);
 }
 
-/** The Endpoint a request uses: the chosen one, or the first that does not state it cannot run the model. */
-function selectEndpoint(listing: { readonly endpoints: readonly ExecutionEndpointProjection[]; readonly defaultEndpoint?: string } | undefined, chosen?: string) {
-  return listing?.endpoints.find(endpoint => endpoint.id === (chosen ?? listing.defaultEndpoint));
-}
-
-function restrictionsOf(endpoint: ExecutionEndpointProjection | undefined): readonly FieldRestriction[] {
-  return endpoint?.support.status === "available" ? endpoint.support.restrictions : [];
+function restrictionsOf(listing: Pick<ExecutionCapabilityProjection, "support"> | undefined): readonly FieldRestriction[] {
+  return listing?.support.status === "available" ? listing.support.restrictions : [];
 }
 
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error); }
@@ -251,27 +233,23 @@ function canvasValueKey(value: CanvasValue): string {
 function controllingFields(model: Capability): ReadonlySet<string> {
   const names = new Set<string>();
   for (const field of model.authoring ?? []) {
-    if (field.when) names.add(field.when.field);
-    for (const override of field.overrides ?? []) names.add(override.when.field);
+    if (field.when) for (const name of conditionFields(field.when)) names.add(name);
+    for (const override of field.overrides ?? []) {
+      for (const name of conditionFields(override.when)) names.add(name);
+    }
   }
   return names;
 }
 
-async function client(context: ProjectHostContext, environment?: string): Promise<ExecutionClient> {
-  if (environment === undefined) {
-    const available = await context.refreshExecutionClients();
-    if (available.length === 1) return available[0]!.client;
-    if (available.length === 0) throw new CanvasError("missing-environment", "No Execution Environment is connected to this Project.");
-    throw new CanvasError("missing-environment", "Choose one Execution Environment by id.");
+function client(context: ProjectHostContext): ExecutionClient {
+  if (context.execution === undefined) {
+    throw new CanvasError("missing-execution", "Hypit Execution is not connected to this Project.");
   }
-  const found = context.executionClients.find(entry => entry.environment === environment)?.client
-    ?? (await context.refreshExecutionClients()).find(entry => entry.environment === environment)?.client;
-  if (found === undefined) throw new CanvasError("missing-environment", "Execution Environment " + environment + " is unavailable.");
-  return found;
+  return context.execution;
 }
 
-function isPending(results: NodeResults | undefined, address: InvocationAddress): boolean {
-  return results?.pending?.some(item => sameAddress(item, address)) === true;
+function isPending(results: NodeResults | undefined, invocation: string): boolean {
+  return results?.pending?.includes(invocation) === true;
 }
 
 const quoteDraftRecoverable = new Set(["invalid-request", "missing-result", "upstream-pending", "input-unavailable"]);
@@ -294,15 +272,16 @@ function sanitizeDraftQuote(quote: ExecutionQuote, synthesized: ReadonlySet<stri
     const depends = reference.depends.filter(field => synthesized.has(field));
     if (!depends.length) return quote;
     if (!reference.rates.length) return unavailable;
-    const { rates, notes, provider, origin, scope, updatedAt, freshness, fetchedAt } = reference;
-    return { ...unavailable, reference: { kind: "rates", rates, notes, provider, origin, scope, updatedAt, freshness, fetchedAt, depends } };
+    const { rates, notes, origin, scope, updatedAt, freshness, fetchedAt } = reference;
+    return { ...unavailable, reference: { kind: "rates", rates, notes, origin, scope, updatedAt, freshness, fetchedAt, depends } };
   }
   if (quote.kind !== "estimate") return quote;
   const depends = quote.depends.filter(field => synthesized.has(field));
   if (depends.length === 0) return quote;
-  return { kind: "rates", environment: quote.environment, capability: quote.capability, endpoint: quote.endpoint,
-    billing: quote.billing, binding: quote.binding,
-    rates: quote.rates, depends, notes: quote.notes };
+  return {
+    kind: "rates", capability: quote.capability, binding: quote.binding,
+    rates: quote.rates, depends, notes: quote.notes,
+  };
 }
 
 /** Malformed quote requests stay errors; every other Canvas diagnosis becomes part of the receipt. */
@@ -311,7 +290,7 @@ const callerErrors: ReadonlySet<string> = new Set(["invalid-value", "missing-rec
 export class CanvasOperations {
   readonly #context: ProjectHostContext;
   #models: ReadonlyMap<string, RegisteredModel> = new Map();
-  #environments: readonly CanvasEnvironmentCatalog[] = [];
+  #capabilities: readonly CanvasCapabilityListing[] = [];
   #issues: readonly string[] = [];
   #loading: Promise<void> | undefined;
   #loaded = false;
@@ -324,33 +303,30 @@ export class CanvasOperations {
   }
 
   /**
-   * Read the models every connected Execution Environment's Catalog describes, and the Endpoints that run them.
-   * An Environment that fails to list its Catalog keeps the entries it listed last.
+   * Read the official Capability Catalog and live HypiHub availability from Hypit Execution.
+   * If a refresh fails, keep the previously listed catalog snapshot.
    */
   async #refresh(): Promise<void> {
     this.#loading ??= (async () => {
-      const clients = await this.#context.refreshExecutionClients();
-      const listed = await Promise.allSettled(clients.map(async ({ client }) => ({ id: client.environment, capabilities: await client.capabilities() })));
-      const previous = this.#environments;
+      const execution = this.#context.execution;
+      if (execution === undefined) {
+        this.#models = new Map();
+        this.#capabilities = [];
+        this.#issues = [];
+        this.#loaded = true;
+        return;
+      }
       const models = new Map<string, RegisteredModel>();
-      const environments: CanvasEnvironmentCatalog[] = [];
+      const capabilities: CanvasCapabilityListing[] = [];
       const issues: string[] = [];
-      for (const [index, result] of listed.entries()) {
-        const id = clients[index]!.environment;
-        if (result.status === "rejected") {
-          issues.push(`Execution Environment ${id} did not list its Catalog: ${errorMessage(result.reason)}`);
-          const kept = previous.find(item => item.id === id);
-          if (kept === undefined) continue;
-          environments.push(kept);
-          for (const { capability } of kept.capabilities) {
-            const registered = this.#models.get(capability);
-            if (registered !== undefined && !models.has(capability)) models.set(capability, registered);
-          }
-          continue;
-        }
-        environments.push({ id: result.value.id, capabilities: result.value.capabilities
-          .map(({ descriptor, ...listing }) => ({ capability: descriptor.id, ...listing })) });
-        for (const { descriptor } of result.value.capabilities) {
+      try {
+        const listed = await execution.capabilities();
+        for (const { descriptor, binding, support } of listed) {
+          capabilities.push({
+            capability: descriptor.id,
+            ...(binding === undefined ? {} : { binding }),
+            support,
+          });
           if (models.has(descriptor.id)) continue;
           try {
             const registered = canvasModel(descriptor);
@@ -359,10 +335,12 @@ export class CanvasOperations {
             issues.push(`${descriptor.id}: ${errorMessage(error)}`);
           }
         }
+        this.#models = models;
+        this.#capabilities = capabilities;
+        this.#issues = issues;
+      } catch (error) {
+        this.#issues = [`Hypit Execution did not list its Catalog: ${errorMessage(error)}`];
       }
-      this.#models = models;
-      this.#environments = environments;
-      this.#issues = issues;
       this.#loaded = true;
     })().finally(() => { this.#loading = undefined; });
     await this.#loading;
@@ -374,10 +352,15 @@ export class CanvasOperations {
     for (const model of models) if (!this.#models.has(model)) return await this.#refresh();
   }
 
+  /** Mark the cached capability catalog stale so the next operation reloads descriptors and support from Execution. */
+  invalidateCatalog(): void {
+    this.#loaded = false;
+  }
+
   #model(node: CanvasRecipeNode): RegisteredModel {
     const registered = this.#models.get(node.recipe.model);
     if (registered === undefined) {
-      throw new CanvasError("missing-model", `Recipe ${node.id} needs model ${node.recipe.model}, which no connected Execution Environment describes.`, { node: node.id });
+      throw new CanvasError("missing-model", `Recipe ${node.id} needs model ${node.recipe.model}, which is not in the Hypit model catalog.`, { node: node.id });
     }
     if (node.media !== registered.description.media) {
       throw new CanvasError("incompatible-model", `Model ${registered.model.id} does not generate ${node.media}.`, { node: node.id });
@@ -385,9 +368,14 @@ export class CanvasOperations {
     return registered;
   }
 
-  /** The palette offers active models that some connected Endpoint can run or has not ruled out. */
+  #listing(model: string): CanvasCapabilityListing | undefined {
+    return this.#capabilities.find(entry => entry.capability === model);
+  }
+
+  /** The palette offers active models that HypiHub can run or has not ruled out. */
   #offered(model: CanvasModel): boolean {
-    return model.status === "active" && this.#target(model.id) !== undefined;
+    const listing = this.#listing(model.id);
+    return model.status === "active" && listing !== undefined && listing.support.status !== "unavailable";
   }
 
   #palette(): readonly CanvasModel[] {
@@ -407,60 +395,39 @@ export class CanvasOperations {
     };
   }
 
-  /** The Endpoints an Environment's Catalog lists for the model. */
-  #listing(model: string, environment: string): readonly ExecutionEndpointProjection[] {
-    return this.#environments.find(item => item.id === environment)?.capabilities
-      .find(entry => entry.capability === model)?.endpoints ?? [];
-  }
-
-  /** Execution publishes the deployment default. Explicit callers may name a specific target. */
-  #target(model: string, chosen: Pick<PrepareOptions, "environment" | "endpoint"> = {}): CanvasTarget | undefined {
-    for (const environment of this.#environments) {
-      if (chosen.environment !== undefined && environment.id !== chosen.environment) continue;
-      const listing = environment.capabilities.find(entry => entry.capability === model);
-      const endpoint = selectEndpoint(listing, chosen.endpoint);
-      if (endpoint) return { environment: environment.id, endpoint };
-    }
-    return undefined;
-  }
-
   async catalog(locale?: string) {
     await this.#refresh();
-    // Each model carries the restrictions of its first runnable Endpoint; a node observation narrows them to its own target.
     const models = [...this.#models.values()]
       .map(item => ({
         ...this.#localizeModel(item, locale),
-        restrictions: restrictionsOf(this.#target(item.model.id)?.endpoint),
+        restrictions: restrictionsOf(this.#listing(item.model.id)),
       }))
       .sort((first, second) => protocolRank(first.protocol) - protocolRank(second.protocol));
     return {
       palette: models.filter(item => this.#offered(item)), models,
-      environments: this.#environments, issues: this.#issues,
+      capabilities: this.#capabilities, issues: this.#issues,
     };
   }
 
-  /** Observe one node with the fields its model accepts through the Environment and Endpoint its request would use. */
-  async observeNode(document: CanvasDocument, id: string, options: { readonly locale?: string; readonly environment?: string; readonly endpoint?: string } = {}) {
+  /** Observe one node with the fields and live restrictions its model accepts on HypiHub. */
+  async observeNode(document: CanvasDocument, id: string, options: { readonly locale?: string } = {}) {
     const node = document.nodes.find(node => node.id === id);
     if (node === undefined) throw new CanvasError("missing-node", "Node " + id + " does not exist.", { node: id });
     if (!("recipe" in node)) return { node, outputs: ["media"], issues: [] };
     await this.#refresh();
     const registered = this.#models.get(node.recipe.model);
     if (registered === undefined) {
-      return { node, outputs: [node.media], issues: [`Recipe ${id} needs model ${node.recipe.model}, which no connected Execution Environment describes.`] };
+      return { node, outputs: [node.media], issues: [`Recipe ${id} needs model ${node.recipe.model}, which is not in the Hypit model catalog.`] };
     }
     this.#model(node);
-    const target = this.#target(node.recipe.model, options);
-    const endpoint = target?.endpoint;
-    const localized = { ...this.#localizeModel(registered, options.locale), restrictions: restrictionsOf(endpoint) };
+    const listing = this.#listing(node.recipe.model);
+    const localized = { ...this.#localizeModel(registered, options.locale), restrictions: restrictionsOf(listing) };
     const fields = evaluateModelFields(localized.authoring, literalInputs(node.recipe.inputs), localized.restrictions);
     const issues: string[] = [];
-    if (endpoint === undefined || endpoint.support.status === "unavailable") {
-      const listed = target !== undefined ? [target.endpoint] : this.#environments
-        .filter(item => options.environment === undefined || item.id === options.environment)
-        .flatMap(item => this.#listing(node.recipe.model, item.id));
-      const reasons = [...new Set(listed.flatMap(item => item.support.status === "unavailable" ? [item.support.reason] : []))];
-      issues.push(reasons.length === 0 ? `No connected Execution Environment runs ${localized.title}.` : reasons.join(" "));
+    if (listing === undefined || listing.support.status === "unavailable") {
+      issues.push(listing?.support.status === "unavailable"
+        ? listing.support.reason
+        : `Hypit Execution cannot run ${localized.title}.`);
     }
     for (const field of fields) {
       if (field.disabled) continue;
@@ -469,8 +436,7 @@ export class CanvasOperations {
         issues.push(`Missing input ${field.name}.`);
       }
     }
-    return { node, model: localized, fields, outputs: [node.media], issues, current: get(document.results, id)?.current,
-      ...(target === undefined ? {} : { target: { environment: target.environment, endpoint: target.endpoint.id } }) };
+    return { node, model: localized, fields, outputs: [node.media], issues, current: get(document.results, id)?.current };
   }
 
   async connectionModels(document: CanvasDocument, nodeId: string, side: unknown) {
@@ -802,7 +768,7 @@ export class CanvasOperations {
       const previous = previousNodes.get(node.id);
       if (!("recipe" in node) || !previous || !("recipe" in previous) || !this.#models.has(node.recipe.model)) return node;
       const nodeExplicit = explicit.get(node.id) ?? new Set<string>();
-      const restrictions = restrictionsOf(this.#target(node.recipe.model)?.endpoint);
+      const restrictions = restrictionsOf(this.#listing(node.recipe.model));
       let needsAdapt = edited.has(node.id);
       if (!needsAdapt && changed.some(item => item.id === node.id)) {
         const { model } = this.#model(node);
@@ -879,28 +845,42 @@ export class CanvasOperations {
     const duration = interpretation.domain?.duration;
     const durationSeconds = duration === undefined ? undefined
       : Number(duration.ticks) * duration.timeBase.numerator / duration.timeBase.denominator;
-    return { mediaType: resource.mediaType,
-      ...(durationSeconds === undefined || durationSeconds <= 0 || !Number.isFinite(durationSeconds) ? {} : { durationSeconds }), ...(resource.size === undefined ? {} : { size: resource.size }),
-      bytes: (async function* () { yield* createReadStream(resource.address); })() } satisfies ExecutionResourceSource & { durationSeconds?: number };
+    const picture = interpretation.picture;
+    const rotated = picture !== undefined && (picture.interpretation.rotationDegrees === 90 || picture.interpretation.rotationDegrees === 270);
+    const width = picture === undefined ? undefined
+      : rotated ? picture.interpretation.codedHeight : picture.interpretation.codedWidth;
+    const height = picture === undefined ? undefined
+      : rotated ? picture.interpretation.codedWidth : picture.interpretation.codedHeight;
+    const frameRate = picture?.kind === "signal" && picture.averageFrameRate !== undefined
+      ? picture.averageFrameRate.numerator / picture.averageFrameRate.denominator
+      : undefined;
+    return {
+      mediaType: resource.mediaType,
+      ...(durationSeconds === undefined || durationSeconds <= 0 || !Number.isFinite(durationSeconds) ? {} : { durationSeconds }),
+      ...(width === undefined || !Number.isSafeInteger(width) || width <= 0 ? {} : { width }),
+      ...(height === undefined || !Number.isSafeInteger(height) || height <= 0 ? {} : { height }),
+      ...(frameRate === undefined || frameRate <= 0 || !Number.isFinite(frameRate) ? {} : { frameRate }),
+      ...(resource.size === undefined ? {} : { size: resource.size }),
+      bytes: (async function* () { yield* createReadStream(resource.address); })(),
+    } satisfies ExecutionResourceSource & QuoteInputMetadata;
   }
 
-  /** The Endpoint of this Environment a request for the model uses, as the Environment currently states it. */
-  async #runnable(execution: ExecutionClient, model: Capability, chosen?: string): Promise<ExecutionEndpointProjection | undefined> {
-    const listed = (await execution.capabilities()).find(entry => entry.descriptor.id === model.id);
-    return selectEndpoint(listed, chosen);
+  /** Live availability of this model on Hypit Execution. */
+  async #runnable(execution: ExecutionClient, model: Capability): Promise<ExecutionCapabilityProjection | undefined> {
+    return (await execution.capabilities()).find(entry => entry.descriptor.id === model.id);
   }
 
   async #prepare(snapshot: CanvasSnapshot, options: PrepareOptions, execution: ExecutionClient) {
     const node = recipe(snapshot.document, options.node);
     const { model } = this.#model(node);
-    const endpoint = await this.#runnable(execution, model, options.endpoint);
-    if (endpoint === undefined || endpoint.support.status === "unavailable") {
-      const reason = endpoint?.support.status === "unavailable" ? ` ${endpoint.support.reason}` : "";
-      throw new CanvasError("unavailable-capability", `Environment ${execution.environment} cannot run ${model.id} with this Endpoint.${reason}`, { node: node.id });
+    const capability = await this.#runnable(execution, model);
+    if (capability === undefined || capability.support.status === "unavailable") {
+      const reason = capability?.support.status === "unavailable" ? ` ${capability.support.reason}` : "";
+      throw new CanvasError("unavailable-capability", `Hypit Execution cannot run ${model.id}.${reason}`, { node: node.id });
     }
-    const inputs = new Map<string, ExecutionResourceSource & { durationSeconds?: number }>();
+    const inputs = new Map<string, ExecutionResourceSource & QuoteInputMetadata>();
     const sources: BindingSource[] = [];
-    function stage(resource: ExecutionResourceSource & { durationSeconds?: number }, field: ModelField): JsonValue {
+    function stage(resource: ExecutionResourceSource & QuoteInputMetadata, field: ModelField): JsonValue {
       if (field.media !== undefined && !resource.mediaType.startsWith(field.media + "/")) {
         throw new CanvasError("input-unavailable", `Input ${field.name} requires ${field.media} media.`);
       }
@@ -908,7 +888,7 @@ export class CanvasOperations {
       inputs.set(key, resource);
       return { resource: key };
     }
-    const fields = activeModelFields(model, node, restrictionsOf(endpoint));
+    const fields = activeModelFields(model, node, restrictionsOf(capability));
     const entries = new Map<string, JsonValue>();
     for (const field of fields) {
       if (field.disabled || isSuppressedByConstraint(model.descriptor.constraints, field.name, node)) continue;
@@ -950,14 +930,23 @@ export class CanvasOperations {
       else if (values.length > 0) entries.set(name, values[0]!);
     }
     clampMaxSumEntries(model.descriptor.constraints, fields, entries);
-    const metadata: QuoteInputs = Object.fromEntries([...inputs].map(([key, { mediaType, size, durationSeconds }]) =>
-      [key, { mediaType, ...(size === undefined ? {} : { size }), ...(durationSeconds === undefined ? {} : { durationSeconds }) }]));
+    const metadata: QuoteInputs = Object.fromEntries([...inputs].map(([key, { mediaType, size, durationSeconds, width, height, frameRate }]) => [
+      key,
+      {
+        mediaType,
+        ...(size === undefined ? {} : { size }),
+        ...(durationSeconds === undefined ? {} : { durationSeconds }),
+        ...(width === undefined ? {} : { width }),
+        ...(height === undefined ? {} : { height }),
+        ...(frameRate === undefined ? {} : { frameRate }),
+      },
+    ]));
     let input: JsonValue;
     try {
       input = model.readRequest(Object.fromEntries(entries));
       model.checkInputs(input, metadata);
     } catch (error) { throw new CanvasError("invalid-request", errorMessage(error), { node: node.id }); }
-    const request: InvocationRequest = { capability: model.id, input, endpoint: endpoint.id };
+    const request: InvocationRequest = { capability: model.id, input };
     return { execution, request, inputs: Object.fromEntries(inputs), metadata, sources };
   }
 
@@ -966,10 +955,10 @@ export class CanvasOperations {
   ): Promise<{ readonly request: InvocationRequest; readonly metadata: QuoteInputs; readonly missing: readonly CanvasQuoteIssue[]; readonly synthesized: ReadonlySet<string> } | undefined> {
     const node = recipe(snapshot.document, options.node);
     const { model } = this.#model(node);
-    const endpoint = await this.#runnable(execution, model, options.endpoint);
-    if (endpoint === undefined || endpoint.support.status === "unavailable") return undefined;
+    const capability = await this.#runnable(execution, model);
+    if (capability === undefined || capability.support.status === "unavailable") return undefined;
 
-    const metadata: Record<string, { readonly mediaType: string; readonly size?: number; readonly durationSeconds?: number }> = {};
+    const metadata: Record<string, QuoteInputMetadata> = {};
     const missing: CanvasQuoteIssue[] = [];
     const synthesized = new Set<string>();
     let draftIndex = 0;
@@ -977,13 +966,16 @@ export class CanvasOperations {
     const placeholderMediaType = (media?: CanvasMedia) =>
       media === "video" ? "video/mp4" : media === "audio" ? "audio/mpeg" : "image/png";
 
-    const stageReal = (resource: ExecutionResourceSource & { durationSeconds?: number }): JsonValue => {
+    const stageReal = (resource: ExecutionResourceSource & QuoteInputMetadata): JsonValue => {
       draftIndex += 1;
       const key = "input-" + draftIndex;
       metadata[key] = {
         mediaType: resource.mediaType,
         ...(resource.size === undefined ? {} : { size: resource.size }),
         ...(resource.durationSeconds === undefined ? {} : { durationSeconds: resource.durationSeconds }),
+        ...(resource.width === undefined ? {} : { width: resource.width }),
+        ...(resource.height === undefined ? {} : { height: resource.height }),
+        ...(resource.frameRate === undefined ? {} : { frameRate: resource.frameRate }),
       };
       return { resource: key };
     };
@@ -995,7 +987,7 @@ export class CanvasOperations {
       return { resource: key };
     };
 
-    const fields = activeModelFields(model, node, restrictionsOf(endpoint));
+    const fields = activeModelFields(model, node, restrictionsOf(capability));
 
     const entries = new Map<string, JsonValue>();
     const missingFieldNames = new Set<string>();
@@ -1110,24 +1102,21 @@ export class CanvasOperations {
     if (missing.length === 0) {
       missing.push({ code: original.code, message: original.message, ...(original.subject?.input === undefined ? {} : { input: original.subject.input }) });
     }
-    return { request: { capability: model.id, input, endpoint: endpoint.id }, metadata, missing, synthesized };
+    return { request: { capability: model.id, input }, metadata, missing, synthesized };
   }
 
-  /** Resolve where a recipe runs and connect to that Environment, or explain why it cannot run. */
+  /** Verify the recipe's model is offered by Hypit Execution and return the active Execution client. */
   async #resolve(document: CanvasDocument, options: PrepareOptions) {
     const node = recipe(document, options.node);
     await this.#ready([node.recipe.model]);
+    const execution = client(this.#context);
     const { model } = this.#model(node);
-    const target = this.#target(node.recipe.model, options);
-    if (target === undefined) {
-      if (this.#environments.length === 0) throw new CanvasError("missing-environment", "No Execution Environment is connected to this Project.", { node: node.id });
-      const through = options.endpoint === undefined ? "" : ` through Endpoint ${options.endpoint}`;
-      throw new CanvasError("unavailable-capability", options.environment === undefined
-        ? `No connected Execution Environment can run ${model.id}${through}.`
-        : `Execution Environment ${options.environment} cannot run ${model.id}${through}.`, { node: node.id });
+    const listing = this.#listing(node.recipe.model);
+    if (listing === undefined || listing.support.status === "unavailable") {
+      const reason = listing?.support.status === "unavailable" ? ` ${listing.support.reason}` : "";
+      throw new CanvasError("unavailable-capability", `Hypit Execution cannot run ${model.id}.${reason}`, { node: node.id });
     }
-    const execution = await client(this.#context, target.environment);
-    return { execution, options: { ...options, environment: target.environment, endpoint: target.endpoint.id } };
+    return { execution, options };
   }
 
   /** Quote the current revision. A request that cannot run returns its diagnostics instead of a price. */
@@ -1162,13 +1151,13 @@ export class CanvasOperations {
     const requested = readPrepare(value, true);
     const snapshot = await service.refresh();
     const { execution, options } = await this.#resolve(snapshot.document, requested);
-    const address = readAddress({ environment: execution.environment, invocation: requested.invocation ?? randomUUID() });
-    const existing = () => execution.get(address);
+    const invocation = readInvocationId(requested.invocation ?? randomUUID());
+    const existing = () => execution.get(invocation);
     const status = (revision: string, observation: Awaited<ReturnType<typeof existing>>) => ({
-      revision, address, admission: observation === undefined ? "unconfirmed" as const : "accepted" as const,
+      revision, invocation, admission: observation === undefined ? "unconfirmed" as const : "accepted" as const,
       ...(observation === undefined ? {} : { observation }),
     });
-    if (isPending(get(snapshot.document.results, options.node), address)) return status(snapshot.revision, await existing());
+    if (isPending(get(snapshot.document.results, options.node), invocation)) return status(snapshot.revision, await existing());
     const dependencies = requestDependencies(snapshot.document, options.node);
     const changed = "Generation inputs changed since the quote. Refresh the quote.";
     if (requested.expectedRevision !== undefined) await service.requireUnchanged(requested.expectedRevision, dependencies, changed);
@@ -1176,62 +1165,61 @@ export class CanvasOperations {
     const observation = await existing();
     if (observation !== undefined) {
       const latest = service.snapshot();
-      if (isPending(get(latest.document.results, options.node), address)) return status(latest.revision, observation);
-      throw new CanvasError("invocation-conflict", "This Invocation ID already exists in the Environment.");
+      if (isPending(get(latest.document.results, options.node), invocation)) return status(latest.revision, observation);
+      throw new CanvasError("invocation-conflict", "This Invocation ID already exists.");
     }
     const current = await execution.quote(prepared.request, { inputs: prepared.metadata, ...(signal ? { signal } : {}) });
     if (current.kind === "unavailable") throw new CanvasError("unavailable-capability", current.reason, { node: options.node });
     if (requested.expectedQuote !== undefined && requested.expectedQuote !== quoteId(current)) {
-      throw new CanvasError("unavailable-capability", "The execution target or price changed. Refresh the quote.", { node: options.node });
+      throw new CanvasError("unavailable-capability", "The execution price or binding changed. Refresh the quote.", { node: options.node });
     }
     signal?.throwIfAborted();
-    const admitKey = addressKey(address);
-    this.#admitting.add(admitKey);
+    this.#admitting.add(invocation);
     try {
-      const reservation = await service.reserve(options.node, address, snapshot.revision, dependencies);
+      const reservation = await service.reserve(options.node, invocation, snapshot.revision, dependencies);
       if (!reservation.reserved) return status(reservation.revision, await existing());
       try {
-        await execution.start({ ...prepared.request, expectedBinding: current.binding }, { invocation: address.invocation, inputs: prepared.inputs, ...(signal === undefined ? {} : { signal }) });
-        return { revision: reservation.revision, address, admission: "accepted" as const };
+        await execution.start({ ...prepared.request, expectedBinding: current.binding }, { invocation, inputs: prepared.inputs, ...(signal === undefined ? {} : { signal }) });
+        return { revision: reservation.revision, invocation, admission: "accepted" as const };
       } catch (error) {
         const observed = await existing().catch(() => undefined);
         if (error instanceof InvocationIdentityConflict || (error instanceof InvocationRejected && observed === undefined)) {
-          const revision = await service.reconcile(options.node, address, "rejected");
-          return { revision, address, admission: "rejected" as const, issue: error.message };
+          const revision = await service.reconcile(options.node, invocation, "rejected");
+          return { revision, invocation, admission: "rejected" as const, issue: error.message };
         }
         return { ...status(reservation.revision, observed), issue: errorMessage(error) };
       }
     } finally {
-      this.#admitting.delete(admitKey);
+      this.#admitting.delete(invocation);
     }
   }
 
-  async #observeRun(address: InvocationAddress, media: CanvasMedia) {
+  async #observeRun(invocation: string, media: CanvasMedia) {
     let execution: ExecutionClient;
     try {
-      execution = await client(this.#context, address.environment);
+      execution = client(this.#context);
     } catch (error) {
-      return { address, phase: "unavailable" as const, reachable: false, terminal: false, issue: errorMessage(error), files: [] };
+      return { invocation, phase: "unavailable" as const, reachable: false, terminal: false, issue: errorMessage(error), files: [] };
     }
     try {
-      const observation = await execution.get(address);
+      const observation = await execution.get(invocation);
       if (observation === undefined) {
-        if (this.#admitting.has(addressKey(address))) {
-          return { address, phase: "unconfirmed" as const, reachable: true, terminal: false, issue: undefined, files: [] };
+        if (this.#admitting.has(invocation)) {
+          return { invocation, phase: "unconfirmed" as const, reachable: true, terminal: false, issue: undefined, files: [] };
         }
         return {
-          address,
+          invocation,
           phase: "unavailable" as const,
           reachable: true,
           terminal: true,
-          issue: `Invocation ${address.invocation} was not found in the Execution Environment.`,
+          issue: `Invocation ${invocation} was not found in the local Execution store.`,
           files: [],
         };
       }
       if (observation.phase === "complete") {
         if (observation.handoff === "released") {
           return {
-            address,
+            invocation,
             phase: "unavailable" as const,
             reachable: true,
             terminal: true,
@@ -1242,7 +1230,7 @@ export class CanvasOperations {
         }
         if (observation.handoff === "expired") {
           return {
-            address,
+            invocation,
             phase: "unavailable" as const,
             reachable: true,
             terminal: true,
@@ -1251,11 +1239,11 @@ export class CanvasOperations {
             files: [],
           };
         }
-        const publication = await execution.publication(address);
+        const publication = await execution.publication(invocation);
         if (!publication) {
-          const refreshed = await execution.get(address).catch(() => undefined);
+          const refreshed = await execution.get(invocation).catch(() => undefined);
           return {
-            address,
+            invocation,
             phase: "unavailable" as const,
             reachable: true,
             terminal: true,
@@ -1268,7 +1256,7 @@ export class CanvasOperations {
         }
         const files = resourcesFor(publication, media, this.#models.get(publication.capability)?.publicationOutput);
         return {
-          address,
+          invocation,
           phase: files.length ? "complete" as const : "empty" as const,
           reachable: true,
           terminal: files.length === 0,
@@ -1280,7 +1268,7 @@ export class CanvasOperations {
       }
       if (observation.phase === "failed" || observation.phase === "cancelled") {
         return {
-          address,
+          invocation,
           phase: observation.phase,
           reachable: true,
           terminal: true,
@@ -1290,7 +1278,7 @@ export class CanvasOperations {
         };
       }
       return {
-        address,
+        invocation,
         phase: observation.phase,
         reachable: true,
         terminal: false,
@@ -1299,28 +1287,28 @@ export class CanvasOperations {
         files: [],
       };
     } catch (error) {
-      return { address, phase: "unavailable" as const, reachable: false, terminal: false, issue: errorMessage(error), files: [] };
+      return { invocation, phase: "unavailable" as const, reachable: false, terminal: false, issue: errorMessage(error), files: [] };
     }
   }
 
-  async executionClient(environment: string): Promise<ExecutionClient> {
-    return await client(this.#context, environment);
+  executionClient(): ExecutionClient {
+    return client(this.#context);
   }
 
-  isEnded(address: InvocationAddress): boolean {
-    return this.#ended.has(addressKey(address));
+  isEnded(invocation: string): boolean {
+    return this.#ended.has(invocation);
   }
 
-  /** Wait for any in-flight materialization + Execution release for `(nodeId, address)` to finish. */
-  async waitReconciling(nodeId: string, address: InvocationAddress): Promise<void> {
-    const active = this.#reconciling.get(`${nodeId}\0${addressKey(address)}`);
+  /** Wait for any in-flight materialization + Execution release for `(nodeId, invocation)` to finish. */
+  async waitReconciling(nodeId: string, invocation: string): Promise<void> {
+    const active = this.#reconciling.get(`${nodeId}\0${invocation}`);
     if (active !== undefined) await active.catch(() => undefined);
   }
 
-  async #releaseBestEffort(address: InvocationAddress, execution?: ExecutionClient): Promise<void> {
+  async #releaseBestEffort(invocation: string, execution?: ExecutionClient): Promise<void> {
     try {
-      const target = execution ?? await client(this.#context, address.environment);
-      await target.release(address);
+      const target = execution ?? client(this.#context);
+      await target.release(invocation);
     } catch {
       // Best-effort Delivery Spool cleanup; fallback retention handles transient disconnects.
     }
@@ -1335,14 +1323,14 @@ export class CanvasOperations {
   async reconcileNode(
     service: CanvasService,
     nodeId: string,
-    address: InvocationAddress,
+    invocation: string,
     signal?: AbortSignal,
   ): Promise<"settled" | "retry"> {
     signal?.throwIfAborted();
-    const key = `${nodeId}\0${addressKey(address)}`;
+    const key = `${nodeId}\0${invocation}`;
     const existing = this.#reconciling.get(key);
     if (existing !== undefined) return await existing;
-    const task = this.#materializeNodeRun(service, nodeId, address, signal).finally(() => {
+    const task = this.#materializeNodeRun(service, nodeId, invocation, signal).finally(() => {
       if (this.#reconciling.get(key) === task) this.#reconciling.delete(key);
     });
     this.#reconciling.set(key, task);
@@ -1352,36 +1340,36 @@ export class CanvasOperations {
   async #settleFailure(
     service: CanvasService,
     nodeId: string,
-    address: InvocationAddress,
+    invocation: string,
     failure: CanvasFailureRecord,
     execution?: ExecutionClient,
   ): Promise<"settled"> {
-    await this.#releaseBestEffort(address, execution);
-    await service.reconcile(nodeId, address, { failure });
-    this.#ended.add(addressKey(address));
+    await this.#releaseBestEffort(invocation, execution);
+    await service.reconcile(nodeId, invocation, { failure });
+    this.#ended.add(invocation);
     return "settled";
   }
 
   async #materializeNodeRun(
     service: CanvasService,
     nodeId: string,
-    address: InvocationAddress,
+    invocation: string,
     signal?: AbortSignal,
   ): Promise<"settled" | "retry"> {
     signal?.throwIfAborted();
     const { document } = service.snapshot();
     const node = document.nodes.find(item => item.id === nodeId);
-    if (!node || !("recipe" in node) || !isPending(get(document.results, nodeId), address)) {
+    if (!node || !("recipe" in node) || !isPending(get(document.results, nodeId), invocation)) {
       return "settled";
     }
-    if (this.#ended.has(addressKey(address))) return "settled";
+    if (this.#ended.has(invocation)) return "settled";
     await this.#ready([node.recipe.model]);
-    const state = await this.#observeRun(address, node.media);
+    const state = await this.#observeRun(invocation, node.media);
     if (state.terminal) {
       const phase = state.phase === "failed" || state.phase === "cancelled" || state.phase === "empty" || state.phase === "unavailable"
         ? state.phase
         : "failed";
-      return await this.#settleFailure(service, node.id, address, {
+      return await this.#settleFailure(service, node.id, invocation, {
         phase,
         message: state.issue ?? `Generation ended in ${phase} state.`,
         at: new Date().toISOString(),
@@ -1398,7 +1386,7 @@ export class CanvasOperations {
 
     let execution: ExecutionClient;
     try {
-      execution = await client(this.#context, address.environment);
+      execution = client(this.#context);
     } catch {
       return "retry";
     }
@@ -1408,7 +1396,7 @@ export class CanvasOperations {
       catalog.entries.filter(entry => entry.state === "available").map(entry => entry.reference.path),
     );
 
-    const shortInv = safePathSegment(address.invocation).slice(0, 8);
+    const shortInv = safePathSegment(invocation).slice(0, 8);
     const labelStem = safeLabelSegment(baseLabel);
     const usedNames = new Set<string>();
     const outputs: CanvasOutputRecord[] = [];
@@ -1427,7 +1415,7 @@ export class CanvasOperations {
         const targetPath = `assets/canvas/${fileName}`;
 
         if (!availablePaths.has(targetPath)) {
-          const source = await execution.openResource(address, file.output, file.name);
+          const source = await execution.openResource(invocation, file.output, file.name);
           try {
             await media.adoptStream({
               bytes: source.bytes,
@@ -1464,7 +1452,7 @@ export class CanvasOperations {
         || rawCode === "empty-media"
         || /already been released|expired from the Delivery Spool/u.test(message);
       if (isPermanent) {
-        return await this.#settleFailure(service, node.id, address, {
+        return await this.#settleFailure(service, node.id, invocation, {
           phase: "materialize-failed",
           message,
           at: new Date().toISOString(),
@@ -1475,15 +1463,15 @@ export class CanvasOperations {
 
     if (signal?.aborted) return "retry";
     if (outputs.length === 0) {
-      return await this.#settleFailure(service, node.id, address, {
+      return await this.#settleFailure(service, node.id, invocation, {
         phase: "empty",
         message: `The run published no supported ${node.media} files.`,
         at: new Date().toISOString(),
       }, execution);
     }
-    await service.reconcile(node.id, address, outputs);
-    await this.#releaseBestEffort(address, execution);
-    this.#ended.add(addressKey(address));
+    await service.reconcile(node.id, invocation, outputs);
+    await this.#releaseBestEffort(invocation, execution);
+    this.#ended.add(invocation);
     return "settled";
   }
 
@@ -1495,20 +1483,20 @@ export class CanvasOperations {
       if (!("recipe" in node)) return [];
       const pending = get(document.results, node.id)?.pending ?? [];
       return pending
-        .filter(address => !this.#ended.has(addressKey(address)))
-        .map(address => ({ node, address }));
+        .filter(invocation => !this.#ended.has(invocation))
+        .map(invocation => ({ node, invocation }));
     });
     if (pendingRuns.length === 0) return;
-    await Promise.all(pendingRuns.map(async ({ node, address }) => {
-      await this.reconcileNode(service, node.id, address, signal);
+    await Promise.all(pendingRuns.map(async ({ node, invocation }) => {
+      await this.reconcileNode(service, node.id, invocation, signal);
     }));
   }
 
-  /** Whether `canvas.json` has already settled this run out of `pending[]`, or the Environment cannot report it now. */
-  async settlement(document: CanvasDocument, nodeId: string, address: InvocationAddress): Promise<"settled" | "waiting" | "unavailable"> {
+  /** Whether `canvas.json` has already settled this run out of `pending[]`, or Execution cannot report it now. */
+  async settlement(document: CanvasDocument, nodeId: string, invocation: string): Promise<"settled" | "waiting" | "unavailable"> {
     const node = document.nodes.find(item => item.id === nodeId);
-    if (!node || !("recipe" in node) || !isPending(get(document.results, nodeId), address)) return "settled";
-    const observed = await this.#observeRun(address, node.media);
+    if (!node || !("recipe" in node) || !isPending(get(document.results, nodeId), invocation)) return "settled";
+    const observed = await this.#observeRun(invocation, node.media);
     return !observed.reachable ? "unavailable" : "waiting";
   }
 
@@ -1519,7 +1507,7 @@ export class CanvasOperations {
     const current = result?.current;
     const [catalog, observed] = await Promise.all([
       this.#context.assets.observe(),
-      Promise.all((result?.pending ?? []).map(address => this.#observeRun(address, node.media))),
+      Promise.all((result?.pending ?? []).map(invocation => this.#observeRun(invocation, node.media))),
     ]);
     const byPath = new Map(catalog.entries.map(entry => [entry.reference.path, entry]));
     const rawFiles = (result?.outputs ?? []).map((output, index) => {
@@ -1554,13 +1542,11 @@ export class CanvasOperations {
     return { files, runs };
   }
 
-  async cancel(document: CanvasDocument, node: string, address: InvocationAddress) {
-    if (!isPending(get(document.results, node), address)) throw new CanvasError("missing-pending", "Invocation is not pending on this recipe.");
-    return await (await client(this.#context, address.environment)).cancel(address);
+  async cancel(document: CanvasDocument, node: string, invocation: string) {
+    if (!isPending(get(document.results, node), invocation)) throw new CanvasError("missing-pending", "Invocation is not pending on this recipe.");
+    return await client(this.#context).cancel(invocation);
   }
 }
-
-const addressKey = (address: InvocationAddress) => `${address.environment}\u0000${address.invocation}`;
 
 function safeLabelSegment(value: string): string {
   const cleaned = value
@@ -1601,13 +1587,11 @@ function resourcesFor(publication: Publication, media: CanvasMedia, designated?:
 }
 
 function readPrepare(value: unknown, invoke = false) {
-  const fields = record(value, "Canvas action", ["node", "environment", "endpoint", ...(invoke ? ["expectedRevision", "expectedQuote", "invocation"] : [])]);
+  const fields = record(value, "Canvas action", ["node", ...(invoke ? ["expectedRevision", "expectedQuote", "invocation"] : [])]);
   return {
     node: identity(fields.node, "Node ID"),
-    ...(fields.environment === undefined ? {} : { environment: identity(fields.environment, "Environment ID") }),
     ...(fields.expectedRevision === undefined ? {} : { expectedRevision: text(fields.expectedRevision, "Expected revision") }),
     ...(fields.expectedQuote === undefined ? {} : { expectedQuote: text(fields.expectedQuote, "Expected quote") }),
-    ...(fields.endpoint === undefined ? {} : { endpoint: text(fields.endpoint, "Endpoint") }),
     ...(fields.invocation === undefined ? {} : { invocation: text(fields.invocation, "Invocation ID") }),
   };
 }

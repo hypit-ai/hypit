@@ -228,7 +228,7 @@ export type NodeApplicationProjectMediaRuntime = {
 export type NodeApplicationProjectProviderOptions =
   Pick<
     OpenNodeProjectHostOptions,
-    "componentModuleBridge" | "watchComponents" | "watchAssets"
+    "componentModuleBridge" | "watchComponents" | "watchAssets" | "documentProbes"
   >
   & {
     /** Shared host audiovisual runtime providing media probing, preview views, and proxy generation/caching. */
@@ -242,7 +242,7 @@ export function createNodeApplicationProjectProvider(
 ): ApplicationProjectProvider {
   return {
     identify: identifyNodeApplicationProject,
-    open: async (value, executionClients, discoverExecutionClients) => {
+    open: async (value, execution) => {
       const selected = input(value);
       const { mediaRuntime, projectIdForRoot, ...shared } = options;
       const projectId = projectIdForRoot?.(selected.root);
@@ -260,8 +260,7 @@ export function createNodeApplicationProjectProvider(
         }),
         ...(proxyDirectory === undefined ? {} : { mediaProxyDirectory: proxyDirectory }),
         ...(viewDirectory === undefined ? {} : { mediaViewDirectory: viewDirectory }),
-        executionClients,
-        ...(discoverExecutionClients === undefined ? {} : { discoverExecutionClients }),
+        ...(execution === undefined ? {} : { execution }),
       });
     },
     createBlank: createBlankNodeApplicationProject,

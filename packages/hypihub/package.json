@@ -1,8 +1,8 @@
 {
-  "name": "@hypit/provider-hypihub",
+  "name": "@hypit/hypihub",
   "version": "1.0.0",
   "private": true,
-  "description": "HypiHub authorization and AIGC Endpoint adapters",
+  "description": "HypiHub cloud API, credentials, catalogue, content grants, and AIGC protocol adapters",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "exports": {

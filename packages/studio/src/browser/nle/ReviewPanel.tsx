@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ProjectCommentsState } from "../shared/comments.js";
-import { useSurfaceBridge } from "../surface-bridge.js";
+import { isSurfacePromptDelivered, useSurfaceBridge } from "../surface-bridge.js";
 import { IconButton } from "./common.js";
 import { useNleT } from "./i18n.js";
 import {
@@ -139,6 +139,7 @@ export function ReviewPanel({
   projectId,
   projectName,
   document,
+  revision,
   composition,
   indexedComments,
   visibleComments,
@@ -174,6 +175,7 @@ export function ReviewPanel({
   readonly projectId: string;
   readonly projectName: string;
   readonly document: string;
+  readonly revision?: string | undefined;
   readonly composition: string;
   readonly indexedComments: readonly IndexedReviewComment[];
   readonly visibleComments: readonly IndexedReviewComment[];
@@ -302,25 +304,25 @@ export function ReviewPanel({
   const handleSendPromptToAgent = () => {
     if (openComments.length === 0) return;
     const text = buildOpenPromptText();
-    const sent = bridge.sendPrompt({
-      kind: "feedback",
+    const comments = openComments.map(entry => entry.comment);
+    void bridge.sendPrompt({
+      source: "comment",
       text,
-      projectId,
-      route: `/projects/${encodeURIComponent(projectId)}/comments`,
-      anchors: {
-        scope: composition,
-        ...(fps > 0 ? { at: Math.round((currentFrame / fps) * 1000) / 1000 } : {}),
-        ids: openComments.map(entry => entry.comment.id),
+      commentContext: {
+        projectId,
+        ...(revision === undefined ? {} : { revision }),
+        comments,
       },
+    }).then((outcome) => {
+      if (isSurfacePromptDelivered(outcome)) {
+        setCopied(false);
+        setSentToShell(true);
+        if (copyTimerRef.current !== undefined) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => setSentToShell(false), 1600);
+        return;
+      }
+      writeClipboard(text);
     });
-    if (sent) {
-      setCopied(false);
-      setSentToShell(true);
-      if (copyTimerRef.current !== undefined) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => setSentToShell(false), 1600);
-      return;
-    }
-    writeClipboard(text);
   };
 
   const handleCopyList = () => {

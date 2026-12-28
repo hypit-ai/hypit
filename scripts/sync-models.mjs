@@ -100,11 +100,21 @@ if (actualRevision !== pointer.revision) {
   throw new Error(`Snapshot SHA-256 mismatch for ${snapshotUrl}: expected ${pointer.revision}, got ${actualRevision}.`);
 }
 
-const validated = validateModelsSnapshot(JSON.parse(snapshotBytes.toString("utf8")));
+const parsed = JSON.parse(snapshotBytes.toString("utf8"));
+const validated = validateModelsSnapshot(parsed);
+const bundledUpdatedAt = validated.updatedAt ?? pointer.publishedAt;
+const bundledBytes = validated.updatedAt !== undefined
+  ? snapshotBytes
+  : Buffer.from(JSON.stringify({
+      format: parsed.format,
+      updatedAt: bundledUpdatedAt,
+      defaults: parsed.defaults,
+      models: parsed.models,
+    }), "utf8");
+validateModelsSnapshot(JSON.parse(bundledBytes.toString("utf8")));
 
-await atomicWrite(join(out, "snapshot.json"), snapshotBytes);
-await atomicWrite(join(out, "latest.json"), JSON.stringify(pointer, null, 2) + "\n");
+await atomicWrite(join(out, "snapshot.json"), bundledBytes);
 
 console.log(
-  `Synced models/v1 ${pointer.revision} (${validated.models.length} models, ${Object.keys(validated.defaults).length} defaults, ${snapshotBytes.byteLength} bytes) -> ${out}`,
+  `Synced models/v1 ${pointer.revision} (${validated.models.length} models, ${Object.keys(validated.defaults).length} defaults, updatedAt=${bundledUpdatedAt}, ${bundledBytes.byteLength} bytes) -> ${join(out, "snapshot.json")}`,
 );

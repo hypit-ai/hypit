@@ -1,9 +1,9 @@
 import type { ExecutionFinding } from "@hypit/execution";
-import type { ProviderEndpoint } from "@hypit/execution/provider";
+import type { CapabilityHandler } from "@hypit/execution/backend";
 import type { HypiHubClient } from "./client.js";
 
 export async function diagnoseHypiHub(
-  client: HypiHubClient, endpoints: readonly ProviderEndpoint[], capabilities: readonly string[], signal: AbortSignal,
+  client: HypiHubClient, handlers: readonly CapabilityHandler[], capabilities: readonly string[], signal: AbortSignal,
 ): Promise<readonly ExecutionFinding[]> {
   let access;
   try { access = await client.inspectAccess(); }
@@ -25,13 +25,13 @@ export async function diagnoseHypiHub(
   }
   const findings: ExecutionFinding[] = [{ severity: "info", code: "credential-accepted", message: "Hypit account is connected." }];
   const selected = new Set(capabilities);
-  for (const endpoint of endpoints) {
-    if (!selected.has(endpoint.capability.id) || endpoint.support === undefined) continue;
-    const support = await endpoint.support(signal);
+  for (const handler of handlers) {
+    if (!selected.has(handler.capability.id) || handler.support === undefined) continue;
+    const support = await handler.support(signal);
     if (support.status === "unavailable") {
-      findings.push({ severity: "warning", code: "model-unavailable", message: `${endpoint.capability.id}: ${support.reason}` });
+      findings.push({ severity: "warning", code: "model-unavailable", message: `${handler.capability.id}: ${support.reason}` });
     } else if (support.status === "unknown") {
-      findings.push({ severity: "error", code: "catalogue-unreadable", message: `${endpoint.capability.id}: ${support.reason}` });
+      findings.push({ severity: "error", code: "catalogue-unreadable", message: `${handler.capability.id}: ${support.reason}` });
     }
   }
   return findings;

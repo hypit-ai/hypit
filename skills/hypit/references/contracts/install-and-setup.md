@@ -89,8 +89,7 @@ hypit host status --json   # Verifies Node/FFmpeg/Chromium/storage, Host status,
 ```
 
 Connect HypiHub **only when the task needs hosted AIGC, transcription, or matting** (see
-[AIGC & Canvas](aigc-and-canvas.md) for interactive / `--manual` OAuth flow and bringing your own
-third-party API).
+[AIGC & Canvas](aigc-and-canvas.md) for the interactive / `--manual` OAuth flow).
 
 ---
 

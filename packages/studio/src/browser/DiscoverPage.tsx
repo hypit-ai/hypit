@@ -28,11 +28,12 @@ import {
   STUDIO_THEME_TRANSITION_MS,
   type ResolvedStudioTheme,
 } from "./shared/theme.js";
-import { useSurfaceBridge } from "./surface-bridge.js";
+import { isSurfacePromptDelivered, useSurfaceBridge } from "./surface-bridge.js";
 import { Topbar } from "./Topbar.js";
 
 export type DiscoverPageProps = {
   readonly app: ApplicationProjection;
+  readonly themeSetting?: ApplicationTheme;
   readonly resolvedTheme: ResolvedStudioTheme;
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => void | Promise<void>;
@@ -235,19 +236,16 @@ export function DiscoverPage(props: DiscoverPageProps) {
         case "hypit:action": {
           switch (message.action) {
             case "copyPrompt": {
-              const sentToShell = bridge.sendPrompt({
-                kind: "prompt",
-                text: message.text,
-                route: "/new-tab",
+              void bridge.sendPrompt({ source: "prompt", text: message.text }).then((outcome) => {
+                if (!isSurfacePromptDelivered(outcome) && !message.copied) {
+                  // Fall back to host clipboard + Notice when standalone or rejected by the shell and the embed did not copy locally.
+                  void copyTextToClipboard(message.text)
+                    .then((ok) => {
+                      if (ok) showNotice(t("discover.copiedPrompt"), "success");
+                      else showNotice("Clipboard access was denied.", "error");
+                    });
+                }
               });
-              if (!sentToShell && !message.copied) {
-                // Only fall back to host clipboard + Notice when standalone and the embed did not copy & present its own handoff dock.
-                void copyTextToClipboard(message.text)
-                  .then((ok) => {
-                    if (ok) showNotice(t("discover.copiedPrompt"), "success");
-                    else showNotice("Clipboard access was denied.", "error");
-                  });
-              }
               break;
             }
             case "openExternal": {
@@ -304,7 +302,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
     <div className={`home-shell${isEmbedOverlay ? " is-embed-overlay" : ""}`}>
       <Topbar
         surface={isFallback ? "projects" : "home"}
-        themeSetting={props.app.settings.theme}
+        themeSetting={props.themeSetting ?? props.app.settings.theme}
         capabilities={props.app.capabilities}
         account={props.app.account}
         onNavigate={props.onNavigate}
@@ -327,6 +325,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
       {isFallback ? (
         <ProjectsPage
           app={props.app}
+          themeSetting={props.themeSetting ?? props.app.settings.theme}
           onNavigate={props.onNavigate}
           onRefresh={props.onRefresh}
           onSetTheme={props.onSetTheme}

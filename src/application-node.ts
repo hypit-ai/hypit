@@ -8,13 +8,13 @@ import {
   parsePackPackageName,
   type ApplicationAccountController,
   type ApplicationCapabilitiesInput,
-  type ApplicationExecutionDirectory,
+  type ApplicationExecutionService,
   type ApplicationHost,
   type ApplicationJobTracker,
   type ApplicationProductProvider,
   type ApplicationStateStore,
 } from "@hypit/application";
-import type { HypiHubCredentialSource } from "@hypit/provider-hypihub";
+import type { HypiHubCredentialSource } from "@hypit/hypihub";
 import {
   createNodeApplicationProjectProvider,
   openNodeApplicationPacks,
@@ -35,7 +35,14 @@ import { createCanvasStudioProductProvider } from "@hypit/canvas/session";
 import { canvasStudioNodeProductAdapter } from "@hypit/canvas/session/node";
 import { collectNleProjectPackageSymbols, createNleProject, readNleProject, serializeNleProject } from "@hypit/nle";
 import { projectRenderCacheScope } from "@hypit/nle/delivery";
-import { projectCanvasFile, projectTimelineFile, type ProjectHost } from "@hypit/project";
+import {
+  projectCanvasFile,
+  projectCommentsFile,
+  projectTimelineFile,
+  type ProjectDocumentProbe,
+  type ProjectHost,
+  type ProjectHostContext,
+} from "@hypit/project";
 import {
   createNleStudioProductProvider,
 } from "@hypit/nle/session";
@@ -55,7 +62,6 @@ import { type LocalPictureVideoTools } from "@hypit/render-local/video";
 
 import { createNodePackContentGrantResolver } from "./content-grant-node.js";
 import { nodeHypitCacheRoot, nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
-import { loadNodeModelCatalog } from "./execution-node.js";
 import { hypitRelease } from "./release.js";
 import { assertProjectMediaUnused, rewriteProjectAssetPaths } from "./project-media.js";
 import { createProjectCoverCoordinator } from "./project-cover.js";
@@ -80,7 +86,7 @@ export type OpenNodeHypitApplicationOptions = {
   readonly packs?: NodeApplicationPacksService;
   readonly shelf?: NleShelfCatalog;
   readonly jobs?: ApplicationJobTracker;
-  readonly execution?: ApplicationExecutionDirectory;
+  readonly execution?: ApplicationExecutionService;
   readonly closeExecution?: boolean;
   /** Local audiovisual tools supplied to the default NLE Studio executors. */
   readonly localPictureVideo?: LocalPictureVideoTools;
@@ -110,6 +116,35 @@ export type OpenNodeHypitApplicationServerOptions = OpenNodeHypitApplicationOpti
   readonly trustedProxy?: boolean;
   readonly frameAncestors?: string;
 };
+
+function createStatelessDocumentProbe(owner: string, path: string): ProjectDocumentProbe<ProjectHostContext> {
+  return {
+    owner,
+    path,
+    async observeState(context, documentPath) {
+      const fullPath = join(context.boundary.root, documentPath);
+      const info = await stat(fullPath).catch(() => undefined);
+      if (info === undefined || !info.isFile()) return { exists: false };
+      let revision: string | undefined;
+      try {
+        revision = context.files.resolve(documentPath).version;
+      } catch {
+        // Ignore resolution errors for symlinks outside the Project Boundary.
+      }
+      return {
+        exists: true,
+        ...(revision === undefined ? {} : { revision }),
+        savedAt: info.mtime.toISOString(),
+      };
+    },
+  };
+}
+
+const canonicalProjectDocumentProbes: readonly ProjectDocumentProbe<ProjectHostContext>[] = [
+  createStatelessDocumentProbe("nle.project", projectTimelineFile),
+  createStatelessDocumentProbe("canvas.document", projectCanvasFile),
+  createStatelessDocumentProbe("hypit.feedback", projectCommentsFile),
+];
 
 function slugifyId(name: string, fallback: string): string {
   const stem = name
@@ -284,15 +319,6 @@ export function openNodeHypitApplication(
   const host = openApplicationHost({
     state,
     covers,
-    async agentModelCatalog() {
-      const { descriptors, official } = await loadNodeModelCatalog(dataRoot);
-      return {
-        models: descriptors
-          .filter(model => model.status === "active")
-          .map(({ id, title, protocol }) => ({ id, title, protocol })),
-        officialDefaults: official.defaults,
-      };
-    },
     packs,
     closePacks: ownsPacks,
     runtime: renderRuntime,
@@ -304,6 +330,7 @@ export function openNodeHypitApplication(
     projects: createNodeApplicationProjectProvider({
       mediaRuntime: trackedMediaRuntime,
       projectIdForRoot: root => state.projectByRoot(root)?.id,
+      documentProbes: canonicalProjectDocumentProbes,
     }),
     products: [createNleStudioProductProvider({
       deliveryExecutor: renderRuntime.video,
@@ -382,23 +409,26 @@ export function openNodeHypitApplication(
       closeShelf: ownsShelf,
       ...(options.localPictureVideo === undefined ? {} : { mediaTools: options.localPictureVideo }),
     }), createCanvasStudioProductProvider({
-      trackSettlement: async ({ projectRoot, document, node, address }) => {
+      subscribeCatalogChanged: listener => host.subscribe(event => {
+        if (event.kind === "execution.changed") listener();
+      }),
+      trackSettlement: async ({ projectRoot, document, node, invocation }) => {
         let activeCanvas: NodeCanvas | undefined;
         await host.runProjectBackgroundTask(
           projectRoot,
           {
-            id: `canvas-settle:${address.invocation}`,
+            id: `canvas-settle:${invocation}`,
             kind: "invocation",
             title: `Canvas materialization (${node})`,
             cancel: async () => {
-              await activeCanvas?.cancel({ node, address }).catch(() => undefined);
+              await activeCanvas?.cancel({ node, invocation }).catch(() => undefined);
             },
           },
           async (project, signal) => {
             const canvas = await openNodeCanvas(project, document);
             activeCanvas = canvas;
             try {
-              await canvas.settled(node, address, signal);
+              await canvas.settled(node, invocation, signal);
             } finally {
               activeCanvas = undefined;
               canvas.close();

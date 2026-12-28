@@ -16,10 +16,10 @@
       "types": "./dist/model.d.ts",
       "import": "./dist/model.js"
     },
-    "./provider": {
-      "hypit-source": "./src/provider.ts",
-      "types": "./dist/provider.d.ts",
-      "import": "./dist/provider.js"
+    "./backend": {
+      "hypit-source": "./src/backend.ts",
+      "types": "./dist/backend.d.ts",
+      "import": "./dist/backend.js"
     },
     "./node": {
       "hypit-source": "./src/node/index.ts",

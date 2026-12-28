@@ -2,14 +2,12 @@ import type { CapabilityDescriptor, CapabilityProtocolId } from "@hypit/executio
 import type {
   LocalePreference,
   ProjectBoundary,
-  ProjectExecutionClient,
-  ProjectExecutionDiscovery,
+  ProjectExecutionClientLease,
   ProjectHost,
 } from "@hypit/project";
 import type {
   HostAccountMode,
   HostHealthCapabilities,
-  SurfaceFocusTarget,
 } from "./bridge/index.js";
 
 export const applicationProtocolVersion = 1;
@@ -129,7 +127,7 @@ export type ApplicationSettings = {
   readonly prerender: boolean;
   readonly previewQuality: ApplicationPreviewQuality;
   readonly previewTransport: ApplicationPreviewTransport;
-  /** Maximum concurrent in-flight AIGC generations on the local Execution Environment. */
+  /** Maximum concurrent in-flight AIGC generations on the embedded Hypit Execution runtime. */
   readonly executionConcurrency: number;
   /** Pinned Pack IDs shown at the top of the local Pack shelf. */
   readonly pinnedPacks?: readonly string[];
@@ -183,6 +181,46 @@ export type SurfaceDescriptor = {
   readonly presentation: SurfacePresentation;
 };
 
+export type SurfaceFocusTarget = {
+  readonly scope?: string;
+  readonly at?: number;
+  readonly ids?: readonly string[];
+  readonly details?: Readonly<Record<string, unknown>>;
+};
+
+export function parseSurfaceFocusTarget(value: unknown): SurfaceFocusTarget | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const result: {
+    scope?: string;
+    at?: number;
+    ids?: readonly string[];
+    details?: Readonly<Record<string, unknown>>;
+  } = {};
+  if (record.scope !== undefined) {
+    if (typeof record.scope !== "string" || record.scope.trim().length === 0 || record.scope.length > 256) return undefined;
+    result.scope = record.scope.trim();
+  }
+  if (record.at !== undefined) {
+    if (typeof record.at !== "number" || !Number.isFinite(record.at) || record.at < 0) return undefined;
+    result.at = record.at;
+  }
+  if (record.ids !== undefined) {
+    if (!Array.isArray(record.ids) || record.ids.length > 512) return undefined;
+    const ids: string[] = [];
+    for (const item of record.ids) {
+      if (typeof item !== "string" || item.trim().length === 0 || item.length > 256) return undefined;
+      ids.push(item.trim());
+    }
+    result.ids = ids;
+  }
+  if (record.details !== undefined) {
+    if (record.details === null || typeof record.details !== "object" || Array.isArray(record.details)) return undefined;
+    result.details = record.details as Readonly<Record<string, unknown>>;
+  }
+  return result;
+}
+
 export type SurfaceStateReport = {
   readonly surfaceId: string;
   readonly route: string;
@@ -207,14 +245,12 @@ export type OpenNavigationInput = {
   readonly projectId?: ApplicationProjectId;
   readonly mode?: ApplicationWorkspaceMode;
   readonly route?: string;
-  readonly focus?: SurfaceFocusTarget;
 };
 
 export type OpenNavigationResult = {
   readonly route: string;
   readonly projectId?: ApplicationProjectId;
   readonly mode?: ApplicationWorkspaceMode;
-  readonly focus?: SurfaceFocusTarget;
 };
 
 export type ApplicationEvent = (
@@ -241,7 +277,6 @@ export type ApplicationEvent = (
       readonly route: string;
       readonly projectId?: ApplicationProjectId;
       readonly mode?: ApplicationWorkspaceMode;
-      readonly focus?: SurfaceFocusTarget;
     }
 ) & { readonly invalidated: readonly ["application"] };
 export type ApplicationEventListener = (event: ApplicationEvent) => void;
@@ -254,7 +289,7 @@ export type IdentifiedApplicationProject = {
 
 export type ApplicationProjectProvider = {
   identify(input: unknown): Promise<IdentifiedApplicationProject>;
-  open(input: unknown, executionClients: readonly ProjectExecutionClient[], discoverExecutionClients?: ProjectExecutionDiscovery): Promise<ProjectHost>;
+  open(input: unknown, execution?: ProjectExecutionClientLease): Promise<ProjectHost>;
   createBlank?(input: { readonly root: string; readonly name: string }): Promise<IdentifiedApplicationProject>;
   initializeDirectory?(input: { readonly root: string; readonly name?: string }): Promise<IdentifiedApplicationProject>;
   trash?(input: { readonly root: string }): Promise<void>;
@@ -318,6 +353,11 @@ export type ApplicationProductSessionLease<Session extends ApplicationProductSes
   close(): Promise<void>;
 };
 
+export type ApplicationExecutionProjection = {
+  readonly available: boolean;
+  readonly catalogRevision?: string;
+};
+
 export type ApplicationProjection = {
   readonly capabilities: ApplicationCapabilities;
   readonly settings: Omit<ApplicationSettings, "defaultModels">;
@@ -338,11 +378,5 @@ export type ApplicationProjection = {
     readonly route?: string;
     readonly surface?: SurfaceDescriptor;
   }[];
-  readonly execution: readonly {
-    readonly id: string;
-    readonly kind: string;
-    readonly title: string;
-    readonly online?: boolean;
-    readonly authStatus?: "connected" | "disconnected" | "needs-refresh" | "reconnect" | "unavailable";
-  }[];
+  readonly execution: ApplicationExecutionProjection;
 };

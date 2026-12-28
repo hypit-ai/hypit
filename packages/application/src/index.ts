@@ -1,12 +1,10 @@
 export {
-  ApplicationExecutionDirectory,
-  bindApplicationExecutionEnvironment,
-  openApplicationExecutionDirectory,
-  type ApplicationExecutionAuthStatus,
-  type ApplicationExecutionEnvironment,
-  type ApplicationExecutionEnvironmentProjection,
-  type ApplicationExecutionFinding,
+  ApplicationExecutionService,
+  bindApplicationExecutionRuntime,
+  openApplicationExecutionService,
+  type ApplicationExecutionBackend,
   type ApplicationExecutionObserver,
+  type ApplicationExecutionProjection,
 } from "./execution.js";
 export {
   ApplicationHost,
@@ -26,7 +24,7 @@ export {
   MIN_EXECUTION_CONCURRENCY,
   isValidExecutionConcurrency,
 } from "./settings.js";
-export { applicationProtocolVersion, defaultWorkspaceMode } from "./types.js";
+export { applicationProtocolVersion, defaultWorkspaceMode, parseSurfaceFocusTarget } from "./types.js";
 export {
   assertPackComponentSlug,
   assertPackId,
@@ -132,8 +130,8 @@ export type {
   RegisteredApplicationProject,
   SurfaceContextObservation,
   SurfaceDescriptor,
+  SurfaceFocusTarget,
   SurfaceKind,
   SurfacePresentation,
   SurfaceStateReport,
 } from "./types.js";
-export type { SurfaceFocusTarget } from "./bridge/index.js";

@@ -10,7 +10,6 @@ export {
   canvasFieldAcceptsMore,
   canvasLiteralInputs,
   canvasMediaSuppliesField,
-  canvasModelThrough,
   canvasNodeOutputs,
   canvasNodeSuppliesField,
   canvasWires,
@@ -19,7 +18,6 @@ export {
   type CanvasConnectionLink,
   type CanvasWire,
   type CanvasWiringCatalog,
-  type CanvasWiringEnvironment,
   type CanvasWiringMediaEntry,
   type CanvasWiringModel,
 } from "./wiring.js";

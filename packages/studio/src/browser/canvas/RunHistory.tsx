@@ -5,7 +5,6 @@ import {
   Image, LoaderCircle, RotateCw, Square, X,
 } from "lucide-react";
 import type { CanvasDocument, CanvasNode } from "@hypit/canvas";
-import type { InvocationAddress } from "@hypit/execution";
 import { mediaFileExtension } from "@hypit/media";
 import { useCanvasT } from "./i18n.js";
 import {
@@ -22,9 +21,6 @@ export type RunEntries = History["runs"];
 export type MediaCandidate = History["files"][number];
 export const emptyHistory = { runs: [], files: [] } satisfies Pick<History, "runs" | "files">;
 export const activePhases = new Set(["received", "queued", "submitting", "running", "collecting"]);
-const runKey = (address: InvocationAddress) => address.environment + "/" + address.invocation;
-const sameAddress = (a: InvocationAddress | undefined, b: InvocationAddress | undefined) =>
-  a !== undefined && b !== undefined && a.environment === b.environment && a.invocation === b.invocation;
 export const candidateKey = (entry: MediaCandidate) => entry.media.path;
 
 const clampAspect = (aspect: number) => Math.max(9 / 16, Math.min(21 / 9, aspect));
@@ -438,7 +434,7 @@ export function NodeHistoryStrip({ node, catalog, document: board, entries, file
   const currentResult = board.results[node.id]?.current;
   const lastFailure = board.results[node.id]?.lastFailure;
   const current = currentMedia(currentResult);
-  const followedAddress = currentResult?.kind === "invocation" ? currentResult.address : undefined;
+  const followedInvocation = currentResult?.kind === "invocation" ? currentResult.invocation : undefined;
   const nonCompleteRuns = entries.toReversed().filter(run => run.phase !== "complete");
   const activeRuns = nonCompleteRuns.filter(run => activePhases.has(run.phase));
   const problemRuns = nonCompleteRuns.filter(run => !activePhases.has(run.phase));
@@ -457,9 +453,9 @@ export function NodeHistoryStrip({ node, catalog, document: board, entries, file
     void session.operate({ kind: "result.remove", node: node.id, media: entry.media, expectedRevision: revision }).catch(() => {});
   };
 
-  const followRun = (address: InvocationAddress) => {
-    if (busy || sameAddress(followedAddress, address)) return;
-    void session.operate({ kind: "result.follow", node: node.id, address, expectedRevision: revision }).catch(() => {});
+  const followRun = (invocation: string) => {
+    if (busy || followedInvocation === invocation) return;
+    void session.operate({ kind: "result.follow", node: node.id, invocation, expectedRevision: revision }).catch(() => {});
   };
 
   const clearSelection = () => {
@@ -492,14 +488,14 @@ export function NodeHistoryStrip({ node, catalog, document: board, entries, file
 
       <AnimatePresence initial={false}>{(activeRuns.length > 0 || problemRuns.length > 0 || lastFailure !== undefined) && <motion.div key="runs" className="history-runs-stack" {...expandMotion(reduced)}>
         <AnimatePresence initial={false}>{activeRuns.map(run => {
-          const followed = sameAddress(followedAddress, run.address);
+          const followed = followedInvocation === run.invocation;
           const Icon = run.phase === "queued" ? Clock3 : LoaderCircle;
-          return <motion.div key={runKey(run.address)} className="history-run-item" {...expandMotion(reduced)}>
+          return <motion.div key={run.invocation} className="history-run-item" {...expandMotion(reduced)}>
             <div className={`history-run-tile is-active${followed ? " is-followed" : ""}`}
               role="button" tabIndex={0} aria-pressed={followed}
               title={followed ? t("history.shownOnCard") : t("history.clickToWatch")}
-              onClick={() => followRun(run.address)}
-              onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); followRun(run.address); } }}>
+              onClick={() => followRun(run.invocation)}
+              onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); followRun(run.invocation); } }}>
               <div className="history-run-sheen" aria-hidden="true"/>
               <div className="history-run-row">
                 <Icon size={13} className={run.phase !== "queued" ? "spinning" : undefined} aria-hidden="true"/>
@@ -508,7 +504,7 @@ export function NodeHistoryStrip({ node, catalog, document: board, entries, file
                 <button type="button" className="history-run-action"
                   aria-label={run.phase === "queued" ? t("run.cancelQueued") : t("run.stopGenerating")}
                   title={run.phase === "queued" ? t("run.cancelQueued") : t("run.stopGenerating")}
-                  onClick={event => { event.stopPropagation(); void session.cancel(node.id, run.address).then(refresh).catch(session.report); }}>
+                  onClick={event => { event.stopPropagation(); void session.cancel(node.id, run.invocation).then(refresh).catch(session.report); }}>
                   <Square size={10}/>
                 </button>
               </div>
@@ -543,8 +539,8 @@ export function NodeHistoryStrip({ node, catalog, document: board, entries, file
         </motion.div>}
 
         {problemRuns.map(run => {
-          const followed = sameAddress(followedAddress, run.address);
-          return <motion.div key={runKey(run.address)} className="history-run-item" {...expandMotion(reduced)}>
+          const followed = followedInvocation === run.invocation;
+          return <motion.div key={run.invocation} className="history-run-item" {...expandMotion(reduced)}>
             <div className={`history-run-tile is-problem${followed ? " is-followed" : ""}`}>
               <div className="history-run-row">
                 <CircleAlert size={13} className="canvas-error-text" aria-hidden="true"/>
@@ -559,7 +555,7 @@ export function NodeHistoryStrip({ node, catalog, document: board, entries, file
                     aria-label={t("history.dismissRun")} title={t("history.dismissRun")}
                     onClick={event => {
                       event.stopPropagation();
-                      void session.operate({ kind: "result.detach", node: node.id, address: run.address, expectedRevision: revision }).then(refresh).catch(() => {});
+                      void session.operate({ kind: "result.detach", node: node.id, invocation: run.invocation, expectedRevision: revision }).then(refresh).catch(() => {});
                     }}>
                     <X size={12}/>
                   </button>

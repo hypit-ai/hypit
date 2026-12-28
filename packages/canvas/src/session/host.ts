@@ -1,6 +1,5 @@
 import type { ApplicationProductProvider } from "@hypit/application";
-import type { InvocationAddress } from "@hypit/execution";
-import { CanvasError, identity, readAddress, record, text } from "../index.js";
+import { CanvasError, identity, readInvocationId, record, text } from "../index.js";
 import { createNodeCanvas, ensureNodeCanvas, openNodeCanvas, type NodeCanvas } from "../node.js";
 import { projectCanvasFile, type ProjectHost } from "@hypit/project";
 import {
@@ -24,7 +23,7 @@ export type CanvasBackgroundSettlementTarget = {
   readonly projectRoot: string;
   readonly document: string;
   readonly node: string;
-  readonly address: InvocationAddress;
+  readonly invocation: string;
 };
 
 export type CanvasStudioOptions = {
@@ -33,6 +32,11 @@ export type CanvasStudioOptions = {
    * so short-lived CLI calls or closed browser tabs never interrupt settlement.
    */
   readonly trackSettlement?: (target: CanvasBackgroundSettlementTarget) => Promise<void> | void;
+  /**
+   * Subscribe to Execution catalog updates so this Canvas session invalidates its cached model
+   * registry and emits `{ kind: "catalog" }` to connected SSE clients.
+   */
+  readonly subscribeCatalogChanged?: (listener: () => void) => () => void;
 };
 
 export { canvasStudioProduct } from "./protocol.js";
@@ -41,6 +45,8 @@ export class CanvasStudioProductSession {
   readonly #lifetime = new AbortController();
   readonly #project: ProjectHost;
   readonly #options: CanvasStudioOptions;
+  readonly #catalogListeners = new Set<() => void>();
+  readonly #stopCatalogChanged: (() => void) | undefined;
   #tracking = 0;
   readonly canvas: NodeCanvas;
 
@@ -48,12 +54,20 @@ export class CanvasStudioProductSession {
     this.#project = project;
     this.canvas = canvas;
     this.#options = options;
+    this.#stopCatalogChanged = options.subscribeCatalogChanged?.(() => {
+      this.canvas.invalidateCatalog();
+      for (const notify of [...this.#catalogListeners]) {
+        try { notify(); } catch { /* Observers cannot veto catalog invalidation. */ }
+      }
+    });
   }
 
   get closed(): AbortSignal { return this.#lifetime.signal; }
 
   async close(): Promise<void> {
     this.#lifetime.abort();
+    this.#stopCatalogChanged?.();
+    this.#catalogListeners.clear();
     this.canvas.close();
   }
 
@@ -128,22 +142,22 @@ export class CanvasStudioProductSession {
   }
 
   async wait(value: unknown, signal: AbortSignal): Promise<CanvasWaitReceipt> {
-    const fields = record(value, "Canvas wait", ["node", "address"]);
+    const fields = record(value, "Canvas wait", ["node", "invocation"]);
     const node = identity(fields.node, "Node ID");
-    const explicitAddress = fields.address === undefined ? undefined : readAddress(fields.address);
-    let targetAddress = explicitAddress;
-    if (targetAddress === undefined) {
+    const explicitInvocation = fields.invocation === undefined ? undefined : readInvocationId(fields.invocation);
+    let targetInvocation = explicitInvocation;
+    if (targetInvocation === undefined) {
       const board = await this.canvas.observe({ kind: "board" });
       if (board.kind !== "board") {
         throw new CanvasError("invalid-observation", "Expected Canvas board observation.");
       }
       const results = board.document.results[node];
       const current = results?.current;
-      if (current?.kind === "invocation") targetAddress = current.address;
-      else if (results?.pending?.length) targetAddress = results.pending.at(-1);
+      if (current?.kind === "invocation") targetInvocation = current.invocation;
+      else if (results?.pending?.length) targetInvocation = results.pending.at(-1);
     }
-    if (targetAddress !== undefined) {
-      await this.canvas.settled(node, targetAddress, AbortSignal.any([signal, this.closed]));
+    if (targetInvocation !== undefined) {
+      await this.canvas.settled(node, targetInvocation, AbortSignal.any([signal, this.closed]));
     }
     const [board, history] = await Promise.all([
       this.canvas.observe({ kind: "board" }),
@@ -156,7 +170,7 @@ export class CanvasStudioProductSession {
     return {
       revision: board.revision,
       node,
-      ...(targetAddress === undefined ? {} : { waited: targetAddress }),
+      ...(targetInvocation === undefined ? {} : { waited: targetInvocation }),
       ...(results?.current === undefined ? {} : { current: results.current }),
       ...(results?.lastFailure === undefined ? {} : { lastFailure: results.lastFailure }),
       runs: history.runs,
@@ -175,10 +189,10 @@ export class CanvasStudioProductSession {
             projectRoot: this.#project.boundary.root,
             document: this.canvas.document,
             node,
-            address: receipt.address,
+            invocation: receipt.invocation,
           });
         }
-        void this.canvas.settled(node, receipt.address).catch(() => undefined).finally(() => { this.#tracking--; });
+        void this.canvas.settled(node, receipt.invocation).catch(() => undefined).finally(() => { this.#tracking--; });
       } else this.#tracking--;
       return receipt;
     } catch (error) {
@@ -192,7 +206,13 @@ export class CanvasStudioProductSession {
     const stopProject = this.#project.subscribe(event => {
       if (event.kind === "media.catalog") listener({ kind: "media" });
     });
-    return () => { stopCanvas(); stopProject(); };
+    const onCatalog = () => listener({ kind: "catalog" });
+    this.#catalogListeners.add(onCatalog);
+    return () => {
+      stopCanvas();
+      stopProject();
+      this.#catalogListeners.delete(onCatalog);
+    };
   }
 }
 

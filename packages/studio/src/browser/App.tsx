@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
-import type { SurfaceFocusTarget } from "@hypit/application/bridge";
 import { parseLocalePreference } from "@hypit/project";
 import {
   fetchApplication,
@@ -29,12 +28,6 @@ type ParsedRoute =
   | { readonly kind: "projects" }
   | { readonly kind: "settings" }
   | { readonly kind: "workspace"; readonly projectId: string; readonly mode: WorkspaceMode };
-
-export type PendingSurfaceFocus = {
-  readonly token: number;
-  readonly route: string;
-  readonly focus: SurfaceFocusTarget;
-};
 
 function parseRoute(pathname: string): ParsedRoute {
   if (pathname === "/settings" || pathname === "/settings/") return { kind: "settings" };
@@ -85,9 +78,9 @@ function AppContent({
   loadError,
   pathname,
   route,
+  themeSetting,
   resolvedTheme,
   windowFocused,
-  pendingFocus,
   onNavigate,
   onRefresh,
   onSetTheme,
@@ -99,9 +92,9 @@ function AppContent({
   readonly loadError: string | undefined;
   readonly pathname: string;
   readonly route: ParsedRoute;
+  readonly themeSetting: ApplicationTheme;
   readonly resolvedTheme: ResolvedStudioTheme;
   readonly windowFocused: boolean;
-  readonly pendingFocus: PendingSurfaceFocus | undefined;
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
@@ -139,9 +132,8 @@ function AppContent({
     bridge.reportRoute({
       route: pathname,
       title: pageTitle,
-      ...(route.kind === "workspace" ? { projectId: route.projectId, mode: route.mode } : {}),
     });
-  }, [bridge, pathname, pageTitle, route]);
+  }, [bridge, pathname, pageTitle]);
 
   useEffect(() => {
     if (app === undefined || route.kind === "workspace") return;
@@ -170,6 +162,7 @@ function AppContent({
     return (
       <ProjectsPage
         app={app}
+        themeSetting={themeSetting}
         onNavigate={onNavigate}
         onRefresh={onRefresh}
         onSetTheme={onSetTheme}
@@ -181,6 +174,7 @@ function AppContent({
     return (
       <SettingsPage
         app={app}
+        themeSetting={themeSetting}
         onNavigate={onNavigate}
         onRefresh={onRefresh}
         onSetTheme={onSetTheme}
@@ -189,14 +183,13 @@ function AppContent({
   }
 
   if (route.kind === "workspace") {
-    const activeFocus = pendingFocus !== undefined && pendingFocus.route === pathname ? pendingFocus : undefined;
     return (
       <ProjectWorkspace
         app={app}
+        themeSetting={themeSetting}
         projectId={route.projectId}
         mode={route.mode}
         windowFocused={windowFocused}
-        {...(activeFocus === undefined ? {} : { pendingFocus: activeFocus })}
         onNavigate={onNavigate}
         onRefresh={onRefresh}
         onSetTheme={onSetTheme}
@@ -210,6 +203,7 @@ function AppContent({
   return (
     <DiscoverPage
       app={app}
+      themeSetting={themeSetting}
       resolvedTheme={resolvedTheme}
       onNavigate={onNavigate}
       onRefresh={onRefresh}
@@ -228,8 +222,6 @@ function StudioAppShell() {
   const [windowFocused, setWindowFocused] = useState(() =>
     typeof document !== "undefined" ? document.hasFocus() && document.visibilityState === "visible" : true,
   );
-  const [pendingFocus, setPendingFocus] = useState<PendingSurfaceFocus>();
-  const focusTokenRef = useRef(0);
   const [initialTransientTheme] = useState<ResolvedStudioTheme | undefined>(() => readInitialTransientTheme());
   const [initialTransientLocale] = useState<ApplicationLocale | undefined>(() => readInitialTransientLocale());
 
@@ -307,18 +299,11 @@ function StudioAppShell() {
         history.pushState(null, "", fullRoute);
       }
       setPathname(nextPath);
-      if (message.focus !== undefined) {
-        setPendingFocus({
-          token: ++focusTokenRef.current,
-          route: nextPath,
-          focus: message.focus,
-        });
-      }
     });
   }, [bridge]);
 
   const shellLocalePreference = useMemo<ApplicationLocale | undefined>(
-    () => (bridge.shellLocale !== undefined ? parseLocalePreference(bridge.shellLocale) : undefined),
+    () => (bridge.shellLocale !== undefined ? (parseLocalePreference(bridge.shellLocale) ?? "en") : undefined),
     [bridge.shellLocale],
   );
   const themeSetting: ApplicationTheme = bridge.shellTheme ?? initialTransientTheme ?? app?.settings.theme ?? "system";
@@ -333,9 +318,9 @@ function StudioAppShell() {
     themeHydratedRef.current = true;
     applyStudioTheme(resolvedTheme, {
       animate,
-      ...(bridge.shellThemeTransition?.durationMs === undefined ? {} : { durationMs: bridge.shellThemeTransition.durationMs }),
+      ...(bridge.shellThemeDurationMs === undefined ? {} : { durationMs: bridge.shellThemeDurationMs }),
     });
-  }, [themeReady, resolvedTheme, bridge.shellThemeTransition?.durationMs]);
+  }, [themeReady, resolvedTheme, bridge.shellThemeDurationMs]);
 
   const setTheme = useCallback((nextTheme: ApplicationTheme) => {
     if (bridge.embedded) return;
@@ -371,9 +356,9 @@ function StudioAppShell() {
         loadError={loadError}
         pathname={pathname}
         route={route}
+        themeSetting={themeSetting}
         resolvedTheme={resolvedTheme}
         windowFocused={windowFocused}
-        pendingFocus={pendingFocus}
         onNavigate={navigate}
         onRefresh={reload}
         onSetTheme={setTheme}

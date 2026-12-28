@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isCapabilityProtocolId, type CapabilityProtocolId } from "@hypit/execution/model";
 import { HypitError, parseLocalePreference } from "@hypit/project";
-import { isSemanticRoute, parseSurfaceFocusTarget } from "../../bridge/index.js";
+import { isSemanticRoute } from "../../bridge/index.js";
 import {
   applicationProtocolVersion,
   defaultWorkspaceMode,
@@ -32,6 +32,7 @@ export type ControlRouteContext = {
   readonly instance: string;
   readonly release: string;
   readonly shutdownSignal: AbortSignal;
+  readonly sseShutdownSignal: AbortSignal;
   readonly projectLeases: Set<string>;
   readonly headlessSessions: Set<ApplicationProductSessionHandle>;
   readonly getOrigin: () => string | undefined;
@@ -280,20 +281,6 @@ export async function handleControlRoutes(
     return true;
   }
 
-  if (request.method === "POST" && url.pathname === "/api/application/execution/refresh") {
-    const execution = await ctx.application.refreshExecution(AbortSignal.timeout(3_000));
-    sendJson(response, 200, { execution });
-    return true;
-  }
-
-  const executionDoctorMatch = /^\/api\/application\/execution\/([^/]+)\/doctor$/u.exec(url.pathname);
-  if (request.method === "GET" && executionDoctorMatch !== null) {
-    const environment = pathPart(executionDoctorMatch[1]!, "Execution Environment id");
-    const findings = await ctx.application.doctorExecution(environment, AbortSignal.timeout(8_000));
-    sendJson(response, 200, { environment, findings });
-    return true;
-  }
-
   if (request.method === "PATCH" && url.pathname === "/api/application/settings") {
     const body = record(await jsonBody(request), "Application settings patch");
     const parsedLocale = body.locale === undefined ? undefined : parseLocalePreference(body.locale);
@@ -451,7 +438,7 @@ export async function handleControlRoutes(
         sendJson(response, 200, await project.observe());
       } else {
         const lifetime = new AbortController();
-        const signal = AbortSignal.any([lifetime.signal, ctx.shutdownSignal]);
+        const signal = AbortSignal.any([lifetime.signal, ctx.sseShutdownSignal]);
         serveApplicationEventStream(response, signal, (listener) => {
           const unsubscribeProject = project.subscribe(listener);
           const unsubscribeApplication = ctx.application.subscribe((event) => {
@@ -525,16 +512,11 @@ export async function handleControlRoutes(
     if (body.route !== undefined && !isSemanticRoute(body.route)) {
       throw new HypitError("invalid-request", "invalid-route", "Open navigation route must start with '/'.");
     }
-    const focus = body.focus === undefined ? undefined : parseSurfaceFocusTarget(body.focus);
-    if (body.focus !== undefined && focus === undefined) {
-      throw new HypitError("invalid-request", "invalid-focus", "Open navigation focus target is invalid.");
-    }
     const opened = await ctx.application.openNavigation({
       ...(typeof body.root === "string" ? { root: body.root } : {}),
       ...(typeof body.projectId === "string" ? { projectId: body.projectId } : {}),
       ...(typeof body.mode === "string" ? { mode: body.mode.trim() } : {}),
       ...(typeof body.route === "string" ? { route: body.route } : {}),
-      ...(focus === undefined ? {} : { focus }),
     });
     const origin = ctx.getOrigin();
     sendJson(response, 200, {

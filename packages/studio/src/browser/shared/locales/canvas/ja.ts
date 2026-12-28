@@ -26,7 +26,7 @@ const ja: CanvasMessages = {
   "session.hostUnavailable": "ホストが一時的に利用できません。まもなく再試行します。",
   "session.stillOpening": "キャンバスはまだ読み込み中です。",
   "session.mediaImportFailed": "メディアの読み込みに失敗しました。",
-  "session.cancelUnsupported": "このエンドポイントでは実行中のリクエストを停止できません。",
+  "session.cancelUnsupported": "このモデルでは実行中のリクエストを停止できません。",
   "session.cancelTooLate": "結果を収集中のため停止できません。",
   "session.cancelFailed": "リクエストを停止できませんでした。",
 

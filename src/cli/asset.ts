@@ -14,7 +14,6 @@ type AssetOptions = {
   readonly keep?: boolean;
   readonly output?: string;
   readonly resource?: string;
-  readonly environment?: string;
   readonly preset?: string;
   readonly primaries?: string;
   readonly transfer?: string;
@@ -278,7 +277,7 @@ async function executeAssetCommand(
     const response = await host.request<{
       readonly id: string;
       readonly root: string;
-      readonly address: { readonly environment: string; readonly invocation: string };
+      readonly invocation: string;
       readonly capability: string;
       readonly publishedAt: string;
       readonly released: boolean;
@@ -295,7 +294,6 @@ async function executeAssetCommand(
       method: "POST",
       body: {
         invocation: subject!.trim(),
-        ...(options.environment === undefined ? {} : { environment: options.environment }),
         ...(options.wait === true ? { wait: true } : {}),
         ...(options.output === undefined ? {} : { output: options.output }),
         ...(options.resource === undefined ? {} : { resource: options.resource }),

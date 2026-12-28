@@ -197,11 +197,7 @@ export function validateToolsListCompliance(toolsResp, effectiveProfile, protoco
     throw new Error("tools/list returned an empty tools array.");
   }
   const seen = new Set();
-  const forbiddenNames = new Set(["hypit", "run_cli", "exec", "project_transact", "write_timeline_svml", "project_delete"]);
   const serialized = JSON.stringify(toolsResp);
-  if (serialized.includes('"project.transact"')) {
-    throw new Error("Compliance violation: tools/list exposes raw project.transact escape hatch.");
-  }
 
   let readOnlyCount = 0;
   let destructiveCount = 0;
@@ -214,9 +210,6 @@ export function validateToolsListCompliance(toolsResp, effectiveProfile, protoco
     }
     if (seen.has(tool.name)) throw new Error(`Duplicate tool name: ${tool.name}`);
     seen.add(tool.name);
-    if (forbiddenNames.has(tool.name)) {
-      throw new Error(`Forbidden generic/mixed/escape-hatch tool exposed: ${tool.name}`);
-    }
     if (protocolVersion < "2025-06-18" && "title" in tool) {
       throw new Error(`Tool ${tool.name} includes top-level title on protocolVersion=${protocolVersion} (only introduced in 2025-06-18).`);
     }

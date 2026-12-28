@@ -48,11 +48,6 @@ const nodeSpecSchema = s.anyOf([
   }, { required: ["kind", "media", "model"] }),
 ]);
 
-const invocationAddressSchema = s.object({
-  environment: s.id(),
-  invocation: s.id(),
-}, { required: ["environment", "invocation"] });
-
 const canvasOperationSchema = s.anyOf([
   s.object({
     kind: s.literal("node.create"),
@@ -128,13 +123,13 @@ const canvasOperationSchema = s.anyOf([
   s.object({
     kind: s.literal("result.follow"),
     node: s.id(),
-    address: invocationAddressSchema,
-  }, { required: ["kind", "node", "address"] }),
+    invocation: s.id(),
+  }, { required: ["kind", "node", "invocation"] }),
   s.object({
     kind: s.literal("result.detach"),
     node: s.id(),
-    address: invocationAddressSchema,
-  }, { required: ["kind", "node", "address"] }),
+    invocation: s.id(),
+  }, { required: ["kind", "node", "invocation"] }),
 ], "Additive/modifying CanvasStudioOperation (use canvas_remove for removals, disconnections, and clears).");
 
 const canvasRemoveOperationSchema = s.anyOf([
@@ -371,7 +366,7 @@ export const canvasActions: readonly ActionDefinition[] = [
     mcpName: "canvas_quote",
     title: "Quote Canvas Recipe Node",
     description:
-      "Compute a live pricing quote, missing-input diagnostics, revision, and quoteId for a single Canvas recipe node without submitting or spending credits.",
+      "Compute a live Hypit credit pricing quote, missing-input diagnostics, revision, and quoteId for a single Canvas recipe node without submitting or spending credits.",
     domain: "canvas",
     tier: "core",
     annotations: READ_OPEN,
@@ -379,8 +374,6 @@ export const canvasActions: readonly ActionDefinition[] = [
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
       node: s.id("Recipe node ID in canvas.json."),
-      environment: s.string({ minLength: 1, description: "Optional Execution environment ID." }),
-      endpoint: s.string({ minLength: 1, description: "Optional explicit provider endpoint ID." }),
     }, { required: ["node"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
@@ -389,8 +382,6 @@ export const canvasActions: readonly ActionDefinition[] = [
         ...(project === undefined ? {} : { project }),
         historyKey: ctx.historyKey,
         node: String(input.node),
-        ...(typeof input.environment === "string" ? { environment: input.environment } : {}),
-        ...(typeof input.endpoint === "string" ? { endpoint: input.endpoint } : {}),
       }, ctx.signal);
     },
   }),
@@ -400,7 +391,7 @@ export const canvasActions: readonly ActionDefinition[] = [
     mcpName: "canvas_invoke",
     title: "Invoke Paid Canvas Recipe Node",
     description:
-      "Submit a single Canvas recipe node for AIGC generation (may incur provider/host charges). Requires both anti-drift ifRevision and ifQuote from canvas_quote. Completed outputs materialize automatically into assets/canvas/.",
+      "Submit a single Canvas recipe node for Hypit cloud AIGC generation (incurs Hypit account charges). Requires both anti-drift ifRevision and ifQuote from canvas_quote. Completed outputs materialize automatically into assets/canvas/.",
     domain: "canvas",
     tier: "paid",
     annotations: DESTRUCTIVE_OPEN,
@@ -411,8 +402,6 @@ export const canvasActions: readonly ActionDefinition[] = [
       ifRevision: s.id("Canvas revision token returned by canvas_quote."),
       ifQuote: s.id("Executable quoteId returned by canvas_quote (required to prevent unquoted charges)."),
       invocationId: s.string({ minLength: 1, description: "Optional caller-supplied idempotency UUID." }),
-      environment: s.string({ minLength: 1, description: "Optional Execution environment ID." }),
-      endpoint: s.string({ minLength: 1, description: "Optional explicit provider endpoint ID." }),
     }, { required: ["node", "ifRevision", "ifQuote"] }),
     async execute(ctx, input) {
       if (typeof input.ifRevision !== "string" || input.ifRevision.trim().length === 0) {
@@ -429,8 +418,6 @@ export const canvasActions: readonly ActionDefinition[] = [
         expectedRevision: input.ifRevision,
         expectedQuote: input.ifQuote,
         ...(typeof input.invocationId === "string" ? { invocation: input.invocationId } : {}),
-        ...(typeof input.environment === "string" ? { environment: input.environment } : {}),
-        ...(typeof input.endpoint === "string" ? { endpoint: input.endpoint } : {}),
       }, ctx.signal);
     },
   }),
@@ -440,7 +427,7 @@ export const canvasActions: readonly ActionDefinition[] = [
     mcpName: "canvas_wait",
     title: "Wait for Canvas Node Materialization",
     description:
-      "Wait for and observe a pending Canvas node invocation until ApplicationHost finishes background materialization into assets/canvas/<invocationId>/.",
+      "Wait for and observe a pending Canvas node invocation until ApplicationHost finishes background materialization into assets/canvas/.",
     domain: "canvas",
     tier: "core",
     annotations: READ_OPEN,
@@ -448,8 +435,7 @@ export const canvasActions: readonly ActionDefinition[] = [
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
       node: s.id("Recipe node ID in canvas.json."),
-      invocationId: s.string({ minLength: 1, description: 'Optional specific pending run ("<env>/<id>" or "<id>" with environment).' }),
-      environment: s.string({ minLength: 1, description: "Optional Execution environment ID." }),
+      invocationId: s.string({ minLength: 1, description: "Optional specific pending invocation UUID." }),
     }, { required: ["node"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
@@ -459,7 +445,6 @@ export const canvasActions: readonly ActionDefinition[] = [
         historyKey: ctx.historyKey,
         node: String(input.node),
         ...(typeof input.invocationId === "string" ? { invocation: input.invocationId } : {}),
-        ...(typeof input.environment === "string" ? { environment: input.environment } : {}),
       }, ctx.signal);
     },
   }),
@@ -476,8 +461,7 @@ export const canvasActions: readonly ActionDefinition[] = [
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
       node: s.id("Recipe node ID in canvas.json."),
-      invocationId: s.string({ minLength: 1, description: 'Optional specific pending run ("<env>/<id>" or "<id>" with environment).' }),
-      environment: s.string({ minLength: 1, description: "Optional Execution environment ID." }),
+      invocationId: s.string({ minLength: 1, description: "Optional specific pending invocation UUID." }),
     }, { required: ["node"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
@@ -486,7 +470,6 @@ export const canvasActions: readonly ActionDefinition[] = [
         historyKey: ctx.historyKey,
         node: String(input.node),
         ...(typeof input.invocationId === "string" ? { invocation: input.invocationId } : {}),
-        ...(typeof input.environment === "string" ? { environment: input.environment } : {}),
       }, ctx.signal);
     },
   }),

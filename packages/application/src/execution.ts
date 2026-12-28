@@ -1,59 +1,45 @@
-import type { ExecutionEnvironment, InvocationAddress, InvocationObservation } from "@hypit/execution";
-import type { ProjectBoundary, ProjectExecutionClient, ProjectExecutionClientLease, ProjectExecutionDiscovery } from "@hypit/project";
-import type { AgentModelCatalog } from "./types.js";
+import type { ExecutionRuntime, InvocationObservation } from "@hypit/execution";
+import type { ProjectBoundary, ProjectExecutionClientLease } from "@hypit/project";
+import type { AgentModelCatalog, ApplicationExecutionProjection } from "./types.js";
 
-export type ApplicationExecutionAuthStatus = "connected" | "disconnected" | "needs-refresh" | "reconnect" | "unavailable";
-
-export type ApplicationExecutionEnvironmentProjection = ExecutionEnvironment["projection"] & {
-  readonly online?: boolean;
-  readonly authStatus?: ApplicationExecutionAuthStatus;
-};
-
-export type ApplicationExecutionFinding = {
-  readonly severity: "info" | "warning" | "error";
-  readonly code: string;
-  readonly message: string;
-};
+export type { ApplicationExecutionProjection };
 
 export type ApplicationExecutionObserver = {
-  observe(signal?: AbortSignal): Promise<readonly ApplicationExecutionEnvironmentProjection[]>;
-  doctor?(environment: string, signal?: AbortSignal): Promise<readonly ApplicationExecutionFinding[]>;
+  observe(signal?: AbortSignal): Promise<ApplicationExecutionProjection>;
   catalog?(signal?: AbortSignal): Promise<AgentModelCatalog | undefined>;
   checkUpdates?(): void;
 };
 
-/** Selected AIGC Provider/model deployment available to project-scoped Capability Invocation clients. */
-export type ApplicationExecutionEnvironment = {
-  readonly projection: ExecutionEnvironment["projection"];
+/** Embedded Hypit cloud Execution backend available to project-scoped Capability Invocation clients. */
+export type ApplicationExecutionBackend = {
   openProjectClient(boundary: ProjectBoundary): ProjectExecutionClientLease | undefined
     | Promise<ProjectExecutionClientLease | undefined>;
   activeInvocations?(): readonly InvocationObservation[];
   subscribeInvocations?(listener: (observation: InvocationObservation) => void): () => void;
-  cancelInvocation?(address: InvocationAddress): Promise<void>;
-  /** Update the local Environment's account-level generation concurrency limit live. */
+  cancelInvocation?(invocation: string): Promise<void>;
+  /** Update the local runtime's account-level generation concurrency limit live. */
   setAccountConcurrency?(limit: number): void;
   close(): void | Promise<void>;
 };
 
-/** Borrow an Environment and lease its clients to the Projects selected by this application deployment. */
-export function bindApplicationExecutionEnvironment(
-  environment: ExecutionEnvironment,
+/** Bind the embedded Hypit Execution runtime and lease its client to Projects opened by this ApplicationHost. */
+export function bindApplicationExecutionRuntime(
+  runtime: ExecutionRuntime,
   allowsProject: (boundary: ProjectBoundary) => boolean = () => true,
   controls?: {
     readonly setAccountConcurrency?: (limit: number) => void;
   },
-): ApplicationExecutionEnvironment {
+): ApplicationExecutionBackend {
   return {
-    projection: environment.projection,
-    openProjectClient: boundary => allowsProject(boundary) ? environment.connect() : undefined,
-    ...(environment.activeInvocations === undefined ? {} : { activeInvocations: () => environment.activeInvocations!() }),
-    ...(environment.subscribeInvocations === undefined ? {} : {
-      subscribeInvocations: listener => environment.subscribeInvocations!(listener),
+    openProjectClient: boundary => allowsProject(boundary) ? runtime.connect() : undefined,
+    ...(runtime.activeInvocations === undefined ? {} : { activeInvocations: () => runtime.activeInvocations!() }),
+    ...(runtime.subscribeInvocations === undefined ? {} : {
+      subscribeInvocations: listener => runtime.subscribeInvocations!(listener),
     }),
-    cancelInvocation: async address => {
-      const lease = environment.connect();
+    cancelInvocation: async invocation => {
+      const lease = runtime.connect();
       try {
-        await lease.client.cancel(address);
+        await lease.client.cancel(invocation);
       } finally {
         await lease.close();
       }
@@ -65,42 +51,27 @@ export function bindApplicationExecutionEnvironment(
   };
 }
 
-function identity(value: string, label: string): void {
-  if (!/^[a-z][a-z0-9.-]{0,191}$/u.test(value)) {
-    throw new Error(`${label} must be a stable lowercase identity.`);
-  }
-}
-
-export class ApplicationExecutionDirectory {
-  readonly #environments: ReadonlyMap<string, ApplicationExecutionEnvironment>;
-  readonly #discover: ((boundary: ProjectBoundary) => ProjectExecutionDiscovery) | undefined;
+export class ApplicationExecutionService {
+  readonly #backend: ApplicationExecutionBackend | undefined;
   readonly #observer: ApplicationExecutionObserver | undefined;
   readonly #listeners = new Set<() => void>();
-  #observed: readonly ApplicationExecutionEnvironmentProjection[] = [];
-  #observedSignature = "[]";
-  #refreshing: Promise<readonly ApplicationExecutionEnvironmentProjection[]> | undefined;
+  #observed: ApplicationExecutionProjection;
+  #observedSignature: string;
+  #refreshing: Promise<ApplicationExecutionProjection> | undefined;
   #closePromise: Promise<void> | undefined;
 
   constructor(
-    environments: readonly ApplicationExecutionEnvironment[] = [],
-    discover?: (boundary: ProjectBoundary) => ProjectExecutionDiscovery,
+    backend?: ApplicationExecutionBackend,
     observer?: ApplicationExecutionObserver,
+    initial?: Partial<Omit<ApplicationExecutionProjection, "available">>,
   ) {
-    this.#discover = discover;
+    this.#backend = backend;
     this.#observer = observer;
-    const selected = new Map<string, ApplicationExecutionEnvironment>();
-    for (const environment of environments) {
-      identity(environment.projection.id, "Execution Environment id");
-      identity(environment.projection.kind, "Execution Environment kind");
-      if (environment.projection.title.trim().length === 0) {
-        throw new Error(`Execution Environment ${environment.projection.id} requires a title.`);
-      }
-      if (selected.has(environment.projection.id)) {
-        throw new Error(`Execution Directory repeats Environment ${environment.projection.id}.`);
-      }
-      selected.set(environment.projection.id, environment);
-    }
-    this.#environments = selected;
+    this.#observed = {
+      available: backend !== undefined,
+      ...(initial?.catalogRevision === undefined ? {} : { catalogRevision: initial.catalogRevision }),
+    };
+    this.#observedSignature = JSON.stringify(this.#observed);
   }
 
   subscribe(listener: () => void): () => void {
@@ -114,32 +85,20 @@ export class ApplicationExecutionDirectory {
     }
   }
 
-  discoveryFor(boundary: ProjectBoundary): ProjectExecutionDiscovery | undefined {
-    return this.#discover?.(boundary);
+  observe(): ApplicationExecutionProjection {
+    return { ...this.#observed };
   }
 
-  observe(): readonly ApplicationExecutionEnvironmentProjection[] {
-    const merged = new Map<string, ApplicationExecutionEnvironmentProjection>();
-    for (const { projection } of this.#environments.values()) {
-      merged.set(projection.id, { ...structuredClone(projection), online: true });
-    }
-    for (const entry of this.#observed) {
-      if (!merged.has(entry.id)) {
-        merged.set(entry.id, structuredClone(entry));
-      } else {
-        const existing = merged.get(entry.id)!;
-        merged.set(entry.id, {
-          ...existing,
-          ...(entry.online === undefined ? {} : { online: entry.online }),
-          ...(entry.authStatus === undefined ? {} : { authStatus: entry.authStatus }),
-        });
-      }
-    }
-    return [...merged.values()];
-  }
-
-  notifyChanged(): void {
+  notifyChanged(patch?: Partial<Omit<ApplicationExecutionProjection, "available">>): void {
     if (this.#closePromise !== undefined) return;
+    if (patch !== undefined) {
+      const nextCatalogRevision = patch.catalogRevision ?? this.#observed.catalogRevision;
+      this.#observed = {
+        available: this.#observed.available,
+        ...(nextCatalogRevision === undefined ? {} : { catalogRevision: nextCatalogRevision }),
+      };
+      this.#observedSignature = JSON.stringify(this.#observed);
+    }
     this.#emit();
   }
 
@@ -152,14 +111,17 @@ export class ApplicationExecutionDirectory {
     }
   }
 
-  async refresh(signal?: AbortSignal): Promise<readonly ApplicationExecutionEnvironmentProjection[]> {
+  async refresh(signal?: AbortSignal): Promise<ApplicationExecutionProjection> {
     if (this.#closePromise !== undefined || this.#observer === undefined) return this.observe();
     this.#observer.checkUpdates?.();
     const running = this.#refreshing ??= (async () => {
-      const next = await this.#observer!.observe(signal).catch(() => [] as readonly ApplicationExecutionEnvironmentProjection[]);
+      const next = await this.#observer!.observe(signal).catch((): ApplicationExecutionProjection => ({
+        ...this.#observed,
+        available: this.#backend !== undefined,
+      }));
       const signature = JSON.stringify(next);
       if (signature !== this.#observedSignature) {
-        this.#observed = structuredClone(next);
+        this.#observed = { ...next };
         this.#observedSignature = signature;
         this.#emit();
       }
@@ -172,95 +134,50 @@ export class ApplicationExecutionDirectory {
     }
   }
 
-  async doctor(environment: string, signal?: AbortSignal): Promise<readonly ApplicationExecutionFinding[]> {
-    if (this.#closePromise !== undefined) throw new Error("Execution Directory is closed.");
-    if (this.#observer?.doctor === undefined) {
-      throw new Error(`Diagnostics for Execution Environment ${environment} are unavailable.`);
-    }
-    return await this.#observer.doctor(environment, signal);
-  }
-
-  environment(id: string): ApplicationExecutionEnvironment | undefined {
-    return this.#environments.get(id);
-  }
-
   activeInvocations(): readonly InvocationObservation[] {
     if (this.#closePromise !== undefined) return [];
-    const active: InvocationObservation[] = [];
-    for (const environment of this.#environments.values()) {
-      if (environment.activeInvocations !== undefined) {
-        active.push(...environment.activeInvocations());
-      }
-    }
-    return active;
+    return this.#backend?.activeInvocations?.() ?? [];
   }
 
   subscribeInvocations(listener: (observation: InvocationObservation) => void): () => void {
     if (this.#closePromise !== undefined) return () => {};
-    const unsubscribes: (() => void)[] = [];
-    for (const environment of this.#environments.values()) {
-      if (environment.subscribeInvocations !== undefined) {
-        unsubscribes.push(environment.subscribeInvocations(listener));
-      }
-    }
-    return () => {
-      for (const unsubscribe of unsubscribes) unsubscribe();
-    };
+    return this.#backend?.subscribeInvocations?.(listener) ?? (() => {});
   }
 
-  async cancelInvocation(address: InvocationAddress): Promise<void> {
+  async cancelInvocation(invocation: string): Promise<void> {
     if (this.#closePromise !== undefined) return;
-    const environment = this.#environments.get(address.environment);
-    if (environment?.cancelInvocation === undefined) {
-      throw new Error(`Execution Environment ${address.environment} cannot cancel Invocations on this host.`);
+    if (this.#backend?.cancelInvocation === undefined) {
+      throw new Error("Execution cancellation is unavailable on this host.");
     }
-    await environment.cancelInvocation(address);
+    await this.#backend.cancelInvocation(invocation);
   }
 
   setAccountConcurrency(limit: number): void {
     if (this.#closePromise !== undefined) return;
-    for (const environment of this.#environments.values()) {
-      environment.setAccountConcurrency?.(limit);
-    }
+    this.#backend?.setAccountConcurrency?.(limit);
   }
 
-  async openProjectClients(boundary: ProjectBoundary): Promise<readonly ProjectExecutionClient[]> {
-    if (this.#closePromise !== undefined) throw new Error("Execution Directory is closed.");
-    const clients: ProjectExecutionClient[] = [];
-    try {
-      for (const [id, environment] of this.#environments) {
-        const lease = await environment.openProjectClient(structuredClone(boundary));
-        if (lease !== undefined) {
-          if (lease.client.environment !== id) {
-            await lease.close();
-            throw new Error(`Execution client identity differs from its Environment ${id}.`);
-          }
-          clients.push({ environment: id, client: lease.client, close: () => lease.close() });
-        }
-      }
-      return clients;
-    } catch (error) {
-      await Promise.allSettled(clients.reverse().map(async (client) => await client.close()));
-      throw error;
-    }
+  async openProjectClient(boundary: ProjectBoundary): Promise<ProjectExecutionClientLease | undefined> {
+    if (this.#closePromise !== undefined) throw new Error("Execution service is closed.");
+    if (this.#backend === undefined) return undefined;
+    return await this.#backend.openProjectClient(structuredClone(boundary));
   }
 
   close(): Promise<void> {
     this.#closePromise ??= (async () => {
       this.#listeners.clear();
-      const results = await Promise.allSettled([...this.#environments.values()].reverse()
-        .map(async (environment) => await environment.close()));
-      const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
-      if (failure !== undefined) throw failure.reason;
+      if (this.#backend !== undefined) {
+        await this.#backend.close();
+      }
     })();
     return this.#closePromise;
   }
 }
 
-export function openApplicationExecutionDirectory(
-  environments: readonly ApplicationExecutionEnvironment[] = [],
-  discover?: (boundary: ProjectBoundary) => ProjectExecutionDiscovery,
+export function openApplicationExecutionService(
+  backend?: ApplicationExecutionBackend,
   observer?: ApplicationExecutionObserver,
-): ApplicationExecutionDirectory {
-  return new ApplicationExecutionDirectory(environments, discover, observer);
+  initial?: Partial<Omit<ApplicationExecutionProjection, "available">>,
+): ApplicationExecutionService {
+  return new ApplicationExecutionService(backend, observer, initial);
 }

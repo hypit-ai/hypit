@@ -45,8 +45,8 @@ export type CapabilityConstraints = {
 
 /**
  * Declarative description of one model: its identity, the protocol its requests follow and the values it accepts.
- * It names no UI control, layout, Provider, account, route or price; authoring surfaces project UI from the fields,
- * and Endpoints state separately what they can run.
+ * It names no UI control, layout, account, route or price; authoring surfaces project UI from the fields,
+ * and the live HypiHub catalogue states separately what the current account can run.
  */
 export type CapabilityDescriptor = {
   readonly id: string;
@@ -91,7 +91,7 @@ function readJsonValue(value: unknown, subject: string): JsonValue {
 }
 
 function readCondition(value: unknown, subject: string): FieldCondition {
-  const obj = plainObject(value, subject, ["field", "equals", "in"]);
+  const obj = plainObject(value, subject, ["field", "equals", "in", "and"]);
   const field = nonEmptyString(obj.field, `${subject}.field`);
   const equals = obj.equals === undefined ? undefined : readJsonValue(obj.equals, `${subject}.equals`);
   let list: readonly JsonValue[] | undefined;
@@ -99,11 +99,17 @@ function readCondition(value: unknown, subject: string): FieldCondition {
     if (!Array.isArray(obj.in)) throw new Error(`${subject}.in must be an array.`);
     list = obj.in.map((item, i) => readJsonValue(item, `${subject}.in[${i}]`));
   }
+  let and: readonly FieldCondition[] | undefined;
+  if (obj.and !== undefined) {
+    if (!Array.isArray(obj.and) || obj.and.length === 0) throw new Error(`${subject}.and must be a non-empty array.`);
+    and = obj.and.map((item, i) => readCondition(item, `${subject}.and[${i}]`));
+  }
   if (equals === undefined && list === undefined) throw new Error(`${subject} requires equals or in.`);
   return {
     field,
     ...(equals === undefined ? {} : { equals }),
     ...(list === undefined ? {} : { in: list }),
+    ...(and === undefined ? {} : { and }),
   };
 }
 
@@ -270,7 +276,7 @@ function readConstraints(value: unknown, subject: string): CapabilityConstraints
   };
 }
 
-/** A Catalog model id: `vendor/model`, independent of any Endpoint that runs it. */
+/** A Catalog model id: `vendor/model`. */
 export function isCapabilityId(value: unknown): value is string {
   return typeof value === "string" && /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/u.test(value);
 }
@@ -292,13 +298,16 @@ export function readCapabilityDescriptor(value: unknown): CapabilityDescriptor {
   if (!validStatuses.has(status)) throw new Error(`${subject} status must be active, deprecated or retired.`);
   if (!Array.isArray(obj.authoring)) throw new Error(`${subject} authoring must be an array.`);
   const authoring = obj.authoring.map((field, i) => readField(field, `${subject} authoring[${i}]`));
-  const seenFields = new Set<string>();
+  const fieldByName = new Map<string, ModelField>();
   for (const field of authoring) {
-    if (seenFields.has(field.name)) throw new Error(`${subject} repeats authoring field ${field.name}.`);
-    seenFields.add(field.name);
+    if (fieldByName.has(field.name)) throw new Error(`${subject} repeats authoring field ${field.name}.`);
+    fieldByName.set(field.name, field);
     const defined = Object.hasOwn(protocol.fields, field.name) ? protocol.fields[field.name]! : undefined;
     if (defined === undefined || defined.kind !== field.kind || defined.media !== field.media) {
       throw new Error(`${subject} field ${field.name} is not a ${field.kind} field of ${protocol.id}.`);
+    }
+    if (field.minLength !== undefined && field.maxLength !== undefined && field.minLength > field.maxLength) {
+      throw new Error(`${subject} field ${field.name} minLength (${field.minLength}) exceeds maxLength (${field.maxLength}).`);
     }
     const allowed = defined.choices;
     if (allowed !== undefined) {
@@ -307,9 +316,126 @@ export function readCapabilityDescriptor(value: unknown): CapabilityDescriptor {
       if (unknown !== undefined) throw new Error(`${subject} field ${field.name} offers ${unknown}, which ${protocol.id} does not define.`);
     }
   }
-  const missing = protocol.required.find(name => !seenFields.has(name));
+  const missing = protocol.required.find(name => !fieldByName.has(name));
   if (missing !== undefined) throw new Error(`${subject} must declare ${protocol.id} field ${missing}.`);
+
+  const validateCondition = (condition: FieldCondition, location: string): void => {
+    if (!fieldByName.has(condition.field)) {
+      throw new Error(`${subject} ${location} references undeclared field ${condition.field}.`);
+    }
+    if (condition.and !== undefined) {
+      for (let i = 0; i < condition.and.length; i += 1) {
+        validateCondition(condition.and[i]!, `${location}.and[${i}]`);
+      }
+    }
+  };
+  const validateDefault = (
+    field: ModelField,
+    def: JsonValue | undefined,
+    bounds: {
+      readonly choices?: readonly string[];
+      readonly numberChoices?: readonly number[];
+      readonly range?: readonly [number, number];
+    },
+    location: string,
+  ): void => {
+    if (def === undefined) return;
+    if (field.kind === "resource" || field.kind === "resources") {
+      throw new Error(`${subject} ${location} cannot set a default on ${field.kind} field ${field.name}.`);
+    }
+    if (field.kind === "boolean") {
+      if (typeof def !== "boolean") throw new Error(`${subject} ${location} default must be a boolean.`);
+      return;
+    }
+    if (field.kind === "text" || field.kind === "color") {
+      if (typeof def !== "string") throw new Error(`${subject} ${location} default must be a string.`);
+      return;
+    }
+    if (field.kind === "choice") {
+      if (typeof def !== "string") throw new Error(`${subject} ${location} default must be a string.`);
+      if (bounds.choices !== undefined && !bounds.choices.includes(def)) {
+        throw new Error(`${subject} ${location} default "${def}" is not in choices.`);
+      }
+      return;
+    }
+    if (field.kind === "number") {
+      if (typeof def !== "number" || !Number.isFinite(def)) {
+        throw new Error(`${subject} ${location} default must be a finite number.`);
+      }
+      if (bounds.numberChoices !== undefined) {
+        if (!bounds.numberChoices.includes(def)) {
+          throw new Error(`${subject} ${location} default ${def} is not in numberChoices.`);
+        }
+      } else if (bounds.range !== undefined && (def < bounds.range[0] || def > bounds.range[1])) {
+        throw new Error(`${subject} ${location} default ${def} is outside range [${bounds.range[0]}, ${bounds.range[1]}].`);
+      }
+    }
+  };
+
+  for (const field of authoring) {
+    if (field.when !== undefined) validateCondition(field.when, `field ${field.name}.when`);
+    if (field.disabledWhen !== undefined) validateCondition(field.disabledWhen, `field ${field.name}.disabledWhen`);
+    validateDefault(field, field.default, field, `field ${field.name}`);
+    for (let i = 0; i < (field.overrides?.length ?? 0); i += 1) {
+      const override = field.overrides![i]!;
+      validateCondition(override.when, `field ${field.name}.overrides[${i}].when`);
+      validateDefault(field, override.default, {
+        ...(override.choices !== undefined
+          ? { choices: override.choices }
+          : field.choices === undefined ? {} : { choices: field.choices }),
+        ...(override.numberChoices !== undefined
+          ? { numberChoices: override.numberChoices }
+          : override.range === undefined && field.numberChoices !== undefined ? { numberChoices: field.numberChoices } : {}),
+        ...(override.range !== undefined
+          ? { range: override.range }
+          : override.numberChoices === undefined && field.range !== undefined ? { range: field.range } : {}),
+      }, `field ${field.name}.overrides[${i}]`);
+    }
+  }
+
   const constraints = obj.constraints === undefined ? undefined : readConstraints(obj.constraints, `${subject} constraints`);
+  if (constraints !== undefined) {
+    for (let i = 0; i < (constraints.requireAnyOf?.length ?? 0); i += 1) {
+      const rule = constraints.requireAnyOf![i]!;
+      if (rule.fields.length === 0) throw new Error(`${subject} constraints.requireAnyOf[${i}].fields must be non-empty.`);
+      for (const name of rule.fields) {
+        if (!fieldByName.has(name)) {
+          throw new Error(`${subject} constraints.requireAnyOf[${i}] references undeclared field ${name}.`);
+        }
+      }
+      if (rule.when !== undefined) validateCondition(rule.when, `constraints.requireAnyOf[${i}].when`);
+    }
+    for (let i = 0; i < (constraints.requiresOther?.length ?? 0); i += 1) {
+      const rule = constraints.requiresOther![i]!;
+      if (!fieldByName.has(rule.field)) {
+        throw new Error(`${subject} constraints.requiresOther[${i}].field references undeclared field ${rule.field}.`);
+      }
+      if (rule.anyOf.length === 0) throw new Error(`${subject} constraints.requiresOther[${i}].anyOf must be non-empty.`);
+      for (const name of rule.anyOf) {
+        if (!fieldByName.has(name)) {
+          throw new Error(`${subject} constraints.requiresOther[${i}].anyOf references undeclared field ${name}.`);
+        }
+      }
+    }
+    for (let i = 0; i < (constraints.maxSum?.length ?? 0); i += 1) {
+      const rule = constraints.maxSum![i]!;
+      if (rule.fields.length === 0) throw new Error(`${subject} constraints.maxSum[${i}].fields must be non-empty.`);
+      for (const name of rule.fields) {
+        if (!fieldByName.has(name)) {
+          throw new Error(`${subject} constraints.maxSum[${i}] references undeclared field ${name}.`);
+        }
+      }
+    }
+    for (let i = 0; i < (constraints.requiredUnlessPresent?.length ?? 0); i += 1) {
+      const rule = constraints.requiredUnlessPresent![i]!;
+      if (!fieldByName.has(rule.field)) {
+        throw new Error(`${subject} constraints.requiredUnlessPresent[${i}].field references undeclared field ${rule.field}.`);
+      }
+      if (!fieldByName.has(rule.unlessPresent)) {
+        throw new Error(`${subject} constraints.requiredUnlessPresent[${i}].unlessPresent references undeclared field ${rule.unlessPresent}.`);
+      }
+    }
+  }
   let messages: Readonly<Record<string, Readonly<Record<string, string>>>> | undefined;
   if (obj.messages !== undefined) {
     const rawMessages = plainObject(obj.messages, `${subject} messages`);
@@ -343,16 +469,11 @@ function isValuePresent(value: unknown): boolean {
   return true;
 }
 
-/**
- * Compile a Capability Descriptor into the runtime Capability that validates requests. Restrictions are the
- * selected Endpoint's stated limits; the compiled Capability then accepts exactly what that Endpoint can run.
- */
-export function compileCapability<Request extends JsonValue = JsonValue>(
-  descriptor: CapabilityDescriptor,
-  restrictions: readonly FieldRestriction[] = [],
+function buildCompiledCapability<Request extends JsonValue = JsonValue>(
+  validated: CapabilityDescriptor,
+  protocol: CapabilityProtocol,
+  restrictions: readonly FieldRestriction[],
 ): Capability<Request> {
-  const validated = readCapabilityDescriptor(descriptor);
-  const protocol = descriptorProtocol(validated);
   const allFieldNames = validated.authoring.map(field => field.name);
   const fieldByName = new Map(validated.authoring.map(field => [field.name, field]));
 
@@ -522,4 +643,29 @@ export function compileCapability<Request extends JsonValue = JsonValue>(
       }
     },
   };
+}
+
+/**
+ * Compile a Capability Descriptor into the runtime Capability that validates requests. Restrictions are the
+ * live limits reported for this capability; the compiled Capability then accepts only the narrowed values.
+ */
+export function compileCapability<Request extends JsonValue = JsonValue>(
+  descriptor: CapabilityDescriptor,
+  restrictions: readonly FieldRestriction[] = [],
+): Capability<Request> {
+  const validated = readCapabilityDescriptor(descriptor);
+  const protocol = descriptorProtocol(validated);
+  return buildCompiledCapability<Request>(validated, protocol, restrictions);
+}
+
+/**
+ * Bind live backend restrictions onto an already-validated Capability without re-running static
+ * descriptor validation on every quote or admission.
+ */
+export function constrainCapability<Request extends JsonValue = JsonValue>(
+  capability: Capability<Request>,
+  restrictions: readonly FieldRestriction[],
+): Capability<Request> {
+  if (restrictions.length === 0) return capability;
+  return buildCompiledCapability<Request>(capability.descriptor, capability.protocol, restrictions);
 }

@@ -1,4 +1,4 @@
-import { EndpointHttpError, retryAfterMs } from "./http.js";
+import { HttpStatusError, retryAfterMs } from "./http.js";
 
 /** HypiHub's public error envelope, kept at the service boundary. */
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -18,7 +18,7 @@ export class HypiHubServiceError extends Error {
   constructor(readonly code: string, message: string) { super(message); }
 }
 
-export class HypiHubHttpError extends EndpointHttpError {
+export class HypiHubHttpError extends HttpStatusError {
   constructor(status: number, response: { readonly headers: Headers }, bodyText: string,
     request: { readonly method: string; readonly url: string; readonly model?: string }) {
     let body: Record<string, unknown> | undefined;

@@ -7,12 +7,12 @@ import {
   parseShellToSurfaceMessage,
   parseSurfaceHandshakeMessage,
   type ShellNavigateMessage,
-  type SurfaceAccountAction,
+  type SurfaceAckStatus,
+  type SurfaceCommentContext,
   type SurfaceHostTransport,
   type SurfacePromptMessage,
   type SurfaceReadyMessage,
   type SurfaceTheme,
-  type SurfaceThemeTransition,
   type SurfaceToShellMessage,
 } from "@hypit/application/bridge";
 import {
@@ -31,11 +31,36 @@ import { getTabSurfaceId } from "./api.js";
 export type SurfaceRouteReport = {
   readonly route: string;
   readonly title: string;
-  readonly projectId?: string;
-  readonly mode?: string;
 };
 
-export type SurfacePromptInput = Omit<SurfacePromptMessage, "protocol" | "type">;
+export type SurfacePromptSendInput =
+  | {
+    readonly source: "prompt";
+    readonly text: string;
+  }
+  | {
+    readonly source: "comment";
+    readonly text: string;
+    readonly commentContext: SurfaceCommentContext;
+  };
+
+export type SurfacePromptSendResult =
+  | SurfaceAckStatus
+  | "unacknowledged"
+  | "standalone";
+
+export function isSurfacePromptDelivered(outcome: SurfacePromptSendResult): boolean {
+  return outcome === "accepted" || outcome === "duplicate" || outcome === "unacknowledged";
+}
+
+const PROMPT_ACK_TIMEOUT_MS = 500;
+
+function createPromptEventId(surfaceId: string, sequence: number): string {
+  const randomPart = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID().slice(0, 8)
+    : Date.now().toString(36);
+  return `${surfaceId}:${sequence}:${randomPart}`;
+}
 
 export type SurfaceBridgeContextValue = {
   /** True once the external shell (Desktop preload or trusted Web iframe host) completed `shell.hello`. */
@@ -44,12 +69,10 @@ export type SurfaceBridgeContextValue = {
   readonly shellTheme: SurfaceTheme | undefined;
   /** Transient locale pushed by the external shell (`shell.hello` / `shell.context`), never written to settings.json. */
   readonly shellLocale: string | undefined;
-  /** Latest theme transition metadata from `shell.context`. */
-  readonly shellThemeTransition: SurfaceThemeTransition | undefined;
-  /** Forward a prompt/feedback payload to the external shell's Agent composer. Returns false when standalone. */
-  readonly sendPrompt: (input: SurfacePromptInput) => boolean;
-  /** Delegate a managed account action (`signIn`, `billing`, `topUp`) to the external shell. Returns false when standalone. */
-  readonly requestAccountAction: (action: SurfaceAccountAction) => boolean;
+  /** Latest optional theme transition duration in ms from `shell.context`. */
+  readonly shellThemeDurationMs: number | undefined;
+  /** Forward a prompt or structured comment handoff to the external shell's composer and await optional `shell.ack`. */
+  readonly sendPrompt: (input: SurfacePromptSendInput) => Promise<SurfacePromptSendResult>;
   /** Notify the external shell of the current semantic route and title (`surface.route`). */
   readonly reportRoute: (input: SurfaceRouteReport) => void;
   /** Subscribe to incoming `shell.navigate` commands (replays any queued command received before mount). */
@@ -94,9 +117,8 @@ const defaultBridgeValue: SurfaceBridgeContextValue = {
   embedded: false,
   shellTheme: undefined,
   shellLocale: undefined,
-  shellThemeTransition: undefined,
-  sendPrompt: () => false,
-  requestAccountAction: () => false,
+  shellThemeDurationMs: undefined,
+  sendPrompt: () => Promise.resolve("standalone"),
   reportRoute: () => undefined,
   subscribeNavigate: () => () => undefined,
 };
@@ -114,11 +136,16 @@ export function SurfaceBridgeProvider({ children }: { readonly children: ReactNo
   const lastRouteKeyRef = useRef<string | undefined>(undefined);
   const navigateListenersRef = useRef(new Set<(message: ShellNavigateMessage) => void>());
   const queuedNavigateRef = useRef<ShellNavigateMessage | undefined>(undefined);
+  const promptSequenceRef = useRef(0);
+  const pendingAcksRef = useRef(new Map<string, {
+    readonly resolve: (result: SurfacePromptSendResult) => void;
+    readonly timer: number;
+  }>());
 
   const [embedded, setEmbedded] = useState(false);
   const [shellTheme, setShellTheme] = useState<SurfaceTheme | undefined>(undefined);
   const [shellLocale, setShellLocale] = useState<string | undefined>(undefined);
-  const [shellThemeTransition, setShellThemeTransition] = useState<SurfaceThemeTransition | undefined>(undefined);
+  const [shellThemeDurationMs, setShellThemeDurationMs] = useState<number | undefined>(undefined);
 
   const postRaw = useCallback((message: SurfaceToShellMessage | SurfaceReadyMessage): boolean => {
     const transport = transportRef.current;
@@ -165,7 +192,7 @@ export function SurfaceBridgeProvider({ children }: { readonly children: ReactNo
         setEmbedded(true);
         setShellTheme(handshake.theme);
         setShellLocale(handshake.locale);
-        setShellThemeTransition(undefined);
+        setShellThemeDurationMs(undefined);
         return;
       }
       const command = parseShellToSurfaceMessage(raw);
@@ -176,7 +203,16 @@ export function SurfaceBridgeProvider({ children }: { readonly children: ReactNo
         setEmbedded(true);
         setShellTheme(command.theme);
         setShellLocale(command.locale);
-        setShellThemeTransition(command.transition);
+        setShellThemeDurationMs(command.durationMs);
+        return;
+      }
+      if (command.type === "shell.ack") {
+        const pending = pendingAcksRef.current.get(command.eventId);
+        if (pending !== undefined) {
+          window.clearTimeout(pending.timer);
+          pendingAcksRef.current.delete(command.eventId);
+          pending.resolve(command.status);
+        }
         return;
       }
       if (command.type === "shell.navigate") {
@@ -213,9 +249,9 @@ export function SurfaceBridgeProvider({ children }: { readonly children: ReactNo
       postRaw(ready);
     };
 
-    // Idempotent handshake: send immediately and retry briefly until `shell.hello` arrives.
+    // Idempotent handshake: send immediately and retry on a bounded schedule until `shell.hello` arrives.
     sendReady();
-    const retryTimers = [150, 600].map((delayMs) =>
+    const retryTimers = [150, 500, 1200, 2500, 5000].map((delayMs) =>
       window.setTimeout(() => {
         if (!embeddedRef.current) sendReady();
       }, delayMs),
@@ -223,31 +259,56 @@ export function SurfaceBridgeProvider({ children }: { readonly children: ReactNo
 
     return () => {
       for (const timer of retryTimers) window.clearTimeout(timer);
+      for (const pending of pendingAcksRef.current.values()) {
+        window.clearTimeout(pending.timer);
+        pending.resolve("unacknowledged");
+      }
+      pendingAcksRef.current.clear();
       unsubscribe();
     };
   }, [postRaw, surfaceId]);
 
-  const sendPrompt = useCallback((input: SurfacePromptInput): boolean => {
-    if (!embeddedRef.current || input.text.length === 0) return false;
-    return postRaw({
-      protocol: SURFACE_BRIDGE_PROTOCOL,
-      type: "surface.prompt",
-      ...input,
+  const sendPrompt = useCallback((input: SurfacePromptSendInput): Promise<SurfacePromptSendResult> => {
+    if (!embeddedRef.current || input.text.trim().length === 0) {
+      return Promise.resolve("standalone");
+    }
+    if (input.source === "comment" && input.commentContext.comments.length === 0) {
+      return Promise.resolve("invalid");
+    }
+    const eventId = createPromptEventId(surfaceId, ++promptSequenceRef.current);
+    const message: SurfacePromptMessage = input.source === "comment"
+      ? {
+        protocol: SURFACE_BRIDGE_PROTOCOL,
+        type: "surface.prompt",
+        eventId,
+        surfaceId,
+        source: "comment",
+        text: input.text,
+        commentContext: input.commentContext,
+      }
+      : {
+        protocol: SURFACE_BRIDGE_PROTOCOL,
+        type: "surface.prompt",
+        eventId,
+        surfaceId,
+        source: "prompt",
+        text: input.text,
+      };
+    if (!postRaw(message)) {
+      return Promise.resolve("standalone");
+    }
+    return new Promise<SurfacePromptSendResult>((resolve) => {
+      const timer = window.setTimeout(() => {
+        pendingAcksRef.current.delete(eventId);
+        resolve("unacknowledged");
+      }, PROMPT_ACK_TIMEOUT_MS);
+      pendingAcksRef.current.set(eventId, { resolve, timer });
     });
-  }, [postRaw]);
-
-  const requestAccountAction = useCallback((action: SurfaceAccountAction): boolean => {
-    if (!embeddedRef.current) return false;
-    return postRaw({
-      protocol: SURFACE_BRIDGE_PROTOCOL,
-      type: "surface.account",
-      action,
-    });
-  }, [postRaw]);
+  }, [postRaw, surfaceId]);
 
   const reportRoute = useCallback((input: SurfaceRouteReport): void => {
     if (!embeddedRef.current) return;
-    const key = JSON.stringify([input.route, input.title, input.projectId ?? "", input.mode ?? ""]);
+    const key = JSON.stringify([input.route, input.title]);
     if (key === lastRouteKeyRef.current) return;
     lastRouteKeyRef.current = key;
     postRaw({
@@ -256,8 +317,6 @@ export function SurfaceBridgeProvider({ children }: { readonly children: ReactNo
       surfaceId,
       route: input.route,
       title: input.title,
-      ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
-      ...(input.mode === undefined ? {} : { mode: input.mode }),
     });
   }, [postRaw, surfaceId]);
 
@@ -277,18 +336,16 @@ export function SurfaceBridgeProvider({ children }: { readonly children: ReactNo
     embedded,
     shellTheme,
     shellLocale,
-    shellThemeTransition,
+    shellThemeDurationMs,
     sendPrompt,
-    requestAccountAction,
     reportRoute,
     subscribeNavigate,
   }), [
     embedded,
     shellTheme,
     shellLocale,
-    shellThemeTransition,
+    shellThemeDurationMs,
     sendPrompt,
-    requestAccountAction,
     reportRoute,
     subscribeNavigate,
   ]);

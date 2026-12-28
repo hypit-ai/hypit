@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { openLocalExecutionEnvironment } from "@hypit/execution/node";
-import type { ExecutionEnvironment } from "@hypit/execution";
+import { openLocalExecutionRuntime } from "@hypit/execution/node";
+import type { ExecutionFinding, ExecutionRuntime } from "@hypit/execution";
 import { isCapabilityProtocolId, type CapabilityProtocolId } from "@hypit/execution/model";
-import { createHypiHubProvider, type HypiHubAuthentication, type HypiHubOptions } from "@hypit/provider-hypihub";
+import { createHypiHubBackend, type HypiHubOptions } from "@hypit/hypihub";
 import {
   bundledModelDirectory,
   openOfficialModelCatalogSource,
@@ -25,7 +25,14 @@ export {
   type OfficialModelCatalogSource,
   type OfficialModelCatalogSourceOptions,
 } from "./model-catalog-node.js";
-export type { HypiHubOAuthConnection, HypiHubOAuthRecord, HypiHubOAuthStatus, HypiHubOAuthStore } from "@hypit/provider-hypihub";
+export {
+  createStaticHypiHubCredential,
+  type HypiHubCredentialSource,
+  type HypiHubOAuthConnection,
+  type HypiHubOAuthRecord,
+  type HypiHubOAuthStatus,
+  type HypiHubOAuthStore,
+} from "@hypit/hypihub";
 export * from "./hypihub-auth-node.js";
 export { nodeHypitDataRoot } from "./node-data-root.js";
 
@@ -40,28 +47,25 @@ export function resolveEnvExecutionConcurrency(): number | undefined {
   return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : undefined;
 }
 
-export type NodeHypiHubEnvironment = ExecutionEnvironment & {
+export type NodeHypiHubRuntime = ExecutionRuntime & {
   /** Update the account-level concurrent generation limit live without disrupting in-flight work. */
   setAccountConcurrency(limit: number): void;
 };
 
-export type OpenNodeHypiHubEnvironmentOptions = Omit<HypiHubOptions, "id" | keyof HypiHubAuthentication> & HypiHubAuthentication & {
+export type OpenNodeHypiHubRuntimeOptions = HypiHubOptions & {
   readonly dataRoot?: string;
-  /** Optional override for the ephemeral Delivery Spool root (defaults to `<HYPIT_CACHE_ROOT>/execution-spool/<envId>` when using the standard data root, or `<dataRoot>/spool` for custom data roots). */
-  readonly spoolRoot?: string | ((environmentId: string) => string);
-  /** Optional override for the shared Hypit cache root holding `<root>/execution-spool/<envId>/`. */
+  /** Optional override for the ephemeral Delivery Spool root (defaults to `<HYPIT_CACHE_ROOT>/execution-spool` when using the standard data root, or `<dataRoot>/spool` for custom data roots). */
+  readonly spoolRoot?: string;
+  /** Optional override for the shared Hypit cache root holding `<root>/execution-spool/` and `<root>/channels/models/`. */
   readonly cacheRoot?: string;
-  /** Optional override for the shared Hypit data root holding `<root>/models/official/` and `<root>/capabilities/`. */
-  readonly modelsDataRoot?: string;
   readonly accountConcurrency?: number;
-  readonly hostAccount?: boolean;
   /** A complete bundled snapshot directory selected by this deployment. */
   readonly modelDirectory?: string;
   /** Explicit CDN models channel URL override, or `null` to disable remote hot-updates. */
   readonly catalogUrl?: string | null;
   /** Background CDN poll interval in ms. Defaults to 15 minutes when remote sync is enabled. */
   readonly catalogPollIntervalMs?: number;
-  /** Optional configured subset of the Capability Catalog, by model id. */
+  /** Optional configured subset of the official Capability Catalog, by model id. */
   readonly capabilities?: readonly string[];
   /** Optional narrower in-flight limits, by protocol id. */
   readonly protocolConcurrency?: Readonly<Partial<Record<CapabilityProtocolId, number>>>;
@@ -70,44 +74,43 @@ export type OpenNodeHypiHubEnvironmentOptions = Omit<HypiHubOptions, "id" | keyo
   /** Notified whenever a validated CDN hot-update swaps the active catalog. */
   readonly onCatalogUpdated?: (snapshot: NodeModelCatalogSnapshot) => void;
   /** Receives hooks to invalidate cached HypiHub cards or trigger an immediate CDN check. */
-  readonly onProviderReady?: (hooks: {
+  readonly onBackendReady?: (hooks: {
+    readonly catalogRevision: string;
     readonly invalidateModels: () => void;
     readonly checkCatalog: () => void;
   }) => void;
 };
 
-/** Select the HypiHub account and Catalog subset for this environment deployment. */
-export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnvironmentOptions): Promise<NodeHypiHubEnvironment> {
+/** Compose the local durable Execution runtime backed exclusively by HypiHub. */
+export async function openNodeHypiHubRuntime(options: OpenNodeHypiHubRuntimeOptions): Promise<NodeHypiHubRuntime> {
   const {
     dataRoot,
     spoolRoot,
     cacheRoot,
-    modelsDataRoot,
     modelDirectory,
     catalogUrl,
     catalogPollIntervalMs,
-    hostAccount = false,
     accountConcurrency = resolveEnvExecutionConcurrency() ?? DEFAULT_HYPIHUB_ACCOUNT_CONCURRENCY,
     protocolConcurrency = {},
     modelConcurrency = {},
     capabilities,
     onCatalogUpdated,
-    onProviderReady,
-    ...provider
+    onBackendReady,
+    ...hubOptions
   } = options;
 
-  const appDataRoot = modelsDataRoot ?? nodeHypitDataRoot();
-  const executionDataRoot = dataRoot ?? join(appDataRoot, "execution", "hypihub");
+  const executionDataRoot = dataRoot ?? join(nodeHypitDataRoot(), "execution", "hypihub");
+  const resolvedCacheRoot = cacheRoot ?? (dataRoot === undefined ? nodeHypitCacheRoot() : join(dataRoot, "cache"));
   const resolvedSpoolRoot = spoolRoot ?? (
     dataRoot !== undefined
       ? undefined
-      : (environmentId: string) => join(cacheRoot ?? nodeHypitCacheRoot(), "execution-spool", environmentId)
+      : join(resolvedCacheRoot, "execution-spool")
   );
 
   const selectFromSnapshot = (loaded: NodeModelCatalogSnapshot) => {
     const catalog = capabilities === undefined ? loaded.descriptors : capabilities.map(capability => {
       const descriptor = loaded.descriptors.find(item => item.id === capability);
-      if (descriptor === undefined) throw new Error(`The Capability Catalog does not describe ${capability}.`);
+      if (descriptor === undefined) throw new Error(`The official Capability Catalog does not describe ${capability}.`);
       return descriptor;
     });
     const configured = new Set(catalog.map(item => item.id));
@@ -126,11 +129,11 @@ export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnviron
   let handleCatalogUpdate: ((next: NodeModelCatalogSnapshot) => void) | undefined;
   const effectiveCatalogUrl = modelDirectory !== undefined && catalogUrl === undefined ? null : catalogUrl;
   const catalogSource = openOfficialModelCatalogSource({
-    dataRoot: appDataRoot,
+    cacheRoot: resolvedCacheRoot,
     bundledDirectory: modelDirectory ?? bundledModelDirectory,
     ...(effectiveCatalogUrl === undefined ? {} : { catalogUrl: effectiveCatalogUrl }),
     ...(effectiveCatalogUrl === null ? {} : { pollIntervalMs: catalogPollIntervalMs ?? 15 * 60_000 }),
-    ...(provider.fetch === undefined ? {} : { fetch: provider.fetch }),
+    ...(hubOptions.fetch === undefined ? {} : { fetch: hubOptions.fetch }),
     onUpdated: next => handleCatalogUpdate?.(next),
   });
 
@@ -138,15 +141,15 @@ export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnviron
     let current = await catalogSource.load();
     let selected = selectFromSnapshot(current);
 
-    const hypihub = createHypiHubProvider({
-      ...provider,
-      id: "hypihub",
+    const hypihub = createHypiHubBackend({
+      ...hubOptions,
       catalog: selected.catalog,
       publicCachePath: join(executionDataRoot, "public-catalog.json"),
     });
 
     let accountRevision = randomUUID();
-    onProviderReady?.({
+    onBackendReady?.({
+      catalogRevision: current.official.revision,
       invalidateModels() {
         accountRevision = randomUUID();
         hypihub.invalidateModels();
@@ -167,12 +170,11 @@ export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnviron
     const protocolClaims = new Map(protocolLimits.map(([protocol, limit]) => [protocol, { id: `protocol.${protocol}`, limit }]));
     const limits = Object.entries(modelConcurrency).sort(([a], [b]) => a.localeCompare(b));
     const claims = new Map(limits.map(([capability, limit]) => [capability, { id: capability.replaceAll("/", "."), limit }]));
-    const bindEndpoints = (endpoints: typeof hypihub.endpoints) => endpoints.map(endpoint => {
-      const protocol = protocolClaims.get(endpoint.capability.protocol.id);
-      const model = claims.get(endpoint.capability.id);
+    const bindHandlers = (handlers: typeof hypihub.handlers) => handlers.map(handler => {
+      const protocol = protocolClaims.get(handler.capability.protocol.id);
+      const model = claims.get(handler.capability.id);
       return {
-        endpoint,
-        hostAccount,
+        handler,
         bindingRevision: () => accountRevision,
         claims: [
           "account",
@@ -189,14 +191,13 @@ export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnviron
     let currentAccountConcurrency = accountConcurrency;
     const buildCapacities = () => ({ account: currentAccountConcurrency, ...staticCapacities });
 
-    const environment = await openLocalExecutionEnvironment({
-      title: "Hypit",
+    const runtime = await openLocalExecutionRuntime({
       dataRoot: executionDataRoot,
       ...(resolvedSpoolRoot === undefined ? {} : { spoolRoot: resolvedSpoolRoot }),
       catalog: selected.catalog,
       defaults: selected.defaults,
       capacities: buildCapacities(),
-      endpoints: bindEndpoints(hypihub.endpoints),
+      handlers: bindHandlers(hypihub.handlers),
     });
 
     let closed = false;
@@ -204,11 +205,12 @@ export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnviron
       if (closed) return;
       try {
         const nextSelected = selectFromSnapshot(next);
-        const nextEndpoints = hypihub.updateCatalog(nextSelected.catalog);
-        environment.updateCatalog({
+        const nextHandlers = hypihub.updateCatalog(nextSelected.catalog);
+        hypihub.invalidateModels();
+        runtime.updateCatalog({
           catalog: nextSelected.catalog,
           defaults: nextSelected.defaults,
-          endpoints: bindEndpoints(nextEndpoints),
+          handlers: bindHandlers(nextHandlers),
         });
         current = next;
         selected = nextSelected;
@@ -219,29 +221,35 @@ export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnviron
     };
 
     return {
-      projection: environment.projection,
-      connect: () => environment.connect(),
-      activeInvocations: () => environment.activeInvocations(),
-      subscribeInvocations: listener => environment.subscribeInvocations(listener),
+      connect: () => runtime.connect(),
+      activeInvocations: () => runtime.activeInvocations(),
+      subscribeInvocations: listener => runtime.subscribeInvocations(listener),
       setAccountConcurrency: limit => {
         if (closed) return;
         currentAccountConcurrency = limit;
-        environment.updateCapacities(buildCapacities());
+        runtime.updateCapacities(buildCapacities());
       },
       close: async () => {
         closed = true;
         catalogSource.close();
-        await environment.close();
+        await runtime.close();
       },
       doctor: async (capability, signal) => {
+        const unboundFindings: ExecutionFinding[] = runtime.unboundActiveInvocations()
+          .filter(item => capability === undefined || item.capability === capability)
+          .map(item => ({
+            severity: "warning",
+            code: "invocation-capability-missing",
+            message: `Active invocation ${item.invocation} (${item.phase}) is waiting because ${item.capability} is not in the active model catalog.`,
+          }));
         if (capability !== undefined && !selected.configured.has(capability)) {
-          return [{
+          return [...unboundFindings, {
             severity: "error",
             code: "capability-unselected",
-            message: `Environment ${environment.projection.id} does not offer ${capability}.`,
+            message: `Hypit Execution does not offer ${capability}.`,
           }];
         }
-        return [...current.findings, ...await hypihub.doctor(capability === undefined ? [...selected.configured] : [capability], signal)];
+        return [...current.findings, ...unboundFindings, ...await hypihub.doctor(capability === undefined ? [...selected.configured] : [capability], signal)];
       },
     };
   } catch (error) {

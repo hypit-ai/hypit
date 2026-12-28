@@ -100,6 +100,8 @@ export type PackGrantedObject = {
   readonly url: string;
   readonly sha256: string;
   readonly bytes: number;
+  readonly revision?: string;
+  readonly expiresAt?: string;
 };
 
 export type PackContentGrantResolver = {
@@ -187,8 +189,36 @@ function sortProjectedPacks(packs: ProjectedPack[]): ProjectedPack[] {
   });
 }
 
+class PackDownloadHttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "PackDownloadHttpError";
+  }
+}
+
+class PackInstallStatusError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "PackInstallStatusError";
+  }
+}
+
+function isRevisionMismatchError(error: unknown): boolean {
+  if (error === null || typeof error !== "object") return false;
+  const candidate = error as { readonly status?: unknown; readonly code?: unknown };
+  return candidate.status === 409 && candidate.code === "content_revision_mismatch";
+}
+
 async function downloadArchiveBytesWithProgress(input: {
   readonly url: string;
+  readonly protectedDownload?: boolean;
   readonly expectedBytes?: number;
   readonly expectedSha256?: string;
   readonly signal?: AbortSignal;
@@ -205,14 +235,20 @@ async function downloadArchiveBytesWithProgress(input: {
       bytes = await readFile(input.url, input.signal === undefined ? undefined : { signal: input.signal });
       input.onProgress?.(1);
     } else {
-      throw new Error(`Unsupported Pack archive URL scheme: ${input.url}`);
+      throw new Error("Unsupported Pack archive URL scheme.");
     }
   } else {
     const timeout = AbortSignal.timeout(300_000);
     const effectiveSignal = input.signal === undefined ? timeout : AbortSignal.any([input.signal, timeout]);
-    const response = await fetch(input.url, { signal: effectiveSignal, redirect: "follow" });
-    if (!response.ok) {
-      throw new Error(`Pack download failed (HTTP ${response.status} ${response.statusText}) for ${input.url}.`);
+    const response = await fetch(input.url, {
+      signal: effectiveSignal,
+      redirect: input.protectedDownload ? "error" : "follow",
+    });
+    if (input.protectedDownload ? response.status !== 200 : !response.ok) {
+      throw new PackDownloadHttpError(
+        response.status,
+        `Pack download failed (HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}).`,
+      );
     }
     const headerLen = Number(response.headers.get("content-length"));
     const totalBytes = input.expectedBytes ?? (Number.isFinite(headerLen) && headerLen > 0 ? headerLen : undefined);
@@ -329,7 +365,7 @@ export function openNodeApplicationPacks(
   options: OpenNodeApplicationPacksOptions,
 ): NodeApplicationPacksService {
   const packsDir = resolve(options.dataRoot, "packs");
-  const catalogCacheDir = resolve(options.cacheRoot ?? join(options.dataRoot, "cache"), "packs", "catalog");
+  const catalogCacheDir = resolve(options.cacheRoot ?? join(options.dataRoot, "cache"), "channels", "packs");
   const listeners = new Set<ApplicationPacksChangeListener>();
   const inFlightInstalls = new Map<string, Promise<InstallPackResult>>();
   let watcher: FSWatcher | undefined;
@@ -414,12 +450,19 @@ export function openNodeApplicationPacks(
     }
   }
 
-  async function loadRemoteIndex(refresh = false): Promise<{
+  async function loadRemoteIndex(
+    refresh = false,
+    loadOptions: { readonly strict?: boolean; readonly signal?: AbortSignal } = {},
+  ): Promise<{
     readonly index: PacksRemoteIndex;
     readonly source: "local" | "cache" | "remote";
     readonly revision?: string;
   }> {
-    const loaded = await syncer.load({ refresh });
+    const loaded = await syncer.load({
+      refresh,
+      ...(loadOptions.strict === true ? { strict: true } : {}),
+      ...(loadOptions.signal === undefined ? {} : { signal: loadOptions.signal }),
+    });
     return {
       index: loaded.value,
       source: loaded.source === "bundled" ? "local" : loaded.source,
@@ -586,38 +629,133 @@ export function openNodeApplicationPacks(
       const title = resolvePackText(remote.title) || packId;
 
       const execute = async (updateProgress?: (progress: number) => void): Promise<InstallPackResult> => {
-        let downloadUrl: string;
-        let expectedSha256 = remote.sha256;
-        let expectedBytes: number | undefined = remote.bytes;
+        let activeLoaded = remoteLoaded;
+        let activeRemote: RemotePackIndexEntry = remote;
+        const attempt = { conflictUsed: false, cdnResignUsed: false };
 
-        const directUrl = remote.archiveUrl;
-        const needsGrant = directUrl === undefined || isProtectedCdnUrl(directUrl);
-        if (needsGrant) {
+        const assertInstallable = (entry: RemotePackIndexEntry | undefined): RemotePackIndexEntry => {
+          if (entry === undefined) {
+            throw new PackInstallStatusError(
+              "content_not_found",
+              `Pack "${packId}" is no longer available in the catalog.`,
+              404,
+            );
+          }
+          if (entry.minEngineVersion !== undefined && !isEngineVersionSatisfied(options.engineVersion, entry.minEngineVersion)) {
+            throw new Error(
+              `Pack "${packId}@${entry.version}" requires Hypit >= ${entry.minEngineVersion}`
+              + (options.engineVersion === undefined ? "." : ` (current: ${options.engineVersion}).`),
+            );
+          }
+          return entry;
+        };
+
+        const authorizeProtected = async (): Promise<PackGrantedObject> => {
           if (options.resolveGrant === undefined) {
             throw new Error(
               `Pack "${packId}" requires Hypit sign-in to download protected content (run \`hypit auth login\`).`,
             );
           }
-          const granted = await options.resolveGrant.resolvePack({
-            packId,
-            ...(remoteLoaded.revision === undefined ? {} : { revision: remoteLoaded.revision }),
-            ...(installOptions.claimCode === undefined ? {} : { claimCode: installOptions.claimCode }),
-            signal,
-          });
-          downloadUrl = granted.url;
-          expectedSha256 = granted.sha256;
-          expectedBytes = granted.bytes;
-        } else {
-          downloadUrl = directUrl;
-        }
+          for (;;) {
+            const currentRemote = assertInstallable(activeRemote);
+            const currentRevision = activeLoaded.revision;
+            try {
+              const granted = await options.resolveGrant.resolvePack({
+                packId,
+                ...(currentRevision === undefined ? {} : { revision: currentRevision }),
+                ...(installOptions.claimCode === undefined ? {} : { claimCode: installOptions.claimCode }),
+                signal,
+              });
+              if (currentRevision !== undefined && granted.revision !== undefined && granted.revision !== currentRevision) {
+                throw new Error(`Pack "${packId}" authorization revision did not match current catalog revision.`);
+              }
+              if (currentRemote.bytes !== undefined && granted.bytes !== currentRemote.bytes) {
+                throw new Error(
+                  `Pack "${packId}" authorization size (${granted.bytes}) did not match catalog size (${currentRemote.bytes}).`,
+                );
+              }
+              if (granted.expiresAt !== undefined) {
+                const expiresMs = Date.parse(granted.expiresAt);
+                if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
+                  throw new Error(`Pack "${packId}" download authorization has already expired.`);
+                }
+              }
+              return granted;
+            } catch (error) {
+              if (!isRevisionMismatchError(error)) throw error;
+              if (attempt.conflictUsed) {
+                throw new PackInstallStatusError(
+                  "content_revision_mismatch",
+                  "Pack catalog is syncing. Please try again later.",
+                  409,
+                );
+              }
+              attempt.conflictUsed = true;
+              const nextLoaded = await loadRemoteIndex(true, { strict: true, signal });
+              if (nextLoaded.revision === undefined || nextLoaded.revision === currentRevision) {
+                throw new PackInstallStatusError(
+                  "content_revision_mismatch",
+                  "Pack catalog is syncing. Please try again later.",
+                  409,
+                );
+              }
+              const nextRemote = nextLoaded.index.packs.find(entry => entry.id === packId);
+              if (nextRemote === undefined) {
+                throw new PackInstallStatusError(
+                  "content_not_found",
+                  `Pack "${packId}" has been removed from the catalog.`,
+                  404,
+                );
+              }
+              activeLoaded = nextLoaded;
+              activeRemote = nextRemote;
+            }
+          }
+        };
 
-        const archiveBytes = await downloadArchiveBytesWithProgress({
-          url: downloadUrl,
-          ...(expectedBytes === undefined ? {} : { expectedBytes }),
-          ...(expectedSha256 === undefined ? {} : { expectedSha256 }),
-          signal,
-          onProgress: fraction => updateProgress?.(fraction * 0.9),
-        });
+        let archiveBytes: Buffer;
+        for (;;) {
+          let downloadUrl: string;
+          let expectedSha256: string | undefined;
+          let expectedBytes: number | undefined = activeRemote.bytes;
+
+          const directUrl = activeRemote.archiveUrl;
+          const needsGrant = directUrl === undefined || isProtectedCdnUrl(directUrl);
+          if (needsGrant) {
+            const granted = await authorizeProtected();
+            downloadUrl = granted.url;
+            expectedSha256 = granted.sha256;
+            expectedBytes = granted.bytes;
+          } else {
+            downloadUrl = directUrl;
+          }
+
+          try {
+            archiveBytes = await downloadArchiveBytesWithProgress({
+              url: downloadUrl,
+              protectedDownload: needsGrant,
+              ...(expectedBytes === undefined ? {} : { expectedBytes }),
+              ...(expectedSha256 === undefined ? {} : { expectedSha256 }),
+              signal,
+              onProgress: fraction => updateProgress?.(fraction * 0.9),
+            });
+            break;
+          } catch (error) {
+            if (needsGrant && error instanceof PackDownloadHttpError && error.status === 403) {
+              if (!attempt.cdnResignUsed) {
+                attempt.cdnResignUsed = true;
+                updateProgress?.(0);
+                continue;
+              }
+              throw new PackInstallStatusError(
+                "download_forbidden",
+                `Pack "${packId}" download link expired or was rejected by CDN (HTTP 403). Please try again.`,
+                502,
+              );
+            }
+            throw error;
+          }
+        }
         signal.throwIfAborted();
 
         await mkdir(packsDir, { recursive: true });

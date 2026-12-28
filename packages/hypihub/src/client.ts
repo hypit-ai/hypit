@@ -1,15 +1,15 @@
-import { createHash, randomInt } from "node:crypto";
+import { randomInt } from "node:crypto";
 import type { ExecutionResourceSource } from "@hypit/execution";
-import type { ProviderContext, ProviderDeferred, ProviderFailure, ProviderPending } from "@hypit/execution/provider";
+import type { BackendContext, BackendDeferred, BackendFailure, BackendPending } from "@hypit/execution/backend";
 import type { ModelReference } from "@hypit/execution/model";
 import { HypiHubHttpError, HypiHubServiceError, safeHypiHubReason } from "./errors.js";
-import { EndpointResponseError, EndpointTransportError, transport } from "./http.js";
+import { HypiHubResponseError, HypiHubTransportError, transport } from "./http.js";
 import { HypiHubUploader } from "./upload.js";
-import { fetchWithHypiHubCredential, hypiHubBaseUrl, type HypiHubAuthentication, type HypiHubCredentialSource } from "./authentication.js";
+import { fetchWithHypiHubCredential, hypiHubBaseUrl, type HypiHubCredentialSource } from "./authentication.js";
 import { HypiHubOAuthError } from "./oauth.js";
 
-export type HypiHubOptions = HypiHubAuthentication & {
-  readonly id: string;
+export type HypiHubOptions = {
+  readonly credential: HypiHubCredentialSource;
   readonly baseUrl?: string;
   readonly fetch?: typeof globalThis.fetch;
   readonly pollIntervalMs?: number;
@@ -20,19 +20,19 @@ export type HypiHubOptions = HypiHubAuthentication & {
 
 export function record(value: unknown, subject: string): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new EndpointResponseError(`Invalid HypiHub ${subject}.`);
+    throw new HypiHubResponseError(`Invalid HypiHub ${subject}.`);
   }
   return value as Record<string, unknown>;
 }
 
-export function failed(error: unknown, code: string): ProviderFailure {
+export function failed(error: unknown, code: string): BackendFailure {
   const specific = error instanceof HypiHubServiceError || error instanceof HypiHubHttpError || error instanceof HypiHubOAuthError
     ? error.code : code;
   return { status: "failed", failure: { code: specific, message: safeHypiHubReason(error instanceof Error ? error.message : String(error)) } };
 }
 
 export function transient(error: unknown): boolean {
-  return error instanceof EndpointTransportError
+  return error instanceof HypiHubTransportError
     || error instanceof HypiHubHttpError && (error.status === 408 || error.status === 429 || error.status >= 500);
 }
 
@@ -177,9 +177,7 @@ function isRetryableRateLimit(error: unknown): error is HypiHubHttpError {
 }
 
 export class HypiHubClient {
-  readonly origin: string;
-  readonly base: string;
-  readonly publicModelsUrl: string;
+  readonly #basePath: string;
   readonly interval: number;
   readonly operationTimeout: number;
   readonly #requestTimeout: number;
@@ -191,36 +189,32 @@ export class HypiHubClient {
   readonly #modelCooldowns = new Map<string, number>();
 
   constructor(options: HypiHubOptions) {
-    const url = hypiHubBaseUrl(options.baseUrl);
-    this.origin = url.origin;
-    this.base = url.href.replace(/\/+$/u, "").replace(/\/v1$/u, "") + "/v1";
-    this.publicModelsUrl = `${url.origin}/api/hub/public/models`;
+    const url = hypiHubBaseUrl(options.baseUrl ?? options.credential.origin);
+    this.#basePath = url.pathname.replace(/\/+$/u, "").replace(/\/v1$/u, "");
     this.interval = positive(options.pollIntervalMs ?? 5_000, "HypiHub poll interval");
     this.operationTimeout = positive(options.operationTimeoutMs ?? 30 * 60_000, "HypiHub operation timeout");
     this.#requestTimeout = positive(options.requestTimeoutMs ?? 5 * 60_000, "HypiHub request timeout");
     this.#uploadConcurrency = positive(options.uploadConcurrency ?? 4, "HypiHub upload concurrency");
     this.#fetch = options.fetch ?? globalThis.fetch;
-    if (options.credential === undefined) {
-      const key = options.apiKey.trim();
-      if (key === "") throw new Error("Hypit needs an API key.");
-      this.#credential = {
-        id: `api-key:${createHash("sha256").update(key).digest("hex")}`,
-        origin: url.origin,
-        accessToken: async () => key,
-        inspectAccess: async () => ({ status: "connected", token: key }),
-      };
-      this.#authenticatedFetch = (target, init) => {
-        const headers = new Headers(init?.headers);
-        headers.set("authorization", `Bearer ${key}`);
-        return transport(this.#fetch(target, { ...init, headers, redirect: "error" }));
-      };
-    } else {
-      if (options.credential.origin !== url.origin) throw new Error("The OAuth connection belongs to a different HypiHub origin.");
-      this.#credential = options.credential;
-      this.#authenticatedFetch = (target, init) => fetchWithHypiHubCredential(
-        this.#fetch, this.#credential, String(target), init ?? {},
-      );
+    if (options.baseUrl !== undefined && options.credential.origin !== url.origin) {
+      throw new Error("The HypiHub credential belongs to a different origin.");
     }
+    this.#credential = options.credential;
+    this.#authenticatedFetch = (target, init) => fetchWithHypiHubCredential(
+      this.#fetch, this.#credential, String(target), init ?? {},
+    );
+  }
+
+  get origin(): string {
+    return hypiHubBaseUrl(this.#credential.origin).origin;
+  }
+
+  get base(): string {
+    return `${this.origin}${this.#basePath}/v1`;
+  }
+
+  get publicModelsUrl(): string {
+    return `${this.origin}/api/hub/public/models`;
   }
 
   inspectAccess() {
@@ -263,14 +257,14 @@ export class HypiHubClient {
     return { status: 200, ...(responseEtag === undefined ? {} : { etag: responseEtag }), body };
   }
 
-  pending(error?: unknown, progress?: string): ProviderPending {
+  pending(error?: unknown, progress?: string): BackendPending {
     return { status: "pending", retryAfterMs: Math.max(1, Math.ceil(
       (error instanceof HypiHubHttpError ? error.retryAfterMs : undefined) ?? this.interval)),
       ...(progress === undefined ? {} : { progress }) };
   }
 
   /** Polite per-model cooldown before dispatching another submission right after a 429 on that model. */
-  submissionCooldown(capabilityId: string): ProviderDeferred | undefined {
+  submissionCooldown(capabilityId: string): BackendDeferred | undefined {
     const until = this.#modelCooldowns.get(capabilityId);
     if (until === undefined) return undefined;
     const now = Date.now();
@@ -293,7 +287,7 @@ export class HypiHubClient {
    * the local execution slot until `Retry-After` / backoff elapses. Returns `undefined` when
    * the error is not a retryable rate limit or the retry budget is exhausted.
    */
-  deferSubmission(invocation: string, capabilityId: string, error: unknown): ProviderDeferred | undefined {
+  deferSubmission(invocation: string, capabilityId: string, error: unknown): BackendDeferred | undefined {
     if (!isRetryableRateLimit(error)) return undefined;
     const now = Date.now();
     for (const [key, entry] of this.#submitRetries) {
@@ -332,7 +326,7 @@ export class HypiHubClient {
     this.#submitRetries.delete(invocation);
   }
 
-  credentialPending(error: unknown): ProviderPending | undefined {
+  credentialPending(error: unknown): BackendPending | undefined {
     if (!(error instanceof HypiHubOAuthError)) return undefined;
     return this.pending(error, error.code === "hypihub-authorization-required"
       ? "Reconnect the Hypit account to resume this task" : "Waiting for Hypit authorization");
@@ -367,9 +361,9 @@ export class HypiHubClient {
   }
 
   async download(urlValue: unknown, signal: AbortSignal, fallback: string): Promise<ExecutionResourceSource> {
-    if (typeof urlValue !== "string") throw new EndpointResponseError("HypiHub asset has no download URL.");
+    if (typeof urlValue !== "string") throw new HypiHubResponseError("HypiHub asset has no download URL.");
     const url = new URL(urlValue);
-    if (url.protocol !== "https:" || url.username || url.password) throw new EndpointResponseError("Invalid HypiHub asset URL.");
+    if (url.protocol !== "https:" || url.username || url.password) throw new HypiHubResponseError("Invalid HypiHub asset URL.");
     const response = await transport(this.#fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(this.#requestTimeout)]) }));
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
@@ -379,12 +373,12 @@ export class HypiHubClient {
   }
 
   resource(response: Response, fallback: string): ExecutionResourceSource {
-    if (response.body === null) throw new EndpointResponseError("HypiHub media response is empty.");
+    if (response.body === null) throw new HypiHubResponseError("HypiHub media response is empty.");
     return { mediaType: mediaType(response, fallback), bytes: streamBody(response.body) };
   }
 
   /** Opens invocation-owned bytes once per resource and classification, in request order. */
-  inputs(context: ProviderContext) {
+  inputs(context: BackendContext) {
     const uploaded = new Map<string, Promise<string>>();
     const scopedFetch = (fetcher: typeof globalThis.fetch): typeof globalThis.fetch =>
       (url, init) => fetcher(url, { ...init, signal: AbortSignal.any([
@@ -402,18 +396,28 @@ export class HypiHubClient {
         let work = uploaded.get(key);
         if (work === undefined) {
           const source = context.openInput(ref.resource);
-          work = readBytes(source, 200 * 1024 * 1024, context.signal).then(bytes => uploader.upload({
-            bytes, mediaType: source.mediaType,
+          source.close?.();
+          work = uploader.upload({
+            mediaType: source.mediaType,
+            ...(source.size === undefined ? {} : { size: source.size }),
+            ...(source.filePath === undefined
+              ? { openStream: () => context.openInput(ref.resource).bytes }
+              : { filePath: source.filePath }),
             ...(reviewVisual === undefined ? {} : { isPersonReference: reviewVisual }),
-          }));
+            signal: context.signal,
+          });
           uploaded.set(key, work);
         }
         return await work;
       },
       inline: async (ref: ModelReference, maxBytes: number): Promise<string> => {
         const source = context.openInput(ref.resource);
-        const bytes = await readBytes(source, maxBytes, context.signal);
-        return `data:${source.mediaType};base64,${bytes.toString("base64")}`;
+        try {
+          const bytes = await readBytes(source, maxBytes, context.signal);
+          return `data:${source.mediaType};base64,${bytes.toString("base64")}`;
+        } finally {
+          source.close?.();
+        }
       },
     };
   }

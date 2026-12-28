@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
+import { watch, type FSWatcher } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   parseManagedCredentialFile,
@@ -10,12 +11,14 @@ import { HypitError } from "@hypit/project";
 import {
   hypiHubBaseUrl,
   type HypiHubCredentialSource,
-} from "@hypit/provider-hypihub";
+} from "@hypit/hypihub";
 
 export type ManagedHypiHubCredentialSource = HypiHubCredentialSource & {
   readonly filePath: string;
   readSnapshot(force?: boolean): Promise<ManagedCredentialFileV1 | undefined>;
   observeSnapshot(): ManagedCredentialFileV1 | undefined;
+  subscribe(listener: () => void): () => void;
+  close(): void;
 };
 
 type CachedSnapshot = {
@@ -35,9 +38,51 @@ export function openManagedHypiHubCredentialSource(
   options: { readonly fallbackOrigin?: string } = {},
 ): ManagedHypiHubCredentialSource {
   const filePath = resolve(rawFilePath);
+  const parentDir = dirname(filePath);
+  const targetName = basename(filePath);
   const id = `managed-credential:${createHash("sha256").update(filePath).digest("hex").slice(0, 12)}`;
   let currentOrigin = hypiHubBaseUrl(options.fallbackOrigin ?? "https://hypit.ai").origin;
   let cached: CachedSnapshot | undefined;
+  const listeners = new Set<() => void>();
+  let watcher: FSWatcher | undefined;
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+
+  function stopWatcher(): void {
+    if (debounceTimer !== undefined) {
+      clearTimeout(debounceTimer);
+      debounceTimer = undefined;
+    }
+    if (watcher !== undefined) {
+      try { watcher.close(); } catch { /* ignore watcher close errors */ }
+      watcher = undefined;
+    }
+  }
+
+  function ensureWatcher(): void {
+    if (closed || watcher !== undefined || listeners.size === 0) return;
+    try {
+      watcher = watch(parentDir, (_eventType, filename) => {
+        if (closed) return;
+        if (typeof filename === "string" && filename.length > 0 && filename !== targetName) return;
+        if (debounceTimer !== undefined) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          debounceTimer = undefined;
+          if (closed) return;
+          for (const listener of [...listeners]) {
+            try { listener(); } catch { /* Listeners cannot veto credential notifications. */ }
+          }
+        }, 100);
+        debounceTimer.unref?.();
+      });
+      watcher.on("error", () => {
+        stopWatcher();
+      });
+      watcher.unref?.();
+    } catch {
+      // Parent directory may not exist yet or watch may be unavailable on this platform.
+    }
+  }
 
   async function readOnce(): Promise<CachedSnapshot | undefined> {
     let info;
@@ -120,6 +165,20 @@ export function openManagedHypiHubCredentialSource(
     },
     observeSnapshot: () => cached?.snapshot,
     readSnapshot,
+    subscribe(listener) {
+      if (closed) return () => {};
+      listeners.add(listener);
+      ensureWatcher();
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) stopWatcher();
+      };
+    },
+    close() {
+      closed = true;
+      listeners.clear();
+      stopWatcher();
+    },
     async accessToken(rejectedToken?: string): Promise<string> {
       const snapshot = await readSnapshot(rejectedToken !== undefined);
       if (snapshot === undefined) {

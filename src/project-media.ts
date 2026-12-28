@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { bindingValues, decodeCanvas, encodeCanvas, rewriteCanvasAssetPaths, type CanvasDocument } from "@hypit/canvas";
 import { canvasOwnerProvider } from "@hypit/canvas/node";
@@ -162,13 +162,23 @@ export async function rewriteProjectAssetPaths(
       const rewritten = rewriteNleAssetPaths(parsed, rewrites);
       if (!rewritten.changed) continue;
       await writeAtomicText(file, serializeNleProject(sealNleProject(rewritten.project)));
-      project.notifyDocumentSaved?.(nleProjectOwnerProvider.owner, rel);
+      const info = await stat(file).catch(() => undefined);
+      const revision = project.files.resourceVersion(file);
+      project.notifyDocumentSaved?.(nleProjectOwnerProvider.owner, rel, {
+        ...(revision === undefined ? {} : { revision }),
+        ...(info === undefined ? {} : { savedAt: info.mtime.toISOString() }),
+      });
     } else {
       const parsed = decodeCanvas(contents);
       const rewritten = rewriteCanvasAssetPaths(parsed, rewrites);
       if (!rewritten.changed) continue;
       await writeAtomicText(file, encodeCanvas(rewritten.document));
-      project.notifyDocumentSaved?.(canvasOwnerProvider.owner, rel);
+      const info = await stat(file).catch(() => undefined);
+      const revision = project.files.resourceVersion(file);
+      project.notifyDocumentSaved?.(canvasOwnerProvider.owner, rel, {
+        ...(revision === undefined ? {} : { revision }),
+        ...(info === undefined ? {} : { savedAt: info.mtime.toISOString() }),
+      });
     }
   }
 }

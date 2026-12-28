@@ -26,7 +26,7 @@ const fr: CanvasMessages = {
   "session.hostUnavailable": "L'hôte est temporairement indisponible. Nouvelle tentative sous peu.",
   "session.stillOpening": "Le canevas est encore en cours d'ouverture.",
   "session.mediaImportFailed": "Échec de l'importation du média.",
-  "session.cancelUnsupported": "Ce point de terminaison ne peut pas interrompre une requête en cours.",
+  "session.cancelUnsupported": "Ce modèle ne peut pas interrompre une requête en cours.",
   "session.cancelTooLate": "Le résultat est déjà en cours de collecte.",
   "session.cancelFailed": "Impossible d'arrêter la requête.",
 

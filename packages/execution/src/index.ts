@@ -6,28 +6,30 @@ export type { FieldRestriction } from "./model.js";
 
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | { readonly [key: string]: JsonValue };
 
-export type InvocationAddress = { readonly environment: string; readonly invocation: string };
 export class InvocationIdentityConflict extends Error {
-  constructor(readonly address: InvocationAddress) { super(`Invocation ${address.invocation} already exists in ${address.environment}.`); }
+  constructor(readonly invocation: string) { super(`Invocation ${invocation} already exists.`); }
 }
 export class InvocationRejected extends Error {}
 export type InvocationRequest = {
   readonly capability: string;
   readonly input: JsonValue;
-  readonly endpoint?: string;
-  /** Reject a quoted submission if the deployment or its credential has changed. */
+  /** Reject a quoted submission if the account or deployment binding has changed. */
   readonly expectedBinding?: string;
 };
 
-export type QuoteInputs = Readonly<Record<string, {
+export type QuoteInputMetadata = {
   readonly mediaType: string;
   readonly size?: number;
   readonly durationSeconds?: number;
-}>>;
+  readonly width?: number;
+  readonly height?: number;
+  readonly frameRate?: number;
+};
+
+export type QuoteInputs = Readonly<Record<string, QuoteInputMetadata>>;
 
 /**
- * An amount in one currency: an ISO 4217 code such as `USD`, or a service's own account unit named
- * `<service>.<unit>`, such as `hypihub.credit`.
+ * An amount in one currency: an ISO 4217 code such as `USD`, or Hypit's account credit unit `hypihub.credit`.
  */
 export type Money = { readonly amount: number; readonly currency: string };
 
@@ -35,20 +37,17 @@ export type Money = { readonly amount: number; readonly currency: string };
 export type PriceRate = Money & { readonly per: string };
 
 /**
- * An Endpoint can supply an amount for the whole
- * request, or its rates per unit with the quantities the total depends on. `cost` and `rates` list the
- * currency the Endpoint bills the account in first; further entries are reference conversions.
- * `external` explicitly delegates billing to the provider. `unavailable` reports a quote failure.
+ * A priced quote for one request: either a total estimate or unit rates with the quantities the total depends on.
+ * `cost` and `rates` list the account settlement currency first; further entries are reference conversions.
  */
-export type EndpointPrice =
+export type CapabilityPrice =
   | {
       readonly kind: "estimate"; readonly cost: readonly Money[]; readonly rates: readonly PriceRate[];
       readonly depends: readonly string[]; readonly notes: readonly string[];
     }
   | { readonly kind: "rates"; readonly rates: readonly PriceRate[]; readonly depends: readonly string[]; readonly notes: readonly string[] };
 
-export type ReferencePrice = EndpointPrice & {
-  readonly provider: string;
+export type ReferencePrice = CapabilityPrice & {
   readonly origin: string;
   readonly scope: "public-reference";
   readonly updatedAt: string;
@@ -56,21 +55,13 @@ export type ReferencePrice = EndpointPrice & {
   readonly fetchedAt: string;
 };
 
-export type EndpointQuote =
-  | EndpointPrice
-  | { readonly kind: "external"; readonly notes: readonly string[] }
+export type CapabilityQuote =
+  | CapabilityPrice
   | { readonly kind: "unavailable"; readonly reason: string; readonly action?: "sign-in"; readonly reference?: ReferencePrice };
 
-/** An opaque version of this binding, plus the account responsible for its charges. */
-export type ExecutionBinding = {
-  readonly binding: string;
-  readonly billing: "host" | "provider";
-};
-
-export type ExecutionQuote = EndpointQuote & ExecutionBinding & {
-  readonly environment: string;
+export type ExecutionQuote = CapabilityQuote & {
   readonly capability: string;
-  readonly endpoint: string;
+  readonly binding: string;
 };
 
 export type ExecutionFinding = {
@@ -88,9 +79,8 @@ export type InvocationCancellation = "requested" | "accepted" | "confirmed" | "u
 export type InvocationHandoff = "available" | "released" | "expired";
 
 export type InvocationObservation = {
-  readonly address: InvocationAddress;
+  readonly invocation: string;
   readonly capability: string;
-  readonly endpoint: string;
   readonly phase: InvocationPhase;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -123,37 +113,111 @@ export type PublicationOutput = {
 
 export type Publication = {
   readonly format: "hypit.publication";
-  readonly address: InvocationAddress;
+  readonly invocation: string;
   readonly capability: string;
   readonly publishedAt: string;
   readonly outputs: Readonly<Record<string, PublicationOutput>>;
 };
 
+export type SelectedPublicationResource = {
+  readonly output: string;
+  readonly resource: string;
+  readonly mediaType: string;
+  readonly path: string;
+  readonly size: number;
+};
+
+/** Return Publication output resource names ordered by output array declaration first, then lexicographically. */
+export function orderedPublicationResourceNames(output: PublicationOutput): readonly string[] {
+  const names = Object.keys(output.resources);
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const value = output.value;
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    for (const key of ["images", "videos", "audios"]) {
+      const candidate = (value as Readonly<Record<string, unknown>>)[key];
+      if (!Array.isArray(candidate)) continue;
+      for (const item of candidate) {
+        if (typeof item === "string" && Object.hasOwn(output.resources, item) && !seen.has(item)) {
+          seen.add(item);
+          ordered.push(item);
+        }
+      }
+    }
+  }
+  for (const name of names.sort((a, b) => a.localeCompare(b))) {
+    if (!seen.has(name)) {
+      seen.add(name);
+      ordered.push(name);
+    }
+  }
+  return ordered;
+}
+
+/** Select ordered Publication resources with optional output and resource name filters. */
+export function selectPublicationResources(
+  publication: Publication,
+  options: { readonly output?: string; readonly resource?: string } = {},
+): readonly SelectedPublicationResource[] {
+  const filterOutput = options.output;
+  const filterResource = options.resource;
+  const outputNames = filterOutput !== undefined
+    ? (() => {
+        if (!Object.hasOwn(publication.outputs, filterOutput)) {
+          throw Object.assign(new Error(`Publication has no output named ${filterOutput}.`), {
+            category: "not-found", code: "output-not-found", owner: "execution",
+          });
+        }
+        return [filterOutput];
+      })()
+    : Object.keys(publication.outputs).sort((a, b) => a.localeCompare(b));
+
+  const selected: SelectedPublicationResource[] = [];
+  for (const outputName of outputNames) {
+    const output = publication.outputs[outputName]!;
+    for (const resourceName of orderedPublicationResourceNames(output)) {
+      if (filterResource !== undefined && resourceName !== filterResource) continue;
+      const resource = output.resources[resourceName]!;
+      selected.push({
+        output: outputName,
+        resource: resourceName,
+        mediaType: resource.mediaType,
+        path: resource.path,
+        size: resource.size,
+      });
+    }
+  }
+
+  if (selected.length === 0) {
+    throw Object.assign(
+      new Error(
+        filterResource !== undefined
+          ? `Publication has no resource named ${filterResource}${filterOutput === undefined ? "" : ` in output ${filterOutput}`}.`
+          : "Publication contains no resources.",
+      ),
+      { category: "not-found", code: "resource-not-found", owner: "execution" },
+    );
+  }
+  return selected;
+}
+
 /**
- * What an Endpoint states it can run for one model right now. `available` restrictions narrow the model's own
- * fields; `unknown` means the Endpoint could not check, for example without a connected account.
+ * Live runtime availability for one model. `available` restrictions narrow the model's declared fields;
+ * `unknown` means availability could not be checked (for example before signing in to Hypit).
  */
-export type EndpointSupport =
+export type CapabilitySupport =
   | { readonly status: "available"; readonly restrictions: readonly FieldRestriction[] }
   | { readonly status: "unavailable"; readonly reason: string }
   | { readonly status: "unknown"; readonly reason: string; readonly action?: "sign-in" };
 
-export type ExecutionEndpointProjection = ExecutionBinding & {
-  readonly id: string;
-  readonly title: string;
-  readonly support: EndpointSupport;
-};
-
-/** One model in an Environment's Capability Catalog and the Endpoints that can run it, in preference order. */
+/** One model in the official Capability Catalog paired with its live Hypit runtime availability. */
 export type ExecutionCapabilityProjection = {
   readonly descriptor: CapabilityDescriptor;
-  /** The deployment-selected Endpoint for callers that only name a model. */
-  readonly defaultEndpoint?: string;
-  readonly endpoints: readonly ExecutionEndpointProjection[];
+  readonly binding?: string;
+  readonly support: CapabilitySupport;
 };
 
 export type ExecutionClient = {
-  readonly environment: string;
   capabilities(options?: { readonly signal?: AbortSignal }): Promise<readonly ExecutionCapabilityProjection[]>;
   defaults?(options?: { readonly signal?: AbortSignal }): Promise<Readonly<Partial<Record<string, string>>>>;
   quote(request: InvocationRequest, options?: { readonly inputs?: QuoteInputs; readonly signal?: AbortSignal }): Promise<ExecutionQuote>;
@@ -161,15 +225,15 @@ export type ExecutionClient = {
     readonly inputs?: Readonly<Record<string, ExecutionResourceSource>>;
     readonly invocation?: string;
     readonly signal?: AbortSignal;
-  }): Promise<InvocationAddress>;
-  get(address: InvocationAddress): Promise<InvocationObservation | undefined>;
-  observe(address: InvocationAddress, options?: { readonly signal?: AbortSignal }): AsyncIterable<InvocationObservation>;
-  wait(address: InvocationAddress, options?: { readonly signal?: AbortSignal }): Promise<InvocationObservation>;
-  cancel(address: InvocationAddress): Promise<InvocationObservation>;
-  publication(address: InvocationAddress): Promise<Publication | undefined>;
-  openResource(address: InvocationAddress, output: string, resource: string): Promise<ExecutionResourceSource>;
+  }): Promise<string>;
+  get(invocation: string): Promise<InvocationObservation | undefined>;
+  observe(invocation: string, options?: { readonly signal?: AbortSignal }): AsyncIterable<InvocationObservation>;
+  wait(invocation: string, options?: { readonly signal?: AbortSignal }): Promise<InvocationObservation>;
+  cancel(invocation: string): Promise<InvocationObservation>;
+  publication(invocation: string): Promise<Publication | undefined>;
+  openResource(invocation: string, output: string, resource: string): Promise<ExecutionResourceSource>;
   /** Confirm consumption of a terminal Invocation and immediately delete its ephemeral Delivery Spool payload. */
-  release(address: InvocationAddress): Promise<boolean>;
+  release(invocation: string): Promise<boolean>;
 };
 
 export type ExecutionClientLease = {
@@ -177,8 +241,7 @@ export type ExecutionClientLease = {
   close(): void | Promise<void>;
 };
 
-export type ExecutionEnvironment = {
-  readonly projection: { readonly id: string; readonly kind: string; readonly title: string };
+export type ExecutionRuntime = {
   connect(): ExecutionClientLease;
   /** Snapshot currently active (non-terminal) Invocations for host job tracking and idle protection. */
   activeInvocations?(): readonly InvocationObservation[];
@@ -197,14 +260,14 @@ export type RunAndCollectOptions = {
 };
 
 export type RunAndCollectHandle = {
-  readonly address: InvocationAddress;
+  readonly invocation: string;
   readonly observation: InvocationObservation;
   readonly publication: Publication;
   readonly openResource: (output: string, resource: string) => Promise<ExecutionResourceSource>;
 };
 
 export type RunAndCollectResult<Result> = {
-  readonly address: InvocationAddress;
+  readonly invocation: string;
   readonly observation: InvocationObservation;
   readonly publication: Publication;
   readonly released: boolean;
@@ -213,7 +276,7 @@ export type RunAndCollectResult<Result> = {
 
 /**
  * Thin TypeScript bracket helper around the atomic `start -> wait -> publication -> openResource -> release` lifecycle.
- * Leaves the Delivery Spool intact if `collect` throws or is aborted so the caller can recover via `address`.
+ * Leaves the Delivery Spool intact if `collect` throws or is aborted so the caller can recover via `invocation`.
  */
 export async function runAndCollect<Result>(
   client: ExecutionClient,
@@ -221,51 +284,51 @@ export async function runAndCollect<Result>(
   collect: (handle: RunAndCollectHandle) => Promise<Result> | Result,
   options: RunAndCollectOptions = {},
 ): Promise<RunAndCollectResult<Result>> {
-  const { inputs, invocation, signal, keep } = options;
+  const { inputs, invocation: requestedId, signal, keep } = options;
   signal?.throwIfAborted();
-  const address = await client.start(request, {
+  const invocation = await client.start(request, {
     ...(inputs === undefined ? {} : { inputs }),
-    ...(invocation === undefined ? {} : { invocation }),
+    ...(requestedId === undefined ? {} : { invocation: requestedId }),
     ...(signal === undefined ? {} : { signal }),
   });
-  const observation = await client.wait(address, signal === undefined ? {} : { signal });
+  const observation = await client.wait(invocation, signal === undefined ? {} : { signal });
   if (observation.phase === "failed") {
     throw Object.assign(
-      new InvocationRejected(observation.failure?.message ?? `Invocation ${address.invocation} failed.`),
+      new InvocationRejected(observation.failure?.message ?? `Invocation ${invocation} failed.`),
       {
         category: "rejected",
         code: observation.failure?.code ?? "invocation-failed",
         owner: "execution",
-        address,
+        invocation,
         observation,
       },
     );
   }
   if (observation.phase === "cancelled") {
-    throw Object.assign(new Error(`Invocation ${address.invocation} was cancelled.`), {
+    throw Object.assign(new Error(`Invocation ${invocation} was cancelled.`), {
       category: "conflict",
       code: "invocation-cancelled",
       owner: "execution",
-      address,
+      invocation,
       observation,
     });
   }
   if (observation.phase !== "complete") {
-    throw Object.assign(new Error(`Invocation ${address.invocation} ended in unexpected phase ${observation.phase}.`), {
+    throw Object.assign(new Error(`Invocation ${invocation} ended in unexpected phase ${observation.phase}.`), {
       category: "internal",
       code: "invocation-unexpected-phase",
       owner: "execution",
-      address,
+      invocation,
       observation,
     });
   }
-  const publication = await client.publication(address);
+  const publication = await client.publication(invocation);
   if (publication === undefined) {
-    throw Object.assign(new Error(`Publication for Invocation ${address.invocation} is unavailable.`), {
+    throw Object.assign(new Error(`Publication for Invocation ${invocation} is unavailable.`), {
       category: "not-found",
       code: "publication-unavailable",
       owner: "execution",
-      address,
+      invocation,
       observation,
     });
   }
@@ -274,11 +337,11 @@ export async function runAndCollect<Result>(
   let value: Result;
   try {
     value = await collect({
-      address,
+      invocation,
       observation,
       publication,
       openResource: async (output, resource) => {
-        const source = await client.openResource(address, output, resource);
+        const source = await client.openResource(invocation, output, resource);
         opened.push(source);
         return source;
       },
@@ -288,6 +351,6 @@ export async function runAndCollect<Result>(
   }
 
   signal?.throwIfAborted();
-  const released = keep === true ? false : await client.release(address).catch(() => false);
-  return { address, observation, publication, released, value };
+  const released = keep === true ? false : await client.release(invocation).catch(() => false);
+  return { invocation, observation, publication, released, value };
 }

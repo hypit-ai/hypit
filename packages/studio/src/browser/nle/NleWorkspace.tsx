@@ -1,6 +1,5 @@
 import { useEffect, useMemo } from "react";
 import { MotionConfig } from "motion/react";
-import type { SurfaceFocusTarget } from "@hypit/application/bridge";
 import type { ApplicationPreviewQuality, ApplicationPreviewTransport } from "../api.js";
 import { Studio } from "./Studio.js";
 import { createNleSessionClient, NleClientContext } from "./api.js";
@@ -39,8 +38,6 @@ export type NleWorkspaceProps = {
   readonly active?: boolean;
   /** Whether the browser tab / embedded surface currently holds window focus. */
   readonly windowFocused?: boolean;
-  /** Optional navigation focus target from `shell.navigate`. */
-  readonly pendingFocus?: { readonly token: number; readonly focus: SurfaceFocusTarget };
 };
 
 export function NleWorkspace({
@@ -61,7 +58,6 @@ export function NleWorkspace({
   onSetPreviewTransport,
   active = true,
   windowFocused = true,
-  pendingFocus,
 }: NleWorkspaceProps) {
   const contextLocale = useLocale();
   const locale = localeProp ?? contextLocale;
@@ -90,7 +86,6 @@ export function NleWorkspace({
             mode={mode}
             active={active}
             windowFocused={windowFocused}
-            {...(pendingFocus === undefined ? {} : { pendingFocus })}
             connection={connection}
             localFilesystem={localFilesystem}
             prerenderEnabled={prerenderEnabled}

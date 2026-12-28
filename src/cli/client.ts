@@ -4,6 +4,8 @@ import { homedir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { applicationProtocolVersion } from "@hypit/application";
+import type { ExecutionRuntime } from "@hypit/execution";
+import { createHttpExecutionRuntime, type ExecutionHttpRequestInit } from "@hypit/execution/node";
 import {
   findNodeHypitApplicationEndpoint, waitForLocalApplication,
   type NodeHypitApplicationEndpoint, type NodeHypitApplicationEndpointOptions,
@@ -12,7 +14,7 @@ import {
   cleanupStaleLocalServiceEndpoint,
   endpointIsLive,
   isProcessAlive,
-  localHttpCall,
+  localHttpFetch,
   readLocalServiceEndpoint,
   terminateProcessGracefully,
 } from "../local-endpoint.js";
@@ -36,10 +38,10 @@ export class LocalHostClient {
     this.#onDisconnect = options.onDisconnect;
   }
 
-  async request<Result>(path: string, options: { readonly method?: string; readonly body?: unknown; readonly signal?: AbortSignal } = {}): Promise<Result> {
-    let response: { readonly status: number; readonly body: string };
+  async send(path: string, options: ExecutionHttpRequestInit = {}): Promise<Response> {
+    let response: Response;
     try {
-      response = await localHttpCall(this.endpoint, path, options);
+      response = await localHttpFetch(this.endpoint, path, options);
     } catch (error) {
       if (!options.signal?.aborted) {
         this.#onDisconnect?.();
@@ -49,14 +51,14 @@ export class LocalHostClient {
     if (response.status === 401) {
       this.#onDisconnect?.();
     }
-    if (response.status === 204) return undefined as Result;
-    let value: unknown;
-    try {
-      value = response.body.length > 0 ? JSON.parse(response.body) : undefined;
-    } catch {
-      value = undefined;
-    }
-    if (response.status < 200 || response.status >= 300) {
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      let value: unknown;
+      try {
+        value = text.length > 0 ? JSON.parse(text) : undefined;
+      } catch {
+        value = undefined;
+      }
       const message = typeof value === "object" && value !== null && "error" in value && typeof value.error === "string" ? value.error : undefined;
       const body = typeof value === "object" && value !== null ? value as Record<string, unknown> : undefined;
       throw new LocalHostError(message ?? `Hypit Host returned HTTP ${response.status}.`, response.status,
@@ -64,7 +66,27 @@ export class LocalHostClient {
         errorCategory(body?.category), typeof body?.owner === "string" ? body.owner : undefined,
         typeof body?.retryAfterMs === "number" ? body.retryAfterMs : undefined);
     }
-    return value as Result;
+    return response;
+  }
+
+  async request<Result>(path: string, options: { readonly method?: string; readonly body?: unknown; readonly signal?: AbortSignal } = {}): Promise<Result> {
+    const response = await this.send(path, {
+      ...(options.method === undefined ? {} : { method: options.method }),
+      ...(options.body === undefined
+        ? {}
+        : {
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(options.body),
+          }),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
+    if (response.status === 204) return undefined as Result;
+    const text = await response.text();
+    return (text.length > 0 ? JSON.parse(text) : undefined) as Result;
+  }
+
+  executionRuntime(): ExecutionRuntime {
+    return createHttpExecutionRuntime((path, init) => this.send(path, init));
   }
 
   async handover(

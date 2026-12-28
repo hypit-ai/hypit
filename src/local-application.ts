@@ -61,7 +61,6 @@ export async function startLocalApplication(
     readonly idleTimeoutMs?: number;
     readonly onShutdown?: (reason: "handover" | "stop" | "idle") => void;
     readonly onAccountChanged?: () => void;
-    readonly executionEndpointFile?: string;
     readonly oauth?: OpenNodeHypiHubOAuthConnectionOptions;
     readonly localPictureBackend?: PictureWorkerBackend;
     readonly capabilities?: ApplicationCapabilitiesInput;
@@ -103,7 +102,6 @@ export async function startLocalApplication(
     binding = await openLocalExecutionBinding({
       ...(policy.credentialFile === undefined ? {} : { credentialFile: policy.credentialFile }),
       ...(options.oauth === undefined ? {} : { oauth: options.oauth }),
-      ...(options.executionEndpointFile === undefined ? {} : { executionEndpointFile: options.executionEndpointFile }),
       accountConcurrency: initialConcurrency,
     });
     if (options.onAccountChanged !== undefined) {
@@ -146,7 +144,7 @@ export async function startLocalApplication(
         });
       },
       localPictureVideo,
-      ...(binding.executionAdapter === undefined ? {} : { executionAdapter: binding.executionAdapter }),
+      executionAdapter: binding.executionAdapter,
     });
     const selectedServer = server;
     const selectedApplication = application;
@@ -158,7 +156,7 @@ export async function startLocalApplication(
       try {
         await selectedServer.close();
         await selectedApplication.close();
-        await selectedBinding.closeDeployments();
+        await selectedBinding.closeDeployment();
       } finally {
         await reservation.close();
       }
@@ -184,7 +182,7 @@ export async function startLocalApplication(
         await binding.account.close?.();
         await binding.execution.close();
       }
-      if (binding !== undefined) await binding.closeDeployments();
+      if (binding !== undefined) await binding.closeDeployment();
     } finally {
       await reservation.close();
     }

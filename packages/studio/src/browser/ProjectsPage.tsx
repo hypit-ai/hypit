@@ -22,6 +22,7 @@ import { Topbar } from "./Topbar.js";
 
 export type ProjectsPageProps = {
   readonly app: ApplicationProjection;
+  readonly themeSetting?: ApplicationTheme;
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => void | Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
@@ -65,9 +66,11 @@ export function ProjectsPage(props: ProjectsPageProps) {
   const visibleProjects = useMemo(() => {
     const q = trimmedQuery.toLowerCase();
     return q
-      ? projects.filter((p) => p.name.toLowerCase().includes(q) || p.root.toLowerCase().includes(q))
+      ? projects.filter((p) =>
+          p.name.toLowerCase().includes(q)
+          || (capabilities.localFilesystem && p.root.toLowerCase().includes(q)))
       : projects;
-  }, [projects, trimmedQuery]);
+  }, [projects, trimmedQuery, capabilities.localFilesystem]);
 
   const openProjectWorkspace = (projectId: string, mode: WorkspaceMode = "comments") => {
     props.onNavigate(`/projects/${encodeURIComponent(projectId)}/${mode}`);
@@ -226,6 +229,7 @@ export function ProjectsPage(props: ProjectsPageProps) {
                   project={project}
                   locale={locale}
                   t={t}
+                  canTrash={capabilities.localFilesystem}
                   onOpen={() => openProjectWorkspace(project.id)}
                   onRename={async (name) => {
                     setProjectError(undefined);
@@ -291,7 +295,9 @@ export function ProjectsPage(props: ProjectsPageProps) {
             <p className="studio-modal-copy">
               {t("home.project.deleteDialog.body", { name: deleteTarget.name })}
             </p>
-            <p className="studio-modal-path" title={deleteTarget.root}>{deleteTarget.root}</p>
+            {capabilities.localFilesystem && (
+              <p className="studio-modal-path" title={deleteTarget.root}>{deleteTarget.root}</p>
+            )}
             {deleteError && <p className="studio-field-error">{deleteError}</p>}
             <footer className="studio-modal-footer">
               <button
@@ -376,7 +382,7 @@ export function ProjectsPage(props: ProjectsPageProps) {
     <div className="home-shell">
       <Topbar
         surface="projects"
-        themeSetting={props.app.settings.theme}
+        themeSetting={props.themeSetting ?? props.app.settings.theme}
         capabilities={capabilities}
         account={props.app.account}
         onNavigate={props.onNavigate}

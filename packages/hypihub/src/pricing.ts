@@ -1,4 +1,4 @@
-import type { EndpointQuote, Money, PriceRate } from "@hypit/execution";
+import type { CapabilityQuote, Money, PriceRate } from "@hypit/execution";
 import type { HypiHubCard } from "./catalog.js";
 
 /**
@@ -10,20 +10,47 @@ import type { HypiHubCard } from "./catalog.js";
 export const creditCurrency = "hypihub.credit";
 
 type Table = Readonly<Record<string, unknown>>;
-type Rate = { readonly resolution?: string; readonly quality?: string; readonly seconds?: number;
-  readonly flags?: Readonly<Record<string, boolean>>; readonly unit: number; readonly input: number };
+type Rate = {
+  readonly resolution?: string;
+  readonly quality?: string;
+  readonly seconds?: number;
+  readonly flags?: Readonly<Record<string, boolean>>;
+  readonly unit: number;
+  readonly input: number;
+};
 type Rates = {
-  readonly media: readonly Rate[]; readonly base: number; readonly perSecond: number; readonly perInputSecond: number;
-  readonly perInputImage: number; readonly freeInputImages: number; readonly perKChar: number; readonly perAudioSecond: number;
+  readonly media: readonly Rate[];
+  readonly base: number;
+  readonly perSecond: number;
+  readonly perInputSecond: number;
+  readonly perInputImage: number;
+  readonly freeInputImages: number;
+  readonly perKChar: number;
+  readonly perAudioSecond: number;
   readonly perSecondByFlag: Readonly<Record<string, Readonly<Record<string, number>>>>;
 };
 type Dims = { resolution: string; quality: string; size: string; flags: Set<string> };
-type Units = { requests: number; images: number; inputImages: number; seconds: number; inputSeconds: number;
-  characters: number; textBytes: number; audioSeconds: number };
+type Units = {
+  requests: number;
+  images: number;
+  inputImages: number;
+  seconds: number;
+  inputSeconds: number;
+  characters: number;
+  textBytes: number;
+  audioSeconds: number;
+};
+
+export type HypiHubSourceVideo = {
+  readonly durationSeconds?: number;
+  readonly width?: number;
+  readonly height?: number;
+  readonly frameRate?: number;
+};
 
 /** What a request meters, as the HypiHub wire request states it. */
 export type HypiHubUsage = {
-  /** Scalar fields of the request body, read through the card's media selectors (resolution, quality, audio, …). */
+  /** Scalar fields of the request body, read through the card's media selectors and flag ratios. */
   readonly selectors: Readonly<Record<string, unknown>>;
   /** Video operation label (`generate`, `edit`, `extend`) matched against card estimate policies. */
   readonly videoOperation?: string;
@@ -36,21 +63,33 @@ export type HypiHubUsage = {
   /** Duration of each reference video, undefined when unknown. */
   readonly referenceVideos?: readonly (number | undefined)[];
   readonly text?: string;
-  /** Duration of the audio a request transcribes, undefined when unknown. */
-  readonly audioSeconds?: number | undefined;
-  /** Duration of a source a source-preserving edit reproduces, undefined when unknown. */
-  readonly sourceSeconds?: number | undefined;
-  /** Request fields the amount depends on. */
+  /** Duration of the audio a request transcribes or separates, undefined when unknown. */
+  readonly audioSeconds?: number;
+  /** True when the protocol preserves source video duration (explicit instead of relying on own undefined keys). */
+  readonly preservesSourceDuration?: boolean;
+  /** Caller-supplied source video metadata used for source duration, short-edge resolution tiers, and fps multipliers. */
+  readonly sourceVideo?: HypiHubSourceVideo;
+  /** Additional billing flags explicitly asserted by a route. */
+  readonly flags?: readonly string[];
+  /** Metering dimensions unknown prior to remote execution (forces `rates` quote when billable). */
+  readonly missing?: readonly string[];
+  /** Protocol-specific user-facing billing notes appended to the quote. */
+  readonly notes?: readonly string[];
+  /** Request fields the amount may depend on; filtered to fields that actually affect this card's pricing. */
   readonly depends: readonly string[];
 };
 
-const ladder = ["480p", "720p", "1080p", "2k", "4k"];
+const ladder = ["480p", "720p", "1080p", "2k", "4k", "6k", "8k"];
+const builtinFlags = new Set(["audio", "reference_video"]);
 
 function table(value: unknown): Table {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Table : {};
 }
 function num(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+function positiveNum(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 function str(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -65,9 +104,11 @@ function normalizeResolution(value: string): string {
   const size = /^(\d+)\s*[x×*]\s*(\d+)$/u.exec(label);
   if (size !== null) {
     const longest = Math.max(Number(size[1]), Number(size[2]));
-    return longest >= 3840 ? "4k" : longest >= 2560 ? "2k" : longest >= 1920 ? "1080p" : longest >= 1280 ? "720p" : "480p";
+    return longest >= 7680 ? "8k" : longest >= 5760 ? "6k" : longest >= 3840 ? "4k" : longest >= 2560 ? "2k" : longest >= 1920 ? "1080p" : longest >= 1280 ? "720p" : "480p";
   }
   switch (label) {
+    case "4320p": case "8192p": return "8k";
+    case "3240p": case "6144p": return "6k";
     case "2160p": case "uhd": case "4096p": return "4k";
     case "1440p": case "qhd": case "wqhd": return "2k";
     case "fhd": return "1080p";
@@ -143,8 +184,12 @@ type Card = {
   readonly free: boolean;
   readonly media: Table | undefined;
   readonly estimate: Table | undefined;
-  readonly ratios: { readonly size: Readonly<Record<string, number>>; readonly quality: Readonly<Record<string, number>>;
-    readonly resolution: Readonly<Record<string, number>>; readonly flag: Readonly<Record<string, number>> };
+  readonly ratios: {
+    readonly size: Readonly<Record<string, number>>;
+    readonly quality: Readonly<Record<string, number>>;
+    readonly resolution: Readonly<Record<string, number>>;
+    readonly flag: Readonly<Record<string, number>>;
+  };
   readonly characterUnit: string;
   readonly allowance: Table | undefined;
 };
@@ -194,8 +239,10 @@ function readCard(pricing: Table): Card {
   const estimate = pricing.estimate === undefined ? undefined : table(pricing.estimate);
   return {
     mode: str(pricing.mode), free: pricing.free === true, media, estimate,
-    ratios: { size: ratios(pricing.size_ratio), quality: ratios(pricing.quality_ratio),
-      resolution: ratios(pricing.resolution_ratio), flag: ratios(pricing.flag_ratio) },
+    ratios: {
+      size: ratios(pricing.size_ratio), quality: ratios(pricing.quality_ratio),
+      resolution: ratios(pricing.resolution_ratio), flag: ratios(pricing.flag_ratio),
+    },
     characterUnit: str(pricing.character_unit).toLowerCase(),
     allowance: pricing.allowance === undefined ? undefined : table(pricing.allowance),
   };
@@ -241,6 +288,60 @@ function selectDims(card: Card, selectors: Readonly<Record<string, unknown>>, fl
   dims.quality = dims.quality.trim().toLowerCase();
   dims.size = dims.size.trim().toLowerCase();
   return { dims, qualityAuto };
+}
+
+/** Derive card-declared flag ratios (`fps_<N>` thresholds and scalar selector matches) without vendor hardcoding. */
+function deriveCardFlags(
+  cardFlagKeys: ReadonlySet<string>,
+  selectors: Readonly<Record<string, unknown>>,
+  sourceVideo: HypiHubSourceVideo | undefined,
+  flags: Set<string>,
+): { readonly fpsThresholds: readonly number[]; readonly missingSourceFrameRate: boolean; readonly hasSelectorFlags: boolean } {
+  const fpsThresholds: number[] = [];
+  let hasSelectorFlags = false;
+  for (const key of cardFlagKeys) {
+    const fpsMatch = /^fps_(\d+)$/u.exec(key);
+    if (fpsMatch !== null) {
+      fpsThresholds.push(Number(fpsMatch[1]));
+    } else if (!builtinFlags.has(key)) {
+      hasSelectorFlags = true;
+    }
+  }
+  fpsThresholds.sort((a, b) => a - b);
+
+  let missingSourceFrameRate = false;
+  if (fpsThresholds.length > 0) {
+    const explicitFps = positiveNum(selectors.fps);
+    const fpsMultiplier = positiveNum(selectors.fps_multiplier);
+    const sourceFrameRate = positiveNum(sourceVideo?.frameRate);
+    let effectiveFps: number | undefined = explicitFps;
+    if (effectiveFps === undefined && fpsMultiplier !== undefined) {
+      if (sourceFrameRate !== undefined) effectiveFps = fpsMultiplier * sourceFrameRate;
+      else missingSourceFrameRate = true;
+    }
+    if (effectiveFps !== undefined) {
+      const baseCeiling = fpsThresholds[0]! > 30 ? 30 : 0;
+      if (effectiveFps > baseCeiling) {
+        const matched = fpsThresholds.find(limit => effectiveFps <= limit) ?? fpsThresholds.at(-1)!;
+        flags.add(`fps_${matched}`);
+      }
+    }
+  }
+
+  for (const [key, value] of Object.entries(selectors)) {
+    if (typeof value === "string") {
+      const candidate = value.trim().toLowerCase();
+      if (candidate !== "" && !builtinFlags.has(candidate) && !/^fps_\d+$/u.test(candidate) && cardFlagKeys.has(candidate)) {
+        flags.add(candidate);
+      }
+    } else if (value === true) {
+      const candidate = key.trim().toLowerCase();
+      if (!builtinFlags.has(candidate) && !/^fps_\d+$/u.test(candidate) && cardFlagKeys.has(candidate)) {
+        flags.add(candidate);
+      }
+    }
+  }
+  return { fpsThresholds, missingSourceFrameRate, hasSelectorFlags };
 }
 
 /** Whether a model's price actually differs across quality tiers at the current resolution/flags. */
@@ -315,25 +416,76 @@ function allowanceInfo(card: Card): { readonly wholeOrderFree: boolean; readonly
   };
 }
 
+type SourceResolutionTier = {
+  readonly resolution: string;
+  readonly maxShortEdgePx?: number;
+};
+
+function readSourceResolutionTiers(sourceVideoEstimate: Table): readonly SourceResolutionTier[] {
+  if (!Array.isArray(sourceVideoEstimate.resolution_tiers)) return [];
+  return sourceVideoEstimate.resolution_tiers.flatMap(raw => {
+    const row = table(raw);
+    const resolution = str(row.resolution);
+    if (resolution === "") return [];
+    const maxShortEdgePx = positiveNum(row.max_short_edge_px);
+    return [{ resolution, ...(maxShortEdgePx === undefined ? {} : { maxShortEdgePx }) }];
+  });
+}
+
+function matchSourceResolutionTier(
+  tiers: readonly SourceResolutionTier[],
+  sourceVideo: HypiHubSourceVideo | undefined,
+): { readonly resolution?: string; readonly exceededMaxPx?: number } {
+  const width = positiveNum(sourceVideo?.width);
+  const height = positiveNum(sourceVideo?.height);
+  if (width === undefined || height === undefined) return {};
+  const priced = tiers
+    .filter((tier): tier is { readonly resolution: string; readonly maxShortEdgePx: number } => tier.maxShortEdgePx !== undefined)
+    .sort((first, second) => first.maxShortEdgePx - second.maxShortEdgePx);
+  if (priced.length === 0) return {};
+  const shortEdge = Math.min(width, height);
+  const matched = priced.find(tier => shortEdge <= tier.maxShortEdgePx);
+  if (matched !== undefined) return { resolution: normalizeResolution(matched.resolution) };
+  return { exceededMaxPx: shortEdge };
+}
+
 /** Quote one HypiHub request from its card's published retail rates. */
-export function quoteHypiHub(card: Pick<HypiHubCard, "id" | "pricing">, usage: HypiHubUsage): EndpointQuote {
+export function quoteHypiHub(card: Pick<HypiHubCard, "id" | "pricing">, usage: HypiHubUsage): CapabilityQuote {
   const prices = card.pricing;
   if (prices === undefined || str(prices.mode) === "") {
     return { kind: "unavailable", reason: `Hypit publishes no price for ${card.id}.` };
   }
   const pricing = readCard(prices);
   const allowance = allowanceInfo(pricing);
-  const notes = [...allowance.notes];
+  const notes = [...allowance.notes, ...(usage.notes ?? [])];
   const missing: string[] = [];
   const videos = usage.referenceVideos ?? [];
-  const flags = new Set<string>(videos.length > 0 ? ["reference_video"] : []);
+  const flags = new Set<string>([
+    ...(videos.length > 0 ? ["reference_video"] : []),
+    ...(usage.flags ?? []).map(flag => flag.trim().toLowerCase()).filter(Boolean),
+  ]);
+  const usdRates = readRates(prices, "usd");
+  const cardFlagKeys = new Set<string>([
+    ...Object.keys(pricing.ratios.flag),
+    ...Object.keys(usdRates.perSecondByFlag),
+  ]);
+  const derivedFlags = deriveCardFlags(cardFlagKeys, usage.selectors, usage.sourceVideo, flags);
   const selected = selectDims(pricing, usage.selectors, flags);
   if (typeof selected === "string") return { kind: "unavailable", reason: selected };
   const { dims, qualityAuto } = selected;
   const isFree = pricing.free || allowance.wholeOrderFree;
-  const usdRates = readRates(prices, "usd");
+  if (!isFree && usage.missing !== undefined) {
+    for (const item of usage.missing) {
+      if (item !== "" && !missing.includes(item)) missing.push(item);
+    }
+  }
+  if (!isFree && derivedFlags.missingSourceFrameRate && !missing.includes("source frame rate")) {
+    missing.push("source frame rate");
+  }
+
   const media = pricing.media ?? {};
   const sourceVideoEstimate = table(pricing.estimate?.source_video);
+  const sourceResolutionTiers = readSourceResolutionTiers(sourceVideoEstimate);
   const autoRefEstimate = table(pricing.estimate?.automatic_output_from_reference);
   const autoRefCount = num(autoRefEstimate.reference_video_count);
   const autoRefOps = Array.isArray(autoRefEstimate.video_operations)
@@ -344,15 +496,47 @@ export function quoteHypiHub(card: Pick<HypiHubCard, "id" | "pricing">, usage: H
     && (autoRefOps.length === 0 || autoRefOps.includes(usage.videoOperation ?? ""));
   const outputMatchesSource = media.output_matches_input === true
     || sourceVideoEstimate.output_seconds_from_source === true
-    || usage.sourceSeconds !== undefined
-    || Object.hasOwn(usage, "sourceSeconds");
+    || usage.preservesSourceDuration === true;
+
+  const hasResolutionPricing = Object.keys(pricing.ratios.resolution).length > 0
+    || usdRates.media.some(rate => rate.resolution !== undefined)
+    || Object.values(usdRates.perSecondByFlag).some(rows => Object.keys(rows).length > 0);
+
+  const scale = positiveNum(usage.selectors.scale);
+  if (dims.resolution === "" && scale !== undefined && hasResolutionPricing) {
+    const width = positiveNum(usage.sourceVideo?.width);
+    const height = positiveNum(usage.sourceVideo?.height);
+    if (width !== undefined && height !== undefined) {
+      dims.resolution = normalizeResolution(`${Math.round(width * scale)}x${Math.round(height * scale)}`);
+    } else if (!isFree && !missing.includes("source resolution")) {
+      missing.push("source resolution");
+    }
+  }
+
   let seconds = usage.seconds ?? 0;
   if (pricing.mode === "per_second") {
     if (outputMatchesSource) {
-      if (usage.sourceSeconds === undefined) {
-        if (!isFree) missing.push("source duration");
+      const sourceDuration = positiveNum(usage.sourceVideo?.durationSeconds);
+      if (sourceDuration === undefined) {
+        if (!isFree && !missing.includes("source duration")) missing.push("source duration");
       } else {
-        seconds = usage.sourceSeconds;
+        seconds = sourceDuration;
+      }
+      if (sourceResolutionTiers.length > 0 && dims.resolution === "") {
+        const tierMatch = matchSourceResolutionTier(sourceResolutionTiers, usage.sourceVideo);
+        if (tierMatch.resolution !== undefined) {
+          dims.resolution = tierMatch.resolution;
+        } else if (!isFree) {
+          if (!missing.includes("source resolution")) missing.push("source resolution");
+          const range = sourceResolutionTiers.length > 1
+            ? `${sourceResolutionTiers[0]!.resolution}–${sourceResolutionTiers.at(-1)!.resolution}`
+            : sourceResolutionTiers[0]!.resolution;
+          notes.push(
+            tierMatch.exceededMaxPx !== undefined
+              ? `Source short edge (${tierMatch.exceededMaxPx}px) exceeds published resolution tiers (${range}); final charge follows measured server tier.`
+              : `Rate shown is the base tier; final charge scales by measured source resolution (${range}) and duration.`,
+          );
+        }
       }
     } else if (seconds === -1 || (seconds <= 0 && usage.videoOperation === "edit")) {
       if (autoRefMatches) {
@@ -373,7 +557,9 @@ export function quoteHypiHub(card: Pick<HypiHubCard, "id" | "pricing">, usage: H
       }
     } else if (seconds <= 0) {
       seconds = num(media.seconds);
-      if (seconds <= 0 && !isFree) missing.push("output duration");
+      if (seconds <= 0 && !isFree && (usage.missing === undefined || usage.missing.length === 0)) {
+        missing.push("output duration");
+      }
     }
     const minSeconds = num(media.min_seconds);
     if (minSeconds > 0 && seconds > 0 && seconds < minSeconds) {
@@ -414,13 +600,29 @@ export function quoteHypiHub(card: Pick<HypiHubCard, "id" | "pricing">, usage: H
   if (usd === undefined || credits === undefined || !(usd >= 0) || !(credits >= 0)) {
     return { kind: "rates", rates, depends: ["metering units for this pricing mode"], notes };
   }
-  // Only report fields that actually affect the computed amount so draft placeholders on unbilled fields
-  // (e.g. `images` when perInputImage === 0, or `referenceVideos` when unbilled) never degrade a known total into rates.
+
+  const qualityBilled = qualityVariesPrice(pricing, usdRates, dims) || derivedFlags.hasSelectorFlags;
+  const resolutionBilled = hasResolutionPricing || (Object.keys(table(media.resolution_quality)).length > 0 && qualityBilled);
+  const fpsBilled = derivedFlags.fpsThresholds.length > 0
+    || usdRates.media.some(rate => Object.keys(rate.flags ?? {}).some(flag => /^fps_\d+$/u.test(flag)));
+  const audioFlagBilled = cardFlagKeys.has("audio")
+    || usdRates.media.some(rate => rate.flags !== undefined && Object.hasOwn(rate.flags, "audio"));
+
+  // Only report fields that actually affect the computed amount so draft placeholders or unbilled tool options
+  // never degrade a known total into rates or misstate billing dependencies.
   const actualDepends = isFree ? [] : usage.depends.filter(field => {
     if (["images", "mask", "firstFrame", "lastFrame", "referenceImages"].includes(field)) return chargesInputImage;
     if (field === "referenceVideos") return chargesInputVideo;
     if (field === "duration") return pricing.mode === "per_second" || pricing.mode === "per_audio_second";
     if (field === "text") return pricing.mode === "per_character";
+    if (field === "resolution") return resolutionBilled && sourceResolutionTiers.length === 0;
+    if (field === "scale") return resolutionBilled && sourceResolutionTiers.length === 0 && scale !== undefined;
+    if (field === "fps") return fpsBilled && positiveNum(usage.selectors.fps) !== undefined;
+    if (field === "fpsMultiplier") return fpsBilled && positiveNum(usage.selectors.fps_multiplier) !== undefined;
+    if (field === "quality") return qualityBilled;
+    if (field === "source") return outputMatchesSource || pricing.mode === "per_audio_second";
+    if (field === "generateAudio") return audioFlagBilled;
+    if (field === "n") return pricing.mode === "per_image" || pricing.mode === "per_request" || pricing.mode === "per_audio_second";
     return true;
   });
   const amounts: Money[] = [{ amount: round4(credits), currency: creditCurrency }, { amount: round6(usd), currency: "USD" }];

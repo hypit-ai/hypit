@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import {
   createHypiHubOAuthConnection, DEFAULT_HYPIHUB_CLIENT_ID,
   type HypiHubOAuthAttempt, type HypiHubOAuthConnection, type HypiHubOAuthStatus, type HypiHubOAuthStore,
-} from "@hypit/provider-hypihub";
+} from "@hypit/hypihub";
 import { openLocalHypiHubCredentialSlot } from "./hypihub-credential-node.js";
 
 export type OpenNodeHypiHubOAuthConnectionOptions = {

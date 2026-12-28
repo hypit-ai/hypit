@@ -66,6 +66,7 @@ function resolvePackOrigins(configured?: () => readonly (string | undefined)[]):
     if (parsed !== undefined) origins.add(parsed.origin);
   };
   add(process.env.HYPIT_PACKS_CATALOG_URL);
+  add(process.env.HYPIT_SHELF_CATALOG_URL);
   for (const candidate of configured?.() ?? []) add(candidate);
   return [...origins];
 }

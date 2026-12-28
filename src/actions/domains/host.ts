@@ -8,7 +8,6 @@ import {
   type ApplicationWorkspaceMode,
   type OpenNavigationResult,
   type SurfaceContextObservation,
-  type SurfaceFocusTarget,
 } from "@hypit/application";
 import {
   HypitError,
@@ -185,17 +184,11 @@ export const hostActions: readonly ActionDefinition[] = [
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Optional project directory or document path. Defaults to nearest ancestor project of cwd, or opens Studio home when outside any project." }),
       mode: s.enum(["comments", "canvas", "timeline"], "Workspace mode to open (defaults to comments, or inferred when passing a specific document file)."),
-      focus: s.object({
-        scope: s.string({ minLength: 1, description: "Optional domain-local scope (for example an NLE composition ID)." }),
-        at: s.number({ minimum: 0, description: "Optional playhead time anchor in seconds." }),
-        ids: s.array(s.string({ minLength: 1 }), { description: "Optional focused or selected item, node, or comment IDs." }),
-      }, { description: "Optional initial focus target forwarded to connected external shells via surface.navigate." }),
       noOpen: s.boolean("When true, emit surface.navigate and return the Studio URL without launching a browser window."),
     }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const requestedMode = input.mode as ApplicationWorkspaceMode | undefined;
-      const focus = input.focus as SurfaceFocusTarget | undefined;
       let root: string | undefined;
       let effectiveMode: ApplicationWorkspaceMode | undefined = requestedMode;
 
@@ -240,7 +233,6 @@ export const hostActions: readonly ActionDefinition[] = [
           body: {
             ...(root === undefined ? {} : { root }),
             ...(effectiveMode === undefined ? {} : { mode: effectiveMode }),
-            ...(focus === undefined ? {} : { focus }),
           },
           signal: ctx.signal,
         },

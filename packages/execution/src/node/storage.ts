@@ -4,9 +4,9 @@ import { mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, utimes } fro
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as pause } from "node:timers/promises";
-import type { ExecutionResourceSource, InvocationAddress, Publication, PublicationResource } from "../index.js";
+import type { ExecutionResourceSource, Publication, PublicationResource } from "../index.js";
 import { invocationId, readInvocation, readPublication, terminal, type InvocationRecord } from "./records.js";
-import { errno, identity, object } from "./values.js";
+import { errno } from "./values.js";
 
 async function readJson(path: string): Promise<unknown> {
   try { return JSON.parse(await readFile(path, "utf8")) as unknown; }
@@ -87,29 +87,13 @@ export function openStoredResource(
   };
 }
 
-/** Called under the data root's writer lock. The marker moves with the deployment's records. */
-export async function openEnvironmentIdentity(root: string): Promise<string> {
-  const path = join(root, "environment.json");
-  const saved = await readJson(path);
-  if (saved !== undefined) {
-    const marker = object(saved, "Execution Environment", ["format", "id"]);
-    if (marker.format !== "hypit.execution-environment") throw new Error(`Invalid Execution Environment at ${root}.`);
-    return identity(marker.id, "Execution Environment id");
-  }
-  const id = `env.${randomUUID()}`;
-  await writeJson(path, { format: "hypit.execution-environment", id });
-  return id;
-}
-
 export class InvocationStorage {
   readonly #dataRoot: string;
   readonly #spoolRoot: string;
-  readonly #environment: string;
 
-  constructor(dataRoot: string, spoolRoot: string, environment: string) {
+  constructor(dataRoot: string, spoolRoot: string) {
     this.#dataRoot = dataRoot;
     this.#spoolRoot = spoolRoot;
-    this.#environment = environment;
   }
 
   /** Control-plane checkpoint directory holding only KB-level `invocation.json`. */
@@ -137,7 +121,7 @@ export class InvocationStorage {
       const id = invocationId(entry.name);
       const path = join(this.recordDirectory(id), "invocation.json");
       try {
-        let record = readInvocation(await readJson(path), { environment: this.#environment, invocation: id });
+        let record = readInvocation(await readJson(path), id);
         knownIds.add(id);
         if (terminal(record)) {
           if (record.phase === "failed" || record.phase === "cancelled"
@@ -145,16 +129,16 @@ export class InvocationStorage {
             await this.removeSpool(id);
           } else {
             await this.clearWork(id);
-            const published = await this.publication(record.address).catch(() => undefined);
+            const published = await this.publication(record.invocation).catch(() => undefined);
             if (published === undefined) {
               record = readInvocation(
                 { ...record, handoff: "expired", updatedAt: new Date().toISOString() },
-                record.address,
+                record.invocation,
               );
               await this.save(record);
               await this.removeSpool(id);
             } else if (record.handoff === undefined) {
-              record = readInvocation({ ...record, handoff: "available" }, record.address);
+              record = readInvocation({ ...record, handoff: "available" }, record.invocation);
               await this.save(record);
             }
           }
@@ -174,7 +158,7 @@ export class InvocationStorage {
   }
 
   async create(record: InvocationRecord, incomingSpoolDir: string): Promise<void> {
-    const id = record.address.invocation;
+    const id = record.invocation;
     const hasInputs = Object.keys(record.inputs).length > 0;
     if (hasInputs) {
       await rename(incomingSpoolDir, this.spoolDirectory(id));
@@ -197,10 +181,10 @@ export class InvocationStorage {
   }
 
   async save(record: InvocationRecord): Promise<void> {
-    await writeJson(join(this.recordDirectory(record.address.invocation), "invocation.json"), record);
+    await writeJson(join(this.recordDirectory(record.invocation), "invocation.json"), record);
   }
 
-  /** Remove staged input bytes once the Provider has accepted the submission and returned a receipt. */
+  /** Remove staged input bytes once the remote service has accepted the submission and returned a receipt. */
   async clearInputs(id: string): Promise<void> {
     await rm(join(this.spoolDirectory(id), "inputs"), { recursive: true, force: true });
   }
@@ -210,13 +194,13 @@ export class InvocationStorage {
     await Promise.all([".collecting", "inputs"].map(path => rm(join(directory, path), { recursive: true, force: true })));
   }
 
-  async publication(address: InvocationAddress): Promise<Publication | undefined> {
-    const value = await readJson(join(this.spoolDirectory(address.invocation), "publication", "manifest.json"));
-    return value === undefined ? undefined : readPublication(value, address);
+  async publication(invocation: string): Promise<Publication | undefined> {
+    const value = await readJson(join(this.spoolDirectory(invocation), "publication", "manifest.json"));
+    return value === undefined ? undefined : readPublication(value, invocation);
   }
 
   async publish(publication: Publication): Promise<void> {
-    const directory = this.spoolDirectory(publication.address.invocation);
+    const directory = this.spoolDirectory(publication.invocation);
     const root = join(directory, "publication");
     const files = join(root, "files");
     // A resumed commit may have already moved the stage into the Publication.
@@ -279,14 +263,14 @@ export class InvocationStorage {
 }
 
 /** SQLite holds a process-owned filesystem lock. Invocation and Publication facts live in their own files. */
-export async function lockEnvironment(root: string): Promise<() => void> {
+export async function lockExecutionStore(root: string): Promise<() => void> {
   await mkdir(root, { recursive: true, mode: 0o700 });
   const { DatabaseSync } = await import("node:sqlite");
   const database = new DatabaseSync(join(root, ".writer.sqlite"));
   try { database.exec("BEGIN EXCLUSIVE"); }
   catch (error) {
     database.close();
-    throw new Error(`Cannot acquire writer access to Execution Environment ${root}.`, { cause: error });
+    throw new Error(`Cannot acquire writer access to Execution store ${root}.`, { cause: error });
   }
   return () => database.close();
 }

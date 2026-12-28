@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ArrowUp, Coins, LoaderCircle, LogIn } from "lucide-react";
-import type { EndpointQuote, Money, PriceRate } from "@hypit/execution";
+import type { CapabilityQuote, Money, PriceRate } from "@hypit/execution";
 import type { CanvasQuoteReceipt } from "@hypit/canvas/session/protocol";
 import { getActiveLocale, useT } from "../shared/i18n.js";
 import { useCanvasAppContext } from "./appContext.js";
@@ -39,7 +39,7 @@ function rateDisplay(rate: PriceRate) {
   return { ...money, value: money.value + unit };
 }
 
-type AccountQuote = Exclude<EndpointQuote, { kind: "unavailable" }>;
+type AccountQuote = Exclude<CapabilityQuote, { kind: "unavailable" }>;
 
 /** Show only the amount or unit rate quoted for this account. */
 function priceDisplay(quote: AccountQuote) {
@@ -101,25 +101,20 @@ export function GenerationActions({ node, catalog, busy, refresh }: {
   const { account, onSignIn } = useCanvasAppContext();
   const [quoted, setQuoted] = useState<Quote>();
   const [working, setWorking] = useState(false);
-  // Keep the visible price bound to the same account and deployment that produced it.
-  const listings = catalog.environments.flatMap(environment => {
-    const entry = environment.capabilities.find(item => item.capability === node.recipe.model);
-    return entry ? [{ environment: environment.id, ...entry }] : [];
-  });
-  const current = listings.find(item => item.defaultEndpoint !== undefined);
-  const endpoint = current?.endpoints.find(item => item.id === current.defaultEndpoint);
+  // Keep the visible price bound to the same Hypit account and model listing that produced it.
+  const listing = catalog.capabilities.find(item => item.capability === node.recipe.model);
   const availability = new Map(catalog.media.entries.map(entry => [entry.reference.path, entry.state]));
   const media = referencedMedia(node).map(path => [path, availability.get(path) ?? "absent"]);
-  const quoteKey = JSON.stringify([node.id, requestEpoch(epochs, node.id), listings, media,
-    endpoint?.billing === "host" ? [account?.status, account?.profile?.id, account?.expiresAt, account?.balance?.updatedAt] : null]);
+  const quoteKey = JSON.stringify([node.id, requestEpoch(epochs, node.id), listing, media,
+    [account?.status, account?.profile?.id, account?.expiresAt, account?.balance?.updatedAt]]);
   const charge = quoted?.key === quoteKey ? quoted : undefined;
   const receipt = charge && "receipt" in charge ? charge.receipt : undefined;
   const submittable = canInvoke(receipt);
   const mayQuote = !busy && !working;
   const result = receipt?.quote;
   const hostLogin = result
-    ? result.billing === "host" && result.kind === "unavailable" && result.action === "sign-in"
-    : endpoint?.billing === "host" && endpoint.support.status === "unknown" && endpoint.support.action === "sign-in";
+    ? result.kind === "unavailable" && result.action === "sign-in"
+    : listing?.support.status === "unknown" && listing.support.action === "sign-in";
   const issue = charge && "issue" in charge ? charge.issue
     : result?.kind === "unavailable" ? result.reason : receipt?.needs[0]?.message;
 
@@ -148,15 +143,12 @@ export function GenerationActions({ node, catalog, busy, refresh }: {
   }
 
   const offer = result?.kind === "unavailable" ? undefined : result;
-  // Credit pricing and balance are displayed only on the official host channel (HypiHub).
-  const officialOffer = offer?.billing === "host" ? offer : undefined;
-  const priced = officialOffer && priceDisplay(officialOffer);
-  const pricingHint = officialOffer && priceTooltip(officialOffer, account?.balance?.credits);
+  const priced = offer && priceDisplay(offer);
+  const pricingHint = offer && priceTooltip(offer, account?.balance?.credits);
   const signIn = hostLogin ? onSignIn : undefined;
   const submitLabel = working ? t("actions.submitting") : t("actions.generate");
   const showPriceUnavailable = !hostLogin && issue
-    && (endpoint?.billing !== "provider")
-    && (result?.kind === "unavailable" || !receipt || !listings.length || !endpoint);
+    && (result?.kind === "unavailable" || !receipt || !listing);
 
   return (
     <div className="generation-run-controls">

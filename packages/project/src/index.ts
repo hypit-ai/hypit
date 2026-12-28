@@ -36,6 +36,7 @@ export {
   assertProjectRelativePath,
   type OpenProjectDocumentObservation,
   type ProjectDocumentLease,
+  type ProjectDocumentProbe,
   type ProjectDocumentStateObservation,
   type ProjectOwnerProvider,
 } from "./document-registry.js";
@@ -47,7 +48,6 @@ export {
   type ProjectHostEvent,
   type ProjectHostEventListener,
   type ProjectHostProjection,
-  type ProjectExecutionDiscovery,
 } from "./host.js";
 export {
   ProjectResourceGateway,

@@ -23,6 +23,9 @@ importers:
       '@hypit/execution':
         specifier: workspace:^1.0.0
         version: link:packages/execution
+      '@hypit/hypihub':
+        specifier: workspace:^1.0.0
+        version: link:packages/hypihub
       '@hypit/media':
         specifier: workspace:^1.0.0
         version: link:packages/media
@@ -41,9 +44,6 @@ importers:
       '@hypit/project':
         specifier: workspace:^1.0.0
         version: link:packages/project
-      '@hypit/provider-hypihub':
-        specifier: workspace:^1.0.0
-        version: link:packages/provider-hypihub
       '@hypit/render-local':
         specifier: workspace:^1.0.0
         version: link:packages/render-local
@@ -120,6 +120,12 @@ importers:
 
   packages/execution: {}
 
+  packages/hypihub:
+    dependencies:
+      '@hypit/execution':
+        specifier: workspace:^1.0.0
+        version: link:../execution
+
   packages/media:
     dependencies:
       '@hypit/temporal':
@@ -191,12 +197,6 @@ importers:
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
-
-  packages/provider-hypihub:
-    dependencies:
-      '@hypit/execution':
-        specifier: workspace:^1.0.0
-        version: link:../execution
 
   packages/ranking-board:
     dependencies:

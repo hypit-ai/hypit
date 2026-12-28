@@ -46,7 +46,7 @@ author facts):
   produced by active project internals (NLE opening frame → Canvas visual output → Assets poster)
   and served read-only by Studio (`/projects`).
 - `.hypit/review/` — conventional scratch folder inside the Project Boundary for temporary
-  `hypit nle export` inspection stills and contact sheets.
+  `hypit nle preview-frames` inspection stills and contact sheets.
 
 ### Multi-Project & Cross-Session Discipline
 
@@ -86,7 +86,7 @@ Studio interface preferences (theme, language, default projects directory) live 
 Open a project directly in Hypit Studio at the right workspace mode:
 
 ```sh
-hypit studio open [project] [--mode timeline|canvas|comments] [--focus '{"scope":"main","at":12.5,"ids":["item-1"]}'] [--no-open]
+hypit studio open [project] [--mode timeline|canvas|comments] [--no-open]
 ```
 
 ### Live Context & Review Comments
@@ -149,7 +149,7 @@ hypit asset inspect [--kind video|image|audio|lut|font|lottie|model-3d|data] --j
 hypit asset inspect assets/take-1.mp4 --json   # Dimensions, averageFrameRate, colorimetry, alpha, audioStreams
 hypit asset import /path/to/clip.mp4 [--to assets/takes/take-1.mp4] [--folder takes]
 hypit asset import /path/to/look.cube --to assets/looks/film.cube
-hypit asset adopt <invocation-id> [--wait] [--output <name>] [--resource <name>] [--to assets/shots/hero] [--folder shots] [--keep] [--environment <id>]
+hypit asset adopt <invocation-id> [--wait] [--output <name>] [--resource <name>] [--to assets/shots/hero] [--folder shots] [--keep]
 hypit asset remove-folder <folder-path>        # Permanently removes real folder under assets/ (blocked if any file inside is referenced)
 hypit asset remove assets/unused.mp4           # Refuses removal if strongly referenced by timeline.svml or canvas.json
 ```
@@ -201,8 +201,8 @@ re-run without `--compact` only when you need the full default parameters or Ins
 
 | Root / Env override | Default OS path | Contents |
 | --- | --- | --- |
-| `HYPIT_DATA_ROOT` | macOS: `~/Library/Application Support/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit`<br>Linux: `~/.local/share/hypit` | `application/{settings,projects}.json` (shared settings, `defaultModels`, `pinnedPacks`, project registry)<br>`credentials/` (OS-backed OAuth credential metadata, `0o600`)<br>`packs/` (installed Packs, including pre-seeded `hypit.core`, personal `my.*`, and `pack link` symlinks)<br>`models/official/` (verified `cdn.hypit.ai/models/v1` SWR snapshot cache)<br>`execution/hypihub/` (KB-level Invocation checkpoints, idempotency tombstones & public rate cache) + optional `capabilities/` local descriptors (ephemeral runtime endpoint files, UDS sockets & single-instance locks live in the OS runtime temp dir, never in `HYPIT_DATA_ROOT`) |
-| `HYPIT_CACHE_ROOT` | macOS: `~/Library/Caches/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit\cache`<br>Linux: `~/.cache/hypit` | Rebuildable `media-proxies/`, `render-segments/`, `render-remux/`, thumbnails, programme preview caches, `packs/catalog/` remote index cache & ephemeral `execution-spool/` delivery buffers (safe to wipe when idle) |
+| `HYPIT_DATA_ROOT` | macOS: `~/Library/Application Support/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit`<br>Linux: `~/.local/share/hypit` | `application/{settings,projects}.json` (shared settings, `defaultModels`, `pinnedPacks`, project registry)<br>`credentials/` (OS-backed OAuth credential metadata, `0o600`)<br>`packs/` (installed Packs, including pre-seeded `hypit.core`, personal `my.*`, and `pack link` symlinks)<br>`execution/hypihub/` (KB-level Invocation checkpoints, idempotency tombstones & public rate cache; ephemeral runtime endpoint files, UDS sockets & single-instance locks live in the OS runtime temp dir, never in `HYPIT_DATA_ROOT`) |
+| `HYPIT_CACHE_ROOT` | macOS: `~/Library/Caches/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit\cache`<br>Linux: `~/.cache/hypit` | Rebuildable `media-proxies/`, `render-segments/`, `render-remux/`, thumbnails, programme preview caches, `channels/{models,packs}/` CDN channel snapshot caches & ephemeral `execution-spool/` delivery buffers (safe to wipe when idle) |
 | `HYPIT_PROJECTS_DIR` | `~/Documents/Hypit/Projects` | Default parent directory for `hypit project setup create` |
 
 ### All Local Environment Overrides
@@ -213,6 +213,7 @@ re-run without `--compact` only when you need the full default parameters or Ins
 - **Official CDN endpoints**:
   - `HYPIT_MODELS_CATALOG_URL` (default `https://cdn.hypit.ai/models/v1/latest.json`; set `off` for offline-only)
   - `HYPIT_PACKS_CATALOG_URL` (default `https://cdn.hypit.ai/packs/v1/latest.json`; set `off` for offline-only)
+  - `HYPIT_SHELF_CATALOG_URL` (default `https://cdn.hypit.ai/shelf/v1/latest.json`; set `off` for offline-only)
   - `HYPIT_DISCOVER_URL` (default `https://cdn.hypit.ai/discover/`)
 - **Host lifecycle**: `HYPIT_IDLE_TIMEOUT_MS` (idle exit grace period in ms; default `600000`, `0` disables auto-exit)
 

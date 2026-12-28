@@ -17,12 +17,12 @@ Studio / CLI / Canvas -> NLE Project (timeline.svml) -> PictureProgram + AudioPr
 
 - `@hypit/temporal` — exact rational temporal domains, rates and algebra (`./algebra`).
 - `@hypit/media` — media interpretation (`averageFrameRate`, 10-bit/HDR/P3/Log/premultiplied/multi-audio streams, analytical CST, binary preview wire framing), portable bare-file Asset references (`./asset`) with optional sparse root `assets.json` overrides, and generalized Project Asset Service (`./asset/service`, indexing bare files and real directories under `assets/` for AV media, `.cube` LUTs, fonts, Lottie, 3D models & data, plus probe cache, non-temporal `asset.reinterpret`, atomic path rewriting, content-addressed derived previews, and playable renditions).
-- `@hypit/execution` — data-driven Capability Catalog (JSON model descriptors), protocols (`./model`), provider bindings (`./provider`), durable Capability Invocations and Publications (`./node`).
-- `@hypit/provider-hypihub` — HypiHub Provider Endpoint and credential integration.
+- `@hypit/execution` — official Capability Catalog (JSON model descriptors), 10 protocols (`./model`), backend handler contract (`./backend`), and durable local Execution Invocations and Publications (`./node`).
+- `@hypit/hypihub` — official HypiHub cloud service package (unified `HypiHubCredentialSource` for OAuth / managed credential files / static API keys, live account catalog & pricing, Pack content grants, and 10 protocol wire adapters).
 - `@hypit/project` — Project Boundary (`hypit.project.json`), zero-`node_modules/` `ProjectComponentService` (`components/`, including esbuild browser `scene.ts` → `client.mjs` bundling), optional npm escape hatch, unified Error envelope, and project comments (`./comments`).
 - `@hypit/picture-program` — picture, audio (`./audio`), and video (`./video`) terminal programme IR and unified WebGPU/WGSL compositor runtime (including on-demand `rgba16float` HDR surfaces, physical rotary-shutter motion blur, and non-destructive single-frame `policy.nodeOverrides` live overrides).
 - `@hypit/render-local` — local Chromium (`./chromium`, native `--remote-debugging-pipe` warm worker & Windows D3D12 acceleration) capture, dual-sink WebGPU & pure-FFmpeg video/audio/stems delivery (`./video`), and local media probing/16-bit CST decoding/proxy encoding (`./media`, `./media/probe`).
-- `@hypit/application` — single-engine `ApplicationHost` (UDS/HTTP/WS, handover, settings, per-Surface sessions, Global Library distribution cache & project adopter, capability-gated local host actions, embedded local Execution Environment).
+- `@hypit/application` — single-engine `ApplicationHost` (UDS/HTTP/WS, handover, settings, per-Surface sessions, Global Pack store & project adopter, capability-gated local host actions, embedded HypiHub Execution Runtime).
 - `@hypit/canvas` — Canvas recipe graph (`canvas.json`) and interactive Canvas Product Session (`./session`).
 - `@hypit/nle` — durable SVML composition (`SVML.md`, including unified `<animate>`, 2.5D pose, and `<motion-blur />`), Editing Surface (`./surface`), unified authoring SDK (`./sdk`), delivery compiler (`./delivery`), DOM-free headless timeline engine (`./timeline`), and interactive NLE Product Session + `stateId`-keyed preview cache (`./session`).
 - `@hypit/studio` — unified browser SPA (`/new-tab`, `/projects`, `/projects/:projectId/{canvas,timeline,comments}`, `/settings`) with a single Vite build, pure imperative single Canvas 2D timeline surface, shared immutable preview cache, and shared design tokens.
@@ -51,7 +51,6 @@ hypit nle inspect --project /path/to/project
 hypit nle place --schema
 hypit nle export exports/draft.mp4 --project /path/to/project
 hypit auth status
-hypit execution catalog --view environments
 hypit execution catalog --view doctor
 hypit execution catalog
 hypit execution catalog google/nano-banana-2
@@ -67,20 +66,20 @@ or explicit overrides `HYPIT_FFMPEG_PATH`, `HYPIT_FFPROBE_PATH`, and `HYPIT_CHRO
 
 ## Find models and check availability
 
-The local Execution Environment opens the official single-file model snapshot ([`models/snapshot.json`](models/snapshot.json), pinned by [`models/latest.json`](models/latest.json)), hot-updates it in the background from `https://cdn.hypit.ai/models/v1/latest.json`, and merges local user descriptors from `<hypit-data-root>/capabilities/`. Each descriptor defines a model's protocol, inputs, parameter defaults and constraints. Run `hypit execution catalog` to check the connected environment's models, Endpoints and restrictions. The [HypiHub Provider](packages/provider-hypihub/README.md) checks the selected account's live service catalog. Use `hypit execution quote <model> --input <file>` to see the target and pricing for a specific request. Each additional service needs an installed Provider that implements its request and result protocols. Studio uses the quoted account for sign-in and billing. Generation and retry both check the quote before starting work.
+The embedded HypiHub Execution Runtime opens the official single-file model snapshot ([`models/snapshot.json`](models/snapshot.json)) and hot-updates it in the background from `https://cdn.hypit.ai/models/v1/latest.json` into `<HYPIT_CACHE_ROOT>/channels/models/`. Each descriptor defines a model's protocol, inputs, parameter defaults and constraints. Run `hypit execution catalog` to check live models, support and restrictions. [`@hypit/hypihub`](packages/hypihub/README.md) queries the signed-in Hypit account's live service catalog and pricing. Use `hypit execution quote <model> --input <file>` to see the availability and credit estimate for a specific request. Generation and retry both verify the quote before starting work.
 
-Studio Canvas displays credit pricing and balance only on the official HypiHub host channel (`billing: "host"`). When sign-in is required, the generation button shows a sign-in icon. Non-official channels (`billing: "provider"`, such as local or BYOK providers) omit credit price badges. For CLI and SDK callers, an unavailable signed-out quote can include an explicit public reference estimate fetched directly from HypiHub (`https://hypit.ai/api/hub/public/models`, cached locally with ETag) carrying `provider`, `origin`, `scope: "public-reference"`, `updatedAt`, `freshness: "live" | "cached"` and `fetchedAt`. Offline without a prior cache, no reference price is fabricated. Account-specific pricing, allowances and settlement come from HypiHub.
+Execution is dedicated exclusively to Hypit's official hosted cloud paid capabilities (HypiHub); any local inference tools stay in the same local tool layer as local FFmpeg and cross into projects explicitly via `hypit asset import`. Studio Canvas displays Hypit credit pricing and balance (or a sign-in prompt when signed out). For CLI and SDK callers, an unavailable signed-out quote can include an explicit public reference estimate fetched directly from HypiHub (`https://hypit.ai/api/hub/public/models`, cached locally with ETag) carrying `origin`, `scope: "public-reference"`, `updatedAt`, `freshness: "live" | "cached"` and `fetchedAt`. Offline without a prior cache, no reference price is fabricated. Account-specific pricing, allowances and settlement come from HypiHub.
 
 ## Sync the bundled model snapshot
 
-A regular `pnpm build` verifies the bundled single-file snapshot ([`models/snapshot.json`](models/snapshot.json) + [`models/latest.json`](models/latest.json)) offline. To update the bundled fallback directly from the official CDN (or a specific historical revision):
+A regular `pnpm build` verifies the bundled single-file snapshot ([`models/snapshot.json`](models/snapshot.json), including `updatedAt`, all model descriptors, and protocol defaults) offline. To update the bundled fallback directly from the official CDN (or a specific historical revision):
 
 ```sh
 pnpm models:sync
 pnpm models:sync --revision <sha256>
 ```
 
-[Sync](scripts/sync-models.mjs) verifies the pointer, SHA-256 digest and strict snapshot schema before atomically updating `models/`. The Node SDK can also open a snapshot directory directly with `modelDirectory` or override the remote channel URL via `HYPIT_MODELS_CATALOG_URL`.
+[Sync](scripts/sync-models.mjs) verifies the remote pointer, SHA-256 digest and strict snapshot schema before atomically updating `models/snapshot.json`. The Node SDK can also open a snapshot directory directly with `modelDirectory` or override the remote channel URL via `HYPIT_MODELS_CATALOG_URL`.
 
 ## Save model preferences for an Agent
 
@@ -97,28 +96,28 @@ hypit execution set-default image-generation.v1 --model null
 
 ## Run AIGC from a Node project program
 
-In local single-user setups, `ApplicationHost` embeds the default local Execution Environment directly; use
-`hypit execution start` only for a dedicated headless/remote `ExecutionHost`. See
-[packages/execution/README.md](packages/execution/README.md) and
-[packages/provider-hypihub/README.md](packages/provider-hypihub/README.md) for the invocation and credential contracts.
+`ApplicationHost` embeds the official HypiHub Execution Runtime directly. Standalone Node project scripts can also open the same durable runtime directly with a unified `HypiHubCredentialSource` (for example `createStaticHypiHubCredential(apiKey)` or the local OAuth store). See [packages/execution/README.md](packages/execution/README.md) and [packages/hypihub/README.md](packages/hypihub/README.md) for the invocation and credential contracts.
 
 ```ts
 import { createWriteStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
-import { openNodeHypiHubEnvironment } from "@hypit/hypit/execution/node";
+import { createStaticHypiHubCredential, openNodeHypiHubRuntime } from "@hypit/hypit/execution/node";
 import type { ExecutionClient, InvocationRequest } from "@hypit/hypit/execution";
 
 async function generate(
   client: ExecutionClient, request: InvocationRequest, options?: Parameters<ExecutionClient["start"]>[1],
 ) {
-  const address = await client.start(request, options);
-  const result = await client.wait(address);
+  const invocation = await client.start(request, options);
+  const result = await client.wait(invocation);
   if (result.phase !== "complete") throw new Error(result.failure?.message ?? result.phase);
-  return address;
+  return invocation;
 }
 
-const environment = await openNodeHypiHubEnvironment({ apiKey, dataRoot });
-const lease = environment.connect();
+const runtime = await openNodeHypiHubRuntime({
+  credential: createStaticHypiHubCredential(apiKey),
+  dataRoot,
+});
+const lease = runtime.connect();
 try {
   const { client } = lease;
   const still = await generate(client, {
@@ -133,11 +132,13 @@ try {
       firstFrame: { resource: "opening-frame" },
     },
   }, { inputs: { "opening-frame": firstFrame } });
+  await client.release(still);
 
   const video = await client.openResource(shot, "video", "video-1");
   await pipeline(video.bytes, createWriteStream(destination, { flags: "wx" }));
+  await client.release(shot);
 } finally {
   await lease.close();
-  await environment.close();
+  await runtime.close();
 }
 ```

@@ -9,10 +9,11 @@ import {
 import { request as httpRequest } from "node:http";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { hypitRelease } from "./release.js";
 
-export type LocalService = "application" | "execution";
+export type LocalService = "application";
 export type LocalServiceEndpoint<Service extends LocalService = LocalService> = {
   readonly format: `hypit.${Service}-endpoint`;
   readonly instance: string;
@@ -79,7 +80,88 @@ export function localControlSocketPath(endpointFile: string): string {
   return join(tmpdir(), `hypit-${shortTag}.sock`);
 }
 
-export function localHttpCall(
+export type LocalHttpFetchOptions = {
+  readonly method?: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly body?: string | AsyncIterable<Uint8Array>;
+  readonly signal?: AbortSignal;
+};
+
+/** Send a local HTTP request over UDS/Named Pipe or loopback HTTP, returning a streaming Web Response. */
+export function localHttpFetch(
+  target: { readonly origin: string; readonly socket?: string; readonly token?: string },
+  path: string,
+  options: LocalHttpFetchOptions = {},
+): Promise<Response> {
+  options.signal?.throwIfAborted();
+  const method = options.method ?? "GET";
+  const headers: Record<string, string> = {
+    ...(options.headers ?? {}),
+    ...(target.token === undefined ? {} : { authorization: `Bearer ${target.token}` }),
+  };
+  const body = options.body;
+  if (typeof body === "string" && !Object.keys(headers).some(k => k.toLowerCase() === "content-length")) {
+    headers["content-length"] = String(Buffer.byteLength(body));
+  }
+
+  const url = new URL(path, target.origin);
+  if (url.origin !== target.origin) {
+    return Promise.reject(new Error("The Host returned a URL outside its local origin."));
+  }
+
+  if (target.socket !== undefined) {
+    return new Promise((resolveResponse, reject) => {
+      const req = httpRequest({
+        socketPath: target.socket,
+        path: `${url.pathname}${url.search}`,
+        method,
+        headers: { host: "127.0.0.1", ...headers },
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      }, (res) => {
+        const responseHeaders = new Headers();
+        for (const [key, value] of Object.entries(res.headers)) {
+          if (Array.isArray(value)) {
+            for (const item of value) responseHeaders.append(key, item);
+          } else if (value !== undefined) {
+            responseHeaders.set(key, value);
+          }
+        }
+        const status = res.statusCode ?? 500;
+        const bodyInit = method === "HEAD" || status === 204 || status === 304
+          ? null
+          : Readable.toWeb(res) as ReadableStream<Uint8Array>;
+        resolveResponse(new Response(bodyInit, { status, headers: responseHeaders }));
+      });
+      req.once("error", reject);
+      if (body === undefined) {
+        req.end();
+      } else if (typeof body === "string") {
+        req.end(body);
+      } else {
+        const source = Readable.from(body);
+        source.once("error", (error) => req.destroy(error));
+        source.pipe(req);
+      }
+    });
+  }
+
+  return (async () => {
+    const fetchInit: RequestInit & { duplex?: "half" } = {
+      method,
+      redirect: "error",
+      headers,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+      ...(body === undefined
+        ? {}
+        : typeof body === "string"
+          ? { body }
+          : { body: Readable.toWeb(Readable.from(body)) as ReadableStream<Uint8Array>, duplex: "half" }),
+    };
+    return await fetch(url, fetchInit);
+  })();
+}
+
+export async function localHttpCall(
   target: { readonly origin: string; readonly socket?: string; readonly token?: string },
   path: string,
   options: {
@@ -88,50 +170,16 @@ export function localHttpCall(
     readonly signal?: AbortSignal;
   } = {},
 ): Promise<{ readonly status: number; readonly body: string }> {
-  const method = options.method ?? "GET";
   const payload = options.body === undefined ? undefined : JSON.stringify(options.body);
-  const headers: Record<string, string> = {
-    ...(target.token === undefined ? {} : { authorization: `Bearer ${target.token}` }),
+  const response = await localHttpFetch(target, path, {
+    ...(options.method === undefined ? {} : { method: options.method }),
     ...(payload === undefined ? {} : {
-      "content-type": "application/json",
-      "content-length": String(Buffer.byteLength(payload)),
+      headers: { "content-type": "application/json" },
+      body: payload,
     }),
-  };
-
-  if (target.socket !== undefined) {
-    return new Promise((resolve, reject) => {
-      const req = httpRequest({
-        socketPath: target.socket,
-        path,
-        method,
-        headers: { host: "127.0.0.1", ...headers },
-        ...(options.signal === undefined ? {} : { signal: options.signal }),
-      }, (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.once("end", () => resolve({
-          status: res.statusCode ?? 500,
-          body: Buffer.concat(chunks).toString("utf8"),
-        }));
-        res.once("error", reject);
-      });
-      req.once("error", reject);
-      req.end(payload);
-    });
-  }
-
-  return (async () => {
-    const url = new URL(path, target.origin);
-    if (url.origin !== target.origin) throw new Error("The Host returned a URL outside its local origin.");
-    const response = await fetch(url, {
-      method,
-      redirect: "error",
-      headers,
-      ...(payload === undefined ? {} : { body: payload }),
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
-    });
-    return { status: response.status, body: await response.text() };
-  })();
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  });
+  return { status: response.status, body: await response.text() };
 }
 
 function endpoint<Service extends LocalService>(value: unknown, service: Service): LocalServiceEndpoint<Service> | undefined {
@@ -172,9 +220,8 @@ export function readLocalServiceEndpoint<Service extends LocalService>(service: 
 }
 
 export async function endpointIsLive(value: LocalServiceEndpoint, service: LocalService): Promise<boolean> {
-  const probePath = service === "application" ? "/api/health" : "/";
   try {
-    const response = await localHttpCall(value, probePath, { signal: AbortSignal.timeout(800) });
+    const response = await localHttpCall(value, "/api/health", { signal: AbortSignal.timeout(800) });
     if (response.status < 200 || response.status >= 300) return false;
     const observation = JSON.parse(response.body) as { service?: unknown; instance?: unknown };
     return observation.service === `hypit.${service}` && observation.instance === value.instance;
@@ -248,7 +295,7 @@ export async function waitForLocalService<Service extends LocalService>(service:
     if (endpoint !== undefined) return endpoint;
     await delay(100, undefined, { signal });
   } while (Date.now() < deadline);
-  throw new Error(`Hypit ${service} did not become ready. Run hypit ${service === "application" ? "host" : "execution"} start in the foreground.`);
+  throw new Error("Hypit Host did not become ready. Run hypit host start in the foreground.");
 }
 
 export async function reserveLocalServiceEndpoint<Service extends LocalService>(

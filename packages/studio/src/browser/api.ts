@@ -5,8 +5,8 @@ import type {
   ApplicationPreviewTransport,
   ApplicationSettings,
   ApplicationSettingsPatch,
+  SurfaceFocusTarget,
 } from "@hypit/application";
-import type { SurfaceFocusTarget } from "@hypit/application/bridge";
 import type { MediaAssetReference } from "@hypit/media/asset";
 import type { ProjectAssetEdit, ProjectAssetEditResult } from "@hypit/media/asset/service";
 import type { LocalePreference } from "@hypit/project";
@@ -35,12 +35,9 @@ export type RegisteredProject = {
   readonly sessions: readonly string[];
 };
 
-export type ExecutionEnvironmentSummary = {
-  readonly id: string;
-  readonly kind: string;
-  readonly title: string;
-  readonly online?: boolean;
-  readonly authStatus?: "connected" | "disconnected" | "needs-refresh" | "reconnect" | "unavailable";
+export type ExecutionSummary = {
+  readonly available: boolean;
+  readonly catalogRevision?: string;
 };
 
 export type ApplicationAccountStatus = "signed-out" | "signed-in" | "needs-refresh" | "reconnect";
@@ -80,7 +77,7 @@ export type ApplicationProjection = {
   readonly settings: Omit<ApplicationSettings, "defaultModels">;
   readonly account: ApplicationAccountProjection;
   readonly projects: readonly RegisteredProject[];
-  readonly execution: readonly ExecutionEnvironmentSummary[];
+  readonly execution: ExecutionSummary;
 };
 
 export class ApplicationApiError extends Error {

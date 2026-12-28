@@ -1,4 +1,4 @@
-import type { SurfaceFocusTarget } from "@hypit/application/bridge";
+import type { SurfaceFocusTarget } from "@hypit/application";
 import { defaultNleAudioBusId } from "@hypit/nle";
 import type {
   NleStudioMediaEntry,
@@ -86,7 +86,6 @@ export type StudioProps = {
   readonly onSetPreviewTransport?: (transport: import("../api.js").ApplicationPreviewTransport) => void;
   readonly active?: boolean;
   readonly windowFocused?: boolean;
-  readonly pendingFocus?: { readonly token: number; readonly focus: SurfaceFocusTarget };
 };
 
 function isInActiveProgramme(at: number, playbackEnd: number, editEnd: number): boolean {
@@ -169,7 +168,6 @@ export function Studio({
   onSetPreviewTransport,
   active = true,
   windowFocused = true,
-  pendingFocus,
 }: StudioProps = {}) {
   const client = useNleClient();
   const t = useNleT();
@@ -675,47 +673,6 @@ export function Studio({
     };
   }, [active, playheadClock]);
 
-  // Apply incoming `shell.navigate` focus anchors (composition switch -> seek -> select item/comment).
-  const handledFocusTokenRef = useRef(0);
-  const switchingFocusCompRef = useRef<number>(0);
-  useEffect(() => {
-    if (!active || pendingFocus === undefined || session === undefined || timelineIndex === undefined) return;
-    if (pendingFocus.token === handledFocusTokenRef.current) return;
-    const { focus } = pendingFocus;
-    const currentScene = session.timeline.scene;
-    if (focus.scope !== undefined && focus.scope !== currentScene.composition) {
-      const targetComp = session.timeline.compositions.find(comp => comp.id === focus.scope);
-      if (targetComp !== undefined) {
-        if (switchingFocusCompRef.current !== pendingFocus.token) {
-          switchingFocusCompRef.current = pendingFocus.token;
-          void sync.navigate({
-            composition: currentScene.composition,
-            expectedRevision: session.status.revision,
-            kind: "composition.select",
-            target: targetComp.id,
-          });
-        }
-        return;
-      }
-    }
-    handledFocusTokenRef.current = pendingFocus.token;
-    const fpsNow = currentScene.editRate.denominator > 0
-      ? currentScene.editRate.numerator / currentScene.editRate.denominator
-      : 0;
-    if (focus.at !== undefined && fpsNow > 0) {
-      seekProgramme(focus.at * fpsNow, true, "commit");
-    }
-    if (focus.ids !== undefined && focus.ids.length > 0) {
-      if (reviewing) {
-        const matchedComment = review.indexedComments.find(entry => focus.ids!.includes(entry.comment.id));
-        if (matchedComment !== undefined) review.selectComment(matchedComment);
-      } else {
-        const validItems = focus.ids.filter(id => timelineIndex.items.has(id));
-        if (validItems.length > 0) sync.select(validItems);
-      }
-    }
-  }, [active, pendingFocus, session, timelineIndex, reviewing, review.indexedComments, review.selectComment, seekProgramme, sync]);
-
   if (session === undefined || timelineIndex === undefined) {
     shortcutsRef.current = undefined;
     return <div className="nle-editor nle-loading">{failure ?? t("studio.opening")}</div>;
@@ -1168,6 +1125,7 @@ export function Studio({
                       projectId={surfaceProjectId}
                       projectName={projectName}
                       document={session.project.document}
+                      revision={session.status.revision}
                       composition={scene.composition}
                       indexedComments={review.indexedComments}
                       visibleComments={review.visibleComments}

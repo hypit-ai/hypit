@@ -41,9 +41,5 @@ export type ProjectBoundary = {
   readonly manifest: ProjectManifest;
 };
 
-/** Access granted by an AIGC Execution Environment for the lifetime of one ProjectHost. */
+/** Access granted by Hypit Execution for the lifetime of one ProjectHost. */
 export type ProjectExecutionClientLease = ExecutionClientLease;
-
-export type ProjectExecutionClient = ProjectExecutionClientLease & {
-  readonly environment: string;
-};

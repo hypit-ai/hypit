@@ -78,7 +78,7 @@ export const publicBlobPrefix = "public/blobs/";
 export const protectedPackPrefix = "protected/packs/";
 
 const validChannels = new Set(["models/v1", "packs/v1", "shelf/v1"]);
-const validEntitlements = new Set(["free", "login", "claim", "pro"]);
+const validEntitlements = new Set(["login", "claim", "pro", "restricted"]);
 
 export const BINARY_MEDIA_EXTENSIONS = new Set([
   ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".ts", ".m2ts", ".mts", ".mpg", ".mpeg",
@@ -169,7 +169,7 @@ function requireSafeRelativePath(value, label) {
 function requireEntitlement(value, label) {
   const text = nonEmptyString(value, label);
   if (!validEntitlements.has(text)) {
-    throw new Error(`${label} must be one of free, login, claim, pro (got "${text}").`);
+    throw new Error(`${label} must be one of login, claim, pro, restricted (got "${text}").`);
   }
   return text;
 }
@@ -221,6 +221,24 @@ export function validatePublicBlobPath(value, label = "public blob path") {
     sha256: match[1],
     ext: match[2],
   };
+}
+
+/** Validate a public display preview blob pointer object (`{ object: "public/blobs/<sha256>.<ext>", sha256, bytes }`). */
+export function validatePublicBlobPointer(value, label = "public blob pointer") {
+  const obj = plainObject(value, label, ["object", "sha256", "bytes"]);
+  const sha256 = requireSha256(obj.sha256, `${label}.sha256`);
+  if (typeof obj.bytes !== "number" || !Number.isSafeInteger(obj.bytes) || obj.bytes <= 0) {
+    throw new Error(`${label}.bytes must be a positive integer.`);
+  }
+  const object = requireSafeRelativePath(obj.object, `${label}.object`);
+  const parsed = validatePublicBlobPath(object, `${label}.object`);
+  if (parsed.object !== object) {
+    throw new Error(`${label}.object must use bucket-relative "${publicBlobPrefix}<sha256>.<ext>", found "${object}".`);
+  }
+  if (parsed.sha256 !== sha256) {
+    throw new Error(`${label}.sha256 does not match ${label}.object.`);
+  }
+  return { object: parsed.object, sha256, bytes: obj.bytes };
 }
 
 /** Authoring-repo `media.lock.json` validator (keeps `hypit-content` Git pure-text; excluded from published Pack `.zip`). */
@@ -290,10 +308,13 @@ export function validateCdnPointer(value, expectedChannel) {
 }
 
 export function validateModelsSnapshot(value) {
-  const obj = plainObject(value, "models snapshot", ["format", "defaults", "models"]);
+  const obj = plainObject(value, "models snapshot", ["format", "updatedAt", "defaults", "models"]);
   if (obj.format !== modelsSnapshotFormat) {
     throw new Error(`Unsupported models snapshot format "${String(obj.format)}".`);
   }
+  const updatedAt = obj.updatedAt === undefined
+    ? undefined
+    : requireIsoUtcTimestamp(obj.updatedAt, "models snapshot updatedAt");
   if (!Array.isArray(obj.models) || obj.models.length === 0) {
     throw new Error("Models snapshot must contain a non-empty models array.");
   }
@@ -321,7 +342,12 @@ export function validateModelsSnapshot(value) {
       throw new Error(`Missing official default for active protocol "${model.protocol}".`);
     }
   }
-  return { format: modelsSnapshotFormat, defaults, models };
+  return {
+    format: modelsSnapshotFormat,
+    ...(updatedAt === undefined ? {} : { updatedAt }),
+    defaults,
+    models,
+  };
 }
 
 export function validatePackManifest(value, baseUrl) {
@@ -385,9 +411,6 @@ export function validatePacksGrantManifest(value, options = {}) {
       if (mEntry.bytes !== idxEntry.bytes) {
         throw new Error(`${label} bytes mismatch for "${id}": ${mEntry.bytes} vs ${idxEntry.bytes}.`);
       }
-      if (idxEntry.sha256 !== undefined && mEntry.sha256 !== idxEntry.sha256) {
-        throw new Error(`${label} sha256 mismatch for "${id}": ${mEntry.sha256} vs ${idxEntry.sha256}.`);
-      }
     }
     for (const id of manifestIds) {
       if (!indexById.has(id)) {
@@ -422,14 +445,14 @@ function validateDiscoverMediaCover(raw, label, requirePublicBlobPaths) {
 
 /**
  * Strictly validate a `discover/catalog.json` snapshot (`hypit.discover-catalog.v1`).
- * Checks section/tag ownership, featured IDs, optional Pack bindings (`cards[].packId` & `collections[].packIds`),
+ * Checks section/tag ownership, featured IDs, optional Pack bindings (`cards[].packId`),
  * and public display blob paths.
  */
 export function validateDiscoverCatalog(value, options = {}) {
   const label = "Discover catalog";
   const requirePublicBlobPaths = options.requirePublicBlobPaths !== false;
   const knownPackIds = options.knownPackIds === undefined ? undefined : new Set(options.knownPackIds);
-  const obj = plainObject(value, label, ["format", "sections", "collections", "cards"]);
+  const obj = plainObject(value, label, ["format", "sections", "cards"]);
   if (obj.format !== discoverCatalogFormat) {
     throw new Error(`Unsupported ${label} format "${String(obj.format)}".`);
   }
@@ -569,59 +592,9 @@ export function validateDiscoverCatalog(value, options = {}) {
     }
   }
 
-  let collections;
-  if (obj.collections !== undefined) {
-    if (!Array.isArray(obj.collections)) {
-      throw new Error(`${label}.collections must be an array.`);
-    }
-    const seenCollections = new Set();
-    collections = [];
-    for (let i = 0; i < obj.collections.length; i += 1) {
-      const col = plainObject(obj.collections[i], `${label}.collections[${i}]`, [
-        "id", "section", "title", "summary", "packIds", "cover",
-      ]);
-      const id = nonEmptyString(col.id, `${label}.collections[${i}].id`);
-      if (seenCollections.has(id)) throw new Error(`${label} repeats collection id "${id}".`);
-      seenCollections.add(id);
-      const sectionId = nonEmptyString(col.section, `${label}.collections["${id}"].section`);
-      if (!sectionsById.has(sectionId)) {
-        throw new Error(`${label}.collections["${id}"] references unknown section "${sectionId}".`);
-      }
-      const title = requireLocalizedText(col.title, `${label}.collections["${id}"].title`);
-      const summary = col.summary === undefined ? undefined : requireLocalizedText(col.summary, `${label}.collections["${id}"].summary`);
-      if (!Array.isArray(col.packIds) || col.packIds.length === 0) {
-        throw new Error(`${label}.collections["${id}"].packIds must be a non-empty array.`);
-      }
-      const seenPackIds = new Set();
-      const packIds = [];
-      for (let j = 0; j < col.packIds.length; j += 1) {
-        const pid = col.packIds[j];
-        assertRemotePackId(pid, `${label}.collections["${id}"].packIds[${j}]`);
-        if (seenPackIds.has(pid)) throw new Error(`${label}.collections["${id}"] repeats packId "${pid}".`);
-        if (knownPackIds !== undefined && !knownPackIds.has(pid)) {
-          throw new Error(`${label}.collections["${id}"] references unknown packId "${pid}".`);
-        }
-        seenPackIds.add(pid);
-        packIds.push(pid);
-      }
-      const cover = col.cover === undefined
-        ? undefined
-        : validateDiscoverMediaCover(col.cover, `${label}.collections["${id}"].cover`, requirePublicBlobPaths);
-      collections.push({
-        id,
-        section: sectionId,
-        title,
-        ...(summary === undefined ? {} : { summary }),
-        packIds,
-        ...(cover === undefined ? {} : { cover }),
-      });
-    }
-  }
-
   return {
     format: discoverCatalogFormat,
     sections,
-    ...(collections === undefined ? {} : { collections }),
     cards,
   };
 }

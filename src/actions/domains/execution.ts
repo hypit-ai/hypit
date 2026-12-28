@@ -1,11 +1,12 @@
+import type { ApplicationAccountPendingLogin, ApplicationAccountProjection } from "@hypit/application";
 import type { JsonValue } from "@hypit/execution";
-import type { ExecutionAuthorizationAttempt, ExecutionAuthorizationStatus } from "@hypit/execution/node";
+import { capabilityProtocolIds } from "@hypit/execution/model";
 import { HypitError } from "@hypit/project";
 import {
   authCommand,
   executionCommand,
   executionDefaultsCommand,
-  executionEnvironmentsCommand,
+  formatAccountText,
 } from "../../cli/execution.js";
 import { openBrowser } from "../../cli/terminal.js";
 import { s } from "../schema.js";
@@ -21,20 +22,13 @@ import {
   type ActionDefinition,
 } from "../types.js";
 
-const PROTOCOLS = [
-  "image-generation.v1",
-  "video-generation.v1",
-  "speech-generation.v1",
-  "music-generation.v1",
-  "sound-effect.v1",
-  "video-matting.v1",
-  "transcription.v1",
-] as const;
-
 const resourceEntrySchema = s.object({
   path: s.id("Local filesystem path to input media file."),
   mediaType: s.id("MIME type such as image/png, video/mp4, or audio/wav."),
   durationSeconds: s.number({ exclusiveMinimum: 0, description: "Duration in seconds (required for accurate duration-billed audio/video quotes)." }),
+  width: s.integer({ minimum: 1, description: "Pixel width of input video or image (enables resolution-tiered estimates)." }),
+  height: s.integer({ minimum: 1, description: "Pixel height of input video or image (enables resolution-tiered estimates)." }),
+  frameRate: s.number({ exclusiveMinimum: 0, description: "Source video frame rate in fps (optional, used with fpsMultiplier quotes)." }),
 }, { required: ["path", "mediaType"] });
 
 export const executionActions: readonly ActionDefinition[] = [
@@ -48,16 +42,10 @@ export const executionActions: readonly ActionDefinition[] = [
     tier: "core",
     annotations: READ_OPEN,
     cli: { group: "auth", action: "status" },
-    inputSchema: s.object({
-      environment: s.string({ minLength: 1, description: "Optional Execution environment ID." }),
-    }),
-    async execute(ctx, input) {
-      const { host, accountHost } = await ctx.connectExecution();
-      const environment = typeof input.environment === "string" ? input.environment : undefined;
-      return await authCommand(host, "status", {
-        ...(environment === undefined ? {} : { environment }),
-        ...(accountHost === undefined || environment !== undefined ? {} : { accountHost }),
-      }, ctx.signal);
+    inputSchema: s.object({}),
+    async execute(ctx) {
+      const host = await ctx.connectHost();
+      return await authCommand(host, "status", {}, ctx.signal);
     },
   }),
 
@@ -66,34 +54,31 @@ export const executionActions: readonly ActionDefinition[] = [
     mcpName: "auth_start_login",
     title: "Start Browser OAuth Sign-In",
     description:
-      "Start a non-blocking OAuth sign-in attempt for Hypit Execution and return authorizationUrl (launches the local system browser unless noOpen is true). Clears a stale reconnect state if needed.",
+      "Start a non-blocking OAuth sign-in attempt for the Hypit account and return authorizationUrl (launches the local system browser unless noOpen is true). Clears a stale reconnect state if needed.",
     domain: "execution",
     tier: "core",
     annotations: WRITE_OPEN_IDEMPOTENT,
     cli: { group: "auth", action: "start-login" },
     inputSchema: s.object({
-      environment: s.string({ minLength: 1, description: "Optional Execution environment ID." }),
       noOpen: s.boolean("Do not auto-open the system browser; return authorizationUrl only."),
     }),
     async execute(ctx, input) {
-      const { host } = await ctx.connectExecution();
-      const environment = typeof input.environment === "string" ? input.environment : undefined;
-      const path = `${host.path(await host.selectEnvironment(environment, ctx.signal))}/auth`;
-      const current = await host.request<ExecutionAuthorizationStatus>(path, { signal: ctx.signal });
-      if (current.status === "connected" || current.status === "needs-refresh") {
-        return { value: current, text: current.status };
+      const host = await ctx.connectHost();
+      const current = await host.request<ApplicationAccountProjection>("/api/application/account", { signal: ctx.signal });
+      if (current.status === "signed-in" || current.status === "needs-refresh") {
+        return { value: current, text: formatAccountText(current) };
       }
-      if (current.status === "reconnect") {
-        await host.request(path, { method: "DELETE", signal: ctx.signal });
-      }
-      const attempt = await host.request<ExecutionAuthorizationAttempt>(path + "/attempt", {
+      const { attempt, account } = await host.request<{
+        readonly attempt: ApplicationAccountPendingLogin;
+        readonly account: ApplicationAccountProjection;
+      }>("/api/application/account/login", {
         method: "POST",
         body: { manual: false },
         signal: ctx.signal,
       });
       if (input.noOpen !== true) openBrowser(attempt.authorizationUrl);
       return {
-        value: { status: "pending", attemptId: attempt.id, authorizationUrl: attempt.authorizationUrl },
+        value: account,
         text: `Open this URL to authorize Hypit:\n${attempt.authorizationUrl}`,
       };
     },
@@ -102,55 +87,45 @@ export const executionActions: readonly ActionDefinition[] = [
   defineAction({
     id: "auth.logout",
     mcpName: "auth_logout",
-    title: "Sign Out of Hypit Execution Account",
-    description: "Disconnect and remove stored OAuth credentials for the selected Execution environment.",
+    title: "Sign Out of Hypit Account",
+    description: "Disconnect and remove stored OAuth credentials for the Hypit account.",
     domain: "execution",
     tier: "destructive",
     annotations: DESTRUCTIVE_LOCAL_IDEMPOTENT,
     cli: { group: "auth", action: "logout" },
-    inputSchema: s.object({
-      environment: s.string({ minLength: 1, description: "Optional Execution environment ID." }),
-    }),
-    async execute(ctx, input) {
-      const { host } = await ctx.connectExecution();
-      return await authCommand(host, "logout", {
-        ...(typeof input.environment === "string" ? { environment: input.environment } : {}),
-      }, ctx.signal);
+    inputSchema: s.object({}),
+    async execute(ctx) {
+      const host = await ctx.connectHost();
+      return await authCommand(host, "logout", {}, ctx.signal);
     },
   }),
 
   defineAction({
     id: "execution.catalog",
     mcpName: "execution_catalog",
-    title: "Inspect Execution Environments, Model Capabilities, Defaults, or Doctor",
+    title: "Inspect Hypit Model Capabilities, Defaults, or Doctor",
     description:
-      "Inspect live Execution environments (view=environments), available AIGC/matting/transcription models and exact field/restriction schemas (view=capabilities), saved and official per-protocol default models (view=defaults), or credential/catalog health diagnostics (view=doctor).",
+      "Inspect official Hypit AIGC and hosted media-tool models with exact field/restriction schemas (view=capabilities), saved and official per-protocol default models (view=defaults), or credential/catalog health diagnostics (view=doctor).",
     domain: "execution",
     tier: "core",
     annotations: READ_OPEN,
     cli: { group: "execution", action: "catalog", positional: "model" },
     inputSchema: s.object({
-      view: s.enum(["capabilities", "environments", "defaults", "doctor"], "Catalog view (default capabilities)."),
+      view: s.enum(["capabilities", "defaults", "doctor"], "Catalog view (default capabilities)."),
       model: s.string({ minLength: 1, description: "Optional logical model ID (<vendor>/<model>) for detailed fields/restrictions or doctor." }),
-      protocol: s.enum(PROTOCOLS, "Optional protocol filter."),
-      environment: s.string({ minLength: 1, description: "Optional Execution environment ID (not used for view=defaults)." }),
+      protocol: s.enum(capabilityProtocolIds, "Optional protocol filter."),
     }),
     async execute(ctx, input) {
-      const view = (input.view as "capabilities" | "environments" | "defaults" | "doctor" | undefined) ?? "capabilities";
+      const view = (input.view as "capabilities" | "defaults" | "doctor" | undefined) ?? "capabilities";
       const protocol = typeof input.protocol === "string" ? input.protocol : undefined;
       const model = typeof input.model === "string" && input.model.length > 0 ? input.model : undefined;
-      const environment = typeof input.environment === "string" ? input.environment : undefined;
 
       if (view === "defaults") {
         const host = await ctx.connectHost();
         return await executionDefaultsCommand(host, { protocol, set: undefined, clear: undefined }, ctx.signal);
       }
-      const { host } = await ctx.connectExecution();
-      if (view === "environments") {
-        return await executionEnvironmentsCommand(host, ctx.signal);
-      }
+      const host = await ctx.connectHost();
       return await executionCommand(host, view, model, {
-        ...(environment === undefined ? {} : { environment }),
         ...(protocol === undefined ? {} : { protocol }),
         progress: false,
       }, ctx.signal);
@@ -162,13 +137,13 @@ export const executionActions: readonly ActionDefinition[] = [
     mcpName: "execution_set_default",
     title: "Set Agent Default Model for Protocol",
     description:
-      "Save the user's persistent default model preference for one of the 7 Execution protocols in ApplicationHost settings. Use execution_clear_default to clear a saved preference.",
+      "Save the user's persistent default model preference for an Execution protocol in ApplicationHost settings. Use execution_clear_default to clear a saved preference.",
     domain: "execution",
     tier: "core",
     annotations: WRITE_LOCAL_IDEMPOTENT,
     cli: { group: "execution", action: "set-default", positional: "protocol" },
     inputSchema: s.object({
-      protocol: s.enum(PROTOCOLS, "Target Execution protocol."),
+      protocol: s.enum(capabilityProtocolIds, "Target Execution protocol."),
       model: s.id("Logical model ID (<vendor>/<model>)."),
     }, { required: ["protocol", "model"] }),
     async execute(ctx, input) {
@@ -195,13 +170,13 @@ export const executionActions: readonly ActionDefinition[] = [
     mcpName: "execution_clear_default",
     title: "Clear Agent Default Model Preference",
     description:
-      "Clear a saved default model preference for one of the 7 Execution protocols in ApplicationHost settings (reverts to the official default). Confirm with the user before calling.",
+      "Clear a saved default model preference for an Execution protocol in ApplicationHost settings (reverts to the official default). Confirm with the user before calling.",
     domain: "execution",
     tier: "destructive",
     annotations: DESTRUCTIVE_LOCAL_IDEMPOTENT,
     cli: { group: "execution", action: "clear-default", positional: "protocol" },
     inputSchema: s.object({
-      protocol: s.enum(PROTOCOLS, "Target Execution protocol whose saved default preference should be cleared."),
+      protocol: s.enum(capabilityProtocolIds, "Target Execution protocol whose saved default preference should be cleared."),
     }, { required: ["protocol"] }),
     async execute(ctx, input) {
       const protocol = String(input.protocol);
@@ -219,7 +194,7 @@ export const executionActions: readonly ActionDefinition[] = [
     mcpName: "execution_quote",
     title: "Quote Direct Execution Request",
     description:
-      "Compute an explicit pricing quote and anti-drift binding lock for any of the 7 Execution protocols (image, video, speech, music, sound-effect, video-matting, transcription) without spending credits.",
+      "Compute an explicit Hypit credit pricing quote and anti-drift binding lock for any Execution protocol (image, video, speech, music, sound-effect, video-matting, video-enhance, audio-separate, video-depth, transcription) without spending credits.",
     domain: "execution",
     tier: "core",
     annotations: READ_OPEN,
@@ -228,16 +203,12 @@ export const executionActions: readonly ActionDefinition[] = [
       capability: s.id("Logical model ID (<vendor>/<model>)."),
       input: s.jsonObject("Protocol request payload matching execution_catalog fields for this model."),
       resources: s.record(resourceEntrySchema, { description: "Optional named media file inputs referenced from input." }),
-      endpoint: s.string({ minLength: 1, description: "Optional explicit provider endpoint ID." }),
-      environment: s.string({ minLength: 1, description: "Optional Execution environment ID." }),
     }, { required: ["capability", "input"] }),
     async execute(ctx, input) {
-      const { host } = await ctx.connectExecution();
+      const host = await ctx.connectHost();
       return await executionCommand(host, "quote", String(input.capability), {
         inputValue: input.input as JsonValue,
         ...(input.resources !== undefined ? { resourcesValue: input.resources as Readonly<Record<string, unknown>> } : {}),
-        ...(typeof input.endpoint === "string" ? { endpoint: input.endpoint } : {}),
-        ...(typeof input.environment === "string" ? { environment: input.environment } : {}),
         progress: false,
       }, ctx.signal);
     },
@@ -248,7 +219,7 @@ export const executionActions: readonly ActionDefinition[] = [
     mcpName: "execution_submit",
     title: "Submit Paid Execution Invocation",
     description:
-      "Submit a non-blocking AIGC generation, video matting, or audio transcription job (may incur host/provider charges). Always pass ifBinding from execution_quote to guard against pricing/catalog drift.",
+      "Submit a non-blocking Hypit cloud AIGC generation or hosted media-tool job (incurs Hypit account charges). Always pass ifBinding from execution_quote to guard against pricing/catalog drift.",
     domain: "execution",
     tier: "paid",
     annotations: DESTRUCTIVE_OPEN,
@@ -259,21 +230,17 @@ export const executionActions: readonly ActionDefinition[] = [
       resources: s.record(resourceEntrySchema, { description: "Optional named media file inputs referenced from input." }),
       ifBinding: s.id("Anti-drift binding token returned by execution_quote."),
       invocationId: s.string({ minLength: 1, description: "Optional caller-supplied idempotency UUID." }),
-      endpoint: s.string({ minLength: 1, description: "Optional explicit provider endpoint ID." }),
-      environment: s.string({ minLength: 1, description: "Optional Execution environment ID." }),
     }, { required: ["capability", "input", "ifBinding"] }),
     async execute(ctx, input) {
       if (typeof input.ifBinding !== "string" || input.ifBinding.trim().length === 0) {
         throw new HypitError("invalid-request", "missing-binding", "execution.submit requires ifBinding from execution.quote.");
       }
-      const { host } = await ctx.connectExecution();
+      const host = await ctx.connectHost();
       return await executionCommand(host, "submit", String(input.capability), {
         inputValue: input.input as JsonValue,
         ...(input.resources !== undefined ? { resourcesValue: input.resources as Readonly<Record<string, unknown>> } : {}),
         expectedBinding: input.ifBinding,
         ...(typeof input.invocationId === "string" ? { invocation: input.invocationId } : {}),
-        ...(typeof input.endpoint === "string" ? { endpoint: input.endpoint } : {}),
-        ...(typeof input.environment === "string" ? { environment: input.environment } : {}),
         progress: false,
       }, ctx.signal);
     },
@@ -292,13 +259,11 @@ export const executionActions: readonly ActionDefinition[] = [
     inputSchema: s.object({
       invocation: s.id("Invocation ID."),
       mode: s.enum(["inspect", "wait", "publication"], "Observation mode (default inspect)."),
-      environment: s.string({ minLength: 1, description: "Optional Execution environment ID." }),
     }, { required: ["invocation"] }),
     async execute(ctx, input) {
-      const { host } = await ctx.connectExecution();
+      const host = await ctx.connectHost();
       const mode = (input.mode as "inspect" | "wait" | "publication" | undefined) ?? "inspect";
       return await executionCommand(host, mode, String(input.invocation), {
-        ...(typeof input.environment === "string" ? { environment: input.environment } : {}),
         progress: ctx.progress,
       }, ctx.signal);
     },
@@ -321,17 +286,15 @@ export const executionActions: readonly ActionDefinition[] = [
       output: s.string({ minLength: 1, description: "Optional output port name filter." }),
       resource: s.string({ minLength: 1, description: "Optional resource name filter." }),
       keep: s.boolean("Keep Delivery Spool intact after collecting (default false = release immediately)."),
-      environment: s.string({ minLength: 1, description: "Optional Execution environment ID." }),
     }, { required: ["invocation", "to"] }),
     async execute(ctx, input) {
-      const { host } = await ctx.connectExecution();
+      const host = await ctx.connectHost();
       return await executionCommand(host, "collect", String(input.invocation), {
         to: String(input.to),
         ...(input.wait === true ? { wait: true } : {}),
         ...(typeof input.output === "string" ? { output: input.output } : {}),
         ...(typeof input.resource === "string" ? { resource: input.resource } : {}),
         ...(input.keep === true ? { keep: true } : {}),
-        ...(typeof input.environment === "string" ? { environment: input.environment } : {}),
         progress: ctx.progress,
       }, ctx.signal);
     },
@@ -348,12 +311,10 @@ export const executionActions: readonly ActionDefinition[] = [
     cli: { group: "execution", action: "cancel", positional: "invocation" },
     inputSchema: s.object({
       invocation: s.id("Invocation ID to cancel."),
-      environment: s.string({ minLength: 1, description: "Optional Execution environment ID." }),
     }, { required: ["invocation"] }),
     async execute(ctx, input) {
-      const { host } = await ctx.connectExecution();
+      const host = await ctx.connectHost();
       return await executionCommand(host, "cancel", String(input.invocation), {
-        ...(typeof input.environment === "string" ? { environment: input.environment } : {}),
         progress: false,
       }, ctx.signal);
     },

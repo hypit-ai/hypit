@@ -1,5 +1,5 @@
-import type { InvocationAddress, InvocationObservation, JsonValue, Publication, PublicationResource } from "../index.js";
-import type { ProviderReceipt } from "../provider.js";
+import type { InvocationObservation, JsonValue, Publication, PublicationResource } from "../index.js";
+import type { BackendReceipt } from "../backend.js";
 import { identity, integer, json, object, text, timestamp } from "./values.js";
 
 const phases = ["queued", "submitting", "running", "collecting", "received", "complete", "failed", "cancelled"] as const;
@@ -11,7 +11,7 @@ export type InvocationRecord = Omit<InvocationObservation, "receipt"> & {
   readonly request: JsonValue;
   readonly inputs: Readonly<Record<string, PublicationResource>>;
   readonly claims: readonly string[];
-  readonly receipt?: ProviderReceipt;
+  readonly receipt?: BackendReceipt;
   readonly wakeAt?: number;
   readonly received?: Publication;
 };
@@ -28,10 +28,9 @@ export function invocationId(value: unknown): string {
   return id;
 }
 
-export function sameAddress(value: unknown, expected: InvocationAddress): void {
-  const address = object(value, "Invocation address", ["environment", "invocation"]);
-  if (address.environment !== expected.environment || address.invocation !== expected.invocation) {
-    throw new Error("Invocation address does not match its Environment and directory.");
+function sameInvocation(value: unknown, expected: string): void {
+  if (invocationId(value) !== expected) {
+    throw new Error("Invocation id does not match its directory.");
   }
 }
 
@@ -54,10 +53,10 @@ export function readResources(value: unknown, group: "inputs" | "files"): Record
   }));
 }
 
-export function readPublication(value: unknown, address: InvocationAddress): Publication {
-  const record = object(value, "Publication", ["format", "address", "capability", "publishedAt", "outputs"]);
+export function readPublication(value: unknown, expectedInvocation: string): Publication {
+  const record = object(value, "Publication", ["format", "invocation", "capability", "publishedAt", "outputs"]);
   if (record.format !== "hypit.publication") throw new Error("Publication format is invalid.");
-  sameAddress(record.address, address);
+  sameInvocation(record.invocation, expectedInvocation);
   const entries = Object.entries(object(record.outputs, "Publication outputs"));
   if (entries.length === 0) throw new Error("Publication must contain at least one output.");
   const outputs = Object.fromEntries(entries.map(([name, value]) => {
@@ -66,27 +65,27 @@ export function readPublication(value: unknown, address: InvocationAddress): Pub
     return [name, { type: text(output.type, "Output type"), value: json(output.value, "Output value"),
       resources: readResources(output.resources, "files") }];
   }));
-  return { format: "hypit.publication", address, capability: text(record.capability, "Capability id"),
+  return { format: "hypit.publication", invocation: expectedInvocation, capability: text(record.capability, "Capability id"),
     publishedAt: timestamp(record.publishedAt, "Publication timestamp"), outputs };
 }
 
-export function readReceipt(value: unknown): ProviderReceipt {
-  const record = object(value, "Provider receipt", ["id", "resume"]);
-  return { id: text(record.id, "Provider task id"),
-    ...(record.resume === undefined ? {} : { resume: json(record.resume, "Provider resume data") }) };
+export function readReceipt(value: unknown): BackendReceipt {
+  const record = object(value, "Execution receipt", ["id", "resume"]);
+  return { id: text(record.id, "Remote task id"),
+    ...(record.resume === undefined ? {} : { resume: json(record.resume, "Remote resume data") }) };
 }
 
-export function readInvocation(value: unknown, address: InvocationAddress): InvocationRecord {
-  const record = object(value, "Invocation", ["format", "address", "capability", "endpoint", "phase", "createdAt",
+export function readInvocation(value: unknown, expectedInvocation: string): InvocationRecord {
+  const record = object(value, "Invocation", ["format", "invocation", "capability", "phase", "createdAt",
     "updatedAt", "request", "inputs", "claims", "receipt", "wakeAt", "progress", "failure", "cancellation", "received", "handoff"]);
   if (record.format !== "hypit.invocation") throw new Error("Invocation format is invalid.");
-  sameAddress(record.address, address);
+  sameInvocation(record.invocation, expectedInvocation);
   const phase = oneOf(record.phase, "Invocation phase", phases);
   if (!Array.isArray(record.claims)) throw new Error("Invocation must list its capacity claims.");
   const claims = record.claims.map(value => identity(value, "Capacity claim"));
   if (new Set(claims).size !== claims.length) throw new Error("Invocation repeats a capacity claim.");
   const failure = record.failure === undefined ? undefined : object(record.failure, "Invocation failure", ["code", "message"]);
-  const received = record.received === undefined ? undefined : readPublication(record.received, address);
+  const received = record.received === undefined ? undefined : readPublication(record.received, expectedInvocation);
   const receipt = record.receipt === undefined ? undefined : readReceipt(record.receipt);
   const handoff = record.handoff === undefined ? undefined : oneOf(record.handoff, "Invocation handoff", handoffs);
   const isTerminal = phase === "complete" || phase === "failed" || phase === "cancelled";
@@ -102,7 +101,7 @@ export function readInvocation(value: unknown, address: InvocationAddress): Invo
   const capability = text(record.capability, "Capability id");
   if (received !== undefined && received.capability !== capability) throw new Error("Publication capability differs.");
   return {
-    format: "hypit.invocation", address, phase, capability, endpoint: identity(record.endpoint, "Endpoint id"),
+    format: "hypit.invocation", invocation: expectedInvocation, phase, capability,
     request: json(record.request, "Invocation request"), inputs: readResources(record.inputs, "inputs"), claims,
     createdAt: timestamp(record.createdAt, "Creation timestamp"), updatedAt: timestamp(record.updatedAt, "Update timestamp"),
     ...(receipt === undefined ? {} : { receipt }),

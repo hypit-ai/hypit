@@ -64,6 +64,7 @@ function useTopbarLayout(
   tabs: TopbarHomeProps["tabs"] | undefined,
   projectName: string | undefined,
   renaming: boolean,
+  embedded: boolean,
 ) {
   const ref = useRef<HTMLElement>(null);
   const [layout, setLayout] = useState<TopbarLayout>("wide");
@@ -102,7 +103,7 @@ function useTopbarLayout(
         const avatarW = Math.ceil(account.offsetWidth);
         const rightAccount = avatarW + 2;
         const rightProjects = icon + personalGap + avatarW + 4;
-        const rightWide = (2 * icon + iconGap) + groupGap + rightProjects;
+        const rightWide = embedded ? rightProjects : (2 * icon + iconGap) + groupGap + rightProjects;
         const costs = [rightWide, rightProjects, rightAccount];
 
         setLayout(previous => {
@@ -138,8 +139,9 @@ function useTopbarLayout(
       const icon = parseFloat(style.getPropertyValue("--browse-icon"));
       const gap = parseFloat(style.getPropertyValue("--browse-gap"));
       const tight = parseFloat(style.getPropertyValue("--browse-tight"));
-      const costs = [5 * icon + 6 * gap, 5 * icon + 6 * tight,
-        3 * icon + 4 * tight, icon + tight, 0];
+      const costs = embedded
+        ? [3 * icon + 4 * gap, 3 * icon + 4 * tight, icon + tight, icon + tight, 0]
+        : [5 * icon + 6 * gap, 5 * icon + 6 * tight, 3 * icon + 4 * tight, icon + tight, 0];
       setLayout(previous => {
         const current = browsingLayouts.indexOf(previous as BrowsingLayout);
         const safeCurrent = current === -1 ? 0 : current;
@@ -151,7 +153,7 @@ function useTopbarLayout(
     const observer = new ResizeObserver(measure);
     for (const node of [bar, brand, account, items]) if (node) observer.observe(node);
     return () => observer.disconnect();
-  }, [surface, tabs, projectName, renaming]);
+  }, [surface, tabs, projectName, renaming, embedded]);
   const safeLayout: TopbarLayout = surface === "workspace"
     ? (workspaceLayouts.includes(layout as WorkspaceLayout) ? layout : "wide")
     : (layout === "compact" ? "account" : layout);
@@ -447,13 +449,7 @@ export function Topbar(props: TopbarProps) {
   };
 
   const handleStartLogin = async () => {
-    if (managedAccount) {
-      if (bridge.requestAccountAction("signIn")) {
-        setAccountOpen(false);
-      }
-      return;
-    }
-    if (authBusy) return;
+    if (managedAccount || authBusy) return;
     setAuthBusy(true);
     setAuthError("");
     try {
@@ -500,7 +496,7 @@ export function Topbar(props: TopbarProps) {
   };
 
   const isWorkspace = props.surface === "workspace";
-  const { ref, layout } = useTopbarLayout(props.surface, props.home?.tabs, workspace?.projectName, renaming);
+  const { ref, layout } = useTopbarLayout(props.surface, props.home?.tabs, workspace?.projectName, renaming, bridge.embedded);
   const showCommunity = !isWorkspace && (layout === "wide" || layout === "tight");
   const showPreferences = isWorkspace
     ? layout === "wide"
@@ -734,7 +730,7 @@ export function Topbar(props: TopbarProps) {
                       )}
                     </div>
 
-                    {!summary.signedIn && !pendingLogin && (!managedAccount || bridge.embedded) && (
+                    {!summary.signedIn && !pendingLogin && !managedAccount && (
                       <button
                         type="button"
                         className="studio-btn-primary studio-account-cta"

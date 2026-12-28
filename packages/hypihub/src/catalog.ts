@@ -36,6 +36,8 @@ export type Selection = {
     readonly n?: number;
     readonly seed?: number;
   };
+  /** Scalar wire parameters for tool protocols, validated against `specification.tool_variants`. */
+  readonly toolParams?: Readonly<Record<string, unknown>>;
 };
 
 function inList(value: string | undefined, allowed: unknown): boolean {
@@ -81,6 +83,75 @@ function fitsVariant(option: VisualVariant, selected: NonNullable<Selection["var
     && (selected.generateAudio !== true || params.generate_audio === true)
     && (selected.watermark !== true || controls.watermark === "supported" || controls.watermark === "forwarded_unreviewed")
     && (selected.seed === undefined || controls.seed === "supported" || controls.seed === "forwarded_unreviewed");
+}
+
+function readToolVariants(card: HypiHubCard): readonly Readonly<Record<string, unknown>>[] {
+  const raw = card.specification?.tool_variants;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is Record<string, unknown> => item !== null && typeof item === "object" && !Array.isArray(item));
+}
+
+function fitsToolVariant(
+  variant: Readonly<Record<string, unknown>>,
+  params: Readonly<Record<string, unknown>>,
+): boolean {
+  const declared = Array.isArray(variant.parameters)
+    ? variant.parameters.filter((item): item is Record<string, unknown> => item !== null && typeof item === "object" && !Array.isArray(item))
+    : undefined;
+  if (declared === undefined) return true;
+  const byName = new Map<string, Readonly<Record<string, unknown>>>();
+  for (const param of declared) {
+    if (typeof param.name === "string") byName.set(param.name, param);
+  }
+  for (const [name, value] of Object.entries(params)) {
+    if (value === undefined) continue;
+    const spec = byName.get(name);
+    if (spec === undefined) return false;
+    if (Array.isArray(spec.enum) && spec.enum.length > 0) {
+      if (typeof value === "string") {
+        if (!inList(value, spec.enum)) return false;
+      } else if (Array.isArray(value)) {
+        if (!value.every(item => typeof item === "string" && inList(item, spec.enum))) return false;
+      }
+    }
+    if (Array.isArray(spec.numbers) && spec.numbers.length > 0 && typeof value === "number") {
+      if (!spec.numbers.includes(value)) return false;
+    }
+    if (typeof value === "number" && !inRange(value, spec.minimum, spec.maximum)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function canonicalJson(value: unknown): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(canonicalJson);
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+    const entry = (value as Record<string, unknown>)[key];
+    if (entry !== undefined) out[key] = canonicalJson(entry);
+  }
+  return out;
+}
+
+/**
+ * Normalize a HypiHub rate card into a stable signature for drift checks between quote and submit.
+ * Preserves whether free allowance is available (`remaining > 0`) without false-rejecting concurrent
+ * requests as `remaining` counts down from e.g. 5 to 4.
+ */
+function canonicalPricingSignature(pricing: Readonly<Record<string, unknown>> | undefined): string {
+  if (pricing === undefined) return "none";
+  const normalized: Record<string, unknown> = { ...pricing };
+  delete normalized.unit;
+  if (normalized.allowance !== null && typeof normalized.allowance === "object" && !Array.isArray(normalized.allowance)) {
+    const allowance = { ...(normalized.allowance as Record<string, unknown>) };
+    const remaining = typeof allowance.remaining === "number" && Number.isFinite(allowance.remaining) ? allowance.remaining : 0;
+    delete allowance.remaining;
+    allowance.has_remaining = remaining > 0;
+    normalized.allowance = allowance;
+  }
+  return JSON.stringify(canonicalJson(normalized));
 }
 
 /** One model card from HypiHub's `/v1/models` or `/api/hub/public/models` catalogue. */
@@ -224,7 +295,6 @@ async function writeStoredPublicCatalog(filePath: string, payload: StoredPublicC
 }
 
 export type HypiHubModelsOptions = {
-  readonly providerId?: string;
   readonly publicCachePath?: string;
   readonly ttlMs?: number;
 };
@@ -235,7 +305,6 @@ export type HypiHubModelsOptions = {
  */
 export class HypiHubModels {
   readonly #client: HypiHubClient;
-  readonly #providerId: string;
   readonly #publicCachePath: string | undefined;
   readonly #ttl: number;
   #read: { readonly at: number; readonly cards: Promise<readonly HypiHubCard[]> } | undefined;
@@ -247,7 +316,6 @@ export class HypiHubModels {
 
   constructor(client: HypiHubClient, options: HypiHubModelsOptions = {}) {
     this.#client = client;
-    this.#providerId = options.providerId ?? "hypihub";
     this.#publicCachePath = options.publicCachePath;
     this.#ttl = options.ttlMs ?? 5 * 60_000;
   }
@@ -397,20 +465,20 @@ export class HypiHubModels {
     capability: string,
     mode: string | undefined,
     usage: HypiHubUsage,
-    selection: Selection | undefined,
+    selection: Selection | ((card: HypiHubCard) => Selection) | undefined,
     signal: AbortSignal,
   ): Promise<ReferencePrice | undefined> {
     const state = await this.publicCatalog(signal);
     if (!state) return undefined;
     const card = resolveCardForCapability(state.cards, capability, mode);
     if (!card) return undefined;
-    const offering = selection ? resolveOffering(card, selection) : card;
+    const resolvedSelection = typeof selection === "function" ? selection(card) : selection;
+    const offering = resolvedSelection ? resolveOffering(card, resolvedSelection) : card;
     if (!offering) return undefined;
     const price = quoteHypiHub(offering, usage);
     if (price.kind !== "estimate" && (price.kind !== "rates" || !price.rates.length)) return undefined;
     return {
       ...price,
-      provider: this.#providerId,
       origin: this.#client.origin,
       scope: "public-reference",
       updatedAt: state.updatedAt,
@@ -454,20 +522,32 @@ export class HypiHubModels {
   }
 }
 
-/** Resolve a price and a wire operation together, including when one image can mean two different jobs. */
+/** Resolve a price and a wire operation together, including visual family members and tool variants. */
 function resolveOffering(card: HypiHubCard, selection: Selection) {
   if (!card.endpoints.has(selection.endpoint)) return undefined;
-  const { variant } = selection;
+  const { variant, toolParams } = selection;
   const matches = variant ? card.visual.filter(option => fitsVariant(option, variant)) : [];
   if (variant && !matches.length) return undefined;
   const chosen = matches.find(option => option.variant.reference_role === variant?.roles[0]) ?? matches[0];
   const member = chosen?.member;
   if (matches.some(option => option.member !== member)) return undefined;
+
+  const toolVariants = variant === undefined ? readToolVariants(card) : [];
+  let matchedToolVariants = toolVariants;
+  if (variant === undefined && toolVariants.length > 0 && toolParams !== undefined) {
+    matchedToolVariants = toolVariants.filter(item => fitsToolVariant(item, toolParams));
+    if (matchedToolVariants.length === 0) return undefined;
+  }
+  const toolOperations = [...new Set(
+    matchedToolVariants.map(item => typeof item.operation === "string" ? item.operation : "").filter(Boolean),
+  )];
   return {
     id: card.id,
     pricing: member ? member.pricing : card.pricing,
     member,
     frameAsReference: variant?.mode === "frames" && chosen?.variant.reference_role === "reference_image",
+    hasToolVariants: toolVariants.length > 0,
+    toolOperations,
   };
 }
 
@@ -484,14 +564,28 @@ export async function verifyOffering(models: HypiHubModels, model: string, selec
   expected?: ResolvedOffering): Promise<void> {
   const card = await models.modelDetail(model, signal);
   if (!card || card.id !== model || !card.endpoints.has(selection.endpoint)) {
+    models.invalidate();
     throw new HypiHubServiceError("hypihub-model-operation-unavailable",
       `The selected Hypit account does not list ${selection.endpoint} for ${model}.`);
   }
-  if (expected && selection.variant) {
-    const current = requireOffering(card, selection);
-    if (current.member?.model !== expected.member?.model || current.member?.operation !== expected.member?.operation
-      || current.member?.quality !== expected.member?.quality || current.frameAsReference !== expected.frameAsReference) {
-      throw new HypiHubServiceError("hypihub-model-operation-unavailable", `The selected operation changed for ${model}.`);
+  const current = requireOffering(card, selection);
+  if (expected !== undefined) {
+    if (selection.variant) {
+      if (current.member?.model !== expected.member?.model || current.member?.operation !== expected.member?.operation
+        || current.member?.quality !== expected.member?.quality || current.frameAsReference !== expected.frameAsReference) {
+        models.invalidate();
+        throw new HypiHubServiceError("hypihub-model-operation-unavailable", `The selected operation changed for ${model}.`);
+      }
+    } else if (expected.hasToolVariants) {
+      if (!current.hasToolVariants
+        || (expected.toolOperations.length > 0 && !expected.toolOperations.some(op => current.toolOperations.includes(op)))) {
+        models.invalidate();
+        throw new HypiHubServiceError("hypihub-model-operation-unavailable", `The selected tool variant changed for ${model}.`);
+      }
+    }
+    if (canonicalPricingSignature(current.pricing) !== canonicalPricingSignature(expected.pricing)) {
+      models.invalidate();
+      throw new HypiHubServiceError("hypihub-pricing-changed", `The published pricing changed for ${model}. Refresh the quote.`);
     }
   }
 }

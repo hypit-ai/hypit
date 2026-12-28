@@ -26,7 +26,7 @@ const de: CanvasMessages = {
   "session.hostUnavailable": "Der Host ist vorübergehend nicht erreichbar. Erneuter Versuch in Kürze.",
   "session.stillOpening": "Canvas wird noch geöffnet.",
   "session.mediaImportFailed": "Medienimport fehlgeschlagen.",
-  "session.cancelUnsupported": "Dieser Endpunkt kann laufende Anfragen nicht abbrechen.",
+  "session.cancelUnsupported": "Dieses Modell kann laufende Anfragen nicht abbrechen.",
   "session.cancelTooLate": "Das Ergebnis wird bereits eingesammelt.",
   "session.cancelFailed": "Die Anfrage konnte nicht gestoppt werden.",
 
