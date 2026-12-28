@@ -116,9 +116,12 @@ hypit nle effects --schema
   `{ "numerator": 1, "denominator": 5 }`.
 - **Path values**: `NleAnimatedPath` objects or SVML path strings such as
   `"0.1,0.1;0.9,0.1;0.9,0.9;Z"`.
-- **Safety flags**: pass `--dry-run` to preflight large batches; pass `--if-revision <rev>` for
-  optimistic concurrency (address-level conflict control); undo/redo this caller's own edits anytime
-  via `hypit nle history undo|redo` (write-through to `timeline.svml`, isolated per caller).
+- **Safety flags** include `--dry-run` to preflight large batches and `--if-revision <rev>` for
+  optimistic concurrency (address-level conflict control).
+- **Undo and redo** with `hypit nle history undo|redo` write through to `timeline.svml`. CLI calls share
+  the `cli` history by default. To isolate conversations, set the `HYPIT_HISTORY_KEY` environment variable
+  to a unique value per conversation. Reuse it for every edit, undo and redo. History lasts only as long
+  as the Host retains it.
 
 ### High-Frequency Operation Families
 

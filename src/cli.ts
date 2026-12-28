@@ -19,6 +19,8 @@ import { CliUsageError, readJsonInput } from "./cli/io.js";
 import { localServiceEndpointPath, readLocalServiceEndpoint } from "./local-endpoint.js";
 import { runMcpCli } from "./mcp/run.js";
 
+const cliHistoryKey = process.env.HYPIT_HISTORY_KEY?.trim() || "cli";
+
 function camelToKebab(name: string): string {
   return name.replace(/[A-Z]/gu, match => "-" + match.toLowerCase());
 }
@@ -395,7 +397,7 @@ async function runAuthLogin(
     const ctx = createActionContext({
       signal: interruption.signal,
       mode: "cli",
-      historyKey: "cli",
+      historyKey: cliHistoryKey,
       progress: !json && process.stderr.isTTY === true,
       ...(endpointFile === undefined ? {} : { endpoint: { path: resolve(endpointFile) } }),
     });
@@ -581,7 +583,7 @@ async function main(argv: readonly string[]): Promise<void> {
     const ctx = createActionContext({
       signal: interruption.signal,
       mode: "cli",
-      historyKey: "cli",
+      historyKey: cliHistoryKey,
       progress: !json && process.stderr.isTTY === true,
       ...(endpointFile === undefined ? {} : { endpoint: { path: resolve(endpointFile) } }),
     });

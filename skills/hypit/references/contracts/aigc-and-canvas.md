@@ -289,7 +289,10 @@ Supported semantic `CanvasStudioOperation` kinds (18 total — query `hypit canv
 - **Inputs**: `input.set-value` (literal JSON value, or omit `value` to clear), `input.set-resource` (`set` / `append` / `replace-all` / `reorder` via `canvas edit`; `remove` / `clear` via `canvas remove`, with `{ media: { path } }` or `{ from: { node, output } }`, auto-clamping model `maxSum` partner fields).
 - **Results**: `result.select`, `result.follow`, `result.detach` (`canvas edit`); `result.remove` (removes record from `canvas.json` only, never deletes disk files), `result.clear` (`canvas remove`).
 
-Use `hypit canvas history undo [--steps <n>]` / `hypit canvas history redo [--steps <n>]` to step back/forward across CLI edits (backed by the Host's retained `"cli"` history key).
+Use `hypit canvas history undo [--steps <n>]` / `hypit canvas history redo [--steps <n>]` to step through Canvas edits.
+CLI calls share the `cli` history by default. To isolate conversations, set the `HYPIT_HISTORY_KEY`
+environment variable to a unique value per conversation. Reuse it for every edit, undo and redo.
+History lasts only as long as the Host retains it.
 
 ### Quote → Invoke → Wait (Auto-Materialized into `assets/canvas/`)
 
