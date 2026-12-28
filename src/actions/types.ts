@@ -37,7 +37,7 @@ export type ActionContext = {
   readonly mode: "cli" | "mcp";
   /** True when the action must remain strictly side-effect free (never auto-start Host or register projects). */
   readonly readOnly: boolean;
-  /** Caller-isolated undo/redo history key ("cli" for CLI, "mcp:<instanceId>" per MCP server). */
+  /** Undo/redo history key ("cli" by default for CLI, "mcp:<instanceId>" per MCP server). */
   readonly historyKey: string;
   connectHost(): Promise<LocalHostClient>;
 };
