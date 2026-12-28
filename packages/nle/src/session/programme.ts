@@ -318,6 +318,7 @@ type SharedAudio = {
 };
 
 const programmeRecentLimit = 8;
+const programmeRecentDraftLimit = 8;
 const programmeAudioCacheLimit = 4;
 
 function audioSpaceSnapshots(layers: readonly NlePictureLayer[], outerStacks: readonly unknown[] = []): unknown[] {
@@ -985,20 +986,28 @@ export class NleStudioProgramme {
 
   #remember(value: Programme | undefined): void {
     if (value === undefined) return;
-    if (value.projection.draft !== undefined) {
-      this.#retire(value);
-      return;
-    }
     const id = value.projection.generation;
     this.#recent.delete(id);
     this.#recent.set(id, value);
-    while (this.#recent.size > programmeRecentLimit) {
-      const oldest = [...this.#recent.values()].find(candidate => candidate !== this.#current
-        && candidate !== this.#active && candidate !== this.#installed && candidate !== this.#installing
-        && !this.#isPendingInstallation(candidate));
+    const isDraft = value.projection.draft !== undefined;
+    const limit = isDraft ? programmeRecentDraftLimit : programmeRecentLimit;
+    let count = 0;
+    for (const entry of this.#recent.values()) {
+      if ((entry.projection.draft !== undefined) === isDraft) count += 1;
+    }
+    while (count > limit) {
+      const oldest = [...this.#recent.values()].find(candidate =>
+        (candidate.projection.draft !== undefined) === isDraft
+        && candidate !== this.#current
+        && candidate !== this.#active
+        && candidate !== this.#installed
+        && candidate !== this.#installing
+        && !this.#isPendingInstallation(candidate),
+      );
       if (oldest === undefined) break;
       this.#recent.delete(oldest.projection.generation);
       this.#retire(oldest);
+      count -= 1;
     }
   }
 
