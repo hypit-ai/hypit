@@ -1,27 +1,10 @@
 /**
- * Backend-agnostic per-worker GPU memory ledger and budget authority.
+ * Single authoritative per-worker GPU memory ledger shared identically by WebGPU and WebGL 2.
  *
- * Shared identically by WebGPU and WebGL 2 drivers so all texture pools, staging
- * buffers, UBOs, VBOs, PBOs, LUTs, correction curves, YUV scratch planes, feedback
- * buffers, and optical-flow caches enforce one unified byte budget and LRU eviction policy.
+ * Backend-agnostic (zero WebGPU / WebGL imports): every texture pool, staging buffer, ring
+ * chunk, LUT, correction curve, YUV scratch plane, feedback buffer, canvas-input surface, and
+ * optical-flow cache registers into this single byte-budget and LRU eviction authority.
  */
-
-export type GpuTextureFormat =
-  | "rgba8unorm"
-  | "bgra8unorm"
-  | "rgba16float"
-  | "r32float"
-  | "rgba32float"
-  | "r8unorm"
-  | "r8uint"
-  | "rg8unorm"
-  | "rg8uint"
-  | "r16uint"
-  | "r16float"
-  | "rg16uint"
-  | "rgba16uint"
-  | "rg32float"
-  | string;
 
 export const GPU_CACHE_BUDGET_1080P_BYTES = 256 * 1024 * 1024;
 export const GPU_CACHE_BUDGET_4K_BYTES = 384 * 1024 * 1024;
@@ -31,20 +14,22 @@ export const GPU_CACHE_BUDGET_CONSTRAINED_4K_BYTES = 256 * 1024 * 1024;
 export const GPU_CACHE_BUDGET_CONSTRAINED_4K_LINEAR_BYTES = 320 * 1024 * 1024;
 export const GPU_CACHE_4K_PIXEL_THRESHOLD = 2560 * 1440;
 
-export function selectGpuLedgerBudgetBytes(input: {
-  readonly width: number;
-  readonly height: number;
-  readonly isLinear: boolean;
-  readonly constrained: boolean;
-}): number {
-  const is4k = input.width * input.height > GPU_CACHE_4K_PIXEL_THRESHOLD;
-  if (input.constrained) {
-    if (is4k) return input.isLinear ? GPU_CACHE_BUDGET_CONSTRAINED_4K_LINEAR_BYTES : GPU_CACHE_BUDGET_CONSTRAINED_4K_BYTES;
-    return input.isLinear ? GPU_CACHE_BUDGET_CONSTRAINED_4K_BYTES : GPU_CACHE_BUDGET_CONSTRAINED_1080P_BYTES;
-  }
-  if (is4k) return input.isLinear ? GPU_CACHE_BUDGET_4K_LINEAR_BYTES : GPU_CACHE_BUDGET_4K_BYTES;
-  return input.isLinear ? GPU_CACHE_BUDGET_4K_BYTES : GPU_CACHE_BUDGET_1080P_BYTES;
-}
+export type LedgerTextureFormat =
+  | "rgba8unorm"
+  | "bgra8unorm"
+  | "rgba16float"
+  | "rgba16uint"
+  | "rgba32float"
+  | "r32float"
+  | "rg32float"
+  | "r16float"
+  | "r16uint"
+  | "rg16uint"
+  | "r8unorm"
+  | "r8uint"
+  | "rg8unorm"
+  | "rg8uint"
+  | (string & {});
 
 export type TextureLedgerHandle = {
   touch(retainFrames?: number): void;
@@ -64,18 +49,18 @@ export type GpuTextureLedger = {
     readonly pinned?: boolean;
     readonly evict: () => void;
   }): TextureLedgerHandle;
-  /** Pin an entry until `clearFramePins()` runs so mid-frame passes cannot evict live textures. */
+  /** Pin an entry until `endFrame()` completes so mid-frame Burst Pass 2 cannot evict live textures. */
   pinForFrame(handle: TextureLedgerHandle | null | undefined): void;
   enforceBudget(keepHandle?: TextureLedgerHandle, endOfFrame?: boolean): void;
 };
 
-export type GpuLedgerController = {
+export type TextureLedgerController = {
   readonly textureLedger: GpuTextureLedger;
   beginFrame(): number;
   clearFramePins(): void;
   finishFrame(): void;
   frameSerial(): number;
-  clearAll(): void;
+  clearAllLedgerState(): void;
 };
 
 export function computeMipLevelCount(width: number, height: number): number {
@@ -88,7 +73,7 @@ export function computeMipLevelCount(width: number, height: number): number {
 export function estimateTextureBytes(
   width: number,
   height: number,
-  format: GpuTextureFormat,
+  format: LedgerTextureFormat,
   mipLevelCount = 1,
   depthOrArrayLayers = 1,
 ): number {
@@ -103,6 +88,9 @@ export function estimateTextureBytes(
     case "rg8unorm":
     case "rg8uint":
       bpp = 2;
+      break;
+    case "rg16uint":
+      bpp = 4;
       break;
     case "rgba16float":
     case "rgba16uint":
@@ -120,7 +108,11 @@ export function estimateTextureBytes(
   return mipLevelCount > 1 ? Math.ceil((base * 4) / 3) : base;
 }
 
-export function createGpuLedger(getBudgetBytes: () => number): GpuLedgerController {
+export function createTextureLedgerController(deps: {
+  readonly getBudgetBytes: () => number;
+}): TextureLedgerController {
+  const { getBudgetBytes } = deps;
+
   type LedgerEntry = {
     bytes: number;
     pinned: boolean;
@@ -140,6 +132,9 @@ export function createGpuLedger(getBudgetBytes: () => number): GpuLedgerControll
   let inFrame = false;
 
   function activeFrameSerial(): number {
+    // Textures registered/touched between frames (e.g. during `prepareFrameForCapture` before
+    // `beginFrame()`) belong to the upcoming frame `curFrameSerial + 1` so they are never evicted
+    // as "stale prior-frame" entries during the very frame they were prepared for.
     return inFrame ? curFrameSerial : curFrameSerial + 1;
   }
 
@@ -274,7 +269,7 @@ export function createGpuLedger(getBudgetBytes: () => number): GpuLedgerControll
     frameSerial(): number {
       return curFrameSerial;
     },
-    clearAll(): void {
+    clearAllLedgerState(): void {
       framePinnedEntries.clear();
       ledgerEntries.clear();
       ledgerTotalBytes = 0;

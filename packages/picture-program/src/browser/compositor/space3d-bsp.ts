@@ -2,11 +2,74 @@ import type { PictureBlendMode, PictureCompositorNode } from "../../gpu-composit
 import type { PictureRect } from "../../picture-space.js";
 import { mat4Identity, mat4Multiply } from "../../space-math.js";
 import type { SampleInstant } from "../../temporal-footprint.js";
+import { wgslPoly3dDepthSource, wgslPoly3dSource } from "../../webgpu-shaders.js";
 import { BLEND_MODES } from "../animation-eval.js";
+import {
+  surfTarget,
+  type BackendPoly3dProgram,
+  type BlitBlendMode,
+  type CompositorBackend,
+  type Poly3dDrawCall,
+} from "./backend-contract.js";
 import { quantizeDensityScale } from "./frame-geometry.js";
-import { surfTarget, type CompositorCore } from "./compositor-core.js";
-import type { Poly3dDrawBatchItem } from "./gpu-driver.js";
+import type { ShaderAndGradePasses } from "./passes.js";
 import { FLOAT16_FORMAT, OFFSCREEN_FORMAT, type CompositorSurface, type OffscreenSurfaceFormat } from "./types.js";
+
+const poly3dProgCacheByBackend = new WeakMap<CompositorBackend, Map<string, BackendPoly3dProgram>>();
+
+function getPoly3dColorProgram(gpu: CompositorBackend, fmt: OffscreenSurfaceFormat, blend: BlitBlendMode): BackendPoly3dProgram {
+  let cache = poly3dProgCacheByBackend.get(gpu);
+  if (!cache) {
+    cache = new Map();
+    poly3dProgCacheByBackend.set(gpu, cache);
+  }
+  const key = `poly3d:${fmt}:${blend}`;
+  let prog = cache.get(key);
+  if (!prog) {
+    prog = gpu.compilePoly3dProgram({
+      label: key,
+      wgsl: wgslPoly3dSource,
+      vsEntry: "vs_poly3d",
+      fsEntry: "fs_poly3d",
+      format: fmt,
+      vertexStrideFloats: 5,
+      attributes: [
+        { shaderLocation: 0, offsetFloats: 0, format: "float32x3" },
+        { shaderLocation: 1, offsetFloats: 3, format: "float32x2" },
+      ],
+      blend,
+    });
+    cache.set(key, prog);
+  }
+  return prog;
+}
+
+function getPoly3dDepthProgram(gpu: CompositorBackend): BackendPoly3dProgram {
+  let cache = poly3dProgCacheByBackend.get(gpu);
+  if (!cache) {
+    cache = new Map();
+    poly3dProgCacheByBackend.set(gpu, cache);
+  }
+  const key = "poly3d:depth:rgba16float";
+  let prog = cache.get(key);
+  if (!prog) {
+    prog = gpu.compilePoly3dProgram({
+      label: key,
+      wgsl: wgslPoly3dDepthSource,
+      vsEntry: "vs_poly3d_depth",
+      fsEntry: "fs_poly3d_depth",
+      format: FLOAT16_FORMAT,
+      vertexStrideFloats: 5,
+      attributes: [
+        { shaderLocation: 0, offsetFloats: 0, format: "float32x3" },
+        { shaderLocation: 1, offsetFloats: 3, format: "float32x2" },
+      ],
+      blend: "none",
+    });
+    cache.set(key, prog);
+  }
+  return prog;
+}
 
 /** Analytical 3D BSP plane-splitting and perspective-correct polygon compositing for `space-3d` nodes. */
 
@@ -660,7 +723,8 @@ function isUnsplitOuterQuad(verts: readonly Vertex5[]): boolean {
 }
 
 export async function renderSpace3dNode(params: {
-  readonly gpu: CompositorCore;
+  readonly gpu: CompositorBackend;
+  readonly passes: ShaderAndGradePasses;
   readonly nodeId?: string;
   readonly node: Space3dNode;
   readonly ev: Space3dEvaluation | null;
@@ -675,7 +739,7 @@ export async function renderSpace3dNode(params: {
   /** Optional on-demand analytical depth AOV callback; zero extra surfaces or passes are created when omitted. */
   readonly onDepthSurface?: (depthSurf: CompositorSurface) => void;
 }): Promise<CompositorSurface> {
-  const { gpu, nodeId, node, ev, qFull, nodeFmt, isLinear = false, density, instant, bspCache, evalChildSurface, materializeExternalSurface, onDepthSurface } = params;
+  const { gpu, passes, nodeId, node, ev, qFull, nodeFmt, isLinear = false, density, instant, bspCache, evalChildSurface, materializeExternalSurface, onDepthSurface } = params;
   const outSurf = gpu.acquireSurface(qFull.width, qFull.height, qFull.region, nodeFmt);
   const outTarget = surfTarget(outSurf);
   gpu.clearTarget(outTarget, [0, 0, 0, 0]);
@@ -740,7 +804,7 @@ export async function renderSpace3dNode(params: {
         const materialized = materializeExternalSurface(surf);
         gpu.releaseSurface(surf);
         surf = materialized;
-      } else if (node.surfaces.length > 1 && !surf.pooled && surf.immutable !== true && surf.tex != null) {
+      } else if (node.surfaces.length > 1 && !surf.pooled && surf.immutable !== true && surf.view != null) {
         // Isolate mutable non-pooled leaf textures (e.g. `canvas-leaf`) so evaluating another card
         // at a different 3D perspective density cannot overwrite an earlier card's texture in place.
         const origSurf = surf;
@@ -749,10 +813,10 @@ export async function renderSpace3dNode(params: {
         try {
           const copyTarget = surfTarget(copy);
           gpu.clearTarget(copyTarget, [0, 0, 0, 0]);
-          gpu.drawQuad(copyTarget, origSurf.region, copy.width, copy.height, origSurf.tex!, origSurf.region, mat4Identity(), 1, null, 0, "none");
-          if ((copy.mipLevelCount ?? 1) > 1 && copy.tex) {
-            gpu.flushPendingClear(copy.tex);
-            gpu.generateMipmaps(copy.tex);
+          gpu.drawQuad(copyTarget, origSurf.region, copy.width, copy.height, origSurf.view!, origSurf.region, mat4Identity(), 1, null, 0, "none");
+          if ((copy.mipLevelCount ?? 1) > 1) {
+            gpu.flushPendingClear(copy.renderView ?? copy.view);
+            gpu.generateMipmaps(copy);
           }
           copy.contentToken = origSurf.contentToken;
           gpu.releaseSurface(origSurf);
@@ -905,18 +969,89 @@ export async function renderSpace3dNode(params: {
             vData[cursor++] = c[0]; vData[cursor++] = c[1]; vData[cursor++] = c[2]; vData[cursor++] = c[3]; vData[cursor++] = c[4];
           }
         }
-        const colorItems: Poly3dDrawBatchItem[] = drawMeta.map(item => ({
-          firstVert: item.firstVert,
-          vertCount: item.vertCount,
-          tex: item.poly.surf.tex!,
-          opacity: item.poly.opacity,
-          edgeAa: item.poly.edgeAa,
-          blendModeIndex: item.poly.blendMode === "normal" ? -1 : (BLEND_MODES[item.poly.blendMode] ?? 0),
-        }));
-        gpu.drawPoly3dColorBatch(outSurf, vData, vp, colorItems, isLinear);
+        for (let i = 0; i < drawMeta.length; i++) {
+          gpu.flushPendingClear(drawMeta[i]!.poly.surf.view);
+        }
+
+        const normalProg = getPoly3dColorProgram(gpu, nodeFmt, "over");
+        const layerProg = getPoly3dColorProgram(gpu, nodeFmt, "none");
+        let pendingNormalDraws: Poly3dDrawCall[] = [];
+
+        const flushNormalBatch = (): void => {
+          if (pendingNormalDraws.length === 0) return;
+          gpu.drawPoly3d({
+            program: normalProg,
+            target: outTarget,
+            width: qFull.width,
+            height: qFull.height,
+            vertices: vData,
+            items: pendingNormalDraws,
+            consumePendingClear: true,
+          });
+          pendingNormalDraws = [];
+        };
+
+        for (let i = 0; i < drawMeta.length; i++) {
+          const item = drawMeta[i]!;
+          const poly = item.poly;
+          if (poly.blendMode === "normal") {
+            const u = new Float32Array(20);
+            u.set(vp, 0);
+            u[16] = poly.opacity;
+            u[17] = poly.edgeAa ? 1 : 0;
+            pendingNormalDraws.push({
+              firstVert: item.firstVert,
+              vertCount: item.vertCount,
+              uniforms: u,
+              texture: poly.surf.view!,
+            });
+          } else {
+            flushNormalBatch();
+            gpu.flushPendingClear(outSurf.view);
+            const layerSurf = gpu.acquireSurface(qFull.width, qFull.height, qFull.region, nodeFmt);
+            const backdropSurf = gpu.acquireSurface(qFull.width, qFull.height, qFull.region, nodeFmt);
+            try {
+              const u = new Float32Array(20);
+              u.set(vp, 0);
+              u[16] = 1;
+              u[17] = poly.edgeAa ? 1 : 0;
+              gpu.drawPoly3d({
+                program: layerProg,
+                target: surfTarget(layerSurf),
+                width: qFull.width,
+                height: qFull.height,
+                vertices: vData,
+                items: [{
+                  firstVert: item.firstVert,
+                  vertCount: item.vertCount,
+                  uniforms: u,
+                  texture: poly.surf.view!,
+                }],
+                clear: [0, 0, 0, 0],
+              });
+
+              gpu.copySurface(outSurf, backdropSurf);
+              passes.runBlend(
+                outTarget,
+                qFull.width,
+                qFull.height,
+                backdropSurf.view!,
+                layerSurf.view!,
+                BLEND_MODES[poly.blendMode] ?? 0,
+                poly.opacity,
+                nodeFmt === FLOAT16_FORMAT,
+                isLinear,
+              );
+            } finally {
+              gpu.releaseSurface(layerSurf);
+              gpu.releaseSurface(backdropSurf);
+            }
+          }
+        }
+        flushNormalBatch();
 
         if (depthSurf) {
-          const depthItems: Poly3dDrawBatchItem[] = [];
+          const depthDraws: Poly3dDrawCall[] = [];
           for (let i = 0; i < drawMeta.length; i++) {
             const item = drawMeta[i]!;
             const poly = item.poly;
@@ -933,16 +1068,36 @@ export async function renderSpace3dNode(params: {
             ) {
               continue;
             }
-            depthItems.push({
+            const u = new Float32Array(28);
+            u.set(vp, 0);
+            u[16] = camPos[0];
+            u[17] = camPos[1];
+            u[18] = camPos[2];
+            u[19] = near;
+            u[20] = forward[0];
+            u[21] = forward[1];
+            u[22] = forward[2];
+            u[23] = far;
+            u[24] = poly.opacity;
+            u[25] = poly.edgeAa ? 1 : 0;
+            depthDraws.push({
               firstVert: item.firstVert,
               vertCount: item.vertCount,
-              tex: poly.surf.tex!,
-              opacity: poly.opacity,
-              edgeAa: poly.edgeAa,
-              blendModeIndex: -1,
+              uniforms: u,
+              texture: poly.surf.view!,
             });
           }
-          gpu.drawPoly3dDepthBatch(depthSurf, vData, vp, camPos, near, forward, far, depthItems);
+          if (depthDraws.length > 0) {
+            gpu.drawPoly3d({
+              program: getPoly3dDepthProgram(gpu),
+              target: surfTarget(depthSurf),
+              width: qFull.width,
+              height: qFull.height,
+              vertices: vData,
+              items: depthDraws,
+              consumePendingClear: true,
+            });
+          }
         }
       }
     }
@@ -959,6 +1114,9 @@ export async function renderSpace3dNode(params: {
     if (depthSurf) gpu.releaseSurface(depthSurf);
     throw err;
   } finally {
-    for (let i = 0; i < ownedSurfaces.length; i++) gpu.releaseSurface(ownedSurfaces[i]);
+    for (let i = 0; i < ownedSurfaces.length; i++) {
+      const s = ownedSurfaces[i];
+      if (s) gpu.releaseSurface(s);
+    }
   }
 }

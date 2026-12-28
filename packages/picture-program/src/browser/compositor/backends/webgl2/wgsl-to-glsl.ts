@@ -1,19 +1,10 @@
-import {
-  init as initNaga,
-  NagaError,
-  parseWgsl,
-  validate,
-  writeGlsl,
-  type GlslReflection,
-  type InitInput,
-} from "naga-wasm";
+import { init as initNaga, translate, type GlslReflection } from "naga-wasm";
 
 /**
- * Single owner of WGSL -> GLSL ES 3.00 translation for the lazy WebGL 2 backend.
+ * Single owner of WGSL -> GLSL ES 300 shader translation for the WebGL 2 backend.
  *
- * Uses upstream `naga-wasm` directly (zero regex shader rewriting) with
- * `adjustCoordinateSpace: true` so every offscreen FBO remains top-down (`row 0 = top`,
- * `uv.y = 0 = top`, `gl_FragCoord.y = 0.5 = row 0`) identically to WebGPU.
+ * Uses upstream `naga-wasm` directly (zero custom shader compiler or regex rewriting)
+ * and memoizes translated vertex/fragment pairs by WGSL source + entry points.
  */
 
 export type TranslatedGlslProgram = {
@@ -26,16 +17,15 @@ export type TranslatedGlslProgram = {
 let initPromise: Promise<void> | null = null;
 const programCache = new Map<string, TranslatedGlslProgram>();
 
-export async function ensureNagaTranslatorReady(wasmSource?: InitInput): Promise<void> {
+export async function ensureNagaTranslatorReady(wasmSource?: string | URL | BufferSource): Promise<void> {
   if (!initPromise) {
-    const p = (async () => {
-      const target: InitInput = wasmSource ?? new URL("./naga_bg.wasm", import.meta.url);
-      await initNaga({ module_or_path: target });
+    initPromise = (async () => {
+      if (wasmSource !== undefined) {
+        await initNaga({ module_or_path: wasmSource });
+      } else {
+        await initNaga();
+      }
     })();
-    p.catch(() => {
-      if (initPromise === p) initPromise = null;
-    });
-    initPromise = p;
   }
   await initPromise;
 }
@@ -49,58 +39,37 @@ export function translateWgslToGlsl300(
   const cached = programCache.get(key);
   if (cached) return cached;
 
-  const mod = parseWgsl(wgslSource);
-  try {
-    const info = validate(mod);
-    try {
-      const vsOut = writeGlsl(mod, info, {
-        version: "300 es",
-        stage: "vertex",
-        entryPoint: vsEntry,
-        flags: { adjustCoordinateSpace: true },
-      });
-      const fsOut = writeGlsl(mod, info, {
-        version: "300 es",
-        stage: "fragment",
-        entryPoint: fsEntry,
-        flags: { adjustCoordinateSpace: true },
-      });
-      const translated: TranslatedGlslProgram = {
-        vertexCode: vsOut.code,
-        fragmentCode: fsOut.code,
-        vertexReflection: vsOut.reflection,
-        fragmentReflection: fsOut.reflection,
-      };
-      programCache.set(key, translated);
-      return translated;
-    } finally {
-      info.free();
-    }
-  } finally {
-    mod.free();
-  }
-}
-
-export function formatNagaWgslError(
-  error: unknown,
-  headerLineCount: number,
-  failurePrefix: string,
-): string {
-  const raw = error instanceof NagaError
-    ? (error.formatted || error.message)
-    : (error instanceof Error ? error.message : String(error));
-  if (headerLineCount <= 0) {
-    return `${failurePrefix} WGSL shader compilation failed:\n  ${raw}`;
-  }
-  // Adjust Naga `wgsl:<line>:<col>` coordinates back into user shader line space.
-  const adjusted = raw.replace(/\bwgsl:(\d+):(\d+)\b/g, (_match, lineStr: string, colStr: string) => {
-    const lineNum = Number(lineStr);
-    if (Number.isFinite(lineNum) && lineNum > headerLineCount) {
-      return `line ${lineNum - headerLineCount}:${colStr}`;
-    }
-    return `header line ${lineStr}:${colStr}`;
+  const vsOut = translate({
+    from: "wgsl",
+    to: "glsl",
+    source: wgslSource,
+    writeOptions: {
+      version: "300 es",
+      stage: "vertex",
+      entryPoint: vsEntry,
+      flags: { adjustCoordinateSpace: true },
+    },
   });
-  return `${failurePrefix} WGSL shader compilation failed:\n${adjusted}`;
+  const fsOut = translate({
+    from: "wgsl",
+    to: "glsl",
+    source: wgslSource,
+    writeOptions: {
+      version: "300 es",
+      stage: "fragment",
+      entryPoint: fsEntry,
+      flags: { adjustCoordinateSpace: true },
+    },
+  });
+
+  const translated: TranslatedGlslProgram = {
+    vertexCode: vsOut.code,
+    fragmentCode: fsOut.code,
+    vertexReflection: vsOut.reflection,
+    fragmentReflection: fsOut.reflection,
+  };
+  programCache.set(key, translated);
+  return translated;
 }
 
 export function clearWgslTranslationCache(): void {

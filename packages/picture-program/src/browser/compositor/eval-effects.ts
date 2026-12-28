@@ -22,7 +22,7 @@ import {
 import type { SampleInstant } from "../../temporal-footprint.js";
 import { evalAnimatedParamOn, evalDissolveEasing, parseColorRgb } from "../animation-eval.js";
 import { solveNodeWorkRegion } from "./frame-geometry.js";
-import { surfTarget, type CompositorCore } from "./compositor-core.js";
+import { surfTarget, type CompositorBackend } from "./backend-contract.js";
 import type { LeafRenderer } from "./leaves.js";
 import type { ShaderAndGradePasses } from "./passes.js";
 import {
@@ -45,7 +45,7 @@ import {
 type QuantizedRegion = { readonly region: PictureRect; readonly width: number; readonly height: number };
 
 export type EffectsEvalContext = {
-  readonly gpu: CompositorCore;
+  readonly gpu: CompositorBackend;
   readonly host: CompositorHostDeps;
   readonly leaves: LeafRenderer;
   readonly passes: ShaderAndGradePasses;
@@ -99,8 +99,13 @@ export type BuiltinEffectNode = Extract<
   { readonly kind: "color-space-convert" | "rgb-transfer" | "blur" | "border" | "shadow" | "dissolve" | "alpha-mix" | "path-mask" }
 >;
 
+const borderU = new Float32Array(16);
+const shadowCompU = new Float32Array(12);
+const matteU = new Float32Array(4);
+
 function prepareMatteSurface(
-  gpu: CompositorCore,
+  gpu: CompositorBackend,
+  passes: ShaderAndGradePasses,
   rawMatteSurf: CompositorSurface,
   mode: "alpha" | "luma" | undefined,
   matteIsLinear: boolean,
@@ -124,8 +129,8 @@ function prepareMatteSurface(
   let blurY: CompositorSurface | null = null;
   try {
     blurY = gpu.acquireSurface(bw, bh, q.region, rawMatteSurf.format);
-    gpu.runGaussianBlurPass(blurX, rawMatteSurf.tex!, 1, 0, q.region.width, q.region.height, feather, density * blurScale, 1, mode === "luma" ? (matteIsLinear ? 4 : 2) : 1);
-    gpu.runGaussianBlurPass(blurY, blurX.tex!, 0, 1, q.region.width, q.region.height, feather, density * blurScale, opacity, 1);
+    passes.runGaussianBlur(blurX, rawMatteSurf.view!, 1, 0, q.region.width, q.region.height, feather, density * blurScale, 1, mode === "luma" ? (matteIsLinear ? 4 : 2) : 1);
+    passes.runGaussianBlur(blurY, blurX.view!, 0, 1, q.region.width, q.region.height, feather, density * blurScale, opacity, 1);
     return { surf: blurY, owned: true, effectiveMode: 0, effectiveOpacity: 1 };
   } catch (err) {
     if (blurY) gpu.releaseSurface(blurY);
@@ -186,7 +191,7 @@ export async function evalBuiltinEffectNode(
       if (!directSurf) return null;
       if (!directSurf.externalSource) {
         try {
-          return gpu.runColorSpaceConvertPass(directSurf, node.direction, surfaceFormatFor(nodeId));
+          return passes.runColorSpaceConvert(directSurf, node.direction, surfaceFormatFor(nodeId));
         } finally {
           gpu.releaseSurface(directSurf);
         }
@@ -201,7 +206,7 @@ export async function evalBuiltinEffectNode(
       gpu.clearTarget(inpTarget, [0, 0, 0, 0]);
       await renderIntoTarget(node.input, inpTarget, inp.region, inp.width, inp.height, mat4Identity(), 1, null, 0, density, inst);
       inp.contentToken = compositeContentToken(node.input, inst, q);
-      return gpu.runColorSpaceConvertPass(inp, node.direction, surfaceFormatFor(nodeId));
+      return passes.runColorSpaceConvert(inp, node.direction, surfaceFormatFor(nodeId));
     } finally {
       gpu.releaseSurface(inp);
     }
@@ -250,7 +255,7 @@ export async function evalBuiltinEffectNode(
       if (
         !directSurf.externalSource
         && !directSurf.uvRot
-        && directSurf.tex != null
+        && directSurf.view != null
         && directSurf.width <= q.width + 64
         && directSurf.height <= q.height + 64
         && ((detail?.grain ?? 0) === 0 || (directSurf.width >= q.width - 2 && directSurf.height >= q.height - 2))
@@ -320,9 +325,9 @@ export async function evalBuiltinEffectNode(
       const blurX = gpu.acquireSurface(bw, bh, q.region, fmt);
       const out = gpu.acquireSurface(bw, bh, q.region, fmt);
       try {
-        gpu.flushPendingClear(inp.tex);
-        gpu.runGaussianBlurPass(blurX, inp.tex!, 1, 0, q.region.width, q.region.height, radius, density * blurScale, 1, 0);
-        gpu.runGaussianBlurPass(out, blurX.tex!, 0, 1, q.region.width, q.region.height, radius, density * blurScale, 1, 0);
+        gpu.flushPendingClear(inp.view);
+        passes.runGaussianBlur(blurX, inp.view!, 1, 0, q.region.width, q.region.height, radius, density * blurScale, 1, 0);
+        passes.runGaussianBlur(out, blurX.view!, 0, 1, q.region.width, q.region.height, radius, density * blurScale, 1, 0);
         out.contentToken = `blur:${inp.contentToken}|r=${radius.toFixed(3)}|${bw}x${bh}|${fmt}`;
         return out;
       } catch (err) {
@@ -350,7 +355,11 @@ export async function evalBuiltinEffectNode(
     try {
       const bRef = node.fitToInput ? nodeSupport(node.input, inst) : node.reference;
       const bColor = nodeIsLinear(nodeId) ? srgbToLinearRgb(color) : color;
-      gpu.runBorderPass(out, inp.tex!, q.region, bRef, bColor, width);
+      borderU[0] = q.region.x; borderU[1] = q.region.y; borderU[2] = q.region.width; borderU[3] = q.region.height;
+      borderU[4] = bRef.x; borderU[5] = bRef.y; borderU[6] = bRef.width; borderU[7] = bRef.height;
+      borderU[8] = bColor[0]; borderU[9] = bColor[1]; borderU[10] = bColor[2]; borderU[11] = width;
+      borderU[12] = q.width; borderU[13] = q.height; borderU[14] = 0; borderU[15] = 0;
+      passes.runBorder(out, inp.view!, borderU);
       out.contentToken = `border:${inp.contentToken}|w=${width.toFixed(3)}|c=${color[0].toFixed(3)},${color[1].toFixed(3)},${color[2].toFixed(3)}|${q.width}x${q.height}|${fmt}`;
       return out;
     } catch (err) {
@@ -397,11 +406,14 @@ export async function evalBuiltinEffectNode(
     const blurY = gpu.acquireSurface(bw, bh, q.region);
     const out = gpu.acquireSurface(q.width, q.height, q.region, fmt);
     try {
-      gpu.flushPendingClear(inp.tex);
-      gpu.runGaussianBlurPass(blurX, inp.tex!, 1, 0, q.region.width, q.region.height, blur, density * blurScale, 1, 3);
-      gpu.runGaussianBlurPass(blurY, blurX.tex!, 0, 1, q.region.width, q.region.height, blur, density * blurScale, 1, 3);
+      gpu.flushPendingClear(inp.view);
+      passes.runGaussianBlur(blurX, inp.view!, 1, 0, q.region.width, q.region.height, blur, density * blurScale, 1, 3);
+      passes.runGaussianBlur(blurY, blurX.view!, 0, 1, q.region.width, q.region.height, blur, density * blurScale, 1, 3);
       const sColor = nodeIsLinear(nodeId) ? srgbToLinearRgb(color) : color;
-      gpu.runShadowCompPass(out, inp.tex!, blurY.tex!, q.region, sColor, shadowOpacity, ox, oy);
+      shadowCompU[0] = q.region.x; shadowCompU[1] = q.region.y; shadowCompU[2] = q.region.width; shadowCompU[3] = q.region.height;
+      shadowCompU[4] = sColor[0]; shadowCompU[5] = sColor[1]; shadowCompU[6] = sColor[2]; shadowCompU[7] = shadowOpacity;
+      shadowCompU[8] = ox; shadowCompU[9] = oy; shadowCompU[10] = 0; shadowCompU[11] = 0;
+      passes.runShadowComp(out, inp.view!, blurY.view!, shadowCompU);
       out.contentToken = `shadow:${inp.contentToken}|b=${blur.toFixed(3)}|o=${shadowOpacity.toFixed(3)}|off=${ox.toFixed(2)},${oy.toFixed(2)}|c=${color[0].toFixed(3)},${color[1].toFixed(3)},${color[2].toFixed(3)}|${q.width}x${q.height}|${fmt}`;
       return out;
     } catch (err) {
@@ -447,7 +459,7 @@ export async function evalBuiltinEffectNode(
       outSurf = await acquireInputSurfaceOrHandoff(node.outgoing, q, outFmt, density, inst);
       inSurf = await acquireInputSurfaceOrHandoff(node.incoming, q, inFmt, density, inst);
       res = gpu.acquireSurface(q.width, q.height, q.region, fmt);
-      gpu.runDissolvePass(res, outSurf.tex!, inSurf.tex!, progress);
+      passes.runDissolve(res, outSurf.view!, inSurf.view!, progress);
       res.contentToken = `diss:${outSurf.contentToken}\0${inSurf.contentToken}|p=${progress.toFixed(5)}|${q.width}x${q.height}|${fmt}`;
       return res;
     } catch (err) {
@@ -488,19 +500,20 @@ export async function evalBuiltinEffectNode(
       }
       effectSurf = await acquireInputSurfaceOrHandoff(node.effect, q, effectFmt, density, inst);
       rawMatteSurf = await acquireInputSurfaceOrHandoff(node.matte, q, matteFmt, density, inst);
-      gpu.flushPendingClear(rawMatteSurf.tex);
-      preparedMatte = prepareMatteSurface(gpu, rawMatteSurf, node.mode, nodeIsLinear(node.matte), feather, matteOp, q, density);
+      gpu.flushPendingClear(rawMatteSurf.view);
+      preparedMatte = prepareMatteSurface(gpu, passes, rawMatteSurf, node.mode, nodeIsLinear(node.matte), feather, matteOp, q, density);
       const out = gpu.acquireSurface(q.width, q.height, q.region, fmt);
       try {
-        gpu.runAlphaMixPass(
+        matteU[0] = preparedMatte.effectiveMode;
+        matteU[1] = node.invert ? 1 : 0;
+        matteU[2] = preparedMatte.effectiveOpacity;
+        matteU[3] = hasContent ? 1 : 0;
+        passes.runAlphaMix(
           out,
-          contentSurf ? contentSurf.tex! : gpu.empty2dTex,
-          effectSurf.tex!,
-          preparedMatte.surf.tex!,
-          preparedMatte.effectiveMode,
-          Boolean(node.invert),
-          preparedMatte.effectiveOpacity,
-          hasContent,
+          contentSurf ? contentSurf.view! : gpu.empty2dView,
+          effectSurf.view!,
+          preparedMatte.surf.view!,
+          matteU,
         );
         out.contentToken = `amix:${contentSurf?.contentToken ?? ""}\0${effectSurf.contentToken}\0${rawMatteSurf.contentToken}|f=${feather.toFixed(3)}|o=${matteOp.toFixed(3)}|${node.mode ?? "alpha"}|${node.invert ? 1 : 0}|${q.width}x${q.height}|${fmt}`;
         return out;

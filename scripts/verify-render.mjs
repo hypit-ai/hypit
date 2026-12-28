@@ -15,16 +15,13 @@
  *   7. delivery  — Smart Render, segment splice, 10-bit/alpha masters, Studio Worker OPFS & GPU hibernation lease arbitration
  *
  * Flags:
- *   --require-hw           Fail if hardware GPU/encoder/decoder acceleration is not active (for real GPU machines/runners).
- *   --backend <mode>       Select explicit compositor backend: `auto` (default), `webgpu`, or `webgl2`.
- *   --parity               Run WebGPU vs WebGL 2 pixel-parity checks across 2D, 3D depth, 10-bit/16-bit, and optical flow.
- *   --dim <filter>         Run only matching dimension(s) or `dim.check` sub-check(s) (repeatable or comma-separated;
- *                          also accepts --case / --only / --filter aliases).
- *   --list                 Print all orthogonal dimensions and their sub-checks without running FFmpeg or Chromium.
+ *   --require-hw        Fail if hardware GPU/encoder/decoder acceleration is not active (for real GPU machines/runners).
+ *   --dim <filter>      Run only matching dimension(s) or `dim.check` sub-check(s) (repeatable or comma-separated;
+ *                       also accepts --case / --only / --filter aliases).
+ *   --list              Print all orthogonal dimensions and their sub-checks without running FFmpeg or Chromium.
  */
 import { appendFile } from "node:fs/promises";
 import { openVerifyHarness } from "./verify-render/harness.mjs";
-import { runDualBackendParity } from "./verify-render/parity.mjs";
 import { DIMENSION as INGEST_DIM, runIngestDimension } from "./verify-render/ingest.mjs";
 import { DIMENSION as DECODE_DIM, runDecodeDimension } from "./verify-render/decode.mjs";
 import { DIMENSION as GEOMETRY_DIM, runGeometryDimension } from "./verify-render/geometry.mjs";
@@ -46,8 +43,6 @@ const DIMENSION_CATALOG = [
 const argv = process.argv.slice(2);
 const requireHw = argv.includes("--require-hw");
 const listOnly = argv.includes("--list");
-const runParity = argv.includes("--parity");
-let backend = process.env.HYPIT_RENDER_BACKEND?.trim().toLowerCase() || "auto";
 
 if (listOnly) {
   for (const dim of DIMENSION_CATALOG) {
@@ -77,30 +72,10 @@ for (let i = 0; i < argv.length; i += 1) {
   ) {
     const val = arg.slice(arg.indexOf("=") + 1);
     filters.push(...val.split(",").map(s => s.trim()).filter(Boolean));
-  } else if (arg === "--backend") {
-    const next = argv[i + 1];
-    if (next !== "auto" && next !== "webgpu" && next !== "webgl2") {
-      throw new Error(`Invalid --backend value "${next}". Expected auto, webgpu, or webgl2.`);
-    }
-    backend = next;
-    i += 1;
-  } else if (arg.startsWith("--backend=")) {
-    const val = arg.slice("--backend=".length).trim().toLowerCase();
-    if (val !== "auto" && val !== "webgpu" && val !== "webgl2") {
-      throw new Error(`Invalid --backend value "${val}". Expected auto, webgpu, or webgl2.`);
-    }
-    backend = val;
-  } else if (arg !== "--require-hw" && arg !== "--parity") {
-    throw new Error(`Unknown flag "${arg}". Supported flags: --require-hw, --backend <auto|webgpu|webgl2>, --parity, --dim <filter>, --list`);
+  } else if (arg !== "--require-hw") {
+    throw new Error(`Unknown flag "${arg}". Supported flags: --require-hw, --dim <filter>, --list`);
   }
 }
-
-if (runParity && filters.length === 0 && !argv.some(a => a === "--backend" || a.startsWith("--backend="))) {
-  await runDualBackendParity();
-  process.exit(0);
-}
-
-process.env.HYPIT_RENDER_BACKEND = backend;
 
 const isFiltered = filters.length > 0;
 function matchesAnyCheck(dim, token) {
@@ -137,9 +112,9 @@ if (!isFiltered) {
   console.log(`[filter] Selected ${selectedDimensions.length} dimension(s): ${selectedDimensions.map(d => d.id).join(", ")}`);
 }
 
-const ctx = await openVerifyHarness({ requireHw, backend, checkFilters: filters });
+const ctx = await openVerifyHarness({ requireHw, checkFilters: filters });
 try {
-  console.log(`[1/3] Running ${selectedDimensions.length}-dimension orthogonal black-box render verification matrix (backend=${backend})...`);
+  console.log(`[1/3] Running ${selectedDimensions.length}-dimension orthogonal black-box render verification matrix...`);
   for (const dim of selectedDimensions) {
     console.log(`\n[dim:${dim.id}] ${dim.title}`);
     await dim.run(ctx);
@@ -155,9 +130,8 @@ try {
     `| ${r.name} | ${r.frames} | ${(r.wallMs / 1000).toFixed(2)}s | ${r.fps} | ${r.encoder} | ${r.decMode} | ${r.decodeMs} | ${r.renderMs} | ${r.encodeMs} | ${r.resets} | ${r.surf} | ${r.leafRast} | ${r.staticReuse} |`,
   );
   const finalWarmStats = ctx.renderRuntime.warmWorkerStats();
-  const observedBackend = ctx.renderRuntime.warmWorker?.gpuInfo?.backend ?? backend;
   const markdown = [
-    `### Hypit Render Matrix (${process.platform}/${process.arch} · backend=${observedBackend}) — Warm Worker: ${finalWarmStats.launches} launch, ${finalWarmStats.reuses} reuses`,
+    `### Hypit Render Matrix (${process.platform}/${process.arch}) — Warm Worker: ${finalWarmStats.launches} launch, ${finalWarmStats.reuses} reuses`,
     "",
     header,
     sep,
@@ -170,12 +144,9 @@ try {
   }
   console.log(
     isFiltered
-      ? `ALL ${ctx.results.length} SELECTED RENDER VERIFICATION CHECK(S) PASSED (backend=${observedBackend})!`
-      : `ALL ${ctx.results.length} ORTHOGONAL RENDER VERIFICATION CHECKS ACROSS ${DIMENSION_CATALOG.length} DIMENSIONS PASSED (backend=${observedBackend})!`,
+      ? `ALL ${ctx.results.length} SELECTED RENDER VERIFICATION CHECK(S) PASSED!`
+      : `ALL ${ctx.results.length} ORTHOGONAL RENDER VERIFICATION CHECKS ACROSS ${DIMENSION_CATALOG.length} DIMENSIONS PASSED!`,
   );
-  if (runParity) {
-    await runDualBackendParity();
-  }
 } finally {
   await ctx.close();
 }

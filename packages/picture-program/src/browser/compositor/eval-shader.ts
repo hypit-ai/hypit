@@ -34,7 +34,7 @@ import {
   rectsApproxEqual,
   solveNodeWorkRegion,
 } from "./frame-geometry.js";
-import { surfTarget, type CompositorCore, type GpuTextureHandle } from "./compositor-core.js";
+import { surfTarget, type CompositorBackend, type FragmentTextureBindingValue } from "./backend-contract.js";
 import type { MediaSurfaces } from "./media-surfaces.js";
 import type { OpticalFlowEngine } from "./optical-flow.js";
 import type { ShaderAndGradePasses } from "./passes.js";
@@ -67,7 +67,7 @@ type QuantizedRegion = { readonly region: PictureRect; readonly width: number; r
 type ShaderNode = Extract<RuntimeCompositorNode, { readonly kind: "shader" }>;
 
 export type ShaderEvalContext = {
-  readonly gpu: CompositorCore;
+  readonly gpu: CompositorBackend;
   readonly host: CompositorHostDeps;
   readonly media: MediaSurfaces;
   readonly passes: ShaderAndGradePasses;
@@ -379,8 +379,8 @@ export async function evalShaderNode(
           surf = gpu.acquireSurface(qWork.width, qWork.height, qWork.region, inputFmt, needsMip);
           gpu.clearTarget(surfTarget(surf), [0, 0, 0, 0]);
           if (needsMip && (surf.mipLevelCount ?? 1) > 1 && surf.tex) {
-            gpu.flushPendingClear(surf.tex);
-            gpu.generateMipmaps(surf.tex);
+            gpu.flushPendingClear(surf.renderView ?? surf.view);
+            gpu.generateMipmaps(surf);
           }
           surf.contentToken = `empty:${qWork.width}x${qWork.height}`;
         } else {
@@ -401,8 +401,8 @@ export async function evalShaderNode(
               surf = gpu.acquireSurface(qWork.width, qWork.height, qWork.region, tapFmt, needsMip);
               gpu.clearTarget(surfTarget(surf), [0, 0, 0, 0]);
               if (needsMip && (surf.mipLevelCount ?? 1) > 1 && surf.tex) {
-                gpu.flushPendingClear(surf.tex);
-                gpu.generateMipmaps(surf.tex);
+                gpu.flushPendingClear(surf.renderView ?? surf.view);
+                gpu.generateMipmaps(surf);
               }
               surf.contentToken = `empty:${qWork.width}x${qWork.height}`;
             } else {
@@ -472,6 +472,7 @@ export async function evalShaderNode(
                   const s3dFull = quantizeRegion(s3dNode.reference, evalDensity);
                   const discardedColor = await renderSpace3dNode({
                     gpu,
+                    passes,
                     nodeId: space3dId,
                     node: s3dNode,
                     ev: s3dEv,
@@ -497,8 +498,8 @@ export async function evalShaderNode(
                   try {
                     const aTarget = surfTarget(aligned);
                     gpu.clearTarget(aTarget, [0, 0, 0, 0]);
-                    gpu.flushPendingClear(rawDepth.tex);
-                    gpu.drawQuad(aTarget, qWork.region, qWork.width, qWork.height, rawDepth.tex!, rawDepth.region, mat4Identity(), 1, null, 0, "none", null, 0, null, true);
+                    gpu.flushPendingClear(rawDepth.view);
+                    gpu.drawQuad(aTarget, qWork.region, qWork.width, qWork.height, rawDepth.view!, rawDepth.region, mat4Identity(), 1, null, 0, "none", null, 0, null, true);
                     aligned.contentToken = `${rawDepth.contentToken}|align:${qWork.width}x${qWork.height}`;
                   } catch (err) {
                     gpu.releaseSurface(aligned);
@@ -673,96 +674,70 @@ export async function evalShaderNode(
               ? fbFmt
               : (node.precision === "rgba16f" || (pIdx === lastPassIdx && nodeFmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT);
         const passMipmapped = pass.mipmapped === true || mipmappedSources.has(pass.id) || (pIdx === lastPassIdx && isTargetStep && mipmapped);
-        const outSurf = gpu.acquireSurface(passW, passH, qWork.region, passFmt, passMipmapped, pass.kind === "compute");
+        const outSurf = gpu.acquireSurface(passW, passH, qWork.region, passFmt, passMipmapped);
         ownedBuffers.add(outSurf);
 
+        const customBuiltinsU = new Float32Array(20);
         const fillBuiltins = (): void => {
-          gpu.customBuiltinsU[0] = qWork.region.x; gpu.customBuiltinsU[1] = qWork.region.y;
-          gpu.customBuiltinsU[2] = qWork.region.width; gpu.customBuiltinsU[3] = qWork.region.height;
-          gpu.customBuiltinsU[4] = node.reference.x; gpu.customBuiltinsU[5] = node.reference.y;
-          gpu.customBuiltinsU[6] = node.reference.width; gpu.customBuiltinsU[7] = node.reference.height;
-          gpu.customBuiltinsU[8] = passW; gpu.customBuiltinsU[9] = passH;
-          gpu.customBuiltinsU[10] = evalDensity * passScale;
-          gpu.customBuiltinsU[11] = inputIds.length === 0 ? sourceTimeSec : tSec;
-          gpu.customBuiltinsU[12] = pf;
-          gpu.customBuiltinsU[13] = sourceTimeSec;
-          gpu.customBuiltinsU[14] = sourceVelocity;
-          gpu.customBuiltinsU[15] = frameDurationSec;
-          gpu.customBuiltinsU[16] = spatialVelX;
-          gpu.customBuiltinsU[17] = spatialVelY;
-          gpu.customBuiltinsU[18] = nodeIsLinear(nodeId) ? 1 : 0;
-          gpu.customBuiltinsU[19] = policy?.motionBlurSamplesCap !== undefined
+          customBuiltinsU[0] = qWork.region.x; customBuiltinsU[1] = qWork.region.y;
+          customBuiltinsU[2] = qWork.region.width; customBuiltinsU[3] = qWork.region.height;
+          customBuiltinsU[4] = node.reference.x; customBuiltinsU[5] = node.reference.y;
+          customBuiltinsU[6] = node.reference.width; customBuiltinsU[7] = node.reference.height;
+          customBuiltinsU[8] = passW; customBuiltinsU[9] = passH;
+          customBuiltinsU[10] = evalDensity * passScale;
+          customBuiltinsU[11] = inputIds.length === 0 ? sourceTimeSec : tSec;
+          customBuiltinsU[12] = pf;
+          customBuiltinsU[13] = sourceTimeSec;
+          customBuiltinsU[14] = sourceVelocity;
+          customBuiltinsU[15] = frameDurationSec;
+          customBuiltinsU[16] = spatialVelX;
+          customBuiltinsU[17] = spatialVelY;
+          customBuiltinsU[18] = nodeIsLinear(nodeId) ? 1 : 0;
+          customBuiltinsU[19] = policy?.motionBlurSamplesCap !== undefined
             ? 0
             : (comp.quality === "draft" ? 0 : comp.quality === "high" ? 2 : 1);
         };
 
-        if (pass.kind === "compute") {
-          const entry = await passes.ensureCustomComputePipeline(
-            pass.shader,
-            pass.inputs,
-            passFmt,
-            { nodeId, passId: pass.id },
-            pass.samplers,
-            pass.workgroupSize,
-          );
-          if (entry.usesSpatialVelocity) ensureSpatialVelocity();
-          fillBuiltins();
+        const entry = await passes.ensureCustomPipeline(pass.shader, pass.inputs, passFmt, { nodeId, passId: pass.id }, pass.samplers);
+        if (entry.usesSpatialVelocity) ensureSpatialVelocity();
+        fillBuiltins();
 
-          const executeComputePass = (): void => {
-            const inputTexs: GpuTextureHandle[] = [];
-            for (let idx = 0; idx < entry.sortedNames.length; idx++) {
-              const bindingName = entry.sortedNames[idx]!;
-              const sourceKey = pass.inputs[bindingName]!;
-              const src = buffers.get(sourceKey);
-              if (!src || !src.tex) throw new Error("Missing shader compute pass input " + sourceKey);
-              inputTexs.push(src.tex);
-            }
-            const paramsBytes = entry.layout ? passes.packCustomParams(entry, ev?.uniforms) : null;
-            gpu.runCustomComputePass(entry, outSurf, gpu.customBuiltinsU, inputTexs, paramsBytes);
-          };
-
-          if (!entry.validatedRun) {
-            gpu.flushEncoder();
-            await gpu.runValidatedGpuWork(`compute-shader ${nodeId}/${pass.id}`, () => {
-              executeComputePass();
-              gpu.flushEncoder();
-            });
-            entry.validatedRun = true;
-          } else {
-            executeComputePass();
+        const executePassDraw = (): void => {
+          const textures: FragmentTextureBindingValue[] = [];
+          for (let idx = 0; idx < entry.sortedNames.length; idx++) {
+            const bindingName = entry.sortedNames[idx]!;
+            const sourceKey = pass.inputs[bindingName]!;
+            const src = buffers.get(sourceKey);
+            if (!src) throw new Error("Missing shader pass input " + sourceKey);
+            gpu.flushPendingClear(src.renderView ?? src.view);
+            textures.push({ binding: 2 + idx, view: src.view! });
           }
-        } else {
-          const entry = await passes.ensureCustomPipeline(pass.shader, pass.inputs, passFmt, { nodeId, passId: pass.id }, pass.samplers);
-          if (entry.usesSpatialVelocity) ensureSpatialVelocity();
-          fillBuiltins();
+          const uniforms1 = entry.layout ? passes.packCustomParamsBytes(entry, ev?.uniforms) : null;
+          gpu.runFragmentPass({
+            program: entry.program,
+            target: surfTarget(outSurf),
+            width: passW,
+            height: passH,
+            uniforms0: customBuiltinsU,
+            uniforms1,
+            textures,
+            clear: [0, 0, 0, 0],
+          });
+        };
 
-          const executePassDraw = (): void => {
-            const inputTexs: GpuTextureHandle[] = [];
-            for (let idx = 0; idx < entry.sortedNames.length; idx++) {
-              const bindingName = entry.sortedNames[idx]!;
-              const sourceKey = pass.inputs[bindingName]!;
-              const src = buffers.get(sourceKey);
-              if (!src || !src.tex) throw new Error("Missing shader pass input " + sourceKey);
-              inputTexs.push(src.tex);
-            }
-            const paramsBytes = entry.layout ? passes.packCustomParams(entry, ev?.uniforms) : null;
-            gpu.runCustomFragmentPass(entry, outSurf, gpu.customBuiltinsU, inputTexs, paramsBytes);
-          };
-
-          if (!entry.validatedRun) {
-            gpu.flushEncoder();
-            await gpu.runValidatedGpuWork(`shader ${nodeId}/${pass.id}`, () => {
-              executePassDraw();
-              gpu.flushEncoder();
-            });
-            entry.validatedRun = true;
-          } else {
+        if (!entry.validatedDraw) {
+          gpu.flush();
+          await gpu.runValidatedGpuWork(`shader ${nodeId}/${pass.id}`, () => {
             executePassDraw();
-          }
+            gpu.flush();
+          });
+          entry.validatedDraw = true;
+        } else {
+          executePassDraw();
         }
 
-        if (passMipmapped && (outSurf.mipLevelCount ?? 1) > 1 && outSurf.tex) {
-          gpu.generateMipmaps(outSurf.tex);
+        if (passMipmapped && (outSurf.mipLevelCount ?? 1) > 1) {
+          gpu.generateMipmaps(outSurf);
         }
 
         buffers.set(pass.id, outSurf);
@@ -786,10 +761,10 @@ export async function evalShaderNode(
           ownedBuffers.add(cropped);
           const cTarget = surfTarget(cropped);
           gpu.clearTarget(cTarget, [0, 0, 0, 0]);
-          gpu.drawQuad(cTarget, qFull.region, qFull.width, qFull.height, lastSurf.tex!, lastSurf.region, mat4Identity(), 1, null, 0);
-          if (mipmapped && (cropped.mipLevelCount ?? 1) > 1 && cropped.tex) {
-            gpu.flushPendingClear(cropped.tex);
-            gpu.generateMipmaps(cropped.tex);
+          gpu.drawQuad(cTarget, qFull.region, qFull.width, qFull.height, lastSurf.view!, lastSurf.region, mat4Identity(), 1, null, 0);
+          if (mipmapped && (cropped.mipLevelCount ?? 1) > 1) {
+            gpu.flushPendingClear(cropped.renderView ?? cropped.view);
+            gpu.generateMipmaps(cropped);
           }
           lastSurf = cropped;
         }
@@ -878,10 +853,10 @@ export async function evalShaderNode(
         } else {
           const stepOffset = stepPf - plan.startPf;
           if (stepOffset % 16 === 15) {
-            gpu.flushEncoder();
+            gpu.flush();
             await gpu.waitSubmittedWorkDone();
           } else if (stepOffset % 4 === 3) {
-            gpu.flushEncoder();
+            gpu.flush();
           }
         }
       }

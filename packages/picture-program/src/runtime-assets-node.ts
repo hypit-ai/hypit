@@ -4,10 +4,8 @@ import { fileURLToPath } from "node:url";
 import { pictureWebGl2BackendRuntime, pictureWorkerRuntime } from "./picture-runtime.js";
 
 /**
- * Node-only static asset resolver for the split Picture Worker runtime:
- *   - `picture-worker.js` (always loaded; WebGPU + shared compositor core; zero WebGL 2 / Naga bytes)
- *   - `picture-webgl2-backend.js` (lazy dynamic import only when WebGL 2 backend is selected)
- *   - `naga_bg.wasm` (lazy WASM payload fetched by `picture-webgl2-backend.js`)
+ * Node-only static asset resolver for the split Picture Worker runtime
+ * (`picture-worker.js`, lazy `picture-webgl2-backend.js`, and `naga_bg.wasm`).
  *
  * Kept strictly separate from the browser-safe `@hypit/picture-program` root export.
  */
@@ -15,8 +13,6 @@ import { pictureWebGl2BackendRuntime, pictureWorkerRuntime } from "./picture-run
 export type PictureRuntimeAsset = {
   readonly contentType: string;
   readonly body: Buffer;
-  /** True for lazy versioned assets (`picture-webgl2-backend.js`, `naga_bg.wasm`) that benefit from caching. */
-  readonly cacheable: boolean;
 };
 
 let cachedWasmBytes: Buffer | null = null;
@@ -32,28 +28,16 @@ function resolveNagaWasmPath(): string {
 
 export function resolvePictureRuntimeAsset(filename: string): PictureRuntimeAsset | null {
   if (filename === "picture-worker.js") {
-    return {
-      contentType: "text/javascript; charset=utf-8",
-      body: Buffer.from(pictureWorkerRuntime, "utf8"),
-      cacheable: false,
-    };
+    return { contentType: "text/javascript; charset=utf-8", body: Buffer.from(pictureWorkerRuntime, "utf8") };
   }
   if (filename === "picture-webgl2-backend.js") {
-    return {
-      contentType: "text/javascript; charset=utf-8",
-      body: Buffer.from(pictureWebGl2BackendRuntime, "utf8"),
-      cacheable: false,
-    };
+    return { contentType: "text/javascript; charset=utf-8", body: Buffer.from(pictureWebGl2BackendRuntime, "utf8") };
   }
   if (filename === "naga_bg.wasm") {
     if (cachedWasmBytes === null) {
       cachedWasmBytes = readFileSync(resolveNagaWasmPath());
     }
-    return {
-      contentType: "application/wasm",
-      body: cachedWasmBytes,
-      cacheable: true,
-    };
+    return { contentType: "application/wasm", body: cachedWasmBytes };
   }
   return null;
 }

@@ -323,6 +323,44 @@ fn finishDisplayOutput(
   }
   return finishDither(rgb, pos, ditherStep);
 }
+
+fn finishPackedRgba(
+  fg: vec4<f32>,
+  bgRgba: vec4<f32>,
+  alphaMode: i32,
+  encodeSrgb: bool,
+  displayTransform: i32,
+  pos: vec2<f32>,
+  ditherStep: f32,
+) -> vec4<f32> {
+  let comp = fg + bgRgba * (1.0 - fg.a);
+  if (alphaMode <= 0) {
+    let rgb = finishDisplayOutput(comp.rgb, encodeSrgb, displayTransform, pos, ditherStep);
+    return vec4<f32>(rgb, 1.0);
+  }
+  let a = clamp(comp.a, 0.0, 1.0);
+  let posRgb = max(comp.rgb, vec3<f32>(0.0));
+  let peak = max(posRgb.r, max(posRgb.g, posRgb.b));
+  if (peak <= a + 1e-6) {
+    let rawStraight = select(vec3<f32>(0.0), posRgb / max(a, 1e-6), a > 1e-6);
+    let straight = finishDisplayOutput(rawStraight, encodeSrgb, displayTransform, pos, ditherStep);
+    return select(vec4<f32>(straight, a), vec4<f32>(straight * a, a), alphaMode == 2);
+  }
+  let covSrgb = select(
+    vec3<f32>(0.0),
+    finishDisplayOutput(min(posRgb, vec3<f32>(a)) / max(a, 1e-6), encodeSrgb, displayTransform, pos, ditherStep) * a,
+    a > 1e-6,
+  );
+  let totalSrgb = finishDisplayOutput(posRgb, encodeSrgb, displayTransform, pos, ditherStep);
+  let glowT = clamp((peak - a) / max(peak, 1e-6), 0.0, 1.0);
+  let premulOut = covSrgb + max(totalSrgb - covSrgb, vec3<f32>(0.0)) * glowT;
+  let outA = clamp(max(a, max(premulOut.r, max(premulOut.g, premulOut.b))), 0.0, 1.0);
+  if (alphaMode == 2) {
+    return vec4<f32>(min(premulOut, vec3<f32>(outA)), outA);
+  }
+  let straightOut = select(vec3<f32>(0.0), clamp(premulOut / max(outA, 1e-6), vec3<f32>(0.0), vec3<f32>(1.0)), outA > 1e-6);
+  return vec4<f32>(straightOut, outA);
+}
 `;
 
 const SRGB_USAGE_RE = /\b(?:hypitSrgbToLinear|hypitLinearToSrgb|hypitLinearToSrgbUnclamped|hypitSrgbToLinearSigned|hypitLinearToSrgbSigned|hypitRec709Luma)\b/u;

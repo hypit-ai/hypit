@@ -67,9 +67,9 @@ import {
 } from "./frame-overrides.js";
 import {
   surfTarget,
-  surfTex,
-  type CompositorCore,
-} from "./compositor-core.js";
+  surfView,
+  type CompositorBackend,
+} from "./backend-contract.js";
 import { PATH_MASK_AA_MARGIN_PX, type LeafRenderer } from "./leaves.js";
 import type { MediaSurfaces } from "./media-surfaces.js";
 import type { OpticalFlowEngine } from "./optical-flow.js";
@@ -134,7 +134,7 @@ export type FrameRenderer = {
 };
 
 export function createFrameRenderer(
-  gpu: CompositorCore,
+  gpu: CompositorBackend,
   host: CompositorHostDeps,
   media: MediaSurfaces,
   leaves: LeafRenderer,
@@ -385,7 +385,8 @@ export function createFrameRenderer(
       requestedDepthNodes.clear();
     };
     const makeEmptyAovSurface = (region: PictureRect): CompositorSurface => ({
-      tex: gpu.empty2dTex,
+      tex: null,
+      view: gpu.empty2dView,
       width: 1,
       height: 1,
       format: OFFSCREEN_FORMAT,
@@ -1229,8 +1230,8 @@ export function createFrameRenderer(
             const empty = gpu.acquireSurface(q.width, q.height, q.region, requiredFmt, mipmapped);
             gpu.clearTarget(surfTarget(empty), [0, 0, 0, 0]);
             if (mipmapped && (empty.mipLevelCount ?? 1) > 1 && empty.tex) {
-              gpu.flushPendingClear(empty.tex);
-              gpu.generateMipmaps(empty.tex);
+              gpu.flushPendingClear(empty.renderView ?? empty.view);
+              gpu.generateMipmaps(empty);
             }
             empty.contentToken = `empty:${q.width}x${q.height}`;
             return empty;
@@ -1248,7 +1249,7 @@ export function createFrameRenderer(
             && mipOk
             && !direct.externalSource
             && !direct.uvRot
-            && direct.tex != null
+            && direct.view != null
             && fmtOk
             && direct.width === q.width
             && direct.height === q.height
@@ -1265,13 +1266,13 @@ export function createFrameRenderer(
             gpu.clearTarget(inpTarget, [0, 0, 0, 0]);
             gpu.drawQuad(
               inpTarget, q.region, q.width, q.height,
-              direct.externalSource ? null : surfTex(direct),
+              direct.externalSource ? null : surfView(direct),
               direct.region, mat4Identity(), 1, null, 0,
               "over", null, direct.uvRot || 0, direct.externalSource || null,
             );
             if (mipmapped && (inp.mipLevelCount ?? 1) > 1 && inp.tex) {
-              gpu.flushPendingClear(inp.tex);
-              gpu.generateMipmaps(inp.tex);
+              gpu.flushPendingClear(inp.renderView ?? inp.view);
+              gpu.generateMipmaps(inp);
             }
             inp.contentToken = `${baseToken}|blit:${q.width}x${q.height}@${q.region.x.toFixed(1)},${q.region.y.toFixed(1)},${q.region.width.toFixed(1)},${q.region.height.toFixed(1)}`;
             return inp;
@@ -1289,8 +1290,8 @@ export function createFrameRenderer(
         gpu.clearTarget(inpTarget, [0, 0, 0, 0]);
         await renderIntoTarget(childId, inpTarget, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, inst);
         if (mipmapped && (inp.mipLevelCount ?? 1) > 1 && inp.tex) {
-          gpu.flushPendingClear(inp.tex);
-          gpu.generateMipmaps(inp.tex);
+          gpu.flushPendingClear(inp.renderView ?? inp.view);
+          gpu.generateMipmaps(inp);
         }
         inp.contentToken = compositeContentToken(childId, inst, q);
         return inp;
@@ -1531,7 +1532,7 @@ export function createFrameRenderer(
           resolved.sig,
         );
         if (res && nodeIsLinear(nodeId)) {
-          const lin = gpu.runColorSpaceConvertPass(res, "srgb-to-linear", FLOAT16_FORMAT);
+          const lin = passes.runColorSpaceConvert(res, "srgb-to-linear", FLOAT16_FORMAT);
           lin.contentToken = res.contentToken + "|lin";
           if (res.pooled) gpu.releaseSurface(res);
           return lin;
@@ -1571,6 +1572,7 @@ export function createFrameRenderer(
         const wantDepth = requestedDepthNodes.has(depthKey);
         return await renderSpace3dNode({
           gpu,
+          passes,
           nodeId,
           node,
           ev,
@@ -1601,7 +1603,7 @@ export function createFrameRenderer(
         gpu.clearTarget(t, [0, 0, 0, 0]);
         await renderIntoTarget(nodeId, t, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, inst, true);
         if ((out.mipLevelCount ?? 1) > 1 && out.tex) {
-          gpu.generateMipmaps(out.tex);
+          gpu.generateMipmaps(out);
         }
         out.contentToken = compositeContentToken(nodeId, inst, q);
         return out;
@@ -1634,15 +1636,15 @@ export function createFrameRenderer(
         try {
           const s2Target = surfTarget(surf2);
           gpu.clearTarget(s2Target, [0, 0, 0, 0]);
-          gpu.drawQuad(s2Target, q2.region, q2.width, q2.height, surf.tex!, surf.region, localMatrix, localOpacity, null, 0);
-          gpu.drawQuad(target, targetRegion, targetW, targetH, surf2.tex!, surf2.region, worldMatrix, parentOpacity, clipRect, clipRadius);
+          gpu.drawQuad(s2Target, q2.region, q2.width, q2.height, surf.view!, surf.region, localMatrix, localOpacity, null, 0);
+          gpu.drawQuad(target, targetRegion, targetW, targetH, surf2.view!, surf2.region, worldMatrix, parentOpacity, clipRect, clipRadius);
         } finally {
           gpu.releaseSurface(surf2);
         }
       } else {
         const mappedClip = clipRect ? unmapAxisAlignedRect(clipRect, localMatrix) : null;
         const mappedRadius = (clipRect && clipRadius > 0) ? (clipRadius / localMatrix[0]!) : 0;
-        gpu.drawQuad(target, targetRegion, targetW, targetH, surf.tex!, surf.region, nextWorld, parentOpacity * localOpacity, mappedClip, mappedRadius);
+        gpu.drawQuad(target, targetRegion, targetW, targetH, surf.view!, surf.region, nextWorld, parentOpacity * localOpacity, mappedClip, mappedRadius);
       }
     }
 
@@ -1707,7 +1709,7 @@ export function createFrameRenderer(
       ) {
         const invSurf = await acquireSubframeInvariantSurface(nodeId, density, inst);
         if (!invSurf) return;
-        gpu.drawQuad(target, targetRegion, targetW, targetH, surfTex(invSurf), invSurf.region, worldMatrix, opacity, clipRect, clipRadius);
+        gpu.drawQuad(target, targetRegion, targetW, targetH, surfView(invSurf), invSurf.region, worldMatrix, opacity, clipRect, clipRadius);
         return;
       }
 
@@ -1715,7 +1717,7 @@ export function createFrameRenderer(
         const entry = await acquireSharedSurface(nodeId, density, inst);
         if (!entry) return;
         try {
-          gpu.drawQuad(target, targetRegion, targetW, targetH, surfTex(entry.surf), entry.surf.region, worldMatrix, opacity, clipRect, clipRadius);
+          gpu.drawQuad(target, targetRegion, targetW, targetH, surfView(entry.surf), entry.surf.region, worldMatrix, opacity, clipRect, clipRadius);
         } finally {
           consumeDagEntry(entry);
         }
@@ -1794,16 +1796,18 @@ export function createFrameRenderer(
                 for (const childId of node.children) {
                   await renderIntoTarget(childId, isoTarget, isoSurf.region, isoSurf.width, isoSurf.height, localMatrix, 1, node.clip ? node.reference : null, 0, childDensity, inst);
                 }
-                gpu.drawQuad(layerT, targetRegion, targetW, targetH, isoSurf.tex!, isoSurf.region, worldMatrix, 1, clipRect, clipRadius);
+                gpu.drawQuad(layerT, targetRegion, targetW, targetH, isoSurf.view!, isoSurf.region, worldMatrix, 1, clipRect, clipRadius);
               });
             }
-            gpu.flushPendingClearForTarget(target);
-            gpu.flushPendingClear(layer.tex);
-            gpu.copyTexture(target.tex!, backdrop.tex!);
-            gpu.runBlendPass(
+            gpu.flushPendingClear(target.view);
+            gpu.flushPendingClear(layer.view);
+            gpu.copySurface(target.tex!, backdrop);
+            passes.runBlend(
               target,
-              backdrop.tex!,
-              layer.tex!,
+              targetW,
+              targetH,
+              backdrop.view!,
+              layer.view!,
               BLEND_MODES[blendMode] ?? 0,
               opacity * boxOpacity,
               blendFmt === FLOAT16_FORMAT,
@@ -1861,7 +1865,7 @@ export function createFrameRenderer(
             for (const childId of node.children) {
               await renderIntoTarget(childId, sTarget, surf.region, surf.width, surf.height, localMatrix, 1, null, 0, childDensity, inst);
             }
-            gpu.drawQuad(target, targetRegion, targetW, targetH, surf.tex!, surf.region, worldMatrix, opacity * boxOpacity, clipRect, clipRadius);
+            gpu.drawQuad(target, targetRegion, targetW, targetH, surf.view!, surf.region, worldMatrix, opacity * boxOpacity, clipRect, clipRadius);
           });
           return;
         }
@@ -1900,7 +1904,7 @@ export function createFrameRenderer(
           } else {
             await withOffscreenIsolation(sup, density, isoFormatFor(target.format, nodeId), async (surf, sTarget) => {
               await renderIntoTarget(node.input, sTarget, surf.region, surf.width, surf.height, node.matrix, 1, null, 0, childDensity, inst);
-              gpu.drawQuad(target, targetRegion, targetW, targetH, surf.tex!, surf.region, worldMatrix, nextOpacity, clipRect, clipRadius);
+              gpu.drawQuad(target, targetRegion, targetW, targetH, surf.view!, surf.region, worldMatrix, nextOpacity, clipRect, clipRadius);
             });
           }
           return;
@@ -1917,7 +1921,7 @@ export function createFrameRenderer(
           }
           await withOffscreenIsolation(sup, density, isoFormatFor(target.format, nodeId), async (surf, sTarget) => {
             await renderIntoTarget(node.input, sTarget, surf.region, surf.width, surf.height, mat4Identity(), 1, node.rect, 0, density, inst);
-            gpu.drawQuad(target, targetRegion, targetW, targetH, surf.tex!, surf.region, worldMatrix, opacity, clipRect, clipRadius);
+            gpu.drawQuad(target, targetRegion, targetW, targetH, surf.view!, surf.region, worldMatrix, opacity, clipRect, clipRadius);
           });
           return;
         }
@@ -1976,7 +1980,7 @@ export function createFrameRenderer(
         const surf = await evalToSurface(nodeId, density, null, inst);
         if (!surf) return;
         try {
-          gpu.drawQuad(target, targetRegion, targetW, targetH, surf.tex!, surf.region, worldMatrix, opacity, clipRect, clipRadius);
+          gpu.drawQuad(target, targetRegion, targetW, targetH, surf.view!, surf.region, worldMatrix, opacity, clipRect, clipRadius);
         } finally {
           gpu.releaseSurface(surf);
         }
@@ -2029,7 +2033,7 @@ export function createFrameRenderer(
       try {
         gpu.drawQuad(
           target, targetRegion, targetW, targetH,
-          surf.externalSource ? null : surfTex(surf),
+          surf.externalSource ? null : surfView(surf),
           surf.region, worldMatrix, opacity, clipRect, clipRadius,
           "over", null, surf.uvRot || 0, surf.externalSource || null,
         );
@@ -2044,7 +2048,7 @@ export function createFrameRenderer(
     const workingBgRgba = rootIsLinear ? srgbToLinearRgba(bgRgba) : bgRgba;
     const rootFormat: OffscreenSurfaceFormat = rootIsLinear ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
     const canvasRegion: PictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
-    const directFastPath = !rootIsLinear && presentToScreen && packOutput === null && !gpu.brokenCanvasSwapchain && comp.canRenderDirectToScreen === true;
+    const directFastPath = !rootIsLinear && presentToScreen && packOutput === null && gpu.canRenderDirectToScreen && comp.canRenderDirectToScreen === true;
 
     if (directFastPath && policy?.holdOnProvisional) {
       const isSlotReady = (hit: {
@@ -2111,34 +2115,13 @@ export function createFrameRenderer(
       }
     }
 
-    const finishRootToTarget = (
-      rootSurf: CompositorSurface,
-      destTarget: RenderTarget,
-    ): void => {
-      if (rootIsLinear) {
-        gpu.runPackPass(
-          destTarget,
-          rootSurf.tex!,
-          workingBgRgba,
-          effectiveAlpha === "straight" ? 2 : 0,
-          true,
-          rootDisplayTransform,
-          rootDitherStep8,
-        );
-      } else {
-        gpu.clearTarget(destTarget, bgRgba);
-        gpu.drawQuad(destTarget, canvasRegion, pixelW, pixelH, rootSurf.tex!, canvasRegion, mat4Identity(), 1, null, 0);
-      }
-    };
-
-    gpu.prepareScreenCanvas(pixelW, pixelH);
-    gpu.beginFrame();
+    gpu.beginFrame(pixelW, pixelH, rootIsLinear);
     try {
-      if (directFastPath) {
-        const screenTarget = gpu.acquireScreenTarget(pixelW, pixelH);
+      const screenTarget = directFastPath ? gpu.acquireScreenTarget(pixelW, pixelH) : null;
+      if (screenTarget !== null) {
         gpu.clearTarget(screenTarget, bgRgba);
         await renderIntoTarget(comp.root, screenTarget, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, 0, rootDensity);
-        gpu.flushEncoder();
+        gpu.flush();
         signal?.throwIfAborted();
         gpu.assertAlive("renderFrame-direct-commit");
       } else {
@@ -2153,21 +2136,21 @@ export function createFrameRenderer(
             if (gpu.currentFrameProvisional && policy?.holdOnProvisional) {
               return { hit: "hold", provisional: true, presented: false };
             }
-            if (gpu.brokenCanvasSwapchain) {
-              const presentSurf = gpu.acquireSurface(pixelW, pixelH, canvasRegion);
-              try {
-                finishRootToTarget(rootSurf, surfTarget(presentSurf));
-                await gpu.presentTextureViaReadback(presentSurf.tex!, pixelW, pixelH, effectiveAlpha === "straight", signal);
-              } finally {
-                gpu.releaseSurface(presentSurf);
-              }
-            } else {
-              const screenTarget = gpu.acquireScreenTarget(pixelW, pixelH);
-              finishRootToTarget(rootSurf, screenTarget);
-            }
+            await gpu.presentSurface(rootSurf, {
+              width: pixelW,
+              height: pixelH,
+              region: canvasRegion,
+              bgRgba,
+              workingBgRgba,
+              rootIsLinear,
+              straightAlpha: effectiveAlpha === "straight",
+              displayTransform: rootDisplayTransform,
+              ditherStep8: rootDitherStep8,
+              ...(signal ? { signal } : {}),
+            });
           }
           if (packOutput !== null) {
-            gpu.startPackedReadback(packOutput.readbackSlot, rootSurf.tex!, {
+            gpu.startPackedReadback(packOutput.readbackSlot, rootSurf.view!, {
               width: pixelW,
               height: pixelH,
               bgRgba: workingBgRgba,
@@ -2177,15 +2160,15 @@ export function createFrameRenderer(
               bitDepth: packOutput.bitDepth,
               ditherStep: packOutput.bitDepth === 8 ? rootDitherStep8 : 0,
             });
-          } else if (!presentToScreen || !gpu.brokenCanvasSwapchain) {
-            gpu.flushEncoder();
+          } else {
+            gpu.flush();
           }
         } finally {
           gpu.releaseSurface(rootSurf);
         }
       }
     } finally {
-      gpu.discardPendingEncoder();
+      gpu.discardPendingWork();
       releaseDagCache();
       releaseRequestedDepthNodes();
       gpu.endFrame();

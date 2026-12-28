@@ -24,7 +24,6 @@ import type {
   PictureRgbTransferAnimatedStages,
 } from "./rgb-transfer.js";
 import {
-  validateWgslComputePass,
   validateWgslFragmentPass,
   wgslShaderUsesTimeUniforms,
   type WgslParamsLayout,
@@ -473,15 +472,7 @@ export type PictureShaderFragmentPass = PictureShaderPassBase & {
   readonly fragment: string;
 };
 
-export type PictureShaderComputePass = PictureShaderPassBase & {
-  readonly kind: "compute";
-  /** WGSL compute shader source defining `@compute @workgroup_size(wx, wy, 1) fn main(...)` writing `u_out`. */
-  readonly compute: string;
-  /** Optional explicit `[wx, wy]` workgroup dimensions for compute passes (must match WGSL `@workgroup_size`; `wx, wy in [1, 256]`, `wx * wy <= 256`). */
-  readonly workgroupSize?: readonly [number, number];
-};
-
-export type PictureShaderPass = PictureShaderFragmentPass | PictureShaderComputePass;
+export type PictureShaderPass = PictureShaderFragmentPass;
 
 type PictureCompositorShaderPassBase = {
   readonly id: string;
@@ -494,12 +485,9 @@ type PictureCompositorShaderPassBase = {
   readonly mipmapped?: boolean;
 };
 
-export type PictureCompositorShaderPass =
-  | (PictureCompositorShaderPassBase & { readonly kind?: "fragment" })
-  | (PictureCompositorShaderPassBase & {
-      readonly kind: "compute";
-      readonly workgroupSize: readonly [number, number];
-    });
+export type PictureCompositorShaderPass = PictureCompositorShaderPassBase & {
+  readonly kind?: "fragment";
+};
 
 export type PictureShaderProgram = {
   readonly passes: readonly PictureShaderPass[];
@@ -1561,7 +1549,6 @@ function assertPictureSamplerSpec(value: unknown, label: string): void {
 export type ValidatedPictureShaderPass = {
   readonly layout: WgslParamsLayout | null;
   readonly usesTimeUniforms: boolean;
-  readonly workgroupSize?: readonly [number, number];
 };
 
 export type ValidatedPictureShaderProgram = {
@@ -1785,8 +1772,8 @@ export function validatePictureShaderProgram(
     seen.add(pass.id);
     const rawPass = pass as Record<string, unknown>;
     const kind = pass.kind ?? "fragment";
-    if (kind !== "fragment" && kind !== "compute") {
-      throw new Error(`Picture shader pass ${pass.id} kind must be 'fragment' or 'compute'.`);
+    if (kind !== "fragment") {
+      throw new Error(`Picture shader pass ${pass.id} kind must be 'fragment' (single-source WGSL for WebGPU and WebGL 2).`);
     }
     if (pass.inputs === null || typeof pass.inputs !== "object" || Array.isArray(pass.inputs)
       || Object.values(pass.inputs).some(v => typeof v !== "string" || v.length === 0)) {
@@ -1806,49 +1793,19 @@ export function validatePictureShaderProgram(
     if (pass.mipmapped !== undefined && typeof pass.mipmapped !== "boolean") {
       throw new Error(`Picture shader pass ${pass.id} mipmapped must be boolean.`);
     }
-    if (kind === "compute") {
-      if (rawPass.fragment !== undefined) {
-        throw new Error(`Picture shader compute pass ${pass.id} cannot specify fragment source.`);
-      }
-      const computeSrc = rawPass.compute;
-      if (typeof computeSrc !== "string" || computeSrc.trim().length === 0) {
-        throw new Error(`Picture shader compute pass ${pass.id} requires WGSL compute source.`);
-      }
-      const wgSize = rawPass.workgroupSize as readonly [number, number] | undefined;
-      if (wgSize !== undefined) {
-        if (!Array.isArray(wgSize) || wgSize.length !== 2
-          || !Number.isSafeInteger(wgSize[0]) || !Number.isSafeInteger(wgSize[1])
-          || wgSize[0] < 1 || wgSize[0] > 256
-          || wgSize[1] < 1 || wgSize[1] > 256
-          || wgSize[0] * wgSize[1] > 256) {
-          throw new Error(`Picture shader compute pass ${pass.id} workgroupSize must be [wx, wy] with wx, wy in [1, 256] and wx * wy <= 256.`);
-        }
-      }
-      const res = validateWgslComputePass(
-        computeSrc,
-        pass.inputs,
-        available,
-        `Picture shader compute pass ${pass.id}`,
-        pass.samplers,
-        wgSize,
-      );
-      if (res.usesTimeUniforms) usesTimeUniforms = true;
-      validatedPasses.push(res);
-    } else {
-      if (rawPass.compute !== undefined) {
-        throw new Error(`Picture shader fragment pass ${pass.id} cannot specify compute source.`);
-      }
-      if (rawPass.workgroupSize !== undefined) {
-        throw new Error(`Picture shader fragment pass ${pass.id} cannot specify workgroupSize.`);
-      }
-      const fragSrc = rawPass.fragment;
-      if (typeof fragSrc !== "string" || fragSrc.trim().length === 0) {
-        throw new Error(`Picture shader pass ${pass.id} requires WGSL fragment source.`);
-      }
-      const res = validateWgslFragmentPass(fragSrc, pass.inputs, available, `Picture shader pass ${pass.id}`, pass.samplers);
-      if (res.usesTimeUniforms) usesTimeUniforms = true;
-      validatedPasses.push(res);
+    if (rawPass.compute !== undefined) {
+      throw new Error(`Picture shader pass ${pass.id} cannot specify compute source; use @fragment WGSL.`);
     }
+    if (rawPass.workgroupSize !== undefined) {
+      throw new Error(`Picture shader pass ${pass.id} cannot specify workgroupSize.`);
+    }
+    const fragSrc = rawPass.fragment;
+    if (typeof fragSrc !== "string" || fragSrc.trim().length === 0) {
+      throw new Error(`Picture shader pass ${pass.id} requires WGSL fragment source.`);
+    }
+    const res = validateWgslFragmentPass(fragSrc, pass.inputs, available, `Picture shader pass ${pass.id}`, pass.samplers);
+    if (res.usesTimeUniforms) usesTimeUniforms = true;
+    validatedPasses.push(res);
     if (available !== undefined) available.add(pass.id);
     if (pass.scale !== undefined && (typeof pass.scale !== "number" || !Number.isFinite(pass.scale) || pass.scale <= 0 || pass.scale > 4)) {
       throw new Error(`Picture shader pass ${pass.id} scale must be in (0, 4].`);

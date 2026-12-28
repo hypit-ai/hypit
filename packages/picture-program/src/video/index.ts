@@ -496,8 +496,6 @@ export type PictureVideoExecutionReport = {
   readonly encoder: PictureVideoEncoder;
   readonly codec?: string;
   readonly hardwareEncoder?: boolean;
-  readonly gpuBackend?: "webgpu" | "webgl2";
-  readonly gpuBackendReason?: string;
   readonly gpuRenderer?: string;
   readonly hardwareGpu?: boolean;
   readonly throughputFps?: number;

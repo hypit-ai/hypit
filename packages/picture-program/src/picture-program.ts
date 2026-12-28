@@ -1082,16 +1082,6 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
             ...(pass.precision !== undefined ? { precision: pass.precision } : {}),
             ...(pass.mipmapped !== undefined ? { mipmapped: pass.mipmapped } : {}),
           };
-          if (pass.kind === "compute") {
-            const src = pass.compute;
-            if (!shaderLayoutsBySource.has(src)) shaderLayoutsBySource.set(src, passMeta.layout);
-            return {
-              ...common,
-              kind: "compute",
-              shader: intern(shaders, src),
-              workgroupSize: passMeta.workgroupSize!,
-            };
-          }
           const src = pass.fragment;
           if (!shaderLayoutsBySource.has(src)) shaderLayoutsBySource.set(src, passMeta.layout);
           return {
@@ -1557,12 +1547,8 @@ export class PictureCompilation {
           || !sameJson(node.shader.animatedParams, previous.shader.animatedParams)
           || !sameJson(node.shader.uniformBindings, previous.shader.uniformBindings)
           || !sameJson(
-            node.shader.passes.map(p => p.kind === "compute"
-              ? ["compute", null, p.compute, p.workgroupSize ?? null, p.samplers ?? null, p.mipmapped ?? false]
-              : ["fragment", p.fragment, null, null, p.samplers ?? null, p.mipmapped ?? false]),
-            previous.shader.passes.map(p => p.kind === "compute"
-              ? ["compute", null, p.compute, p.workgroupSize ?? null, p.samplers ?? null, p.mipmapped ?? false]
-              : ["fragment", p.fragment, null, null, p.samplers ?? null, p.mipmapped ?? false]),
+            node.shader.passes.map(p => ["fragment", p.fragment, p.samplers ?? null, p.mipmapped ?? false]),
+            previous.shader.passes.map(p => ["fragment", p.fragment, p.samplers ?? null, p.mipmapped ?? false]),
           ))) return this.#reset(input);
       const fragment = compilePictureProgramInternal({ ...input, root: id, nodes: ownGraph(id, node) }, false);
       compiled.push({ id, node, previous, fragment });

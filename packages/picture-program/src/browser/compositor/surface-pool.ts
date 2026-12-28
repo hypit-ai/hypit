@@ -1,84 +1,103 @@
 import type { PictureRect } from "../../picture-space.js";
-import type { GpuDriver, GpuRenderTarget, GpuTextureHandle } from "./gpu-driver.js";
-import { computeMipLevelCount, type GpuLedgerController } from "./gpu-ledger.js";
-import { FLOAT16_FORMAT, OFFSCREEN_FORMAT, type CompositorSurface, type OffscreenSurfaceFormat } from "./types.js";
+import type { BackendTexture, MutableCompositorRenderStats } from "./backend-contract.js";
+import { computeMipLevelCount, type GpuTextureLedger, type TextureLedgerHandle } from "./gpu-ledger.js";
+import {
+  FLOAT16_FORMAT,
+  OFFSCREEN_FORMAT,
+  type CompositorSurface,
+  type OffscreenSurfaceFormat,
+} from "./types.js";
 
 /**
- * Shared backend-agnostic offscreen surface pool and lazy clear state machine.
+ * Single authoritative owner of offscreen `CompositorSurface` bucketed LRU pooling,
+ * frame-generation stale eviction, `float16Surfaces` stat accounting, and `GpuTextureLedger`
+ * pin/unpin/budget enforcement.
  *
- * Manages frame-generation retention, single-ledger byte accounting, and fused
- * `pendingClears` identically across both WebGPU and WebGL 2 drivers.
+ * Backend-agnostic: shared identically by both WebGPU and WebGL 2 backends.
  */
 
-export type SurfacePool = {
+export type SurfacePoolLedgerControl = {
   beginFrame(): void;
-  endFrame(): void;
+  clearFramePins(): void;
+  finishFrame(): void;
+  frameSerial(): number;
+};
+
+export type SurfacePoolDeps = {
+  readonly maxTexSize: number;
+  readonly hasFloat16Render: boolean;
+  readonly textureLedger: GpuTextureLedger;
+  readonly ledgerCtrl: SurfacePoolLedgerControl;
+  readonly stats: MutableCompositorRenderStats;
+  readonly isAlive: () => boolean;
+  readonly assertAlive: (stage?: string) => void;
+  readonly createSurfaceTexture: (input: {
+    readonly width: number;
+    readonly height: number;
+    readonly format: OffscreenSurfaceFormat;
+    readonly mipLevelCount: number;
+    readonly evict: () => void;
+  }) => BackendTexture;
+  readonly onBeforeRelease?: (surface: CompositorSurface) => void;
+  readonly onBeforeClear?: () => void;
+};
+
+export type SurfacePool = {
   acquireSurface(
     width: number,
     height: number,
     region: PictureRect,
     format?: OffscreenSurfaceFormat,
     mipmapped?: boolean,
-    storage?: boolean,
   ): CompositorSurface;
-  releaseSurface(surface: CompositorSurface | null | undefined): void;
+  releaseSurface(surface: CompositorSurface): void;
   clearSurfacePool(): void;
-  clearTarget(target: GpuRenderTarget, rgba: readonly [number, number, number, number]): void;
-  consumePendingClear(target: GpuRenderTarget): readonly [number, number, number, number] | null;
-  discardPendingClearForTarget(target: GpuRenderTarget): void;
-  flushPendingClear(tex: GpuTextureHandle | null | undefined): void;
-  flushPendingClearForTarget(target: GpuRenderTarget): void;
-  flushAllPendingClears(): void;
-  discardPendingClears(): void;
+  beginFrame(): void;
+  endFrame(): void;
   dispose(): void;
 };
 
-export function createSurfacePool(deps: {
-  readonly driver: GpuDriver;
-  readonly ledger: GpuLedgerController;
-  readonly onFloat16Allocated: () => void;
-  readonly onFusedClear: () => void;
-}): SurfacePool {
-  const { driver, ledger, onFloat16Allocated, onFusedClear } = deps;
-  const { textureLedger } = ledger;
+function surfaceBucketKey(
+  fmt: OffscreenSurfaceFormat,
+  width: number,
+  height: number,
+  mipLevelCount: number,
+): string {
+  return `${fmt}:${width}x${height}${mipLevelCount > 1 ? ":mip" : ""}`;
+}
+
+export function createSurfacePool(deps: SurfacePoolDeps): SurfacePool {
+  const {
+    maxTexSize,
+    hasFloat16Render,
+    textureLedger,
+    ledgerCtrl,
+    stats,
+    isAlive,
+    assertAlive,
+    createSurfaceTexture,
+    onBeforeRelease,
+    onBeforeClear,
+  } = deps;
 
   const surfaceBuckets = new Map<string, CompositorSurface[]>();
   const surfaceLru: CompositorSurface[] = [];
   const pooledSurfaceSet = new WeakSet<CompositorSurface>();
   const surfaceLastUsed = new WeakMap<CompositorSurface, number>();
+  const surfaceLedgerHandles = new WeakMap<CompositorSurface, TextureLedgerHandle>();
 
-  const pendingTexClears = new Map<GpuTextureHandle, readonly [number, number, number, number]>();
-  let pendingScreenClear: { readonly target: GpuRenderTarget; readonly rgba: readonly [number, number, number, number] } | null = null;
-
-  function surfaceBucketKey(
-    fmt: OffscreenSurfaceFormat,
-    width: number,
-    height: number,
-    mipLevelCount: number,
-    storage: boolean,
-  ): string {
-    return fmt + ":" + width + "x" + height + (mipLevelCount > 1 ? ":mip" : "") + (storage ? ":st" : "");
-  }
-
-  function removePooledSurfaceAt(lruIdx: number): void {
+  function removePooledSurfaceAt(lruIdx: number, immediateDestroy = false): void {
     const old = surfaceLru.splice(lruIdx, 1)[0]!;
     pooledSurfaceSet.delete(old);
-    const oldKey = surfaceBucketKey(
-      old.format || OFFSCREEN_FORMAT,
-      old.width,
-      old.height,
-      old.mipLevelCount ?? 1,
-      old.storage === true,
-    );
-    const ob = surfaceBuckets.get(oldKey);
-    if (ob) {
-      const idx = ob.indexOf(old);
-      if (idx >= 0) ob.splice(idx, 1);
+    const oldKey = surfaceBucketKey(old.format || OFFSCREEN_FORMAT, old.width, old.height, old.mipLevelCount ?? 1);
+    const bucket = surfaceBuckets.get(oldKey);
+    if (bucket) {
+      const idx = bucket.indexOf(old);
+      if (idx >= 0) bucket.splice(idx, 1);
     }
-    if (old.tex) {
-      pendingTexClears.delete(old.tex);
-      old.tex.destroy();
-    }
+    surfaceLedgerHandles.get(old)?.remove();
+    surfaceLedgerHandles.delete(old);
+    old.tex?.destroy(immediateDestroy);
   }
 
   function removePooledSurface(target: CompositorSurface): void {
@@ -87,6 +106,8 @@ export function createSurfacePool(deps: {
       removePooledSurfaceAt(idx);
     } else {
       pooledSurfaceSet.delete(target);
+      surfaceLedgerHandles.get(target)?.remove();
+      surfaceLedgerHandles.delete(target);
     }
   }
 
@@ -104,16 +125,14 @@ export function createSurfacePool(deps: {
   }
 
   function beginFrame(): void {
-    ledger.beginFrame();
+    ledgerCtrl.beginFrame();
   }
 
   function endFrame(): void {
-    ledger.clearFramePins();
-    const expiryCutoff = ledger.frameSerial() - 1;
-    if (expiryCutoff > 0) {
-      evictStaleSurfaces(expiryCutoff);
-    }
-    ledger.finishFrame();
+    ledgerCtrl.clearFramePins();
+    const expiryCutoff = ledgerCtrl.frameSerial() - 1;
+    if (expiryCutoff > 0) evictStaleSurfaces(expiryCutoff);
+    ledgerCtrl.finishFrame();
   }
 
   function acquireSurface(
@@ -122,218 +141,121 @@ export function createSurfacePool(deps: {
     region: PictureRect,
     format: OffscreenSurfaceFormat = OFFSCREEN_FORMAT,
     mipmapped = false,
-    storage = false,
   ): CompositorSurface {
-    driver.assertAlive("acquireSurface");
-    const w = Math.max(1, Math.min(driver.maxTexSize, width | 0));
-    const h = Math.max(1, Math.min(driver.maxTexSize, height | 0));
-    const fmt: OffscreenSurfaceFormat = format === FLOAT16_FORMAT ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+    assertAlive("acquireSurface");
+    const w = Math.max(1, Math.min(maxTexSize, width | 0));
+    const h = Math.max(1, Math.min(maxTexSize, height | 0));
+    const fmt: OffscreenSurfaceFormat = format === FLOAT16_FORMAT && hasFloat16Render ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
     const mipLevelCount = mipmapped ? computeMipLevelCount(w, h) : 1;
-    if (fmt === FLOAT16_FORMAT) onFloat16Allocated();
-    const key = surfaceBucketKey(fmt, w, h, mipLevelCount, storage);
+    if (fmt === FLOAT16_FORMAT) stats.float16Surfaces += 1;
+    const key = surfaceBucketKey(fmt, w, h, mipLevelCount);
     const bucket = surfaceBuckets.get(key);
     if (bucket && bucket.length > 0) {
       const s = bucket.pop()!;
       pooledSurfaceSet.delete(s);
       const idx = surfaceLru.indexOf(s);
       if (idx >= 0) surfaceLru.splice(idx, 1);
-      if (s.tex) {
-        s.tex.ledger.setPinned(true);
-        s.tex.ledger.touch();
+      const existingHandle = surfaceLedgerHandles.get(s);
+      if (existingHandle) {
+        existingHandle.setPinned(true);
+        existingHandle.touch();
+      } else {
+        const createdHandle = textureLedger.register({
+          bytes: s.bytes ?? 0,
+          pinned: true,
+          evict: () => { removePooledSurface(s); },
+        });
+        surfaceLedgerHandles.set(s, createdHandle);
       }
       s.region = region;
       s.contentToken = "";
-      surfaceLastUsed.set(s, ledger.frameSerial());
+      surfaceLastUsed.set(s, ledgerCtrl.frameSerial());
       return s;
     }
     let created: CompositorSurface;
-    const tex = driver.createTexture({
+    const tracked = createSurfaceTexture({
       width: w,
       height: h,
       format: fmt,
       mipLevelCount,
-      renderTarget: true,
-      storage,
-      copySrc: true,
-      copyDst: true,
-      pinned: true,
       evict: () => { if (created) removePooledSurface(created); },
     });
     created = {
-      tex,
-      width: tex.width,
-      height: tex.height,
-      mipLevelCount: tex.mipLevelCount,
+      tex: tracked,
+      view: tracked.view,
+      ...(tracked.renderView ? { renderView: tracked.renderView } : {}),
+      width: tracked.width,
+      height: tracked.height,
+      mipLevelCount: tracked.mipLevelCount,
       format: fmt,
-      ...(storage ? { storage: true } : {}),
-      bytes: tex.bytes,
+      bytes: tracked.bytes,
       region,
       pooled: true,
       contentToken: "",
     };
-    surfaceLastUsed.set(created, ledger.frameSerial());
+    surfaceLastUsed.set(created, ledgerCtrl.frameSerial());
+    surfaceLedgerHandles.set(created, tracked.ledger);
     return created;
   }
 
-  function releaseSurface(surface: CompositorSurface | null | undefined): void {
+  function releaseSurface(surface: CompositorSurface): void {
     if (!surface) return;
-    if (surface.tex) driver.notifyTextureReleasing?.(surface.tex);
+    onBeforeRelease?.(surface);
     if (typeof surface.__consumeDag === "function") {
       surface.__consumeDag();
       return;
     }
     if (!surface.pooled) return;
     if (pooledSurfaceSet.has(surface)) return;
-    if (surface.tex) pendingTexClears.delete(surface.tex);
-    if (!driver.isAlive()) {
+    if (!isAlive()) {
+      surfaceLedgerHandles.get(surface)?.remove();
+      surfaceLedgerHandles.delete(surface);
       surface.tex?.destroy();
       return;
     }
     const fmt = surface.format || OFFSCREEN_FORMAT;
-    const key = surfaceBucketKey(fmt, surface.width, surface.height, surface.mipLevelCount ?? 1, surface.storage === true);
+    const key = surfaceBucketKey(fmt, surface.width, surface.height, surface.mipLevelCount ?? 1);
     let bucket = surfaceBuckets.get(key);
     if (!bucket) {
       bucket = [];
       surfaceBuckets.set(key, bucket);
     }
-    surfaceLastUsed.set(surface, ledger.frameSerial());
+    surfaceLastUsed.set(surface, ledgerCtrl.frameSerial());
     pooledSurfaceSet.add(surface);
     bucket.push(surface);
     surfaceLru.push(surface);
-    if (surface.tex) {
-      surface.tex.ledger.setPinned(false);
-      surface.tex.ledger.touch();
-      textureLedger.enforceBudget(surface.tex.ledger);
-    }
-  }
-
-  function clearSurfacePool(): void {
-    pendingTexClears.clear();
-    pendingScreenClear = null;
-    for (const s of surfaceLru) {
-      pooledSurfaceSet.delete(s);
-      s.tex?.destroy();
-    }
-    surfaceLru.length = 0;
-    surfaceBuckets.clear();
-  }
-
-  function clearTarget(target: GpuRenderTarget, rgba: readonly [number, number, number, number]): void {
-    const color: readonly [number, number, number, number] = [rgba[0], rgba[1], rgba[2], rgba[3]];
-    if (target.kind === "texture") {
-      driver.notifyTextureReleasing?.(target.tex);
-      pendingTexClears.set(target.tex, color);
-    } else if (target.tex !== null) {
-      driver.notifyTextureReleasing?.(target.tex);
-      pendingTexClears.set(target.tex, color);
+    let handle = surfaceLedgerHandles.get(surface);
+    if (handle) {
+      handle.setPinned(false);
+      handle.touch();
     } else {
-      pendingScreenClear = { target, rgba: color };
+      handle = textureLedger.register({
+        bytes: surface.bytes ?? 0,
+        evict: () => { removePooledSurface(surface); },
+      });
+      surfaceLedgerHandles.set(surface, handle);
     }
+    textureLedger.enforceBudget(handle);
   }
 
-  function consumePendingClear(target: GpuRenderTarget): readonly [number, number, number, number] | null {
-    if (target.kind === "texture") {
-      const rgba = pendingTexClears.get(target.tex);
-      if (!rgba) return null;
-      pendingTexClears.delete(target.tex);
-      onFusedClear();
-      return rgba;
-    }
-    if (target.tex !== null) {
-      const rgba = pendingTexClears.get(target.tex);
-      if (!rgba) return null;
-      pendingTexClears.delete(target.tex);
-      onFusedClear();
-      return rgba;
-    }
-    if (pendingScreenClear !== null) {
-      const rgba = pendingScreenClear.rgba;
-      pendingScreenClear = null;
-      onFusedClear();
-      return rgba;
-    }
-    return null;
-  }
-
-  function discardPendingClearForTarget(target: GpuRenderTarget): void {
-    if (target.kind === "texture") {
-      pendingTexClears.delete(target.tex);
-      return;
-    }
-    if (target.tex !== null) {
-      pendingTexClears.delete(target.tex);
-      return;
-    }
-    pendingScreenClear = null;
-  }
-
-  function flushPendingClear(tex: GpuTextureHandle | null | undefined): void {
-    if (!tex || pendingTexClears.size === 0) return;
-    const rgba = pendingTexClears.get(tex);
-    if (!rgba) return;
-    pendingTexClears.delete(tex);
-    driver.clearTexture(tex, rgba);
-  }
-
-  function flushPendingClearForTarget(target: GpuRenderTarget): void {
-    if (target.kind === "texture") {
-      flushPendingClear(target.tex);
-      return;
-    }
-    if (target.tex !== null) {
-      flushPendingClear(target.tex);
-      return;
-    }
-    if (pendingScreenClear !== null) {
-      const item = pendingScreenClear;
-      pendingScreenClear = null;
-      driver.clearScreenTarget(item.target, item.rgba);
-    }
-  }
-
-  function flushAllPendingClears(): void {
-    if (pendingTexClears.size > 0) {
-      for (const [tex, rgba] of [...pendingTexClears]) {
-        pendingTexClears.delete(tex);
-        driver.clearTexture(tex, rgba);
-      }
-    }
-    if (pendingScreenClear !== null) {
-      const item = pendingScreenClear;
-      pendingScreenClear = null;
-      driver.clearScreenTarget(item.target, item.rgba);
-    }
-  }
-
-  function discardPendingClears(): void {
-    pendingTexClears.clear();
-    pendingScreenClear = null;
-  }
-
-  function dispose(): void {
-    pendingTexClears.clear();
-    pendingScreenClear = null;
+  function clearAll(immediateDestroy: boolean): void {
+    onBeforeClear?.();
     for (const s of surfaceLru) {
       pooledSurfaceSet.delete(s);
-      s.tex?.destroy(true);
+      surfaceLedgerHandles.get(s)?.remove();
+      surfaceLedgerHandles.delete(s);
+      s.tex?.destroy(immediateDestroy);
     }
     surfaceLru.length = 0;
     surfaceBuckets.clear();
   }
 
   return {
-    beginFrame,
-    endFrame,
     acquireSurface,
     releaseSurface,
-    clearSurfacePool,
-    clearTarget,
-    consumePendingClear,
-    discardPendingClearForTarget,
-    flushPendingClear,
-    flushPendingClearForTarget,
-    flushAllPendingClears,
-    discardPendingClears,
-    dispose,
+    clearSurfacePool: () => clearAll(false),
+    beginFrame,
+    endFrame,
+    dispose: () => clearAll(true),
   };
 }
