@@ -118,6 +118,7 @@ export async function resolveDefaultChromiumPath(explicitPath?: string): Promise
 }
 
 let cachedWindowsGpuDriverInfo: Promise<PictureWorkerHostGpuDriverInfo | null> | undefined;
+let resolvedWindowsGpuDriverInfo: PictureWorkerHostGpuDriverInfo | null | undefined;
 
 /**
  * Probe the active Windows display adapter driver version via CIM/WMI (cached per process).
@@ -152,12 +153,15 @@ export function probeWindowsHostGpuDriverInfo(): Promise<PictureWorkerHostGpuDri
       );
       const chosen = intel ?? hardware ?? list.find(a => typeof a?.Name === "string" && a.Name.length > 0);
       if (!chosen) return null;
-      return {
+      const result: PictureWorkerHostGpuDriverInfo = {
         vendor: chosen.AdapterCompatibility ?? null,
         renderer: chosen.Name ?? null,
         driverVersion: chosen.DriverVersion ?? null,
       };
+      resolvedWindowsGpuDriverInfo = result;
+      return result;
     } catch {
+      resolvedWindowsGpuDriverInfo = null;
       return null;
     }
   })();
@@ -165,7 +169,9 @@ export function probeWindowsHostGpuDriverInfo(): Promise<PictureWorkerHostGpuDri
 }
 
 /** Platform-tuned WebGPU and WebCodecs hardware acceleration flags for headless Chromium rendering. */
-export function chromiumGpuLaunchArgs(hostGpuDriverInfo?: PictureWorkerHostGpuDriverInfo | null): readonly string[] {
+export function chromiumGpuLaunchArgs(
+  hostGpuDriverInfo: PictureWorkerHostGpuDriverInfo | null | undefined = resolvedWindowsGpuDriverInfo,
+): readonly string[] {
   const headlessPacing = [
     "--disable-gpu-vsync",
     "--disable-frame-rate-limit",

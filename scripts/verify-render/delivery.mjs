@@ -169,6 +169,7 @@ export async function runDeliveryDimension(ctx) {
     openNodeHypitApplication,
     openNodeHypitApplicationServer,
     prepareNleCompilation,
+    probeWindowsHostGpuDriverInfo,
     projectRenderCacheScope,
     REMOTE_RAW_RGBA_DISALLOWED_CODE,
     RemoteBrowserBridge,
@@ -586,7 +587,8 @@ export async function runDeliveryDimension(ctx) {
         `delivery.remote: expected offline NO_RENDER_CLIENT_CONNECTED`);
 
       await mkdir(extProfileDir, { recursive: true });
-      extBrowser = spawnHeadlessStudio(chromeExe, extProfileDir, `${addr.origin}/projects`, chromiumGpuLaunchArgs());
+      const gpuLaunchArgs = chromiumGpuLaunchArgs(await probeWindowsHostGpuDriverInfo());
+      extBrowser = spawnHeadlessStudio(chromeExe, extProfileDir, `${addr.origin}/projects`, gpuLaunchArgs);
       await waitForBridgeConnected(remoteRuntime.remoteBridge, true, 45_000, "delivery.remote");
       const prof = remoteRuntime.renderClientProfile();
       assert(prof?.locality === "remote" && prof.clientId.startsWith("studio_") && prof.opfsAvailable === true,
@@ -669,7 +671,8 @@ export async function runDeliveryDimension(ctx) {
     try {
       const lbAddr = await lbServer.listen();
       await mkdir(lbProfileDir, { recursive: true });
-      lbBrowser = spawnHeadlessStudio(chromeExe, lbProfileDir, `${lbAddr.origin}/projects`, chromiumGpuLaunchArgs());
+      const lbGpuLaunchArgs = chromiumGpuLaunchArgs(await probeWindowsHostGpuDriverInfo());
+      lbBrowser = spawnHeadlessStudio(chromeExe, lbProfileDir, `${lbAddr.origin}/projects`, lbGpuLaunchArgs);
       await waitForBridgeConnected(lbRuntime.remoteBridge, true, 45_000, "delivery.loopback");
       const lbProf = lbRuntime.renderClientProfile();
       assert(lbProf?.locality === "loopback" && lbProf.opfsAvailable === true, `delivery.loopback: expected loopback+OPFS, got ${JSON.stringify(lbProf)}`);
@@ -741,11 +744,12 @@ export async function runDeliveryDimension(ctx) {
     try {
       const hibAddr = await hibServer.listen();
       await mkdir(hibProfileDir, { recursive: true });
+      const hibGpuLaunchArgs = chromiumGpuLaunchArgs(await probeWindowsHostGpuDriverInfo());
       hibBrowser = spawnHeadlessStudio(
         chromeExe,
         hibProfileDir,
         `${hibAddr.origin}/projects/${encodeURIComponent(hibReg.id)}/timeline`,
-        chromiumGpuLaunchArgs(),
+        hibGpuLaunchArgs,
       );
       await waitForBridgeConnected(hibRuntime.remoteBridge, true, 45_000, "delivery.hibernation");
       assert(hibRuntime.renderClientProfile()?.locality === "loopback", `delivery.hibernation: expected loopback client`);
