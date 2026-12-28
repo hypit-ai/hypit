@@ -1,33 +1,5 @@
 import type { PictureRect } from "../../picture-space.js";
-import {
-  wgslCutCombineSource,
-  wgslFlowCoarseSearchSource,
-  wgslFlowCutMetricSource,
-  wgslFlowFeatureSource,
-  wgslFlowMedianSource,
-  wgslFlowPyrDownSource,
-  wgslFlowRefineSource,
-  wgslFlowSmoothSource,
-  wgslOpticalFlowInterpSource,
-  wgslVelCombineSource,
-  wgslVelNeighborMaxSource,
-  wgslVelTileMaxSource,
-} from "../../optical-flow-shaders.js";
-import {
-  GPU_SHADER_STAGE,
-  GPU_TEXTURE_USAGE,
-  type GpuBindGroupEntry,
-  type GpuBindGroupLayout,
-  type GpuBindGroupLayoutEntry,
-  type GpuComputePassEncoder,
-  type GpuComputePipeline,
-  type GpuRenderPipeline,
-  type GpuShaderModule,
-  type GpuTexture,
-  type GpuTextureFormat,
-  type GpuTextureView,
-} from "../webgpu-types.js";
-import type { GpuContext, TrackedGpuTexture } from "./gpu-context.js";
+import type { CompositorCore, GpuTextureHandle } from "./compositor-core.js";
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
@@ -36,11 +8,12 @@ import {
 } from "./types.js";
 
 /**
- * WebGPU multi-scale pyramidal bidirectional optical flow engine with unified `GpuTextureLedger`
- * memory accounting, batched Compute Pass pyramid & workgroup parallel reductions (1 ComputePass
- * per flow pair + 1 ComputePass for velocity tile/neighbor reduction), GPU-resident scene-cut
- * detection, occlusion-aware frame interpolation (`optical-flow` reconstruction), and McGuire
- * velocity-guided pixel motion blur.
+ * Shared backend-agnostic multi-scale pyramidal bidirectional optical flow orchestrator.
+ *
+ * Owns pyramid sizing, `flowCache` + `pinCount` ledger eviction, TDR batch splitting,
+ * GPU-resident scene-cut detection, occlusion-aware frame interpolation, and McGuire
+ * centered velocity + tile/neighbor reduction. Dispatches concrete kernels via
+ * `gpu.opticalFlow` (WebGPU compute pass or WebGL 2 fragment passes).
  */
 
 const FLOW_MAX_LONG_EDGE = 640;
@@ -51,32 +24,11 @@ const FLOW_TILE_SIZE = 16;
 
 type CachedFlowEntry = {
   readonly key: string;
-  readonly flow: TrackedGpuTexture;
-  readonly cut: TrackedGpuTexture;
+  readonly flow: GpuTextureHandle;
+  readonly cut: GpuTextureHandle;
   readonly flowW: number;
   readonly flowH: number;
   pinCount: number;
-};
-
-type FlowPipeSet = {
-  readonly bgl4Tex: GpuBindGroupLayout;
-  readonly cbgl1Tex: GpuBindGroupLayout;
-  readonly cbgl2Tex: GpuBindGroupLayout;
-  readonly cbgl3Tex: GpuBindGroupLayout;
-  readonly cbgl4Tex: GpuBindGroupLayout;
-  readonly feat: GpuComputePipeline;
-  readonly pyrDown: GpuComputePipeline;
-  readonly coarse: GpuComputePipeline;
-  readonly median: GpuComputePipeline;
-  readonly refine: GpuComputePipeline;
-  readonly smooth: GpuComputePipeline;
-  readonly cutMetric: GpuComputePipeline;
-  readonly cutCombine: GpuComputePipeline;
-  readonly velCombine: GpuComputePipeline;
-  readonly velTileMax: GpuComputePipeline;
-  readonly velNeighborMax: GpuComputePipeline;
-  readonly interpByFmt: Map<OffscreenSurfaceFormat, GpuRenderPipeline>;
-  readonly modInterp: GpuShaderModule;
 };
 
 export type OpticalFlowAovHandle = {
@@ -146,310 +98,10 @@ function buildPyramidDims(baseW: number, baseH: number): { readonly w: number; r
   return levels;
 }
 
-export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
-  let pipes: FlowPipeSet | null = null;
-  let precompilePromise: Promise<void> | null = null;
+export function createOpticalFlowEngine(gpu: CompositorCore): OpticalFlowEngine {
   const flowCache = new Map<string, CachedFlowEntry>();
   const u4 = new Float32Array(4);
   const u8 = new Float32Array(8);
-
-  function createBgl4Tex(): GpuBindGroupLayout {
-    return gpu.device.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: GPU_SHADER_STAGE.FRAGMENT, buffer: { type: "uniform" } },
-        { binding: 1, visibility: GPU_SHADER_STAGE.FRAGMENT, sampler: { type: "filtering" } },
-        { binding: 2, visibility: GPU_SHADER_STAGE.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d" } },
-        { binding: 3, visibility: GPU_SHADER_STAGE.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d" } },
-        { binding: 4, visibility: GPU_SHADER_STAGE.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d" } },
-        { binding: 5, visibility: GPU_SHADER_STAGE.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d" } },
-      ],
-    });
-  }
-
-  function createComputeBgl(texCount: number): GpuBindGroupLayout {
-    const entries: GpuBindGroupLayoutEntry[] = [
-      { binding: 0, visibility: GPU_SHADER_STAGE.COMPUTE, buffer: { type: "uniform" } },
-      { binding: 1, visibility: GPU_SHADER_STAGE.COMPUTE, sampler: { type: "filtering" } },
-      {
-        binding: 2,
-        visibility: GPU_SHADER_STAGE.COMPUTE,
-        storageTexture: { access: "write-only", format: FLOAT16_FORMAT, viewDimension: "2d" },
-      },
-    ];
-    for (let i = 0; i < texCount; i++) {
-      entries.push({ binding: 3 + i, visibility: GPU_SHADER_STAGE.COMPUTE, texture: { sampleType: "float", viewDimension: "2d" } });
-    }
-    return gpu.device.createBindGroupLayout({ entries });
-  }
-
-  function createModuleCheckedSync(label: string, code: string): GpuShaderModule {
-    const module = gpu.device.createShaderModule({ label, code });
-    if (typeof module.getCompilationInfo === "function") {
-      void module.getCompilationInfo().then((info) => {
-        const errors = info?.messages?.filter(m => m.type === "error") ?? [];
-        if (errors.length > 0) {
-          const detail = errors
-            .map(e => `${e.lineNum > 0 ? `L${e.lineNum}:${e.linePos} ` : ""}${e.message}`)
-            .join("; ");
-          gpu.reportGpuError(`Built-in optical-flow shader '${label}' failed WGSL compilation: ${detail}`);
-        }
-      }, () => {});
-    }
-    return module;
-  }
-
-  function createValidatedModule(label: string, code: string): Promise<GpuShaderModule> {
-    return gpu.createValidatedShaderModule({
-      label,
-      code,
-      failurePrefix: `Built-in optical-flow shader '${label}' WebGPU`,
-    });
-  }
-
-  function createValidatedComputePipeline(
-    label: string,
-    module: GpuShaderModule,
-    entryPoint: string,
-    bgl: GpuBindGroupLayout,
-  ): Promise<GpuComputePipeline> {
-    return gpu.createValidatedPipeline({
-      failurePrefix: `Built-in optical-flow compute pipeline '${label}'`,
-      create: () => gpu.createComputePipeAsync({
-        label,
-        layout: gpu.device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
-        compute: { module, entryPoint },
-      }),
-    });
-  }
-
-  function createValidatedRenderPipeline(
-    label: string,
-    module: GpuShaderModule,
-    entryPoint: string,
-    bgl: GpuBindGroupLayout,
-    format: GpuTextureFormat = FLOAT16_FORMAT,
-  ): Promise<GpuRenderPipeline> {
-    return gpu.createValidatedPipeline({
-      failurePrefix: `Built-in optical-flow pipeline '${label}'`,
-      create: () => gpu.createPipeAsync({
-        label,
-        layout: gpu.device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
-        vertex: { module, entryPoint: "vs_full" },
-        fragment: { module, entryPoint, targets: [{ format }] },
-        primitive: { topology: "triangle-list", cullMode: "none" },
-      }),
-    });
-  }
-
-  async function precompile(formats: readonly OffscreenSurfaceFormat[] = [OFFSCREEN_FORMAT]): Promise<void> {
-    if (!gpu.isAlive()) return;
-    if (pipes === null) {
-      if (precompilePromise === null) {
-        precompilePromise = (async () => {
-          gpu.assertAlive("optical-flow-precompile");
-          const bgl4Tex = createBgl4Tex();
-          const cbgl1Tex = createComputeBgl(1);
-          const cbgl2Tex = createComputeBgl(2);
-          const cbgl3Tex = createComputeBgl(3);
-          const cbgl4Tex = createComputeBgl(4);
-          const [
-            modFeat, modPyrDown, modCoarse, modMedian, modRefine, modSmooth,
-            modCut, modCutCombine, modVelCombine, modVelTile, modVelNeigh, modInterp,
-          ] = await Promise.all([
-            createValidatedModule("flow-feat", wgslFlowFeatureSource),
-            createValidatedModule("flow-pyr-down", wgslFlowPyrDownSource),
-            createValidatedModule("flow-coarse", wgslFlowCoarseSearchSource),
-            createValidatedModule("flow-median", wgslFlowMedianSource),
-            createValidatedModule("flow-refine", wgslFlowRefineSource),
-            createValidatedModule("flow-smooth", wgslFlowSmoothSource),
-            createValidatedModule("flow-cut", wgslFlowCutMetricSource),
-            createValidatedModule("flow-cut-combine", wgslCutCombineSource),
-            createValidatedModule("flow-vel-combine", wgslVelCombineSource),
-            createValidatedModule("flow-vel-tile", wgslVelTileMaxSource),
-            createValidatedModule("flow-vel-neigh", wgslVelNeighborMaxSource),
-            createValidatedModule("flow-interp", wgslOpticalFlowInterpSource),
-          ]);
-          const [
-            feat, pyrDown, coarse, median, refine, smooth,
-            cutMetric, cutCombine, velCombine, velTileMax, velNeighborMax,
-          ] = await Promise.all([
-            createValidatedComputePipeline("flow-feat", modFeat, "cs_flow_feat", cbgl1Tex),
-            createValidatedComputePipeline("flow-pyr-down", modPyrDown, "cs_flow_pyr_down", cbgl1Tex),
-            createValidatedComputePipeline("flow-coarse", modCoarse, "cs_flow_coarse", cbgl2Tex),
-            createValidatedComputePipeline("flow-median", modMedian, "cs_flow_median", cbgl1Tex),
-            createValidatedComputePipeline("flow-refine", modRefine, "cs_flow_refine", cbgl3Tex),
-            createValidatedComputePipeline("flow-smooth", modSmooth, "cs_flow_smooth", cbgl3Tex),
-            createValidatedComputePipeline("flow-cut", modCut, "cs_flow_cut", cbgl3Tex),
-            createValidatedComputePipeline("flow-cut-combine", modCutCombine, "cs_cut_combine", cbgl2Tex),
-            createValidatedComputePipeline("flow-vel-combine", modVelCombine, "cs_vel_combine", cbgl4Tex),
-            createValidatedComputePipeline("flow-vel-tile", modVelTile, "cs_vel_tile_max", cbgl1Tex),
-            createValidatedComputePipeline("flow-vel-neigh", modVelNeigh, "cs_vel_neighbor_max", cbgl1Tex),
-          ]);
-          gpu.assertAlive("optical-flow-precompile-complete");
-          pipes = {
-            bgl4Tex,
-            cbgl1Tex,
-            cbgl2Tex,
-            cbgl3Tex,
-            cbgl4Tex,
-            feat,
-            pyrDown,
-            coarse,
-            median,
-            refine,
-            smooth,
-            cutMetric,
-            cutCombine,
-            velCombine,
-            velTileMax,
-            velNeighborMax,
-            interpByFmt: new Map(),
-            modInterp,
-          };
-        })();
-        precompilePromise.catch(() => { precompilePromise = null; });
-      }
-      await precompilePromise;
-    }
-    const p = pipes;
-    if (!p) return;
-    const fmtTasks: Promise<void>[] = [];
-    for (const fmt of formats) {
-      if (!p.interpByFmt.has(fmt)) {
-        fmtTasks.push(
-          createValidatedRenderPipeline("flow-interp:" + fmt, p.modInterp, "fs_flow_interp", p.bgl4Tex, fmt)
-            .then(pipe => { p.interpByFmt.set(fmt, pipe); }),
-        );
-      }
-    }
-    if (fmtTasks.length > 0) await Promise.all(fmtTasks);
-  }
-
-  function ensurePipes(): FlowPipeSet {
-    if (pipes !== null) return pipes;
-    const bgl4Tex = createBgl4Tex();
-    const cbgl1Tex = createComputeBgl(1);
-    const cbgl2Tex = createComputeBgl(2);
-    const cbgl3Tex = createComputeBgl(3);
-    const cbgl4Tex = createComputeBgl(4);
-    const makeComputePipe = (
-      label: string,
-      code: string,
-      entryPoint: string,
-      bgl: GpuBindGroupLayout,
-    ): GpuComputePipeline => {
-      const module = createModuleCheckedSync(label, code);
-      return gpu.device.createComputePipeline({
-        label,
-        layout: gpu.device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
-        compute: { module, entryPoint },
-      });
-    };
-
-    const feat = makeComputePipe("flow-feat", wgslFlowFeatureSource, "cs_flow_feat", cbgl1Tex);
-    const pyrDown = makeComputePipe("flow-pyr-down", wgslFlowPyrDownSource, "cs_flow_pyr_down", cbgl1Tex);
-    const coarse = makeComputePipe("flow-coarse", wgslFlowCoarseSearchSource, "cs_flow_coarse", cbgl2Tex);
-    const median = makeComputePipe("flow-median", wgslFlowMedianSource, "cs_flow_median", cbgl1Tex);
-    const refine = makeComputePipe("flow-refine", wgslFlowRefineSource, "cs_flow_refine", cbgl3Tex);
-    const smooth = makeComputePipe("flow-smooth", wgslFlowSmoothSource, "cs_flow_smooth", cbgl3Tex);
-    const cutMetric = makeComputePipe("flow-cut", wgslFlowCutMetricSource, "cs_flow_cut", cbgl3Tex);
-    const cutCombine = makeComputePipe("flow-cut-combine", wgslCutCombineSource, "cs_cut_combine", cbgl2Tex);
-    const velCombine = makeComputePipe("flow-vel-combine", wgslVelCombineSource, "cs_vel_combine", cbgl4Tex);
-    const velTileMax = makeComputePipe("flow-vel-tile", wgslVelTileMaxSource, "cs_vel_tile_max", cbgl1Tex);
-    const velNeighborMax = makeComputePipe("flow-vel-neigh", wgslVelNeighborMaxSource, "cs_vel_neighbor_max", cbgl1Tex);
-    const modInterp = createModuleCheckedSync("flow-interp", wgslOpticalFlowInterpSource);
-
-    pipes = {
-      bgl4Tex,
-      cbgl1Tex,
-      cbgl2Tex,
-      cbgl3Tex,
-      cbgl4Tex,
-      feat,
-      pyrDown,
-      coarse,
-      median,
-      refine,
-      smooth,
-      cutMetric,
-      cutCombine,
-      velCombine,
-      velTileMax,
-      velNeighborMax,
-      interpByFmt: new Map(),
-      modInterp,
-    };
-    return pipes;
-  }
-
-  function getInterpPipeline(p: FlowPipeSet, fmt: OffscreenSurfaceFormat): GpuRenderPipeline {
-    let pipe = p.interpByFmt.get(fmt);
-    if (!pipe) {
-      pipe = gpu.device.createRenderPipeline({
-        label: "flow-interp:" + fmt,
-        layout: gpu.device.createPipelineLayout({ bindGroupLayouts: [p.bgl4Tex] }),
-        vertex: { module: p.modInterp, entryPoint: "vs_full" },
-        fragment: { module: p.modInterp, entryPoint: "fs_flow_interp", targets: [{ format: fmt }] },
-        primitive: { topology: "triangle-list", cullMode: "none" },
-      });
-      p.interpByFmt.set(fmt, pipe);
-    }
-    return pipe;
-  }
-
-  function dispatchCompute(
-    cPass: GpuComputePassEncoder,
-    dstView: GpuTextureView,
-    workgroupsX: number,
-    workgroupsY: number,
-    pipeline: GpuComputePipeline,
-    bgl: GpuBindGroupLayout,
-    uniforms: Float32Array,
-    texViews: readonly GpuTextureView[],
-  ): void {
-    const uBinding = gpu.writeUniformFloats(uniforms);
-    const entries: GpuBindGroupEntry[] = [
-      { binding: 0, resource: uBinding },
-      { binding: 1, resource: gpu.linearSampler },
-      { binding: 2, resource: dstView },
-    ];
-    for (let i = 0; i < texViews.length; i++) {
-      entries.push({ binding: 3 + i, resource: texViews[i]! });
-    }
-    const bg = gpu.device.createBindGroup({ layout: bgl, entries });
-    cPass.setPipeline(pipeline);
-    cPass.setBindGroup(0, bg);
-    cPass.dispatchWorkgroups(workgroupsX, workgroupsY, 1);
-  }
-
-  function runFullPass(
-    dstView: GpuTextureView,
-    w: number,
-    h: number,
-    pipeline: GpuRenderPipeline,
-    bgl: GpuBindGroupLayout,
-    uniforms: Float32Array,
-    texViews: readonly GpuTextureView[],
-  ): void {
-    const uBinding = gpu.writeUniformFloats(uniforms);
-    const entries: GpuBindGroupEntry[] = [
-      { binding: 0, resource: uBinding },
-      { binding: 1, resource: gpu.linearSampler },
-    ];
-    for (let i = 0; i < texViews.length; i++) {
-      entries.push({ binding: 2 + i, resource: texViews[i]! });
-    }
-    const bg = gpu.device.createBindGroup({ layout: bgl, entries });
-    const enc = gpu.ensureEncoder();
-    const pass = enc.beginRenderPass({
-      colorAttachments: [{ view: dstView, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
-    });
-    pass.setViewport(0, 0, w, h, 0, 1);
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, bg);
-    pass.draw(3);
-    pass.end();
-  }
 
   function deleteFlowEntry(key: string): void {
     const existing = flowCache.get(key);
@@ -480,15 +132,14 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
 
   function computeBidirectionalFlow(
     cacheKey: string | null,
-    viewA: GpuTextureView,
-    viewB: GpuTextureView,
+    texA: GpuTextureHandle,
+    texB: GpuTextureHandle,
     srcW: number,
     srcH: number,
     isLinear: boolean,
   ): {
-    readonly flowView: GpuTextureView;
-    readonly cutTex: GpuTexture;
-    readonly cutView: GpuTextureView;
+    readonly flowTex: GpuTextureHandle;
+    readonly cutTex: GpuTextureHandle;
     readonly flowW: number;
     readonly flowH: number;
     readonly release: () => void;
@@ -500,9 +151,8 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
         hit.cut.ledger.touch();
         const release = pinFlowEntry(hit);
         return {
-          flowView: hit.flow.view,
-          cutTex: hit.cut.tex,
-          cutView: hit.cut.view,
+          flowTex: hit.flow,
+          cutTex: hit.cut,
           flowW: hit.flowW,
           flowH: hit.flowH,
           release,
@@ -510,7 +160,6 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
       }
     }
 
-    const p = ensurePipes();
     const { width: flowW, height: flowH } = computeFlowDims(srcW, srcH);
     const levels = buildPyramidDims(flowW, flowH);
     const dummyRegion: PictureRect = { x: 0, y: 0, width: flowW, height: flowH };
@@ -518,40 +167,40 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
     const pyrB: CompositorSurface[] = [];
     let currentFlow: CompositorSurface | null = null;
     let tempFlow: CompositorSurface | null = null;
-    let cachedFlow: TrackedGpuTexture | null = null;
-    let cachedCut: TrackedGpuTexture | null = null;
+    let cachedFlow: GpuTextureHandle | null = null;
+    let cachedCut: GpuTextureHandle | null = null;
     let cutSurf: CompositorSurface | null = null;
-    let cPass: GpuComputePassEncoder | null = null;
+    let batchOpen = false;
 
     try {
-      // Pre-allocate destination cut texture so the entire pyramid + 8x8 workgroup cut reduction
-      // runs inside ONE continuous GPUComputePassEncoder.
-      let cutDstView: GpuTextureView;
+      let cutDstTex: GpuTextureHandle;
       if (cacheKey !== null) {
-        cachedFlow = gpu.allocTrackedTexture({
+        cachedFlow = gpu.createTexture({
           width: flowW,
           height: flowH,
           format: FLOAT16_FORMAT,
-          usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST,
+          copyDst: true,
           pinned: true,
           evict: () => deleteFlowEntry(cacheKey),
         });
-        cachedCut = gpu.allocTrackedTexture({
+        cachedCut = gpu.createTexture({
           width: 1,
           height: 1,
           format: FLOAT16_FORMAT,
-          usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.STORAGE_BINDING | GPU_TEXTURE_USAGE.COPY_SRC,
+          renderTarget: true,
+          storage: true,
+          copySrc: true,
           pinned: true,
           evict: () => deleteFlowEntry(cacheKey),
         });
-        cutDstView = cachedCut.view;
+        cutDstTex = cachedCut;
       } else {
         cutSurf = gpu.acquireSurface(1, 1, { x: 0, y: 0, width: 1, height: 1 }, FLOAT16_FORMAT, false, true);
-        cutDstView = cutSurf.view!;
+        cutDstTex = cutSurf.tex!;
       }
 
-      const enc = gpu.ensureEncoder();
-      cPass = enc.beginComputePass({ label: "optical-flow-pyramid" });
+      gpu.opticalFlow.beginBatch("optical-flow-pyramid");
+      batchOpen = true;
 
       // 1. Extract L0 opponent-color + alpha features for A and B
       const fA0 = gpu.acquireSurface(flowW, flowH, dummyRegion, FLOAT16_FORMAT, false, true);
@@ -559,11 +208,10 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
       const fB0 = gpu.acquireSurface(flowW, flowH, dummyRegion, FLOAT16_FORMAT, false, true);
       pyrB.push(fB0);
 
-      u4[0] = isLinear ? 1 : 0; u4[1] = srcW; u4[2] = srcH; u4[3] = 0;
-      const wg0X = Math.ceil(flowW / 8);
-      const wg0Y = Math.ceil(flowH / 8);
-      dispatchCompute(cPass, fA0.view!, wg0X, wg0Y, p.feat, p.cbgl1Tex, u4, [viewA]);
-      dispatchCompute(cPass, fB0.view!, wg0X, wg0Y, p.feat, p.cbgl1Tex, u4, [viewB]);
+      u8[0] = isLinear ? 1 : 0; u8[1] = srcW; u8[2] = srcH; u8[3] = 0;
+      u8[4] = flowW; u8[5] = flowH; u8[6] = 0; u8[7] = 0;
+      gpu.opticalFlow.dispatch("feat", fA0.tex!, u8, [texA]);
+      gpu.opticalFlow.dispatch("feat", fB0.tex!, u8, [texB]);
 
       // 2. Build 2x Gaussian feature pyramids L1..L_max
       for (let lvl = 1; lvl < levels.length; lvl++) {
@@ -574,48 +222,40 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
         const sB = gpu.acquireSurface(cur.w, cur.h, dummyRegion, FLOAT16_FORMAT, false, true);
         pyrB.push(sB);
         u4[0] = 1 / prev.w; u4[1] = 1 / prev.h; u4[2] = 0; u4[3] = 0;
-        const wgx = Math.ceil(cur.w / 8);
-        const wgy = Math.ceil(cur.h / 8);
-        dispatchCompute(cPass, sA.view!, wgx, wgy, p.pyrDown, p.cbgl1Tex, u4, [pyrA[lvl - 1]!.view!]);
-        dispatchCompute(cPass, sB.view!, wgx, wgy, p.pyrDown, p.cbgl1Tex, u4, [pyrB[lvl - 1]!.view!]);
+        gpu.opticalFlow.dispatch("pyrDown", sA.tex!, u4, [pyrA[lvl - 1]!.tex!]);
+        gpu.opticalFlow.dispatch("pyrDown", sB.tex!, u4, [pyrB[lvl - 1]!.tex!]);
       }
 
-      // 3. Coarsest-level bidirectional patch search (r = 5 on <=20px top level covers >=25% frame width)
+      // 3. Coarsest-level bidirectional patch search
       const topIdx = levels.length - 1;
       const top = levels[topIdx]!;
-      const topWgX = Math.ceil(top.w / 8);
-      const topWgY = Math.ceil(top.h / 8);
       currentFlow = gpu.acquireSurface(top.w, top.h, dummyRegion, FLOAT16_FORMAT, false, true);
       u4[0] = 1 / top.w; u4[1] = 1 / top.h; u4[2] = 5; u4[3] = 0;
-      dispatchCompute(cPass, currentFlow.view!, topWgX, topWgY, p.coarse, p.cbgl2Tex, u4, [pyrA[topIdx]!.view!, pyrB[topIdx]!.view!]);
+      gpu.opticalFlow.dispatch("coarse", currentFlow.tex!, u4, [pyrA[topIdx]!.tex!, pyrB[topIdx]!.tex!]);
 
-      // Edge-aware joint bilateral smooth on coarse initialization (never unweighted median on tiny top levels)
       tempFlow = gpu.acquireSurface(top.w, top.h, dummyRegion, FLOAT16_FORMAT, false, true);
       u4[0] = 1 / top.w; u4[1] = 1 / top.h; u4[2] = 24.0; u4[3] = 0.14;
-      dispatchCompute(cPass, tempFlow.view!, topWgX, topWgY, p.smooth, p.cbgl3Tex, u4, [pyrA[topIdx]!.view!, pyrB[topIdx]!.view!, currentFlow.view!]);
+      gpu.opticalFlow.dispatch("smooth", tempFlow.tex!, u4, [pyrA[topIdx]!.tex!, pyrB[topIdx]!.tex!, currentFlow.tex!]);
       gpu.releaseSurface(currentFlow);
       currentFlow = tempFlow;
       tempFlow = null;
 
       // 4. Coarse-to-fine bidirectional variational Lucas-Kanade refinement + median + joint bilateral smoothing
       for (let lvl = topIdx; lvl >= 0; lvl--) {
-        // Submit coarse feature extraction + coarse pyramid passes before heavy fine-level (L1/L0)
-        // refinement so a single pyramid submission never approaches Windows WDDM 2s TDR on iGPUs.
         if (lvl === 1 && levels.length >= 4) {
-          cPass.end();
-          cPass = null;
+          gpu.opticalFlow.flushBatch();
+          batchOpen = false;
           gpu.flushEncoder();
-          cPass = gpu.ensureEncoder().beginComputePass({ label: "optical-flow-pyramid-fine" });
+          gpu.opticalFlow.beginBatch("optical-flow-pyramid-fine");
+          batchOpen = true;
         }
         const cur = levels[lvl]!;
-        const wgx = Math.ceil(cur.w / 8);
-        const wgy = Math.ceil(cur.h / 8);
         const iters = lvl === 0 ? FLOW_REFINE_ITERS_FINE : FLOW_REFINE_ITERS_COARSE;
         for (let it = 0; it < iters; it++) {
           const refined = gpu.acquireSurface(cur.w, cur.h, dummyRegion, FLOAT16_FORMAT, false, true);
           tempFlow = refined;
           u4[0] = 1 / cur.w; u4[1] = 1 / cur.h; u4[2] = 1.5; u4[3] = 0.0025;
-          dispatchCompute(cPass, refined.view!, wgx, wgy, p.refine, p.cbgl3Tex, u4, [pyrA[lvl]!.view!, pyrB[lvl]!.view!, currentFlow.view!]);
+          gpu.opticalFlow.dispatch("refine", refined.tex!, u4, [pyrA[lvl]!.tex!, pyrB[lvl]!.tex!, currentFlow.tex!]);
           gpu.releaseSurface(currentFlow);
           currentFlow = refined;
           tempFlow = null;
@@ -623,7 +263,7 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
           const smoothed = gpu.acquireSurface(cur.w, cur.h, dummyRegion, FLOAT16_FORMAT, false, true);
           tempFlow = smoothed;
           u4[0] = 1 / cur.w; u4[1] = 1 / cur.h; u4[2] = 28.0; u4[3] = 0.14;
-          dispatchCompute(cPass, smoothed.view!, wgx, wgy, p.smooth, p.cbgl3Tex, u4, [pyrA[lvl]!.view!, pyrB[lvl]!.view!, currentFlow.view!]);
+          gpu.opticalFlow.dispatch("smooth", smoothed.tex!, u4, [pyrA[lvl]!.tex!, pyrB[lvl]!.tex!, currentFlow.tex!]);
           gpu.releaseSurface(currentFlow);
           currentFlow = smoothed;
           tempFlow = null;
@@ -632,27 +272,26 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
           const med = gpu.acquireSurface(cur.w, cur.h, dummyRegion, FLOAT16_FORMAT, false, true);
           tempFlow = med;
           u4[0] = 0; u4[1] = 0; u4[2] = 0; u4[3] = 0;
-          dispatchCompute(cPass, med.view!, wgx, wgy, p.median, p.cbgl1Tex, u4, [currentFlow.view!]);
+          gpu.opticalFlow.dispatch("median", med.tex!, u4, [currentFlow.tex!]);
           gpu.releaseSurface(currentFlow);
           currentFlow = med;
           tempFlow = null;
         }
       }
 
-      // 5. 1x1 GPU-resident scene-cut metric (8x8 workgroup parallel tree reduction on Gaussian top pyramid)
+      // 5. 1x1 GPU-resident scene-cut metric
       u4[0] = 0.20; u4[1] = 0.32; u4[2] = flowW; u4[3] = flowH;
-      dispatchCompute(cPass, cutDstView, 1, 1, p.cutMetric, p.cbgl3Tex, u4, [pyrA[topIdx]!.view!, pyrB[topIdx]!.view!, currentFlow.view!]);
+      gpu.opticalFlow.dispatch("cutMetric", cutDstTex, u4, [pyrA[topIdx]!.tex!, pyrB[topIdx]!.tex!, currentFlow.tex!], {
+        workgroupsX: 1,
+        workgroupsY: 1,
+      });
 
-      cPass.end();
-      cPass = null;
+      gpu.opticalFlow.flushBatch();
+      batchOpen = false;
 
       // 6. Materialize final cached or transient flow handle
       if (cacheKey !== null && cachedFlow !== null && cachedCut !== null) {
-        gpu.ensureEncoder().copyTextureToTexture(
-          { texture: currentFlow.tex! },
-          { texture: cachedFlow.tex },
-          [flowW, flowH, 1],
-        );
+        gpu.copyTexture(currentFlow.tex!, cachedFlow);
         const cached: CachedFlowEntry = {
           key: cacheKey,
           flow: cachedFlow,
@@ -666,9 +305,8 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
         const release = pinFlowEntry(cached);
         flowCache.set(cacheKey, cached);
         return {
-          flowView: cached.flow.view,
-          cutTex: cached.cut.tex,
-          cutView: cached.cut.view,
+          flowTex: cached.flow,
+          cutTex: cached.cut,
           flowW,
           flowH,
           release,
@@ -680,9 +318,8 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
       currentFlow = null;
       cutSurf = null;
       return {
-        flowView: ownedFlow.view!,
+        flowTex: ownedFlow.tex!,
         cutTex: ownedCut.tex!,
-        cutView: ownedCut.view!,
         flowW,
         flowH,
         release() {
@@ -691,7 +328,7 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
         },
       };
     } catch (err) {
-      if (cPass) { try { cPass.end(); } catch {} }
+      if (batchOpen) { try { gpu.opticalFlow.flushBatch(); } catch {} }
       cachedFlow?.destroy();
       cachedCut?.destroy();
       if (cutSurf) gpu.releaseSurface(cutSurf);
@@ -714,38 +351,34 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
     readonly outputLinear: boolean;
     readonly mipmapped?: boolean;
   }): CompositorSurface {
-    const p = ensurePipes();
     const { surfA, surfB, alpha, reference, outputFormat, outputLinear, mipmapped = false } = input;
     const fmt: OffscreenSurfaceFormat = outputLinear ? FLOAT16_FORMAT : outputFormat;
-    gpu.flushPendingClear(surfA.view);
-    gpu.flushPendingClear(surfB.view);
+    gpu.flushPendingClear(surfA.tex);
+    gpu.flushPendingClear(surfB.tex);
 
     const flow = computeBidirectionalFlow(
       input.cacheKey,
-      surfA.view!,
-      surfB.view!,
+      surfA.tex!,
+      surfB.tex!,
       surfA.width,
       surfA.height,
       outputLinear,
     );
     const out = gpu.acquireSurface(surfA.width, surfA.height, reference, fmt, mipmapped);
     try {
-      const isLin = outputLinear ? 1 : 0;
-      u4[0] = Math.max(0, Math.min(1, alpha));
-      u4[1] = 1 / flow.flowW;
-      u4[2] = 1 / flow.flowH;
-      u4[3] = isLin;
-      runFullPass(
-        (out.renderView ?? out.view)!,
-        out.width,
-        out.height,
-        getInterpPipeline(p, fmt),
-        p.bgl4Tex,
-        u4,
-        [surfA.view!, surfB.view!, flow.flowView, flow.cutView],
+      gpu.runOpticalFlowInterpPass(
+        out,
+        surfA.tex!,
+        surfB.tex!,
+        flow.flowTex,
+        flow.cutTex,
+        alpha,
+        1 / flow.flowW,
+        1 / flow.flowH,
+        outputLinear,
       );
       if ((out.mipLevelCount ?? 1) > 1 && out.tex) {
-        gpu.generateMipmaps(out.tex, out.width, out.height, fmt, out.mipLevelCount!, out.renderView ?? undefined);
+        gpu.generateMipmaps(out.tex);
       }
       out.contentToken = `of:${surfA.contentToken}\0${surfB.contentToken}|${alpha.toFixed(5)}|${fmt}`;
       return out;
@@ -759,8 +392,7 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
 
   function makeEmptyAovSurface(region: PictureRect): CompositorSurface {
     return {
-      tex: null,
-      view: gpu.empty2dView,
+      tex: gpu.empty2dTex,
       width: 1,
       height: 1,
       format: OFFSCREEN_FORMAT,
@@ -785,13 +417,12 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
         release() {},
       };
     }
-    gpu.flushPendingClear(surfA.view);
-    gpu.flushPendingClear(surfB.view);
-    const flow = computeBidirectionalFlow(cacheKey, surfA.view!, surfB.view!, surfA.width, surfA.height, isLinear);
+    gpu.flushPendingClear(surfA.tex);
+    gpu.flushPendingClear(surfB.tex);
+    const flow = computeBidirectionalFlow(cacheKey, surfA.tex!, surfB.tex!, surfA.width, surfA.height, isLinear);
     const flowToken = cacheKey !== null ? `flow:${cacheKey}` : `flow:${surfA.contentToken}\0${surfB.contentToken}`;
     const flowSurf: CompositorSurface = {
-      tex: null,
-      view: flow.flowView,
+      tex: flow.flowTex,
       width: flow.flowW,
       height: flow.flowH,
       format: FLOAT16_FORMAT,
@@ -800,8 +431,7 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
       contentToken: flowToken,
     };
     const cutSurf: CompositorSurface = {
-      tex: null,
-      view: flow.cutView,
+      tex: flow.cutTex,
       width: 1,
       height: 1,
       format: FLOAT16_FORMAT,
@@ -854,10 +484,9 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
       return emptyHandle();
     }
 
-    const p = ensurePipes();
-    gpu.flushPendingClear(currSurf.view);
-    if (needPrev) gpu.flushPendingClear(prevSurf.view);
-    if (needNext) gpu.flushPendingClear(nextSurf.view);
+    gpu.flushPendingClear(currSurf.tex);
+    if (needPrev) gpu.flushPendingClear(prevSurf.tex);
+    if (needNext) gpu.flushPendingClear(nextSurf.tex);
 
     const w = currSurf.width;
     const h = currSurf.height;
@@ -878,11 +507,11 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
 
     try {
       flowPrev = needPrev
-        ? computeBidirectionalFlow(prevKey, prevSurf.view!, currSurf.view!, w, h, isLinear)
+        ? computeBidirectionalFlow(prevKey, prevSurf.tex!, currSurf.tex!, w, h, isLinear)
         : null;
       if (flowPrev !== null && needNext) gpu.flushEncoder();
       flowNext = needNext
-        ? computeBidirectionalFlow(nextKey, currSurf.view!, nextSurf.view!, w, h, isLinear)
+        ? computeBidirectionalFlow(nextKey, currSurf.tex!, nextSurf.tex!, w, h, isLinear)
         : null;
       const refFlow = flowNext ?? flowPrev;
       if (!refFlow) {
@@ -901,8 +530,7 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
         cutOut = gpu.acquireSurface(1, 1, unitRect, FLOAT16_FORMAT, false, true);
       }
 
-      const enc = gpu.ensureEncoder();
-      const cPass = enc.beginComputePass({ label: "motion-aov-centered-vel" });
+      gpu.opticalFlow.beginBatch("motion-aov-centered-vel");
       try {
         u8[0] = velocityScale;
         u8[1] = maxRadiusPx;
@@ -912,39 +540,30 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
         u8[5] = flowNext ? 1 : 0;
         u8[6] = Math.max(1, currSurf.region.width);
         u8[7] = Math.max(1, currSurf.region.height);
-        dispatchCompute(
-          cPass,
-          velSurf.view!,
-          Math.ceil(flowW / 8),
-          Math.ceil(flowH / 8),
-          p.velCombine,
-          p.cbgl4Tex,
+        gpu.opticalFlow.dispatch(
+          "velCombine",
+          velSurf.tex!,
           u8,
           [
-            flowPrev ? flowPrev.flowView : refFlow.flowView,
-            flowNext ? flowNext.flowView : refFlow.flowView,
-            flowPrev ? flowPrev.cutView : refFlow.cutView,
-            flowNext ? flowNext.cutView : refFlow.cutView,
+            flowPrev ? flowPrev.flowTex : refFlow.flowTex,
+            flowNext ? flowNext.flowTex : refFlow.flowTex,
+            flowPrev ? flowPrev.cutTex : refFlow.cutTex,
+            flowNext ? flowNext.cutTex : refFlow.cutTex,
           ],
         );
 
         if (needNeighborMax && tileSurf && neighSurf) {
           u4[0] = 1 / flowW; u4[1] = 1 / flowH; u4[2] = FLOW_TILE_SIZE; u4[3] = 0;
-          dispatchCompute(cPass, tileSurf.view!, tileW, tileH, p.velTileMax, p.cbgl1Tex, u4, [velSurf.view!]);
+          gpu.opticalFlow.dispatch("velTileMax", tileSurf.tex!, u4, [velSurf.tex!], {
+            workgroupsX: tileW,
+            workgroupsY: tileH,
+            tileSize: FLOW_TILE_SIZE,
+          });
 
           const flowScale = Math.max(flowW / Math.max(1, currSurf.region.width), flowH / Math.max(1, currSurf.region.height));
           const tileRadius = Math.max(1, Math.min(8, Math.ceil((Math.min(maxRadiusPx, 256) * flowScale) / FLOW_TILE_SIZE)));
           u4[0] = 1 / tileW; u4[1] = 1 / tileH; u4[2] = tileRadius; u4[3] = 0;
-          dispatchCompute(
-            cPass,
-            neighSurf.view!,
-            Math.ceil(tileW / 8),
-            Math.ceil(tileH / 8),
-            p.velNeighborMax,
-            p.cbgl1Tex,
-            u4,
-            [tileSurf.view!],
-          );
+          gpu.opticalFlow.dispatch("velNeighborMax", neighSurf.tex!, u4, [tileSurf.tex!]);
         }
 
         if (needCut && cutOut) {
@@ -952,22 +571,19 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
           u4[1] = flowNext ? 1 : 0;
           u4[2] = 0;
           u4[3] = 0;
-          dispatchCompute(
-            cPass,
-            cutOut.view!,
-            1,
-            1,
-            p.cutCombine,
-            p.cbgl2Tex,
+          gpu.opticalFlow.dispatch(
+            "cutCombine",
+            cutOut.tex!,
             u4,
             [
-              flowPrev ? flowPrev.cutView : refFlow.cutView,
-              flowNext ? flowNext.cutView : refFlow.cutView,
+              flowPrev ? flowPrev.cutTex : refFlow.cutTex,
+              flowNext ? flowNext.cutTex : refFlow.cutTex,
             ],
+            { workgroupsX: 1, workgroupsY: 1 },
           );
         }
       } finally {
-        cPass.end();
+        gpu.opticalFlow.flushBatch();
       }
 
       const ownedVel = velSurf;
@@ -1009,15 +625,13 @@ export function createOpticalFlowEngine(gpu: GpuContext): OpticalFlowEngine {
   }
 
   return {
-    precompile,
+    precompile: formats => gpu.opticalFlow.precompile(formats),
     computeFlowAov,
     computeCenteredVelocityAov,
     interpolateFrame,
     clearCache,
     dispose(): void {
       clearCache();
-      pipes = null;
-      precompilePromise = null;
     },
   };
 }

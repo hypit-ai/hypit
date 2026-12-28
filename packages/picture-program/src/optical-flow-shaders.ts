@@ -2,36 +2,27 @@ import { wgslFullscreenVertex } from "./webgpu-shaders.js";
 import { WGSL_SRGB_COLOR_HELPERS } from "./wgsl-common.js";
 
 /**
- * Pure WebGPU WGSL kernels for R2/R3.1 multi-scale pyramidal bidirectional optical flow,
- * GPU-resident workgroup-reduced scene-cut detection, occlusion-aware motion-compensated
- * interpolation, and McGuire workgroup-reduced tile-max / neighbor-max velocity AOV dilation.
+ * Single-truth WGSL kernels for multi-scale pyramidal bidirectional optical flow,
+ * GPU-resident scene-cut detection, occlusion-aware motion-compensated interpolation,
+ * and McGuire tile-max / neighbor-max velocity AOV dilation.
  *
- * Heavy intermediate kernels (`feat`, `pyrDown`, `coarse`, `median`, `refine`, `smooth`,
- * `cutMetric`, `cutCombine`, `velCombine`, `velTileMax`, `velNeighborMax`) execute as `@compute`
- * passes writing directly to `rgba16float` storage textures inside batched `GPUComputePassEncoder`s.
+ * Each kernel's mathematical core is defined once as a pure WGSL helper body and wrapped
+ * into both:
+ *   1. `@compute` entrypoints (WebGPU batched `GPUComputePassEncoder` path with workgroup reductions), and
+ *   2. `@fragment` entrypoints (WebGL 2 / Naga GLSL ES 3.00 path with separable H/V tile-max & 1x1 cut loop).
  */
 
-/**
- * Extract perceptual opponent-color + alpha feature pyramid base `(Y, R-G, B-Y, A)`.
- * Applies a 2x2 anti-aliased prefilter box when downsampling high-resolution inputs (`src > 1.5x dst`).
- * Opponent chroma channels preserve strong tracking contrast even on isoluminant colors.
- */
-export const wgslFlowFeatureSource = `${WGSL_SRGB_COLOR_HELPERS}
+/* -------------------------------------------------------------------------- */
+/* 1. Feature Extraction: opponent-color + alpha `(Y, R-G, B-Y, A)`           */
+/* -------------------------------------------------------------------------- */
+
+const WGSL_FLOW_FEAT_BODY = `${WGSL_SRGB_COLOR_HELPERS}
 struct FlowFeatU {
-  flags: vec4<f32>, // x = isLinear (0|1), y = srcW, z = srcH, w = unused
+  flags: vec4<f32>,   // x = isLinear (0|1), y = srcW, z = srcH, w = unused
+  dstDims: vec4<f32>, // xy = dstW, dstH
 };
-@group(0) @binding(0) var<uniform> u: FlowFeatU;
-@group(0) @binding(1) var samp: sampler;
-@group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(3) var srcTex: texture_2d<f32>;
-
-@compute @workgroup_size(8, 8, 1)
-fn cs_flow_feat(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let dims = vec2<i32>(textureDimensions(dstTex));
-  let coord = vec2<i32>(gid.xy);
-  if (coord.x >= dims.x || coord.y >= dims.y) { return; }
-  let dstDims = vec2<f32>(dims);
-  let uv = (vec2<f32>(coord) + vec2<f32>(0.5)) / dstDims;
+fn evalFlowFeature(uv: vec2<f32>) -> vec4<f32> {
+  let dstDims = max(u.dstDims.xy, vec2<f32>(1.0));
   var c: vec4<f32>;
   if (u.flags.y > dstDims.x * 1.5 || u.flags.z > dstDims.y * 1.5) {
     let q = vec2<f32>(0.25) / dstDims;
@@ -46,7 +37,6 @@ fn cs_flow_feat(@builtin(global_invocation_id) gid: vec3<u32>) {
   let a = clamp(c.a, 0.0, 1.0);
   var rgb = select(vec3<f32>(0.0), c.rgb / max(a, 1e-4), a > 1e-4);
   if (u.flags.x > 0.5) {
-    // Perceptual compression for linear-light HDR inputs so dark/mid tones track evenly.
     let pos = max(rgb, vec3<f32>(0.0));
     rgb = sqrt(pos / (vec3<f32>(1.0) + pos));
   } else {
@@ -55,58 +45,88 @@ fn cs_flow_feat(@builtin(global_invocation_id) gid: vec3<u32>) {
   let y = hypitRec709Luma(rgb);
   let c1 = (rgb.r - rgb.g) * 0.5;
   let c2 = (rgb.b - y) * 0.5;
-  textureStore(dstTex, coord, vec4<f32>(y * a, c1 * a, c2 * a, a));
+  return vec4<f32>(y * a, c1 * a, c2 * a, a);
 }
 `;
 
-/** 2x Gaussian-weighted pyramid downsample for `(Y, C1, C2, A)` feature textures. */
-export const wgslFlowPyrDownSource = `
-struct FlowDownU {
-  srcTexel: vec4<f32>, // xy = 1 / srcDims
-};
-@group(0) @binding(0) var<uniform> u: FlowDownU;
+export const wgslFlowFeatureSource = `
+@group(0) @binding(0) var<uniform> u: FlowFeatU;
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var srcTex: texture_2d<f32>;
-
+${WGSL_FLOW_FEAT_BODY}
 @compute @workgroup_size(8, 8, 1)
-fn cs_flow_pyr_down(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn cs_flow_feat(@builtin(global_invocation_id) gid: vec3<u32>) {
   let dims = vec2<i32>(textureDimensions(dstTex));
   let coord = vec2<i32>(gid.xy);
   if (coord.x >= dims.x || coord.y >= dims.y) { return; }
   let uv = (vec2<f32>(coord) + vec2<f32>(0.5)) / vec2<f32>(dims);
+  textureStore(dstTex, coord, evalFlowFeature(uv));
+}
+`;
+
+export const wgslFlowFeatureFragmentSource = `${wgslFullscreenVertex}
+@group(0) @binding(0) var<uniform> u: FlowFeatU;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var srcTex: texture_2d<f32>;
+${WGSL_FLOW_FEAT_BODY}
+@fragment fn fs_flow_feat(in: FullOut) -> @location(0) vec4<f32> {
+  return evalFlowFeature(in.uv);
+}
+`;
+
+/* -------------------------------------------------------------------------- */
+/* 2. 2x Gaussian Pyramid Downsample                                          */
+/* -------------------------------------------------------------------------- */
+
+const WGSL_FLOW_PYRDOWN_BODY = `
+struct FlowDownU {
+  srcTexel: vec4<f32>, // xy = 1 / srcDims
+};
+fn evalFlowPyrDown(uv: vec2<f32>) -> vec4<f32> {
   let t = u.srcTexel.xy;
   let c00 = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>(-t.x, -t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
   let c10 = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>( t.x, -t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
   let c01 = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>(-t.x,  t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
   let c11 = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>( t.x,  t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
   let cc  = textureSampleLevel(srcTex, samp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-  textureStore(dstTex, coord, cc * 0.36 + (c00 + c10 + c01 + c11) * 0.16);
+  return cc * 0.36 + (c00 + c10 + c01 + c11) * 0.16;
 }
 `;
 
-/**
- * Coarsest-level bidirectional patch matching (`[-5..5] x [-5..5]` over 3x3 patches) with
- * illumination-resilient zero-mean + raw cost and sub-pixel parabolic refinement.
- * Outputs `(fwdU, fwdV, bwdU, bwdV)` in normalized UV units.
- */
-export const wgslFlowCoarseSearchSource = `
-struct FlowCoarseU {
-  texel: vec4<f32>, // xy = 1 / levelDims, z = searchRadius (integer <= 5)
-};
-@group(0) @binding(0) var<uniform> u: FlowCoarseU;
+export const wgslFlowPyrDownSource = `
+@group(0) @binding(0) var<uniform> u: FlowDownU;
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(3) var featA: texture_2d<f32>;
-@group(0) @binding(4) var featB: texture_2d<f32>;
+@group(0) @binding(3) var srcTex: texture_2d<f32>;
+${WGSL_FLOW_PYRDOWN_BODY}
+@compute @workgroup_size(8, 8, 1)
+fn cs_flow_pyr_down(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let dims = vec2<i32>(textureDimensions(dstTex));
+  let coord = vec2<i32>(gid.xy);
+  if (coord.x >= dims.x || coord.y >= dims.y) { return; }
+  let uv = (vec2<f32>(coord) + vec2<f32>(0.5)) / vec2<f32>(dims);
+  textureStore(dstTex, coord, evalFlowPyrDown(uv));
+}
+`;
 
-fn patchCost(
-  srcTex: texture_2d<f32>,
-  dstTexIn: texture_2d<f32>,
-  uv: vec2<f32>,
-  shiftUv: vec2<f32>,
-  px: vec2<f32>,
-) -> f32 {
+export const wgslFlowPyrDownFragmentSource = `${wgslFullscreenVertex}
+@group(0) @binding(0) var<uniform> u: FlowDownU;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var srcTex: texture_2d<f32>;
+${WGSL_FLOW_PYRDOWN_BODY}
+@fragment fn fs_flow_pyr_down(in: FullOut) -> @location(0) vec4<f32> {
+  return evalFlowPyrDown(in.uv);
+}
+`;
+
+/* -------------------------------------------------------------------------- */
+/* 3. Coarsest-level Bidirectional Patch Search                               */
+/* -------------------------------------------------------------------------- */
+
+function makePatchCostFn(fnName: string, texSrc: string, texDst: string): string {
+  return `
+fn ${fnName}(uv: vec2<f32>, shiftUv: vec2<f32>, px: vec2<f32>) -> f32 {
   var pa: array<vec4<f32>, 9>;
   var pb: array<vec4<f32>, 9>;
   var meanA = 0.0;
@@ -115,8 +135,8 @@ fn patchCost(
   for (var oy: i32 = -1; oy <= 1; oy = oy + 1) {
     for (var ox: i32 = -1; ox <= 1; ox = ox + 1) {
       let off = vec2<f32>(f32(ox), f32(oy)) * px;
-      let a = textureSampleLevel(srcTex, samp, clamp(uv + off, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-      let b = textureSampleLevel(dstTexIn, samp, clamp(uv + off + shiftUv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+      let a = textureSampleLevel(${texSrc}, samp, clamp(uv + off, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+      let b = textureSampleLevel(${texDst}, samp, clamp(uv + off + shiftUv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
       pa[k] = a;
       pb[k] = b;
       meanA = meanA + a.x;
@@ -135,7 +155,15 @@ fn patchCost(
     cost = cost + (d.x * 0.55 + zmY * 0.85) + d.y * 0.9 + d.z * 0.9 + d.w * 0.8;
   }
   return cost / 9.0;
+}`;
 }
+
+const WGSL_FLOW_COARSE_BODY = `
+struct FlowCoarseU {
+  texel: vec4<f32>, // xy = 1 / levelDims, z = searchRadius (integer <= 5)
+};
+${makePatchCostFn("patchCostAB", "featA", "featB")}
+${makePatchCostFn("patchCostBA", "featB", "featA")}
 
 fn parabolicSubpixel(cNeg: f32, cMid: f32, cPos: f32) -> f32 {
   let denom = cNeg - 2.0 * cMid + cPos;
@@ -143,12 +171,7 @@ fn parabolicSubpixel(cNeg: f32, cMid: f32, cPos: f32) -> f32 {
   return clamp(0.5 * (cNeg - cPos) / denom, -0.5, 0.5);
 }
 
-@compute @workgroup_size(8, 8, 1)
-fn cs_flow_coarse(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let dims = vec2<i32>(textureDimensions(dstTex));
-  let coord = vec2<i32>(gid.xy);
-  if (coord.x >= dims.x || coord.y >= dims.y) { return; }
-  let uv = (vec2<f32>(coord) + vec2<f32>(0.5)) / vec2<f32>(dims);
+fn evalFlowCoarse(uv: vec2<f32>) -> vec4<f32> {
   let px = u.texel.xy;
   let r = i32(clamp(round(u.texel.z), 1.0, 5.0));
 
@@ -160,7 +183,7 @@ fn cs_flow_coarse(@builtin(global_invocation_id) gid: vec3<u32>) {
       if (abs(dx) > r) { continue; }
       let shift = vec2<f32>(f32(dx), f32(dy)) * px;
       let tie = 0.0020 * length(vec2<f32>(f32(dx), f32(dy)));
-      let c = patchCost(featA, featB, uv, shift, px) + tie;
+      let c = patchCostAB(uv, shift, px) + tie;
       if (c < bestFwdCost) {
         bestFwdCost = c;
         bestFwd = vec2<i32>(dx, dy);
@@ -168,16 +191,16 @@ fn cs_flow_coarse(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
   let fBase = vec2<f32>(f32(bestFwd.x), f32(bestFwd.y));
-  let fMid = patchCost(featA, featB, uv, fBase * px, px);
+  let fMid = patchCostAB(uv, fBase * px, px);
   let fSubX = parabolicSubpixel(
-    patchCost(featA, featB, uv, (fBase + vec2<f32>(-1.0, 0.0)) * px, px),
+    patchCostAB(uv, (fBase + vec2<f32>(-1.0, 0.0)) * px, px),
     fMid,
-    patchCost(featA, featB, uv, (fBase + vec2<f32>( 1.0, 0.0)) * px, px),
+    patchCostAB(uv, (fBase + vec2<f32>( 1.0, 0.0)) * px, px),
   );
   let fSubY = parabolicSubpixel(
-    patchCost(featA, featB, uv, (fBase + vec2<f32>(0.0, -1.0)) * px, px),
+    patchCostAB(uv, (fBase + vec2<f32>(0.0, -1.0)) * px, px),
     fMid,
-    patchCost(featA, featB, uv, (fBase + vec2<f32>(0.0,  1.0)) * px, px),
+    patchCostAB(uv, (fBase + vec2<f32>(0.0,  1.0)) * px, px),
   );
   let fwdUv = (fBase + vec2<f32>(fSubX, fSubY)) * px;
 
@@ -189,7 +212,7 @@ fn cs_flow_coarse(@builtin(global_invocation_id) gid: vec3<u32>) {
       if (abs(dx) > r) { continue; }
       let shift = vec2<f32>(f32(dx), f32(dy)) * px;
       let tie = 0.0020 * length(vec2<f32>(f32(dx), f32(dy)));
-      let c = patchCost(featB, featA, uv, shift, px) + tie;
+      let c = patchCostBA(uv, shift, px) + tie;
       if (c < bestBwdCost) {
         bestBwdCost = c;
         bestBwd = vec2<i32>(dx, dy);
@@ -197,31 +220,56 @@ fn cs_flow_coarse(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
   let bBase = vec2<f32>(f32(bestBwd.x), f32(bestBwd.y));
-  let bMid = patchCost(featB, featA, uv, bBase * px, px);
+  let bMid = patchCostBA(uv, bBase * px, px);
   let bSubX = parabolicSubpixel(
-    patchCost(featB, featA, uv, (bBase + vec2<f32>(-1.0, 0.0)) * px, px),
+    patchCostBA(uv, (bBase + vec2<f32>(-1.0, 0.0)) * px, px),
     bMid,
-    patchCost(featB, featA, uv, (bBase + vec2<f32>( 1.0, 0.0)) * px, px),
+    patchCostBA(uv, (bBase + vec2<f32>( 1.0, 0.0)) * px, px),
   );
   let bSubY = parabolicSubpixel(
-    patchCost(featB, featA, uv, (bBase + vec2<f32>(0.0, -1.0)) * px, px),
+    patchCostBA(uv, (bBase + vec2<f32>(0.0, -1.0)) * px, px),
     bMid,
-    patchCost(featB, featA, uv, (bBase + vec2<f32>(0.0,  1.0)) * px, px),
+    patchCostBA(uv, (bBase + vec2<f32>(0.0,  1.0)) * px, px),
   );
   let bwdUv = (bBase + vec2<f32>(bSubX, bSubY)) * px;
 
-  textureStore(dstTex, coord, vec4<f32>(fwdUv, bwdUv));
+  return vec4<f32>(fwdUv, bwdUv);
 }
 `;
 
-/**
- * 3x3 component-wise integer median filter on `(fwdU, fwdV, bwdU, bwdV)` flow fields.
- * Crushes isolated coarse-level flow outliers without blurring sharp motion boundaries.
- */
-export const wgslFlowMedianSource = `
+export const wgslFlowCoarseSearchSource = `
+@group(0) @binding(0) var<uniform> u: FlowCoarseU;
+@group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(3) var rawFlow: texture_2d<f32>;
+@group(0) @binding(3) var featA: texture_2d<f32>;
+@group(0) @binding(4) var featB: texture_2d<f32>;
+${WGSL_FLOW_COARSE_BODY}
+@compute @workgroup_size(8, 8, 1)
+fn cs_flow_coarse(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let dims = vec2<i32>(textureDimensions(dstTex));
+  let coord = vec2<i32>(gid.xy);
+  if (coord.x >= dims.x || coord.y >= dims.y) { return; }
+  let uv = (vec2<f32>(coord) + vec2<f32>(0.5)) / vec2<f32>(dims);
+  textureStore(dstTex, coord, evalFlowCoarse(uv));
+}
+`;
 
+export const wgslFlowCoarseSearchFragmentSource = `${wgslFullscreenVertex}
+@group(0) @binding(0) var<uniform> u: FlowCoarseU;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var featA: texture_2d<f32>;
+@group(0) @binding(3) var featB: texture_2d<f32>;
+${WGSL_FLOW_COARSE_BODY}
+@fragment fn fs_flow_coarse(in: FullOut) -> @location(0) vec4<f32> {
+  return evalFlowCoarse(in.uv);
+}
+`;
+
+/* -------------------------------------------------------------------------- */
+/* 4. 3x3 Component-wise Median Filter                                        */
+/* -------------------------------------------------------------------------- */
+
+const WGSL_FLOW_MEDIAN_BODY = `
 fn median9(arr: array<f32, 9>) -> f32 {
   var v = arr;
   for (var i: i32 = 0; i < 5; i = i + 1) {
@@ -236,11 +284,7 @@ fn median9(arr: array<f32, 9>) -> f32 {
   return v[4];
 }
 
-@compute @workgroup_size(8, 8, 1)
-fn cs_flow_median(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let dstDims = vec2<i32>(textureDimensions(dstTex));
-  let coord = vec2<i32>(gid.xy);
-  if (coord.x >= dstDims.x || coord.y >= dstDims.y) { return; }
+fn evalFlowMedian(coord: vec2<i32>) -> vec4<f32> {
   let dims = vec2<i32>(textureDimensions(rawFlow, 0));
   let maxC = max(dims - vec2<i32>(1), vec2<i32>(0));
   let c = clamp(coord, vec2<i32>(0), maxC);
@@ -259,31 +303,41 @@ fn cs_flow_median(@builtin(global_invocation_id) gid: vec3<u32>) {
       k = k + 1;
     }
   }
-  textureStore(dstTex, coord, vec4<f32>(median9(fx), median9(fy), median9(bx), median9(by)));
+  return vec4<f32>(median9(fx), median9(fy), median9(bx), median9(by));
 }
 `;
 
-/**
- * Edge-aware bidirectional Lucas-Kanade warping refinement step.
- * Refines both forward (`featA -> featB`) and backward (`featB -> featA`) UV flows simultaneously.
- */
-export const wgslFlowRefineSource = `
+export const wgslFlowMedianSource = `
+@group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(3) var rawFlow: texture_2d<f32>;
+${WGSL_FLOW_MEDIAN_BODY}
+@compute @workgroup_size(8, 8, 1)
+fn cs_flow_median(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let dstDims = vec2<i32>(textureDimensions(dstTex));
+  let coord = vec2<i32>(gid.xy);
+  if (coord.x >= dstDims.x || coord.y >= dstDims.y) { return; }
+  textureStore(dstTex, coord, evalFlowMedian(coord));
+}
+`;
+
+export const wgslFlowMedianFragmentSource = `${wgslFullscreenVertex}
+@group(0) @binding(0) var rawFlow: texture_2d<f32>;
+${WGSL_FLOW_MEDIAN_BODY}
+@fragment fn fs_flow_median(in: FullOut) -> @location(0) vec4<f32> {
+  return evalFlowMedian(vec2<i32>(in.pos.xy));
+}
+`;
+
+/* -------------------------------------------------------------------------- */
+/* 5. Edge-aware Bidirectional Lucas-Kanade Warping Refinement                */
+/* -------------------------------------------------------------------------- */
+
+const WGSL_FLOW_REFINE_BODY = `
 struct FlowRefineU {
   texel: vec4<f32>, // xy = 1 / levelDims, z = maxStepPx, w = tikhonovLambda
 };
-@group(0) @binding(0) var<uniform> u: FlowRefineU;
-@group(0) @binding(1) var samp: sampler;
-@group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(3) var featA: texture_2d<f32>;
-@group(0) @binding(4) var featB: texture_2d<f32>;
-@group(0) @binding(5) var prevFlow: texture_2d<f32>;
 
-@compute @workgroup_size(8, 8, 1)
-fn cs_flow_refine(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let dims = vec2<i32>(textureDimensions(dstTex));
-  let coord = vec2<i32>(gid.xy);
-  if (coord.x >= dims.x || coord.y >= dims.y) { return; }
-  let uv = (vec2<f32>(coord) + vec2<f32>(0.5)) / vec2<f32>(dims);
+fn evalFlowRefine(uv: vec2<f32>) -> vec4<f32> {
   let px = u.texel.xy;
   let maxStep = u.texel.z;
   let reg = u.texel.w;
@@ -318,7 +372,6 @@ fn cs_flow_refine(@builtin(global_invocation_id) gid: vec3<u32>) {
         - textureSampleLevel(featB, samp, clamp(pB - vec2<f32>(0.0, px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0)
       ) * 0.5;
       let dt = b - a;
-      // Charbonnier robust downweighting suppresses outlier occlusions.
       let rob = w / sqrt(dot(dt, dt) + 0.0025);
       fA00 = fA00 + rob * dot(gx, gx);
       fA01 = fA01 + rob * dot(gx, gy);
@@ -385,31 +438,50 @@ fn cs_flow_refine(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let nextBwd = clamp(b0 + bDelta * px, vec2<f32>(-0.45), vec2<f32>(0.45));
 
-  textureStore(dstTex, coord, vec4<f32>(nextFwd, nextBwd));
+  return vec4<f32>(nextFwd, nextBwd);
 }
 `;
 
-/**
- * Joint bilateral edge-preserving flow smoothing.
- * Propagates accurate edge motion into flat object interiors without bleeding across silhouettes.
- */
-export const wgslFlowSmoothSource = `
-struct FlowSmoothU {
-  texel: vec4<f32>, // xy = 1 / levelDims, z = colorSigmaInv, w = spatialSigmaInv
-};
-@group(0) @binding(0) var<uniform> u: FlowSmoothU;
+export const wgslFlowRefineSource = `
+@group(0) @binding(0) var<uniform> u: FlowRefineU;
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var featA: texture_2d<f32>;
 @group(0) @binding(4) var featB: texture_2d<f32>;
-@group(0) @binding(5) var rawFlow: texture_2d<f32>;
-
+@group(0) @binding(5) var prevFlow: texture_2d<f32>;
+${WGSL_FLOW_REFINE_BODY}
 @compute @workgroup_size(8, 8, 1)
-fn cs_flow_smooth(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn cs_flow_refine(@builtin(global_invocation_id) gid: vec3<u32>) {
   let dims = vec2<i32>(textureDimensions(dstTex));
   let coord = vec2<i32>(gid.xy);
   if (coord.x >= dims.x || coord.y >= dims.y) { return; }
   let uv = (vec2<f32>(coord) + vec2<f32>(0.5)) / vec2<f32>(dims);
+  textureStore(dstTex, coord, evalFlowRefine(uv));
+}
+`;
+
+export const wgslFlowRefineFragmentSource = `${wgslFullscreenVertex}
+@group(0) @binding(0) var<uniform> u: FlowRefineU;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var featA: texture_2d<f32>;
+@group(0) @binding(3) var featB: texture_2d<f32>;
+@group(0) @binding(4) var prevFlow: texture_2d<f32>;
+${WGSL_FLOW_REFINE_BODY}
+@fragment fn fs_flow_refine(in: FullOut) -> @location(0) vec4<f32> {
+  return evalFlowRefine(in.uv);
+}
+`;
+
+/* -------------------------------------------------------------------------- */
+/* 6. Joint Bilateral Edge-Preserving Flow Smoothing                          */
+/* -------------------------------------------------------------------------- */
+
+const WGSL_FLOW_SMOOTH_BODY = `
+struct FlowSmoothU {
+  texel: vec4<f32>, // xy = 1 / levelDims, z = colorSigmaInv, w = spatialSigmaInv
+};
+
+fn evalFlowSmooth(uv: vec2<f32>) -> vec4<f32> {
   let px = u.texel.xy;
   let cInv = u.texel.z;
   let sInv = u.texel.w;
@@ -437,35 +509,59 @@ fn cs_flow_smooth(@builtin(global_invocation_id) gid: vec3<u32>) {
       wBwd = wBwd + wb;
     }
   }
-  textureStore(dstTex, coord, vec4<f32>(sumFwd / max(wFwd, 1e-5), sumBwd / max(wBwd, 1e-5)));
+  return vec4<f32>(sumFwd / max(wFwd, 1e-5), sumBwd / max(wBwd, 1e-5));
 }
 `;
 
-/**
- * 1x1 GPU-resident scene-cut metric pass using an 8x8 workgroup parallel tree reduction
- * (zero CPU readback, 64 parallel threads, single-fetch NCC + warping gain + FB consistency).
- * Output at (0, 0): `(cutFlag, meanWarpedErr, meanRawErr, meanFbErr)`.
- */
-export const wgslFlowCutMetricSource = `
-struct FlowCutU {
-  params: vec4<f32>, // x = lowCutThreshold, y = highCutThreshold, z = flowW, w = flowH
-};
-@group(0) @binding(0) var<uniform> u: FlowCutU;
+export const wgslFlowSmoothSource = `
+@group(0) @binding(0) var<uniform> u: FlowSmoothU;
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var featA: texture_2d<f32>;
 @group(0) @binding(4) var featB: texture_2d<f32>;
-@group(0) @binding(5) var flowTex: texture_2d<f32>;
-
-var<workgroup> shMetrics: array<vec4<f32>, 64>; // (warpErr, rawErr, fbErr, mag) * visW
-var<workgroup> shSumA: array<vec4<f32>, 64>;    // (a.xyz * visW, visW)
-var<workgroup> shSumBW: array<vec3<f32>, 64>;   // (bWarp.xyz * visW)
-var<workgroup> shStats: array<vec3<f32>, 64>;   // (varA, varB, cov) * visW
-
+@group(0) @binding(5) var rawFlow: texture_2d<f32>;
+${WGSL_FLOW_SMOOTH_BODY}
 @compute @workgroup_size(8, 8, 1)
-fn cs_flow_cut(@builtin(local_invocation_id) lid: vec3<u32>) {
-  let idx = lid.y * 8u + lid.x;
-  let uv = (vec2<f32>(f32(lid.x), f32(lid.y)) + vec2<f32>(0.5)) / 8.0;
+fn cs_flow_smooth(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let dims = vec2<i32>(textureDimensions(dstTex));
+  let coord = vec2<i32>(gid.xy);
+  if (coord.x >= dims.x || coord.y >= dims.y) { return; }
+  let uv = (vec2<f32>(coord) + vec2<f32>(0.5)) / vec2<f32>(dims);
+  textureStore(dstTex, coord, evalFlowSmooth(uv));
+}
+`;
+
+export const wgslFlowSmoothFragmentSource = `${wgslFullscreenVertex}
+@group(0) @binding(0) var<uniform> u: FlowSmoothU;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var featA: texture_2d<f32>;
+@group(0) @binding(3) var featB: texture_2d<f32>;
+@group(0) @binding(4) var rawFlow: texture_2d<f32>;
+${WGSL_FLOW_SMOOTH_BODY}
+@fragment fn fs_flow_smooth(in: FullOut) -> @location(0) vec4<f32> {
+  return evalFlowSmooth(in.uv);
+}
+`;
+
+/* -------------------------------------------------------------------------- */
+/* 7. 1x1 GPU-resident Scene-Cut Metric                                       */
+/* -------------------------------------------------------------------------- */
+
+const WGSL_FLOW_CUT_SHARED = `
+struct FlowCutU {
+  params: vec4<f32>, // x = lowCutThreshold, y = highCutThreshold, z = flowW, w = flowH
+};
+
+struct CutSample {
+  metrics: vec4<f32>, // (warpErr, rawErr, fbErr, mag) * visW
+  sumA: vec4<f32>,    // (a.xyz * visW, visW)
+  sumBW: vec3<f32>,   // (bWarp.xyz * visW)
+  aXyz: vec3<f32>,
+  bWarpXyz: vec3<f32>,
+  visW: f32,
+};
+
+fn sampleCutPoint(uv: vec2<f32>) -> CutSample {
   let a = textureSampleLevel(featA, samp, uv, 0.0);
   let f = textureSampleLevel(flowTex, samp, uv, 0.0);
   let bRaw = textureSampleLevel(featB, samp, uv, 0.0);
@@ -484,9 +580,70 @@ fn cs_flow_cut(@builtin(local_invocation_id) lid: vec3<u32>) {
   let fbErr = length(fPx + bPx) / max(length(fPx), 2.5);
   let mag = (length(a.xyz) + length(bWarp.xyz)) * 0.5;
 
-  shMetrics[idx] = vec4<f32>(warpErr, rawErr, fbErr, mag) * visW;
-  shSumA[idx] = vec4<f32>(a.xyz * visW, visW);
-  shSumBW[idx] = bWarp.xyz * visW;
+  var s: CutSample;
+  s.metrics = vec4<f32>(warpErr, rawErr, fbErr, mag) * visW;
+  s.sumA = vec4<f32>(a.xyz * visW, visW);
+  s.sumBW = bWarp.xyz * visW;
+  s.aXyz = a.xyz;
+  s.bWarpXyz = bWarp.xyz;
+  s.visW = visW;
+  return s;
+}
+
+fn finishCutMetric(totalW: f32, totals: vec4<f32>, stats: vec3<f32>) -> vec4<f32> {
+  if (totalW <= 1e-4) {
+    return vec4<f32>(0.0);
+  }
+  let safeW = max(totalW, 1e-4);
+  let mWarp = totals.x / safeW;
+  let mRaw = totals.y / safeW;
+  let mFb = totals.z / safeW;
+  let meanMag = totals.w / safeW;
+  let varA = stats.x;
+  let varB = stats.y;
+  let cov = stats.z;
+  let stdA = sqrt(varA / safeW);
+  let stdB = sqrt(varB / safeW);
+  let minStd = min(stdA, stdB);
+  let maxStd = max(stdA, stdB);
+  let hasTexture = minStd > 0.010;
+  let ncc = select(0.0, clamp(cov / max(sqrt(varA * varB), 1e-5), -1.0, 1.0), hasTexture);
+  let structErr = 1.0 - max(ncc, 0.0);
+  let relGain = mWarp / max(mRaw, 0.015);
+  let texCut = select(0.0, smoothstep(0.42, 0.70, structErr) * smoothstep(0.55, 0.85, relGain), hasTexture);
+  let rawCut = smoothstep(u.params.x, u.params.y, mWarp) * smoothstep(0.35, 0.75, max(structErr, mFb * 0.55));
+  let texToFlatCut = select(
+    0.0,
+    smoothstep(0.45, 0.85, mWarp / max(meanMag, 0.04)) * smoothstep(0.010, 0.025, maxStd),
+    !hasTexture && maxStd > 0.010,
+  );
+  let flatCut = select(0.0, smoothstep(0.12, 0.25, mWarp), !hasTexture && maxStd <= 0.010);
+  let cutFlag = clamp(max(max(texCut, rawCut), max(texToFlatCut, flatCut)), 0.0, 1.0);
+  return vec4<f32>(cutFlag, mWarp, mRaw, mFb);
+}
+`;
+
+export const wgslFlowCutMetricSource = `
+@group(0) @binding(0) var<uniform> u: FlowCutU;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(3) var featA: texture_2d<f32>;
+@group(0) @binding(4) var featB: texture_2d<f32>;
+@group(0) @binding(5) var flowTex: texture_2d<f32>;
+${WGSL_FLOW_CUT_SHARED}
+var<workgroup> shMetrics: array<vec4<f32>, 64>;
+var<workgroup> shSumA: array<vec4<f32>, 64>;
+var<workgroup> shSumBW: array<vec3<f32>, 64>;
+var<workgroup> shStats: array<vec3<f32>, 64>;
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_flow_cut(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let idx = lid.y * 8u + lid.x;
+  let uv = (vec2<f32>(f32(lid.x), f32(lid.y)) + vec2<f32>(0.5)) / 8.0;
+  let s = sampleCutPoint(uv);
+  shMetrics[idx] = s.metrics;
+  shSumA[idx] = s.sumA;
+  shSumBW[idx] = s.sumBW;
   workgroupBarrier();
 
   for (var stride: u32 = 32u; stride > 0u; stride = stride >> 1u) {
@@ -502,9 +659,9 @@ fn cs_flow_cut(@builtin(local_invocation_id) lid: vec3<u32>) {
   let safeW = max(totalW, 1e-4);
   let meanA = shSumA[0].xyz / safeW;
   let meanBW = shSumBW[0] / safeW;
-  let da = a.xyz - meanA;
-  let db = bWarp.xyz - meanBW;
-  shStats[idx] = vec3<f32>(dot(da, da), dot(db, db), dot(da, db)) * visW;
+  let da = s.aXyz - meanA;
+  let db = s.bWarpXyz - meanBW;
+  shStats[idx] = vec3<f32>(dot(da, da), dot(db, db), dot(da, db)) * s.visW;
   workgroupBarrier();
 
   for (var stride: u32 = 32u; stride > 0u; stride = stride >> 1u) {
@@ -515,58 +672,63 @@ fn cs_flow_cut(@builtin(local_invocation_id) lid: vec3<u32>) {
   }
 
   if (idx == 0u) {
-    if (totalW <= 1e-4) {
-      textureStore(dstTex, vec2<i32>(0, 0), vec4<f32>(0.0));
-      return;
-    }
-    let totals = shMetrics[0];
-    let mWarp = totals.x / safeW;
-    let mRaw = totals.y / safeW;
-    let mFb = totals.z / safeW;
-    let meanMag = totals.w / safeW;
-    let varA = shStats[0].x;
-    let varB = shStats[0].y;
-    let cov = shStats[0].z;
-    let stdA = sqrt(varA / safeW);
-    let stdB = sqrt(varB / safeW);
-    let minStd = min(stdA, stdB);
-    let maxStd = max(stdA, stdB);
-    let hasTexture = minStd > 0.010;
-    let ncc = select(0.0, clamp(cov / max(sqrt(varA * varB), 1e-5), -1.0, 1.0), hasTexture);
-    let structErr = 1.0 - max(ncc, 0.0);
-    let relGain = mWarp / max(mRaw, 0.015);
-    // Textured scenes: require structural mismatch + poor warping gain (global flashes have high NCC -> ~0 cut).
-    let texCut = select(0.0, smoothstep(0.42, 0.70, structErr) * smoothstep(0.55, 0.85, relGain), hasTexture);
-    // High absolute error with structural/FB breakdown.
-    let rawCut = smoothstep(u.params.x, u.params.y, mWarp) * smoothstep(0.35, 0.75, max(structErr, mFb * 0.55));
-    // Textured-to-flat (e.g. cut to dark/black) or flat-to-flat hard color cut.
-    let texToFlatCut = select(
-      0.0,
-      smoothstep(0.45, 0.85, mWarp / max(meanMag, 0.04)) * smoothstep(0.010, 0.025, maxStd),
-      !hasTexture && maxStd > 0.010,
-    );
-    let flatCut = select(0.0, smoothstep(0.12, 0.25, mWarp), !hasTexture && maxStd <= 0.010);
-    let cutFlag = clamp(max(max(texCut, rawCut), max(texToFlatCut, flatCut)), 0.0, 1.0);
-    textureStore(dstTex, vec2<i32>(0, 0), vec4<f32>(cutFlag, mWarp, mRaw, mFb));
+    textureStore(dstTex, vec2<i32>(0, 0), finishCutMetric(totalW, shMetrics[0], shStats[0]));
   }
 }
 `;
 
-/**
- * Combine `cutPrev` and `cutNext` 1x1 scene-cut metrics for centered velocity AOVs inside the
- * same GPUComputePassEncoder so both adjacent boundaries are reflected accurately.
- */
-export const wgslCutCombineSource = `
+export const wgslFlowCutMetricFragmentSource = `${wgslFullscreenVertex}
+@group(0) @binding(0) var<uniform> u: FlowCutU;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var featA: texture_2d<f32>;
+@group(0) @binding(3) var featB: texture_2d<f32>;
+@group(0) @binding(4) var flowTex: texture_2d<f32>;
+${WGSL_FLOW_CUT_SHARED}
+@fragment fn fs_flow_cut(in: FullOut) -> @location(0) vec4<f32> {
+  var totals = vec4<f32>(0.0);
+  var sumA = vec4<f32>(0.0);
+  var sumBW = vec3<f32>(0.0);
+  var arrA: array<vec3<f32>, 64>;
+  var arrBW: array<vec3<f32>, 64>;
+  var arrW: array<f32, 64>;
+  var k: i32 = 0;
+  for (var y: i32 = 0; y < 8; y = y + 1) {
+    for (var x: i32 = 0; x < 8; x = x + 1) {
+      let uv = (vec2<f32>(f32(x), f32(y)) + vec2<f32>(0.5)) / 8.0;
+      let s = sampleCutPoint(uv);
+      totals = totals + s.metrics;
+      sumA = sumA + s.sumA;
+      sumBW = sumBW + s.sumBW;
+      arrA[k] = s.aXyz;
+      arrBW[k] = s.bWarpXyz;
+      arrW[k] = s.visW;
+      k = k + 1;
+    }
+  }
+  let totalW = sumA.w;
+  if (totalW <= 1e-4) { return vec4<f32>(0.0); }
+  let safeW = max(totalW, 1e-4);
+  let meanA = sumA.xyz / safeW;
+  let meanBW = sumBW / safeW;
+  var stats = vec3<f32>(0.0);
+  for (var i: i32 = 0; i < 64; i = i + 1) {
+    let da = arrA[i] - meanA;
+    let db = arrBW[i] - meanBW;
+    stats = stats + vec3<f32>(dot(da, da), dot(db, db), dot(da, db)) * arrW[i];
+  }
+  return finishCutMetric(totalW, totals, stats);
+}
+`;
+
+/* -------------------------------------------------------------------------- */
+/* 8. Combine Adjacent Scene-Cut Metrics                                      */
+/* -------------------------------------------------------------------------- */
+
+const WGSL_CUT_COMBINE_BODY = `
 struct CutCombineU {
   flags: vec4<f32>, // x = hasPrev (0|1), y = hasNext (0|1)
 };
-@group(0) @binding(0) var<uniform> u: CutCombineU;
-@group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(3) var cutPrevTex: texture_2d<f32>;
-@group(0) @binding(4) var cutNextTex: texture_2d<f32>;
-
-@compute @workgroup_size(1, 1, 1)
-fn cs_cut_combine() {
+fn evalCutCombine() -> vec4<f32> {
   let hasPrev = u.flags.x > 0.5;
   let hasNext = u.flags.y > 0.5;
   var out = vec4<f32>(0.0);
@@ -579,15 +741,36 @@ fn cs_cut_combine() {
   } else if (hasPrev) {
     out = textureLoad(cutPrevTex, vec2<i32>(0, 0), 0);
   }
-  textureStore(dstTex, vec2<i32>(0, 0), out);
+  return out;
 }
 `;
 
-/**
- * Bidirectional occlusion-aware motion-compensated frame synthesis (`optical-flow` reconstruction).
- * Evaluates fixed-point midpoint trajectories in the NF-3 perceptual domain (matching flow features)
- * while blending the untouched source radiometry (sRGB or linear HDR) with occlusion weighting.
- */
+export const wgslCutCombineSource = `
+@group(0) @binding(0) var<uniform> u: CutCombineU;
+@group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(3) var cutPrevTex: texture_2d<f32>;
+@group(0) @binding(4) var cutNextTex: texture_2d<f32>;
+${WGSL_CUT_COMBINE_BODY}
+@compute @workgroup_size(1, 1, 1)
+fn cs_cut_combine() {
+  textureStore(dstTex, vec2<i32>(0, 0), evalCutCombine());
+}
+`;
+
+export const wgslCutCombineFragmentSource = `${wgslFullscreenVertex}
+@group(0) @binding(0) var<uniform> u: CutCombineU;
+@group(0) @binding(1) var cutPrevTex: texture_2d<f32>;
+@group(0) @binding(2) var cutNextTex: texture_2d<f32>;
+${WGSL_CUT_COMBINE_BODY}
+@fragment fn fs_cut_combine(in: FullOut) -> @location(0) vec4<f32> {
+  return evalCutCombine();
+}
+`;
+
+/* -------------------------------------------------------------------------- */
+/* 9. Bidirectional Occlusion-Aware Optical Flow Frame Interpolation          */
+/* -------------------------------------------------------------------------- */
+
 export const wgslOpticalFlowInterpSource = `${wgslFullscreenVertex}
 struct FlowInterpU {
   params: vec4<f32>, // x = alpha in (0, 1), y = flowTexelX, z = flowTexelY, w = isLinear (0|1)
@@ -617,7 +800,6 @@ fn evalCandidate(uv: vec2<f32>, v: vec2<f32>, alpha: f32, isLinear: f32, flowDim
   let c0 = toPerceptual(textureSampleLevel(texA, samp, p0, 0.0), isLinear);
   let c1 = toPerceptual(textureSampleLevel(texB, samp, p1, 0.0), isLinear);
   let d = abs(c0 - c1);
-  // Subtle preference for moving foreground when perceptual photometric error is near-identical (isotropic flow pixels).
   let fgBias = select(0.0, -0.004, length(v * flowDims) > 0.75);
   return d.r * 0.35 + d.g * 0.45 + d.b * 0.20 + d.a * 0.5 + fgBias;
 }
@@ -634,17 +816,14 @@ fn evalCandidate(uv: vec2<f32>, v: vec2<f32>, alpha: f32, isLinear: f32, flowDim
   }
 
   let fHere = textureSampleLevel(flowTex, samp, uv, 0.0);
-  // Trace candidate 1: forward flow from frame A landing on (uv, alpha)
   var v1 = fHere.xy;
   v1 = textureSampleLevel(flowTex, samp, clamp(uv - alpha * v1, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).xy;
   v1 = textureSampleLevel(flowTex, samp, clamp(uv - alpha * v1, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).xy;
 
-  // Trace candidate 2: backward flow from frame B passing through (uv, alpha)
   var v2 = -fHere.zw;
   v2 = -textureSampleLevel(flowTex, samp, clamp(uv + (1.0 - alpha) * v2, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).zw;
   v2 = -textureSampleLevel(flowTex, samp, clamp(uv + (1.0 - alpha) * v2, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).zw;
 
-  // Cross-traced and static background candidates cover leading/trailing disocclusion zones
   let v3 = 0.5 * (v1 + v2);
   let v4 = textureSampleLevel(flowTex, samp, clamp(uv - alpha * v2, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).xy;
   let v5 = -textureSampleLevel(flowTex, samp, clamp(uv + (1.0 - alpha) * v1, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).zw;
@@ -669,7 +848,6 @@ fn evalCandidate(uv: vec2<f32>, v: vec2<f32>, alpha: f32, isLinear: f32, flowDim
   let c0 = textureSampleLevel(texA, samp, p0, 0.0);
   let c1 = textureSampleLevel(texB, samp, p1, 0.0);
 
-  // Forward-backward consistency at warped endpoints in isotropic pixel space detects occlusion vs disocclusion.
   let f0 = textureSampleLevel(flowTex, samp, p0, 0.0).xy;
   let bAt0 = textureSampleLevel(flowTex, samp, clamp(p0 + f0, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).zw;
   let f0Px = f0 * flowDims;
@@ -691,36 +869,23 @@ fn evalCandidate(uv: vec2<f32>, v: vec2<f32>, alpha: f32, isLinear: f32, flowDim
 }
 `;
 
-/**
- * Combine centered velocity from `(prev -> curr)` and `(curr -> next)` optical flow fields
- * with scene-cut protection and aspect-accurate logical-pixel `maxRadius` clamping.
- * Output: `(halfVelU, halfVelV, speedFlowPx, valid)`.
- */
-export const wgslVelCombineSource = `
+/* -------------------------------------------------------------------------- */
+/* 10. Centered Velocity Combine                                              */
+/* -------------------------------------------------------------------------- */
+
+const WGSL_VEL_COMBINE_BODY = `
 struct VelCombineU {
   params: vec4<f32>, // x = halfExposureScale, y = maxRadiusLogicalPx, z = flowW, w = flowH
   flags: vec4<f32>,  // x = hasPrev (0|1), y = hasNext (0|1), z = regionW, w = regionH
 };
-@group(0) @binding(0) var<uniform> u: VelCombineU;
-@group(0) @binding(1) var samp: sampler;
-@group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(3) var flowPrevTex: texture_2d<f32>; // prev -> curr (zw = curr -> prev)
-@group(0) @binding(4) var flowNextTex: texture_2d<f32>; // curr -> next (xy = curr -> next)
-@group(0) @binding(5) var cutPrevTex: texture_2d<f32>;
-@group(0) @binding(6) var cutNextTex: texture_2d<f32>;
 
-@compute @workgroup_size(8, 8, 1)
-fn cs_vel_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let dims = vec2<i32>(textureDimensions(dstTex));
-  let coord = vec2<i32>(gid.xy);
-  if (coord.x >= dims.x || coord.y >= dims.y) { return; }
-  let uv = clamp((vec2<f32>(coord) + vec2<f32>(0.5)) / vec2<f32>(dims), vec2<f32>(0.0), vec2<f32>(1.0));
+fn evalVelCombine(rawUv: vec2<f32>) -> vec4<f32> {
+  let uv = clamp(rawUv, vec2<f32>(0.0), vec2<f32>(1.0));
   let hasPrev = u.flags.x > 0.5 && textureSampleLevel(cutPrevTex, samp, vec2<f32>(0.5), 0.0).x < 0.5;
   let hasNext = u.flags.y > 0.5 && textureSampleLevel(cutNextTex, samp, vec2<f32>(0.5), 0.0).x < 0.5;
 
   var vel = vec2<f32>(0.0);
   if (hasPrev && hasNext) {
-    // flowPrevTex.zw is curr->prev, so -flowPrevTex.zw is forward motion into curr; flowNextTex.xy is motion out of curr.
     let vIn = -textureSampleLevel(flowPrevTex, samp, uv, 0.0).zw;
     let vOut = textureSampleLevel(flowNextTex, samp, uv, 0.0).xy;
     vel = 0.5 * (vIn + vOut);
@@ -742,14 +907,46 @@ fn cs_vel_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
     clampedUv = halfVelUv * (maxR / logicalSpeed);
   }
   let clampedFlowSpeed = length(clampedUv * flowDims);
-  textureStore(dstTex, coord, vec4<f32>(clampedUv, clampedFlowSpeed, select(0.0, 1.0, hasPrev || hasNext)));
+  return vec4<f32>(clampedUv, clampedFlowSpeed, select(0.0, 1.0, hasPrev || hasNext));
 }
 `;
 
-/**
- * McGuire tile-max velocity reduction using a 16x16 (256-thread) workgroup parallel tree reduction
- * with exact integer `textureLoad` (zero linear vector cancellation, full-tile coverage).
- */
+export const wgslVelCombineSource = `
+@group(0) @binding(0) var<uniform> u: VelCombineU;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(3) var flowPrevTex: texture_2d<f32>;
+@group(0) @binding(4) var flowNextTex: texture_2d<f32>;
+@group(0) @binding(5) var cutPrevTex: texture_2d<f32>;
+@group(0) @binding(6) var cutNextTex: texture_2d<f32>;
+${WGSL_VEL_COMBINE_BODY}
+@compute @workgroup_size(8, 8, 1)
+fn cs_vel_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let dims = vec2<i32>(textureDimensions(dstTex));
+  let coord = vec2<i32>(gid.xy);
+  if (coord.x >= dims.x || coord.y >= dims.y) { return; }
+  let uv = (vec2<f32>(coord) + vec2<f32>(0.5)) / vec2<f32>(dims);
+  textureStore(dstTex, coord, evalVelCombine(uv));
+}
+`;
+
+export const wgslVelCombineFragmentSource = `${wgslFullscreenVertex}
+@group(0) @binding(0) var<uniform> u: VelCombineU;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var flowPrevTex: texture_2d<f32>;
+@group(0) @binding(3) var flowNextTex: texture_2d<f32>;
+@group(0) @binding(4) var cutPrevTex: texture_2d<f32>;
+@group(0) @binding(5) var cutNextTex: texture_2d<f32>;
+${WGSL_VEL_COMBINE_BODY}
+@fragment fn fs_vel_combine(in: FullOut) -> @location(0) vec4<f32> {
+  return evalVelCombine(in.uv);
+}
+`;
+
+/* -------------------------------------------------------------------------- */
+/* 11. McGuire Tile-Max Velocity Reduction (Compute 16x16 + Fragment H/V)     */
+/* -------------------------------------------------------------------------- */
+
 export const wgslVelTileMaxSource = `
 struct VelTileU {
   params: vec4<f32>, // xy = 1 / flowDims, z = tileSize (<= 16), w = unused
@@ -800,20 +997,66 @@ fn cs_vel_tile_max(
 }
 `;
 
-/** McGuire neighbor-max velocity dilation using integer textureLoad (zero linear vector cancellation). */
-export const wgslVelNeighborMaxSource = `
+export const wgslVelTileMaxHFragmentSource = `${wgslFullscreenVertex}
+struct VelTileU {
+  params: vec4<f32>, // xy = 1 / flowDims, z = tileSize (<= 16), w = unused
+};
+@group(0) @binding(0) var<uniform> u: VelTileU;
+@group(0) @binding(1) var velTex: texture_2d<f32>;
+
+@fragment fn fs_vel_tile_max_h(in: FullOut) -> @location(0) vec4<f32> {
+  let tile = i32(clamp(round(u.params.z), 1.0, 16.0));
+  let velDims = vec2<i32>(textureDimensions(velTex, 0));
+  let maxC = max(velDims - vec2<i32>(1), vec2<i32>(0));
+  let outCoord = vec2<i32>(in.pos.xy);
+  let baseX = outCoord.x * tile;
+  let y = clamp(outCoord.y, 0, maxC.y);
+  var best = vec4<f32>(0.0);
+  for (var lx: i32 = 0; lx < 16; lx = lx + 1) {
+    if (lx >= tile) { break; }
+    let x = clamp(baseX + lx, 0, maxC.x);
+    let cand = textureLoad(velTex, vec2<i32>(x, y), 0);
+    if (cand.z > best.z) { best = cand; }
+  }
+  return best;
+}
+`;
+
+export const wgslVelTileMaxVFragmentSource = `${wgslFullscreenVertex}
+struct VelTileU {
+  params: vec4<f32>, // xy = 1 / flowDims, z = tileSize (<= 16), w = unused
+};
+@group(0) @binding(0) var<uniform> u: VelTileU;
+@group(0) @binding(1) var tileHTex: texture_2d<f32>;
+
+@fragment fn fs_vel_tile_max_v(in: FullOut) -> @location(0) vec4<f32> {
+  let tile = i32(clamp(round(u.params.z), 1.0, 16.0));
+  let srcDims = vec2<i32>(textureDimensions(tileHTex, 0));
+  let maxC = max(srcDims - vec2<i32>(1), vec2<i32>(0));
+  let outCoord = vec2<i32>(in.pos.xy);
+  let x = clamp(outCoord.x, 0, maxC.x);
+  let baseY = outCoord.y * tile;
+  var best = vec4<f32>(0.0);
+  for (var ly: i32 = 0; ly < 16; ly = ly + 1) {
+    if (ly >= tile) { break; }
+    let y = clamp(baseY + ly, 0, maxC.y);
+    let cand = textureLoad(tileHTex, vec2<i32>(x, y), 0);
+    if (cand.z > best.z) { best = cand; }
+  }
+  return best;
+}
+`;
+
+/* -------------------------------------------------------------------------- */
+/* 12. McGuire Neighbor-Max Velocity Dilation                                 */
+/* -------------------------------------------------------------------------- */
+
+const WGSL_VEL_NEIGHBOR_BODY = `
 struct VelNeighU {
   params: vec4<f32>, // xy = 1 / tileDims, z = tileRadius (1..8)
 };
-@group(0) @binding(0) var<uniform> u: VelNeighU;
-@group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(3) var tileTex: texture_2d<f32>;
 
-@compute @workgroup_size(8, 8, 1)
-fn cs_vel_neighbor_max(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let dstDims = vec2<i32>(textureDimensions(dstTex));
-  let coord = vec2<i32>(gid.xy);
-  if (coord.x >= dstDims.x || coord.y >= dstDims.y) { return; }
+fn evalVelNeighborMax(coord: vec2<i32>) -> vec4<f32> {
   let tileDims = vec2<i32>(textureDimensions(tileTex, 0));
   let maxC = max(tileDims - vec2<i32>(1), vec2<i32>(0));
   let tc = clamp(coord, vec2<i32>(0), maxC);
@@ -825,6 +1068,29 @@ fn cs_vel_neighbor_max(@builtin(global_invocation_id) gid: vec3<u32>) {
       if (s.z > best.z) { best = s; }
     }
   }
-  textureStore(dstTex, coord, best);
+  return best;
+}
+`;
+
+export const wgslVelNeighborMaxSource = `
+@group(0) @binding(0) var<uniform> u: VelNeighU;
+@group(0) @binding(2) var dstTex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(3) var tileTex: texture_2d<f32>;
+${WGSL_VEL_NEIGHBOR_BODY}
+@compute @workgroup_size(8, 8, 1)
+fn cs_vel_neighbor_max(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let dstDims = vec2<i32>(textureDimensions(dstTex));
+  let coord = vec2<i32>(gid.xy);
+  if (coord.x >= dstDims.x || coord.y >= dstDims.y) { return; }
+  textureStore(dstTex, coord, evalVelNeighborMax(coord));
+}
+`;
+
+export const wgslVelNeighborMaxFragmentSource = `${wgslFullscreenVertex}
+@group(0) @binding(0) var<uniform> u: VelNeighU;
+@group(0) @binding(1) var tileTex: texture_2d<f32>;
+${WGSL_VEL_NEIGHBOR_BODY}
+@fragment fn fs_vel_neighbor_max(in: FullOut) -> @location(0) vec4<f32> {
+  return evalVelNeighborMax(vec2<i32>(in.pos.xy));
 }
 `;

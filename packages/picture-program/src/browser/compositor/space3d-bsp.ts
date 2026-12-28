@@ -4,8 +4,8 @@ import { mat4Identity, mat4Multiply } from "../../space-math.js";
 import type { SampleInstant } from "../../temporal-footprint.js";
 import { BLEND_MODES } from "../animation-eval.js";
 import { quantizeDensityScale } from "./frame-geometry.js";
-import type { GpuRenderPassEncoder, GpuTexture } from "../webgpu-types.js";
-import { surfTarget, type GpuContext } from "./gpu-context.js";
+import { surfTarget, type CompositorCore } from "./compositor-core.js";
+import type { Poly3dDrawBatchItem } from "./gpu-driver.js";
 import { FLOAT16_FORMAT, OFFSCREEN_FORMAT, type CompositorSurface, type OffscreenSurfaceFormat } from "./types.js";
 
 /** Analytical 3D BSP plane-splitting and perspective-correct polygon compositing for `space-3d` nodes. */
@@ -660,7 +660,7 @@ function isUnsplitOuterQuad(verts: readonly Vertex5[]): boolean {
 }
 
 export async function renderSpace3dNode(params: {
-  readonly gpu: GpuContext;
+  readonly gpu: CompositorCore;
   readonly nodeId?: string;
   readonly node: Space3dNode;
   readonly ev: Space3dEvaluation | null;
@@ -740,7 +740,7 @@ export async function renderSpace3dNode(params: {
         const materialized = materializeExternalSurface(surf);
         gpu.releaseSurface(surf);
         surf = materialized;
-      } else if (node.surfaces.length > 1 && !surf.pooled && surf.immutable !== true && surf.view != null) {
+      } else if (node.surfaces.length > 1 && !surf.pooled && surf.immutable !== true && surf.tex != null) {
         // Isolate mutable non-pooled leaf textures (e.g. `canvas-leaf`) so evaluating another card
         // at a different 3D perspective density cannot overwrite an earlier card's texture in place.
         const origSurf = surf;
@@ -749,10 +749,10 @@ export async function renderSpace3dNode(params: {
         try {
           const copyTarget = surfTarget(copy);
           gpu.clearTarget(copyTarget, [0, 0, 0, 0]);
-          gpu.drawQuad(copyTarget, origSurf.region, copy.width, copy.height, origSurf.view!, origSurf.region, mat4Identity(), 1, null, 0, "none");
+          gpu.drawQuad(copyTarget, origSurf.region, copy.width, copy.height, origSurf.tex!, origSurf.region, mat4Identity(), 1, null, 0, "none");
           if ((copy.mipLevelCount ?? 1) > 1 && copy.tex) {
-            gpu.flushPendingClear(copy.renderView ?? copy.view);
-            gpu.generateMipmaps(copy.tex, copy.width, copy.height, copyFmt, copy.mipLevelCount!, copy.renderView ?? undefined);
+            gpu.flushPendingClear(copy.tex);
+            gpu.generateMipmaps(copy.tex);
           }
           copy.contentToken = origSurf.contentToken;
           gpu.releaseSurface(origSurf);
@@ -905,146 +905,18 @@ export async function renderSpace3dNode(params: {
             vData[cursor++] = c[0]; vData[cursor++] = c[1]; vData[cursor++] = c[2]; vData[cursor++] = c[3]; vData[cursor++] = c[4];
           }
         }
-        const vBinding = gpu.writeVertexFloats(vData);
-        gpu.poly3dU.set(vp, 0);
-
-        for (let i = 0; i < drawMeta.length; i++) {
-          gpu.flushPendingClear(drawMeta[i]!.poly.surf.view);
-        }
-        let pass: GpuRenderPassEncoder | null = null;
-        const openNormalPass = (): GpuRenderPassEncoder => {
-          if (pass) return pass;
-          const pendingClear = gpu.consumePendingClear(outSurf.view!);
-          const enc = gpu.ensureEncoder();
-          pass = enc.beginRenderPass({
-            colorAttachments: [{
-              view: outSurf.view!,
-              ...(pendingClear
-                ? { clearValue: { r: pendingClear[0], g: pendingClear[1], b: pendingClear[2], a: pendingClear[3] }, loadOp: "clear" as const }
-                : { loadOp: "load" as const }),
-              storeOp: "store",
-            }],
-          });
-          pass.setViewport(0, 0, qFull.width, qFull.height, 0, 1);
-          pass.setPipeline(gpu.getPoly3dPipeline(nodeFmt, "over"));
-          pass.setVertexBuffer(0, vBinding.buffer, vBinding.offset);
-          return pass;
-        };
-        const closeNormalPass = (): void => {
-          if (pass) {
-            pass.end();
-            pass = null;
-          }
-        };
-
-        for (let i = 0; i < drawMeta.length; i++) {
-          const item = drawMeta[i]!;
-          const poly = item.poly;
-          if (poly.blendMode === "normal") {
-            gpu.poly3dU[16] = poly.opacity;
-            gpu.poly3dU[17] = poly.edgeAa ? 1 : 0;
-            gpu.poly3dU[18] = 0;
-            gpu.poly3dU[19] = 0;
-            const uBinding = gpu.writeUniformFloats(gpu.poly3dU);
-            const bg = gpu.device.createBindGroup({
-              layout: gpu.bglPoly3d,
-              entries: [
-                { binding: 0, resource: uBinding },
-                { binding: 1, resource: gpu.mipSampler },
-                { binding: 2, resource: poly.surf.view! },
-              ],
-            });
-            const rp = openNormalPass();
-            rp.setBindGroup(0, bg);
-            rp.draw(item.vertCount, 1, item.firstVert, 0);
-          } else {
-            closeNormalPass();
-            gpu.flushPendingClear(outSurf.view);
-            const layerSurf = gpu.acquireSurface(qFull.width, qFull.height, qFull.region, nodeFmt);
-            const backdropSurf = gpu.acquireSurface(qFull.width, qFull.height, qFull.region, nodeFmt);
-            try {
-              const enc = gpu.ensureEncoder();
-              gpu.poly3dU[16] = 1;
-              gpu.poly3dU[17] = poly.edgeAa ? 1 : 0;
-              gpu.poly3dU[18] = 0;
-              gpu.poly3dU[19] = 0;
-              const uBinding = gpu.writeUniformFloats(gpu.poly3dU);
-              const bgPoly = gpu.device.createBindGroup({
-                layout: gpu.bglPoly3d,
-                entries: [
-                  { binding: 0, resource: uBinding },
-                  { binding: 1, resource: gpu.mipSampler },
-                  { binding: 2, resource: poly.surf.view! },
-                ],
-              });
-              const lp = enc.beginRenderPass({
-                colorAttachments: [{ view: layerSurf.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
-              });
-              lp.setViewport(0, 0, qFull.width, qFull.height, 0, 1);
-              lp.setPipeline(gpu.getPoly3dPipeline(nodeFmt, "none"));
-              lp.setVertexBuffer(0, vBinding.buffer, vBinding.offset);
-              lp.setBindGroup(0, bgPoly);
-              lp.draw(item.vertCount, 1, item.firstVert, 0);
-              lp.end();
-
-              enc.copyTextureToTexture(
-                { texture: outSurf.tex as GpuTexture },
-                { texture: backdropSurf.tex as GpuTexture },
-                [qFull.width, qFull.height, 1],
-              );
-              gpu.blendU[0] = BLEND_MODES[poly.blendMode] ?? 0;
-              gpu.blendU[1] = poly.opacity;
-              gpu.blendU[2] = nodeFmt === FLOAT16_FORMAT ? 1 : 0;
-              gpu.blendU[3] = isLinear ? 1 : 0;
-              const bBinding = gpu.writeUniformFloats(gpu.blendU);
-              const bgBlend = gpu.device.createBindGroup({
-                layout: gpu.bglBlend,
-                entries: [
-                  { binding: 0, resource: bBinding },
-                  { binding: 1, resource: backdropSurf.view! },
-                  { binding: 2, resource: layerSurf.view! },
-                ],
-              });
-              const bp = enc.beginRenderPass({
-                colorAttachments: [{ view: outSurf.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
-              });
-              bp.setViewport(0, 0, qFull.width, qFull.height, 0, 1);
-              bp.setPipeline(gpu.getFullPipeline("blend", nodeFmt));
-              bp.setBindGroup(0, bgBlend);
-              bp.draw(3);
-              bp.end();
-            } finally {
-              gpu.releaseSurface(layerSurf);
-              gpu.releaseSurface(backdropSurf);
-            }
-          }
-        }
-        closeNormalPass();
+        const colorItems: Poly3dDrawBatchItem[] = drawMeta.map(item => ({
+          firstVert: item.firstVert,
+          vertCount: item.vertCount,
+          tex: item.poly.surf.tex!,
+          opacity: item.poly.opacity,
+          edgeAa: item.poly.edgeAa,
+          blendModeIndex: item.poly.blendMode === "normal" ? -1 : (BLEND_MODES[item.poly.blendMode] ?? 0),
+        }));
+        gpu.drawPoly3dColorBatch(outSurf, vData, vp, colorItems, isLinear);
 
         if (depthSurf) {
-          const depthPendingClear = gpu.consumePendingClear(depthSurf.view!);
-          const depthEnc = gpu.ensureEncoder();
-          const dp = depthEnc.beginRenderPass({
-            colorAttachments: [{
-              view: depthSurf.view!,
-              ...(depthPendingClear
-                ? { clearValue: { r: depthPendingClear[0], g: depthPendingClear[1], b: depthPendingClear[2], a: depthPendingClear[3] }, loadOp: "clear" as const }
-                : { loadOp: "load" as const }),
-              storeOp: "store",
-            }],
-          });
-          dp.setViewport(0, 0, qFull.width, qFull.height, 0, 1);
-          dp.setPipeline(gpu.getPoly3dDepthPipeline());
-          dp.setVertexBuffer(0, vBinding.buffer, vBinding.offset);
-          gpu.poly3dDepthU.set(vp, 0);
-          gpu.poly3dDepthU[16] = camPos[0];
-          gpu.poly3dDepthU[17] = camPos[1];
-          gpu.poly3dDepthU[18] = camPos[2];
-          gpu.poly3dDepthU[19] = near;
-          gpu.poly3dDepthU[20] = forward[0];
-          gpu.poly3dDepthU[21] = forward[1];
-          gpu.poly3dDepthU[22] = forward[2];
-          gpu.poly3dDepthU[23] = far;
+          const depthItems: Poly3dDrawBatchItem[] = [];
           for (let i = 0; i < drawMeta.length; i++) {
             const item = drawMeta[i]!;
             const poly = item.poly;
@@ -1061,23 +933,16 @@ export async function renderSpace3dNode(params: {
             ) {
               continue;
             }
-            gpu.poly3dDepthU[24] = poly.opacity;
-            gpu.poly3dDepthU[25] = poly.edgeAa ? 1 : 0;
-            gpu.poly3dDepthU[26] = 0;
-            gpu.poly3dDepthU[27] = 0;
-            const uBinding = gpu.writeUniformFloats(gpu.poly3dDepthU);
-            const bgDepth = gpu.device.createBindGroup({
-              layout: gpu.bglPoly3d,
-              entries: [
-                { binding: 0, resource: uBinding },
-                { binding: 1, resource: gpu.mipSampler },
-                { binding: 2, resource: poly.surf.view! },
-              ],
+            depthItems.push({
+              firstVert: item.firstVert,
+              vertCount: item.vertCount,
+              tex: poly.surf.tex!,
+              opacity: poly.opacity,
+              edgeAa: poly.edgeAa,
+              blendModeIndex: -1,
             });
-            dp.setBindGroup(0, bgDepth);
-            dp.draw(item.vertCount, 1, item.firstVert, 0);
           }
-          dp.end();
+          gpu.drawPoly3dDepthBatch(depthSurf, vData, vp, camPos, near, forward, far, depthItems);
         }
       }
     }

@@ -3,7 +3,7 @@ import type { PictureRect } from "../../picture-space.js";
 import { mat4Identity, pictureMagnification, type Mat4 } from "../../space-math.js";
 import type { SampleInstant, TemporalSamplePoint } from "../../temporal-footprint.js";
 import { MAX_RENDER_DENSITY } from "../display-surface.js";
-import { surfTarget, surfView, type GpuContext } from "./gpu-context.js";
+import { surfTarget, surfTex, type CompositorCore } from "./compositor-core.js";
 import type { MediaSurfaces } from "./media-surfaces.js";
 import type {
   CompositorSurface,
@@ -26,7 +26,7 @@ type ShutterChainEntry = {
 type QuantizedRegion = { readonly region: PictureRect; readonly width: number; readonly height: number };
 
 export type TemporalEvalContext = {
-  readonly gpu: GpuContext;
+  readonly gpu: CompositorCore;
   readonly media: MediaSurfaces;
   readonly signal: AbortSignal | undefined;
   readonly compInstanceSeq: number;
@@ -173,7 +173,7 @@ export async function evalTemporalNode(
           for (let i = 0; i < evaluated.length; i++) {
             const s = evaluated[i]!;
             if (s.op <= 1e-5 || s.weight <= 0) continue;
-            gpu.drawQuad(accTarget, q.region, q.width, q.height, surfView(ownedBase), ownedBase.region, s.mat, s.op * s.weight, null, 0, "add");
+            gpu.drawQuad(accTarget, q.region, q.width, q.height, surfTex(ownedBase), ownedBase.region, s.mat, s.op * s.weight, null, 0, "add");
           }
           gpu.stats.temporalShutterFastDraws += 1;
           const subOv = getSubtreeOverrideSig(nodeId);
@@ -214,7 +214,7 @@ export async function evalTemporalNode(
             try {
               gpu.drawQuad(
                 accTarget, q.region, q.width, q.height,
-                s.externalSource ? null : surfView(s),
+                s.externalSource ? null : surfTex(s),
                 s.region, mat4Identity(), sampleOpacity, null, 0, blend,
                 null, s.uvRot || 0, s.externalSource || null,
               );
@@ -225,7 +225,7 @@ export async function evalTemporalNode(
         } else {
           gpu.clearTarget(sampleTarget!, [0, 0, 0, 0]);
           await renderIntoTarget(node.input, sampleTarget!, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, sampleInstant);
-          gpu.drawQuad(accTarget, q.region, q.width, q.height, sampleSurf!.view!, q.region, mat4Identity(), sampleOpacity, null, 0, blend);
+          gpu.drawQuad(accTarget, q.region, q.width, q.height, sampleSurf!.tex!, q.region, mat4Identity(), sampleOpacity, null, 0, blend);
         }
         renderedSubframes += 1;
         // Submit in bounded batches so 11–17 subframe temporal accumulations never trip Windows WDDM 2s TDR.

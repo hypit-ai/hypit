@@ -16,7 +16,7 @@ export type RootOutputDimensions = {
 
 /**
  * Single authority mapping `(canvasW, canvasH, outputDensity)` to exact even pixel dimensions
- * and quantized root density key. Shared by `render-frame.ts`, `compositor/index.ts`, and `gpu-context.ts`.
+ * and quantized root density key. Shared by `render-frame.ts`, `compositor/index.ts`, and `compositor-core.ts`.
  */
 export function computeRootOutputDimensions(
   canvasW: number,

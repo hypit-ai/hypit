@@ -20,7 +20,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { pipeline } from "node:stream/promises";
 import { serveApplicationEventStream, type NodeApplicationProductAdapter, type NodeApplicationProjectHttpRequest } from "@hypit/application/node";
 import { encodePreviewBlocks, isPicturePreviewRate, isWaveformPreviewResolution, type MediaResource, type PicturePreviewRate } from "@hypit/media";
-import { pictureWorkerRuntime } from "@hypit/picture-program";
+import { resolvePictureRuntimeAsset } from "@hypit/picture-program/runtime-assets";
 import { PICTURE_AUDIO_FORMATS, PICTURE_VIDEO_FORMATS } from "@hypit/picture-program/video";
 import { assertNlePictureCropInsets } from "../index.js";
 import type { NleEditingSurfaceCommand } from "../surface/index.js";
@@ -579,19 +579,29 @@ async function sendProgramme(
   studio: NleStudioProductSession, request: IncomingMessage, response: ServerResponse, url: URL, pathname: string,
 ): Promise<boolean> {
   const programme = studio.programme;
-  if (pathname === "/api/programme-runtime/picture-worker.js" && (request.method === "GET" || request.method === "HEAD")) {
-    const assets = new URL("../programme-assets/", url).href;
-    const segments = new URL("../programme-segments/", url).href;
-    const programmeRoot = new URL("../programme/", url).href;
-    const body = Buffer.from(pictureWorkerRuntime, "utf8");
-    response.writeHead(200, {
-      "content-type": "text/javascript; charset=utf-8",
-      "content-length": body.byteLength,
-      "cache-control": "no-store",
-      "content-security-policy": `default-src 'none'; script-src 'self' 'unsafe-eval' ${assets}; img-src ${assets} data: blob:; font-src ${assets} data:; media-src ${assets}; connect-src ${assets} ${segments} ${programmeRoot}`,
-    });
+  const runtimeAssetMatch = /^\/api\/programme-runtime\/([A-Za-z0-9._-]+)$/u.exec(pathname);
+  if (runtimeAssetMatch !== null && (request.method === "GET" || request.method === "HEAD")) {
+    const filename = runtimeAssetMatch[1]!;
+    const asset = resolvePictureRuntimeAsset(filename);
+    if (asset === null) {
+      response.writeHead(404, { "cache-control": "no-store" }).end();
+      return true;
+    }
+    const headers: Record<string, string | number> = {
+      "content-type": asset.contentType,
+      "content-length": asset.body.byteLength,
+      "cache-control": asset.cacheable ? "public, max-age=86400" : "no-store",
+    };
+    if (filename === "picture-worker.js") {
+      const runtimeRoot = new URL("./", url).href;
+      const assets = new URL("../programme-assets/", url).href;
+      const segments = new URL("../programme-segments/", url).href;
+      const programmeRoot = new URL("../programme/", url).href;
+      headers["content-security-policy"] = `default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' ${assets}; img-src ${assets} data: blob:; font-src ${assets} data:; media-src ${assets}; connect-src ${runtimeRoot} ${assets} ${segments} ${programmeRoot}`;
+    }
+    response.writeHead(200, headers);
     if (request.method === "HEAD") response.end();
-    else response.end(body);
+    else response.end(asset.body);
     return true;
   }
   const resourceKey = /^\/api\/programme-assets\/([a-f0-9]{64})$/u.exec(pathname)?.[1];
@@ -703,7 +713,7 @@ async function sendProgramme(
 }
 
 // Programme state, runtime Worker, and content-key asset addresses are capability-scoped to their session.
-const programmeCapabilityRoute = /^\/api\/(?:programme\/[0-9a-f-]{36}\/.+|programme-assets\/[a-f0-9]{64}|programme-segments\/[a-f0-9]{32}\.mp4|programme-runtime\/picture-worker\.js)$/u;
+const programmeCapabilityRoute = /^\/api\/(?:programme\/[0-9a-f-]{36}\/.+|programme-assets\/[a-f0-9]{64}|programme-segments\/[a-f0-9]{32}\.mp4|programme-runtime\/(?:picture-worker\.js|picture-webgl2-backend\.js|naga_bg\.wasm))$/u;
 
 export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
   product: nleStudioProduct,
@@ -863,7 +873,7 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         response.writeHead(204, { "cache-control": "no-store" }).end();
         return true;
       }
-      if ((pathname.startsWith("/api/programme/") || pathname.startsWith("/api/programme-assets/") || pathname.startsWith("/api/programme-segments/") || pathname === "/api/programme-runtime/picture-worker.js") && await sendProgramme(studio, request, response, url, pathname)) return true;
+      if ((pathname.startsWith("/api/programme/") || pathname.startsWith("/api/programme-assets/") || pathname.startsWith("/api/programme-segments/") || pathname.startsWith("/api/programme-runtime/")) && await sendProgramme(studio, request, response, url, pathname)) return true;
       return false;
     } catch (error) {
       const { message, ...failure } = hypitError(

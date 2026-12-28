@@ -97,20 +97,20 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     if (/secure context|navigator\.gpu/i.test(text)) {
       return {
         failureKind: "secure-context",
-        reason: text || "webgpu-secure-context",
-        message: "WebGPU is unavailable in this browser context. Open Studio over localhost or HTTPS in a modern WebGPU-capable browser.",
+        reason: text || "gpu-secure-context",
+        message: "Graphics backend (WebGPU / WebGL 2) is unavailable in this browser context. Open Studio over localhost or HTTPS in a supported modern browser.",
       };
     }
-    if (/adapter/i.test(text)) {
+    if (/adapter|webgl\s*2.*unavailable|canvas context/i.test(text)) {
       return {
         failureKind: "adapter-unavailable",
-        reason: text || "webgpu-adapter-unavailable",
-        message: "Unable to initialize a WebGPU graphics adapter. Check browser hardware acceleration, update GPU drivers, or switch to a discrete GPU.",
+        reason: text || "gpu-adapter-unavailable",
+        message: "Unable to initialize a WebGPU or WebGL 2 graphics adapter. Check browser hardware acceleration, update GPU drivers, or switch to a discrete GPU.",
       };
     }
     return {
       failureKind: "unknown",
-      reason: text || "webgpu-init-failed",
+      reason: text || "gpu-init-failed",
       message: "Preview interrupted; click Reload preview.",
     };
   }
@@ -226,7 +226,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
         const suffix = lastError ? ` (${lastError})` : "";
-        throw new Error(`WebGPU device could not be initialized within ${timeoutMs}ms.${suffix}`);
+        throw new Error(`GPU device could not be initialized within ${timeoutMs}ms.${suffix}`);
       }
       await new Promise<void>((resolve, reject) => {
         let settled = false;

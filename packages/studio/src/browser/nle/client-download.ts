@@ -64,6 +64,7 @@ function spawnLocalPictureWorker(
   state: unknown,
   baseUrl: string,
   selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[],
+  runtimeConfig: { readonly preferredBackend?: string; readonly hostGpuDriverInfo?: unknown },
   signal?: AbortSignal,
 ): Promise<LocalWorkerSlot> {
   const rpc = createPictureWorkerRpcClient({
@@ -79,7 +80,13 @@ function spawnLocalPictureWorker(
 
   return (async (): Promise<LocalWorkerSlot> => {
     try {
-      await call("init", { state, baseUrl, mode: "headless" }, signal);
+      await call("init", {
+        state,
+        baseUrl,
+        mode: "headless",
+        ...(runtimeConfig.preferredBackend !== undefined ? { preferredBackend: runtimeConfig.preferredBackend } : {}),
+        ...(runtimeConfig.hostGpuDriverInfo !== undefined ? { hostGpuDriverInfo: runtimeConfig.hostGpuDriverInfo } : {}),
+      }, signal);
       if (selection.length > 0) {
         await call("prepare", { selection }, signal);
       }
@@ -146,7 +153,12 @@ export async function executeClientLocalDownload(input: {
       })();
 
   // Lazily spawn a single local Dedicated Web Worker only when GPU rendering is required.
-  let loadedStatePromise: Promise<{ readonly baseUrl: string; readonly workerUrl: string; readonly state: unknown }> | undefined;
+  let loadedStatePromise: Promise<{
+    readonly baseUrl: string;
+    readonly workerUrl: string;
+    readonly state: unknown;
+    readonly runtimeConfig: { readonly preferredBackend?: string; readonly hostGpuDriverInfo?: unknown };
+  }> | undefined;
   const ensureStageLoaded = () => {
     if (plan.stagePath === undefined) {
       throw new Error("Client download plan requires GPU rendering but has no mounted RenderStage.");
@@ -155,12 +167,22 @@ export async function executeClientLocalDownload(input: {
       const baseUrl = new URL(plan.stagePath!, window.location.origin).href;
       const workerUrl = new URL("__hypit_runtime/picture-worker.js", baseUrl).href;
       const stateUrl = new URL("__hypit_runtime/state.json", baseUrl).href;
-      const res = await fetch(stateUrl, {
-        cache: "no-store",
-        ...(signal === undefined ? {} : { signal }),
-      });
+      const configUrl = new URL("__hypit_runtime/runtime-config.json", baseUrl).href;
+      const [res, configRes] = await Promise.all([
+        fetch(stateUrl, {
+          cache: "no-store",
+          ...(signal === undefined ? {} : { signal }),
+        }),
+        fetch(configUrl, {
+          cache: "no-store",
+          ...(signal === undefined ? {} : { signal }),
+        }).catch(() => null),
+      ]);
       if (!res.ok) throw new Error(`Failed to fetch staged programme state (${res.status}).`);
-      return { baseUrl, workerUrl, state: await res.json() };
+      const runtimeConfig = configRes && configRes.ok
+        ? await configRes.json().catch(() => ({})) as { readonly preferredBackend?: string; readonly hostGpuDriverInfo?: unknown }
+        : {};
+      return { baseUrl, workerUrl, state: await res.json(), runtimeConfig };
     })();
     return loadedStatePromise;
   };
@@ -172,12 +194,13 @@ export async function executeClientLocalDownload(input: {
 
   const ensureWorker = async (): Promise<LocalWorkerSlot> => {
     if (workerSlot !== undefined) return workerSlot;
-    const { baseUrl, workerUrl, state } = await ensureStageLoaded();
+    const { baseUrl, workerUrl, state, runtimeConfig } = await ensureStageLoaded();
     workerSlot = await spawnLocalPictureWorker(
       workerUrl,
       state,
       baseUrl,
       allWorkerSelections,
+      runtimeConfig,
       signal,
     );
     return workerSlot;

@@ -7,11 +7,11 @@ import type {
   PictureUniformValue,
 } from "../../gpu-compositor.js";
 import type { PictureRect } from "../../picture-space.js";
+import { mat4Identity } from "../../space-math.js";
 import { makeSampleInstant, type SampleInstant } from "../../temporal-footprint.js";
 import { wgslComputeShaderHeader, wgslCustomShaderHeader } from "../../webgpu-shaders.js";
 import { wgslCommonPreludeForSource } from "../../wgsl-common.js";
 import {
-  createFatalGpuRenderError,
   validateWgslComputePass,
   wgslShaderUsesSpatialVelocity,
   type WgslParamsLayout,
@@ -23,22 +23,8 @@ import {
 } from "../animation-eval.js";
 import { createBuiltinEvaluator } from "../builtin-evaluators.js";
 import { prepareCorrection } from "../rgb-correction.js";
-import { mat4Identity } from "../../space-math.js";
-import {
-  GPU_SHADER_STAGE,
-  GPU_TEXTURE_USAGE,
-  type GpuBindGroupLayout,
-  type GpuBindGroupLayoutEntry,
-  type GpuBufferBinding,
-  type GpuCompilationMessage,
-  type GpuComputePipeline,
-  type GpuComputePipelineDescriptor,
-  type GpuRenderPipeline,
-  type GpuRenderPipelineDescriptor,
-  type GpuTexture,
-  type GpuTextureView,
-} from "../webgpu-types.js";
-import { surfTarget, surfView, type GpuContext, type TrackedGpuTexture } from "./gpu-context.js";
+import { surfTarget, surfTex, type CompositorCore, type GpuTextureHandle } from "./compositor-core.js";
+import type { CompiledCustomShaderHandle } from "./gpu-driver.js";
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
@@ -50,37 +36,15 @@ import {
   type RuntimeCompositorNode,
 } from "./types.js";
 
-/** Custom WGSL shader pipelines, dynamic evaluator cache, and RGB color grading. */
+/** Custom WGSL shader compilation/cache, dynamic evaluator cache, and RGB color grading. */
 
 export type CustomPipelineMeta = {
   readonly nodeId?: string;
   readonly passId?: string;
 };
 
-export type CustomPipelineEntry = {
-  readonly pipeline: GpuRenderPipeline;
-  readonly bgl0: GpuBindGroupLayout;
-  readonly sortedNames: readonly string[];
-  readonly sortedSamplerNames: readonly string[];
-  readonly samplerSpecs: readonly PictureSamplerSpec[];
-  readonly usesSpatialVelocity: boolean;
-  readonly layout: WgslParamsLayout | null;
-  readonly scratchBuf: ArrayBuffer | null;
-  validatedDraw: boolean;
-};
-
-export type CustomComputePipelineEntry = {
-  readonly pipeline: GpuComputePipeline;
-  readonly bgl0: GpuBindGroupLayout;
-  readonly sortedNames: readonly string[];
-  readonly sortedSamplerNames: readonly string[];
-  readonly samplerSpecs: readonly PictureSamplerSpec[];
-  readonly workgroupSize: readonly [number, number];
-  readonly usesSpatialVelocity: boolean;
-  readonly layout: WgslParamsLayout | null;
-  readonly scratchBuf: ArrayBuffer | null;
-  validatedDispatch: boolean;
-};
+export type CustomPipelineEntry = CompiledCustomShaderHandle;
+export type CustomComputePipelineEntry = CompiledCustomShaderHandle;
 
 type EvaluatorAnimHost = {
   readonly animatedParams?: unknown;
@@ -118,7 +82,7 @@ export type ShaderAndGradePasses = {
   packCustomParams(
     entry: { readonly layout: WgslParamsLayout | null; readonly scratchBuf: ArrayBuffer | null },
     uniforms: Readonly<Record<string, PictureUniformValue>> | undefined,
-  ): GpuBufferBinding;
+  ): Uint8Array;
   precompileShaders(): Promise<void>;
   getEvaluator(nodeId: string, node: RuntimeCompositorNode): ((inst: SampleInstant, ...scriptArgs: unknown[]) => unknown) | null;
   runRgbTransfer(
@@ -137,8 +101,8 @@ export type ShaderAndGradePasses = {
   dispose(): void;
 };
 
-export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHostDeps): ShaderAndGradePasses {
-  const lutTexCache = new Map<LutTableEntry, TrackedGpuTexture>();
+export function createShaderAndGradePasses(gpu: CompositorCore, host: CompositorHostDeps): ShaderAndGradePasses {
+  const lutTexCache = new Map<LutTableEntry, GpuTextureHandle>();
   function deleteLutTexture(table: LutTableEntry): void {
     const entry = lutTexCache.get(table);
     if (!entry) return;
@@ -152,80 +116,12 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
   const customComputePipelineCache = new Map<string, CustomComputePipelineEntry>();
   const customComputePipelinePromises = new Map<string, Promise<CustomComputePipelineEntry>>();
   const customComputePipelineErrors = new Map<string, Error>();
-  const customGroup0BglCache = new Map<string, GpuBindGroupLayout>();
 
   function formatCustomPipelineLabel(shaderIndex: number, meta?: CustomPipelineMeta): string {
     if (meta?.nodeId && meta?.passId) return `Shader "${meta.nodeId}" pass "${meta.passId}"`;
     if (meta?.passId) return `Shader pass "${meta.passId}"`;
     if (meta?.nodeId) return `Shader "${meta.nodeId}"`;
     return `Shader #${shaderIndex}`;
-  }
-
-  function formatWgslCompilationMessages(
-    messages: readonly GpuCompilationMessage[],
-    headerLineCount: number,
-    label: string,
-  ): string {
-    const lines = messages.map(msg => {
-      if (msg.lineNum > headerLineCount) {
-        const userLine = msg.lineNum - headerLineCount;
-        return `  line ${userLine}:${msg.linePos}: ${msg.message}`;
-      }
-      if (msg.lineNum > 0) {
-        return `  header line ${msg.lineNum}:${msg.linePos}: ${msg.message}`;
-      }
-      return `  ${msg.message}`;
-    });
-    return `${label} WGSL shader compilation failed:\n${lines.join("\n")}`;
-  }
-
-  function getCustomGroup0Layout(texCount: number, extraSamplerCount: number): GpuBindGroupLayout {
-    const cacheKey = `${texCount}:${extraSamplerCount}`;
-    let bgl = customGroup0BglCache.get(cacheKey);
-    if (!bgl) {
-      const entries: GpuBindGroupLayoutEntry[] = [
-        { binding: 0, visibility: GPU_SHADER_STAGE.FRAGMENT, buffer: { type: "uniform" } },
-        { binding: 1, visibility: GPU_SHADER_STAGE.FRAGMENT, sampler: { type: "filtering" } },
-      ];
-      for (let i = 0; i < texCount; i++) {
-        entries.push({ binding: 2 + i, visibility: GPU_SHADER_STAGE.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d" } });
-      }
-      for (let s = 0; s < extraSamplerCount; s++) {
-        entries.push({ binding: 2 + texCount + s, visibility: GPU_SHADER_STAGE.FRAGMENT, sampler: { type: "filtering" } });
-      }
-      bgl = gpu.device.createBindGroupLayout({ entries });
-      customGroup0BglCache.set(cacheKey, bgl);
-    }
-    return bgl;
-  }
-
-  function getCustomComputeGroup0Layout(
-    texCount: number,
-    extraSamplerCount: number,
-    storageFormat: OffscreenSurfaceFormat,
-  ): GpuBindGroupLayout {
-    const cacheKey = `compute:${storageFormat}:${texCount}:${extraSamplerCount}`;
-    let bgl = customGroup0BglCache.get(cacheKey);
-    if (!bgl) {
-      const entries: GpuBindGroupLayoutEntry[] = [
-        { binding: 0, visibility: GPU_SHADER_STAGE.COMPUTE, buffer: { type: "uniform" } },
-        { binding: 1, visibility: GPU_SHADER_STAGE.COMPUTE, sampler: { type: "filtering" } },
-        {
-          binding: 2,
-          visibility: GPU_SHADER_STAGE.COMPUTE,
-          storageTexture: { access: "write-only", format: storageFormat, viewDimension: "2d" },
-        },
-      ];
-      for (let i = 0; i < texCount; i++) {
-        entries.push({ binding: 3 + i, visibility: GPU_SHADER_STAGE.COMPUTE, texture: { sampleType: "float", viewDimension: "2d" } });
-      }
-      for (let s = 0; s < extraSamplerCount; s++) {
-        entries.push({ binding: 3 + texCount + s, visibility: GPU_SHADER_STAGE.COMPUTE, sampler: { type: "filtering" } });
-      }
-      bgl = gpu.device.createBindGroupLayout({ entries });
-      customGroup0BglCache.set(cacheKey, bgl);
-    }
-    return bgl;
   }
 
   function prepareCustomComputePipelineDesc(
@@ -272,10 +168,8 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     const header = wgslComputeShaderHeader(fmt) + commonPrelude + texDecls + (samplerDecls.length > 0 ? "\n" + samplerDecls : "") + paramsDecl;
     const headerLineCount = header.split("\n").length - 1;
     const code = header + src;
-    const bgl0 = getCustomComputeGroup0Layout(sortedNames.length, sortedSamplerNames.length, fmt);
-    const bgls = layout ? [bgl0, gpu.customGroup1Bgl] : [bgl0];
     const usesSpatialVelocity = wgslShaderUsesSpatialVelocity(src);
-    return { key, code, headerLineCount, bgl0, bgls, sortedNames, sortedSamplerNames, samplerSpecs, workgroupSize, usesSpatialVelocity, layout, format: fmt };
+    return { key, code, headerLineCount, sortedNames, sortedSamplerNames, samplerSpecs, workgroupSize, usesSpatialVelocity, layout, format: fmt };
   }
 
   function ensureCustomComputePipeline(
@@ -294,42 +188,24 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     const inflight = customComputePipelinePromises.get(prep.key);
     if (inflight !== undefined) return inflight;
 
-    const label = formatCustomPipelineLabel(shaderIndex, meta);
-    const compilePromise = (async (): Promise<CustomComputePipelineEntry> => {
-      gpu.assertAlive(`compile-compute-shader:${label}`);
-      const module = await gpu.createValidatedShaderModule({
-        label: "custom-compute-" + shaderIndex,
-        code: prep.code,
-        failurePrefix: `${label} WebGPU compute shader`,
-        formatErrors: errs => formatWgslCompilationMessages(errs, prep.headerLineCount, label),
-      });
-      const pipeline = await gpu.createValidatedPipeline({
-        failurePrefix: `${label} WebGPU compute pipeline`,
-        create: () => {
-          const desc: GpuComputePipelineDescriptor = {
-            label: "custom-compute-pipe-" + shaderIndex + ":" + prep.format,
-            layout: gpu.device.createPipelineLayout({ bindGroupLayouts: prep.bgls }),
-            compute: { module, entryPoint: "main" },
-          };
-          return gpu.createComputePipeAsync(desc);
-        },
-      });
-      gpu.assertAlive(`compile-compute-shader-complete:${label}`);
-      const entry: CustomComputePipelineEntry = {
-        pipeline,
-        bgl0: prep.bgl0,
-        sortedNames: prep.sortedNames,
-        sortedSamplerNames: prep.sortedSamplerNames,
-        samplerSpecs: prep.samplerSpecs,
-        workgroupSize: prep.workgroupSize,
-        usesSpatialVelocity: prep.usesSpatialVelocity,
-        layout: prep.layout,
-        scratchBuf: prep.layout ? new ArrayBuffer(prep.layout.byteLength) : null,
-        validatedDispatch: false,
-      };
+    const failurePrefix = formatCustomPipelineLabel(shaderIndex, meta);
+    const compilePromise = gpu.compileCustomShader({
+      kind: "compute",
+      label: "custom-compute-" + shaderIndex,
+      failurePrefix,
+      code: prep.code,
+      headerLineCount: prep.headerLineCount,
+      sortedNames: prep.sortedNames,
+      sortedSamplerNames: prep.sortedSamplerNames,
+      samplerSpecs: prep.samplerSpecs,
+      workgroupSize: prep.workgroupSize,
+      usesSpatialVelocity: prep.usesSpatialVelocity,
+      layout: prep.layout,
+      format: prep.format,
+    }).then(entry => {
       customComputePipelineCache.set(prep.key, entry);
       return entry;
-    })().catch((err: unknown) => {
+    }).catch((err: unknown) => {
       const error = err instanceof Error ? err : new Error(String(err));
       if (gpu.isAlive()) {
         if (customComputePipelineErrors.size >= 64) customComputePipelineErrors.clear();
@@ -385,10 +261,8 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     const header = wgslCustomShaderHeader + commonPrelude + texDecls + (samplerDecls.length > 0 ? "\n" + samplerDecls : "") + paramsDecl;
     const headerLineCount = header.split("\n").length - 1;
     const code = header + src;
-    const bgl0 = getCustomGroup0Layout(sortedNames.length, sortedSamplerNames.length);
-    const bgls = layout ? [bgl0, gpu.customGroup1Bgl] : [bgl0];
     const usesSpatialVelocity = wgslShaderUsesSpatialVelocity(src);
-    return { key, code, headerLineCount, bgl0, bgls, sortedNames, sortedSamplerNames, samplerSpecs, usesSpatialVelocity, layout, format: fmt };
+    return { key, code, headerLineCount, sortedNames, sortedSamplerNames, samplerSpecs, usesSpatialVelocity, layout, format: fmt };
   }
 
   function ensureCustomPipeline(
@@ -406,43 +280,23 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     const inflight = customPipelinePromises.get(prep.key);
     if (inflight !== undefined) return inflight;
 
-    const label = formatCustomPipelineLabel(shaderIndex, meta);
-    const compilePromise = (async (): Promise<CustomPipelineEntry> => {
-      gpu.assertAlive(`compile-shader:${label}`);
-      const module = await gpu.createValidatedShaderModule({
-        label: "custom-shader-" + shaderIndex,
-        code: prep.code,
-        failurePrefix: `${label} WebGPU shader`,
-        formatErrors: errs => formatWgslCompilationMessages(errs, prep.headerLineCount, label),
-      });
-      const pipeline = await gpu.createValidatedPipeline({
-        failurePrefix: `${label} WebGPU render pipeline`,
-        create: () => {
-          const desc: GpuRenderPipelineDescriptor = {
-            label: "custom-pipe-" + shaderIndex + ":" + prep.format,
-            layout: gpu.device.createPipelineLayout({ bindGroupLayouts: prep.bgls }),
-            vertex: { module, entryPoint: "vs_full" },
-            fragment: { module, entryPoint: "main", targets: [{ format: prep.format }] },
-            primitive: { topology: "triangle-list", cullMode: "none" },
-          };
-          return gpu.createPipeAsync(desc);
-        },
-      });
-      gpu.assertAlive(`compile-shader-complete:${label}`);
-      const entry: CustomPipelineEntry = {
-        pipeline,
-        bgl0: prep.bgl0,
-        sortedNames: prep.sortedNames,
-        sortedSamplerNames: prep.sortedSamplerNames,
-        samplerSpecs: prep.samplerSpecs,
-        usesSpatialVelocity: prep.usesSpatialVelocity,
-        layout: prep.layout,
-        scratchBuf: prep.layout ? new ArrayBuffer(prep.layout.byteLength) : null,
-        validatedDraw: false,
-      };
+    const failurePrefix = formatCustomPipelineLabel(shaderIndex, meta);
+    const compilePromise = gpu.compileCustomShader({
+      kind: "fragment",
+      label: "custom-shader-" + shaderIndex,
+      failurePrefix,
+      code: prep.code,
+      headerLineCount: prep.headerLineCount,
+      sortedNames: prep.sortedNames,
+      sortedSamplerNames: prep.sortedSamplerNames,
+      samplerSpecs: prep.samplerSpecs,
+      usesSpatialVelocity: prep.usesSpatialVelocity,
+      layout: prep.layout,
+      format: prep.format,
+    }).then(entry => {
       customPipelineCache.set(prep.key, entry);
       return entry;
-    })().catch((err: unknown) => {
+    }).catch((err: unknown) => {
       const error = err instanceof Error ? err : new Error(String(err));
       if (gpu.isAlive()) {
         if (customPipelineErrors.size >= 64) customPipelineErrors.clear();
@@ -460,7 +314,7 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
   function packCustomParams(
     entry: { readonly layout: WgslParamsLayout | null; readonly scratchBuf: ArrayBuffer | null },
     uniforms: Readonly<Record<string, PictureUniformValue>> | undefined,
-  ): GpuBufferBinding {
+  ): Uint8Array {
     const layout = entry.layout!;
     const buf = entry.scratchBuf!;
     const u8 = new Uint8Array(buf);
@@ -505,7 +359,7 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
         }
       }
     }
-    return gpu.writeUniformBytes(u8);
+    return u8;
   }
 
   async function precompileShaders(): Promise<void> {
@@ -704,31 +558,30 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     };
     try {
       const hasValidLut = Boolean(table && table.size <= gpu.maxCubeSize);
-      let lutView = gpu.emptyLutView;
+      let lutTex = gpu.emptyLutTex;
       if (hasValidLut && table) {
         let lutEntry = lutTexCache.get(table);
         if (!lutEntry) {
-          lutEntry = gpu.allocTrackedTexture({
+          lutEntry = gpu.createTexture({
             width: table.size,
             height: table.size,
             depthOrArrayLayers: table.size,
             dimension: "3d",
             format: "rgba16float",
-            usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST,
+            copyDst: true,
             evict: () => deleteLutTexture(table),
           });
-          gpu.device.queue.writeTexture(
-            { texture: lutEntry.tex },
+          gpu.uploadTextureData(
+            lutEntry,
             gpu.packLutRgba16f(table.rgb as Float32Array),
             { bytesPerRow: table.size * 8, rowsPerImage: table.size },
-            [table.size, table.size, table.size],
           );
           lutTexCache.set(table, lutEntry);
         } else {
           lutEntry.ledger.touch();
         }
         gpu.textureLedger.pinForFrame(lutEntry.ledger);
-        lutView = lutEntry.view;
+        lutTex = lutEntry;
       }
 
       const corr = gpu.resolveCorrection(prepared);
@@ -773,29 +626,15 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
       rgbTransferU32[35] = (gradedFmt === FLOAT16_FORMAT ? 1 : 0) | (isLinearSpace ? 2 : 0);
       rgbTransferF32[36] = linear?.highlightRolloff ?? 0;
 
-      const uBinding = gpu.writeUniformBytes(new Uint8Array(rgbTransferBuf));
-      const bg = gpu.device.createBindGroup({
-        layout: gpu.bglRgbTransfer,
-        entries: [
-          { binding: 0, resource: uBinding },
-          { binding: 1, resource: gpu.linearSampler },
-          { binding: 2, resource: surfView(inputSurf)! },
-          { binding: 3, resource: lutView },
-          { binding: 4, resource: corr.rowsView },
-          { binding: 5, resource: corr.boundaryView },
-          { binding: 6, resource: corr.rangesView },
-        ],
-      });
-      gpu.flushPendingClear(inputSurf.view);
-      const enc = gpu.ensureEncoder();
-      const pass = enc.beginRenderPass({
-        colorAttachments: [{ view: graded.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
-      });
-      pass.setViewport(0, 0, width, height, 0, 1);
-      pass.setPipeline(gpu.getFullPipeline("rgbTransfer", gradedFmt));
-      pass.setBindGroup(0, bg);
-      pass.draw(3);
-      pass.end();
+      gpu.runRgbTransferPass(
+        graded,
+        surfTex(inputSurf)!,
+        lutTex,
+        corr.rowsTex,
+        corr.boundaryTex,
+        corr.rangesTex,
+        new Uint8Array(rgbTransferBuf),
+      );
 
       const tokenParts = `rgb:${inputSurf.contentToken}|t=${transferIndex}|${outFmt}|${isLinearSpace ? 1 : 0}|${inputLinearSpace ? 1 : 0}${override ? `|ov=${JSON.stringify(override)}` : ""}${grain !== 0 ? `|g=${host.grainFrameAt(frame)}` : ""}`;
       if (sharpen === 0 && clarity === 0) {
@@ -809,11 +648,11 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
       const sy = height / region.height;
       const fineRadius = Math.max(0.75, Math.min(reference.width * sx, reference.height * sy) / 720);
 
-      const runDetailBlur = (srcView: GpuTextureView, radius: number, scale = 1): CompositorSurface => {
+      const runDetailBlur = (srcTex: GpuTextureHandle, radius: number, scale = 1): CompositorSurface => {
         const bw = scale < 1 ? Math.max(2, Math.round(width * scale)) : width;
         const bh = scale < 1 ? Math.max(2, Math.round(height * scale)) : height;
         const effRadius = radius * (bw / width);
-        let inView = srcView;
+        let inTex = srcTex;
         let downSurf: CompositorSurface | null = null;
         let tmp: CompositorSurface | null = null;
         let dst: CompositorSurface | null = null;
@@ -822,47 +661,14 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
             downSurf = gpu.acquireSurface(bw, bh, region, gradedFmt);
             const downTarget = surfTarget(downSurf);
             gpu.clearTarget(downTarget, [0, 0, 0, 0]);
-            gpu.drawQuad(downTarget, region, bw, bh, srcView, region, mat4Identity(), 1, null, 0, "none");
-            inView = downSurf.view!;
+            gpu.drawQuad(downTarget, region, bw, bh, srcTex, region, mat4Identity(), 1, null, 0, "none");
+            inTex = downSurf.tex!;
           }
           tmp = gpu.acquireSurface(bw, bh, region, gradedFmt);
           dst = gpu.acquireSurface(bw, bh, region, gradedFmt);
-          const detailBlurPipe = gpu.getFullPipeline("detailBlur", gradedFmt);
-          const unclampedFlag = gradedFmt === FLOAT16_FORMAT ? 1 : 0;
-          gpu.detailBlurU[0] = effRadius / bw;
-          gpu.detailBlurU[1] = 0;
-          gpu.detailBlurU[2] = unclampedFlag;
-          gpu.detailBlurU[3] = 0;
-          const uX = gpu.writeUniformFloats(gpu.detailBlurU);
-          const bgX = gpu.device.createBindGroup({
-            layout: gpu.bglU1Tex1Samp,
-            entries: [{ binding: 0, resource: uX }, { binding: 1, resource: gpu.linearSampler }, { binding: 2, resource: inView }],
-          });
-          let pEnc = gpu.ensureEncoder();
-          const p1 = pEnc.beginRenderPass({ colorAttachments: [{ view: tmp.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-          p1.setViewport(0, 0, bw, bh, 0, 1);
-          p1.setPipeline(detailBlurPipe);
-          p1.setBindGroup(0, bgX);
-          p1.draw(3);
-          p1.end();
-
-          gpu.detailBlurU[0] = 0;
-          gpu.detailBlurU[1] = effRadius / bh;
-          gpu.detailBlurU[2] = unclampedFlag;
-          gpu.detailBlurU[3] = 0;
-          const uY = gpu.writeUniformFloats(gpu.detailBlurU);
-          const bgY = gpu.device.createBindGroup({
-            layout: gpu.bglU1Tex1Samp,
-            entries: [{ binding: 0, resource: uY }, { binding: 1, resource: gpu.linearSampler }, { binding: 2, resource: tmp.view! }],
-          });
-          pEnc = gpu.ensureEncoder();
-          const p2 = pEnc.beginRenderPass({ colorAttachments: [{ view: dst.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-          p2.setViewport(0, 0, bw, bh, 0, 1);
-          p2.setPipeline(detailBlurPipe);
-          p2.setBindGroup(0, bgY);
-          p2.draw(3);
-          p2.end();
-
+          const unclamped = gradedFmt === FLOAT16_FORMAT;
+          gpu.runDetailBlurPass(tmp, inTex, effRadius / bw, 0, unclamped);
+          gpu.runDetailBlurPass(dst, tmp.tex!, 0, effRadius / bh, unclamped);
           return dst;
         } catch (err) {
           if (dst) gpu.releaseSurface(dst);
@@ -878,8 +684,8 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
       let coarseSurf: CompositorSurface | null = null;
       let out: CompositorSurface | null = null;
       try {
-        fineSurf = sharpen !== 0 ? runDetailBlur(graded.view!, fineRadius, 1) : null;
-        coarseSurf = clarity !== 0 ? runDetailBlur(graded.view!, fineRadius * 4, coarseScale) : null;
+        fineSurf = sharpen !== 0 ? runDetailBlur(graded.tex!, fineRadius, 1) : null;
+        coarseSurf = clarity !== 0 ? runDetailBlur(graded.tex!, fineRadius * 4, coarseScale) : null;
         out = gpu.acquireSurface(width, height, region, outFmt);
         const { detailBuf, detailF32, detailU32 } = gpu;
         detailF32[0] = sharpen;
@@ -892,26 +698,13 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
         detailU32[7] = (gradedFmt === FLOAT16_FORMAT ? 1 : 0) | (outFmt === FLOAT16_FORMAT ? 2 : 0) | (isLinearSpace ? 4 : 0);
         detailF32[8] = region.x; detailF32[9] = region.y; detailF32[10] = region.width; detailF32[11] = region.height;
         detailF32[12] = reference.x; detailF32[13] = reference.y; detailF32[14] = reference.width; detailF32[15] = reference.height;
-        const uDetail = gpu.writeUniformBytes(new Uint8Array(detailBuf));
-        const bgDetail = gpu.device.createBindGroup({
-          layout: gpu.bglU1Tex3Samp,
-          entries: [
-            { binding: 0, resource: uDetail },
-            { binding: 1, resource: gpu.linearSampler },
-            { binding: 2, resource: graded.view! },
-            { binding: 3, resource: fineSurf ? fineSurf.view! : graded.view! },
-            { binding: 4, resource: coarseSurf ? coarseSurf.view! : graded.view! },
-          ],
-        });
-        const dEnc = gpu.ensureEncoder();
-        const dPass = dEnc.beginRenderPass({
-          colorAttachments: [{ view: out.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
-        });
-        dPass.setViewport(0, 0, width, height, 0, 1);
-        dPass.setPipeline(gpu.getFullPipeline("detail", outFmt));
-        dPass.setBindGroup(0, bgDetail);
-        dPass.draw(3);
-        dPass.end();
+        gpu.runDetailPass(
+          out,
+          graded.tex!,
+          fineSurf ? fineSurf.tex! : graded.tex!,
+          coarseSurf ? coarseSurf.tex! : graded.tex!,
+          new Uint8Array(detailBuf),
+        );
 
         gpu.releaseSurface(inputSurf);
         out.contentToken = tokenParts;
@@ -946,7 +739,7 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
       for (const id of [...evaluatorCache.keys()]) if (!liveNodeIds.has(id)) evaluatorCache.delete(id);
     },
     dispose(): void {
-      for (const entry of lutTexCache.values()) { entry.ledger.remove(); try { entry.tex.destroy(); } catch {} }
+      for (const entry of lutTexCache.values()) entry.destroy(true);
       lutTexCache.clear();
       customPipelineCache.clear();
       customPipelinePromises.clear();
@@ -954,7 +747,6 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
       customComputePipelineCache.clear();
       customComputePipelinePromises.clear();
       customComputePipelineErrors.clear();
-      customGroup0BglCache.clear();
       evaluatorCache.clear();
     },
   };

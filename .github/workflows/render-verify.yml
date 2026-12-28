@@ -95,8 +95,14 @@ jobs:
       - name: Build workspace
         run: pnpm run build
 
-      - name: Run orthogonal black-box render matrix
-        run: pnpm run verify:render
+      - name: Run orthogonal black-box render matrix (WebGPU)
+        run: pnpm run verify:render -- --backend webgpu
+
+      - name: Run orthogonal black-box render matrix (WebGL 2)
+        run: pnpm run verify:render -- --backend webgl2
+
+      - name: Run dual-backend pixel parity (WebGPU vs WebGL 2)
+        run: pnpm run verify:render -- --parity
 
   windows-gpu-hw:
     name: Render Matrix (Windows Real GPU --require-hw)
@@ -125,5 +131,11 @@ jobs:
           pnpm run check
           pnpm run build
 
-      - name: Run strict hardware render matrix
-        run: pnpm run verify:render -- --require-hw
+      - name: Run strict hardware render matrix (WebGPU)
+        run: pnpm run verify:render -- --require-hw --backend webgpu
+
+      - name: Run strict hardware render matrix (WebGL 2)
+        run: pnpm run verify:render -- --require-hw --backend webgl2
+
+      - name: Run dual-backend pixel parity (WebGPU vs WebGL 2)
+        run: pnpm run verify:render -- --parity

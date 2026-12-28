@@ -271,6 +271,45 @@ function parseWgslParamsLayoutFromStripped(stripped: string, label: string): Wgs
   return { byteLength, fields };
 }
 
+const WGSL_TEXTURE_SAMPLE_CALL_RE = /\btextureSample(?:Level|Bias|Grad|Compare|CompareLevel)?\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)/gu;
+
+function validateSingleSamplerPerTexture(
+  stripped: string,
+  inputNames: ReadonlySet<string>,
+  samplerNames: ReadonlySet<string>,
+  label: string,
+): void {
+  const samplersByTexture = new Map<string, Set<string>>();
+  const record = (tex: string, sampler: string): void => {
+    let set = samplersByTexture.get(tex);
+    if (set === undefined) {
+      set = new Set<string>();
+      samplersByTexture.set(tex, set);
+    }
+    set.add(sampler);
+  };
+  for (const match of stripped.matchAll(WGSL_TEXTURE_SAMPLE_CALL_RE)) {
+    const tex = match[1]!;
+    const sampler = match[2]!;
+    if (inputNames.has(tex)) record(tex, sampler);
+  }
+  for (const sName of samplerNames) {
+    if (!inputNames.has(sName)) continue;
+    const helperRe = new RegExp(`\\bsample_${sName}\\s*\\(`, "u");
+    if (helperRe.test(stripped)) {
+      record(sName, `samp_${sName}`);
+    }
+  }
+  for (const [tex, used] of samplersByTexture) {
+    if (used.size > 1) {
+      const list = [...used].sort().join(", ");
+      throw createFatalGpuRenderError(
+        `${label} samples texture "${tex}" with multiple samplers (${list}) in the same pass; each input texture may use at most one sampler per pass for cross-backend WGSL compatibility.`,
+      );
+    }
+  }
+}
+
 export type WgslFragmentPassValidation = {
   readonly layout: WgslParamsLayout | null;
   readonly usesTimeUniforms: boolean;
@@ -360,6 +399,12 @@ export function validateWgslFragmentPass(
       );
     }
   }
+  validateSingleSamplerPerTexture(
+    stripped,
+    new Set(inputEntries.map(([name]) => name)),
+    new Set(samplerKeys),
+    label,
+  );
   return { layout, usesTimeUniforms: WGSL_TIME_UNIFORM_RE.test(stripped) };
 }
 
@@ -483,6 +528,12 @@ export function validateWgslComputePass(
       );
     }
   }
+  validateSingleSamplerPerTexture(
+    stripped,
+    new Set(inputEntries.map(([name]) => name)),
+    new Set(samplerKeys),
+    label,
+  );
   return { layout, workgroupSize: [wx, wy], usesTimeUniforms: WGSL_TIME_UNIFORM_RE.test(stripped) };
 }
 
@@ -508,6 +559,32 @@ export function isFatalGpuRenderError(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < 8 && current !== null && typeof current === "object"; depth += 1) {
     if ((current as { readonly code?: unknown }).code === FATAL_GPU_RENDER_ERROR_CODE) return true;
+    current = (current as { readonly cause?: unknown }).cause;
+  }
+  return false;
+}
+
+export const UNSUPPORTED_GPU_CAPABILITY_ERROR_CODE = "UNSUPPORTED_GPU_CAPABILITY" as const;
+
+export type UnsupportedGpuCapabilityError = Error & {
+  readonly code: typeof UNSUPPORTED_GPU_CAPABILITY_ERROR_CODE;
+};
+
+/** Create a structured error when a shader or pass requires a GPU capability unavailable on the active backend (e.g. custom compute on WebGL 2). */
+export function createUnsupportedGpuCapabilityError(
+  message: string,
+  options?: { readonly cause?: unknown },
+): UnsupportedGpuCapabilityError {
+  const err = new Error(message, options) as Error & { code: typeof UNSUPPORTED_GPU_CAPABILITY_ERROR_CODE };
+  err.name = "UnsupportedGpuCapabilityError";
+  err.code = UNSUPPORTED_GPU_CAPABILITY_ERROR_CODE;
+  return err;
+}
+
+export function isUnsupportedGpuCapabilityError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 8 && current !== null && typeof current === "object"; depth += 1) {
+    if ((current as { readonly code?: unknown }).code === UNSUPPORTED_GPU_CAPABILITY_ERROR_CODE) return true;
     current = (current as { readonly cause?: unknown }).cause;
   }
   return false;

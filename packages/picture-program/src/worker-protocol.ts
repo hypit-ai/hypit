@@ -1,5 +1,6 @@
 import type { PictureProgramState, PictureProgramUpdate, PictureProgramVideoSourceOverride } from "./program.js";
 import type { PictureFrameRate, PictureFrameSpan, PictureOutputColorimetry } from "./types.js";
+import type { BackendCapabilities, CompositorBackendKind, CompositorBackendPreference, HostGpuDriverInfo } from "./backend-policy.js";
 import type { PictureNodeOverride } from "./gpu-compositor.js";
 import type { StillFrameMetadataLike } from "./contact-sheet.js";
 import type { PictureRenderSegmentArtifact } from "./video/index.js";
@@ -146,6 +147,9 @@ export type PictureWorkerDeviceStateEvent = {
   readonly reason?: string;
   readonly failureKind?: PictureWorkerDeviceFailureKind;
   readonly message?: string;
+  readonly gpuBackend?: CompositorBackendKind;
+  readonly gpuBackendReason?: string;
+  readonly gpuCapabilities?: BackendCapabilities;
   readonly hardwareGpu?: boolean;
   readonly gpuVendor?: string;
   readonly gpuArchitecture?: string;
@@ -173,12 +177,14 @@ export type PictureWorkerDiagnosticsSnapshot = {
   readonly deviceState: "idle" | "ready" | "recovering" | "failed";
   readonly epoch: number;
   readonly gpu: {
-    readonly backend: "webgpu";
+    readonly backend: CompositorBackendKind;
+    readonly backendReason?: string;
     readonly vendor: string;
     readonly architecture: string;
     readonly renderer: string;
     readonly hardwareAccelerated: boolean;
     readonly isFallbackAdapter: boolean;
+    readonly capabilities?: BackendCapabilities;
   } | null;
   readonly ledger: {
     readonly totalBytes: number;
@@ -202,7 +208,16 @@ export type PictureWorkerDiagnosticsSnapshot = {
 };
 
 export type PictureWorkerRpcRequest =
-  | { readonly id: number; readonly kind: "init"; readonly state: PictureProgramState; readonly baseUrl: string; readonly mode?: "interactive" | "headless"; readonly canvas?: unknown }
+  | {
+      readonly id: number;
+      readonly kind: "init";
+      readonly state: PictureProgramState;
+      readonly baseUrl: string;
+      readonly mode?: "interactive" | "headless";
+      readonly canvas?: unknown;
+      readonly preferredBackend?: CompositorBackendPreference;
+      readonly hostGpuDriverInfo?: HostGpuDriverInfo | null;
+    }
   | { readonly id: number; readonly kind: "prepare"; readonly selection?: readonly PictureFrameSpan[] }
   | { readonly id: number; readonly kind: "update"; readonly update: PictureProgramUpdate; readonly baseUrl?: string }
   | { readonly id: number; readonly kind: "ensureGpuReady" }
@@ -238,6 +253,9 @@ export type RemoteRenderClientProfileWire = {
   readonly clientId: string;
   readonly platform?: string;
   readonly arch?: string;
+  readonly gpuBackend?: CompositorBackendKind;
+  readonly gpuBackendReason?: string;
+  readonly hasWebGl2?: boolean;
   readonly gpuVendor?: string;
   readonly gpuArchitecture?: string;
   readonly gpuRenderer?: string;
@@ -251,9 +269,12 @@ export type RemoteRenderClientProfileWire = {
 };
 
 export type RemoteWorkerGpuInfoWire = {
+  readonly backend?: CompositorBackendKind;
+  readonly backendReason?: string;
   readonly vendor: string;
   readonly renderer: string;
   readonly hardwareAccelerated: boolean;
+  readonly capabilities?: BackendCapabilities;
 };
 
 export type RenderWorkerBytesWire = {

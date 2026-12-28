@@ -223,6 +223,8 @@ export function createProgrammeWorkerHost(input: {
     if (detail.state === "ready") {
       recordStudioRenderDiagnostic("preview-device-ready", detail.gpuRenderer, {
         epoch: detail.epoch,
+        ...(detail.gpuBackend === undefined ? {} : { backend: detail.gpuBackend }),
+        ...(detail.gpuBackendReason === undefined ? {} : { backendReason: detail.gpuBackendReason }),
         ...(typeof detail.hardwareGpu === "boolean" ? { hardwareGpu: detail.hardwareGpu } : {}),
         ...(typeof detail.isFallbackAdapter === "boolean" ? { isFallbackAdapter: detail.isFallbackAdapter } : {}),
       });
@@ -231,6 +233,8 @@ export function createProgrammeWorkerHost(input: {
         generation,
         state: "ready",
         gpuBusy: false,
+        ...(detail.gpuBackend === undefined ? {} : { gpuBackend: detail.gpuBackend }),
+        ...(detail.gpuBackendReason === undefined ? {} : { gpuBackendReason: detail.gpuBackendReason }),
         ...(typeof detail.hardwareGpu === "boolean" ? { hardwareGpu: detail.hardwareGpu } : {}),
         ...(detail.gpuVendor === undefined ? {} : { gpuVendor: detail.gpuVendor }),
         ...(detail.gpuArchitecture === undefined ? {} : { gpuArchitecture: detail.gpuArchitecture }),

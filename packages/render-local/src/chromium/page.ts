@@ -378,7 +378,7 @@ export class ChromiumPicturePage {
       } else if (message.method !== undefined) {
         if (message.method === "Runtime.consoleAPICalled" && message.params?.type === "error") {
           const text = (message.params.args ?? []).map(a => String(a.value ?? a.description ?? "")).join(" ");
-          if (text.includes("[hypit:webgpu]")) console.error(text);
+          if (text.includes("[hypit:webgpu]") || text.includes("[hypit:webgl2]")) console.error(text);
         }
         const key = `${message.sessionId ?? "browser"}:${message.method}`;
         for (const call of this.#events.get(key) ?? []) call.resolve(undefined);
@@ -628,9 +628,17 @@ export class ChromiumPicturePage {
       'window.__hypitWorkerHost.call("ensureGpuReady")',
       true,
     ).catch(() => undefined);
+    const rawBackend = rawGpuInfo !== null && typeof rawGpuInfo === "object"
+      ? (rawGpuInfo as { backend?: unknown }).backend
+      : undefined;
+    const rawBackendReason = rawGpuInfo !== null && typeof rawGpuInfo === "object"
+      ? (rawGpuInfo as { backendReason?: unknown }).backendReason
+      : undefined;
     const gpuInfo: GpuRendererInfo | undefined = rawGpuInfo !== null && typeof rawGpuInfo === "object"
       && typeof (rawGpuInfo as { renderer?: unknown }).renderer === "string"
       ? {
+          ...(rawBackend === "webgpu" || rawBackend === "webgl2" ? { backend: rawBackend } : {}),
+          ...(typeof rawBackendReason === "string" && rawBackendReason.length > 0 ? { backendReason: rawBackendReason } : {}),
           vendor: String((rawGpuInfo as { vendor?: unknown }).vendor ?? ""),
           renderer: (rawGpuInfo as { renderer: string }).renderer,
           hardwareAccelerated: Boolean((rawGpuInfo as { hardwareAccelerated?: unknown }).hardwareAccelerated),

@@ -22,4 +22,5 @@ export * from "./contact-sheet.js";
 export * from "./mp4-muxer.js";
 export * from "./browser/opfs-cache.js";
 export * from "./worker-protocol.js";
+export * from "./backend-policy.js";
 export { pictureWorkerRuntime } from "./picture-runtime.js";

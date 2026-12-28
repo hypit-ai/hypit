@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PictureProgramMaterializer, type PictureProgram, type PictureProgramState } from "@hypit/picture-program";
+import { probeHostGpuDriverInfo, resolvePreferredRenderBackend } from "./hardware.js";
 import { stagePictureProgram } from "./stage.js";
 import { servePictureProgram } from "./server.js";
 import type { LocalPictureRenderOptions } from "./types.js";
@@ -47,10 +48,16 @@ export async function openLiveStage(program: PictureProgram, options: LocalPictu
     }
   };
   try {
-    const files = await prepare(program, options.signal);
+    const [files, hostGpuDriverInfo] = await Promise.all([
+      prepare(program, options.signal),
+      probeHostGpuDriverInfo(),
+    ]);
+    const preferredBackend = resolvePreferredRenderBackend(options.preferredBackend);
     server = await servePictureProgram(directory, {
       getState: () => currentState!,
       referencedArtifacts: resources,
+      preferredBackend,
+      hostGpuDriverInfo,
       ...(options.stageRegistry === undefined ? {} : { stageRegistry: options.stageRegistry }),
     });
     return {

@@ -1,22 +1,27 @@
-import type {
-  GpuBuffer,
-  GpuDestroyable,
-  GpuDevice,
-  GpuTexture,
-  GpuTextureFormat,
-  GpuTextureView,
-} from "../webgpu-types.js";
-
 /**
- * Single authoritative per-worker GPU resource allocator & memory ledger.
+ * Backend-agnostic per-worker GPU memory ledger and budget authority.
  *
- * Every GPU texture and buffer in the browser compositor is allocated through
- * `allocTrackedTexture` or `allocTrackedBuffer` so all 7 texture pools, staging
- * buffers, ring chunks, LUTs, correction curves, YUV scratch planes, feedback
- * buffers, and optical-flow caches share one unified byte-budget and LRU eviction
- * authority (zero competing count-based LRUs and zero raw `device.createTexture`
- * / `device.createBuffer` calls outside this module).
+ * Shared identically by WebGPU and WebGL 2 drivers so all texture pools, staging
+ * buffers, UBOs, VBOs, PBOs, LUTs, correction curves, YUV scratch planes, feedback
+ * buffers, and optical-flow caches enforce one unified byte budget and LRU eviction policy.
  */
+
+export type GpuTextureFormat =
+  | "rgba8unorm"
+  | "bgra8unorm"
+  | "rgba16float"
+  | "r32float"
+  | "rgba32float"
+  | "r8unorm"
+  | "r8uint"
+  | "rg8unorm"
+  | "rg8uint"
+  | "r16uint"
+  | "r16float"
+  | "rg16uint"
+  | "rgba16uint"
+  | "rg32float"
+  | string;
 
 export const GPU_CACHE_BUDGET_1080P_BYTES = 256 * 1024 * 1024;
 export const GPU_CACHE_BUDGET_4K_BYTES = 384 * 1024 * 1024;
@@ -25,6 +30,21 @@ export const GPU_CACHE_BUDGET_CONSTRAINED_1080P_BYTES = 192 * 1024 * 1024;
 export const GPU_CACHE_BUDGET_CONSTRAINED_4K_BYTES = 256 * 1024 * 1024;
 export const GPU_CACHE_BUDGET_CONSTRAINED_4K_LINEAR_BYTES = 320 * 1024 * 1024;
 export const GPU_CACHE_4K_PIXEL_THRESHOLD = 2560 * 1440;
+
+export function selectGpuLedgerBudgetBytes(input: {
+  readonly width: number;
+  readonly height: number;
+  readonly isLinear: boolean;
+  readonly constrained: boolean;
+}): number {
+  const is4k = input.width * input.height > GPU_CACHE_4K_PIXEL_THRESHOLD;
+  if (input.constrained) {
+    if (is4k) return input.isLinear ? GPU_CACHE_BUDGET_CONSTRAINED_4K_LINEAR_BYTES : GPU_CACHE_BUDGET_CONSTRAINED_4K_BYTES;
+    return input.isLinear ? GPU_CACHE_BUDGET_CONSTRAINED_4K_BYTES : GPU_CACHE_BUDGET_CONSTRAINED_1080P_BYTES;
+  }
+  if (is4k) return input.isLinear ? GPU_CACHE_BUDGET_4K_LINEAR_BYTES : GPU_CACHE_BUDGET_4K_BYTES;
+  return input.isLinear ? GPU_CACHE_BUDGET_4K_BYTES : GPU_CACHE_BUDGET_1080P_BYTES;
+}
 
 export type TextureLedgerHandle = {
   touch(retainFrames?: number): void;
@@ -44,59 +64,18 @@ export type GpuTextureLedger = {
     readonly pinned?: boolean;
     readonly evict: () => void;
   }): TextureLedgerHandle;
-  /** Pin an entry until `endFrame()` completes so mid-frame Burst Pass 2 cannot evict live textures. */
+  /** Pin an entry until `clearFramePins()` runs so mid-frame passes cannot evict live textures. */
   pinForFrame(handle: TextureLedgerHandle | null | undefined): void;
   enforceBudget(keepHandle?: TextureLedgerHandle, endOfFrame?: boolean): void;
 };
 
-export type TrackedGpuTexture = {
-  readonly tex: GpuTexture;
-  readonly view: GpuTextureView;
-  readonly renderView: GpuTextureView | null;
-  readonly width: number;
-  readonly height: number;
-  readonly format: GpuTextureFormat;
-  readonly mipLevelCount: number;
-  readonly bytes: number;
-  readonly ledger: TextureLedgerHandle;
-  destroy(immediate?: boolean): void;
-};
-
-export type TrackedGpuBuffer = {
-  readonly buf: GpuBuffer;
-  readonly bytes: number;
-  readonly ledger: TextureLedgerHandle;
-  destroy(immediate?: boolean): void;
-};
-
-export type AllocTrackedTextureInput = {
-  readonly width: number;
-  readonly height: number;
-  readonly format: GpuTextureFormat;
-  readonly usage: number;
-  readonly mipLevelCount?: number;
-  readonly dimension?: "2d" | "3d";
-  readonly depthOrArrayLayers?: number;
-  readonly pinned?: boolean;
-  readonly evict?: () => void;
-};
-
-export type AllocTrackedBufferInput = {
-  readonly size: number;
-  readonly usage: number;
-  readonly pinned?: boolean;
-  readonly evict?: () => void;
-};
-
-export type GpuResourceAllocator = {
+export type GpuLedgerController = {
   readonly textureLedger: GpuTextureLedger;
-  allocTrackedTexture(input: AllocTrackedTextureInput): TrackedGpuTexture;
-  allocTrackedBuffer(input: AllocTrackedBufferInput): TrackedGpuBuffer;
   beginFrame(): number;
   clearFramePins(): void;
   finishFrame(): void;
   frameSerial(): number;
-  clearAllLedgerState(): void;
+  clearAll(): void;
 };
 
 export function computeMipLevelCount(width: number, height: number): number {
@@ -141,16 +120,7 @@ export function estimateTextureBytes(
   return mipLevelCount > 1 ? Math.ceil((base * 4) / 3) : base;
 }
 
-const NOOP_EVICT = (): void => {};
-
-export function createGpuResourceAllocator(deps: {
-  readonly device: GpuDevice;
-  readonly maxTexSize: number;
-  readonly getBudgetBytes: () => number;
-  readonly destroyResource: (res: GpuDestroyable | null | undefined) => void;
-}): GpuResourceAllocator {
-  const { device, maxTexSize, getBudgetBytes, destroyResource } = deps;
-
+export function createGpuLedger(getBudgetBytes: () => number): GpuLedgerController {
   type LedgerEntry = {
     bytes: number;
     pinned: boolean;
@@ -170,9 +140,6 @@ export function createGpuResourceAllocator(deps: {
   let inFrame = false;
 
   function activeFrameSerial(): number {
-    // Textures registered/touched between frames (e.g. during `prepareFrameForCapture` before
-    // `beginFrame()`) belong to the upcoming frame `curFrameSerial + 1` so they are never evicted
-    // as "stale prior-frame" entries during the very frame they were prepared for.
     return inFrame ? curFrameSerial : curFrameSerial + 1;
   }
 
@@ -290,86 +257,8 @@ export function createGpuResourceAllocator(deps: {
     },
   };
 
-  function allocTrackedTexture(input: AllocTrackedTextureInput): TrackedGpuTexture {
-    const w = Math.max(1, Math.min(maxTexSize, input.width | 0));
-    const h = Math.max(1, Math.min(maxTexSize, input.height | 0));
-    const depth = Math.max(1, (input.depthOrArrayLayers ?? 1) | 0);
-    const mips = input.mipLevelCount !== undefined
-      ? Math.max(1, Math.min(input.mipLevelCount | 0, computeMipLevelCount(w, h)))
-      : 1;
-    const tex = device.createTexture({
-      size: [w, h, depth],
-      ...(input.dimension !== undefined ? { dimension: input.dimension } : {}),
-      format: input.format,
-      ...(mips > 1 ? { mipLevelCount: mips } : {}),
-      usage: input.usage,
-    });
-    const view = input.dimension === "3d" ? tex.createView({ dimension: "3d" }) : tex.createView();
-    const renderView = mips > 1 ? tex.createView({ baseMipLevel: 0, mipLevelCount: 1 }) : null;
-    const bytes = estimateTextureBytes(w, h, input.format, mips, depth);
-    const pinned = input.pinned ?? (input.evict === undefined);
-    const ledger = textureLedger.register({
-      bytes,
-      pinned,
-      evict: input.evict ?? NOOP_EVICT,
-    });
-    textureLedger.enforceBudget(ledger);
-    let freed = false;
-    return {
-      tex,
-      view,
-      renderView,
-      width: w,
-      height: h,
-      format: input.format,
-      mipLevelCount: mips,
-      bytes,
-      ledger,
-      destroy(immediate = false): void {
-        if (freed) return;
-        freed = true;
-        ledger.remove();
-        if (immediate) {
-          try { tex.destroy(); } catch {}
-        } else {
-          destroyResource(tex);
-        }
-      },
-    };
-  }
-
-  function allocTrackedBuffer(input: AllocTrackedBufferInput): TrackedGpuBuffer {
-    const size = Math.max(4, input.size | 0);
-    const buf = device.createBuffer({ size, usage: input.usage });
-    const pinned = input.pinned ?? (input.evict === undefined);
-    const ledger = textureLedger.register({
-      bytes: size,
-      pinned,
-      evict: input.evict ?? NOOP_EVICT,
-    });
-    textureLedger.enforceBudget(ledger);
-    let freed = false;
-    return {
-      buf,
-      bytes: size,
-      ledger,
-      destroy(immediate = false): void {
-        if (freed) return;
-        freed = true;
-        ledger.remove();
-        if (immediate) {
-          try { buf.destroy(); } catch {}
-        } else {
-          destroyResource(buf);
-        }
-      },
-    };
-  }
-
   return {
     textureLedger,
-    allocTrackedTexture,
-    allocTrackedBuffer,
     beginFrame(): number {
       curFrameSerial += 1;
       inFrame = true;
@@ -385,7 +274,7 @@ export function createGpuResourceAllocator(deps: {
     frameSerial(): number {
       return curFrameSerial;
     },
-    clearAllLedgerState(): void {
+    clearAll(): void {
       framePinnedEntries.clear();
       ledgerEntries.clear();
       ledgerTotalBytes = 0;

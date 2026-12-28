@@ -15,10 +15,11 @@ import type { PictureLinearRgbTransfer, PictureDetail, PictureRgbCorrection } fr
 import type { PictureTimeMap } from "../../time-map.js";
 import type { SampleInstant } from "../../temporal-footprint.js";
 import type { PictureTemporalSemantics } from "../../types.js";
+import type { BackendCapabilities, CompositorBackendKind } from "../../backend-policy.js";
 import type { TimeMapEvaluator } from "../time-map-eval.js";
-import type { GpuTexture, GpuTextureFormat, GpuTextureView } from "../webgpu-types.js";
+import type { GpuRenderTarget, GpuTextureHandle } from "./gpu-driver.js";
 
-/** Shared types for the modular WebGPU browser compositor. */
+/** Shared types for the backend-agnostic browser compositor. */
 
 export const OFFSCREEN_FORMAT = "rgba8unorm" as const;
 export const FLOAT16_FORMAT = "rgba16float" as const;
@@ -27,7 +28,7 @@ export type OffscreenSurfaceFormat = typeof OFFSCREEN_FORMAT | typeof FLOAT16_FO
 export type DeviceLostError = Error & { code: string };
 
 export function createDeviceLostError(stage?: string): DeviceLostError {
-  const err = new Error("WebGPU device lost" + (stage ? " (" + stage + ")" : "") + ".") as DeviceLostError;
+  const err = new Error("GPU device lost" + (stage ? " (" + stage + ")" : "") + ".") as DeviceLostError;
   err.code = "GPU_DEVICE_LOST";
   return err;
 }
@@ -226,8 +227,7 @@ export type RgbTransferOverride = {
 };
 
 export type UploadTextureEntry = {
-  readonly tex: GpuTexture;
-  readonly view: GpuTextureView;
+  readonly tex: GpuTextureHandle;
   readonly width: number;
   readonly height: number;
   readonly mipLevelCount?: number;
@@ -236,9 +236,7 @@ export type UploadTextureEntry = {
 };
 
 export type CompositorSurface = {
-  readonly tex: GpuTexture | null;
-  readonly view?: GpuTextureView | null;
-  readonly renderView?: GpuTextureView | null;
+  readonly tex: GpuTextureHandle | null;
   readonly externalSource?: VideoFrame | null;
   readonly uvRot?: number;
   readonly width: number;
@@ -254,12 +252,7 @@ export type CompositorSurface = {
   __consumeDag?: () => void;
 };
 
-export type RenderTarget = {
-  readonly tex: GpuTexture | null;
-  readonly view: GpuTextureView;
-  readonly format: GpuTextureFormat;
-  readonly isScreen: boolean;
-};
+export type RenderTarget = GpuRenderTarget;
 
 export type CompositorPolicy = {
   readonly motionBlurSamplesCap?: number;
@@ -281,7 +274,8 @@ export type RenderFrameResult = {
 };
 
 export type GpuInfo = {
-  readonly backend: "webgpu";
+  readonly backend: CompositorBackendKind;
+  readonly backendReason: string;
   readonly vendor: string;
   readonly architecture: string;
   readonly renderer: string;
@@ -290,6 +284,7 @@ export type GpuInfo = {
   readonly constrainedGpu?: boolean;
   readonly brokenCanvasSwapchain: boolean;
   readonly brokenCopyExternalImage: boolean;
+  readonly capabilities: BackendCapabilities;
 };
 
 export type GpuLedgerStats = {

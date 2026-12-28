@@ -343,6 +343,8 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
         encoder: detail?.encoder ?? formatSpec.defaultEncoder,
         ...(detail?.codec === undefined ? {} : { codec: detail.codec }),
         hardwareEncoder: false,
+        ...(detail?.gpuBackend === undefined ? {} : { gpuBackend: detail.gpuBackend }),
+        ...(detail?.gpuBackendReason === undefined ? {} : { gpuBackendReason: detail.gpuBackendReason }),
         ...(detail?.gpuRenderer === undefined ? {} : { gpuRenderer: detail.gpuRenderer }),
         ...(detail?.hardwareGpu === undefined ? {} : { hardwareGpu: detail.hardwareGpu }),
         throughputFps: Number((totalFrames / elapsedSec).toFixed(2)),
@@ -351,7 +353,9 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
       const kindTag = sheet !== undefined
         ? `sheet ${sheet.columns}x${sheet.rows} (${outputs.length}p)`
         : `still (${outputs.length} file${outputs.length === 1 ? "" : "s"})`;
-      const gpuSummary = execution.gpuRenderer ? ` · gpu=${execution.gpuRenderer}` : "";
+      const gpuSummary = execution.gpuRenderer
+        ? ` · gpu=${execution.gpuRenderer}${execution.gpuBackend ? `(${execution.gpuBackend})` : ""}`
+        : "";
       process.stderr.write(
         `[hypit:export] ${kindTag} ${totalFrames}f in ${elapsedSec.toFixed(2)}s (${execution.throughputFps} fps) · ${execution.encoder}${gpuSummary}\n`,
       );
@@ -470,6 +474,8 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
         encoder: detail?.encoder ?? "webcodecs",
         ...(detail?.codec === undefined ? {} : { codec: detail.codec }),
         hardwareEncoder: detail?.hardwareEncoder ?? false,
+        ...(detail?.gpuBackend === undefined ? {} : { gpuBackend: detail.gpuBackend }),
+        ...(detail?.gpuBackendReason === undefined ? {} : { gpuBackendReason: detail.gpuBackendReason }),
         ...(detail?.gpuRenderer === undefined ? {} : { gpuRenderer: detail.gpuRenderer }),
         ...(detail?.hardwareGpu === undefined ? {} : { hardwareGpu: detail.hardwareGpu }),
         throughputFps: Number((totalFrames / elapsedSec).toFixed(2)),
@@ -487,7 +493,9 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           + `${execution.timings.cachedSegmentFrames !== undefined && execution.timings.cachedSegmentFrames > 0 ? ` cached=${execution.timings.cachedSegmentFrames}f` : ""}`
           + `${execution.timings.passthroughFrames !== undefined && execution.timings.passthroughFrames > 0 ? ` copy=${execution.timings.passthroughFrames}f` : ""}`;
       const encSummary = `${execution.encoder}(${execution.hardwareEncoder ? "hw" : "sw"}${execution.codec ? `:${execution.codec}` : ""})`;
-      const gpuSummary = execution.gpuRenderer ? ` · gpu=${execution.gpuRenderer}` : "";
+      const gpuSummary = execution.gpuRenderer
+        ? ` · gpu=${execution.gpuRenderer}${execution.gpuBackend ? `(${execution.gpuBackend})` : ""}`
+        : "";
       const fallbackSummary = execution.fallbackReason ? ` · fallback=${execution.fallbackReason}` : "";
       process.stderr.write(
         `[hypit:export] ${totalFrames}f in ${elapsedSec.toFixed(1)}s (${execution.throughputFps} fps) · ${execution.capture} ${encSummary}${gpuSummary}${timingSummary}${fallbackSummary}\n`,

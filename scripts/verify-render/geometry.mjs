@@ -274,9 +274,24 @@ export async function runGeometryDimension(ctx) {
       const workerRes = await fetch(`${baseUrl}/api/programme-runtime/picture-worker.js`);
       assert(workerRes.status === 200, `geometry.bundle: worker js status ${workerRes.status}`);
       assert((workerRes.headers.get("content-type") ?? "").includes("text/javascript"), `geometry.bundle: bad worker content-type`);
-      assert((workerRes.headers.get("content-security-policy") ?? "").includes(`script-src 'self' 'unsafe-eval' ${baseUrl}/api/programme-assets/`),
-        `geometry.bundle: unexpected worker CSP ${workerRes.headers.get("content-security-policy")}`);
-      assert((await workerRes.text()).length > 10_000, `geometry.bundle: worker body unexpectedly small`);
+      const workerCsp = workerRes.headers.get("content-security-policy") ?? "";
+      assert(
+        workerCsp.includes(`script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' ${baseUrl}/api/programme-assets/`)
+        && workerCsp.includes(`${baseUrl}/api/programme-runtime/`),
+        `geometry.bundle: unexpected worker CSP ${workerCsp}`,
+      );
+      const workerBody = await workerRes.text();
+      assert(workerBody.length > 10_000 && !workerBody.includes("naga_bg.wasm"), `geometry.bundle: worker body invalid or leaked wasm`);
+
+      const webgl2Res = await fetch(`${baseUrl}/api/programme-runtime/picture-webgl2-backend.js`);
+      assert(webgl2Res.status === 200 && (webgl2Res.headers.get("content-type") ?? "").includes("text/javascript"),
+        `geometry.bundle: lazy webgl2 backend route failed (${webgl2Res.status})`);
+      assert((await webgl2Res.text()).includes("naga_bg.wasm"), `geometry.bundle: lazy webgl2 chunk missing naga_bg.wasm reference`);
+
+      const wasmRes = await fetch(`${baseUrl}/api/programme-runtime/naga_bg.wasm`);
+      assert(wasmRes.status === 200 && (wasmRes.headers.get("content-type") ?? "").includes("application/wasm"),
+        `geometry.bundle: naga_bg.wasm route failed (${wasmRes.status})`);
+      assert((await wasmRes.arrayBuffer()).byteLength > 100_000, `geometry.bundle: naga_bg.wasm unexpectedly small`);
 
       const hashes = [...new Set([...stateText.matchAll(/\.\.\/\.\.\/programme-assets\/([a-f0-9]{64})/gu)].map(m => m[1]))];
       assert(hashes.length >= 2, `geometry.bundle: expected >=2 asset hashes, got ${hashes.length}`);
@@ -862,8 +877,8 @@ export async function runGeometryDimension(ctx) {
       assert(pixelAt(marSt.pixels, w, 88, 90)[1] > 180 && pixelAt(marSt.pixels, w, 40, 90)[1] < 30,
         `geometry.inputMargin: in=${pixelAt(marSt.pixels, w, 88, 90)} out=${pixelAt(marSt.pixels, w, 40, 90)}`);
 
-      // Compute 8x8 workgroupBarrier + rgba16f HDR + mipmapped readback
-      await ctx.writeTimeline("timeline-geom-compute.svml", {
+      // Compute 8x8 workgroupBarrier + rgba16f HDR + mipmapped readback (WebGPU) or UNSUPPORTED_GPU_CAPABILITY (WebGL 2)
+      const computeProj = await ctx.writeTimeline("timeline-geom-compute.svml", {
         id: "geom-compute", name: "geom-compute", width: w, height: h,
         pictureTracks: [{
           id: "v1", kind: "picture", enabled: true,
@@ -879,10 +894,35 @@ export async function runGeometryDimension(ctx) {
           }],
         }],
       });
-      const csSt = await ctx.renderStill({ document: "timeline-geom-compute.svml", destination: "exports/geom-compute.png", frames: [1] });
-      const csRgb = regionMeanRgb(csSt.pixels, w, 40, 32, 280, 148);
-      assert(csRgb[0] >= 92 && csRgb[0] <= 112 && csRgb[2] >= 92 && csRgb[2] <= 112 && csRgb[1] < 8,
-        `geometry.compute: expected HDR 1.6/4.0 -> ~102, got ${csRgb.map(v => v.toFixed(1))}`);
+      if (ctx.backend === "webgl2") {
+        let csErr;
+        try {
+          await ctx.renderStill({ document: "timeline-geom-compute.svml", destination: "exports/geom-compute.png", frames: [1] });
+        } catch (err) {
+          csErr = err;
+        }
+        assert(
+          csErr !== undefined && /compute shaders require WebGPU/iu.test(String(csErr?.message ?? csErr)),
+          `geometry.compute[webgl2]: expected explicit WebGPU requirement failure, got ${csErr}`,
+        );
+        const csPrep = await ctx.prepareProject(computeProj, { pictureOnly: true });
+        const csProg = csPrep.compilePicture({ frameRate: { numerator: 30, denominator: 1 }, frames: [1], canvas: { width: w, height: h, background: "#000000" } });
+        let capErr;
+        try {
+          await renderRuntime.video.capture({ program: csProg, frames: [1], picture: { alpha: "opaque", matte: "#000000" } });
+        } catch (err) {
+          capErr = err;
+        }
+        assert(
+          capErr?.code === "UNSUPPORTED_GPU_CAPABILITY",
+          `geometry.compute[webgl2]: expected UNSUPPORTED_GPU_CAPABILITY code, got ${capErr?.code} (${capErr?.message ?? capErr})`,
+        );
+      } else {
+        const csSt = await ctx.renderStill({ document: "timeline-geom-compute.svml", destination: "exports/geom-compute.png", frames: [1] });
+        const csRgb = regionMeanRgb(csSt.pixels, w, 40, 32, 280, 148);
+        assert(csRgb[0] >= 92 && csRgb[0] <= 112 && csRgb[2] >= 92 && csRgb[2] <= 112 && csRgb[1] < 8,
+          `geometry.compute: expected HDR 1.6/4.0 -> ~102, got ${csRgb.map(v => v.toFixed(1))}`);
+      }
 
       // Shifted spatial.transform shader followed by rgb-transfer (grade) + blur
       await ctx.writeTimeline("timeline-geom-shift.svml", {
@@ -981,9 +1021,22 @@ export async function runGeometryDimension(ctx) {
         id: "bad-cs", name: "bad-cs", width: w, height: h,
         pictureTracks: makeWgslProj("bad-compute").compositions[0].picture.tracks,
       });
-      await expectFailLoud("geometry.bad-compute-png", () =>
-        ctx.renderStill({ document: "timeline-geom-bad-cs.svml", destination: "exports/geom-bad-cs.png", frames: [0] }),
-      );
+      if (ctx.backend === "webgl2") {
+        let badCsErr;
+        try {
+          await ctx.renderStill({ document: "timeline-geom-bad-cs.svml", destination: "exports/geom-bad-cs.png", frames: [0] });
+        } catch (err) {
+          badCsErr = err;
+        }
+        assert(
+          badCsErr !== undefined && /compute shaders require WebGPU/iu.test(String(badCsErr?.message ?? badCsErr)),
+          `geometry.bad-compute-png[webgl2]: expected WebGPU capability error, got ${badCsErr}`,
+        );
+      } else {
+        await expectFailLoud("geometry.bad-compute-png", () =>
+          ctx.renderStill({ document: "timeline-geom-bad-cs.svml", destination: "exports/geom-bad-cs.png", frames: [0] }),
+        );
+      }
 
       // Compact negative shader contract guard (samplers, temporalInputs, compute, TDR, feedback, AOV)
       const basePass = { id: "p0", inputs: { u_signal: "signal" }, fragment: "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(1.0); }" };

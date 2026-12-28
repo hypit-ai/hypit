@@ -22,7 +22,7 @@ import {
 import type { SampleInstant } from "../../temporal-footprint.js";
 import { evalAnimatedParamOn, evalDissolveEasing, parseColorRgb } from "../animation-eval.js";
 import { solveNodeWorkRegion } from "./frame-geometry.js";
-import { surfTarget, type GpuContext } from "./gpu-context.js";
+import { surfTarget, type CompositorCore } from "./compositor-core.js";
 import type { LeafRenderer } from "./leaves.js";
 import type { ShaderAndGradePasses } from "./passes.js";
 import {
@@ -45,7 +45,7 @@ import {
 type QuantizedRegion = { readonly region: PictureRect; readonly width: number; readonly height: number };
 
 export type EffectsEvalContext = {
-  readonly gpu: GpuContext;
+  readonly gpu: CompositorCore;
   readonly host: CompositorHostDeps;
   readonly leaves: LeafRenderer;
   readonly passes: ShaderAndGradePasses;
@@ -100,7 +100,7 @@ export type BuiltinEffectNode = Extract<
 >;
 
 function prepareMatteSurface(
-  gpu: GpuContext,
+  gpu: CompositorCore,
   rawMatteSurf: CompositorSurface,
   mode: "alpha" | "luma" | undefined,
   matteIsLinear: boolean,
@@ -124,8 +124,8 @@ function prepareMatteSurface(
   let blurY: CompositorSurface | null = null;
   try {
     blurY = gpu.acquireSurface(bw, bh, q.region, rawMatteSurf.format);
-    gpu.runGaussianBlurPass(blurX, rawMatteSurf.view!, 1, 0, q.region.width, q.region.height, feather, density * blurScale, 1, mode === "luma" ? (matteIsLinear ? 4 : 2) : 1);
-    gpu.runGaussianBlurPass(blurY, blurX.view!, 0, 1, q.region.width, q.region.height, feather, density * blurScale, opacity, 1);
+    gpu.runGaussianBlurPass(blurX, rawMatteSurf.tex!, 1, 0, q.region.width, q.region.height, feather, density * blurScale, 1, mode === "luma" ? (matteIsLinear ? 4 : 2) : 1);
+    gpu.runGaussianBlurPass(blurY, blurX.tex!, 0, 1, q.region.width, q.region.height, feather, density * blurScale, opacity, 1);
     return { surf: blurY, owned: true, effectiveMode: 0, effectiveOpacity: 1 };
   } catch (err) {
     if (blurY) gpu.releaseSurface(blurY);
@@ -250,7 +250,7 @@ export async function evalBuiltinEffectNode(
       if (
         !directSurf.externalSource
         && !directSurf.uvRot
-        && directSurf.view != null
+        && directSurf.tex != null
         && directSurf.width <= q.width + 64
         && directSurf.height <= q.height + 64
         && ((detail?.grain ?? 0) === 0 || (directSurf.width >= q.width - 2 && directSurf.height >= q.height - 2))
@@ -320,9 +320,9 @@ export async function evalBuiltinEffectNode(
       const blurX = gpu.acquireSurface(bw, bh, q.region, fmt);
       const out = gpu.acquireSurface(bw, bh, q.region, fmt);
       try {
-        gpu.flushPendingClear(inp.view);
-        gpu.runGaussianBlurPass(blurX, inp.view!, 1, 0, q.region.width, q.region.height, radius, density * blurScale, 1, 0);
-        gpu.runGaussianBlurPass(out, blurX.view!, 0, 1, q.region.width, q.region.height, radius, density * blurScale, 1, 0);
+        gpu.flushPendingClear(inp.tex);
+        gpu.runGaussianBlurPass(blurX, inp.tex!, 1, 0, q.region.width, q.region.height, radius, density * blurScale, 1, 0);
+        gpu.runGaussianBlurPass(out, blurX.tex!, 0, 1, q.region.width, q.region.height, radius, density * blurScale, 1, 0);
         out.contentToken = `blur:${inp.contentToken}|r=${radius.toFixed(3)}|${bw}x${bh}|${fmt}`;
         return out;
       } catch (err) {
@@ -350,27 +350,7 @@ export async function evalBuiltinEffectNode(
     try {
       const bRef = node.fitToInput ? nodeSupport(node.input, inst) : node.reference;
       const bColor = nodeIsLinear(nodeId) ? srgbToLinearRgb(color) : color;
-      gpu.borderU[0] = q.region.x; gpu.borderU[1] = q.region.y; gpu.borderU[2] = q.region.width; gpu.borderU[3] = q.region.height;
-      gpu.borderU[4] = bRef.x; gpu.borderU[5] = bRef.y; gpu.borderU[6] = bRef.width; gpu.borderU[7] = bRef.height;
-      gpu.borderU[8] = bColor[0]; gpu.borderU[9] = bColor[1]; gpu.borderU[10] = bColor[2]; gpu.borderU[11] = width;
-      gpu.borderU[12] = q.width; gpu.borderU[13] = q.height; gpu.borderU[14] = 0; gpu.borderU[15] = 0;
-      const uBinding = gpu.writeUniformFloats(gpu.borderU);
-      const bg = gpu.device.createBindGroup({
-        layout: gpu.bglU1Tex1Samp,
-        entries: [
-          { binding: 0, resource: uBinding },
-          { binding: 1, resource: gpu.linearSampler },
-          { binding: 2, resource: inp.view! },
-        ],
-      });
-      gpu.flushPendingClear(inp.view);
-      const enc = gpu.ensureEncoder();
-      const pass = enc.beginRenderPass({ colorAttachments: [{ view: out.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-      pass.setViewport(0, 0, q.width, q.height, 0, 1);
-      pass.setPipeline(gpu.getFullPipeline("border", fmt));
-      pass.setBindGroup(0, bg);
-      pass.draw(3);
-      pass.end();
+      gpu.runBorderPass(out, inp.tex!, q.region, bRef, bColor, width);
       out.contentToken = `border:${inp.contentToken}|w=${width.toFixed(3)}|c=${color[0].toFixed(3)},${color[1].toFixed(3)},${color[2].toFixed(3)}|${q.width}x${q.height}|${fmt}`;
       return out;
     } catch (err) {
@@ -417,30 +397,11 @@ export async function evalBuiltinEffectNode(
     const blurY = gpu.acquireSurface(bw, bh, q.region);
     const out = gpu.acquireSurface(q.width, q.height, q.region, fmt);
     try {
-      gpu.flushPendingClear(inp.view);
-      gpu.runGaussianBlurPass(blurX, inp.view!, 1, 0, q.region.width, q.region.height, blur, density * blurScale, 1, 3);
-      gpu.runGaussianBlurPass(blurY, blurX.view!, 0, 1, q.region.width, q.region.height, blur, density * blurScale, 1, 3);
+      gpu.flushPendingClear(inp.tex);
+      gpu.runGaussianBlurPass(blurX, inp.tex!, 1, 0, q.region.width, q.region.height, blur, density * blurScale, 1, 3);
+      gpu.runGaussianBlurPass(blurY, blurX.tex!, 0, 1, q.region.width, q.region.height, blur, density * blurScale, 1, 3);
       const sColor = nodeIsLinear(nodeId) ? srgbToLinearRgb(color) : color;
-      gpu.shadowCompU[0] = q.region.x; gpu.shadowCompU[1] = q.region.y; gpu.shadowCompU[2] = q.region.width; gpu.shadowCompU[3] = q.region.height;
-      gpu.shadowCompU[4] = sColor[0]; gpu.shadowCompU[5] = sColor[1]; gpu.shadowCompU[6] = sColor[2]; gpu.shadowCompU[7] = shadowOpacity;
-      gpu.shadowCompU[8] = ox; gpu.shadowCompU[9] = oy; gpu.shadowCompU[10] = 0; gpu.shadowCompU[11] = 0;
-      const uBinding = gpu.writeUniformFloats(gpu.shadowCompU);
-      const bg = gpu.device.createBindGroup({
-        layout: gpu.bglU1Tex2Samp,
-        entries: [
-          { binding: 0, resource: uBinding },
-          { binding: 1, resource: gpu.linearSampler },
-          { binding: 2, resource: inp.view! },
-          { binding: 3, resource: blurY.view! },
-        ],
-      });
-      const enc = gpu.ensureEncoder();
-      const pass = enc.beginRenderPass({ colorAttachments: [{ view: out.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-      pass.setViewport(0, 0, q.width, q.height, 0, 1);
-      pass.setPipeline(gpu.getFullPipeline("shadowComp", fmt));
-      pass.setBindGroup(0, bg);
-      pass.draw(3);
-      pass.end();
+      gpu.runShadowCompPass(out, inp.tex!, blurY.tex!, q.region, sColor, shadowOpacity, ox, oy);
       out.contentToken = `shadow:${inp.contentToken}|b=${blur.toFixed(3)}|o=${shadowOpacity.toFixed(3)}|off=${ox.toFixed(2)},${oy.toFixed(2)}|c=${color[0].toFixed(3)},${color[1].toFixed(3)},${color[2].toFixed(3)}|${q.width}x${q.height}|${fmt}`;
       return out;
     } catch (err) {
@@ -486,26 +447,7 @@ export async function evalBuiltinEffectNode(
       outSurf = await acquireInputSurfaceOrHandoff(node.outgoing, q, outFmt, density, inst);
       inSurf = await acquireInputSurfaceOrHandoff(node.incoming, q, inFmt, density, inst);
       res = gpu.acquireSurface(q.width, q.height, q.region, fmt);
-      gpu.dissolveU[0] = progress; gpu.dissolveU[1] = 0; gpu.dissolveU[2] = 0; gpu.dissolveU[3] = 0;
-      const uBinding = gpu.writeUniformFloats(gpu.dissolveU);
-      const bg = gpu.device.createBindGroup({
-        layout: gpu.bglU1Tex2Samp,
-        entries: [
-          { binding: 0, resource: uBinding },
-          { binding: 1, resource: gpu.linearSampler },
-          { binding: 2, resource: outSurf.view! },
-          { binding: 3, resource: inSurf.view! },
-        ],
-      });
-      gpu.flushPendingClear(outSurf.view);
-      gpu.flushPendingClear(inSurf.view);
-      const enc = gpu.ensureEncoder();
-      const pass = enc.beginRenderPass({ colorAttachments: [{ view: res.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-      pass.setViewport(0, 0, q.width, q.height, 0, 1);
-      pass.setPipeline(gpu.getFullPipeline("dissolve", fmt));
-      pass.setBindGroup(0, bg);
-      pass.draw(3);
-      pass.end();
+      gpu.runDissolvePass(res, outSurf.tex!, inSurf.tex!, progress);
       res.contentToken = `diss:${outSurf.contentToken}\0${inSurf.contentToken}|p=${progress.toFixed(5)}|${q.width}x${q.height}|${fmt}`;
       return res;
     } catch (err) {
@@ -546,35 +488,20 @@ export async function evalBuiltinEffectNode(
       }
       effectSurf = await acquireInputSurfaceOrHandoff(node.effect, q, effectFmt, density, inst);
       rawMatteSurf = await acquireInputSurfaceOrHandoff(node.matte, q, matteFmt, density, inst);
-      gpu.flushPendingClear(rawMatteSurf.view);
+      gpu.flushPendingClear(rawMatteSurf.tex);
       preparedMatte = prepareMatteSurface(gpu, rawMatteSurf, node.mode, nodeIsLinear(node.matte), feather, matteOp, q, density);
       const out = gpu.acquireSurface(q.width, q.height, q.region, fmt);
       try {
-        gpu.matteU[0] = preparedMatte.effectiveMode;
-        gpu.matteU[1] = node.invert ? 1 : 0;
-        gpu.matteU[2] = preparedMatte.effectiveOpacity;
-        gpu.matteU[3] = hasContent ? 1 : 0;
-        const uBinding = gpu.writeUniformFloats(gpu.matteU);
-        const bg = gpu.device.createBindGroup({
-          layout: gpu.bglU1Tex3Samp,
-          entries: [
-            { binding: 0, resource: uBinding },
-            { binding: 1, resource: gpu.linearSampler },
-            { binding: 2, resource: contentSurf ? contentSurf.view! : gpu.empty2dView },
-            { binding: 3, resource: effectSurf.view! },
-            { binding: 4, resource: preparedMatte.surf.view! },
-          ],
-        });
-        gpu.flushPendingClear(contentSurf?.view);
-        gpu.flushPendingClear(effectSurf.view);
-        gpu.flushPendingClear(preparedMatte.surf.view);
-        const enc = gpu.ensureEncoder();
-        const pass = enc.beginRenderPass({ colorAttachments: [{ view: out.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }] });
-        pass.setViewport(0, 0, q.width, q.height, 0, 1);
-        pass.setPipeline(gpu.getFullPipeline("alphaMix", fmt));
-        pass.setBindGroup(0, bg);
-        pass.draw(3);
-        pass.end();
+        gpu.runAlphaMixPass(
+          out,
+          contentSurf ? contentSurf.tex! : gpu.empty2dTex,
+          effectSurf.tex!,
+          preparedMatte.surf.tex!,
+          preparedMatte.effectiveMode,
+          Boolean(node.invert),
+          preparedMatte.effectiveOpacity,
+          hasContent,
+        );
         out.contentToken = `amix:${contentSurf?.contentToken ?? ""}\0${effectSurf.contentToken}\0${rawMatteSurf.contentToken}|f=${feather.toFixed(3)}|o=${matteOp.toFixed(3)}|${node.mode ?? "alpha"}|${node.invert ? 1 : 0}|${q.width}x${q.height}|${fmt}`;
         return out;
       } catch (err) {

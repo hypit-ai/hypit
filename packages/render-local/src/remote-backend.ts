@@ -106,6 +106,8 @@ function parseRemoteProfile(
     locality,
     ...(typeof raw.platform === "string" ? { platform: raw.platform } : {}),
     ...(typeof raw.arch === "string" ? { arch: raw.arch } : {}),
+    ...(raw.gpuBackend === "webgpu" || raw.gpuBackend === "webgl2" ? { gpuBackend: raw.gpuBackend } : {}),
+    ...(typeof raw.gpuBackendReason === "string" ? { gpuBackendReason: raw.gpuBackendReason } : {}),
     ...(typeof raw.gpuVendor === "string" ? { gpuVendor: raw.gpuVendor } : {}),
     ...(typeof raw.gpuRenderer === "string" ? { gpuRenderer: raw.gpuRenderer } : {}),
     ...(typeof raw.hardwareGpu === "boolean" ? { hardwareGpu: raw.hardwareGpu } : {}),
@@ -560,6 +562,8 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
         const now = Date.now();
         const gpuInfo: GpuRendererInfo | undefined = profile.gpuRenderer !== undefined
           ? {
+              ...(profile.gpuBackend === undefined ? {} : { backend: profile.gpuBackend }),
+              ...(profile.gpuBackendReason === undefined ? {} : { backendReason: profile.gpuBackendReason }),
               vendor: profile.gpuVendor ?? "",
               renderer: profile.gpuRenderer,
               hardwareAccelerated: profile.hardwareGpu ?? true,
@@ -621,6 +625,8 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
           pending.cleanup?.();
           if (msg.gpuInfo !== undefined && typeof msg.gpuInfo.renderer === "string") {
             const info: GpuRendererInfo = {
+              ...(msg.gpuInfo.backend === "webgpu" || msg.gpuInfo.backend === "webgl2" ? { backend: msg.gpuInfo.backend } : {}),
+              ...(typeof msg.gpuInfo.backendReason === "string" ? { backendReason: msg.gpuInfo.backendReason } : {}),
               vendor: msg.gpuInfo.vendor ?? "",
               renderer: msg.gpuInfo.renderer,
               hardwareAccelerated: Boolean(msg.gpuInfo.hardwareAccelerated),
@@ -628,6 +634,8 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
             client.gpuInfo = info;
             client.profile = {
               ...client.profile,
+              ...(info.backend === undefined ? {} : { gpuBackend: info.backend }),
+              ...(info.backendReason === undefined ? {} : { gpuBackendReason: info.backendReason }),
               gpuVendor: info.vendor,
               gpuRenderer: info.renderer,
               hardwareGpu: info.hardwareAccelerated,
@@ -925,6 +933,12 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
 
     const resolvedGpuInfo: GpuRendererInfo | undefined = openedGpuInfo !== undefined
       ? {
+          ...(openedGpuInfo.backend === "webgpu" || openedGpuInfo.backend === "webgl2"
+            ? { backend: openedGpuInfo.backend }
+            : {}),
+          ...(typeof openedGpuInfo.backendReason === "string" && openedGpuInfo.backendReason.length > 0
+            ? { backendReason: openedGpuInfo.backendReason }
+            : {}),
           vendor: openedGpuInfo.vendor,
           renderer: openedGpuInfo.renderer,
           hardwareAccelerated: openedGpuInfo.hardwareAccelerated,

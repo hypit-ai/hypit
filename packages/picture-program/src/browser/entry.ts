@@ -13,6 +13,7 @@ import {
   type Rational,
 } from "@hypit/temporal/algebra";
 import { PICTURE_MOTION_BLUR_SAMPLES } from "../gpu-compositor.js";
+import type { CompositorBackendPreference, HostGpuDriverInfo } from "../backend-policy.js";
 import type { PictureDocument } from "../picture-program.js";
 import type { PictureProgramState, PictureProgramUpdate, PictureProgramVideoSourceOverride, PictureProgramVideoSourceState } from "../program.js";
 import {
@@ -102,6 +103,8 @@ function createPictureRuntime(input: {
   readonly baseUrl: string;
   readonly mode?: DisplaySurfaceMode;
   readonly canvas?: OffscreenCanvas;
+  readonly preferredBackend?: CompositorBackendPreference;
+  readonly hostGpuDriverInfo?: HostGpuDriverInfo | null;
   readonly onDeviceState?: (event: PictureWorkerDeviceStateEvent) => void;
 }) {
   let state: PictureProgramState = input.initialState;
@@ -1721,7 +1724,11 @@ function createPictureRuntime(input: {
     getCanvasSize: () => state.canvas,
     ...(input.canvas === undefined ? {} : { externalCanvas: input.canvas }),
     ...(input.mode === undefined ? {} : { initialMode: input.mode }),
-    createCompositor: (canvas, epoch, onDeviceLost) => createPictureCompositor(canvas, epoch, onDeviceLost, compositorHostDeps),
+    createCompositor: (canvas, epoch, onDeviceLost) =>
+      createPictureCompositor(canvas, epoch, onDeviceLost, compositorHostDeps, {
+        ...(input.preferredBackend === undefined ? {} : { preferredBackend: input.preferredBackend }),
+        ...(input.hostGpuDriverInfo === undefined ? {} : { hostGpuDriverInfo: input.hostGpuDriverInfo }),
+      }),
     createDeviceLostError: stage => createDeviceLostError(stage),
     onInvalidate: () => {
       clearCapturePrefetch();
@@ -1746,6 +1753,8 @@ function createPictureRuntime(input: {
       pushDiagnostic("device-ready", gpuInfo?.renderer, {
         epoch: event.epoch,
         ...(gpuInfo === undefined ? {} : {
+          backend: gpuInfo.backend,
+          backendReason: gpuInfo.backendReason,
           hardwareAccelerated: gpuInfo.hardwareAccelerated,
           isFallbackAdapter: gpuInfo.isFallbackAdapter,
           vendor: gpuInfo.vendor,
@@ -1767,6 +1776,9 @@ function createPictureRuntime(input: {
       input.onDeviceState({
         ...event,
         ...(gpuInfo === undefined ? {} : {
+          gpuBackend: gpuInfo.backend,
+          gpuBackendReason: gpuInfo.backendReason,
+          gpuCapabilities: gpuInfo.capabilities,
           hardwareGpu: gpuInfo.hardwareAccelerated,
           gpuVendor: gpuInfo.vendor,
           gpuArchitecture: gpuInfo.architecture,
@@ -2669,11 +2681,13 @@ function createPictureRuntime(input: {
           ? null
           : {
               backend: gpuInfo.backend,
+              backendReason: gpuInfo.backendReason,
               vendor: gpuInfo.vendor,
               architecture: gpuInfo.architecture,
               renderer: gpuInfo.renderer,
               hardwareAccelerated: gpuInfo.hardwareAccelerated,
               isFallbackAdapter: gpuInfo.isFallbackAdapter,
+              capabilities: gpuInfo.capabilities,
             },
         ledger,
         videoPool: {
@@ -2928,6 +2942,8 @@ workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcReq
           baseUrl: req.baseUrl,
           ...(req.mode === undefined ? {} : { mode: req.mode }),
           ...(req.canvas instanceof OffscreenCanvas ? { canvas: req.canvas } : {}),
+          ...(req.preferredBackend === undefined ? {} : { preferredBackend: req.preferredBackend }),
+          ...(req.hostGpuDriverInfo === undefined ? {} : { hostGpuDriverInfo: req.hostGpuDriverInfo }),
           onDeviceState(detail) {
             postWorkerMessage({ kind: "device-state", detail });
           },

@@ -751,9 +751,17 @@ export function SettingsPage(props: SettingsPageProps) {
                         {gpuCaps === undefined
                           ? t("settings.diagnostics.description")
                           : gpuCaps.gpuRenderer !== undefined
-                            ? (gpuCaps.hardwareGpu
-                                ? gpuCaps.gpuRenderer
-                                : `${gpuCaps.gpuRenderer} · ${t("settings.diagnostics.softwareFallbackHint")}`)
+                            ? (() => {
+                                const backendTag = gpuCaps.gpuBackend === "webgl2"
+                                  ? "WebGL 2"
+                                  : gpuCaps.gpuBackend === "webgpu"
+                                    ? "WebGPU"
+                                    : undefined;
+                                const label = backendTag ? `${gpuCaps.gpuRenderer} (${backendTag})` : gpuCaps.gpuRenderer;
+                                return gpuCaps.hardwareGpu
+                                  ? label
+                                  : `${label} · ${t("settings.diagnostics.softwareFallbackHint")}`;
+                              })()
                             : t("settings.diagnostics.gpuUnavailableHint")}
                       </p>
                     </div>

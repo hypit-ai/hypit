@@ -2,7 +2,14 @@ import { constants, existsSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { availableParallelism, totalmem } from "node:os";
 import { join } from "node:path";
-import { computeCanonicalVideoTiming, type PictureFrameRate, type PictureRasterRequest } from "@hypit/picture-program";
+import {
+  computeCanonicalVideoTiming,
+  type CompositorBackendKind,
+  type CompositorBackendPreference,
+  type HostGpuDriverInfo,
+  type PictureFrameRate,
+  type PictureRasterRequest,
+} from "@hypit/picture-program";
 import { computeH264TargetBitrate, videoDeliveryFormatSpec, type PictureVideoEncoder, type PictureVideoFormat, type VideoDeliveryFormatSpec } from "@hypit/picture-program/video";
 import { buildFfmpegColorimetrySpec, type FfmpegColorimetryInput } from "./media/picture-decode.js";
 import { runBoundedMediaProcess } from "./media/process.js";
@@ -10,10 +17,71 @@ import { runBoundedMediaProcess } from "./media/process.js";
 export { computeH264TargetBitrate };
 
 export type GpuRendererInfo = {
+  readonly backend?: CompositorBackendKind;
+  readonly backendReason?: string;
   readonly vendor: string;
   readonly renderer: string;
   readonly hardwareAccelerated: boolean;
 };
+
+/** Resolve compositor backend preference from explicit option or `HYPIT_RENDER_BACKEND` env var. */
+export function resolvePreferredRenderBackend(
+  explicit?: CompositorBackendPreference,
+): CompositorBackendPreference {
+  if (explicit === "webgpu" || explicit === "webgl2" || explicit === "auto") return explicit;
+  const raw = process.env.HYPIT_RENDER_BACKEND?.trim().toLowerCase();
+  if (raw === "webgpu" || raw === "webgl2" || raw === "auto") return raw;
+  return "auto";
+}
+
+let cachedHostGpuDriverInfo: Promise<HostGpuDriverInfo | null> | undefined;
+
+/**
+ * Probe OS-level GPU driver metadata on Windows so Tier 2 backend policy can route legacy
+ * Intel drivers (`< 32.0.101.9261`) to WebGL 2 before Dawn initializes D3D12.
+ * Returns `null` immediately on macOS and Linux (zero subprocess overhead).
+ */
+export function probeHostGpuDriverInfo(): Promise<HostGpuDriverInfo | null> {
+  if (process.platform !== "win32") return Promise.resolve(null);
+  cachedHostGpuDriverInfo ??= (async (): Promise<HostGpuDriverInfo | null> => {
+    try {
+      const stdout = await runBoundedMediaProcess({
+        executable: "powershell.exe",
+        argv: [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "Get-CimInstance Win32_VideoController | Select-Object Name,AdapterCompatibility,DriverVersion | ConvertTo-Json -Compress",
+        ],
+        timeoutMs: 3_000,
+        maxStdoutBytes: 64 * 1024,
+      });
+      const text = Buffer.from(stdout).toString("utf8").trim();
+      if (!text) return null;
+      const parsed = JSON.parse(text) as
+        | { readonly Name?: string; readonly AdapterCompatibility?: string; readonly DriverVersion?: string }
+        | readonly { readonly Name?: string; readonly AdapterCompatibility?: string; readonly DriverVersion?: string }[];
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      const intel = list.find(
+        item => /\bintel\b/iu.test(`${item?.Name ?? ""} ${item?.AdapterCompatibility ?? ""}`),
+      );
+      const chosen = intel ?? list[0];
+      if (!chosen) return null;
+      const vendor = typeof chosen.AdapterCompatibility === "string" ? chosen.AdapterCompatibility.trim() : "";
+      const renderer = typeof chosen.Name === "string" ? chosen.Name.trim() : "";
+      const driverVersion = typeof chosen.DriverVersion === "string" ? chosen.DriverVersion.trim() : "";
+      if (!vendor && !renderer && !driverVersion) return null;
+      return {
+        ...(vendor ? { vendor } : {}),
+        ...(renderer ? { renderer } : {}),
+        ...(driverVersion ? { driverVersion } : {}),
+      };
+    } catch {
+      return null;
+    }
+  })();
+  return cachedHostGpuDriverInfo;
+}
 
 export type ProbedVideoEncoder = {
   readonly encoder: PictureVideoEncoder;
@@ -38,6 +106,8 @@ export type RenderClientProfile = {
   readonly locality: "loopback" | "remote";
   readonly platform?: string;
   readonly arch?: string;
+  readonly gpuBackend?: CompositorBackendKind;
+  readonly gpuBackendReason?: string;
   readonly gpuVendor?: string;
   readonly gpuRenderer?: string;
   readonly hardwareGpu?: boolean;
@@ -312,6 +382,8 @@ export function enrichRenderClientProfile(
     ? client
     : {
         ...client,
+        ...(observedGpu.backend === undefined ? {} : { gpuBackend: observedGpu.backend }),
+        ...(observedGpu.backendReason === undefined ? {} : { gpuBackendReason: observedGpu.backendReason }),
         gpuVendor: observedGpu.vendor,
         gpuRenderer: observedGpu.renderer,
         hardwareGpu: observedGpu.hardwareAccelerated,
@@ -328,6 +400,8 @@ export function localRenderClientProfile(gpuInfo?: GpuRendererInfo, clientId = "
     hardwareConcurrency: availableParallelism(),
     deviceMemoryGiB: totalmem() / (1024 * 1024 * 1024),
     ...(gpuInfo === undefined ? {} : {
+      ...(gpuInfo.backend === undefined ? {} : { gpuBackend: gpuInfo.backend }),
+      ...(gpuInfo.backendReason === undefined ? {} : { gpuBackendReason: gpuInfo.backendReason }),
       gpuVendor: gpuInfo.vendor,
       gpuRenderer: gpuInfo.renderer,
       hardwareGpu: gpuInfo.hardwareAccelerated,

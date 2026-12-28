@@ -5,7 +5,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { join, resolve, sep } from "node:path";
 import type { Writable } from "node:stream";
 import { httpContentTypeForPath } from "@hypit/media";
-import { pictureWorkerRuntime, type PictureProgramState } from "@hypit/picture-program";
+import type { CompositorBackendPreference, HostGpuDriverInfo, PictureProgramState } from "@hypit/picture-program";
+import { resolvePictureRuntimeAsset } from "@hypit/picture-program/runtime-assets";
+import { probeHostGpuDriverInfo, resolvePreferredRenderBackend } from "./hardware.js";
 import type { PictureRenderProgress } from "./types.js";
 
 const CORS_HEADERS = {
@@ -76,11 +78,21 @@ function arrayBufferToBase64(buffer) {
 }
 
 const ready = (async () => {
-  const res = await fetch("./state.json", { cache: "no-store" });
+  const [res, configRes] = await Promise.all([
+    fetch("./state.json", { cache: "no-store" }),
+    fetch("./runtime-config.json", { cache: "no-store" }).catch(() => null),
+  ]);
   if (!res.ok) throw new Error("Failed to load programme state (" + res.status + ").");
   const state = await res.json();
+  const config = configRes && configRes.ok ? await configRes.json().catch(() => ({})) : {};
   const baseUrl = new URL("../", location.href).href;
-  return await callWorker("init", { state, baseUrl, mode: "headless" }, false);
+  return await callWorker("init", {
+    state,
+    baseUrl,
+    mode: "headless",
+    ...(config && typeof config.preferredBackend === "string" ? { preferredBackend: config.preferredBackend } : {}),
+    ...(config && config.hostGpuDriverInfo ? { hostGpuDriverInfo: config.hostGpuDriverInfo } : {}),
+  }, false);
 })();
 
 function wrapWorkerEnvelope(promise) {
@@ -156,6 +168,8 @@ export type RenderStageOptions = {
   readonly getState: () => PictureProgramState;
   readonly referencedArtifacts?: ReadonlyMap<string, string>;
   readonly stageRegistry?: RenderStageRegistry;
+  readonly preferredBackend?: CompositorBackendPreference;
+  readonly hostGpuDriverInfo?: HostGpuDriverInfo | null;
   /** Optional callback invoked on every HTTP request to this mounted stage (e.g. sliding download leases). */
   readonly onAccess?: () => void;
 };
@@ -247,7 +261,7 @@ type RenderStageController = {
  */
 export function createRenderStageHandler(
   root: string | null,
-  options: Pick<RenderStageOptions, "getState" | "referencedArtifacts" | "onAccess">,
+  options: Pick<RenderStageOptions, "getState" | "referencedArtifacts" | "preferredBackend" | "hostGpuDriverInfo" | "onAccess">,
 ): RenderStageController {
   const exportStreams = new Map<string, ActiveExportStream>();
   const stillStreams = new Map<string, ActiveStillStream>();
@@ -409,18 +423,40 @@ export function createRenderStageHandler(
         }).end(body);
         return;
       }
-      if (pathname === "/__hypit_runtime/picture-worker.js") {
-        const body = Buffer.from(pictureWorkerRuntime, "utf8");
+      if (pathname === "/__hypit_runtime/runtime-config.json") {
+        const preferredBackend = resolvePreferredRenderBackend(options.preferredBackend);
+        const hostGpuDriverInfo = options.hostGpuDriverInfo ?? await probeHostGpuDriverInfo();
+        const body = Buffer.from(JSON.stringify({
+          preferredBackend,
+          ...(hostGpuDriverInfo === undefined ? {} : { hostGpuDriverInfo }),
+        }), "utf8");
         response.writeHead(200, {
           ...CORS_HEADERS,
-          "Content-Type": "text/javascript; charset=utf-8",
+          "Content-Type": "application/json; charset=utf-8",
           "Content-Length": body.byteLength,
           "Cache-Control": "no-store",
-          "Content-Security-Policy": "default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' data: blob:",
-        });
-        if (request.method === "HEAD") response.end();
-        else response.end(body);
+        }).end(body);
         return;
+      }
+      const runtimeAssetMatch = /^\/__hypit_runtime\/([A-Za-z0-9._-]+)$/u.exec(pathname);
+      if (runtimeAssetMatch !== null) {
+        const filename = runtimeAssetMatch[1]!;
+        const asset = resolvePictureRuntimeAsset(filename);
+        if (asset !== null) {
+          const headers: Record<string, string | number> = {
+            ...CORS_HEADERS,
+            "Content-Type": asset.contentType,
+            "Content-Length": asset.body.byteLength,
+            "Cache-Control": asset.cacheable ? "public, max-age=86400" : "no-store",
+          };
+          if (filename === "picture-worker.js") {
+            headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' data: blob:";
+          }
+          response.writeHead(200, headers);
+          if (request.method === "HEAD") response.end();
+          else response.end(asset.body);
+          return;
+        }
       }
       if (pathname === "/__hypit_runtime/state.json") {
         const body = Buffer.from(JSON.stringify(options.getState()), "utf8");
@@ -626,7 +662,7 @@ export class RenderStageRegistry {
 
   async mount(
     root: string,
-    options: Pick<RenderStageOptions, "getState" | "referencedArtifacts" | "onAccess">,
+    options: Pick<RenderStageOptions, "getState" | "referencedArtifacts" | "preferredBackend" | "hostGpuDriverInfo" | "onAccess">,
   ): Promise<MountedRenderStage> {
     if (this.#origin === undefined) {
       return await serveStandaloneRenderStage(root, options);
@@ -710,7 +746,7 @@ export function createRenderStageRegistry(): RenderStageRegistry {
 
 async function serveStandaloneRenderStage(
   root: string,
-  options: Pick<RenderStageOptions, "getState" | "referencedArtifacts">,
+  options: Pick<RenderStageOptions, "getState" | "referencedArtifacts" | "preferredBackend" | "hostGpuDriverInfo">,
 ): Promise<MountedRenderStage> {
   const controller = createRenderStageHandler(root, options);
   const server = createServer(async (request, response) => {

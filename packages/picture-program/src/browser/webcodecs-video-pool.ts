@@ -224,6 +224,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
   const streamsByUrl = new Map<string, Set<DecoderStream>>();
   const activeDecoders = new Set<DecoderStream>();
   const pendingDecoderSlots = new Set<DecoderStream>();
+  const activeAcquireStreams = new Map<string, number>();
+  const activeProbeUrls = new Map<string, number>();
   const slotWaiters: Array<() => void> = [];
   const activePrefetches = new Map<string, Set<{ readonly controller: AbortController; readonly decodeIndex: number }>>();
 
@@ -439,9 +441,46 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           }
         }
       }
-      // 2b. If still over global cap (e.g. idle decoders left open by finished clips), reclaim
-      //     from the least-recently-used idle stream, evicting its farthest-future speculative
-      //     lookahead (`highest ptsUs`) rather than its imminent next frame (`k+1`).
+      // 2b. Multi-track concurrency guard: reclaim already-past (`< minKeepPtsUs`) or
+      //     already-consumed (`lastAccessSeq > insertedSeq`) frames from active sibling streams
+      //     (`activeOps > 0`) that have no active waiter — zero reset cost — before ever touching
+      //     unconsumed future lookahead on idle streams.
+      if (victimStream === null || victimKey === undefined) {
+        for (const s of streams.values()) {
+          if (s === protectedStream || s.l1Frames.size === 0) continue;
+          const keepFloor = Number.isFinite(s.minKeepPtsUs) ? s.minKeepPtsUs : -Infinity;
+          for (const [decodeIndex, entry] of s.l1Frames.entries()) {
+            if (hasWaiterForDecodeIndex(s, decodeIndex)) continue;
+            const isPast = entry.ptsUs < keepFloor;
+            const isConsumed = entry.lastAccessSeq > entry.insertedSeq;
+            if (!isPast && !isConsumed) continue;
+            if (entry.lastAccessSeq < victimSeq) {
+              victimSeq = entry.lastAccessSeq;
+              victimStream = s;
+              victimKey = decodeIndex;
+            }
+          }
+        }
+      }
+      // 2c. Reclaim already-past or already-consumed frames from `protectedStream` itself
+      //     (zero reset cost) before evicting any unconsumed future lookahead.
+      if ((victimStream === null || victimKey === undefined) && protectedStream !== null) {
+        const protectedFloor = Number.isFinite(protectedStream.minKeepPtsUs) ? protectedStream.minKeepPtsUs : -Infinity;
+        for (const [decodeIndex, entry] of protectedStream.l1Frames.entries()) {
+          if (decodeIndex === protectedDecodeIndex || hasWaiterForDecodeIndex(protectedStream, decodeIndex)) continue;
+          const isPast = entry.ptsUs < protectedFloor;
+          const isConsumed = entry.lastAccessSeq > entry.insertedSeq;
+          if (!isPast && !isConsumed) continue;
+          if (entry.insertedSeq < victimSeq) {
+            victimSeq = entry.insertedSeq;
+            victimStream = protectedStream;
+            victimKey = decodeIndex;
+          }
+        }
+      }
+      // 3. Last resort (e.g. idle decoders left open by finished clips): reclaim from the
+      //    least-recently-used idle stream, evicting its farthest-future speculative lookahead
+      //    (`highest ptsUs`) rather than its imminent next frame (`k+1`).
       if (victimStream === null || victimKey === undefined) {
         let lruStream: DecoderStream | null = null;
         let lruStreamSeq = Infinity;
@@ -460,42 +499,6 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
               victimStream = lruStream;
               victimKey = decodeIndex;
             }
-          }
-        }
-      }
-      // 2c. Multi-track concurrency guard: when sibling streams are simultaneously active
-      //     (`activeOps > 0`), safely reclaim their already-past (`< minKeepPtsUs`) or
-      //     already-consumed (`lastAccessSeq > insertedSeq`) frames that have no active waiter
-      //     so concurrent tracks cannot bypass `MAX_GLOBAL_L1_FRAMES`.
-      if (victimStream === null || victimKey === undefined) {
-        for (const s of streams.values()) {
-          if (s === protectedStream || s.l1Frames.size === 0) continue;
-          const keepFloor = Number.isFinite(s.minKeepPtsUs) ? s.minKeepPtsUs : -Infinity;
-          for (const [decodeIndex, entry] of s.l1Frames.entries()) {
-            if (hasWaiterForDecodeIndex(s, decodeIndex)) continue;
-            const isPast = entry.ptsUs < keepFloor;
-            const isConsumed = entry.lastAccessSeq > entry.insertedSeq;
-            if (!isPast && !isConsumed) continue;
-            if (entry.lastAccessSeq < victimSeq) {
-              victimSeq = entry.lastAccessSeq;
-              victimStream = s;
-              victimKey = decodeIndex;
-            }
-          }
-        }
-      }
-      // 3. Last resort: reclaim already-past or already-consumed frames from `protectedStream` itself.
-      if ((victimStream === null || victimKey === undefined) && protectedStream !== null) {
-        const protectedFloor = Number.isFinite(protectedStream.minKeepPtsUs) ? protectedStream.minKeepPtsUs : -Infinity;
-        for (const [decodeIndex, entry] of protectedStream.l1Frames.entries()) {
-          if (decodeIndex === protectedDecodeIndex || hasWaiterForDecodeIndex(protectedStream, decodeIndex)) continue;
-          const isPast = entry.ptsUs < protectedFloor;
-          const isConsumed = entry.lastAccessSeq > entry.insertedSeq;
-          if (!isPast && !isConsumed) continue;
-          if (entry.insertedSeq < victimSeq) {
-            victimSeq = entry.insertedSeq;
-            victimStream = protectedStream;
-            victimKey = decodeIndex;
           }
         }
       }
@@ -565,7 +568,13 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     }
   }
 
-  function putL1Frame(stream: DecoderStream, decodeIndex: number, frame: VideoFrame, perStreamCap: number): void {
+  function putL1Frame(
+    stream: DecoderStream,
+    decodeIndex: number,
+    frame: VideoFrame,
+    perStreamCap: number,
+    alreadyConsumed = false,
+  ): void {
     if (stream.released) {
       try { frame.close(); } catch { /* ignore */ }
       return;
@@ -581,9 +590,10 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       if (existing.frame !== frame) closeL1Entry(existing);
       stream.l1Frames.delete(decodeIndex);
     }
-    const seq = ++l1AccessSeq;
-    stream.l1Frames.set(decodeIndex, { decodeIndex, ptsUs, frame, insertedSeq: seq, lastAccessSeq: seq });
-    stream.lastUsedSeq = seq;
+    const insertedSeq = ++l1AccessSeq;
+    const lastAccessSeq = alreadyConsumed ? ++l1AccessSeq : insertedSeq;
+    stream.l1Frames.set(decodeIndex, { decodeIndex, ptsUs, frame, insertedSeq, lastAccessSeq });
+    stream.lastUsedSeq = lastAccessSeq;
 
     // Evict strictly past frames (`entry.ptsUs < stream.minKeepPtsUs`) first; if still over `perStreamCap`,
     // evict by oldest `insertedSeq` (never evicting high-PTS future frames that already passed
@@ -893,11 +903,13 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           const decodeIndex = resolveEmittedDecodeIndex(stream, track, frame.timestamp);
 
           // Synchronously clone caller-owned frames BEFORE L1 storage or eviction can close `frame`.
+          let deliveredToWaiter = false;
           for (const waiter of [...stream.waiters]) {
             if (waiter.targetDecodeIndex === decodeIndex) {
               stream.waiters.delete(waiter);
               try {
                 const owned = frame.clone();
+                deliveredToWaiter = true;
                 waiter.resolve(owned);
               } catch (cloneErr) {
                 waiter.reject(cloneErr);
@@ -905,7 +917,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
             }
           }
 
-          putL1Frame(stream, decodeIndex, frame, perStreamCap);
+          putL1Frame(stream, decodeIndex, frame, perStreamCap, deliveredToWaiter);
           // WebCodecs emits frames in monotonic PTS order: once emitted PTS passes a fed waiter's
           // target PTS beyond tolerance without emitting it, fail fast instead of waiting 6s.
           for (const waiter of [...stream.waiters]) {
@@ -1049,7 +1061,29 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     }
     // Always reserve at least 1 slot for the target frame itself (even before it emits into L1).
     const reservedAtOrBefore = Math.max(1, keptAtOrBefore);
-    const liveDecoders = Math.max(1, activeDecoders.size + pendingDecoderSlots.size);
+    // Count concurrently-acquiring streams alongside active/pending decoder slots so frame-0
+    // ramp-up across N concurrent tracks divides `maxGlobalL1Frames` fairly before all tracks
+    // finish container header parsing (preventing Track 1 from over-feeding and overflowing L1).
+    const liveKeys = new Set<string>();
+    const activeUrls = new Set<string>();
+    for (const s of activeDecoders) {
+      liveKeys.add(s.key);
+      activeUrls.add(s.url);
+    }
+    for (const s of pendingDecoderSlots) {
+      liveKeys.add(s.key);
+      activeUrls.add(s.url);
+    }
+    for (const key of activeAcquireStreams.keys()) {
+      liveKeys.add(key);
+      const sepIdx = key.indexOf("\u0000");
+      activeUrls.add(sepIdx >= 0 ? key.slice(sepIdx + 1) : key);
+    }
+    let concurrentCount = liveKeys.size;
+    for (const url of activeProbeUrls.keys()) {
+      if (!activeUrls.has(url)) concurrentCount += 1;
+    }
+    const liveDecoders = Math.max(1, Math.min(maxActiveDecoders, concurrentCount));
     const effectiveCap = Math.min(l1CapForTrack(track), Math.floor(maxGlobalL1Frames / liveDecoders));
     return Math.max(0, effectiveCap - reservedAtOrBefore - track.reorderDepth);
   }
@@ -2011,131 +2045,142 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     isPrefetch = false,
   ): Promise<WebCodecsAcquiredFrame | null> {
     if (!supported || !url) return null;
-    const tc = getOrCreateTrack(url);
-    if (tc.unsupported) return null;
-    const track = await deps.waitForFrame(tc.trackPromise, signal);
-    signal?.throwIfAborted();
-    if (!track) return null;
-
-    const decodeIdx = Math.max(0, Math.min(track.samples.length - 1, getDecodeIndex(track)));
-    const target = track.samples[decodeIdx]!;
-    const toleranceUs = sampleToleranceUs(target.durationUs);
-
-    // 1. Lock-free L1 read-only cache hit (checks own stream first, then sibling streams on same URL).
     const ownKey = streamKey ? `${streamKey}\u0000${url}` : url;
     if (!isPrefetch) {
-      cancelStreamPrefetches(ownKey, decodeIdx);
+      activeAcquireStreams.set(ownKey, (activeAcquireStreams.get(ownKey) ?? 0) + 1);
     }
-    let own = streams.get(ownKey);
-    const fastHit = findAndCloneInUrlL1(url, own, decodeIdx);
-    if (fastHit) {
-      noteTrackAccel(track);
-      if (
-        streamKey
-        && own === undefined
-        && fastHit.donor.key === url
-        && fastHit.donor.activeOps === 0
-        && fastHit.donor.waiters.size === 0
-      ) {
-        own = adoptPrefetchStream(fastHit.donor, ownKey);
-      }
-      if (mode === "sequential" && fastHit.donor === own && own.activeOps === 0 && own.lifecycle === "configured") {
-        const effectiveRetain = Math.max(0, retainBehindUs);
-        const keepCutoff = target.ptsUs - toleranceUs - effectiveRetain;
-        own.minKeepPtsUs = keepCutoff;
-        pruneStreamL1Before(own, keepCutoff);
-        feedSyncTopUp(own, track, decodeIdx, target.ptsUs, toleranceUs, keepCutoff);
-      }
-      return wrapOwnedFrame(fastHit.frame);
-    }
+    try {
+      const tc = getOrCreateTrack(url);
+      if (tc.unsupported) return null;
+      const track = await deps.waitForFrame(tc.trackPromise, signal);
+      signal?.throwIfAborted();
+      if (!track) return null;
 
-    // 2. Single-flight coalescing per `(streamKey, decodeIdx, mode, retainBehindUs, cancellable)` so
-    //    concurrent readers coalesce safely without letting uncancellable/zero-retain prefetches
-    //    downgrade or stall explicit callers.
-    const retainKey = Math.max(0, Math.round(retainBehindUs));
-    const cancellableKey = signal !== undefined ? 1 : 0;
-    const flightKey = `${ownKey}\u0000${decodeIdx}\u0000${mode}\u0000${retainKey}\u0000${cancellableKey}`;
-    const existingFlight = tc.inFlightDecodes.get(flightKey);
-    let flight = existingFlight && !existingFlight.controller.signal.aborted ? existingFlight : undefined;
-    const isInitiator = flight === undefined;
-    if (!flight) {
-      flight = {
-        key: flightKey,
-        controller: new AbortController(),
-        subscribers: new Set(),
-      };
-      tc.inFlightDecodes.set(flightKey, flight);
-    }
-    const activeFlight = flight;
+      const decodeIdx = Math.max(0, Math.min(track.samples.length - 1, getDecodeIndex(track)));
+      const target = track.samples[decodeIdx]!;
+      const toleranceUs = sampleToleranceUs(target.durationUs);
 
-    const callerFramePromise = new Promise<VideoFrame>((resolve, reject) => {
-      const onAbort = () => {
-        activeFlight.subscribers.delete(sub);
-        reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
-        if (activeFlight.subscribers.size === 0) {
-          if (tc.inFlightDecodes.get(flightKey) === activeFlight) {
-            tc.inFlightDecodes.delete(flightKey);
-          }
-          activeFlight.controller.abort(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+      // 1. Lock-free L1 read-only cache hit (checks own stream first, then sibling streams on same URL).
+      if (!isPrefetch) {
+        cancelStreamPrefetches(ownKey, decodeIdx);
+      }
+      let own = streams.get(ownKey);
+      const fastHit = findAndCloneInUrlL1(url, own, decodeIdx);
+      if (fastHit) {
+        noteTrackAccel(track);
+        if (
+          streamKey
+          && own === undefined
+          && fastHit.donor.key === url
+          && fastHit.donor.activeOps === 0
+          && fastHit.donor.waiters.size === 0
+        ) {
+          own = adoptPrefetchStream(fastHit.donor, ownKey);
         }
-      };
-      const sub: InFlightSubscriber = { signal, onAbort, resolve, reject };
-      activeFlight.subscribers.add(sub);
-      if (signal) {
-        if (signal.aborted) onAbort();
-        else signal.addEventListener("abort", onAbort, { once: true });
+        if (mode === "sequential" && fastHit.donor === own && own.activeOps === 0 && own.lifecycle === "configured") {
+          const effectiveRetain = Math.max(0, retainBehindUs);
+          const keepCutoff = target.ptsUs - toleranceUs - effectiveRetain;
+          own.minKeepPtsUs = keepCutoff;
+          pruneStreamL1Before(own, keepCutoff);
+          feedSyncTopUp(own, track, decodeIdx, target.ptsUs, toleranceUs, keepCutoff);
+        }
+        return wrapOwnedFrame(fastHit.frame);
       }
-    });
 
-    if (isInitiator) {
-      const stream = selectStreamForDecode(url, track, decodeIdx, streamKey);
-      const flightSignal = activeFlight.controller.signal;
-      const op = stream.serial.then(() =>
-        executeDecodeWithRecovery(stream, track, decodeIdx, mode, flightSignal, retainBehindUs),
-      );
-      stream.serial = op.then(() => undefined, () => undefined);
+      // 2. Single-flight coalescing per `(streamKey, decodeIdx, mode, retainBehindUs, cancellable)` so
+      //    concurrent readers coalesce safely without letting uncancellable/zero-retain prefetches
+      //    downgrade or stall explicit callers.
+      const retainKey = Math.max(0, Math.round(retainBehindUs));
+      const cancellableKey = signal !== undefined ? 1 : 0;
+      const flightKey = `${ownKey}\u0000${decodeIdx}\u0000${mode}\u0000${retainKey}\u0000${cancellableKey}`;
+      const existingFlight = tc.inFlightDecodes.get(flightKey);
+      let flight = existingFlight && !existingFlight.controller.signal.aborted ? existingFlight : undefined;
+      const isInitiator = flight === undefined;
+      if (!flight) {
+        flight = {
+          key: flightKey,
+          controller: new AbortController(),
+          subscribers: new Set(),
+        };
+        tc.inFlightDecodes.set(flightKey, flight);
+      }
+      const activeFlight = flight;
 
-      void op.then(
-        (ownedMaster) => {
-          if (tc.inFlightDecodes.get(flightKey) === activeFlight) {
-            tc.inFlightDecodes.delete(flightKey);
+      const callerFramePromise = new Promise<VideoFrame>((resolve, reject) => {
+        const onAbort = () => {
+          activeFlight.subscribers.delete(sub);
+          reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+          if (activeFlight.subscribers.size === 0) {
+            if (tc.inFlightDecodes.get(flightKey) === activeFlight) {
+              tc.inFlightDecodes.delete(flightKey);
+            }
+            activeFlight.controller.abort(signal?.reason ?? new DOMException("Aborted", "AbortError"));
           }
-          const subs = [...activeFlight.subscribers];
-          activeFlight.subscribers.clear();
-          try {
+        };
+        const sub: InFlightSubscriber = { signal, onAbort, resolve, reject };
+        activeFlight.subscribers.add(sub);
+        if (signal) {
+          if (signal.aborted) onAbort();
+          else signal.addEventListener("abort", onAbort, { once: true });
+        }
+      });
+
+      if (isInitiator) {
+        const stream = selectStreamForDecode(url, track, decodeIdx, streamKey);
+        const flightSignal = activeFlight.controller.signal;
+        const op = stream.serial.then(() =>
+          executeDecodeWithRecovery(stream, track, decodeIdx, mode, flightSignal, retainBehindUs),
+        );
+        stream.serial = op.then(() => undefined, () => undefined);
+
+        void op.then(
+          (ownedMaster) => {
+            if (tc.inFlightDecodes.get(flightKey) === activeFlight) {
+              tc.inFlightDecodes.delete(flightKey);
+            }
+            const subs = [...activeFlight.subscribers];
+            activeFlight.subscribers.clear();
+            try {
+              for (const sub of subs) {
+                sub.signal?.removeEventListener("abort", sub.onAbort);
+                if (sub.signal?.aborted) continue;
+                try {
+                  sub.resolve(ownedMaster.clone());
+                } catch (cloneErr) {
+                  sub.reject(cloneErr);
+                }
+              }
+            } finally {
+              try { ownedMaster.close(); } catch { /* ignore */ }
+            }
+          },
+          (err) => {
+            if (tc.inFlightDecodes.get(flightKey) === activeFlight) {
+              tc.inFlightDecodes.delete(flightKey);
+            }
+            const subs = [...activeFlight.subscribers];
+            activeFlight.subscribers.clear();
             for (const sub of subs) {
               sub.signal?.removeEventListener("abort", sub.onAbort);
-              if (sub.signal?.aborted) continue;
-              try {
-                sub.resolve(ownedMaster.clone());
-              } catch (cloneErr) {
-                sub.reject(cloneErr);
-              }
+              sub.reject(err);
             }
-          } finally {
-            try { ownedMaster.close(); } catch { /* ignore */ }
-          }
-        },
-        (err) => {
-          if (tc.inFlightDecodes.get(flightKey) === activeFlight) {
-            tc.inFlightDecodes.delete(flightKey);
-          }
-          const subs = [...activeFlight.subscribers];
-          activeFlight.subscribers.clear();
-          for (const sub of subs) {
-            sub.signal?.removeEventListener("abort", sub.onAbort);
-            sub.reject(err);
-          }
-        },
-      );
-    }
+          },
+        );
+      }
 
-    const ownedFrame = await callerFramePromise;
-    if (signal?.aborted) {
-      try { ownedFrame.close(); } catch { /* ignore */ }
-      signal.throwIfAborted();
+      const ownedFrame = await callerFramePromise;
+      if (signal?.aborted) {
+        try { ownedFrame.close(); } catch { /* ignore */ }
+        signal.throwIfAborted();
+      }
+      return wrapOwnedFrame(ownedFrame);
+    } finally {
+      if (!isPrefetch) {
+        const next = (activeAcquireStreams.get(ownKey) ?? 1) - 1;
+        if (next <= 0) activeAcquireStreams.delete(ownKey);
+        else activeAcquireStreams.set(ownKey, next);
+      }
     }
-    return wrapOwnedFrame(ownedFrame);
   }
 
   function resolveSampleForTrack(
@@ -2203,10 +2248,17 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     },
     async probe(url, signal) {
       if (!supported || !url) return false;
-      const tc = getOrCreateTrack(url);
-      if (tc.unsupported) return false;
-      const track = await deps.waitForFrame(tc.trackPromise, signal);
-      return track !== null;
+      activeProbeUrls.set(url, (activeProbeUrls.get(url) ?? 0) + 1);
+      try {
+        const tc = getOrCreateTrack(url);
+        if (tc.unsupported) return false;
+        const track = await deps.waitForFrame(tc.trackPromise, signal);
+        return track !== null;
+      } finally {
+        const next = (activeProbeUrls.get(url) ?? 1) - 1;
+        if (next <= 0) activeProbeUrls.delete(url);
+        else activeProbeUrls.set(url, next);
+      }
     },
     getTrackDimensions(url) {
       const track = tracks.get(url)?.track;

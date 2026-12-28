@@ -29,13 +29,12 @@ import {
   type SampleClock,
   type SampleInstant,
 } from "../../temporal-footprint.js";
-import type { GpuBindGroupEntry } from "../webgpu-types.js";
 import {
   computeSpatialClip,
   rectsApproxEqual,
   solveNodeWorkRegion,
 } from "./frame-geometry.js";
-import { surfTarget, type GpuContext } from "./gpu-context.js";
+import { surfTarget, type CompositorCore, type GpuTextureHandle } from "./compositor-core.js";
 import type { MediaSurfaces } from "./media-surfaces.js";
 import type { OpticalFlowEngine } from "./optical-flow.js";
 import type { ShaderAndGradePasses } from "./passes.js";
@@ -68,7 +67,7 @@ type QuantizedRegion = { readonly region: PictureRect; readonly width: number; r
 type ShaderNode = Extract<RuntimeCompositorNode, { readonly kind: "shader" }>;
 
 export type ShaderEvalContext = {
-  readonly gpu: GpuContext;
+  readonly gpu: CompositorCore;
   readonly host: CompositorHostDeps;
   readonly media: MediaSurfaces;
   readonly passes: ShaderAndGradePasses;
@@ -380,8 +379,8 @@ export async function evalShaderNode(
           surf = gpu.acquireSurface(qWork.width, qWork.height, qWork.region, inputFmt, needsMip);
           gpu.clearTarget(surfTarget(surf), [0, 0, 0, 0]);
           if (needsMip && (surf.mipLevelCount ?? 1) > 1 && surf.tex) {
-            gpu.flushPendingClear(surf.renderView ?? surf.view);
-            gpu.generateMipmaps(surf.tex, surf.width, surf.height, inputFmt, surf.mipLevelCount!, surf.renderView ?? undefined);
+            gpu.flushPendingClear(surf.tex);
+            gpu.generateMipmaps(surf.tex);
           }
           surf.contentToken = `empty:${qWork.width}x${qWork.height}`;
         } else {
@@ -402,8 +401,8 @@ export async function evalShaderNode(
               surf = gpu.acquireSurface(qWork.width, qWork.height, qWork.region, tapFmt, needsMip);
               gpu.clearTarget(surfTarget(surf), [0, 0, 0, 0]);
               if (needsMip && (surf.mipLevelCount ?? 1) > 1 && surf.tex) {
-                gpu.flushPendingClear(surf.renderView ?? surf.view);
-                gpu.generateMipmaps(surf.tex, surf.width, surf.height, tapFmt, surf.mipLevelCount!, surf.renderView ?? undefined);
+                gpu.flushPendingClear(surf.tex);
+                gpu.generateMipmaps(surf.tex);
               }
               surf.contentToken = `empty:${qWork.width}x${qWork.height}`;
             } else {
@@ -498,8 +497,8 @@ export async function evalShaderNode(
                   try {
                     const aTarget = surfTarget(aligned);
                     gpu.clearTarget(aTarget, [0, 0, 0, 0]);
-                    gpu.flushPendingClear(rawDepth.view);
-                    gpu.drawQuad(aTarget, qWork.region, qWork.width, qWork.height, rawDepth.view!, rawDepth.region, mat4Identity(), 1, null, 0, "none", null, 0, null, true);
+                    gpu.flushPendingClear(rawDepth.tex);
+                    gpu.drawQuad(aTarget, qWork.region, qWork.width, qWork.height, rawDepth.tex!, rawDepth.region, mat4Identity(), 1, null, 0, "none", null, 0, null, true);
                     aligned.contentToken = `${rawDepth.contentToken}|align:${qWork.width}x${qWork.height}`;
                   } catch (err) {
                     gpu.releaseSurface(aligned);
@@ -710,49 +709,25 @@ export async function evalShaderNode(
           fillBuiltins();
 
           const executeComputePass = (): void => {
-            const bBinding = gpu.writeUniformFloats(gpu.customBuiltinsU);
-            const bg0Entries: GpuBindGroupEntry[] = [
-              { binding: 0, resource: bBinding },
-              { binding: 1, resource: gpu.linearSampler },
-              { binding: 2, resource: outSurf.renderView ?? outSurf.view! },
-            ];
+            const inputTexs: GpuTextureHandle[] = [];
             for (let idx = 0; idx < entry.sortedNames.length; idx++) {
               const bindingName = entry.sortedNames[idx]!;
               const sourceKey = pass.inputs[bindingName]!;
               const src = buffers.get(sourceKey);
-              if (!src) throw new Error("Missing shader compute pass input " + sourceKey);
-              gpu.flushPendingClear(src.renderView ?? src.view);
-              bg0Entries.push({ binding: 3 + idx, resource: src.view! });
+              if (!src || !src.tex) throw new Error("Missing shader compute pass input " + sourceKey);
+              inputTexs.push(src.tex);
             }
-            for (let sIdx = 0; sIdx < entry.sortedSamplerNames.length; sIdx++) {
-              bg0Entries.push({
-                binding: 3 + entry.sortedNames.length + sIdx,
-                resource: gpu.getSampler(entry.samplerSpecs[sIdx]!),
-              });
-            }
-            const bg0 = gpu.device.createBindGroup({ layout: entry.bgl0, entries: bg0Entries });
-            let bg1 = null;
-            if (entry.layout) {
-              const uBinding = passes.packCustomParams(entry, ev?.uniforms);
-              bg1 = gpu.device.createBindGroup({ layout: gpu.customGroup1Bgl, entries: [{ binding: 0, resource: uBinding }] });
-            }
-            const enc = gpu.ensureEncoder();
-            const cPass = enc.beginComputePass();
-            cPass.setPipeline(entry.pipeline);
-            cPass.setBindGroup(0, bg0);
-            if (bg1) cPass.setBindGroup(1, bg1);
-            const [wx, wy] = entry.workgroupSize;
-            cPass.dispatchWorkgroups(Math.ceil(passW / wx), Math.ceil(passH / wy), 1);
-            cPass.end();
+            const paramsBytes = entry.layout ? passes.packCustomParams(entry, ev?.uniforms) : null;
+            gpu.runCustomComputePass(entry, outSurf, gpu.customBuiltinsU, inputTexs, paramsBytes);
           };
 
-          if (!entry.validatedDispatch) {
+          if (!entry.validatedRun) {
             gpu.flushEncoder();
             await gpu.runValidatedGpuWork(`compute-shader ${nodeId}/${pass.id}`, () => {
               executeComputePass();
               gpu.flushEncoder();
             });
-            entry.validatedDispatch = true;
+            entry.validatedRun = true;
           } else {
             executeComputePass();
           }
@@ -762,57 +737,32 @@ export async function evalShaderNode(
           fillBuiltins();
 
           const executePassDraw = (): void => {
-            const bBinding = gpu.writeUniformFloats(gpu.customBuiltinsU);
-            const bg0Entries: GpuBindGroupEntry[] = [
-              { binding: 0, resource: bBinding },
-              { binding: 1, resource: gpu.linearSampler },
-            ];
+            const inputTexs: GpuTextureHandle[] = [];
             for (let idx = 0; idx < entry.sortedNames.length; idx++) {
               const bindingName = entry.sortedNames[idx]!;
               const sourceKey = pass.inputs[bindingName]!;
               const src = buffers.get(sourceKey);
-              if (!src) throw new Error("Missing shader pass input " + sourceKey);
-              gpu.flushPendingClear(src.renderView ?? src.view);
-              bg0Entries.push({ binding: 2 + idx, resource: src.view! });
+              if (!src || !src.tex) throw new Error("Missing shader pass input " + sourceKey);
+              inputTexs.push(src.tex);
             }
-            for (let sIdx = 0; sIdx < entry.sortedSamplerNames.length; sIdx++) {
-              bg0Entries.push({
-                binding: 2 + entry.sortedNames.length + sIdx,
-                resource: gpu.getSampler(entry.samplerSpecs[sIdx]!),
-              });
-            }
-            const bg0 = gpu.device.createBindGroup({ layout: entry.bgl0, entries: bg0Entries });
-            let bg1 = null;
-            if (entry.layout) {
-              const uBinding = passes.packCustomParams(entry, ev?.uniforms);
-              bg1 = gpu.device.createBindGroup({ layout: gpu.customGroup1Bgl, entries: [{ binding: 0, resource: uBinding }] });
-            }
-            const enc = gpu.ensureEncoder();
-            const rPass = enc.beginRenderPass({
-              colorAttachments: [{ view: outSurf.renderView ?? outSurf.view!, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
-            });
-            rPass.setViewport(0, 0, passW, passH, 0, 1);
-            rPass.setPipeline(entry.pipeline);
-            rPass.setBindGroup(0, bg0);
-            if (bg1) rPass.setBindGroup(1, bg1);
-            rPass.draw(3);
-            rPass.end();
+            const paramsBytes = entry.layout ? passes.packCustomParams(entry, ev?.uniforms) : null;
+            gpu.runCustomFragmentPass(entry, outSurf, gpu.customBuiltinsU, inputTexs, paramsBytes);
           };
 
-          if (!entry.validatedDraw) {
+          if (!entry.validatedRun) {
             gpu.flushEncoder();
             await gpu.runValidatedGpuWork(`shader ${nodeId}/${pass.id}`, () => {
               executePassDraw();
               gpu.flushEncoder();
             });
-            entry.validatedDraw = true;
+            entry.validatedRun = true;
           } else {
             executePassDraw();
           }
         }
 
         if (passMipmapped && (outSurf.mipLevelCount ?? 1) > 1 && outSurf.tex) {
-          gpu.generateMipmaps(outSurf.tex, outSurf.width, outSurf.height, passFmt, outSurf.mipLevelCount!, outSurf.renderView ?? undefined);
+          gpu.generateMipmaps(outSurf.tex);
         }
 
         buffers.set(pass.id, outSurf);
@@ -836,10 +786,10 @@ export async function evalShaderNode(
           ownedBuffers.add(cropped);
           const cTarget = surfTarget(cropped);
           gpu.clearTarget(cTarget, [0, 0, 0, 0]);
-          gpu.drawQuad(cTarget, qFull.region, qFull.width, qFull.height, lastSurf.view!, lastSurf.region, mat4Identity(), 1, null, 0);
+          gpu.drawQuad(cTarget, qFull.region, qFull.width, qFull.height, lastSurf.tex!, lastSurf.region, mat4Identity(), 1, null, 0);
           if (mipmapped && (cropped.mipLevelCount ?? 1) > 1 && cropped.tex) {
-            gpu.flushPendingClear(cropped.renderView ?? cropped.view);
-            gpu.generateMipmaps(cropped.tex, cropped.width, cropped.height, lastSurf.format ?? OFFSCREEN_FORMAT, cropped.mipLevelCount!, cropped.renderView ?? undefined);
+            gpu.flushPendingClear(cropped.tex);
+            gpu.generateMipmaps(cropped.tex);
           }
           lastSurf = cropped;
         }

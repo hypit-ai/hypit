@@ -294,6 +294,8 @@ export type ProgrammeToParentMessage =
       readonly state: NleStudioProgrammeDeviceState;
       readonly silent?: boolean;
       readonly gpuBusy?: boolean;
+      readonly gpuBackend?: "webgpu" | "webgl2";
+      readonly gpuBackendReason?: string;
       readonly hardwareGpu?: boolean;
       readonly gpuVendor?: string;
       readonly gpuArchitecture?: string;

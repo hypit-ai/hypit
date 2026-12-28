@@ -1,9 +1,10 @@
+import { createGpuDriverWithLedger, type CompositorBackendOptions } from "./backend-factory.js";
+import { createCompositorCore } from "./compositor-core.js";
 import {
   computeRootOutputDimensions,
   computeSubtreeOverrideSig,
   indexOverridesByNode,
 } from "./frame-overrides.js";
-import { createGpuContext } from "./gpu-context.js";
 import { createLeafRenderer } from "./leaves.js";
 import { createMediaSurfaces } from "./media-surfaces.js";
 import { createOpticalFlowEngine } from "./optical-flow.js";
@@ -21,6 +22,7 @@ import {
 } from "./types.js";
 
 export { createDeviceLostError };
+export type { CompositorBackendOptions } from "./backend-factory.js";
 export type {
   BakeVideoFrameInput,
   CachedVideoFrameHandle,
@@ -39,8 +41,10 @@ export async function createPictureCompositor(
   epoch = 0,
   onDeviceLost: ((reason: string) => void) | null = null,
   host: CompositorHostDeps,
+  backendOptions?: CompositorBackendOptions,
 ): Promise<PictureCompositor> {
-  const gpu = await createGpuContext(canvas, onDeviceLost, host);
+  const { driver, ledger } = await createGpuDriverWithLedger(canvas, onDeviceLost, host, backendOptions);
+  const gpu = createCompositorCore(driver, ledger, host);
   const opticalFlow = createOpticalFlowEngine(gpu);
   const media = createMediaSurfaces(gpu, host, opticalFlow);
   const leaves = createLeafRenderer(gpu, host);
