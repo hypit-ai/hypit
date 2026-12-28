@@ -1179,7 +1179,7 @@ export function Studio({
                       playbackEnd={playbackEnd}
                       canvasDragging={canvasCtrl.canvasDragging}
                       pendingCanvasByItem={canvasCtrl.pendingCanvas.byItem}
-                      pictureExtentForItem={itemId => (programme.visible?.generation === picture?.generation ? programme.sourceExtent(itemId) : undefined)}
+                      pictureExtentForItem={programme.sourceExtent}
                       drafts={sync.drafts}
                       operationContext={operationContext}
                       onTabChange={inspectorCtrl.setActiveInspectorTab}

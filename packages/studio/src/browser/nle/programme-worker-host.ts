@@ -34,6 +34,20 @@ type FrameRequest = Extract<ParentToProgrammeMessage, { readonly kind: "programm
 type OverrideRequest = Extract<ParentToProgrammeMessage, { readonly kind: "programme-override" }>;
 type UpdateRequest = Extract<ParentToProgrammeMessage, { readonly kind: "programme-update" }>;
 
+type ActiveOp =
+  | {
+      readonly kind: "update";
+      phase: "fetch" | "commit" | "confirm";
+      readonly target: UpdateRequest;
+      readonly controller: AbortController;
+    }
+  | {
+      readonly kind: "frame";
+      phase: "run" | "commit";
+      readonly request: FrameRequest;
+      readonly controller: AbortController;
+    };
+
 export type ProgrammeWorkerHost = {
   readonly isConnected: boolean;
   send(message: ParentToProgrammeMessage): void;
@@ -97,10 +111,10 @@ export function createProgrammeWorkerHost(input: {
   const reportedSlowSegments = new Set<string>();
 
   let pending: FrameRequest | undefined;
-  let active: { readonly controller: AbortController; readonly request?: FrameRequest } | undefined;
-  let pendingUpdate: UpdateRequest | undefined;
-  let deferredRequest: FrameRequest | undefined;
-  let deferredHibernatedRequest: FrameRequest | undefined;
+  let active: ActiveOp | undefined;
+  let desiredUpdate: UpdateRequest | undefined;
+  let deferredSeek: FrameRequest | undefined;
+  let deviceFailureMessage: string | undefined;
   let hibernated = false;
   let sequence = 0;
   let reportedSamples = false;
@@ -120,6 +134,29 @@ export function createProgrammeWorkerHost(input: {
     return (error as { readonly name?: unknown }).name === "AbortError";
   }
 
+  function isPaused(): boolean {
+    return hibernated || workerDeviceState === "recovering";
+  }
+
+  function fatalReason(): string | undefined {
+    if (initFailure !== undefined) return initFailure;
+    if (workerDeviceState === "failed") {
+      return deviceFailureMessage ?? "Preview interrupted; click Reload preview.";
+    }
+    return undefined;
+  }
+
+  function abortActiveIfInterruptible(): void {
+    if (active === undefined || active.phase === "commit") return;
+    active.controller.abort();
+  }
+
+  function deferUserSeek(request: FrameRequest | undefined): void {
+    if (request !== undefined && request.kind === "programme-seek" && !request.internal) {
+      deferredSeek = request;
+    }
+  }
+
   const report = (message: ProgrammeToParentMessage): void => {
     if (disposed) return;
     input.onMessage(message);
@@ -134,12 +171,9 @@ export function createProgrammeWorkerHost(input: {
     onError(err) {
       recordStudioRenderDiagnostic("preview-worker-error", err);
       if (!disposed) {
-        report({
-          kind: "programme-device-state",
-          generation,
+        handleDeviceState({
           state: "failed",
-          silent: false,
-          gpuBusy: true,
+          epoch: 0,
           failureKind: "unknown",
           reason: err.message,
           message: err.message,
@@ -201,14 +235,10 @@ export function createProgrammeWorkerHost(input: {
       recordStudioRenderDiagnostic("preview-device-recovering", detail.reason ?? detail.message, {
         epoch: detail.epoch,
       });
-      if (active?.request && active.request.kind === "programme-seek" && !active.request.internal) {
-        deferredRequest = active.request;
-      }
-      if (pending && pending.kind === "programme-seek" && !pending.internal) {
-        deferredRequest = pending;
-        pending = undefined;
-      }
-      if (active) active.controller.abort();
+      if (active?.kind === "frame") deferUserSeek(active.request);
+      deferUserSeek(pending);
+      pending = undefined;
+      abortActiveIfInterruptible();
       report({
         kind: "programme-device-state",
         generation,
@@ -221,6 +251,7 @@ export function createProgrammeWorkerHost(input: {
       return;
     }
     if (detail.state === "ready") {
+      deviceFailureMessage = undefined;
       recordStudioRenderDiagnostic("preview-device-ready", detail.gpuRenderer, {
         epoch: detail.epoch,
         ...(typeof detail.hardwareGpu === "boolean" ? { hardwareGpu: detail.hardwareGpu } : {}),
@@ -237,14 +268,16 @@ export function createProgrammeWorkerHost(input: {
         ...(detail.gpuRenderer === undefined ? {} : { gpuRenderer: detail.gpuRenderer }),
         ...(typeof detail.isFallbackAdapter === "boolean" ? { isFallbackAdapter: detail.isFallbackAdapter } : {}),
       });
-      if (deferredRequest) {
-        const resume = deferredRequest;
-        deferredRequest = undefined;
-        if (!pending) {
-          pending = resume;
-          void presentLatest();
-        }
+      if (
+        desiredUpdate === undefined
+        && pending === undefined
+        && deferredSeek !== undefined
+        && deferredSeek.generation === generation
+      ) {
+        pending = deferredSeek;
+        deferredSeek = undefined;
       }
+      void drain();
       return;
     }
     if (detail.state === "failed") {
@@ -252,19 +285,12 @@ export function createProgrammeWorkerHost(input: {
         epoch: detail.epoch,
         ...(detail.failureKind === undefined ? {} : { failureKind: detail.failureKind }),
       });
-      if (active) active.controller.abort();
       const message = detail.message ?? "Preview interrupted; click Reload preview.";
-      if (deferredRequest) {
-        const failed = deferredRequest;
-        deferredRequest = undefined;
-        report({
-          kind: "programme-error",
-          generation,
-          sequence: failed.sequence,
-          ...(failed.transport === undefined ? {} : { transport: failed.transport }),
-          message,
-        });
-      }
+      deviceFailureMessage = message;
+      if (active?.kind === "frame") deferUserSeek(active.request);
+      deferUserSeek(pending);
+      pending = undefined;
+      abortActiveIfInterruptible();
       report({
         kind: "programme-device-state",
         generation,
@@ -275,6 +301,7 @@ export function createProgrammeWorkerHost(input: {
         ...(detail.reason === undefined ? {} : { reason: detail.reason }),
         message,
       });
+      void drain();
     }
   }
 
@@ -430,10 +457,10 @@ export function createProgrammeWorkerHost(input: {
   }
 
   function scheduleOverride(): void {
-    if (disposed || !pendingOverride || active || pending || pendingUpdate || overrideRaf !== undefined) return;
+    if (disposed || !pendingOverride || active || pending || desiredUpdate || overrideRaf !== undefined) return;
     overrideRaf = requestAnimationFrame(() => {
       overrideRaf = undefined;
-      if (disposed || active || pending || pendingUpdate) return;
+      if (disposed || active || pending || desiredUpdate) return;
       const next = pendingOverride;
       pendingOverride = undefined;
       if (!next || next.generation !== generation || next.sequence !== sequence
@@ -447,7 +474,7 @@ export function createProgrammeWorkerHost(input: {
         ...(next.nodeOverrides === undefined ? {} : { nodeOverrides: next.nodeOverrides }),
         internal: true,
       };
-      void presentLatest();
+      void drain();
     });
   }
 
@@ -461,7 +488,17 @@ export function createProgrammeWorkerHost(input: {
     installationConfirmed = true;
   }
 
-  async function install(_target: string, targetBase: string, frame: number, signal: AbortSignal): Promise<void> {
+  async function install(
+    targetBase: string,
+    frame: number,
+    signal: AbortSignal,
+    hooks: {
+      readonly onBeforeCommit: () => void;
+      readonly onAfterCommit: () => void;
+    },
+  ): Promise<void> {
+    // Phase 1 (abortable): ensure prior window confirmation and fetch update payload.
+    await confirmInstallation(signal);
     const activeClientId = getActiveStudioRenderClientId();
     const query = new URLSearchParams({
       base: generation,
@@ -481,20 +518,43 @@ export function createProgrammeWorkerHost(input: {
       readonly presentation: NleStudioProgrammePresentation;
     };
     signal.throwIfAborted();
+    hooks.onBeforeCommit();
+
+    // Phase 2 (atomic, non-abortable except via dispose()): mutate Worker state and
+    // commit main-thread mirror + programme-installed report in one indivisible step.
     const generationChanged = next.generation !== generation;
-    const updated = await callWorker<{ readonly revision: number; readonly frameCount: number }>(
-      "update",
-      { update: next.update, baseUrl: targetBase },
-      signal,
-    );
-    workerRevision = updated.revision;
-    workerFrameCount = updated.frameCount;
-    generation = next.generation;
-    base = targetBase;
-    pendingOverride = undefined;
-    applyPresentation(next.presentation, generationChanged);
-    installationConfirmed = false;
-    await confirmInstallation(signal);
+    try {
+      const updated = await callWorker<{ readonly revision: number; readonly frameCount: number }>(
+        "update",
+        { update: next.update, baseUrl: targetBase },
+      );
+      if (disposed) return;
+      workerRevision = updated.revision;
+      workerFrameCount = updated.frameCount;
+      generation = next.generation;
+      base = targetBase;
+      pendingOverride = undefined;
+      applyPresentation(next.presentation, generationChanged);
+      installationConfirmed = false;
+      if (generationChanged) {
+        if (pending !== undefined && pending.generation !== generation) pending = undefined;
+        if (deferredSeek !== undefined && deferredSeek.generation !== generation) deferredSeek = undefined;
+        report({ kind: "programme-installed", generation, revision: workerRevision });
+      }
+    } finally {
+      hooks.onAfterCommit();
+    }
+
+    // Phase 3 (best-effort confirmation): release server pendingInstallation promptly
+    // without ever rolling back or hiding an already-committed Worker revision.
+    const superseded = desiredUpdate !== undefined && desiredUpdate.generation !== generation;
+    if (!superseded && !signal.aborted && !disposed) {
+      try {
+        await confirmInstallation(signal);
+      } catch {
+        // Leave installationConfirmed = false so the next install or frame request retries cleanly.
+      }
+    }
   }
 
   async function refreshRenditions(): Promise<void> {
@@ -523,20 +583,10 @@ export function createProgrammeWorkerHost(input: {
           overrideRaf = undefined;
         }
         pendingOverride = undefined;
-        const candidate = pending ?? active?.request;
-        if (candidate !== undefined && candidate.kind === "programme-seek") {
-          deferredHibernatedRequest = candidate;
-        } else if (deferredHibernatedRequest === undefined && lastPresentedFrame !== undefined) {
-          deferredHibernatedRequest = {
-            kind: "programme-seek",
-            generation,
-            frame: lastPresentedFrame,
-            sequence,
-            internal: true,
-          };
-        }
+        if (active?.kind === "frame") deferUserSeek(active.request);
+        deferUserSeek(pending);
         pending = undefined;
-        if (active) active.controller.abort();
+        abortActiveIfInterruptible();
         if (initialized) {
           const timeoutController = new AbortController();
           const timer = window.setTimeout(() => timeoutController.abort(), 900);
@@ -556,74 +606,126 @@ export function createProgrammeWorkerHost(input: {
       if (!hibernated) return;
       hibernated = false;
       recordStudioRenderDiagnostic("preview-resumed");
-      if (!initialized || workerDeviceState === "failed") return;
-      const restore = deferredHibernatedRequest ?? (
-        lastPresentedFrame !== undefined
-          ? {
-              kind: "programme-seek" as const,
-              generation,
-              frame: lastPresentedFrame,
-              sequence,
-              internal: true,
-            }
-          : undefined
-      );
-      deferredHibernatedRequest = undefined;
-      if (restore !== undefined && pending === undefined) {
-        pending = restore;
+      if (!initialized) return;
+      if (desiredUpdate === undefined && pending === undefined && fatalReason() === undefined) {
+        const restore = deferredSeek?.generation === generation
+          ? deferredSeek
+          : (lastPresentedFrame !== undefined
+              ? {
+                  kind: "programme-seek" as const,
+                  generation,
+                  frame: lastPresentedFrame,
+                  sequence,
+                  internal: true,
+                }
+              : undefined);
+        deferredSeek = undefined;
+        if (restore !== undefined) pending = restore;
       }
-      if (pending !== undefined || pendingUpdate !== undefined) {
-        void presentLatest();
-      }
+      void drain();
     },
   });
 
-  async function presentLatest(): Promise<void> {
-    if (disposed || !initialized || active) return;
-    if (hibernated) {
-      if (pending !== undefined && pending.kind === "programme-seek") {
-        deferredHibernatedRequest = pending;
+  async function drain(): Promise<void> {
+    if (disposed || !initialized) return;
+
+    // 1. Single fatal-error settlement choke point (covers initFailure and device "failed" identically).
+    const fatal = fatalReason();
+    if (fatal !== undefined) {
+      if (
+        desiredUpdate !== undefined
+        && !(active?.kind === "update" && active.phase === "commit" && active.target.generation === desiredUpdate.generation)
+      ) {
+        const failed = desiredUpdate;
+        desiredUpdate = undefined;
+        report({ kind: "programme-install-error", generation, target: failed.generation, message: fatal });
       }
+      const failedSeek = pending !== undefined && !pending.internal
+        ? pending
+        : (deferredSeek !== undefined && !deferredSeek.internal ? deferredSeek : undefined);
+      pending = undefined;
+      deferredSeek = undefined;
+      if (failedSeek !== undefined) {
+        report({
+          kind: "programme-error",
+          generation: failedSeek.generation,
+          sequence: failedSeek.sequence,
+          ...(failedSeek.transport === undefined ? {} : { transport: failedSeek.transport }),
+          message: fatal,
+        });
+      }
+      return;
+    }
+
+    if (active !== undefined) return;
+
+    // 2. Single paused gate (hibernation OR GPU recovering): keep desiredUpdate intact so it
+    //    resumes automatically when unhibernated or when the GPU device reports ready.
+    if (isPaused()) {
+      deferUserSeek(pending);
       pending = undefined;
       return;
     }
-    if (pendingUpdate) {
-      const next = pendingUpdate;
-      pendingUpdate = undefined;
-      const controller = new AbortController();
-      active = { controller };
-      try {
-        await confirmInstallation(controller.signal);
-        await install(next.generation, next.base, next.frame, controller.signal);
-        report({ kind: "programme-installed", generation, revision: workerRevision });
-      } catch (error) {
-        if (!controller.signal.aborted && !disposed && !isAbortLikeError(error) && pendingUpdate === undefined) {
-          const message = error instanceof Error ? error.message : String(error);
-          report({ kind: "programme-install-error", generation, target: next.generation, message });
+
+    // 3. Reconcile desiredUpdate before any frame presentation.
+    if (desiredUpdate !== undefined) {
+      const next = desiredUpdate;
+      if (next.generation === generation) {
+        desiredUpdate = undefined;
+      } else {
+        const controller = new AbortController();
+        const op: ActiveOp = { kind: "update", phase: "fetch", target: next, controller };
+        active = op;
+        try {
+          await install(next.base, next.frame, controller.signal, {
+            onBeforeCommit: () => {
+              if (
+                disposed
+                || isPaused()
+                || fatalReason() !== undefined
+                || desiredUpdate?.generation !== next.generation
+              ) {
+                throw new DOMException("Preview update superseded or paused before commit.", "AbortError");
+              }
+              op.phase = "commit";
+            },
+            onAfterCommit: () => {
+              op.phase = "confirm";
+            },
+          });
+          if (desiredUpdate?.generation === next.generation) {
+            desiredUpdate = undefined;
+          }
+        } catch (error) {
+          const superseded = desiredUpdate?.generation !== next.generation;
+          if (!disposed && !superseded && !isPaused()) {
+            desiredUpdate = undefined;
+            const message = error instanceof Error ? error.message : String(error);
+            report({ kind: "programme-install-error", generation, target: next.generation, message });
+          }
+        } finally {
+          active = undefined;
+          if (!disposed) void drain();
         }
-      } finally {
-        active = undefined;
+        return;
       }
     }
+
+    // 4. Present the latest pending frame once generation is aligned.
     const request = pending;
     pending = undefined;
     if (!request) {
-      if (pendingUpdate) void presentLatest();
+      scheduleOverride();
       return;
     }
 
     const clampedFrame = Math.max(0, Math.min(request.frame, coverage.frameCount - 1));
     const seg = request.transforms !== undefined || request.nodeOverrides !== undefined || options.draft
       ? null : segmentAt(clampedFrame);
-    if (workerDeviceState === "recovering" || workerDeviceState === "failed") {
-      if (workerDeviceState === "recovering" && request.kind === "programme-seek" && !request.internal) {
-        deferredRequest = request;
-      }
-      return;
-    }
 
     const controller = new AbortController();
-    active = { controller, request };
+    const frameOp: ActiveOp = { kind: "frame", phase: "run", request, controller };
+    active = frameOp;
     const releaseBackgroundPause = acquireBackgroundPrerenderPause();
     try {
       await confirmInstallation(controller.signal);
@@ -658,8 +760,19 @@ export function createProgrammeWorkerHost(input: {
         if (lastWasPlaying && seg) prefetchUpcomingSegment(frame, seg);
         let installedWindowDuringSeek = false;
         if (frame < coverage.start || frame >= coverage.end) {
-          await install(generation, base, frame, controller.signal);
+          await install(base, frame, controller.signal, {
+            onBeforeCommit: () => {
+              if (disposed || isPaused() || fatalReason() !== undefined || desiredUpdate !== undefined || controller.signal.aborted) {
+                throw new DOMException("Window slide superseded or paused before commit.", "AbortError");
+              }
+              frameOp.phase = "commit";
+            },
+            onAfterCommit: () => {
+              frameOp.phase = "run";
+            },
+          });
           installedWindowDuringSeek = true;
+          controller.signal.throwIfAborted();
         }
         let nodeOverrides: PictureNodeOverride[] | undefined;
         if (
@@ -758,14 +871,13 @@ export function createProgrammeWorkerHost(input: {
       const err = error as { code?: string; message?: string } | null;
       const stateNow = currentDeviceState();
       if (err?.code === "GPU_DEVICE_LOST" && (stateNow === "recovering" || stateNow === "failed")) {
-        if (stateNow === "recovering" && request.kind === "programme-seek" && !request.internal) {
-          deferredRequest = request;
-        }
+        if (stateNow === "recovering") deferUserSeek(request);
       } else if (
         controller.signal.aborted
         || isAbortLikeError(error)
         || disposed
-        || hibernated
+        || isPaused()
+        || fatalReason() !== undefined
         || request.generation !== generation
       ) {
         // Normal preemption, cancellation, hibernation, or stale revision control flow:
@@ -773,14 +885,15 @@ export function createProgrammeWorkerHost(input: {
         // interrupted an active user seek with no newer request pending, retry once cleanly.
         if (
           !disposed
-          && !hibernated
+          && !isPaused()
+          && fatalReason() === undefined
           && !controller.signal.aborted
           && request.kind === "programme-seek"
           && !request.internal
           && request.generation === generation
           && request.sequence === sequence
           && pending === undefined
-          && pendingUpdate === undefined
+          && desiredUpdate === undefined
           && lastAbortRetrySequence !== request.sequence
         ) {
           lastAbortRetrySequence = request.sequence;
@@ -815,7 +928,7 @@ export function createProgrammeWorkerHost(input: {
       releaseBackgroundPause();
       active = undefined;
       if (!disposed) {
-        if (pending || pendingUpdate) void presentLatest();
+        if (pending || desiredUpdate || fatalReason() !== undefined) void drain();
         else scheduleOverride();
       }
     }
@@ -827,30 +940,30 @@ export function createProgrammeWorkerHost(input: {
     },
     send(request: ParentToProgrammeMessage) {
       if (disposed) return;
-      if (initFailure !== undefined) {
-        if (request.kind === "programme-update") {
-          // An uninitialized worker cannot apply incremental updates; surface an install error
-          // so useProgrammePreview clears `updating` and remounts cleanly on the latest generation.
-          report({ kind: "programme-install-error", generation, target: request.generation, message: initFailure });
-        } else if (request.kind === "programme-seek" && request.generation === generation) {
-          report({ kind: "programme-error", generation, sequence: request.sequence, message: initFailure });
-        }
-        return;
-      }
       if (request.kind === "programme-update") {
+        // Idempotent desired-target declaration: no-op when already aligned with no
+        // competing target, or when re-declaring the exact in-flight target.
+        if (desiredUpdate === undefined && request.generation === generation) return;
+        if (
+          desiredUpdate !== undefined
+          && desiredUpdate.generation === request.generation
+          && desiredUpdate.base === request.base
+        ) {
+          return;
+        }
         pendingOverride = undefined;
-        pendingUpdate = request;
+        desiredUpdate = request;
         pending = undefined;
-        if (active) active.controller.abort();
-        void presentLatest();
+        abortActiveIfInterruptible();
+        void drain();
         return;
       }
       if (request.kind === "programme-density" && request.generation === generation && typeof request.density === "number" && request.density > 0) {
         if (options.density === request.density) return;
         options = { ...options, density: request.density };
-        if (!lastWasPlaying && lastPresentedFrame !== undefined && !pending && !active) {
+        if (!lastWasPlaying && lastPresentedFrame !== undefined && !pending && !active && !desiredUpdate) {
           pending = { kind: "programme-seek", generation, frame: lastPresentedFrame, sequence, internal: true };
-          void presentLatest();
+          void drain();
         }
         return;
       }
@@ -861,7 +974,7 @@ export function createProgrammeWorkerHost(input: {
       if (request.kind === "programme-segments" && request.generation === generation) {
         segmentMap = request.segments ?? null;
         segmentMapVersion += 1;
-        if (lastPresentedSegmentSignature !== undefined && !lastWasPlaying && lastPresentedFrame !== undefined && !pending && !active) {
+        if (lastPresentedSegmentSignature !== undefined && !lastWasPlaying && lastPresentedFrame !== undefined && !pending && !active && !desiredUpdate) {
           const currentSeg = segmentAt(lastPresentedFrame);
           const stillValid = currentSeg !== null
             && currentSeg.status === "clean"
@@ -869,14 +982,14 @@ export function createProgrammeWorkerHost(input: {
           if (!stillValid) {
             lastPresentedSegmentSignature = undefined;
             pending = { kind: "programme-seek", generation, frame: lastPresentedFrame, sequence, internal: true };
-            void presentLatest();
+            void drain();
           }
         }
         return;
       }
       if (request.generation !== generation) return;
       if (request.kind === "programme-override") {
-        if (request.sequence === sequence && !pendingUpdate
+        if (request.sequence === sequence && !desiredUpdate
           && (!options.draft || (request.transforms === undefined && request.nodeOverrides !== undefined))) {
           pendingOverride = request;
           scheduleOverride();
@@ -895,14 +1008,15 @@ export function createProgrammeWorkerHost(input: {
       sequence = request.sequence;
       pending = request;
       if (
-        active
+        active !== undefined
         && (request.kind !== "programme-play"
-          || active.request?.kind !== "programme-play"
+          || active.kind !== "frame"
+          || active.request.kind !== "programme-play"
           || active.request.transport !== request.transport)
       ) {
-        active.controller.abort();
+        abortActiveIfInterruptible();
       }
-      void presentLatest();
+      void drain();
     },
     dispose() {
       if (disposed) return;
@@ -956,11 +1070,13 @@ export function createProgrammeWorkerHost(input: {
       supportsSegmentDecode = Boolean(initResult.supportsSegmentDecode);
       initialized = true;
       input.onReady(host);
+      void drain();
     } catch (error) {
       if (disposed) return;
       initFailure = error instanceof Error ? error.message : String(error);
       initialized = true;
       input.onReady(host);
+      void drain();
     }
   })();
 
