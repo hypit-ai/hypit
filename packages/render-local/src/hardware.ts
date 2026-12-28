@@ -4,6 +4,8 @@ import { availableParallelism, totalmem } from "node:os";
 import { join } from "node:path";
 import {
   computeCanonicalVideoTiming,
+  isIntelGpuText,
+  isSoftwareGpuText,
   type PictureFrameRate,
   type PictureRasterRequest,
   type PictureWorkerGpuBackendKind,
@@ -142,11 +144,13 @@ export function probeWindowsHostGpuDriverInfo(): Promise<PictureWorkerHostGpuDri
         | { readonly Name?: string; readonly AdapterCompatibility?: string; readonly DriverVersion?: string }
         | readonly { readonly Name?: string; readonly AdapterCompatibility?: string; readonly DriverVersion?: string }[];
       const list = Array.isArray(parsed) ? parsed : [parsed];
-      const intel = list.find(a =>
-        typeof a?.Name === "string" && /\bintel\b/i.test(a.Name)
-        || typeof a?.AdapterCompatibility === "string" && /\bintel\b/i.test(a.AdapterCompatibility),
+      const intel = list.find(a => isIntelGpuText(a?.Name) || isIntelGpuText(a?.AdapterCompatibility));
+      const hardware = list.find(a =>
+        typeof a?.Name === "string"
+        && a.Name.length > 0
+        && !isSoftwareGpuText(`${a.AdapterCompatibility ?? ""} ${a.Name}`),
       );
-      const chosen = intel ?? list.find(a => typeof a?.Name === "string" && a.Name.length > 0);
+      const chosen = intel ?? hardware ?? list.find(a => typeof a?.Name === "string" && a.Name.length > 0);
       if (!chosen) return null;
       return {
         vendor: chosen.AdapterCompatibility ?? null,
@@ -161,7 +165,7 @@ export function probeWindowsHostGpuDriverInfo(): Promise<PictureWorkerHostGpuDri
 }
 
 /** Platform-tuned WebGPU and WebCodecs hardware acceleration flags for headless Chromium rendering. */
-export function chromiumGpuLaunchArgs(): readonly string[] {
+export function chromiumGpuLaunchArgs(hostGpuDriverInfo?: PictureWorkerHostGpuDriverInfo | null): readonly string[] {
   const headlessPacing = [
     "--disable-gpu-vsync",
     "--disable-frame-rate-limit",
@@ -176,15 +180,20 @@ export function chromiumGpuLaunchArgs(): readonly string[] {
     ];
   }
   if (process.platform === "win32") {
-    // Respect Chromium's native gpu_driver_bug_list and domain-blocking safeguards on Windows:
-    // never pass `--ignore-gpu-blocklist`, `--disable-domain-blocking-for-3d-apis`, or experimental
-    // encode overrides that force unsupported/discontinued WDDM drivers onto WebGPU D3D12.
-    // `--enable-unsafe-swiftshader` only permits software fallback on GPU-less VMs (e.g. CI runners)
-    // and is a no-op when a hardware GPU adapter is present.
+    // On real Windows GPUs (Intel/NVIDIA/AMD), strictly respect Chromium's native gpu_driver_bug_list
+    // and never pass `--ignore-gpu-blocklist` (which would force discontinued Intel WDDM drivers onto D3D12).
+    // On GPU-less Windows VMs / CI runners whose only Win32_VideoController is a virtual/software display
+    // adapter (e.g. Microsoft Hyper-V Video / Basic Display Adapter), Chromium's blocklist disables both
+    // Microsoft WARP WebGPU and WebGL 2 unless `--ignore-gpu-blocklist` is passed.
+    const softwareOnlyHost = hostGpuDriverInfo !== undefined && (
+      hostGpuDriverInfo === null
+        ? Boolean(process.env.CI)
+        : isSoftwareGpuText(`${hostGpuDriverInfo.vendor ?? ""} ${hostGpuDriverInfo.renderer ?? ""}`)
+    );
     return [
       "--use-gl=angle",
       "--use-angle=d3d11",
-      "--enable-unsafe-swiftshader",
+      ...(softwareOnlyHost ? ["--ignore-gpu-blocklist", "--enable-unsafe-swiftshader"] : []),
       ...headlessPacing,
     ];
   }

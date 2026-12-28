@@ -1574,8 +1574,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         return;
       }
       const nudgeMs = stream.ewmaDecodeMs > 0
-        ? Math.max(50, Math.min(250, Math.round(stream.ewmaDecodeMs * 6)))
-        : 120;
+        ? Math.max(150, Math.min(400, Math.round(stream.ewmaDecodeMs * 10)))
+        : 200;
       nudgeTimer = setTimeout(() => {
         nudgeTimer = undefined;
         if (done || cancelled || flushed || signal?.aborted || !isStillMyDecoder() || stream.lifecycle !== "configured") {
@@ -1691,9 +1691,14 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
                     break;
                   }
                 } else {
-                  if (ahead >= MAX_INTERNAL_PIPELINE_AHEAD || activeDec.decodeQueueSize >= stream.windowSize + 4) {
+                  if (ahead >= MAX_INTERNAL_PIPELINE_AHEAD) {
                     requestFlush();
                     return;
+                  }
+                  if (activeDec.decodeQueueSize >= stream.windowSize + 4) {
+                    // Decoder already has a deep backlog (busy HW/VM); wait for output/stall watchdog
+                    // rather than prematurely flushing mid-stream and forcing a sequential GOP reset.
+                    break;
                   }
                   room = 1;
                 }
@@ -1719,12 +1724,11 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
               } else if (activeDec.decodeQueueSize === 0) {
                 maxFeedThisStep = Math.min(1, MAX_INTERNAL_PIPELINE_AHEAD - ahead);
               } else if (forced) {
-                if (ahead < MAX_INTERNAL_PIPELINE_AHEAD && activeDec.decodeQueueSize < stream.windowSize + 4) {
-                  maxFeedThisStep = 1;
-                } else {
+                if (ahead >= MAX_INTERNAL_PIPELINE_AHEAD) {
                   requestFlush();
                   return;
                 }
+                maxFeedThisStep = activeDec.decodeQueueSize < stream.windowSize + 4 ? 1 : 0;
               } else {
                 maxFeedThisStep = 0;
               }

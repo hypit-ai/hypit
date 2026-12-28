@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
-import { chromiumGpuLaunchArgs, type GpuRendererInfo } from "../hardware.js";
+import { chromiumGpuLaunchArgs, probeWindowsHostGpuDriverInfo, type GpuRendererInfo } from "../hardware.js";
 import { terminateLocalProcessTree } from "../process-tree.js";
 
 type PendingCall = { readonly resolve: (value: unknown) => void; readonly reject: (reason: unknown) => void };
@@ -210,9 +210,10 @@ async function launchHeadlessChromiumBrowser(input: {
   const directory = await mkdtemp(join(tmpdir(), "hypit-picture-chromium-"));
   const windowWidth = Math.max(256, input.width);
   const windowHeight = Math.max(256, input.height);
+  const hostGpuDriverInfo = await probeWindowsHostGpuDriverInfo();
   const child = spawn(input.executable, [
     ...SILENT_HEADLESS_ARGS,
-    ...chromiumGpuLaunchArgs(),
+    ...chromiumGpuLaunchArgs(hostGpuDriverInfo),
     "--remote-debugging-pipe",
     `--user-data-dir=${join(directory, "profile")}`,
     `--window-size=${windowWidth},${windowHeight}`,
