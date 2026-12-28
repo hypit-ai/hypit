@@ -1,4 +1,6 @@
 import type {
+  CompositorBackendKind,
+  CompositorBackendPreference,
   OpfsSegmentMetaWire,
   PictureFrameRequest,
   PictureProgramState,
@@ -39,6 +41,8 @@ export type PictureVisualExecutionTelemetry = {
   readonly codec?: string;
   readonly hardwareEncoder: boolean;
   readonly latencyMode?: "quality" | "realtime";
+  readonly gpuBackend?: CompositorBackendKind;
+  readonly gpuBackendReason?: string;
   readonly gpuRenderer?: string;
   readonly hardwareGpu?: boolean;
   readonly timings?: PictureVideoExecutionTimings;
@@ -61,6 +65,8 @@ export type LocalPictureRenderOptions = {
   readonly onRemuxWrite?: () => void;
   /** Optional shared same-origin RenderStage registry mounted on ApplicationHost (`/__render-stage/:stageId/*`). */
   readonly stageRegistry?: RenderStageRegistry;
+  /** Optional explicit compositor backend preference (`"auto"` | `"webgpu"` | `"webgl2"`). */
+  readonly preferredBackend?: CompositorBackendPreference;
   /** Optional host-owned warm Chromium/WebGPU/WebCodecs worker shared across segment caching and exports. */
   readonly warmWorker?: LocalWarmRenderWorker;
   /** Optional host-owned RenderCache store for closed-GOP segment reuse during delivery. */

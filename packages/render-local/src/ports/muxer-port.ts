@@ -5,9 +5,12 @@ import type { RenderedVisual } from "@hypit/picture-program";
 import type { RenderedAudio } from "@hypit/picture-program/audio";
 import { videoDeliveryFormatSpec, type PictureVideoFormat } from "@hypit/picture-program/video";
 import { concatMediaSegmentsLosslessly, extractPassthroughMp4Segment } from "../execution-plan.js";
+import { buildFfmpegAudioMuxArgs } from "../media/audio-mux-args.js";
 import { runBoundedMediaProcess } from "../media/process.js";
-import { remuxAnnexBToMp4 } from "../render.js";
+import { remuxAnnexBToMp4 } from "../webcodecs-chunk.js";
 import type { MediaToolchain } from "./media-port.js";
+
+export { buildFfmpegAudioMuxArgs };
 
 /** Port 3: Host FFmpeg lossless container muxing & atomic delivery publishing (zero browser/GPU). */
 
@@ -30,26 +33,6 @@ export async function publishDeliveryFile(source: string, destination: string, o
     // Some portable drives do not support hard links. Still publish without replacing another file.
     await copyFile(source, destination, constants.COPYFILE_EXCL);
   }
-}
-
-/**
- * Single FFmpeg audio-mux argument builder driven strictly by `VideoDeliveryFormatSpec`
- * (`supportsAudio`, `audioCodec`, `audioBitrateKbps`). Shared by `muxLocalVideo`,
- * `concatMediaSegmentsLosslessly`, and WebCodecs chunk muxing.
- */
-export function buildFfmpegAudioMuxArgs(
-  spec: ReturnType<typeof videoDeliveryFormatSpec>,
-  audioPath: string | undefined,
-): { readonly inputArgs: readonly string[]; readonly outputArgs: readonly string[] } {
-  if (audioPath === undefined || !spec.supportsAudio) {
-    return { inputArgs: [], outputArgs: ["-an"] };
-  }
-  const codec = spec.audioCodec ?? "aac";
-  const bitrateArgs = spec.audioBitrateKbps === undefined ? [] : ["-b:a", `${spec.audioBitrateKbps}k`];
-  return {
-    inputArgs: ["-i", audioPath],
-    outputArgs: ["-map", "1:a:0", "-c:a", codec, ...bitrateArgs],
-  };
 }
 
 export async function muxLocalVideo(input: {

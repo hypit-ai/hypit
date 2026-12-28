@@ -2,7 +2,7 @@ import type { PictureBlendMode, PictureCompositorNode } from "../../gpu-composit
 import type { PictureRect } from "../../picture-space.js";
 import { mat4Identity, mat4Multiply } from "../../space-math.js";
 import type { SampleInstant } from "../../temporal-footprint.js";
-import { wgslPoly3dDepthSource, wgslPoly3dSource } from "../../webgpu-shaders.js";
+import { wgslPoly3dDepthSource, wgslPoly3dSource } from "../../builtin-shaders.js";
 import { BLEND_MODES } from "../animation-eval.js";
 import {
   surfTarget,
@@ -804,7 +804,13 @@ export async function renderSpace3dNode(params: {
         const materialized = materializeExternalSurface(surf);
         gpu.releaseSurface(surf);
         surf = materialized;
-      } else if (node.surfaces.length > 1 && !surf.pooled && surf.immutable !== true && surf.view != null) {
+      } else if (
+        surf.view != null
+        && (
+          (node.surfaces.length > 1 && !surf.pooled && surf.immutable !== true)
+          || ((surf.mipLevelCount ?? 1) <= 1 && (surf.width > 1 || surf.height > 1))
+        )
+      ) {
         // Isolate mutable non-pooled leaf textures (e.g. `canvas-leaf`) so evaluating another card
         // at a different 3D perspective density cannot overwrite an earlier card's texture in place.
         const origSurf = surf;

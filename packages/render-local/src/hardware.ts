@@ -1,15 +1,18 @@
 import { constants, existsSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
+import type { IncomingMessage } from "node:http";
 import { availableParallelism, totalmem } from "node:os";
 import { join } from "node:path";
 import {
   computeCanonicalVideoTiming,
-  isIntelGpuText,
   isSoftwareGpuText,
+  type CompositorBackendKind,
+  type CompositorBackendPreference,
+  type HostGpuAdapterInfo,
+  type HostGpuDriverInfo,
   type PictureFrameRate,
   type PictureRasterRequest,
-  type PictureWorkerGpuBackendKind,
-  type PictureWorkerHostGpuDriverInfo,
+  type PictureRuntimeConfig,
 } from "@hypit/picture-program";
 import { computeH264TargetBitrate, videoDeliveryFormatSpec, type PictureVideoEncoder, type PictureVideoFormat, type VideoDeliveryFormatSpec } from "@hypit/picture-program/video";
 import { buildFfmpegColorimetrySpec, type FfmpegColorimetryInput } from "./media/picture-decode.js";
@@ -18,12 +21,128 @@ import { runBoundedMediaProcess } from "./media/process.js";
 export { computeH264TargetBitrate };
 
 export type GpuRendererInfo = {
-  readonly backend?: PictureWorkerGpuBackendKind;
+  readonly backend?: CompositorBackendKind;
   readonly backendReason?: string;
   readonly vendor: string;
   readonly renderer: string;
   readonly hardwareAccelerated: boolean;
 };
+
+/** Resolve compositor backend preference from explicit option or `HYPIT_RENDER_BACKEND` env var. */
+export function resolvePreferredRenderBackend(
+  explicit?: CompositorBackendPreference,
+): CompositorBackendPreference {
+  if (explicit === "webgpu" || explicit === "webgl2" || explicit === "auto") return explicit;
+  const raw = process.env.HYPIT_RENDER_BACKEND?.trim().toLowerCase();
+  if (raw === "webgpu" || raw === "webgl2" || raw === "auto") return raw;
+  return "auto";
+}
+
+const HOST_GPU_PROBE_RETRY_COOLDOWN_MS = 30_000;
+let cachedHostGpuDriverInfo: HostGpuDriverInfo | undefined;
+let inFlightHostGpuDriverProbe: Promise<HostGpuDriverInfo | null> | undefined;
+let lastFailedHostGpuProbeAt = 0;
+
+/**
+ * Probe OS-level GPU driver metadata across all Windows display adapters so Tier 2 backend
+ * policy can distinguish single-Intel machines from dual-GPU (Intel iGPU + NVIDIA/AMD dGPU)
+ * laptops before Dawn initializes D3D12. Returns `null` immediately on macOS and Linux.
+ */
+export function probeHostGpuDriverInfo(): Promise<HostGpuDriverInfo | null> {
+  if (process.platform !== "win32") return Promise.resolve(null);
+  if (cachedHostGpuDriverInfo !== undefined) return Promise.resolve(cachedHostGpuDriverInfo);
+  if (inFlightHostGpuDriverProbe !== undefined) return inFlightHostGpuDriverProbe;
+  if (lastFailedHostGpuProbeAt > 0 && Date.now() - lastFailedHostGpuProbeAt < HOST_GPU_PROBE_RETRY_COOLDOWN_MS) {
+    return Promise.resolve(null);
+  }
+  const probe = (async (): Promise<HostGpuDriverInfo | null> => {
+    try {
+      const stdout = await runBoundedMediaProcess({
+        executable: "powershell.exe",
+        argv: [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "Get-CimInstance Win32_VideoController | Select-Object Name,AdapterCompatibility,DriverVersion | ConvertTo-Json -Compress",
+        ],
+        timeoutMs: 5_000,
+        maxStdoutBytes: 64 * 1024,
+      });
+      const text = Buffer.from(stdout).toString("utf8").trim();
+      if (!text) {
+        lastFailedHostGpuProbeAt = Date.now();
+        return null;
+      }
+      const parsed = JSON.parse(text) as
+        | { readonly Name?: string; readonly AdapterCompatibility?: string; readonly DriverVersion?: string }
+        | readonly { readonly Name?: string; readonly AdapterCompatibility?: string; readonly DriverVersion?: string }[];
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      const adapters: HostGpuAdapterInfo[] = [];
+      for (const item of list) {
+        if (item === null || typeof item !== "object") continue;
+        const vendor = typeof item.AdapterCompatibility === "string" ? item.AdapterCompatibility.trim() : "";
+        const renderer = typeof item.Name === "string" ? item.Name.trim() : "";
+        const driverVersion = typeof item.DriverVersion === "string" ? item.DriverVersion.trim() : "";
+        if (!vendor && !renderer && !driverVersion) continue;
+        adapters.push({
+          ...(vendor ? { vendor } : {}),
+          ...(renderer ? { renderer } : {}),
+          ...(driverVersion ? { driverVersion } : {}),
+        });
+      }
+      if (adapters.length === 0) {
+        lastFailedHostGpuProbeAt = Date.now();
+        return null;
+      }
+      const result: HostGpuDriverInfo = { adapters };
+      cachedHostGpuDriverInfo = result;
+      lastFailedHostGpuProbeAt = 0;
+      return result;
+    } catch {
+      lastFailedHostGpuProbeAt = Date.now();
+      return null;
+    }
+  })();
+  inFlightHostGpuDriverProbe = probe;
+  void probe.finally(() => {
+    if (inFlightHostGpuDriverProbe === probe) {
+      inFlightHostGpuDriverProbe = undefined;
+    }
+  });
+  return probe;
+}
+
+/** True when an HTTP request originates directly from loopback without forwarding headers. */
+export function isLoopbackHttpRequest(request: Pick<IncomingMessage, "headers" | "socket">): boolean {
+  const forwardedFor = request.headers["x-forwarded-for"];
+  if (typeof forwardedFor === "string" && forwardedFor.trim().length > 0) return false;
+  const forwarded = request.headers.forwarded;
+  if (typeof forwarded === "string" && forwarded.trim().length > 0) return false;
+  const addr = request.socket?.remoteAddress ?? "";
+  return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
+}
+
+/**
+ * Single-owner builder for `runtime-config.json` shared across RenderStage, NLE preview runtime,
+ * and Application diagnostics. Strictly omits host-local GPU driver metadata for non-loopback clients.
+ */
+export async function buildPictureRuntimeConfig(options: {
+  readonly preferredBackend?: CompositorBackendPreference;
+  readonly hostGpuDriverInfo?: HostGpuDriverInfo | null;
+  readonly isLoopback: boolean;
+}): Promise<PictureRuntimeConfig> {
+  const preferredBackend = resolvePreferredRenderBackend(options.preferredBackend);
+  if (!options.isLoopback) {
+    return { preferredBackend };
+  }
+  const hostGpuDriverInfo = options.hostGpuDriverInfo !== undefined
+    ? options.hostGpuDriverInfo
+    : await probeHostGpuDriverInfo();
+  return {
+    preferredBackend,
+    ...(hostGpuDriverInfo === null ? {} : { hostGpuDriverInfo }),
+  };
+}
 
 export type ProbedVideoEncoder = {
   readonly encoder: PictureVideoEncoder;
@@ -48,6 +167,8 @@ export type RenderClientProfile = {
   readonly locality: "loopback" | "remote";
   readonly platform?: string;
   readonly arch?: string;
+  readonly gpuBackend?: CompositorBackendKind;
+  readonly gpuBackendReason?: string;
   readonly gpuVendor?: string;
   readonly gpuRenderer?: string;
   readonly hardwareGpu?: boolean;
@@ -117,61 +238,23 @@ export async function resolveDefaultChromiumPath(explicitPath?: string): Promise
   return await cachedDefaultChromium;
 }
 
-let cachedWindowsGpuDriverInfo: Promise<PictureWorkerHostGpuDriverInfo | null> | undefined;
-let resolvedWindowsGpuDriverInfo: PictureWorkerHostGpuDriverInfo | null | undefined;
-
 /**
- * Probe the active Windows display adapter driver version via CIM/WMI (cached per process).
- * Returns `null` on non-Windows hosts or if the probe fails, letting the worker policy fall back cleanly.
+ * Returns true when Windows host GPU probing enumerated at least one display adapter and every
+ * enumerated adapter is a virtual/software display adapter (e.g. Hyper-V / Microsoft Basic Display).
  */
-export function probeWindowsHostGpuDriverInfo(): Promise<PictureWorkerHostGpuDriverInfo | null> {
-  if (process.platform !== "win32") return Promise.resolve(null);
-  cachedWindowsGpuDriverInfo ??= (async (): Promise<PictureWorkerHostGpuDriverInfo | null> => {
-    try {
-      const bytes = await runBoundedMediaProcess({
-        executable: "powershell.exe",
-        argv: [
-          "-NoProfile",
-          "-NonInteractive",
-          "-Command",
-          "Get-CimInstance Win32_VideoController | Select-Object Name,AdapterCompatibility,DriverVersion | ConvertTo-Json -Compress",
-        ],
-        timeoutMs: 3_000,
-        maxStdoutBytes: 64 * 1024,
-      });
-      const raw = Buffer.from(bytes).toString("utf8").trim();
-      if (raw.length === 0) return null;
-      const parsed = JSON.parse(raw) as
-        | { readonly Name?: string; readonly AdapterCompatibility?: string; readonly DriverVersion?: string }
-        | readonly { readonly Name?: string; readonly AdapterCompatibility?: string; readonly DriverVersion?: string }[];
-      const list = Array.isArray(parsed) ? parsed : [parsed];
-      const intel = list.find(a => isIntelGpuText(a?.Name) || isIntelGpuText(a?.AdapterCompatibility));
-      const hardware = list.find(a =>
-        typeof a?.Name === "string"
-        && a.Name.length > 0
-        && !isSoftwareGpuText(`${a.AdapterCompatibility ?? ""} ${a.Name}`),
-      );
-      const chosen = intel ?? hardware ?? list.find(a => typeof a?.Name === "string" && a.Name.length > 0);
-      if (!chosen) return null;
-      const result: PictureWorkerHostGpuDriverInfo = {
-        vendor: chosen.AdapterCompatibility ?? null,
-        renderer: chosen.Name ?? null,
-        driverVersion: chosen.DriverVersion ?? null,
-      };
-      resolvedWindowsGpuDriverInfo = result;
-      return result;
-    } catch {
-      resolvedWindowsGpuDriverInfo = null;
-      return null;
-    }
-  })();
-  return cachedWindowsGpuDriverInfo;
+export function isSoftwareOnlyHostGpu(hostGpuDriverInfo: HostGpuDriverInfo | null | undefined): boolean {
+  const adapters = hostGpuDriverInfo?.adapters;
+  if (!adapters || adapters.length === 0) return false;
+  return adapters.every((adapter) => {
+    const label = [adapter.vendor, adapter.renderer]
+      .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+      .join(" ");
+    return label.length > 0 && isSoftwareGpuText(label);
+  });
 }
 
 /** Platform-tuned WebGPU and WebCodecs hardware acceleration flags for headless Chromium rendering. */
-export function chromiumGpuLaunchArgs(
-  hostGpuDriverInfo: PictureWorkerHostGpuDriverInfo | null | undefined = resolvedWindowsGpuDriverInfo,
-): readonly string[] {
+export function chromiumGpuLaunchArgs(hostGpuDriverInfo?: HostGpuDriverInfo | null): readonly string[] {
   const headlessPacing = [
     "--disable-gpu-vsync",
     "--disable-frame-rate-limit",
@@ -187,15 +270,12 @@ export function chromiumGpuLaunchArgs(
   }
   if (process.platform === "win32") {
     // On real Windows GPUs (Intel/NVIDIA/AMD), strictly respect Chromium's native gpu_driver_bug_list
-    // and never pass `--ignore-gpu-blocklist` (which would force discontinued Intel WDDM drivers onto D3D12).
-    // On GPU-less Windows VMs / CI runners whose only Win32_VideoController is a virtual/software display
-    // adapter (e.g. Microsoft Hyper-V Video / Basic Display Adapter), Chromium's blocklist disables both
+    // and never pass `--ignore-gpu-blocklist`, `--disable-domain-blocking-for-3d-apis`, or experimental
+    // encode overrides that force unsupported/discontinued WDDM drivers onto WebGPU D3D12.
+    // On GPU-less Windows VMs whose only Win32_VideoController adapters are virtual/software adapters
+    // (e.g. Microsoft Hyper-V Video / Basic Display Adapter), Chromium's blocklist disables both
     // Microsoft WARP WebGPU and WebGL 2 unless `--ignore-gpu-blocklist` is passed.
-    const softwareOnlyHost = hostGpuDriverInfo !== undefined && (
-      hostGpuDriverInfo === null
-        ? Boolean(process.env.CI)
-        : isSoftwareGpuText(`${hostGpuDriverInfo.vendor ?? ""} ${hostGpuDriverInfo.renderer ?? ""}`)
-    );
+    const softwareOnlyHost = isSoftwareOnlyHostGpu(hostGpuDriverInfo);
     return [
       "--use-gl=angle",
       "--use-angle=d3d11",
@@ -383,6 +463,8 @@ export function enrichRenderClientProfile(
     ? client
     : {
         ...client,
+        ...(observedGpu.backend === undefined ? {} : { gpuBackend: observedGpu.backend }),
+        ...(observedGpu.backendReason === undefined ? {} : { gpuBackendReason: observedGpu.backendReason }),
         gpuVendor: observedGpu.vendor,
         gpuRenderer: observedGpu.renderer,
         hardwareGpu: observedGpu.hardwareAccelerated,
@@ -399,6 +481,8 @@ export function localRenderClientProfile(gpuInfo?: GpuRendererInfo, clientId = "
     hardwareConcurrency: availableParallelism(),
     deviceMemoryGiB: totalmem() / (1024 * 1024 * 1024),
     ...(gpuInfo === undefined ? {} : {
+      ...(gpuInfo.backend === undefined ? {} : { gpuBackend: gpuInfo.backend }),
+      ...(gpuInfo.backendReason === undefined ? {} : { gpuBackendReason: gpuInfo.backendReason }),
       gpuVendor: gpuInfo.vendor,
       gpuRenderer: gpuInfo.renderer,
       hardwareGpu: gpuInfo.hardwareAccelerated,

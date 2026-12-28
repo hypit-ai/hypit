@@ -6,7 +6,7 @@ import {
   wgslRgbaPack16Source,
   wgslRgbaPackSource,
   wgslVideoNorm2dSource,
-} from "../../../../webgpu-shaders.js";
+} from "../../../../builtin-shaders.js";
 import { createFatalGpuRenderError } from "../../../../wgsl-params.js";
 import {
   isOpaqueVideoSource,
@@ -32,9 +32,8 @@ import {
   classifyGpuProfile,
   computeGpuCacheBudgetBytes,
   detectDeviceMemoryGiB,
-  detectForceOffscreenReadbackFlag,
   detectWorkerPlatform,
-} from "../../backend-policy.js";
+} from "../../../../backend-policy.js";
 import { computeRootOutputDimensions } from "../../frame-overrides.js";
 import {
   createTextureLedgerController,
@@ -268,7 +267,6 @@ export async function createWebGl2Backend(
     architecture: "webgl2",
     renderer,
     deviceMemoryGiB: detectDeviceMemoryGiB(),
-    forceOffscreen: detectForceOffscreenReadbackFlag(),
   });
   const { isFallbackAdapter, hardwareAccelerated, constrainedGpu, requiresCpuReadbackPresentation } = profile;
 
@@ -282,6 +280,7 @@ export async function createWebGl2Backend(
   gl.disable(gl.CULL_FACE);
   gl.disable(gl.SCISSOR_TEST);
   gl.colorMask(true, true, true, true);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
 
   let disposed = false;
   let contextLost = false;
@@ -533,13 +532,20 @@ export async function createWebGl2Backend(
       if (!fb) throw new Error("Failed to allocate WebGL 2 framebuffer.");
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fb);
       gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texHandle.raw, 0);
+      const status = gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER);
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      if (status !== gl.FRAMEBUFFER_COMPLETE) {
+        try { gl.deleteFramebuffer(fb); } catch {}
+        throw createFatalGpuRenderError(
+          `WebGL 2 framebuffer incomplete (status=0x${status.toString(16)}) for format ${texHandle.format} (${texHandle.width}x${texHandle.height}).`,
+        );
+      }
       texHandle.fb = fb;
     }
     return texHandle.fb;
   }
 
-  // Reusable native UBOs for group 0 and group 1
+  // Reusable native UBOs for group 0 and group 1 (tracked in GpuTextureLedger)
   const uboGroup0 = gl.createBuffer();
   const uboGroup1 = gl.createBuffer();
   if (!uboGroup0 || !uboGroup1) throw new Error("Failed to allocate WebGL 2 uniform buffers.");
@@ -550,6 +556,8 @@ export async function createWebGl2Backend(
   gl.bindBuffer(gl.UNIFORM_BUFFER, uboGroup1);
   gl.bufferData(gl.UNIFORM_BUFFER, uboGroup1Size, gl.DYNAMIC_DRAW);
   gl.bindBuffer(gl.UNIFORM_BUFFER, null);
+  const uboGroup0Ledger = textureLedger.register({ bytes: uboGroup0Size, pinned: true, evict: () => {} });
+  const uboGroup1Ledger = textureLedger.register({ bytes: uboGroup1Size, pinned: true, evict: () => {} });
   const padScratch = new Uint8Array(1024);
 
   function bindUbo(slot: 0 | 1, data: Float32Array | Uint8Array, minBytes: number): void {
@@ -564,10 +572,12 @@ export async function createWebGl2Backend(
       if (needed > uboGroup0Size) {
         uboGroup0Size = Math.ceil(needed / 256) * 256;
         gl.bufferData(gl.UNIFORM_BUFFER, uboGroup0Size, gl.DYNAMIC_DRAW);
+        uboGroup0Ledger.resize(uboGroup0Size);
       }
     } else if (needed > uboGroup1Size) {
       uboGroup1Size = Math.ceil(needed / 256) * 256;
       gl.bufferData(gl.UNIFORM_BUFFER, uboGroup1Size, gl.DYNAMIC_DRAW);
+      uboGroup1Ledger.resize(uboGroup1Size);
     }
     gl.bufferSubData(gl.UNIFORM_BUFFER, 0, bytes);
     gl.bindBufferRange(gl.UNIFORM_BUFFER, slot, buf, 0, needed);
@@ -800,12 +810,22 @@ export async function createWebGl2Backend(
     if (spec.samplers) {
       for (const s of spec.samplers) samplersByBinding.set(s.binding, s.spec);
     }
+    let progDestroyed = false;
     const prog: WebGl2FragmentProgram = {
       label: spec.label,
       format: spec.format,
       spec,
       compiled,
       samplersByBinding,
+      destroy(): void {
+        if (progDestroyed) return;
+        progDestroyed = true;
+        const idx = trackedPrograms.indexOf(compiled.program);
+        if (idx >= 0) trackedPrograms.splice(idx, 1);
+        if (isAlive()) {
+          try { gl.deleteProgram(compiled.program); } catch {}
+        }
+      },
     };
     return prog;
   }
@@ -813,6 +833,20 @@ export async function createWebGl2Backend(
   async function compileFragmentProgramAsync(spec: FragmentProgramSpec): Promise<BackendFragmentProgram> {
     assertAlive(`compileFragmentProgramAsync:${spec.label}`);
     return compileFragmentProgram(spec);
+  }
+
+  async function compileFragmentProgramsAsync<T extends readonly FragmentProgramSpec[]>(
+    specs: T,
+  ): Promise<{ readonly [K in keyof T]: BackendFragmentProgram }> {
+    const compiled: BackendFragmentProgram[] = [];
+    for (let i = 0; i < specs.length; i += 1) {
+      assertAlive("compileFragmentProgramsAsync-step");
+      compiled.push(await compileFragmentProgramAsync(specs[i]!));
+      if ((i & 1) === 1 && i + 1 < specs.length) {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+      }
+    }
+    return compiled as unknown as { readonly [K in keyof T]: BackendFragmentProgram };
   }
 
   function compilePoly3dProgram(spec: Poly3dProgramSpec): BackendPoly3dProgram {
@@ -890,18 +924,37 @@ export async function createWebGl2Backend(
     pinned: true,
   });
 
-  // Pooled 2D scratch texture for uploading VideoFrame passed as `{ externalVideo }`
+  // Pooled 2D scratch texture for uploading VideoFrame passed as `{ externalVideo }` with 1-slot intra-frame cache.
   let externalVideoScratch: WebGl2BackendTexture | null = null;
+  let lastExtVideoRef: VideoFrame | null = null;
+  let lastExtVideoTs: number | null = null;
   function uploadExternalVideoToScratch(vf: VideoFrame): WebGl2BackendTexture {
     const w = Math.max(1, vf.displayWidth || vf.codedWidth || 1);
     const h = Math.max(1, vf.displayHeight || vf.codedHeight || 1);
+    const ts = typeof vf.timestamp === "number" ? vf.timestamp : null;
+    if (
+      externalVideoScratch
+      && !externalVideoScratch.destroyed
+      && externalVideoScratch.width === w
+      && externalVideoScratch.height === h
+      && lastExtVideoRef === vf
+      && lastExtVideoTs === ts
+    ) {
+      externalVideoScratch.ledger.touch();
+      textureLedger.pinForFrame(externalVideoScratch.ledger);
+      return externalVideoScratch;
+    }
     if (!externalVideoScratch || externalVideoScratch.width !== w || externalVideoScratch.height !== h || externalVideoScratch.destroyed) {
       if (externalVideoScratch) externalVideoScratch.destroy();
+      lastExtVideoRef = null;
+      lastExtVideoTs = null;
       externalVideoScratch = makeTrackedTexture({
         width: w,
         height: h,
         format: OFFSCREEN_FORMAT,
         evict: () => {
+          lastExtVideoRef = null;
+          lastExtVideoTs = null;
           if (externalVideoScratch) {
             const old = externalVideoScratch;
             externalVideoScratch = null;
@@ -914,6 +967,8 @@ export async function createWebGl2Backend(
     }
     textureLedger.pinForFrame(externalVideoScratch.ledger);
     uploadImage(externalVideoScratch, vf, { opaque: isOpaqueVideoSource(vf) });
+    lastExtVideoRef = vf;
+    lastExtVideoTs = ts;
     return externalVideoScratch;
   }
 
@@ -1187,7 +1242,12 @@ export async function createWebGl2Backend(
       pendingClears.clear();
     },
   });
-  const { acquireSurface, releaseSurface, clearSurfacePool, beginFrame, endFrame } = surfacePool;
+  const { acquireSurface, releaseSurface, clearSurfacePool, beginFrame, endFrame: endSurfaceFrame } = surfacePool;
+  function endFrame(): void {
+    lastExtVideoRef = null;
+    lastExtVideoTs = null;
+    endSurfaceFrame();
+  }
 
   // Core native WebGL 2 draw helper (binds FBO, program, UBOs, textures + samplers, VAO, draws, unbinds)
   function drawCompiled(
@@ -1581,14 +1641,36 @@ export async function createWebGl2Backend(
     assertAlive("startPackedReadback");
   }
 
+  let fenceChannel: MessageChannel | null = null;
+  let fenceResolve: (() => void) | null = null;
+  function yieldFenceMacrotask(fast: boolean): Promise<void> {
+    if (fast && typeof MessageChannel === "function") {
+      if (!fenceChannel) {
+        fenceChannel = new MessageChannel();
+        fenceChannel.port1.onmessage = () => {
+          const cb = fenceResolve;
+          fenceResolve = null;
+          cb?.();
+        };
+      }
+      return new Promise<void>(resolve => {
+        fenceResolve = resolve;
+        fenceChannel!.port2.postMessage(0);
+      });
+    }
+    return new Promise<void>(resolve => setTimeout(resolve, fast ? 0 : 1));
+  }
+
   async function waitSyncObject(sync: WebGLSync, signal?: AbortSignal): Promise<void> {
+    let spins = 0;
     while (true) {
       signal?.throwIfAborted();
       assertAlive("readPackedSlot-wait");
       const status = gl.clientWaitSync(sync, 0, 0);
       if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) return;
       if (status === gl.WAIT_FAILED) return;
-      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      spins += 1;
+      await yieldFenceMacrotask(spins <= 8);
     }
   }
 
@@ -1775,11 +1857,16 @@ export async function createWebGl2Backend(
     return out;
   }
 
+  let inputPbo: WebGLBuffer | null = null;
+  let inputPboBytes = 0;
+  let inputPboLedger: TextureLedgerHandle | null = null;
+
   async function materializeSurfaceToCanvas(
     key: string,
     ownerNodeId: string,
     surface: CompositorSurface,
     encodeSrgb: boolean,
+    signal?: AbortSignal,
   ): Promise<OffscreenCanvas> {
     assertAlive("materializeSurfaceToCanvas-enter");
     stats.canvasInputCpuReadbacks += 1;
@@ -1795,6 +1882,37 @@ export async function createWebGl2Backend(
       canvasInputCanvases.set(key, entry);
     }
     entry.ownerNodeId = ownerNodeId;
+    const byteLength = width * height * 4;
+    if (!inputPbo || inputPboBytes < byteLength) {
+      if (inputPbo) {
+        inputPboLedger?.remove();
+        inputPboLedger = null;
+        try { gl.deleteBuffer(inputPbo); } catch {}
+      }
+      inputPbo = gl.createBuffer();
+      if (!inputPbo) throw new Error("Failed to create WebGL 2 canvas-input PIXEL_PACK_BUFFER.");
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, inputPbo);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, byteLength, gl.STREAM_READ);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      inputPboBytes = byteLength;
+      inputPboLedger = textureLedger.register({
+        bytes: byteLength,
+        pinned: true,
+        evict: () => {
+          if (inputPbo) {
+            try { gl.deleteBuffer(inputPbo); } catch {}
+            inputPbo = null;
+            inputPboBytes = 0;
+            inputPboLedger = null;
+          }
+        },
+      });
+    } else {
+      inputPboLedger?.setPinned(true);
+      inputPboLedger?.touch();
+    }
+    textureLedger.pinForFrame(inputPboLedger);
+    let sync: WebGLSync | null = null;
     try {
       runInternalPack(unwrapTex(unpacked.tex!), width, height, unwrapView(srcSurf.view!).tex, [0, 0, 0, 0], 1, encodeSrgb, 0, 0, 8);
       flushAllPendingClears();
@@ -1807,13 +1925,26 @@ export async function createWebGl2Backend(
       }
       const fb = getFramebuffer(unwrapTex(unpacked.tex!));
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, inputPbo);
       gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
       gl.pixelStorei(gl.PACK_ROW_LENGTH, 0);
-      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, entry.imageData.data);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      if (sync) {
+        await host.waitForFrame(waitSyncObject(sync, signal), signal);
+      }
+      assertAlive("materializeSurfaceToCanvas-readback");
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, inputPbo);
+      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, entry.imageData.data, 0, byteLength);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
       entry.ctx.putImageData(entry.imageData, 0, 0);
       return entry.canvas;
     } finally {
+      if (sync) { try { gl.deleteSync(sync); } catch {} }
+      inputPboLedger?.setPinned(false);
       releaseSurface(unpacked);
       if (owned) releaseSurface(owned);
     }
@@ -1891,7 +2022,24 @@ export async function createWebGl2Backend(
       try { gl.deleteVertexArray(vao); } catch {}
     }
     try { gl.deleteVertexArray(emptyVao); } catch {}
+    if (fenceChannel) {
+      try { fenceChannel.port1.close(); } catch {}
+      try { fenceChannel.port2.close(); } catch {}
+      fenceChannel = null;
+      fenceResolve = null;
+    }
+    if (inputPbo) {
+      inputPboLedger?.remove();
+      inputPboLedger = null;
+      try { gl.deleteBuffer(inputPbo); } catch {}
+      inputPbo = null;
+      inputPboBytes = 0;
+    }
+    lastExtVideoRef = null;
+    lastExtVideoTs = null;
     if (poly3dVbo) { try { gl.deleteBuffer(poly3dVbo); } catch {} poly3dVbo = null; }
+    uboGroup0Ledger.remove();
+    uboGroup1Ledger.remove();
     try { gl.deleteBuffer(uboGroup0); } catch {}
     try { gl.deleteBuffer(uboGroup1); } catch {}
     for (const p of trackedPrograms.splice(0)) {
@@ -1961,6 +2109,7 @@ export async function createWebGl2Backend(
 
     compileFragmentProgram,
     compileFragmentProgramAsync,
+    compileFragmentProgramsAsync,
     compilePoly3dProgram,
     compilePoly3dProgramAsync,
     runFragmentPass,

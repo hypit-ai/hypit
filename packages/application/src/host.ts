@@ -1501,6 +1501,13 @@ export class ApplicationHost {
     return this.runtime === undefined ? undefined : await this.runtime.hardwareProfile();
   }
 
+  async renderRuntimeConfig(input: { readonly isLoopback: boolean }): Promise<Record<string, unknown> | undefined> {
+    this.#assertOpen();
+    return this.runtime?.renderRuntimeConfig === undefined
+      ? undefined
+      : await this.runtime.renderRuntimeConfig(input);
+  }
+
   /**
    * Launch a detached host-managed background task pinned to a Project lease and tracked in `this.jobs`.
    * Resolves as soon as the project lease and job entry are acquired so short-lived callers (such as CLI)

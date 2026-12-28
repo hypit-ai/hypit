@@ -1,4 +1,4 @@
-import { wgslFullscreenVertex } from "./webgpu-shaders.js";
+import { wgslFullscreenVertex } from "./builtin-shaders.js";
 import { WGSL_SRGB_COLOR_HELPERS } from "./wgsl-common.js";
 
 /**

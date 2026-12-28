@@ -2,11 +2,12 @@ import {
   Mp4Muxer,
   parseAdtsStream,
   readOpfsFileBytes,
+  type PictureRuntimeConfig,
   type PictureWorkerExportResult,
 } from "@hypit/picture-program";
 import type { PictureClientDownloadPlan, PictureClientDownloadSegment } from "@hypit/picture-program/video";
 import { createPictureWorkerRpcClient } from "../picture-worker-rpc.js";
-import { withStudioGpuBackendParam } from "../shared/render-diagnostics.js";
+import { fetchPictureRuntimeConfig } from "../shared/render-diagnostics.js";
 
 export type LocalSaveWritableLike = {
   write(data: Uint8Array | { readonly type: "write"; readonly position: number; readonly data: Uint8Array }): Promise<void>;
@@ -65,6 +66,7 @@ function spawnLocalPictureWorker(
   state: unknown,
   baseUrl: string,
   selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[],
+  runtimeConfig: Partial<PictureRuntimeConfig>,
   signal?: AbortSignal,
 ): Promise<LocalWorkerSlot> {
   const rpc = createPictureWorkerRpcClient({
@@ -80,7 +82,13 @@ function spawnLocalPictureWorker(
 
   return (async (): Promise<LocalWorkerSlot> => {
     try {
-      await call("init", { state, baseUrl, mode: "headless" }, signal);
+      await call("init", {
+        state,
+        baseUrl,
+        mode: "headless",
+        ...(runtimeConfig.preferredBackend !== undefined ? { preferredBackend: runtimeConfig.preferredBackend } : {}),
+        ...(runtimeConfig.hostGpuDriverInfo !== undefined ? { hostGpuDriverInfo: runtimeConfig.hostGpuDriverInfo } : {}),
+      }, signal);
       if (selection.length > 0) {
         await call("prepare", { selection }, signal);
       }
@@ -147,21 +155,30 @@ export async function executeClientLocalDownload(input: {
       })();
 
   // Lazily spawn a single local Dedicated Web Worker only when GPU rendering is required.
-  let loadedStatePromise: Promise<{ readonly baseUrl: string; readonly workerUrl: string; readonly state: unknown }> | undefined;
+  let loadedStatePromise: Promise<{
+    readonly baseUrl: string;
+    readonly workerUrl: string;
+    readonly state: unknown;
+    readonly runtimeConfig: Partial<PictureRuntimeConfig>;
+  }> | undefined;
   const ensureStageLoaded = () => {
     if (plan.stagePath === undefined) {
       throw new Error("Client download plan requires GPU rendering but has no mounted RenderStage.");
     }
     loadedStatePromise ??= (async () => {
       const baseUrl = new URL(plan.stagePath!, window.location.origin).href;
-      const workerUrl = withStudioGpuBackendParam(new URL("__hypit_runtime/picture-worker.js", baseUrl).href);
+      const workerUrl = new URL("__hypit_runtime/picture-worker.js", baseUrl).href;
       const stateUrl = new URL("__hypit_runtime/state.json", baseUrl).href;
-      const res = await fetch(stateUrl, {
-        cache: "no-store",
-        ...(signal === undefined ? {} : { signal }),
-      });
+      const configUrl = new URL("__hypit_runtime/runtime-config.json", baseUrl).href;
+      const [res, runtimeConfig] = await Promise.all([
+        fetch(stateUrl, {
+          cache: "no-store",
+          ...(signal === undefined ? {} : { signal }),
+        }),
+        fetchPictureRuntimeConfig(configUrl, signal),
+      ]);
       if (!res.ok) throw new Error(`Failed to fetch staged programme state (${res.status}).`);
-      return { baseUrl, workerUrl, state: await res.json() };
+      return { baseUrl, workerUrl, state: await res.json(), runtimeConfig };
     })();
     return loadedStatePromise;
   };
@@ -173,12 +190,13 @@ export async function executeClientLocalDownload(input: {
 
   const ensureWorker = async (): Promise<LocalWorkerSlot> => {
     if (workerSlot !== undefined) return workerSlot;
-    const { baseUrl, workerUrl, state } = await ensureStageLoaded();
+    const { baseUrl, workerUrl, state, runtimeConfig } = await ensureStageLoaded();
     workerSlot = await spawnLocalPictureWorker(
       workerUrl,
       state,
       baseUrl,
       allWorkerSelections,
+      runtimeConfig,
       signal,
     );
     return workerSlot;

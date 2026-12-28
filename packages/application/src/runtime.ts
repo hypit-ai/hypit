@@ -32,6 +32,7 @@ export type ApplicationHardwareProfile = {
  */
 export interface ApplicationMediaRuntime {
   hardwareProfile(): Promise<ApplicationHardwareProfile>;
+  renderRuntimeConfig?(input: { readonly isLoopback: boolean }): Promise<Record<string, unknown>>;
   clearProjectCache(projectId: string): Promise<void>;
   close(): Promise<void>;
 }

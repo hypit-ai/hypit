@@ -1179,7 +1179,7 @@ export async function runSpacetimeDimension(ctx) {
         for (let x = 0; x < w; x += 1) {
           const i = (y * w + x) * 3;
           if (t30f0[i + 2] > f0MaxB) f0MaxB = t30f0[i + 2];
-          // Exclude the 2px 4:2:0 H.264 chroma-subsampling border around x=20..40, y=66..114 (VideoToolbox ringing at 34kbps)
+          // Exclude the 2px 4:2:0 H.264 chroma-subsampling border around x=20..40, y=66..114 (VideoToolbox ringing)
           const onBarEdge = x >= 18 && x <= 42 && y >= 64 && y <= 116 && !(x >= 24 && x <= 36 && y >= 70 && y <= 110);
           if (!onBarEdge && t30f0[i + 1] > f0InteriorMaxG) f0InteriorMaxG = t30f0[i + 1];
         }
@@ -1189,8 +1189,6 @@ export async function runSpacetimeDimension(ctx) {
       const cB60 = brightCentroidX(t60f30, w, 66, 114, 0, (_r, _g, b) => (b > 120 ? b : 0));
       const cG30 = brightCentroidX(t30f15, w, 66, 114, 0, (_r, g) => (g > 120 ? g : 0));
       const cG60 = brightCentroidX(t60f30, w, 66, 114, 0, (_r, g) => (g > 120 ? g : 0));
-      // 4:2:0 H.264 chroma-block quantization shifts pure-blue vs cyan overlap centroids by up to ~1.7px on OpenH264;
-      // 2.2px still strictly verifies -0.1s framerate invariance (vs >=5.5px frame-tap delta).
       assert(Math.abs(cB30 - cB60) <= 2.2 && cG60 - cG30 >= 5.5,
         `spacetime.taps-30v60: timeB=(${cB30.toFixed(1)},${cB60.toFixed(1)}) frameG=(${cG30.toFixed(1)},${cG60.toFixed(1)})`);
 

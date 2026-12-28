@@ -1,3 +1,8 @@
+import type {
+  CompositorBackendKind,
+  CompositorBackendPreference,
+  HostGpuDriverInfo,
+} from "../../backend-policy.js";
 import type { PictureSamplerSpec } from "../../gpu-compositor.js";
 import type { PictureRect } from "../../picture-space.js";
 import type { Mat4 } from "../../space-math.js";
@@ -23,14 +28,7 @@ import type {
  * - All business logic, WGSL shaders, and pass orchestration live ONCE in backend-agnostic upper modules.
  */
 
-export type CompositorBackendKind = "webgpu" | "webgl2";
-export type CompositorBackendPreference = "auto" | CompositorBackendKind;
-
-export type HostGpuDriverInfo = {
-  readonly vendor?: string | null;
-  readonly renderer?: string | null;
-  readonly driverVersion?: string | null;
-};
+export type { CompositorBackendKind, CompositorBackendPreference, HostGpuDriverInfo };
 
 export type BackendTextureFormat = LedgerTextureFormat;
 export type BlitBlendMode = "over" | "add" | "max" | "none";
@@ -69,6 +67,7 @@ export type BackendFragmentProgram = {
   readonly __brand?: "BackendFragmentProgram";
   readonly label: string;
   readonly format: BackendTextureFormat;
+  destroy?(): void;
 };
 
 /** Opaque compiled 3D polygon vertex+fragment shader program. */
@@ -270,6 +269,9 @@ export type CompositorBackend = {
   // 3. Compilation & drawing primitives
   compileFragmentProgram(spec: FragmentProgramSpec): BackendFragmentProgram;
   compileFragmentProgramAsync(spec: FragmentProgramSpec): Promise<BackendFragmentProgram>;
+  compileFragmentProgramsAsync<T extends readonly FragmentProgramSpec[]>(
+    specs: T,
+  ): Promise<{ readonly [K in keyof T]: BackendFragmentProgram }>;
   compilePoly3dProgram(spec: Poly3dProgramSpec): BackendPoly3dProgram;
   compilePoly3dProgramAsync(spec: Poly3dProgramSpec): Promise<BackendPoly3dProgram>;
   runFragmentPass(input: RunFragmentPassInput): void;

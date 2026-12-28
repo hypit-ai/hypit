@@ -1,15 +1,17 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProjectMediaRemuxExecutor, ProjectMediaRemuxRequest } from "@hypit/media/asset/service";
+import type { CompositorBackendPreference, PictureRuntimeConfig } from "@hypit/picture-program";
 import type { AudioMixdownStore } from "@hypit/picture-program/audio";
 import type { PictureRenderSegmentStore, PictureVideoHardwareProfile } from "@hypit/picture-program/video";
 import { LocalAudioMixdownStore } from "./audio-mixdown-store.js";
 import { localChromiumPictureBackend } from "./chromium/index.js";
 import { LocalDiskCacheQuotaManager } from "./disk-cache-quota.js";
-import type {
-  GpuRendererInfo,
-  HostMediaProfile,
-  RenderClientProfile,
+import {
+  buildPictureRuntimeConfig,
+  type GpuRendererInfo,
+  type HostMediaProfile,
+  type RenderClientProfile,
 } from "./hardware.js";
 import { HostCpuGate, RenderClientGpuGate } from "./hardware-gate.js";
 import type { generateLocalMediaProxy, LocalMediaToolchainOptions } from "./media/index.js";
@@ -48,6 +50,8 @@ export type LocalRenderRuntimeOptions = LocalMediaToolchainOptions & {
   readonly preferRemoteBrowser?: boolean;
   /** Disable local headless Chromium fallback (e.g. cloud containers without GPU/Chrome). */
   readonly disableLocalBrowser?: boolean;
+  /** Explicit compositor backend preference (`"auto"` | `"webgpu"` | `"webgl2"`), overriding `HYPIT_RENDER_BACKEND`. */
+  readonly preferredBackend?: CompositorBackendPreference;
   /** Optional shared same-origin RenderStage registry mountable onto ApplicationHost. */
   readonly stageRegistry?: RenderStageRegistry;
   /** Optional host CPU gate governing background proxy encoding and priority host FFmpeg work. */
@@ -245,6 +249,7 @@ export class LocalRenderRuntime {
     this.#warmWorker = new LocalWarmRenderWorker({
       backend: this.#backend,
       stageRegistry: this.stageRegistry,
+      ...(tools.preferredBackend === undefined ? {} : { preferredBackend: tools.preferredBackend }),
       ...(tools.chromePath === undefined ? {} : { chromePath: tools.chromePath }),
       ...(tools.ffmpegPath === undefined ? {} : { ffmpegPath: tools.ffmpegPath }),
       ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),
@@ -315,6 +320,7 @@ export class LocalRenderRuntime {
       stageRegistry: this.stageRegistry,
       backend: this.#backend,
       warmWorker: this.#warmWorker,
+      ...(tools.preferredBackend === undefined ? {} : { preferredBackend: tools.preferredBackend }),
       ...(this.segmentStore === undefined ? {} : { segmentStore: this.segmentStore }),
       onGpuObserved: recordObservedGpu,
     });
@@ -333,6 +339,7 @@ export class LocalRenderRuntime {
   warmWorkerStats(): {
     readonly launches: number;
     readonly reuses: number;
+    readonly backend?: "webgpu" | "webgl2";
   } {
     return this.#warmWorker.stats();
   }
@@ -348,6 +355,13 @@ export class LocalRenderRuntime {
   async hardwareProfile(): Promise<PictureVideoHardwareProfile> {
     const host = await this.media.hostProfile();
     return buildHardwareProfile(host, this.picture.clientProfile());
+  }
+
+  renderRuntimeConfig(input: { readonly isLoopback: boolean }): Promise<PictureRuntimeConfig> {
+    return buildPictureRuntimeConfig({
+      ...(this.tools.preferredBackend === undefined ? {} : { preferredBackend: this.tools.preferredBackend }),
+      isLoopback: input.isLoopback,
+    });
   }
 
   captureBackgroundFrame(

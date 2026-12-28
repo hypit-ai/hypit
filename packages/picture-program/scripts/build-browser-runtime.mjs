@@ -1,4 +1,5 @@
-import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,6 +33,9 @@ const externalizeWebGl2BackendPlugin = {
   },
 };
 
+const nagaWasmSrc = pkgRequire.resolve("naga-wasm/naga_bg.wasm");
+const nagaWasmHash = createHash("sha256").update(readFileSync(nagaWasmSrc)).digest("hex").slice(0, 12);
+
 const [mainResult, webgl2Result] = await Promise.all([
   esbuild.build({
     entryPoints: [mainEntryPoint],
@@ -57,6 +61,9 @@ const [mainResult, webgl2Result] = await Promise.all([
     metafile: true,
     write: false,
     logLevel: "error",
+    define: {
+      __HYPIT_NAGA_WASM_HASH__: JSON.stringify(nagaWasmHash),
+    },
   }),
 ]);
 
@@ -86,12 +93,10 @@ if (forbiddenInWebGl2.length > 0) {
   );
 }
 
-const nagaWasmSrc = pkgRequire.resolve("naga-wasm/naga_bg.wasm");
-
 mkdirSync(distDir, { recursive: true });
 writeFileSync(
   outFile,
-  `export const pictureWorkerRuntime = ${JSON.stringify(mainBundled)};\nexport const pictureWebGl2BackendRuntime = ${JSON.stringify(webgl2Bundled)};\n`,
+  `export const pictureWorkerRuntime = ${JSON.stringify(mainBundled)};\nexport const pictureWebGl2BackendRuntime = ${JSON.stringify(webgl2Bundled)};\nexport const nagaWasmHash = ${JSON.stringify(nagaWasmHash)};\n`,
   "utf8",
 );
 copyFileSync(nagaWasmSrc, outWasm);

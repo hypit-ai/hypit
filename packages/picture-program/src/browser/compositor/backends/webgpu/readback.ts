@@ -1,6 +1,6 @@
 import type { PictureRect } from "../../../../picture-space.js";
 import { mat4Identity, type Mat4 } from "../../../../space-math.js";
-import { wgslPackBufferComputeSource } from "../../../../webgpu-shaders.js";
+import { wgslPackBufferComputeSource } from "../../../../builtin-shaders.js";
 import {
   GPU_BUFFER_USAGE,
   GPU_MAP_MODE,
@@ -72,7 +72,7 @@ export type WebGpuReadbackController = {
 export function createWebGpuReadbackController(deps: {
   readonly device: GpuDevice;
   readonly canvas: OffscreenCanvas;
-  readonly ctx: GpuCanvasContext | null;
+  readonly getCtx: () => GpuCanvasContext | null;
   readonly presentationFormat: GpuTextureFormat;
   readonly requiresCpuReadbackPresentation: boolean;
   readonly host: CompositorHostDeps;
@@ -124,7 +124,7 @@ export function createWebGpuReadbackController(deps: {
   const {
     device,
     canvas,
-    ctx,
+    getCtx,
     presentationFormat,
     requiresCpuReadbackPresentation,
     host,
@@ -425,7 +425,7 @@ export function createWebGpuReadbackController(deps: {
     }
     if (canvas.width !== pixelW) canvas.width = pixelW;
     if (canvas.height !== pixelH) canvas.height = pixelH;
-    const screenTex = ctx!.getCurrentTexture();
+    const screenTex = getCtx()!.getCurrentTexture();
     const screenTarget: RenderTarget = {
       tex: null,
       view: wrapScreenView(screenTex.createView()),

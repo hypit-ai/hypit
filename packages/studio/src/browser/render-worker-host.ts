@@ -1,6 +1,7 @@
 import {
   clearOpfsScope,
   deleteOpfsFile,
+  hasBrowserWebGl2Support,
   isOpfsAvailable,
   listOpfsMetaEntries,
   readOpfsFileBytes,
@@ -21,10 +22,10 @@ import {
   type PictureWorkerRpcClient,
 } from "./picture-worker-rpc.js";
 import {
+  fetchPictureRuntimeConfig,
   probeBrowserGraphicsCapabilities,
   recordStudioRenderDiagnostic,
   registerBridgeDiagnosticsProvider,
-  withStudioGpuBackendParam,
 } from "./shared/render-diagnostics.js";
 
 export { terminatePictureWorkerGracefully };
@@ -70,7 +71,7 @@ function normalizeErrorPayload(error: unknown): {
   return { message: String(error) };
 }
 
-/** Probe this browser tab's real WebGPU, WebCodecs, CPU, and memory capabilities. */
+/** Probe this browser tab's real WebGPU / WebGL 2, WebCodecs, CPU, and memory capabilities. */
 export async function probeBrowserRenderClientProfile(
   clientId = `studio_${getTabSurfaceId()}`,
 ): Promise<RemoteRenderClientProfileWire> {
@@ -79,6 +80,9 @@ export async function probeBrowserRenderClientProfile(
     clientId,
     ...(caps.platform === undefined ? {} : { platform: caps.platform }),
     ...(caps.arch === undefined ? {} : { arch: caps.arch }),
+    ...(caps.gpuBackend === undefined ? {} : { gpuBackend: caps.gpuBackend }),
+    ...(caps.gpuBackendReason === undefined ? {} : { gpuBackendReason: caps.gpuBackendReason }),
+    hasWebGl2: caps.hasWebGl2,
     ...(caps.gpuVendor === undefined ? {} : { gpuVendor: caps.gpuVendor }),
     ...(caps.gpuArchitecture === undefined ? {} : { gpuArchitecture: caps.gpuArchitecture }),
     ...(caps.gpuRenderer === undefined ? {} : { gpuRenderer: caps.gpuRenderer }),
@@ -278,7 +282,7 @@ export function startStudioRenderWorkerHost(options: {
   if (typeof window === "undefined" || typeof Worker === "undefined" || typeof WebSocket === "undefined") {
     return noopHandle;
   }
-  if (!("gpu" in navigator)) {
+  if (!("gpu" in navigator) && !hasBrowserWebGl2Support()) {
     return noopHandle;
   }
 
@@ -462,9 +466,13 @@ export function startStudioRenderWorkerHost(options: {
     pendingOpens.set(workerId, openController);
     try {
       const baseUrl = resolveSameOriginStageUrl(stagePath);
-      const workerUrl = withStudioGpuBackendParam(new URL("__hypit_runtime/picture-worker.js", baseUrl).href);
+      const workerUrl = new URL("__hypit_runtime/picture-worker.js", baseUrl).href;
       const stateUrl = new URL("__hypit_runtime/state.json", baseUrl).href;
-      const stateRes = await fetch(stateUrl, { cache: "no-store", signal: openController.signal });
+      const configUrl = new URL("__hypit_runtime/runtime-config.json", baseUrl).href;
+      const [stateRes, runtimeConfig] = await Promise.all([
+        fetch(stateUrl, { cache: "no-store", signal: openController.signal }),
+        fetchPictureRuntimeConfig(configUrl, openController.signal),
+      ]);
       if (!stateRes.ok) {
         throw new Error(`Failed to load staged programme state (${stateRes.status}).`);
       }
@@ -484,7 +492,7 @@ export function startStudioRenderWorkerHost(options: {
             // zombie workers do not keep hammering a rebooting GPU process; Host owns re-opening.
             disposeWorker(
               workerId,
-              detail.reason || detail.message || "WebGPU device lost in render worker.",
+              detail.reason || detail.message || "Graphics device lost in render worker.",
               "GPU_DEVICE_LOST",
             );
           }
@@ -504,7 +512,13 @@ export function startStudioRenderWorkerHost(options: {
       workers.set(workerId, entry);
       syncKeepaliveLock();
 
-      await callManagedWorker(entry, "init", { state, baseUrl, mode: "headless" });
+      await callManagedWorker(entry, "init", {
+        state,
+        baseUrl,
+        mode: "headless",
+        ...(runtimeConfig.preferredBackend === undefined ? {} : { preferredBackend: runtimeConfig.preferredBackend }),
+        ...(runtimeConfig.hostGpuDriverInfo === undefined ? {} : { hostGpuDriverInfo: runtimeConfig.hostGpuDriverInfo }),
+      });
       if (effectiveBridgePaused() && !entry.disposed) {
         entry.rpc.post("setPaused", { paused: true });
       }
@@ -517,17 +531,19 @@ export function startStudioRenderWorkerHost(options: {
         entry.rpc.post("setPaused", { paused: true });
         void entry.rpc.call("hibernate", {}).catch(() => undefined);
       }
+      const rawBackend = rawGpuInfo !== null && typeof rawGpuInfo === "object"
+        ? (rawGpuInfo as { backend?: unknown }).backend
+        : undefined;
+      const rawBackendReason = rawGpuInfo !== null && typeof rawGpuInfo === "object"
+        ? (rawGpuInfo as { backendReason?: unknown }).backendReason
+        : undefined;
       const gpuInfo: RemoteWorkerGpuInfoWire | undefined =
         rawGpuInfo !== null
         && typeof rawGpuInfo === "object"
         && typeof (rawGpuInfo as { renderer?: unknown }).renderer === "string"
           ? {
-              ...(((rawGpuInfo as { backend?: unknown }).backend === "webgpu" || (rawGpuInfo as { backend?: unknown }).backend === "webgl2")
-                ? { backend: (rawGpuInfo as { backend: "webgpu" | "webgl2" }).backend }
-                : {}),
-              ...(typeof (rawGpuInfo as { backendReason?: unknown }).backendReason === "string"
-                ? { backendReason: (rawGpuInfo as { backendReason: string }).backendReason }
-                : {}),
+              ...(rawBackend === "webgpu" || rawBackend === "webgl2" ? { backend: rawBackend } : {}),
+              ...(typeof rawBackendReason === "string" && rawBackendReason.length > 0 ? { backendReason: rawBackendReason } : {}),
               vendor: String((rawGpuInfo as { vendor?: unknown }).vendor ?? ""),
               renderer: (rawGpuInfo as { renderer: string }).renderer,
               hardwareAccelerated: Boolean((rawGpuInfo as { hardwareAccelerated?: unknown }).hardwareAccelerated),

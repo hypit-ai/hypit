@@ -49,7 +49,6 @@ export type BrowserVisualExportDeps = {
     alpha: "opaque" | "straight",
     bitDepth: 8 | 16,
     background: string | undefined,
-    allowRecover: boolean,
     signal: AbortSignal,
     nextPrefetchFrame?: number,
   ) => Promise<BrowserPackRenderResult>;
@@ -865,7 +864,6 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
             input.alpha,
             input.bitDepth,
             input.background,
-            pendingSlot === null,
             signal,
             step.prefetchTarget,
           );
@@ -1014,7 +1012,6 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
               input.alpha,
               8,
               input.background,
-              true,
               signal,
               step.prefetchTarget,
             );

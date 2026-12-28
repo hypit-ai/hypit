@@ -7,7 +7,7 @@ import {
   wgslMipDownsampleSource,
   wgslRgbaPackSource,
   wgslVideoNormExternalSource,
-} from "../../../../webgpu-shaders.js";
+} from "../../../../builtin-shaders.js";
 import { createFatalGpuRenderError } from "../../../../wgsl-params.js";
 import {
   GPU_BUFFER_USAGE,
@@ -60,9 +60,8 @@ import {
   classifyGpuProfile,
   computeGpuCacheBudgetBytes,
   detectDeviceMemoryGiB,
-  detectForceOffscreenReadbackFlag,
   detectWorkerPlatform,
-} from "../../backend-policy.js";
+} from "../../../../backend-policy.js";
 import {
   createTextureLedgerController,
   estimateTextureBytes,
@@ -213,7 +212,6 @@ export async function createWebGpuBackend(
     ...(adapterInfo.description ? { description: adapterInfo.description } : {}),
     explicitFallback: Boolean(usedFallbackRequest || adapter.isFallbackAdapter),
     deviceMemoryGiB: detectDeviceMemoryGiB(),
-    forceOffscreen: detectForceOffscreenReadbackFlag(),
   });
   const { isFallbackAdapter, hardwareAccelerated, constrainedGpu, requiresCpuReadbackPresentation } = profile;
 
@@ -236,19 +234,10 @@ export async function createWebGpuBackend(
   const presentationFormat: GpuTextureFormat = typeof gpu.getPreferredCanvasFormat === "function"
     ? gpu.getPreferredCanvasFormat()
     : "bgra8unorm";
-  const ctx = requiresCpuReadbackPresentation ? null : getWebGpuContext(canvas);
-  if (!requiresCpuReadbackPresentation) {
-    if (!ctx) {
-      try { device.destroy(); } catch {}
-      throw new Error("Failed to acquire WebGPU canvas context.");
-    }
-    ctx.configure({
-      device,
-      format: presentationFormat,
-      alphaMode: "premultiplied",
-      usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.COPY_SRC,
-    });
-  }
+  // Defer binding `canvas.getContext("webgpu")` until startup pipelines compile so any WebGPU
+  // initialization failure leaves `canvas` unbound for clean WebGL 2 fallback in `auto` mode.
+  let ctx: GpuCanvasContext | null = null;
+  try {
 
   let disposed = false;
   let deviceLost = false;
@@ -1104,6 +1093,14 @@ export async function createWebGpuBackend(
     return prog;
   }
 
+  async function compileFragmentProgramsAsync<T extends readonly FragmentProgramSpec[]>(
+    specs: T,
+  ): Promise<{ readonly [K in keyof T]: BackendFragmentProgram }> {
+    return (await Promise.all(specs.map(spec => compileFragmentProgramAsync(spec)))) as unknown as {
+      readonly [K in keyof T]: BackendFragmentProgram;
+    };
+  }
+
   function buildPoly3dPipelineDesc(spec: Poly3dProgramSpec, module: GpuShaderModule): GpuRenderPipelineDescriptor {
     const blend = blitBlendStates[spec.blend];
     return {
@@ -1783,7 +1780,7 @@ export async function createWebGpuBackend(
   const readback = createWebGpuReadbackController({
     device,
     canvas,
-    ctx,
+    getCtx: () => ctx,
     presentationFormat,
     requiresCpuReadbackPresentation,
     host,
@@ -2179,6 +2176,7 @@ export async function createWebGpuBackend(
 
     compileFragmentProgram,
     compileFragmentProgramAsync,
+    compileFragmentProgramsAsync,
     compilePoly3dProgram,
     compilePoly3dProgramAsync,
     runFragmentPass,
@@ -2197,5 +2195,23 @@ export async function createWebGpuBackend(
     discardPackedSlot: readback.discardPackedSlot,
   };
 
+  if (!requiresCpuReadbackPresentation) {
+    ctx = getWebGpuContext(canvas);
+    if (!ctx) {
+      throw new Error("Failed to acquire WebGPU canvas context.");
+    }
+    ctx.configure({
+      device,
+      format: presentationFormat,
+      alphaMode: "premultiplied",
+      usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.COPY_SRC,
+    });
+  }
+
   return backend;
+  } catch (err) {
+    try { ctx?.unconfigure(); } catch {}
+    try { device.destroy(); } catch {}
+    throw err;
+  }
 }

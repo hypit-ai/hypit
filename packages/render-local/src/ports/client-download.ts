@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PictureProgramState } from "@hypit/picture-program";
+import type { CompositorBackendPreference, PictureProgramState } from "@hypit/picture-program";
 import {
   supportsWebCodecsEncodedH264,
   type PictureClientDownloadPlan,
@@ -31,6 +31,7 @@ export async function prepareClientDownloadSession(
     readonly muxer: ContainerMuxer;
     readonly gpuGate: RenderClientGpuGate;
     readonly stageRegistry: RenderStageRegistry;
+    readonly preferredBackend?: CompositorBackendPreference;
     readonly backend?: PictureWorkerBackend;
     readonly segmentStore?: PictureRenderSegmentStore;
     readonly allowHevcDirectForClient: () => boolean;
@@ -38,7 +39,7 @@ export async function prepareClientDownloadSession(
   plan: PictureVideoDeliveryPlan,
   dlOptions: { readonly clientId?: string; readonly signal?: AbortSignal } = {},
 ): Promise<PictureClientDownloadSession> {
-  const { media, audio, muxer, gpuGate, stageRegistry, backend, segmentStore, allowHevcDirectForClient } = deps;
+  const { media, audio, muxer, gpuGate, stageRegistry, preferredBackend, backend, segmentStore, allowHevcDirectForClient } = deps;
   const signal = dlOptions.signal;
   signal?.throwIfAborted();
   await media.checkReady();
@@ -221,6 +222,7 @@ export async function prepareClientDownloadSession(
           return stagedState;
         },
         referencedArtifacts,
+        ...(preferredBackend === undefined ? {} : { preferredBackend }),
         onAccess: notifyActivity,
       });
       stagePrefix = stageRegistry.mountedOrigin() !== undefined

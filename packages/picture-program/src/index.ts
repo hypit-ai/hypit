@@ -21,22 +21,7 @@ export * from "./optimize-graph.js";
 export * from "./contact-sheet.js";
 export * from "./mp4-muxer.js";
 export * from "./browser/opfs-cache.js";
+export * from "./browser/webgl2-probe.js";
 export * from "./worker-protocol.js";
-export { pictureWebGl2BackendRuntime, pictureWorkerRuntime } from "./picture-runtime.js";
-export {
-  MIN_FIXED_INTEL_WIN_DRIVER,
-  classifyGpuProfile,
-  compareDriverVersions,
-  computeGpuCacheBudgetBytes,
-  decideCompositorBackend,
-  isIntelGpuText,
-  isSoftwareGpuText,
-  parseDriverVersionTuple,
-  preselectBackendBeforeWebGpu,
-  type BackendPolicyDecision,
-  type BackendPolicyInput,
-  type BackendPolicyPlatform,
-  type BackendPolicyWebGpuProbe,
-  type ClassifiedGpuProfile,
-  type GpuProfileInput,
-} from "./browser/compositor/backend-policy.js";
+export * from "./backend-policy.js";
+export { pictureWorkerRuntime } from "./picture-runtime.js";

@@ -1,15 +1,14 @@
-import { getNavigatorGpu } from "../webgpu-types.js";
-import type {
-  CompositorBackend,
-  CompositorBackendPreference,
-  HostGpuDriverInfo,
-} from "./backend-contract.js";
 import {
   decideCompositorBackend,
   detectWorkerPlatform,
   preselectBackendBeforeWebGpu,
   type BackendPolicyWebGpuProbe,
-} from "./backend-policy.js";
+  type CompositorBackendPreference,
+  type HostGpuDriverInfo,
+} from "../../backend-policy.js";
+import { probeBrowserWebGl2Identity } from "../webgl2-probe.js";
+import { getNavigatorGpu } from "../webgpu-types.js";
+import type { CompositorBackend } from "./backend-contract.js";
 import { createWebGpuBackend } from "./backends/webgpu/index.js";
 import type { CompositorHostDeps } from "./types.js";
 
@@ -21,6 +20,8 @@ import type { CompositorHostDeps } from "./types.js";
  *   `navigator.gpu` is NEVER touched (zero Dawn / D3D12 initialization).
  * - When `webgpu` is selected, `./picture-webgl2-backend.js` and `naga_bg.wasm` are NEVER fetched
  *   or parsed (zero bundle / runtime overhead on the native WebGPU path).
+ * - WebGPU defers `canvas.getContext("webgpu")` until after startup pipeline compilation so any
+ *   initialization failure in `auto` mode leaves `canvas` unbound for clean WebGL 2 fallback.
  */
 
 export type CreateCompositorBackendOptions = {
@@ -48,32 +49,6 @@ function loadWebGl2BackendModule(): Promise<WebGl2BackendModule> {
   return webgl2ModulePromise;
 }
 
-function resolveNagaWasmUrl(): URL {
-  return new URL("./naga_bg.wasm", import.meta.url);
-}
-
-/**
- * Lightweight 1x1 OffscreenCanvas WebGL 2 vendor/renderer probe used on Windows in `auto` mode
- * so Intel iGPUs route straight to WebGL 2 without ever initializing WebGPU / Dawn D3D12.
- */
-function probeWebGl2Identity(): { readonly vendor: string | null; readonly renderer: string | null } {
-  if (typeof OffscreenCanvas !== "function") return { vendor: null, renderer: null };
-  try {
-    const probeCanvas = new OffscreenCanvas(1, 1);
-    const gl = probeCanvas.getContext("webgl2", { failIfMajorPerformanceCaveat: false });
-    if (!gl) return { vendor: null, renderer: null };
-    const debugExt = gl.getExtension("WEBGL_debug_renderer_info");
-    const vendor = debugExt ? String(gl.getParameter(debugExt.UNMASKED_VENDOR_WEBGL) || "") : null;
-    const renderer = debugExt ? String(gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL) || "") : null;
-    try { gl.getExtension("WEBGL_lose_context")?.loseContext(); } catch {}
-    probeCanvas.width = 0;
-    probeCanvas.height = 0;
-    return { vendor: vendor || null, renderer: renderer || null };
-  } catch {
-    return { vendor: null, renderer: null };
-  }
-}
-
 async function instantiateWebGl2(
   canvas: OffscreenCanvas,
   onDeviceLost: ((reason: string) => void) | null,
@@ -82,7 +57,6 @@ async function instantiateWebGl2(
 ): Promise<CompositorBackend> {
   const mod = await loadWebGl2BackendModule();
   return mod.createWebGl2Backend(canvas, onDeviceLost, host, {
-    wasmUrl: resolveNagaWasmUrl(),
     backendReason: reason,
   });
 }
@@ -107,10 +81,24 @@ export async function createCompositorBackend(
     return createWebGpuBackend(canvas, onDeviceLost, host, { backendReason: "explicit-webgpu" });
   }
 
-  // Auto mode: on Windows without host driver info, probe WebGL 2 renderer BEFORE touching navigator.gpu
-  const webglIdentity = platform === "win32" && !hostGpuDriverInfo
-    ? probeWebGl2Identity()
-    : { vendor: null, renderer: null };
+  // Auto mode: on Windows, probe WebGL 2 renderer BEFORE touching navigator.gpu so single-GPU
+  // Intel iGPUs and Intel-bound dual-GPU laptops route straight to WebGL 2 without loading igd12*.dll.
+  let webglIdentity: { readonly vendor: string | null; readonly renderer: string | null } = {
+    vendor: null,
+    renderer: null,
+  };
+  let webglProbed = false;
+  const ensureWebGl2Identity = (): { readonly vendor: string | null; readonly renderer: string | null } => {
+    if (!webglProbed) {
+      webglProbed = true;
+      const probed = probeBrowserWebGl2Identity();
+      webglIdentity = { vendor: probed.vendor, renderer: probed.renderer };
+    }
+    return webglIdentity;
+  };
+  if (platform === "win32") {
+    ensureWebGl2Identity();
+  }
 
   const hasNavigatorGpuProp = typeof navigator !== "undefined" && "gpu" in navigator;
   const early = preselectBackendBeforeWebGpu({
@@ -128,16 +116,16 @@ export async function createCompositorBackend(
     return createWebGpuBackend(canvas, onDeviceLost, host, { backendReason: early.reason });
   }
 
-  // Only now read navigator.gpu (guaranteed zero WebGPU access on any preselected WebGL 2 route)
+  // Only now touch navigator.gpu (guaranteed zero WebGPU access on any preselected WebGL 2 route)
   const gpu = getNavigatorGpu();
   if (!gpu) {
     return instantiateWebGl2(canvas, onDeviceLost, host, "no-navigator-gpu");
   }
 
-  let adapter = await gpu.requestAdapter({ powerPreference: "high-performance" });
+  let adapter = await gpu.requestAdapter({ powerPreference: "high-performance" }).catch(() => null);
   let usedFallbackRequest = false;
   if (!adapter) {
-    adapter = await gpu.requestAdapter({ forceFallbackAdapter: true });
+    adapter = await gpu.requestAdapter({ forceFallbackAdapter: true }).catch(() => null);
     usedFallbackRequest = true;
   }
 
@@ -151,20 +139,16 @@ export async function createCompositorBackend(
       }
     : null;
 
-  let finalWebglVendor = webglIdentity.vendor;
-  let finalWebglRenderer = webglIdentity.renderer;
-  if (webGpuProbe?.isFallbackAdapter && finalWebglRenderer === null && platform !== "linux") {
-    const probed = probeWebGl2Identity();
-    finalWebglVendor = probed.vendor;
-    finalWebglRenderer = probed.renderer;
+  if (webGpuProbe?.isFallbackAdapter && !webglProbed && platform !== "linux") {
+    ensureWebGl2Identity();
   }
 
   const decision = decideCompositorBackend({
     preferredBackend,
     platform,
     hostGpuDriverInfo,
-    webglVendor: finalWebglVendor,
-    webglRenderer: finalWebglRenderer,
+    webglVendor: webglIdentity.vendor,
+    webglRenderer: webglIdentity.renderer,
     hasNavigatorGpu: true,
     webGpuProbe,
   });
@@ -173,9 +157,13 @@ export async function createCompositorBackend(
     return instantiateWebGl2(canvas, onDeviceLost, host, decision.reason);
   }
 
-  return createWebGpuBackend(canvas, onDeviceLost, host, {
-    ...(adapter ? { adapter } : {}),
-    usedFallbackRequest,
-    backendReason: decision.reason,
-  });
+  try {
+    return await createWebGpuBackend(canvas, onDeviceLost, host, {
+      ...(adapter ? { adapter } : {}),
+      usedFallbackRequest,
+      backendReason: decision.reason,
+    });
+  } catch {
+    return instantiateWebGl2(canvas, onDeviceLost, host, "webgpu-init-failed-fallback");
+  }
 }

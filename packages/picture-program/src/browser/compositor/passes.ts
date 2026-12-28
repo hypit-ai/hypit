@@ -25,7 +25,7 @@ import {
   wgslVideoNorm2dSource,
   wgslVideoNormExternalSource,
   wgslVideoNormYuvSource,
-} from "../../webgpu-shaders.js";
+} from "../../builtin-shaders.js";
 import { wgslCommonPreludeForSource } from "../../wgsl-common.js";
 import {
   wgslShaderUsesSpatialVelocity,
@@ -492,7 +492,8 @@ export function createShaderAndGradePasses(gpu: CompositorBackend, host: Composi
       return `${name}:${u}:${v}:${f}`;
     }).join(",");
     const fmt: OffscreenSurfaceFormat = format === FLOAT16_FORMAT ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-    const key = src + "\0" + sortedNames.join(",") + "\0" + samplerSig + "\0" + (layout ? "1" : "0") + "\0" + fmt;
+    const cacheFmt = gpu.getGpuInfo().backend === "webgl2" ? "any" : fmt;
+    const key = src + "\0" + sortedNames.join(",") + "\0" + samplerSig + "\0" + (layout ? "1" : "0") + "\0" + cacheFmt;
     const texDecls = sortedNames.map((name, idx) => "@group(0) @binding(" + (2 + idx) + ") var " + name + ": texture_2d<f32>;").join("\n");
     const samplerDecls = sortedSamplerNames.map((name, sIdx) => {
       const s = samplerSpecs[sIdx]!;
@@ -571,6 +572,14 @@ export function createShaderAndGradePasses(gpu: CompositorBackend, host: Composi
         scratchBuf: prep.layout ? new ArrayBuffer(prep.layout.byteLength) : null,
         validatedDraw: false,
       };
+      if (customPipelineCache.size >= 128) {
+        const oldestKey = customPipelineCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          const oldest = customPipelineCache.get(oldestKey);
+          customPipelineCache.delete(oldestKey);
+          oldest?.program.destroy?.();
+        }
+      }
       customPipelineCache.set(prep.key, entry);
       return entry;
     })().catch((err: unknown) => {
@@ -1431,7 +1440,9 @@ export function createShaderAndGradePasses(gpu: CompositorBackend, host: Composi
       for (const entry of lutTexCache.values()) entry.destroy(true);
       lutTexCache.clear();
       resolveCorrection.dispose();
+      for (const prog of builtinProgCache.values()) prog.destroy?.();
       builtinProgCache.clear();
+      for (const entry of customPipelineCache.values()) entry.program.destroy?.();
       customPipelineCache.clear();
       customPipelinePromises.clear();
       customPipelineErrors.clear();

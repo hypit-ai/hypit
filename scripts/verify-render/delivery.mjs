@@ -160,6 +160,7 @@ export async function runDeliveryDimension(ctx) {
   const { pkgs, host, delivery, renderRuntime, encoders, mediaDir, workDir, cacheRoot, assets } = ctx;
   const {
     chromiumGpuLaunchArgs,
+    probeHostGpuDriverInfo,
     computeContactSheetGeometry,
     createRenderStageRegistry,
     DEFAULT_PICTURE_OUTPUT_BACKGROUND,
@@ -169,7 +170,6 @@ export async function runDeliveryDimension(ctx) {
     openNodeHypitApplication,
     openNodeHypitApplicationServer,
     prepareNleCompilation,
-    probeWindowsHostGpuDriverInfo,
     projectRenderCacheScope,
     REMOTE_RAW_RGBA_DISALLOWED_CODE,
     RemoteBrowserBridge,
@@ -587,8 +587,8 @@ export async function runDeliveryDimension(ctx) {
         `delivery.remote: expected offline NO_RENDER_CLIENT_CONNECTED`);
 
       await mkdir(extProfileDir, { recursive: true });
-      const gpuLaunchArgs = chromiumGpuLaunchArgs(await probeWindowsHostGpuDriverInfo());
-      extBrowser = spawnHeadlessStudio(chromeExe, extProfileDir, `${addr.origin}/projects`, gpuLaunchArgs);
+      const studioGpuArgs = chromiumGpuLaunchArgs(await probeHostGpuDriverInfo());
+      extBrowser = spawnHeadlessStudio(chromeExe, extProfileDir, `${addr.origin}/projects`, studioGpuArgs);
       await waitForBridgeConnected(remoteRuntime.remoteBridge, true, 45_000, "delivery.remote");
       const prof = remoteRuntime.renderClientProfile();
       assert(prof?.locality === "remote" && prof.clientId.startsWith("studio_") && prof.opfsAvailable === true,
@@ -671,8 +671,8 @@ export async function runDeliveryDimension(ctx) {
     try {
       const lbAddr = await lbServer.listen();
       await mkdir(lbProfileDir, { recursive: true });
-      const lbGpuLaunchArgs = chromiumGpuLaunchArgs(await probeWindowsHostGpuDriverInfo());
-      lbBrowser = spawnHeadlessStudio(chromeExe, lbProfileDir, `${lbAddr.origin}/projects`, lbGpuLaunchArgs);
+      const lbGpuArgs = chromiumGpuLaunchArgs(await probeHostGpuDriverInfo());
+      lbBrowser = spawnHeadlessStudio(chromeExe, lbProfileDir, `${lbAddr.origin}/projects`, lbGpuArgs);
       await waitForBridgeConnected(lbRuntime.remoteBridge, true, 45_000, "delivery.loopback");
       const lbProf = lbRuntime.renderClientProfile();
       assert(lbProf?.locality === "loopback" && lbProf.opfsAvailable === true, `delivery.loopback: expected loopback+OPFS, got ${JSON.stringify(lbProf)}`);
@@ -700,8 +700,104 @@ export async function runDeliveryDimension(ctx) {
       await lbRuntime.close();
     }
 
+    // 3d. trustedProxy HTTPS CSP, loopback/remote runtime-config isolation, auth-gated capability routes & client-download parity
+    const proxyCacheDir = join(workDir, "cache-del-proxy");
+    const proxyDataDir = join(workDir, "data-del-proxy");
+    const proxyRuntime = openLocalRenderRuntime({ cacheRoot: proxyCacheDir, preferredBackend: "webgl2" });
+    const proxyApp = openNodeHypitApplication({ dataRoot: proxyDataDir, cacheRoot: proxyCacheDir, renderRuntime: proxyRuntime });
+    const proxyServer = openNodeHypitApplicationServer({
+      application: proxyApp,
+      renderRuntime: proxyRuntime,
+      port: 0,
+      trustedProxy: true,
+    });
+    const proxyDelivery = openNleDeliveryService({ host, executor: proxyRuntime.video });
+    let dlSession;
+    try {
+      const proxyAddr = await proxyServer.listen();
+      const proxyProjReg = await proxyApp.registerProject(host.boundary.root);
+      const proxySession = await proxyApp.attachSemanticProductSession({
+        projectId: proxyProjReg.id,
+        product: "hypit.nle-studio",
+        document: docRemote,
+      });
+      const sessionBase = `${proxyAddr.origin}/sessions/${encodeURIComponent(proxySession.handle)}`;
+      const proxyHeaders = { "x-forwarded-for": "203.0.113.42", "x-forwarded-proto": "https" };
+      const authHeaders = { ...proxyHeaders, authorization: `Bearer ${proxyAddr.token}` };
+
+      // Authenticated `/api/application/render-config` under trustedProxy must honor preferredBackend & omit hostGpuDriverInfo
+      const rcUnauth = await fetch(`${proxyAddr.origin}/api/application/render-config`, { headers: proxyHeaders });
+      assert(rcUnauth.status === 401, `delivery.proxy-render-config-unauth: expected 401, got ${rcUnauth.status}`);
+      const rcRes = await fetch(`${proxyAddr.origin}/api/application/render-config`, { headers: authHeaders });
+      assert(rcRes.status === 200, `delivery.proxy-render-config: expected 200, got ${rcRes.status}`);
+      const rcJson = await rcRes.json();
+      assert(
+        rcJson.preferredBackend === "webgl2" && rcJson.hostGpuDriverInfo === undefined,
+        `delivery.proxy-render-config: expected webgl2 without hostGpuDriverInfo, got ${JSON.stringify(rcJson)}`,
+      );
+
+      // Capability-scoped `/sessions/:handle/api/programme-runtime/*` routes must work without Bearer token even when requireAuth/trustedProxy is active
+      const [progCfgRes, workerRes, gl2Res, wasmUnverRes] = await Promise.all([
+        fetch(`${sessionBase}/api/programme-runtime/runtime-config.json`, { headers: proxyHeaders }),
+        fetch(`${sessionBase}/api/programme-runtime/picture-worker.js`, { headers: proxyHeaders }),
+        fetch(`${sessionBase}/api/programme-runtime/picture-webgl2-backend.js`, { headers: proxyHeaders }),
+        fetch(`${sessionBase}/api/programme-runtime/naga_bg.wasm`, { headers: proxyHeaders }),
+      ]);
+      assert(progCfgRes.status === 200, `delivery.proxy-prog-config: expected 200, got ${progCfgRes.status}`);
+      const progCfgJson = await progCfgRes.json();
+      assert(
+        progCfgJson.preferredBackend === "webgl2" && progCfgJson.hostGpuDriverInfo === undefined,
+        `delivery.proxy-prog-config: unexpected payload ${JSON.stringify(progCfgJson)}`,
+      );
+
+      assert(workerRes.status === 200, `delivery.proxy-worker: expected 200, got ${workerRes.status}`);
+      const proxyCsp = workerRes.headers.get("content-security-policy") ?? "";
+      const proxyHttpsSession = `https://${new URL(proxyAddr.origin).host}/sessions/${encodeURIComponent(proxySession.handle)}`;
+      assert(
+        proxyCsp.includes("'wasm-unsafe-eval'")
+        && proxyCsp.includes(`${proxyHttpsSession}/api/programme-assets/`)
+        && proxyCsp.includes(`${proxyHttpsSession}/api/programme-runtime/`),
+        `delivery.proxy-worker-csp: expected https:// CSP under trustedProxy, got "${proxyCsp}"`,
+      );
+
+      assert(gl2Res.status === 200, `delivery.proxy-webgl2-chunk: expected 200, got ${gl2Res.status}`);
+      const gl2Body = await gl2Res.text();
+      const wasmHashMatch = /naga_bg\.wasm\?v=([0-9a-f]{12})/u.exec(gl2Body);
+      assert(wasmHashMatch !== null, `delivery.proxy-webgl2-chunk: missing versioned naga_bg.wasm?v=<hash>`);
+      assert(
+        wasmUnverRes.status === 200 && (wasmUnverRes.headers.get("cache-control") ?? "").includes("no-store"),
+        `delivery.proxy-wasm-unversioned: expected 200 no-store, got ${wasmUnverRes.status} (${wasmUnverRes.headers.get("cache-control")})`,
+      );
+      const wasmVerRes = await fetch(`${sessionBase}/api/programme-runtime/naga_bg.wasm?v=${wasmHashMatch[1]}`, { headers: proxyHeaders });
+      assert(
+        wasmVerRes.status === 200 && (wasmVerRes.headers.get("cache-control") ?? "").includes("immutable"),
+        `delivery.proxy-wasm-versioned: expected 200 immutable, got ${wasmVerRes.status} (${wasmVerRes.headers.get("cache-control")})`,
+      );
+
+      // Client-download session must stage runtime-config.json with matching preferredBackend and trustedProxy isolation
+      dlSession = await proxyDelivery.prepareClientDownload({
+        document: docRemote,
+        profile: { picture: { width: 320, height: 180, frameRate: { numerator: 30, denominator: 1 }, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND, quality: "standard" } },
+      });
+      const hasGpuSeg = dlSession.plan.segments.some(s => s.kind === "gpu-render");
+      assert(hasGpuSeg && typeof dlSession.plan.stagePath === "string", `delivery.proxy-client-download: expected staged gpu-render plan`);
+      const dlCfgRes = await fetch(new URL("__hypit_runtime/runtime-config.json", new URL(dlSession.plan.stagePath, proxyAddr.origin)), { headers: proxyHeaders });
+      assert(dlCfgRes.status === 200, `delivery.proxy-client-download-config: expected 200, got ${dlCfgRes.status}`);
+      const dlCfgJson = await dlCfgRes.json();
+      assert(
+        dlCfgJson.preferredBackend === "webgl2" && dlCfgJson.hostGpuDriverInfo === undefined,
+        `delivery.proxy-client-download-config: unexpected ${JSON.stringify(dlCfgJson)}`,
+      );
+    } finally {
+      await dlSession?.close?.().catch(() => undefined);
+      proxyDelivery.close();
+      await proxyServer.close();
+      await proxyApp.close();
+      await proxyRuntime.close();
+    }
+
     const wallMs = Math.round(performance.now() - t0);
-    console.log(`  PASS delivery.upload-stage-and-remote-studio-worker | upload404 + remote180f(${mp4Fps}fps,opfs)+png+sheet+rawGuard + loopbackOpfs | ${(wallMs / 1000).toFixed(2)}s`);
+    console.log(`  PASS delivery.upload-stage-and-remote-studio-worker | upload404 + remote180f(${mp4Fps}fps,opfs)+png+sheet+rawGuard + loopbackOpfs + trustedProxyCsp+clientDl | ${(wallMs / 1000).toFixed(2)}s`);
     ctx.recordResult("delivery.upload-stage-and-remote-studio-worker", wallMs, { frames: 360, fps: mp4Fps, capture: "remote+loopback" });
   }
 
@@ -744,12 +840,12 @@ export async function runDeliveryDimension(ctx) {
     try {
       const hibAddr = await hibServer.listen();
       await mkdir(hibProfileDir, { recursive: true });
-      const hibGpuLaunchArgs = chromiumGpuLaunchArgs(await probeWindowsHostGpuDriverInfo());
+      const hibGpuArgs = chromiumGpuLaunchArgs(await probeHostGpuDriverInfo());
       hibBrowser = spawnHeadlessStudio(
         chromeExe,
         hibProfileDir,
         `${hibAddr.origin}/projects/${encodeURIComponent(hibReg.id)}/timeline`,
-        hibGpuLaunchArgs,
+        hibGpuArgs,
       );
       await waitForBridgeConnected(hibRuntime.remoteBridge, true, 45_000, "delivery.hibernation");
       assert(hibRuntime.renderClientProfile()?.locality === "loopback", `delivery.hibernation: expected loopback client`);

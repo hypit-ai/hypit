@@ -19,7 +19,7 @@ import {
   type PictureCstPlan,
   type VideoColorRemap,
 } from "./backend-contract.js";
-import { needsUndoBt709Apple } from "./backend-policy.js";
+import { needsUndoBt709Apple } from "../../backend-policy.js";
 import { computeMipLevelCount } from "./gpu-ledger.js";
 import type { OpticalFlowEngine } from "./optical-flow.js";
 import type { ShaderAndGradePasses } from "./passes.js";
@@ -832,8 +832,8 @@ export function createMediaSurfaces(
       }
       gpu.textureLedger.pinForFrame(entry.ledger);
       gpu.uploadImage(entry, spec.source!, { opaque: spec.opaque || spec.isStackedAlpha, premultiplied: spec.premultiplied });
-      // Fast path 2: direct uploaded texture when no normalization, linear conversion, or stacked-alpha unpack is required.
-      if (spec.norm === null && !spec.outputLinear && !spec.isStackedAlpha) {
+      // Fast path 2: direct uploaded texture when no normalization, linear conversion, stacked-alpha unpack, or mipmap generation is required.
+      if (spec.norm === null && !spec.outputLinear && !spec.isStackedAlpha && !mipmapped) {
         return { tex: entry, view: entry.view, width: spec.w, height: spec.h, region: node.reference, pooled: false, contentToken: "" };
       }
       uploadView = entry.view;

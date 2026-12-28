@@ -1,5 +1,6 @@
 import type { PictureProgramState, PictureProgramUpdate, PictureProgramVideoSourceOverride } from "./program.js";
 import type { PictureFrameRate, PictureFrameSpan, PictureOutputColorimetry } from "./types.js";
+import type { CompositorBackendKind, CompositorBackendPreference, HostGpuDriverInfo } from "./backend-policy.js";
 import type { PictureNodeOverride } from "./gpu-compositor.js";
 import type { StillFrameMetadataLike } from "./contact-sheet.js";
 import type { PictureRenderSegmentArtifact } from "./video/index.js";
@@ -8,15 +9,6 @@ import type { PictureRenderSegmentArtifact } from "./video/index.js";
  * Unified Stage 2 -> Stage 3 Dedicated Web Worker RPC contract shared identically by
  * Studio live preview, local headless Chromium workers, and future remote Web Workers.
  */
-
-export type PictureWorkerGpuBackendKind = "webgpu" | "webgl2";
-export type PictureWorkerGpuBackendPreference = "auto" | PictureWorkerGpuBackendKind;
-
-export type PictureWorkerHostGpuDriverInfo = {
-  readonly vendor?: string | null;
-  readonly renderer?: string | null;
-  readonly driverVersion?: string | null;
-};
 
 export type PictureWorkerPresentOptions = {
   readonly density?: number;
@@ -131,7 +123,7 @@ export type PictureWorkerExportResult = {
   readonly encoderFallback?: string;
   /** Set when `encoded-h264` wrote a faststart MP4 directly into browser OPFS. */
   readonly opfsKey?: string;
-  /** Set when `encoded-h264` was invoked with `returnInlineMp4: true` (local client-side muxing). */
+  /** Set when `encoded-h264` was invoked with `destination: { kind: "inline" }` (local client-side muxing). */
   readonly inlineMp4?: ArrayBuffer;
 };
 
@@ -155,6 +147,8 @@ export type PictureWorkerDeviceStateEvent = {
   readonly reason?: string;
   readonly failureKind?: PictureWorkerDeviceFailureKind;
   readonly message?: string;
+  readonly gpuBackend?: CompositorBackendKind;
+  readonly gpuBackendReason?: string;
   readonly hardwareGpu?: boolean;
   readonly gpuVendor?: string;
   readonly gpuArchitecture?: string;
@@ -182,7 +176,7 @@ export type PictureWorkerDiagnosticsSnapshot = {
   readonly deviceState: "idle" | "ready" | "recovering" | "failed";
   readonly epoch: number;
   readonly gpu: {
-    readonly backend: PictureWorkerGpuBackendKind;
+    readonly backend: CompositorBackendKind;
     readonly backendReason?: string;
     readonly vendor: string;
     readonly architecture: string;
@@ -219,8 +213,8 @@ export type PictureWorkerRpcRequest =
       readonly baseUrl: string;
       readonly mode?: "interactive" | "headless";
       readonly canvas?: unknown;
-      readonly preferredBackend?: PictureWorkerGpuBackendPreference;
-      readonly hostGpuDriverInfo?: PictureWorkerHostGpuDriverInfo;
+      readonly preferredBackend?: CompositorBackendPreference;
+      readonly hostGpuDriverInfo?: HostGpuDriverInfo | null;
     }
   | { readonly id: number; readonly kind: "prepare"; readonly selection?: readonly PictureFrameSpan[] }
   | { readonly id: number; readonly kind: "update"; readonly update: PictureProgramUpdate; readonly baseUrl?: string }
@@ -257,6 +251,9 @@ export type RemoteRenderClientProfileWire = {
   readonly clientId: string;
   readonly platform?: string;
   readonly arch?: string;
+  readonly gpuBackend?: CompositorBackendKind;
+  readonly gpuBackendReason?: string;
+  readonly hasWebGl2?: boolean;
   readonly gpuVendor?: string;
   readonly gpuArchitecture?: string;
   readonly gpuRenderer?: string;
@@ -270,7 +267,7 @@ export type RemoteRenderClientProfileWire = {
 };
 
 export type RemoteWorkerGpuInfoWire = {
-  readonly backend?: PictureWorkerGpuBackendKind;
+  readonly backend?: CompositorBackendKind;
   readonly backendReason?: string;
   readonly vendor: string;
   readonly renderer: string;

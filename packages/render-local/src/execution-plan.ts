@@ -34,7 +34,7 @@ import {
   runBoundedMediaProcess,
   type LocalH264PassthroughProbe,
 } from "./media/index.js";
-import { buildFfmpegAudioMuxArgs } from "./ports/muxer-port.js";
+import { buildFfmpegAudioMuxArgs } from "./media/audio-mux-args.js";
 
 export type DeliveryExecutionSegment =
   | {

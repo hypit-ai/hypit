@@ -8,7 +8,7 @@ import {
   type PictureRasterRequest,
 } from "@hypit/picture-program";
 import { computeH264TargetBitrate, videoDeliveryFormatSpec } from "@hypit/picture-program/video";
-import { buildFfmpegAudioMuxArgs } from "./ports/muxer-port.js";
+import { buildFfmpegAudioMuxArgs } from "./media/audio-mux-args.js";
 import { buildFfmpegColorimetrySpec } from "./media/picture-decode.js";
 import { runBoundedMediaProcess } from "./media/process.js";
 import type {

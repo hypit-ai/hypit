@@ -195,20 +195,20 @@ export function createOpticalFlowEngine(gpu: CompositorBackend): OpticalFlowEngi
           const [
             feat, pyrDown, coarse, median, refine, smooth,
             cutMetric, cutCombine, velCombine, velTileMaxH, velTileMaxV, velNeighborMax,
-          ] = await Promise.all([
-            gpu.compileFragmentProgramAsync(flowSpecs.feat),
-            gpu.compileFragmentProgramAsync(flowSpecs.pyrDown),
-            gpu.compileFragmentProgramAsync(flowSpecs.coarse),
-            gpu.compileFragmentProgramAsync(flowSpecs.median),
-            gpu.compileFragmentProgramAsync(flowSpecs.refine),
-            gpu.compileFragmentProgramAsync(flowSpecs.smooth),
-            gpu.compileFragmentProgramAsync(flowSpecs.cutMetric),
-            gpu.compileFragmentProgramAsync(flowSpecs.cutCombine),
-            gpu.compileFragmentProgramAsync(flowSpecs.velCombine),
-            gpu.compileFragmentProgramAsync(flowSpecs.velTileMaxH),
-            gpu.compileFragmentProgramAsync(flowSpecs.velTileMaxV),
-            gpu.compileFragmentProgramAsync(flowSpecs.velNeighborMax),
-          ]);
+          ] = await gpu.compileFragmentProgramsAsync([
+            flowSpecs.feat,
+            flowSpecs.pyrDown,
+            flowSpecs.coarse,
+            flowSpecs.median,
+            flowSpecs.refine,
+            flowSpecs.smooth,
+            flowSpecs.cutMetric,
+            flowSpecs.cutCombine,
+            flowSpecs.velCombine,
+            flowSpecs.velTileMaxH,
+            flowSpecs.velTileMaxV,
+            flowSpecs.velNeighborMax,
+          ] as const);
           gpu.assertAlive("optical-flow-precompile-complete");
           progs = {
             feat,
@@ -792,6 +792,21 @@ export function createOpticalFlowEngine(gpu: CompositorBackend): OpticalFlowEngi
     clearCache,
     dispose(): void {
       clearCache();
+      if (progs !== null) {
+        progs.feat.destroy?.();
+        progs.pyrDown.destroy?.();
+        progs.coarse.destroy?.();
+        progs.median.destroy?.();
+        progs.refine.destroy?.();
+        progs.smooth.destroy?.();
+        progs.cutMetric.destroy?.();
+        progs.cutCombine.destroy?.();
+        progs.velCombine.destroy?.();
+        progs.velTileMaxH.destroy?.();
+        progs.velTileMaxV.destroy?.();
+        progs.velNeighborMax.destroy?.();
+        for (const p of progs.interpByFmt.values()) p.destroy?.();
+      }
       progs = null;
       precompilePromise = null;
     },

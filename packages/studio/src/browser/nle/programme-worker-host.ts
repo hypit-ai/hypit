@@ -24,6 +24,7 @@ import {
 } from "../render-worker-host.js";
 import { createPictureWorkerRpcClient } from "../picture-worker-rpc.js";
 import {
+  fetchPictureRuntimeConfig,
   recordStudioRenderDiagnostic,
   registerPreviewDiagnosticsProvider,
 } from "../shared/render-diagnostics.js";
@@ -254,6 +255,8 @@ export function createProgrammeWorkerHost(input: {
       deviceFailureMessage = undefined;
       recordStudioRenderDiagnostic("preview-device-ready", detail.gpuRenderer, {
         epoch: detail.epoch,
+        ...(detail.gpuBackend === undefined ? {} : { backend: detail.gpuBackend }),
+        ...(detail.gpuBackendReason === undefined ? {} : { backendReason: detail.gpuBackendReason }),
         ...(typeof detail.hardwareGpu === "boolean" ? { hardwareGpu: detail.hardwareGpu } : {}),
         ...(typeof detail.isFallbackAdapter === "boolean" ? { isFallbackAdapter: detail.isFallbackAdapter } : {}),
       });
@@ -262,6 +265,8 @@ export function createProgrammeWorkerHost(input: {
         generation,
         state: "ready",
         gpuBusy: false,
+        ...(detail.gpuBackend === undefined ? {} : { gpuBackend: detail.gpuBackend }),
+        ...(detail.gpuBackendReason === undefined ? {} : { gpuBackendReason: detail.gpuBackendReason }),
         ...(typeof detail.hardwareGpu === "boolean" ? { hardwareGpu: detail.hardwareGpu } : {}),
         ...(detail.gpuVendor === undefined ? {} : { gpuVendor: detail.gpuVendor }),
         ...(detail.gpuArchitecture === undefined ? {} : { gpuArchitecture: detail.gpuArchitecture }),
@@ -1040,7 +1045,11 @@ export function createProgrammeWorkerHost(input: {
       const initialUrl = new URL(input.stateUrl, window.location.href);
       const activeClientId = getActiveStudioRenderClientId();
       if (activeClientId !== undefined) initialUrl.searchParams.set("clientId", activeClientId);
-      const response = await fetch(initialUrl.href, { cache: "no-store", signal: initController.signal });
+      const configUrl = new URL("./runtime-config.json", new URL(input.workerUrl, window.location.href)).href;
+      const [response, runtimeConfig] = await Promise.all([
+        fetch(initialUrl.href, { cache: "no-store", signal: initController.signal }),
+        fetchPictureRuntimeConfig(configUrl, initController.signal),
+      ]);
       if (!response.ok) {
         const issue = await response.json().catch(() => undefined) as { error?: string } | undefined;
         throw new Error(issue?.error ?? `Failed to load preview state (${response.status}).`);
@@ -1060,6 +1069,8 @@ export function createProgrammeWorkerHost(input: {
           baseUrl: base,
           mode: "interactive",
           canvas: offscreen,
+          ...(runtimeConfig.preferredBackend === undefined ? {} : { preferredBackend: runtimeConfig.preferredBackend }),
+          ...(runtimeConfig.hostGpuDriverInfo === undefined ? {} : { hostGpuDriverInfo: runtimeConfig.hostGpuDriverInfo }),
         },
         initController.signal,
         [offscreen],

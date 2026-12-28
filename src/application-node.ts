@@ -404,6 +404,9 @@ export function openNodeHypitApplication(
         const quality = state.settings().previewQuality;
         return quality === "half" || quality === "quarter" ? quality : "full";
       },
+      ...(renderRuntime.tools.preferredBackend === undefined ? {} : {
+        preferredBackend: renderRuntime.tools.preferredBackend,
+      }),
       removeAssets: true,
       shelf,
       closeShelf: ownsShelf,

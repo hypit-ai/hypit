@@ -52,6 +52,18 @@ Project loading follows explicit component/package selection from project `compo
 package-manager installation when external npm dependencies are used). A missing package produces a precise
 diagnostic containing the required package and referring owner object.
 
+When a contract crosses package, process or deployment boundaries (configuration, asset serving,
+error classification, capability flags or locality-scoped facts), define one shared source of truth
+and wire every live producer and consumer through it. Do not export a guard, error classifier or
+capability flag without connecting its runtime consumers, and do not forward host-local facts across
+a remote boundary.
+
+When abstracting over multiple backends or execution targets, keep the backend contract to minimal
+orthogonal hardware primitives, unify portable IR and shared upper layers onto a single source of truth
+without single-backend capability branches, and model the real resource lifetimes, irreversible
+initialization constraints and failure boundaries of every supported backend without carrying over one
+backend's implicit assumptions.
+
 ## Verification and documentation
 
 Verify ordinary code changes through type checking, builds, direct inspection and the concrete
@@ -66,11 +78,22 @@ dimensions, color metadata, non-black moving pixels) and deterministic runtime e
 (such as decoder mode, reset count, bounded surfaces, Tier C process count, leaf rasterization count,
 warm worker reuse and cache cleanup).
 
+Match verification scope to the boundaries changed: cover every affected live entrypoint (such as
+interactive preview, background workers and CLI), deployment boundary (local loopback, remote client
+and trusted proxy) and explicit error propagation or runtime selection path. Keep static
+architectural checks aligned with live layer, dependency and port boundaries; when removing or
+refactoring a subsystem, migrate any check that still governs live boundaries instead of deleting it
+without replacement.
+
 Exact schemas and interfaces live beside their owner implementation. Public documentation describes
 working product behavior. Git history preserves historical reasoning.
 
-Architecture changes update their owner boundary and working product documentation. Performance
-investigations remain explicit and temporary, with a stated production question.
+When a change spans structural refactoring, new backend or feature delivery and cross-package
+wiring, land it in independently verifiable steps. Architecture changes update their owner boundary
+and working product documentation only to match landed behavior; before closing a change, verify
+that every new exported contract is consumed by its live callers and that documented invariants
+match the code. Performance investigations remain explicit and temporary, with a stated production
+question.
 
 ## Erase discarded architectures completely
 

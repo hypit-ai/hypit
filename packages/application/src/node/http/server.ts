@@ -32,6 +32,7 @@ export type NodeApplicationProductRequest = {
   readonly pathname: string;
   readonly url: URL;
   readonly signal: AbortSignal;
+  readonly isLoopback?: boolean;
 };
 
 export type NodeApplicationProductAdapter = {
@@ -65,7 +66,12 @@ export type NodeApplicationExecutionAdapter = {
 export type NodeApplicationRenderStageAdapter = {
   bindOrigin(origin: string): void;
   unbindOrigin(): void;
-  handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean>;
+  handle(
+    request: IncomingMessage,
+    response: ServerResponse,
+    url: URL,
+    context?: { readonly isLoopback?: boolean },
+  ): Promise<boolean>;
 };
 
 export type NodeApplicationRenderWorkerConnectionContext = {
@@ -259,7 +265,7 @@ export class NodeApplicationServer {
         return;
       }
       const hostHeader = trustedSocket ? "127.0.0.1" : (request.headers.host ?? this.#hostname);
-      const url = new URL(request.url ?? "/", `http://${hostHeader}`);
+      const url = new URL(request.url ?? "/", `${this.#requestProtocol(request, trustedSocket)}://${hostHeader}`);
       const isAppWs = url.pathname === "/api/application/ws";
       const isRenderWorkerWs = url.pathname === "/api/render-worker";
       if (!isAppWs && !isRenderWorkerWs) {
@@ -300,15 +306,7 @@ export class NodeApplicationServer {
           this.#scheduleIdleCheck();
           return;
         }
-        const remoteAddress = request.socket.remoteAddress ?? "";
-        const forwarded = typeof request.headers["x-forwarded-for"] === "string"
-          && request.headers["x-forwarded-for"].trim().length > 0;
-        const isLoopback = !forwarded && !this.#security.trustedProxy && (
-          trustedSocket
-          || remoteAddress === "127.0.0.1"
-          || remoteAddress === "::1"
-          || remoteAddress === "::ffff:127.0.0.1"
-        );
+        const isLoopback = this.#isLoopbackRequest(request, trustedSocket);
         this.#renderWorkerAdapter.handleConnection(connection, url, { isLoopback });
         return;
       }
@@ -438,7 +436,36 @@ export class NodeApplicationServer {
     return true;
   }
 
-  async #handleProduct(request: IncomingMessage, response: ServerResponse, url: URL, trustedSocket: boolean): Promise<boolean> {
+  #requestProtocol(request: IncomingMessage, trustedSocket: boolean): "http" | "https" {
+    if (!trustedSocket && this.#security.trustedProxy) {
+      const raw = request.headers["x-forwarded-proto"];
+      const first = (Array.isArray(raw) ? raw[0] : raw)?.split(",")[0]?.trim().toLowerCase();
+      if (first === "https") return "https";
+      if (first === "http") return "http";
+    }
+    return "http";
+  }
+
+  #isLoopbackRequest(request: IncomingMessage, trustedSocket: boolean): boolean {
+    if (this.#security.trustedProxy) return false;
+    const forwardedFor = request.headers["x-forwarded-for"];
+    if (typeof forwardedFor === "string" && forwardedFor.trim().length > 0) return false;
+    const forwarded = request.headers.forwarded;
+    if (typeof forwarded === "string" && forwarded.trim().length > 0) return false;
+    const remoteAddress = request.socket.remoteAddress ?? "";
+    return trustedSocket
+      || remoteAddress === "127.0.0.1"
+      || remoteAddress === "::1"
+      || remoteAddress === "::ffff:127.0.0.1";
+  }
+
+  async #handleProduct(
+    request: IncomingMessage,
+    response: ServerResponse,
+    url: URL,
+    trustedSocket: boolean,
+    isLoopback: boolean,
+  ): Promise<boolean> {
     const match = /^\/(?:api\/)?sessions\/([^/]+)(\/.*)?$/u.exec(url.pathname);
     if (match === null) return false;
     const handle = pathPart(match[1]!, "Product Session handle");
@@ -463,6 +490,7 @@ export class NodeApplicationServer {
       pathname: subpath,
       url,
       signal: request.method === "GET" && subpath === "/api/events" ? this.#sseShutdown.signal : this.#shutdown.signal,
+      isLoopback,
     });
     if (!handled) fail(response, "not-found", "operation-unavailable", "Product operation is unavailable.");
     return true;
@@ -496,13 +524,14 @@ export class NodeApplicationServer {
       return;
     }
     const hostHeader = trustedSocket ? "127.0.0.1" : (request.headers.host ?? this.#hostname);
-    const url = new URL(request.url ?? "/", `http://${hostHeader}`);
+    const url = new URL(request.url ?? "/", `${this.#requestProtocol(request, trustedSocket)}://${hostHeader}`);
+    const isLoopback = this.#isLoopbackRequest(request, trustedSocket);
     if (request.method === "GET" && url.pathname === "/api/health") {
       sendJson(response, 200, this.#healthPayload(true));
       return;
     }
     if (url.pathname.startsWith("/__render-stage/") && this.#renderStageAdapter !== undefined
-      && await this.#renderStageAdapter.handle(request, response, url)) return;
+      && await this.#renderStageAdapter.handle(request, response, url, { isLoopback })) return;
     if (this.#draining) {
       fail(response, "unavailable", "host-draining", "Hypit Host is shutting down.");
       return;
@@ -524,7 +553,7 @@ export class NodeApplicationServer {
     if (await handleDeepLinkOpen(controlCtx, request, response, url, trustedSocket)) return;
     if (await this.#handleExecution(request, response, url, trustedSocket)) return;
     if (await handlePacksRoutes({ application: this.application, security: this.#security }, request, response, url, trustedSocket)) return;
-    if (await handleControlRoutes(controlCtx, request, response, url, trustedSocket)) return;
+    if (await handleControlRoutes(controlCtx, request, response, url, trustedSocket, isLoopback)) return;
     if (await handleUnifiedProjectRoutes({
       application: this.application,
       security: this.#security,
@@ -535,7 +564,7 @@ export class NodeApplicationServer {
       ...(this.#rewriteAssetPaths === undefined ? {} : { rewriteAssetPaths: this.#rewriteAssetPaths }),
     }, request, response, url, trustedSocket)) return;
     if (await this.#handleHome(request, response, url)) return;
-    if (await this.#handleProduct(request, response, url, trustedSocket)) return;
+    if (await this.#handleProduct(request, response, url, trustedSocket, isLoopback)) return;
     if (request.method === "GET" && url.pathname === "/") {
       const accept = request.headers.accept ?? "";
       if (this.#home !== undefined && accept.includes("text/html")) {

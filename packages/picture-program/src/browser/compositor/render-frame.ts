@@ -1,6 +1,6 @@
 import { srgbToLinearRgba } from "@hypit/media";
 import { rational } from "@hypit/temporal/algebra";
-import { hashLutTable, type WorkingColorSpace } from "../../compositor-graph.js";
+import type { WorkingColorSpace } from "../../compositor-graph.js";
 import {
   compositorChildIds,
   isDirectSurfaceProducer,
@@ -11,7 +11,6 @@ import {
   PICTURE_GAUSSIAN_BLUR,
   type PictureSpatialEvaluation,
   type PictureUniformValue,
-  type PictureCompositorDocument,
   type PictureCompositorNode,
 } from "../../gpu-compositor.js";
 import type { PictureSegment } from "../../picture-program.js";
@@ -54,12 +53,25 @@ import { evalBuiltinEffectNode, type EffectsEvalContext } from "./eval-effects.j
 import { evalShaderNode, type ShaderDynamicResult, type ShaderEvalContext } from "./eval-shader.js";
 import { evalTemporalNode, type TemporalEvalContext } from "./eval-temporal.js";
 import {
+  createFrameFingerprintTracker,
+  findSegmentAtFrame,
+  isNodeActiveAtFrame,
+} from "./frame-fingerprint.js";
+import {
   computeSpatialClip,
   isIdentityMat4Approx,
   quantize2dChildDensity,
   quantizeRegion as quantizeRegionBounded,
   rectsApproxEqual,
 } from "./frame-geometry.js";
+import {
+  evalShutterTransformSample as evalShutterTransformSampleImpl,
+  isShutterSubtreeStationary as isShutterSubtreeStationaryImpl,
+  shutterChainIsStationary,
+  tryAnalyzeShutterTransformChain as tryAnalyzeShutterTransformChainImpl,
+  type ShutterAnalysisContext,
+  type ShutterChainEntry,
+} from "./shutter-analysis.js";
 import {
   applyNodeOverrides,
   computeRootOutputDimensions,
@@ -78,7 +90,6 @@ import type { ShaderFeedbackManager } from "./shader-feedback.js";
 import {
   createSpace3dBspCache,
   renderSpace3dNode,
-  space3dShutterIsStationary,
   type Space3dEvaluation,
 } from "./space3d-bsp.js";
 import {
@@ -95,15 +106,10 @@ import {
   type RuntimeCompositorNode,
 } from "./types.js";
 
-/** Frame DAG evaluator: temporal sampling, support bounds, pre-rasterization, and WebGPU compositing. */
+/** Frame DAG evaluator: temporal sampling, support bounds, pre-rasterization, and dual-backend compositing. */
 
 type TemporalNode = Extract<PictureCompositorNode, { readonly kind: "temporal" }>;
 type AlphaMixNode = Extract<PictureCompositorNode, { readonly kind: "alpha-mix" }>;
-
-type ShutterChainEntry = {
-  readonly id: string;
-  readonly node: Extract<RuntimeCompositorNode, { readonly kind: "spatial" | "remap" | "box" }>;
-};
 
 type DagCacheEntry = {
   readonly key: string;
@@ -142,155 +148,22 @@ export function createFrameRenderer(
   opticalFlow: OpticalFlowEngine,
   shaderFeedback: ShaderFeedbackManager,
 ): FrameRenderer {
-  let lastInstalledComp: PictureCompositorDocument | null = null;
-  let compInstanceSeq = 0;
-  const lastFeedbackFingerprints = new Map<string, string>();
-  const feedbackFpCacheByDoc = new WeakMap<object, Map<string, string>>();
   const space3dBspCache = createSpace3dBspCache();
+  const fpTracker = createFrameFingerprintTracker({
+    host,
+    maxTexSize: gpu.maxTexSize,
+    shaderFeedback,
+    onCompChanged: () => space3dBspCache.clear(),
+  });
+  const { syncInstalledProgram, getFeedbackHistoryKey, feedbackSubtreeFingerprintForState } = fpTracker;
 
   function clearCaches(resetFeedback = false): void {
     space3dBspCache.clear();
-    compInstanceSeq += 1;
-    if (resetFeedback) {
-      lastFeedbackFingerprints.clear();
-      shaderFeedback.clearAll();
-    }
-  }
-
-  function feedbackSubtreeFingerprintForState(
-    state: ReturnType<CompositorHostDeps["getState"]>,
-    rootId: string,
-  ): string {
-    const doc = state.document;
-    let byNode = feedbackFpCacheByDoc.get(doc);
-    if (!byNode) {
-      byNode = new Map();
-      feedbackFpCacheByDoc.set(doc, byNode);
-    }
-    const cached = byNode.get(rootId);
-    if (cached !== undefined) return cached;
-    const comp = doc.compositor;
-    const entriesById = new Map(doc.entries.map(e => [e.id, e] as const));
-    const sourcesById = new Map(state.sources.map(s => [s.id, s] as const));
-    const visited = new Set<string>();
-    const parts: unknown[] = [];
-    const visit = (id: string): void => {
-      if (visited.has(id)) return;
-      visited.add(id);
-      const n = comp.nodes[id];
-      if (!n) {
-        parts.push([id, null]);
-        return;
-      }
-      const extras: Record<string, unknown> = {
-        spans: doc.spans[id] ?? null,
-      };
-      if ("evaluate" in n && n.evaluate !== undefined) {
-        extras.evaluator = comp.evaluators[n.evaluate] ?? null;
-      }
-      if ("controls" in n && n.controls !== undefined) {
-        const ctrlMaps: Record<string, unknown> = {};
-        for (const [k, idx] of Object.entries(n.controls)) ctrlMaps[k] = doc.timeMaps[idx] ?? null;
-        extras.controlMaps = ctrlMaps;
-      }
-      if (n.kind === "shader") {
-        extras.passShaders = n.passes.map(p => comp.shaders[p.shader] ?? null);
-        if (n.sourceTime !== undefined) extras.sourceTimeMap = doc.timeMaps[n.sourceTime] ?? null;
-      } else if (n.kind === "rgb-transfer") {
-        const tr = doc.transfers[n.transfer];
-        extras.transferDef = tr ?? null;
-        if (tr?.lut !== undefined) {
-          const tbl = doc.lutTables[tr.lut.table];
-          extras.lutHash = tbl ? hashLutTable(tbl) : null;
-        }
-      } else if (n.kind === "canvas-leaf") {
-        const entry = entriesById.get(id);
-        if (entry) {
-          extras.entry = {
-            setup: doc.setups[entry.setup] ?? null,
-            prepare: entry.prepare === undefined ? null : (doc.setups[entry.prepare] ?? null),
-            data: entry.data ?? null,
-            sourceTimeMap: entry.sourceTime === undefined ? null : (doc.timeMaps[entry.sourceTime] ?? null),
-          };
-        }
-      } else if (n.kind === "video") {
-        const src = sourcesById.get(n.sourceId);
-        if (src) {
-          extras.video = [src.url, src.streamIndex, src.sourceTime, src.reconstruction, src.packedAlpha, src.interpretation];
-        }
-      }
-      parts.push([id, n, extras]);
-      for (const cid of compositorChildIds(n)) visit(cid);
-    };
-    visit(rootId);
-    const fp = JSON.stringify(parts);
-    byNode.set(rootId, fp);
-    return fp;
-  }
-
-  function syncInstalledProgram(): void {
-    const state = host.getState();
-    const installed = state.document.compositor;
-    if (!installed || lastInstalledComp === installed) return;
-    compInstanceSeq += 1;
-    if (lastInstalledComp !== null) {
-      space3dBspCache.clear();
-    }
-    const liveFeedbackIds = new Set<string>();
-    for (const [id, node] of Object.entries(installed.nodes)) {
-      if (node.kind !== "shader" || node.feedback === undefined) continue;
-      liveFeedbackIds.add(id);
-      const nextFp = feedbackSubtreeFingerprintForState(state, id);
-      const prevFp = lastFeedbackFingerprints.get(id);
-      if (prevFp !== undefined && prevFp !== nextFp) {
-        shaderFeedback.invalidateNode(id);
-      }
-      lastFeedbackFingerprints.set(id, nextFp);
-    }
-    for (const id of [...lastFeedbackFingerprints.keys()]) {
-      if (!liveFeedbackIds.has(id)) lastFeedbackFingerprints.delete(id);
-    }
-    lastInstalledComp = installed;
-  }
-
-  function getFeedbackHistoryKey(
-    nodeId: string,
-    overrideSig: string,
-    outputDensity = 1,
-  ): string | undefined {
-    syncInstalledProgram();
-    const state = host.getState();
-    const installed = state.document.compositor;
-    const node = installed?.nodes[nodeId];
-    if (!node || node.kind !== "shader" || node.feedback === undefined) return undefined;
-    // Dynamic evaluators may return dynamic `spatial.outset`/`spatial.clip`; leave geometry matching
-    // to `beginStep` in that rare case while still having `syncInstalledProgram()` handle invalidation.
-    if (node.evaluate !== undefined || node.spatial === "render") return undefined;
-    const { rootDensity, densityKey } = computeRootOutputDimensions(state.canvas.width, state.canvas.height, outputDensity);
-    let region = node.reference;
-    for (const pass of node.passes) if (pass.outset) region = rectExpand(region, pass.outset);
-    if (node.spatial?.outset) region = rectExpand(region, node.spatial.outset);
-    const clipRect = computeSpatialClip(node.reference, node.spatial?.clip, undefined);
-    if (clipRect) region = rectIntersect(region, clipRect);
-    if (region.width <= 0 || region.height <= 0) return undefined;
-    const qWork = quantizeRegionBounded(region, rootDensity, gpu.maxTexSize);
-    const subtreeFp = feedbackSubtreeFingerprintForState(state, nodeId);
-    return `${subtreeFp}|${qWork.width}x${qWork.height}|${qWork.region.x.toFixed(2)},${qWork.region.y.toFixed(2)},${qWork.region.width.toFixed(2)},${qWork.region.height.toFixed(2)}|${densityKey}|${overrideSig}`;
+    fpTracker.clear(resetFeedback);
   }
 
   function segmentAt(frame: number): PictureSegment | null {
-    const segs = host.getState().document.segments;
-    if (!Array.isArray(segs) || segs.length === 0) return null;
-    let lo = 0;
-    let hi = segs.length - 1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      const seg = segs[mid]!;
-      if (frame < seg.startFrame) hi = mid - 1;
-      else if (frame >= seg.endFrameExclusive) lo = mid + 1;
-      else return seg;
-    }
-    return null;
+    return findSegmentAtFrame(host.getState().document.segments, frame);
   }
 
   function staticSignatureAt(frame: number): string | null {
@@ -299,13 +172,7 @@ export function createFrameRenderer(
   }
 
   function isNodeActive(nodeId: string, frame: number): boolean {
-    const s = host.getState().document.spans[nodeId];
-    if (!s || s.length === 0) return false;
-    for (let i = 0; i < s.length; i++) {
-      const span = s[i]!;
-      if (frame >= span.startFrame && frame < span.endFrameExclusive) return true;
-    }
-    return false;
+    return isNodeActiveAtFrame(host.getState().document.spans, nodeId, frame);
   }
 
   async function renderFrame(
@@ -324,6 +191,7 @@ export function createFrameRenderer(
 
     const { comp, compNodes, overridesByNode } = applyNodeOverrides(installed, policy?.nodeOverrides);
     syncInstalledProgram();
+    const compInstanceSeq = fpTracker.compInstanceSeq();
     const subtreeOverrideSigCache = new Map<string, string>();
     const getSubtreeOverrideSig = (nodeId: string): string => {
       if (overridesByNode === null) return "";
@@ -524,323 +392,35 @@ export function createFrameRenderer(
       cache.clear();
     }
 
+    const shutterAnalysisCtx: ShutterAnalysisContext = {
+      compNodes,
+      canvas: state.canvas,
+      timeEval: host.timeEval,
+      isNodeActive,
+      isRuntimeSubframeInvariant,
+      activeDiscreteFrame,
+      evalDynamic,
+      nodeSupport,
+    };
+
     function tryAnalyzeShutterTransformChain(startId: string, hostDf: number): { readonly chain: ShutterChainEntry[]; readonly baseId: string } | null {
-      const chain: ShutterChainEntry[] = [];
-      const seen = new Set<string>();
-      let curId: string | undefined = startId;
-      while (curId && !seen.has(curId)) {
-        seen.add(curId);
-        const cur: RuntimeCompositorNode | undefined = compNodes[curId];
-        if (!cur || !isNodeActive(curId, hostDf)) return null;
-        if (cur.kind === "spatial") {
-          if (isRuntimeSubframeInvariant(curId)) {
-            return chain.length > 0 ? { chain, baseId: curId } : null;
-          }
-          chain.push({ id: curId, node: cur });
-          curId = cur.input;
-          continue;
-        }
-        if (cur.kind === "remap") {
-          chain.push({ id: curId, node: cur });
-          curId = cur.input;
-          continue;
-        }
-        if (
-          cur.kind === "box"
-          && cur.children.length === 1
-          && !cur.clip
-          && !cur.isolate
-          && (cur.blendMode === undefined || cur.blendMode === "normal")
-        ) {
-          if (isRuntimeSubframeInvariant(curId)) {
-            return chain.length > 0 ? { chain, baseId: curId } : null;
-          }
-          chain.push({ id: curId, node: cur });
-          curId = cur.children[0];
-          continue;
-        }
-        if (isRuntimeSubframeInvariant(curId)) {
-          return chain.length > 0 ? { chain, baseId: curId } : null;
-        }
-        return null;
-      }
-      return null;
+      return tryAnalyzeShutterTransformChainImpl(shutterAnalysisCtx, startId, hostDf);
     }
 
     function evalShutterTransformSample(
       chain: readonly ShutterChainEntry[],
       sampleInstant: SampleInstant,
     ): { readonly mat: Mat4; readonly op: number } | null {
-      let mat: Mat4 = mat4Identity();
-      let op = 1;
-      for (let i = 0; i < chain.length; i++) {
-        const { id, node } = chain[i]!;
-        if (node.kind === "remap") {
-          mat = mat4Multiply(mat, node.matrix);
-        } else if (node.kind === "box") {
-          op *= (node.opacity ?? 1);
-          if (node.matrix) mat = mat4Multiply(mat, node.matrix);
-          else if (node.scale !== undefined || node.offset !== undefined) {
-            const s = node.scale ?? 1;
-            const [ox, oy] = node.offset ?? [0, 0];
-            mat = mat4Multiply(mat, mat4TranslateScale(ox, oy, s, s));
-          }
-        } else if (node.kind === "spatial") {
-          const ev = (evalDynamic(id, node, sampleInstant) as PictureSpatialEvaluation | null) ?? {};
-          if (ev.clip || ev.clipInset || (ev.clipRadius && ev.clipRadius > 0)) return null;
-          op *= (ev.opacity ?? 1);
-          if (ev.transform) mat = mat4Multiply(mat, ev.transform);
-        }
-      }
-      return { mat, op };
+      return evalShutterTransformSampleImpl(shutterAnalysisCtx, chain, sampleInstant);
     }
 
-    function shutterChainIsStationary(baseSup: PictureRect, samples: readonly { readonly mat: Mat4; readonly op: number }[]): boolean {
-      let refCorners: number[] | null = null;
-      let refOp: number | null = null;
-      const x0 = baseSup.x, y0 = baseSup.y, x1 = baseSup.x + baseSup.width, y1 = baseSup.y + baseSup.height;
-      const corners: readonly (readonly [number, number])[] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
-      for (let i = 0; i < samples.length; i++) {
-        const s = samples[i]!;
-        if (refOp === null) refOp = s.op;
-        else if (Math.abs(s.op - refOp) > 0.002) return false;
-        if (s.op <= 1e-5) continue;
-        const m = s.mat;
-        const projected: number[] = [];
-        for (let c = 0; c < 4; c++) {
-          const px = corners[c]![0], py = corners[c]![1];
-          const w = m[3]! * px + m[7]! * py + m[15]!;
-          const invW = Math.abs(w) > 1e-6 ? 1 / w : 1;
-          projected.push((m[0]! * px + m[4]! * py + m[12]!) * invW, (m[1]! * px + m[5]! * py + m[13]!) * invW);
-        }
-        if (refCorners === null) {
-          refCorners = projected;
-        } else {
-          for (let j = 0; j < 8; j += 2) {
-            if (Math.hypot(projected[j]! - refCorners[j]!, projected[j + 1]! - refCorners[j + 1]!) >= 0.25) return false;
-          }
-        }
-      }
-      return true;
-    }
-
-    function dynamicValuesClose(a: unknown, b: unknown, depth = 0): boolean {
-      if (Object.is(a, b)) return true;
-      if (depth > 4) return false;
-      if (typeof a === "number" && typeof b === "number") {
-        return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-4;
-      }
-      if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
-      if (Array.isArray(a) || Array.isArray(b)) {
-        if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-        for (let i = 0; i < a.length; i += 1) {
-          if (!dynamicValuesClose(a[i], b[i], depth + 1)) return false;
-        }
-        return true;
-      }
-      const recA = a as Record<string, unknown>;
-      const recB = b as Record<string, unknown>;
-      const keysA = Object.keys(recA);
-      const keysB = Object.keys(recB);
-      if (keysA.length !== keysB.length) return false;
-      for (let i = 0; i < keysA.length; i += 1) {
-        const key = keysA[i]!;
-        if (!Object.prototype.hasOwnProperty.call(recB, key)) return false;
-        if (!dynamicValuesClose(recA[key], recB[key], depth + 1)) return false;
-      }
-      return true;
-    }
-
-    /**
-     * Table-driven general subtree stationary predicate for physical rotary shutters:
-     * reuses `isRuntimeSubframeInvariant` (`node-descriptors.ts`) and `compositorChildIds`
-     * to prove when `f(t_i) === f(t_0)` for every shutter sample `t_i`, collapsing N-sample
-     * accumulation identically to 1× `hostInstant` without extra cache state.
-     */
     function isShutterSubtreeStationary(
       rootId: string,
       schedule: readonly TemporalSamplePoint[],
       hostInstant: SampleInstant,
       density: number,
     ): boolean {
-      const hostDf = activeDiscreteFrame(hostInstant);
-      const memo = new Map<string, boolean>();
-      const visiting = new Set<string>();
-
-      const visit = (id: string): boolean => {
-        const cached = memo.get(id);
-        if (cached !== undefined) return cached;
-        if (visiting.has(id)) return false;
-        const node = compNodes[id];
-        if (!node) return true;
-
-        const hostActive = isNodeActive(id, hostDf);
-        for (let i = 0; i < schedule.length; i += 1) {
-          if (isNodeActive(id, activeDiscreteFrame(schedule[i]!.instant)) !== hostActive) {
-            memo.set(id, false);
-            return false;
-          }
-        }
-        if (!hostActive) {
-          memo.set(id, true);
-          return true;
-        }
-        if (isRuntimeSubframeInvariant(id)) {
-          memo.set(id, true);
-          return true;
-        }
-
-        visiting.add(id);
-        let stationary = false;
-        try {
-          switch (node.kind) {
-            case "box":
-            case "crop":
-            case "remap":
-              stationary = compositorChildIds(node).every(visit);
-              break;
-            case "spatial": {
-              const refEv = (evalDynamic(id, node, hostInstant) as PictureSpatialEvaluation | null) ?? {};
-              const evaluated: { readonly mat: Mat4; readonly op: number }[] = [];
-              let clipMatches = true;
-              let allZeroOp = (refEv.opacity ?? 1) <= 1e-5;
-              for (let i = 0; i < schedule.length; i += 1) {
-                const ev = (evalDynamic(id, node, schedule[i]!.instant) as PictureSpatialEvaluation | null) ?? {};
-                const op = ev.opacity ?? 1;
-                if (op > 1e-5) allZeroOp = false;
-                if (
-                  !dynamicValuesClose(ev.clip ?? null, refEv.clip ?? null)
-                  || !dynamicValuesClose(ev.clipInset ?? null, refEv.clipInset ?? null)
-                  || Math.abs((ev.clipRadius ?? 0) - (refEv.clipRadius ?? 0)) > 0.1
-                ) {
-                  clipMatches = false;
-                  break;
-                }
-                evaluated.push({ mat: ev.transform ?? mat4Identity(), op });
-              }
-              if (clipMatches) {
-                if (allZeroOp) {
-                  stationary = true;
-                } else {
-                  const childSup = nodeSupport(node.input, hostInstant);
-                  const testSup = childSup.width > 0 && childSup.height > 0
-                    ? childSup
-                    : { x: 0, y: 0, width: state.canvas.width, height: state.canvas.height };
-                  stationary = shutterChainIsStationary(testSup, evaluated) && visit(node.input);
-                }
-              }
-              break;
-            }
-            case "space-3d": {
-              const evaluations: (Space3dEvaluation | null)[] = [];
-              for (let i = 0; i < schedule.length; i += 1) {
-                evaluations.push(evalDynamic(id, node, schedule[i]!.instant) as Space3dEvaluation | null);
-              }
-              stationary = space3dShutterIsStationary(node, evaluations, density)
-                && compositorChildIds(node).every(visit);
-              break;
-            }
-            case "shader":
-              // Non-static shaders may read `b.u_time` in WGSL; fold only self-invariant/feedback shaders.
-              stationary = (node.contract.temporal === "static" || node.feedback !== undefined)
-                && compositorChildIds(node).every(visit);
-              break;
-            case "rgb-transfer": {
-              let selfStationary = node.contract.temporal === "static";
-              if (!selfStationary) {
-                const refEv = evalDynamic(id, node, hostInstant);
-                if (refEv !== null) {
-                  selfStationary = true;
-                  for (let i = 0; i < schedule.length; i += 1) {
-                    if (!dynamicValuesClose(evalDynamic(id, node, schedule[i]!.instant), refEv)) {
-                      selfStationary = false;
-                      break;
-                    }
-                  }
-                }
-              }
-              stationary = selfStationary && compositorChildIds(node).every(visit);
-              break;
-            }
-            case "blur":
-            case "border":
-            case "shadow":
-            case "alpha-mix":
-            case "path-mask": {
-              let selfStationary = node.contract.temporal === "static";
-              if (!selfStationary) {
-                const animKeys = node.animatedParams ? Object.keys(node.animatedParams) : [];
-                if (animKeys.length > 0) {
-                  selfStationary = true;
-                  for (let k = 0; k < animKeys.length && selfStationary; k += 1) {
-                    const paramName = animKeys[k]!;
-                    const refVal = evalAnimatedParamOn(host.timeEval, node, paramName, hostInstant, undefined);
-                    for (let i = 0; i < schedule.length; i += 1) {
-                      const val = evalAnimatedParamOn(host.timeEval, node, paramName, schedule[i]!.instant, undefined);
-                      if (!dynamicValuesClose(val, refVal)) {
-                        selfStationary = false;
-                        break;
-                      }
-                    }
-                  }
-                }
-              }
-              stationary = selfStationary && compositorChildIds(node).every(visit);
-              break;
-            }
-            case "dissolve": {
-              let selfStationary = node.contract.temporal === "static";
-              if (!selfStationary) {
-                if (node.progressParam) {
-                  const refVal = evalAnimatedParamOn<number>(host.timeEval, node, node.progressParam, hostInstant, node.progress ?? 1);
-                  selfStationary = true;
-                  for (let i = 0; i < schedule.length; i += 1) {
-                    const val = evalAnimatedParamOn<number>(host.timeEval, node, node.progressParam, schedule[i]!.instant, node.progress ?? 1);
-                    if (!dynamicValuesClose(val, refVal)) {
-                      selfStationary = false;
-                      break;
-                    }
-                  }
-                } else if (typeof node.progress === "number") {
-                  selfStationary = true;
-                } else {
-                  const ctrlName = node.progressControl ?? "progress";
-                  const refRat = host.timeEval.readControlTimeRat(node.controls, ctrlName, hostInstant);
-                  selfStationary = true;
-                  for (let i = 0; i < schedule.length; i += 1) {
-                    const rat = host.timeEval.readControlTimeRat(node.controls, ctrlName, schedule[i]!.instant);
-                    if (rat.numerator * refRat.denominator !== refRat.numerator * rat.denominator) {
-                      selfStationary = false;
-                      break;
-                    }
-                  }
-                }
-              }
-              stationary = selfStationary && compositorChildIds(node).every(visit);
-              break;
-            }
-            case "color-space-convert":
-              stationary = node.contract.temporal === "static" && compositorChildIds(node).every(visit);
-              break;
-            case "temporal":
-              stationary = node.semantics === "shutter" && visit(node.input);
-              break;
-            case "image":
-              stationary = true;
-              break;
-            case "video":
-            case "canvas-leaf":
-              stationary = false;
-              break;
-          }
-        } finally {
-          visiting.delete(id);
-        }
-        memo.set(id, stationary);
-        return stationary;
-      };
-
-      return visit(rootId);
+      return isShutterSubtreeStationaryImpl(shutterAnalysisCtx, rootId, schedule, hostInstant, density);
     }
 
     function isDirectSurfaceTemporalInput(inputId: string): boolean {

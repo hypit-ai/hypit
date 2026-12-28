@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
-import { chromiumGpuLaunchArgs, probeWindowsHostGpuDriverInfo, type GpuRendererInfo } from "../hardware.js";
+import { chromiumGpuLaunchArgs, probeHostGpuDriverInfo, type GpuRendererInfo } from "../hardware.js";
 import { terminateLocalProcessTree } from "../process-tree.js";
 
 type PendingCall = { readonly resolve: (value: unknown) => void; readonly reject: (reason: unknown) => void };
@@ -210,7 +210,7 @@ async function launchHeadlessChromiumBrowser(input: {
   const directory = await mkdtemp(join(tmpdir(), "hypit-picture-chromium-"));
   const windowWidth = Math.max(256, input.width);
   const windowHeight = Math.max(256, input.height);
-  const hostGpuDriverInfo = await probeWindowsHostGpuDriverInfo();
+  const hostGpuDriverInfo = await probeHostGpuDriverInfo();
   const child = spawn(input.executable, [
     ...SILENT_HEADLESS_ARGS,
     ...chromiumGpuLaunchArgs(hostGpuDriverInfo),
@@ -379,7 +379,7 @@ export class ChromiumPicturePage {
       } else if (message.method !== undefined) {
         if (message.method === "Runtime.consoleAPICalled" && message.params?.type === "error") {
           const text = (message.params.args ?? []).map(a => String(a.value ?? a.description ?? "")).join(" ");
-          if (text.includes("[hypit:webgpu]")) console.error(text);
+          if (text.includes("[hypit:webgpu]") || text.includes("[hypit:webgl2]")) console.error(text);
         }
         const key = `${message.sessionId ?? "browser"}:${message.method}`;
         for (const call of this.#events.get(key) ?? []) call.resolve(undefined);
@@ -629,15 +629,17 @@ export class ChromiumPicturePage {
       'window.__hypitWorkerHost.call("ensureGpuReady")',
       true,
     ).catch(() => undefined);
+    const rawBackend = rawGpuInfo !== null && typeof rawGpuInfo === "object"
+      ? (rawGpuInfo as { backend?: unknown }).backend
+      : undefined;
+    const rawBackendReason = rawGpuInfo !== null && typeof rawGpuInfo === "object"
+      ? (rawGpuInfo as { backendReason?: unknown }).backendReason
+      : undefined;
     const gpuInfo: GpuRendererInfo | undefined = rawGpuInfo !== null && typeof rawGpuInfo === "object"
       && typeof (rawGpuInfo as { renderer?: unknown }).renderer === "string"
       ? {
-          ...(((rawGpuInfo as { backend?: unknown }).backend === "webgpu" || (rawGpuInfo as { backend?: unknown }).backend === "webgl2")
-            ? { backend: (rawGpuInfo as { backend: "webgpu" | "webgl2" }).backend }
-            : {}),
-          ...(typeof (rawGpuInfo as { backendReason?: unknown }).backendReason === "string"
-            ? { backendReason: (rawGpuInfo as { backendReason: string }).backendReason }
-            : {}),
+          ...(rawBackend === "webgpu" || rawBackend === "webgl2" ? { backend: rawBackend } : {}),
+          ...(typeof rawBackendReason === "string" && rawBackendReason.length > 0 ? { backendReason: rawBackendReason } : {}),
           vendor: String((rawGpuInfo as { vendor?: unknown }).vendor ?? ""),
           renderer: (rawGpuInfo as { renderer: string }).renderer,
           hardwareAccelerated: Boolean((rawGpuInfo as { hardwareAccelerated?: unknown }).hardwareAccelerated),

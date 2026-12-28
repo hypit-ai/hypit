@@ -324,10 +324,13 @@ export class LocalWarmRenderWorker {
   stats(): {
     readonly launches: number;
     readonly reuses: number;
+    readonly backend?: "webgpu" | "webgl2";
   } {
+    const backend = this.gpuInfo?.backend;
     return {
       launches: this.#launches,
       reuses: this.#reuses,
+      ...(backend === undefined ? {} : { backend }),
     };
   }
 

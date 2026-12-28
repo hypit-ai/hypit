@@ -9,7 +9,7 @@ import type { DefinedKind, DefinedOperation, DefinedResult } from "./operations.
 import { createHash, randomUUID } from "node:crypto";
 import { posix, relative, sep } from "node:path";
 import { parsePackPackageName, type ApplicationProductProvider } from "@hypit/application";
-import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
+import { DEFAULT_PICTURE_OUTPUT_BACKGROUND, type CompositorBackendPreference } from "@hypit/picture-program";
 import type {
   PictureClientDownloadPlan,
   PictureClientDownloadSession,
@@ -255,6 +255,7 @@ export type OpenNleStudioProductSessionOptions = {
   readonly picturePreviewCacheDir?: string;
   readonly onPicturePreviewWrite?: () => void;
   readonly initialPreviewTier?: NleStudioPreviewTier;
+  readonly preferredBackend?: CompositorBackendPreference;
   readonly shelf?: NleShelfCatalog;
 };
 
@@ -379,6 +380,7 @@ export class NleStudioProductSession {
   readonly #renderedPreviews: RenderedPicturePreviews | undefined;
   readonly #renderedAudio: RenderedAudioPreviews | undefined;
   readonly programme: NleStudioProgramme | undefined;
+  readonly preferredBackend: CompositorBackendPreference | undefined;
   readonly #localAudio: boolean;
   readonly #removeAssets: boolean;
   readonly #shelf: NleShelfCatalog | undefined;
@@ -440,8 +442,10 @@ export class NleStudioProductSession {
     picturePreviewCacheDir: string | undefined;
     onPicturePreviewWrite: (() => void) | undefined;
     initialPreviewTier: NleStudioPreviewTier | undefined;
+    preferredBackend: CompositorBackendPreference | undefined;
     shelf: NleShelfCatalog | undefined;
   }) {
+    this.preferredBackend = value.preferredBackend;
     if (value.initialPreviewTier !== undefined) this.#previewEffective = value.initialPreviewTier;
     this.#project = value.project;
     this.#context = value.context;
@@ -582,6 +586,7 @@ export class NleStudioProductSession {
         picturePreviewCacheDir: options.picturePreviewCacheDir,
         onPicturePreviewWrite: options.onPicturePreviewWrite,
         initialPreviewTier: options.initialPreviewTier,
+        preferredBackend: options.preferredBackend,
         shelf: options.shelf,
       });
     } catch (error) {
@@ -5498,6 +5503,7 @@ export type NleStudioProductProviderOptions = {
   readonly picturePreviewCacheDir?: (project: ProjectHost) => string | undefined;
   readonly onPicturePreviewWrite?: () => void;
   readonly initialPreviewTier?: () => NleStudioPreviewTier;
+  readonly preferredBackend?: CompositorBackendPreference;
   readonly mediaTools?: LocalMediaToolchainOptions;
   readonly removeAssets?: boolean;
   readonly shelf?: NleShelfCatalog;
@@ -5544,6 +5550,7 @@ export function createNleStudioProductProvider(
         ...(picturePreviewCacheDir === undefined ? {} : { picturePreviewCacheDir }),
         ...(!headless && options.onPicturePreviewWrite !== undefined ? { onPicturePreviewWrite: options.onPicturePreviewWrite } : {}),
         ...(initialPreviewTier === undefined ? {} : { initialPreviewTier }),
+        ...(options.preferredBackend === undefined ? {} : { preferredBackend: options.preferredBackend }),
         ...(options.shelf === undefined ? {} : { shelf: options.shelf }),
       });
     },

@@ -274,9 +274,47 @@ export async function runGeometryDimension(ctx) {
       const workerRes = await fetch(`${baseUrl}/api/programme-runtime/picture-worker.js`);
       assert(workerRes.status === 200, `geometry.bundle: worker js status ${workerRes.status}`);
       assert((workerRes.headers.get("content-type") ?? "").includes("text/javascript"), `geometry.bundle: bad worker content-type`);
-      assert((workerRes.headers.get("content-security-policy") ?? "").includes(`script-src 'self' 'unsafe-eval' ${baseUrl}/api/programme-assets/`),
-        `geometry.bundle: unexpected worker CSP ${workerRes.headers.get("content-security-policy")}`);
-      assert((await workerRes.text()).length > 10_000, `geometry.bundle: worker body unexpectedly small`);
+      const workerCsp = workerRes.headers.get("content-security-policy") ?? "";
+      assert(
+        workerCsp.includes(`script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' ${baseUrl}/api/programme-assets/`)
+        && workerCsp.includes(`${baseUrl}/api/programme-runtime/`),
+        `geometry.bundle: unexpected worker CSP ${workerCsp}`,
+      );
+      const workerBody = await workerRes.text();
+      assert(workerBody.length > 10_000 && !workerBody.includes("naga_bg.wasm"), `geometry.bundle: worker body invalid or leaked wasm`);
+
+      const configRes = await fetch(`${baseUrl}/api/programme-runtime/runtime-config.json`);
+      assert(configRes.status === 200 && (configRes.headers.get("cache-control") ?? "").includes("no-store"),
+        `geometry.bundle: runtime-config.json route failed (${configRes.status})`);
+      const configJson = await configRes.json();
+      assert(
+        configJson.preferredBackend === "auto" || configJson.preferredBackend === "webgpu" || configJson.preferredBackend === "webgl2",
+        `geometry.bundle: invalid runtime-config preferredBackend (${String(configJson.preferredBackend)})`,
+      );
+
+      const webgl2Res = await fetch(`${baseUrl}/api/programme-runtime/picture-webgl2-backend.js`);
+      assert(webgl2Res.status === 200 && (webgl2Res.headers.get("content-type") ?? "").includes("text/javascript"),
+        `geometry.bundle: lazy webgl2 backend route failed (${webgl2Res.status})`);
+      const webgl2Body = await webgl2Res.text();
+      const wasmRefMatch = /naga_bg\.wasm\?v=([a-f0-9]{12})/u.exec(webgl2Body);
+      assert(wasmRefMatch !== null, `geometry.bundle: lazy webgl2 chunk missing versioned naga_bg.wasm?v=<hash> reference`);
+
+      const wasmUnversionedRes = await fetch(`${baseUrl}/api/programme-runtime/naga_bg.wasm`);
+      assert(
+        wasmUnversionedRes.status === 200
+        && (wasmUnversionedRes.headers.get("content-type") ?? "").includes("application/wasm")
+        && (wasmUnversionedRes.headers.get("cache-control") ?? "").includes("no-store"),
+        `geometry.bundle: unversioned naga_bg.wasm bad status/cache (${wasmUnversionedRes.status}, ${wasmUnversionedRes.headers.get("cache-control")})`,
+      );
+      assert((await wasmUnversionedRes.arrayBuffer()).byteLength > 100_000, `geometry.bundle: naga_bg.wasm unexpectedly small`);
+
+      const wasmVersionedRes = await fetch(`${baseUrl}/api/programme-runtime/naga_bg.wasm?v=${wasmRefMatch[1]}`);
+      assert(
+        wasmVersionedRes.status === 200
+        && (wasmVersionedRes.headers.get("cache-control") ?? "").includes("immutable"),
+        `geometry.bundle: versioned naga_bg.wasm missing immutable cache header (${wasmVersionedRes.headers.get("cache-control")})`,
+      );
+      assert((await wasmVersionedRes.arrayBuffer()).byteLength > 100_000, `geometry.bundle: versioned naga_bg.wasm unexpectedly small`);
 
       const hashes = [...new Set([...stateText.matchAll(/\.\.\/\.\.\/programme-assets\/([a-f0-9]{64})/gu)].map(m => m[1]))];
       assert(hashes.length >= 2, `geometry.bundle: expected >=2 asset hashes, got ${hashes.length}`);
@@ -738,7 +776,7 @@ export async function runGeometryDimension(ctx) {
         'const marginOp = defineProcess({ id: "margin-op", title: "Margin", scopes: ["item", "adjust"], processTiming: false, duration: 1, props: {}, render: () => ({ shader: { inputMargin: { top: 32, right: 32, bottom: 32, left: 32 }, evaluate: "return () => ({ spatial: { clip: \\"reference\\", clipInset: [0.25, 0.25, 0.25, 0.25] } });", passes: [{ id: "m", inputs: { u_signal: "signal" }, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let dx = 20.0 / max(b.u_region.z, 1.0); let l = textureSampleLevel(u_signal, samp, in.uv - vec2<f32>(dx, 0.0), 0.0); let r = textureSampleLevel(u_signal, samp, in.uv + vec2<f32>(dx, 0.0), 0.0); return max(l, r); }` }] } }) });',
         'const computeOp = defineProcess({ id: "compute-op", title: "TileReduce16F", scopes: ["item"], processTiming: false, duration: 1, props: {}, render: () => ({ shader: { precision: "rgba16f", uniforms: { u_gain: 4.0 }, passes: [',
         '  { id: "rb_checker", inputs: { u_signal: "signal" }, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let cell = vec2<i32>(floor(in.pos.xy * 0.5)); let odd = ((cell.x + cell.y) & 1) == 1; return select(vec4<f32>(0.8, 0.0, 0.0, 1.0), vec4<f32>(0.0, 0.0, 0.8, 1.0), odd); }` },',
-        '  { id: "tile_reduce", precision: "rgba16f", mipmapped: true, inputs: { u_in: "rb_checker" }, fragment: `struct Params { u_gain: f32, }; @fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let inDims = vec2<i32>(textureDimensions(u_in, 0)); let tileOrig = (vec2<i32>(floor(in.pos.xy)) / vec2<i32>(8, 8)) * vec2<i32>(8, 8); var acc = vec4<f32>(0.0); for (var dy: i32 = 0; dy < 8; dy = dy + 1) { for (var dx: i32 = 0; dx < 8; dx = dx + 1) { let c = clamp(tileOrig + vec2<i32>(dx, dy), vec2<i32>(0), max(inDims - vec2<i32>(1), vec2<i32>(0))); acc = acc + textureLoad(u_in, c, 0); } } let avg = acc / 64.0; return vec4<f32>(avg.rgb * u.u_gain, 1.0); }` },',
+        '  { id: "tile_reduce", precision: "rgba16f", mipmapped: true, inputs: { u_in: "rb_checker" }, fragment: `struct Params { u_gain: f32, }; @fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let dims = vec2<i32>(textureDimensions(u_in, 0)); let tileOrigin = (vec2<i32>(floor(in.pos.xy)) / 8) * 8; var sum = vec4<f32>(0.0); for (var dy: i32 = 0; dy < 8; dy = dy + 1) { for (var dx: i32 = 0; dx < 8; dx = dx + 1) { let c = clamp(tileOrigin + vec2<i32>(dx, dy), vec2<i32>(0), max(dims - vec2<i32>(1), vec2<i32>(0))); sum = sum + textureLoad(u_in, c, 0); } } let avg = sum / 64.0; return vec4<f32>(avg.rgb * u.u_gain, 1.0); }` },',
         '  { id: "tone", inputs: { u_c: "tile_reduce" }, samplers: { u_c: { addressMode: "clamp-to-edge", filter: "mipmap-linear" } }, fragment: `struct Params { u_gain: f32, }; @fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let hdr = sample_u_c(in.uv, 1.0); return vec4<f32>(hdr.rgb / max(u.u_gain, 1.0), 1.0); }` },',
         "] } }) });",
         'const shiftedBox = defineComponent({ id: "shifted-box", title: "Shifted", timeline: "card", sourceTime: () => ({ kind: "timed" }), render: () => ({ region: { x: 0, y: 0, width: 320, height: 180 }, visual: { kind: "shader", shader: { spatial: { transform: [1,0,0,0, 0,1,0,0, 0,0,1,0, 160,0,0,1] }, passes: [{ id: "m", inputs: {}, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let inside = in.uv.x >= 0.05 && in.uv.x <= 0.45 && in.uv.y >= 0.2 && in.uv.y <= 0.8; return select(vec4<f32>(0.0,0.0,0.0,0.0), vec4<f32>(0.95,0.25,0.15,1.0), inside); }` }] } } }) });',
@@ -758,7 +796,7 @@ export async function runGeometryDimension(ctx) {
       "timeline-geom-tile-mirror-repeat.svml", "timeline-geom-tile-repeat.svml", "timeline-geom-tile-transparent-border.svml",
       "timeline-geom-radial.svml", "timeline-geom-mip.svml", "timeline-geom-vel-src.svml", "timeline-geom-vel-sp.svml",
       "timeline-geom-margin.svml", "timeline-geom-compute.svml", "timeline-geom-shift.svml",
-      "timeline-geom-wgsl-ok.svml", "timeline-geom-wgsl-bad.svml", "timeline-geom-bad-cs.svml",
+      "timeline-geom-wgsl-ok.svml", "timeline-geom-wgsl-bad.svml",
     ];
     try {
       // Mipmap pyramid
@@ -861,7 +899,7 @@ export async function runGeometryDimension(ctx) {
       assert(pixelAt(marSt.pixels, w, 88, 90)[1] > 180 && pixelAt(marSt.pixels, w, 40, 90)[1] < 30,
         `geometry.inputMargin: in=${pixelAt(marSt.pixels, w, 88, 90)} out=${pixelAt(marSt.pixels, w, 40, 90)}`);
 
-      // Compute 8x8 workgroupBarrier + rgba16f HDR + mipmapped readback
+      // Portable single-source @fragment 8x8 tile reduction + rgba16f HDR + mipmapped readback (identical across WebGPU & WebGL 2)
       await ctx.writeTimeline("timeline-geom-compute.svml", {
         id: "geom-compute", name: "geom-compute", width: w, height: h,
         pictureTracks: [{
@@ -881,7 +919,7 @@ export async function runGeometryDimension(ctx) {
       const csSt = await ctx.renderStill({ document: "timeline-geom-compute.svml", destination: "exports/geom-compute.png", frames: [1] });
       const csRgb = regionMeanRgb(csSt.pixels, w, 40, 32, 280, 148);
       assert(csRgb[0] >= 92 && csRgb[0] <= 112 && csRgb[2] >= 92 && csRgb[2] <= 112 && csRgb[1] < 8,
-        `geometry.compute: expected HDR 1.6/4.0 -> ~102, got ${csRgb.map(v => v.toFixed(1))}`);
+        `geometry.tile-reduce-16f: expected HDR 1.6/4.0 -> ~102, got ${csRgb.map(v => v.toFixed(1))}`);
 
       // Shifted spatial.transform shader followed by rgb-transfer (grade) + blur
       await ctx.writeTimeline("timeline-geom-shift.svml", {
@@ -976,12 +1014,12 @@ export async function runGeometryDimension(ctx) {
         true,
       );
 
-      // Compact negative shader contract guard (samplers, temporalInputs, compute, TDR, feedback, AOV)
+      // Compact negative shader contract guard (samplers, temporalInputs, non-fragment pass kind, TDR, feedback, AOV)
       const basePass = { id: "p0", inputs: { u_signal: "signal" }, fragment: "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(1.0); }" };
       const badShaders = [
         { passes: [{ ...basePass, samplers: { u_missing: { addressMode: "clamp-to-edge", filter: "linear" } } }] },
         { temporalInputs: { signal: { input: "signal", offset: { kind: "frame", offset: ["-1", "1"] } } }, passes: [basePass] },
-        { passes: [{ id: "c", kind: "compute", workgroupSize: [32, 16], inputs: {}, compute: "@compute @workgroup_size(32, 16, 1) fn main() {}" }] },
+        { passes: [{ id: "c", kind: "unknown-stage", inputs: {}, fragment: "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(1.0); }" }] },
         { passes: Array.from({ length: 17 }, (_, i) => ({ ...basePass, id: `p${i}` })) },
         { feedback: { buffers: { prev: { source: "missing_pass" } } }, passes: [basePass] },
         { aovInputs: { a: { kind: "albedo", input: "signal" } }, passes: [basePass] },

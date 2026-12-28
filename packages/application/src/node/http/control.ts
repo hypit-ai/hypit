@@ -94,6 +94,7 @@ export async function handleControlRoutes(
   response: ServerResponse,
   url: URL,
   trustedSocket: boolean,
+  isLoopback: boolean,
 ): Promise<boolean> {
   if (!url.pathname.startsWith("/api/application")) return false;
   if (!ctx.security.authorized(request, trustedSocket)) {
@@ -159,6 +160,12 @@ export async function handleControlRoutes(
       return true;
     }
     sendJson(response, 200, hardware);
+    return true;
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/application/render-config") {
+    const config = await ctx.application.renderRuntimeConfig({ isLoopback });
+    sendJson(response, 200, config ?? { preferredBackend: "auto" });
     return true;
   }
 

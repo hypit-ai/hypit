@@ -1,26 +1,25 @@
 #!/usr/bin/env node
 /**
- * Deterministic WebGL 2 Backend Contract, Single-Owner Architecture & WGSL Translation CI Gate.
+ * Deterministic WebGL 2 Backend Contract, Bundle Isolation, WGSL Translation & Policy Matrix Gate.
  *
- * Runs in < 3s (zero browser launch):
- *   1. Strict Single-Owner & Bidirectional Source Isolation:
- *      - Shared compositor core & rgb-correction have ZERO WebGPU / WebGL / luma / naga references.
- *      - Native WebGPU backend (`backends/webgpu`) has ZERO WebGL 2 / luma / naga references.
- *      - Isolated WebGL 2 backend (`backends/webgl2`) has ZERO WebGPU / `navigator.gpu` references.
- *      - Single-Owner checks: zero `navigator.gpu.requestAdapter` outside `backend-factory.ts`/`backends/webgpu/`,
- *        zero duplicate software-GPU regex outside `backend-policy.ts`, zero `@compute`/`var<workgroup>` in optical flow.
- *   2. Strict Built Bundle Isolation:
- *      - `picture-worker.js` contains ZERO `@luma.gl` / `naga-wasm` runtime code.
- *      - `picture-webgl2-backend.js` contains ZERO `navigator.gpu` / `createWebGpuBackend` / `GPUExternalTexture`.
- *      - `naga_bg.wasm` exists and is a valid WebAssembly binary.
+ * Runs in < 3s (zero browser launch; complements AST boundary checks in `scripts/check-arch.mjs`):
+ *   1. Single-Owner Regex & Isolation Verification:
+ *      - Zero duplicate software-GPU regex outside Layer 1 `packages/picture-program/src/backend-policy.ts`.
+ *      - Zero `@luma.gl` imports anywhere in `packages/picture-program/src/`.
+ *      - Zero `navigator.gpu.requestAdapter()` in `packages/studio/src/`.
+ *   2. Strict Built Bundle & Versioned Asset Isolation:
+ *      - `picture-worker.js` contains ZERO WebGL 2 / `naga-wasm` runtime code.
+ *      - `picture-webgl2-backend.js` contains ZERO WebGPU / `navigator.gpu` / `GPUExternalTexture` code.
+ *      - `naga_bg.wasm` has valid WebAssembly magic bytes and immutable cacheability only for matching `nagaWasmHash`.
  *   3. 100% WGSL -> GLSL ES 300 Translation Contract via Shipped `naga-wasm`:
- *      - All 19 built-in shaders in `webgpu-shaders.ts` (including YUV, PNG16, `fs_pack16`, `poly3d_depth`, `rgb_transfer`).
+ *      - All 19 built-in shaders in `builtin-shaders.ts` (including YUV, PNG16, `fs_pack16`, `poly3d_depth`, `rgb_transfer`).
  *      - All 13 `@fragment` optical-flow kernels in `optical-flow-shaders.ts`.
  *      - All `@hypit/motion-fine` and `@hypit/color-fine` WGSL fragment shaders.
- *      - Synthetic custom WGSL shaders covering every `wgsl-params.ts` type, custom samplers, and common helpers.
- *   4. Exhaustive Policy & Budget Unit Tests (`backend-policy.ts`):
- *      - `compareDriverVersions`, `preselectBackendBeforeWebGpu`, `decideCompositorBackend`,
- *        `classifyGpuProfile`, and `computeGpuCacheBudgetBytes` (preserving R4.8 constrained budgets).
+ *      - Synthetic custom WGSL shader covering every `wgsl-params.ts` type, custom samplers, and common helpers.
+ *   4. Multi-Adapter Backend Policy, Runtime-Config Schema, WARP Host Classifier & VRAM Budget Matrix:
+ *      - `compareDriverVersions`, `preselectBackendBeforeWebGpu`, `decideCompositorBackend` (including dual-GPU
+ *        Intel + NVIDIA laptops and single-Intel legacy/fixed drivers), `parsePictureRuntimeConfig`,
+ *        `needsUndoBt709Apple`, `classifyGpuProfile`, `computeGpuCacheBudgetBytes`, and `isSoftwareOnlyHostGpu`.
  */
 import { readdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -30,7 +29,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..");
 const picPkgRoot = join(repoRoot, "packages/picture-program");
-const compositorDir = join(picPkgRoot, "src/browser/compositor");
+const renderLocalRoot = join(repoRoot, "packages/render-local");
 
 function assert(condition, message) {
   if (!condition) throw new Error(`CONTRACT VIOLATION: ${message}`);
@@ -53,122 +52,50 @@ async function listTsFiles(dir) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Strict Single-Owner & Bidirectional Source Isolation
+// 1. Single-Owner Regex & Source Hygiene Checks
 // ---------------------------------------------------------------------------
-console.log("[1/4] Checking strict bidirectional source & Single-Owner isolation...");
-
-const compositorTopLevelFiles = (await readdir(compositorDir, { withFileTypes: true }))
-  .filter(e => e.isFile() && e.name.endsWith(".ts") && e.name !== "backend-factory.ts")
-  .map(e => join(compositorDir, e.name))
-  .sort();
-const sharedCoreFiles = [
-  ...compositorTopLevelFiles,
-  join(picPkgRoot, "src/browser/rgb-correction.ts"),
-];
-
-const forbiddenInSharedCore = [
-  /webgpu-types/u,
-  /@luma\.gl/u,
-  /naga-wasm/u,
-  /backends\/webgpu/u,
-  /backends\/webgl2/u,
-  /\bGPUDevice\b/u,
-  /\bGPUAdapter\b/u,
-  /\bGPUTexture\b/u,
-  /\bGPURenderPipeline\b/u,
-  /\bGPUBindGroup\b/u,
-  /\bGPUCommandEncoder\b/u,
-  /\bGPUExternalTexture\b/u,
-  /\bWebGL2RenderingContext\b/u,
-  /\bWebGLProgram\b/u,
-  /\bWebGLTexture\b/u,
-  /navigator\.gpu/u,
-];
-
-for (const file of sharedCoreFiles) {
-  const code = stripComments(await readFile(file, "utf8"));
-  const rel = relative(repoRoot, file);
-  for (const rx of forbiddenInSharedCore) {
-    assert(!rx.test(code), `${rel}: forbidden backend token ${rx} found in backend-agnostic core`);
-  }
-}
-
-const webgpuFiles = await listTsFiles(join(compositorDir, "backends/webgpu"));
-assert(webgpuFiles.length > 0, "Expected at least one file under backends/webgpu/");
-const forbiddenInWebGpu = [
-  /backends\/webgl2/u,
-  /@luma\.gl/u,
-  /naga-wasm/u,
-  /naga_bg\.wasm/u,
-  /\bWebGL2RenderingContext\b/u,
-  /\bcreateWebGl2Backend\b/u,
-];
-for (const file of webgpuFiles) {
-  const code = stripComments(await readFile(file, "utf8"));
-  const rel = relative(repoRoot, file);
-  for (const rx of forbiddenInWebGpu) {
-    assert(!rx.test(code), `${rel}: WebGL 2 token ${rx} leaked into native WebGPU backend`);
-  }
-}
-
-const webgl2Files = await listTsFiles(join(compositorDir, "backends/webgl2"));
-assert(webgl2Files.length > 0, "Expected at least one file under backends/webgl2/");
-const forbiddenInWebGl2 = [
-  /webgpu-types/u,
-  /backends\/webgpu/u,
-  /navigator\.gpu/u,
-  /\bGPUDevice\b/u,
-  /\bGPUAdapter\b/u,
-  /\bGPUTexture\b/u,
-  /\bGPURenderPipeline\b/u,
-  /\bGPUExternalTexture\b/u,
-  /\bcreateWebGpuBackend\b/u,
-  /@luma\.gl/u,
-];
-for (const file of webgl2Files) {
-  const code = stripComments(await readFile(file, "utf8"));
-  const rel = relative(repoRoot, file);
-  for (const rx of forbiddenInWebGl2) {
-    assert(!rx.test(code), `${rel}: WebGPU token ${rx} leaked into isolated WebGL 2 backend`);
-  }
-}
-
-// Single-Owner checks across picture-program & studio
-const opticalFlowShaderCode = stripComments(await readFile(join(picPkgRoot, "src/optical-flow-shaders.ts"), "utf8"));
-assert(!/@compute\b/u.test(opticalFlowShaderCode), "optical-flow-shaders.ts must not contain @compute (single-source @fragment only)");
-assert(!/var<workgroup>/u.test(opticalFlowShaderCode), "optical-flow-shaders.ts must not contain var<workgroup>");
+console.log("[1/4] Checking single-owner policy regex & zero-luma source hygiene...");
 
 const studioFiles = await listTsFiles(join(repoRoot, "packages/studio/src"));
 for (const file of studioFiles) {
   const code = stripComments(await readFile(file, "utf8"));
   const rel = relative(repoRoot, file);
-  assert(!/requestAdapter\s*\(/u.test(code), `${rel}: Studio must never call navigator.gpu.requestAdapter() (breaks Windows Intel WebGL 2 isolation)`);
+  assert(!/requestAdapter\s*\(/u.test(code), `${rel}: Studio must never call navigator.gpu.requestAdapter()`);
   assert(!/swiftshader\|llvmpipe/iu.test(code), `${rel}: duplicate software GPU regex found; import isSoftwareGpuText from @hypit/picture-program`);
 }
 
 const allPicSrcFiles = await listTsFiles(join(picPkgRoot, "src"));
 for (const file of allPicSrcFiles) {
   const rel = relative(picPkgRoot, file).replace(/\\/gu, "/");
-  if (rel === "src/browser/compositor/backend-policy.ts") continue;
   const code = stripComments(await readFile(file, "utf8"));
-  assert(!/swiftshader\|llvmpipe/iu.test(code), `packages/picture-program/${rel}: duplicate software GPU regex found outside backend-policy.ts`);
+  assert(!/@luma\.gl/u.test(code), `packages/picture-program/${rel}: forbidden @luma.gl reference`);
+  if (rel === "src/backend-policy.ts") continue;
+  assert(!/swiftshader\|llvmpipe/iu.test(code), `packages/picture-program/${rel}: duplicate software GPU regex found outside src/backend-policy.ts`);
 }
 
-console.log(`  PASS static isolation (${sharedCoreFiles.length} core + ${webgpuFiles.length} webgpu + ${webgl2Files.length} webgl2 + ${studioFiles.length} studio files)`);
+console.log(`  PASS source hygiene (${allPicSrcFiles.length} picture-program + ${studioFiles.length} studio files)`);
 
 // ---------------------------------------------------------------------------
-// 2. Built Bundle Isolation
+// 2. Built Bundle & Versioned WASM Asset Isolation
 // ---------------------------------------------------------------------------
-console.log("[2/4] Checking built Worker / WebGL 2 bundle isolation...");
+console.log("[2/4] Checking built Worker / WebGL 2 bundle & versioned asset isolation...");
 
 const runtimeAssetsMod = await import(pathToFileURL(join(picPkgRoot, "dist/runtime-assets-node.js")).href);
+const runtimeMetaMod = await import(pathToFileURL(join(picPkgRoot, "dist/picture-runtime.js")).href);
 const workerAsset = runtimeAssetsMod.resolvePictureRuntimeAsset("picture-worker.js");
 const webgl2Asset = runtimeAssetsMod.resolvePictureRuntimeAsset("picture-webgl2-backend.js");
 const wasmAsset = runtimeAssetsMod.resolvePictureRuntimeAsset("naga_bg.wasm");
+const versionedWasmAsset = runtimeAssetsMod.resolvePictureRuntimeAsset("naga_bg.wasm", runtimeMetaMod.nagaWasmHash);
+const staleWasmAsset = runtimeAssetsMod.resolvePictureRuntimeAsset("naga_bg.wasm", "000000000000");
 
 assert(workerAsset && workerAsset.body.byteLength > 10_000, "picture-worker.js runtime asset missing or empty");
 assert(webgl2Asset && webgl2Asset.body.byteLength > 10_000, "picture-webgl2-backend.js runtime asset missing or empty");
 assert(wasmAsset && wasmAsset.body.byteLength > 100_000, "naga_bg.wasm runtime asset missing or empty");
+assert(typeof runtimeMetaMod.nagaWasmHash === "string" && /^[0-9a-f]{12}$/u.test(runtimeMetaMod.nagaWasmHash),
+  `Invalid nagaWasmHash: ${JSON.stringify(runtimeMetaMod.nagaWasmHash)}`);
+assert(wasmAsset.cacheable === false, "Unversioned naga_bg.wasm must not be marked immutable-cacheable");
+assert(versionedWasmAsset && versionedWasmAsset.cacheable === true, "Current-hash naga_bg.wasm must be cacheable");
+assert(staleWasmAsset && staleWasmAsset.cacheable === false, "Mismatched-hash naga_bg.wasm must not be cacheable");
 assert(
   wasmAsset.body[0] === 0x00 && wasmAsset.body[1] === 0x61 && wasmAsset.body[2] === 0x73 && wasmAsset.body[3] === 0x6d,
   "naga_bg.wasm does not start with valid WebAssembly magic bytes",
@@ -187,7 +114,7 @@ for (const token of ["navigator.gpu", "createWebGpuBackend", "GPUExternalTexture
 console.log(
   `  PASS bundle isolation (worker=${(workerAsset.body.byteLength / 1024).toFixed(1)} KiB, `
   + `webgl2=${(webgl2Asset.body.byteLength / 1024).toFixed(1)} KiB, `
-  + `wasm=${(wasmAsset.body.byteLength / 1024).toFixed(1)} KiB)`,
+  + `wasm=${(wasmAsset.body.byteLength / 1024).toFixed(1)} KiB, hash=${runtimeMetaMod.nagaWasmHash})`,
 );
 
 // ---------------------------------------------------------------------------
@@ -216,7 +143,7 @@ function verifyWgslPair(label, wgsl, vsEntry, fsEntry) {
   assert(fs.code.includes("#version 300 es"), `${label}: fragment GLSL missing #version 300 es`);
 }
 
-const shadersMod = await import(pathToFileURL(join(picPkgRoot, "dist/webgpu-shaders.js")).href);
+const shadersMod = await import(pathToFileURL(join(picPkgRoot, "dist/builtin-shaders.js")).href);
 const flowMod = await import(pathToFileURL(join(picPkgRoot, "dist/optical-flow-shaders.js")).href);
 const commonMod = await import(pathToFileURL(join(picPkgRoot, "dist/wgsl-common.js")).href);
 
@@ -259,17 +186,14 @@ const opticalFlowShaders = [
 ];
 
 let translatedCount = 0;
-const checkedWebGpuExports = new Set();
-const checkedFlowExports = new Set();
 for (const [label, wgsl, vs, fs] of builtinShaders) {
   verifyWgslPair(label, wgsl, vs, fs);
   translatedCount += 1;
 }
 for (const [key, val] of Object.entries(shadersMod)) {
   if (/^wgsl[A-Z][A-Za-z0-9]+Source$/u.test(key) && typeof val === "string") {
-    checkedWebGpuExports.add(key);
     if (key === "wgslVideoNormExternalSource" || key === "wgslBlitExternalSource" || key === "wgslPackBufferComputeSource") continue;
-    assert(builtinShaders.some(([, src]) => src === val), `Unverified webgpu-shaders.ts export: ${key}`);
+    assert(builtinShaders.some(([, src]) => src === val), `Unverified builtin-shaders.ts export: ${key}`);
   }
 }
 for (const [label, wgsl, vs, fs] of opticalFlowShaders) {
@@ -278,12 +202,10 @@ for (const [label, wgsl, vs, fs] of opticalFlowShaders) {
 }
 for (const [key, val] of Object.entries(flowMod)) {
   if (/^wgsl[A-Z][A-Za-z0-9]+Source$/u.test(key) && typeof val === "string") {
-    checkedFlowExports.add(key);
     assert(opticalFlowShaders.some(([, src]) => src === val), `Unverified optical-flow-shaders.ts export: ${key}`);
   }
 }
 
-// Wrap and translate every custom fragment WGSL body discovered in packages/motion-fine & packages/color-fine
 function wrapCustomFragmentWgsl(body, inputNames, samplerNames = [], hasParams = true) {
   const texDecls = inputNames.map((n, i) => `@group(0) @binding(${2 + i}) var ${n}: texture_2d<f32>;`).join("\n");
   const samplerDecls = samplerNames.map((n, i) => {
@@ -336,7 +258,6 @@ for (const dir of customShaderDirs) {
 }
 assert(packageShaderCount >= 10, `Expected >= 10 WGSL fragment shaders in motion-fine/color-fine, found ${packageShaderCount}`);
 
-// Synthetic custom shader covering every wgsl-params type + custom sampler + common helpers
 const syntheticCustom = wrapCustomFragmentWgsl(`
 struct Params {
   fVal: f32,
@@ -363,19 +284,23 @@ translatedCount += 1;
 console.log(`  PASS WGSL -> GLSL ES 300 translation (${translatedCount} shaders translated cleanly via naga-wasm)`);
 
 // ---------------------------------------------------------------------------
-// 4. Exhaustive Policy & Budget Unit Tests
+// 4. Multi-Adapter Backend Policy, Runtime-Config, WARP Classifier & Budget Tests
 // ---------------------------------------------------------------------------
-console.log("[4/4] Running backend-policy & VRAM budget unit tests...");
+console.log("[4/4] Running multi-adapter backend-policy, WARP classifier & VRAM budget matrix...");
 
 const policyMod = await import(pathToFileURL(join(picPkgRoot, "dist/index.js")).href);
+const hardwareMod = await import(pathToFileURL(join(renderLocalRoot, "dist/hardware.js")).href);
 const {
   MIN_FIXED_INTEL_WIN_DRIVER,
   classifyGpuProfile,
   compareDriverVersions,
   computeGpuCacheBudgetBytes,
   decideCompositorBackend,
+  needsUndoBt709Apple,
+  parsePictureRuntimeConfig,
   preselectBackendBeforeWebGpu,
 } = policyMod;
+const { isSoftwareOnlyHostGpu } = hardwareMod;
 
 assert(MIN_FIXED_INTEL_WIN_DRIVER === "32.0.101.9261", "Unexpected MIN_FIXED_INTEL_WIN_DRIVER");
 assert(compareDriverVersions("32.0.101.6554", "32.0.101.9261") < 0, "6554 must be < 9261");
@@ -391,31 +316,71 @@ const preCases = [
   { label: "explicit-webgpu", input: { preferredBackend: "webgpu", platform: "win32", hasNavigatorGpu: true }, expectBackend: "webgpu" },
   { label: "explicit-webgl2", input: { preferredBackend: "webgl2", platform: "darwin", hasNavigatorGpu: true }, expectBackend: "webgl2" },
   {
-    label: "win32-intel-legacy-driver",
+    label: "win32-single-intel-legacy-driver",
     input: {
       preferredBackend: "auto",
       platform: "win32",
-      hostGpuDriverInfo: { vendor: "Intel Corporation", renderer: "Intel(R) Arc(TM) 130T GPU", driverVersion: "32.0.101.6554" },
+      hostGpuDriverInfo: {
+        adapters: [{ vendor: "Intel Corporation", renderer: "Intel(R) Arc(TM) 130T GPU", driverVersion: "32.0.101.6554" }],
+      },
       hasNavigatorGpu: true,
     },
     expectBackend: "webgl2",
   },
   {
-    label: "win32-intel-fixed-driver-allows-webgpu",
+    label: "win32-single-intel-fixed-driver-allows-webgpu",
     input: {
       preferredBackend: "auto",
       platform: "win32",
-      hostGpuDriverInfo: { vendor: "Intel", renderer: "Intel Arc 130T", driverVersion: "32.0.101.9261" },
+      hostGpuDriverInfo: {
+        adapters: [{ vendor: "Intel", renderer: "Intel Arc 130T", driverVersion: "32.0.101.9261" }],
+      },
       hasNavigatorGpu: true,
     },
     expectBackend: null,
   },
   {
-    label: "win32-intel-unknown-driver",
+    label: "win32-single-intel-unknown-driver",
     input: {
       preferredBackend: "auto",
       platform: "win32",
-      hostGpuDriverInfo: { vendor: "Intel", renderer: "Intel UHD" },
+      hostGpuDriverInfo: {
+        adapters: [{ vendor: "Intel", renderer: "Intel UHD" }],
+      },
+      hasNavigatorGpu: true,
+    },
+    expectBackend: "webgl2",
+  },
+  {
+    label: "win32-dual-gpu-laptop-nvidia-browser-stays-webgpu",
+    input: {
+      preferredBackend: "auto",
+      platform: "win32",
+      hostGpuDriverInfo: {
+        adapters: [
+          { vendor: "Intel Corporation", renderer: "Intel(R) UHD Graphics 770", driverVersion: "31.0.101.2130" },
+          { vendor: "NVIDIA", renderer: "NVIDIA GeForce RTX 4070 Laptop GPU", driverVersion: "32.0.15.6614" },
+        ],
+      },
+      webglVendor: "Google Inc. (NVIDIA)",
+      webglRenderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Laptop GPU Direct3D11)",
+      hasNavigatorGpu: true,
+    },
+    expectBackend: null,
+  },
+  {
+    label: "win32-dual-gpu-laptop-intel-bound-browser-routes-webgl2",
+    input: {
+      preferredBackend: "auto",
+      platform: "win32",
+      hostGpuDriverInfo: {
+        adapters: [
+          { vendor: "Intel Corporation", renderer: "Intel(R) UHD Graphics 770", driverVersion: "31.0.101.2130" },
+          { vendor: "NVIDIA", renderer: "NVIDIA GeForce RTX 4070 Laptop GPU", driverVersion: "32.0.15.6614" },
+        ],
+      },
+      webglVendor: "Google Inc. (Intel)",
+      webglRenderer: "ANGLE (Intel, Intel(R) UHD Graphics 770 Direct3D11)",
       hasNavigatorGpu: true,
     },
     expectBackend: "webgl2",
@@ -497,7 +462,9 @@ const fullCases = [
     input: {
       preferredBackend: "auto",
       platform: "win32",
-      hostGpuDriverInfo: { vendor: "Intel", renderer: "Intel Arc", driverVersion: "32.0.101.9261" },
+      hostGpuDriverInfo: {
+        adapters: [{ vendor: "Intel", renderer: "Intel Arc", driverVersion: "32.0.101.9261" }],
+      },
       hasNavigatorGpu: true,
       webGpuProbe: { vendor: "intel", description: "Intel Arc", isFallbackAdapter: false },
     },
@@ -533,7 +500,45 @@ for (const tc of fullCases) {
     `decideCompositorBackend[${tc.label}]: expected ${tc.expectBackend}, got ${JSON.stringify(got)}`);
 }
 
-// Verify R4.8 constrained VRAM budgets (192 / 256 / 320 MiB vs 256 / 384 / 512 MiB) & GPU profile classifier
+// Runtime-config wire parser (current multi-adapter schema only)
+const parsedValid = parsePictureRuntimeConfig({
+  preferredBackend: "webgl2",
+  hostGpuDriverInfo: {
+    adapters: [{ vendor: "Intel", renderer: "Intel UHD", driverVersion: "31.0.101.2130" }],
+  },
+});
+assert(parsedValid.preferredBackend === "webgl2" && parsedValid.hostGpuDriverInfo?.adapters.length === 1,
+  `Unexpected parsed runtime-config: ${JSON.stringify(parsedValid)}`);
+const parsedInvalidLegacy = parsePictureRuntimeConfig({
+  preferredBackend: "unknown",
+  hostGpuDriverInfo: { vendor: "Intel", renderer: "Intel UHD", driverVersion: "31.0.101.2130" },
+});
+assert(parsedInvalidLegacy.preferredBackend === undefined && parsedInvalidLegacy.hostGpuDriverInfo === undefined,
+  `Invalid runtime-config payload must be rejected by structural rules: ${JSON.stringify(parsedInvalidLegacy)}`);
+
+// Apple VideoToolbox BT.709 transfer quirk (WebGPU macOS NV12 only)
+const nv12Bt709 = { format: "NV12", colorSpace: { transfer: "bt709", matrix: "bt709" } };
+assert(needsUndoBt709Apple(nv12Bt709, "webgpu", "darwin") === true, "macOS WebGPU NV12 bt709 must undo BT709_APPLE");
+assert(needsUndoBt709Apple(nv12Bt709, "webgl2", "darwin") === false, "macOS WebGL 2 must not undo BT709_APPLE");
+assert(needsUndoBt709Apple(nv12Bt709, "webgpu", "win32") === false, "Windows WebGPU must not undo BT709_APPLE");
+
+// Windows software-only VM classifier for WARP launch flags
+assert(isSoftwareOnlyHostGpu({ adapters: [{ vendor: "Microsoft", renderer: "Microsoft Hyper-V Video" }] }) === true,
+  "Hyper-V only adapter must classify as software-only host");
+assert(isSoftwareOnlyHostGpu({ adapters: [{ vendor: "Microsoft", renderer: "Microsoft Basic Display Adapter" }] }) === true,
+  "Microsoft Basic Display Adapter only must classify as software-only host");
+assert(isSoftwareOnlyHostGpu({
+  adapters: [
+    { vendor: "Microsoft", renderer: "Microsoft Hyper-V Video" },
+    { vendor: "NVIDIA", renderer: "NVIDIA GeForce RTX 4070" },
+  ],
+}) === false, "Host with hardware GPU alongside virtual adapter must not classify as software-only");
+assert(isSoftwareOnlyHostGpu({ adapters: [{ vendor: "Intel", renderer: "Intel(R) UHD Graphics 770" }] }) === false,
+  "Intel UHD hardware GPU must not classify as software-only");
+assert(isSoftwareOnlyHostGpu(null) === false && isSoftwareOnlyHostGpu({ adapters: [] }) === false,
+  "Null/empty host adapter inventory must not classify as software-only");
+
+// R4.8 constrained VRAM budgets (192 / 256 / 320 MiB vs 256 / 384 / 512 MiB) & GPU profile classifier
 const uhdProfile = classifyGpuProfile({ platform: "win32", vendor: "Intel", renderer: "Intel(R) UHD Graphics 630" });
 assert(uhdProfile.constrainedGpu === true && uhdProfile.hardwareAccelerated === true && uhdProfile.requiresCpuReadbackPresentation === false,
   `Unexpected UHD profile: ${JSON.stringify(uhdProfile)}`);
@@ -552,5 +557,5 @@ assert(computeGpuCacheBudgetBytes({ width: 1920, height: 1080, linear: false, co
 assert(computeGpuCacheBudgetBytes({ width: 3840, height: 2160, linear: false, constrainedGpu: false }) === 384 * MiB, "Normal 4K budget must be 384 MiB");
 assert(computeGpuCacheBudgetBytes({ width: 3840, height: 2160, linear: true, constrainedGpu: false }) === 512 * MiB, "Normal 4K linear budget must be 512 MiB");
 
-console.log(`  PASS policy & VRAM budget tests (${preCases.length} pre-WebGPU + ${fullCases.length} full decision + 8 driver + 9 profile/budget assertions)`);
+console.log(`  PASS policy, runtime-config, WARP & VRAM budget matrix (${preCases.length} pre-WebGPU + ${fullCases.length} full decision + 8 driver + 19 schema/quirk/WARP/budget assertions)`);
 console.log("\nALL WEBGL 2 CONTRACT & SINGLE-OWNER ISOLATION CHECKS PASSED!");

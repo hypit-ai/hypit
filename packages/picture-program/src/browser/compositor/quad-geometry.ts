@@ -1,7 +1,7 @@
 import type { PictureRect } from "../../picture-space.js";
 import { mat4Multiply, mat4Ortho, type Mat4 } from "../../space-math.js";
 import type { BlitBlendMode, CompositorBackendKind, MutableCompositorRenderStats } from "./backend-contract.js";
-import { needsUndoBt709Apple, type BackendPolicyPlatform } from "./backend-policy.js";
+import { needsUndoBt709Apple, type BackendPolicyPlatform } from "../../backend-policy.js";
 
 /**
  * Single authoritative owner of backend-agnostic blit/pack uniform packing,
