@@ -240,6 +240,7 @@ export async function createWebGl2Backend(
     depth: false,
     stencil: false,
     powerPreference: "high-performance",
+    failIfMajorPerformanceCaveat: false,
   });
   if (!rawGl) {
     throw new Error("Failed to acquire a WebGL 2 context on OffscreenCanvas.");

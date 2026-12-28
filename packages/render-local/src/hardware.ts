@@ -179,9 +179,12 @@ export function chromiumGpuLaunchArgs(): readonly string[] {
     // Respect Chromium's native gpu_driver_bug_list and domain-blocking safeguards on Windows:
     // never pass `--ignore-gpu-blocklist`, `--disable-domain-blocking-for-3d-apis`, or experimental
     // encode overrides that force unsupported/discontinued WDDM drivers onto WebGPU D3D12.
+    // `--enable-unsafe-swiftshader` only permits software fallback on GPU-less VMs (e.g. CI runners)
+    // and is a no-op when a hardware GPU adapter is present.
     return [
       "--use-gl=angle",
       "--use-angle=d3d11",
+      "--enable-unsafe-swiftshader",
       ...headlessPacing,
     ];
   }

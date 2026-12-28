@@ -73,7 +73,7 @@ export type ClassifiedGpuProfile = {
 const INTEL_RE = /\bintel\b/i;
 const INTEL_ARC_RE = /\barc\b/i;
 const CONSTRAINED_IGPU_RE = /\b(?:uhd|hd graphics|iris)\b/i;
-const SOFTWARE_RENDERER_RE = /swiftshader|llvmpipe|softpipe|basic render|warp|microsoft basic|software|cpu/i;
+const SOFTWARE_RENDERER_RE = /swiftshader|llvmpipe|softpipe|basic render|warp|microsoft basic|hyper-v|software|cpu/i;
 
 export function parseDriverVersionTuple(raw: string | null | undefined): readonly number[] | null {
   if (!raw || typeof raw !== "string") return null;
