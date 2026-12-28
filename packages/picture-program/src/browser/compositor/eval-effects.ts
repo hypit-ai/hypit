@@ -25,6 +25,7 @@ import { solveNodeWorkRegion } from "./frame-geometry.js";
 import { surfTarget, type CompositorBackend } from "./backend-contract.js";
 import type { LeafRenderer } from "./leaves.js";
 import type { ShaderAndGradePasses } from "./passes.js";
+import type { CompositorSessionMetrics } from "./session-metrics.js";
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
@@ -47,6 +48,7 @@ type QuantizedRegion = { readonly region: PictureRect; readonly width: number; r
 export type EffectsEvalContext = {
   readonly gpu: CompositorBackend;
   readonly host: CompositorHostDeps;
+  readonly metrics: CompositorSessionMetrics;
   readonly leaves: LeafRenderer;
   readonly passes: ShaderAndGradePasses;
   readonly compNodes: Readonly<Record<string, RuntimeCompositorNode>>;
@@ -154,6 +156,7 @@ export async function evalBuiltinEffectNode(
   const {
     gpu,
     host,
+    metrics,
     leaves,
     passes,
     compNodes,
@@ -261,8 +264,8 @@ export async function evalBuiltinEffectNode(
         && ((detail?.grain ?? 0) === 0 || (directSurf.width >= q.width - 2 && directSurf.height >= q.height - 2))
         && rectContains(directSurf.region, q.region)
       ) {
-        if (isFusedCsc) gpu.stats.fusedColorTransferPasses += 1;
-        gpu.stats.directSurfaceHandoffs += 1;
+        if (isFusedCsc) metrics.stats.fusedColorTransferPasses += 1;
+        metrics.stats.directSurfaceHandoffs += 1;
         try {
           return passes.runRgbTransfer(
             directSurf,
@@ -287,7 +290,7 @@ export async function evalBuiltinEffectNode(
       gpu.clearTarget(inpTarget, [0, 0, 0, 0]);
       await renderIntoTarget(sourceId, inpTarget, inp.region, inp.width, inp.height, mat4Identity(), 1, null, 0, density, inst);
       inp.contentToken = compositeContentToken(sourceId, inst, q);
-      if (isFusedCsc) gpu.stats.fusedColorTransferPasses += 1;
+      if (isFusedCsc) metrics.stats.fusedColorTransferPasses += 1;
       return passes.runRgbTransfer(
         inp,
         node.transfer,

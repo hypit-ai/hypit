@@ -23,6 +23,8 @@ import { needsUndoBt709Apple } from "../../backend-policy.js";
 import { computeMipLevelCount } from "./gpu-ledger.js";
 import type { OpticalFlowEngine } from "./optical-flow.js";
 import type { ShaderAndGradePasses } from "./passes.js";
+import type { CompositorPresentation } from "./presentation.js";
+import type { CompositorSessionMetrics } from "./session-metrics.js";
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
@@ -123,6 +125,8 @@ export function createMediaSurfaces(
   host: CompositorHostDeps,
   opticalFlow: OpticalFlowEngine,
   passes: ShaderAndGradePasses,
+  presentation: CompositorPresentation,
+  metrics: CompositorSessionMetrics,
 ): MediaSurfaces {
   // Key static image GPU textures by content (`url|cst|format|wxh`) rather than `nodeId` so
   // multiple clips/nodes sharing one high-res image share a single GPU texture; byte caps are
@@ -181,7 +185,7 @@ export function createMediaSurfaces(
     const imgW = loaded === null ? 0 : loaded.kind === "rgba16" ? loaded.image16.width : loaded.bitmap.width;
     const imgH = loaded === null ? 0 : loaded.kind === "rgba16" ? loaded.image16.height : loaded.bitmap.height;
     if (!loaded || imgW === 0 || imgH === 0) {
-      gpu.currentFrameProvisional = true;
+      metrics.currentFrameProvisional = true;
       return null;
     }
     const maxDim = gpu.maxTexSize;
@@ -227,7 +231,7 @@ export function createMediaSurfaces(
           }
           upload16 = { width: texW, height: texH, data: dst };
         }
-        if (dstFmt === FLOAT16_FORMAT) gpu.stats.float16Surfaces += 1;
+        if (dstFmt === FLOAT16_FORMAT) metrics.stats.float16Surfaces += 1;
         built = gpu.createPersistentTexture({
           width: texW,
           height: texH,
@@ -651,7 +655,7 @@ export function createMediaSurfaces(
 
     const mipLevels = computeMipLevelCount(spec.outW, spec.outH);
 
-    if (spec.outFmt === FLOAT16_FORMAT) gpu.stats.float16Surfaces += 1;
+    if (spec.outFmt === FLOAT16_FORMAT) metrics.stats.float16Surfaces += 1;
     const tracked = gpu.createPersistentTexture({
       width: spec.outW,
       height: spec.outH,
@@ -858,7 +862,7 @@ export function createMediaSurfaces(
     const expectedVideoFrame = isFrameInUsage(videoEntry.usage, activeDiscreteFrameForInstant(instant, maxProgFrame));
     const hit = lookupVideoFrameSlot(videoEntry, instant, outputLinear);
     if (!hit) {
-      if (expectedVideoFrame) gpu.currentFrameProvisional = true;
+      if (expectedVideoFrame) metrics.currentFrameProvisional = true;
       return null;
     }
     const src = hit.source;
@@ -871,7 +875,7 @@ export function createMediaSurfaces(
     const activeInterp = hit.interpretation ?? videoEntry.interpretation;
     const packedAlpha = hit.packedAlpha ?? videoEntry.packedAlpha;
     if (!src && !planarYuv && !gpuCacheKey) {
-      if (expectedVideoFrame) gpu.currentFrameProvisional = true;
+      if (expectedVideoFrame) metrics.currentFrameProvisional = true;
       return null;
     }
     const hasSecondary = Boolean(secondarySrc || secondaryPlanarYuv || secondaryGpuCacheKey);
@@ -879,7 +883,7 @@ export function createMediaSurfaces(
       const surf = lookupCachedVideoSurface(gpuCacheKey, node, outputLinear)
         ?? materializeVideoSample(videoEntry, node, src, planarYuv, activeInterp, packedAlpha, false, false, outputLinear, mipmapped);
       if (!surf) {
-        if (expectedVideoFrame) gpu.currentFrameProvisional = true;
+        if (expectedVideoFrame) metrics.currentFrameProvisional = true;
         return null;
       }
       surf.contentToken = hit.contentToken;
@@ -890,7 +894,7 @@ export function createMediaSurfaces(
     const surfB = lookupCachedVideoSurface(secondaryGpuCacheKey, node, outputLinear)
       ?? materializeVideoSample(videoEntry, node, secondarySrc, secondaryPlanarYuv, activeInterp, packedAlpha, true, true, outputLinear, false);
     if (!surfA && !surfB) {
-      if (expectedVideoFrame) gpu.currentFrameProvisional = true;
+      if (expectedVideoFrame) metrics.currentFrameProvisional = true;
       return null;
     }
     if (!surfA) {
@@ -950,7 +954,14 @@ export function createMediaSurfaces(
     signal: AbortSignal | undefined,
     encodeSrgb = false,
   ): Promise<OffscreenCanvas> {
-    return gpu.materializeSurfaceToCanvas(key, ownerNodeId, surface, encodeSrgb, signal);
+    return presentation.materializeSurfaceToCanvas(
+      key,
+      ownerNodeId,
+      surface,
+      encodeSrgb,
+      signal,
+      surf => materializeExternalSurface(surf, false),
+    );
   }
 
   return {
@@ -964,7 +975,7 @@ export function createMediaSurfaces(
     getVideoSurface,
     surfaceToInputCanvas,
     invalidateNode(nodeId: string): void {
-      gpu.invalidateCanvasInputs(nodeId);
+      presentation.invalidateCanvasInputs(nodeId);
       const key = nodeImageKeys.get(nodeId);
       if (key !== undefined) {
         nodeImageKeys.delete(nodeId);
@@ -976,7 +987,7 @@ export function createMediaSurfaces(
       }
     },
     invalidateAllCanvasInputs(): void {
-      gpu.invalidateCanvasInputs();
+      presentation.invalidateCanvasInputs();
     },
     clearCachedTextures(): void {
       for (const key of [...imageTextures.keys()]) deleteImageTextureKey(key);
@@ -985,14 +996,14 @@ export function createMediaSurfaces(
       deleteBakeUploadScratch();
       nodeImageKeys.clear();
       clearVideoFrameCache();
-      gpu.invalidateCanvasInputs();
+      presentation.invalidateCanvasInputs();
     },
     pruneLive(liveNodeIds: ReadonlySet<string>, liveSourceIds: ReadonlySet<string>): void {
       const liveKeys = new Set<string>();
       for (const [nid, key] of [...nodeImageKeys]) {
         if (!liveNodeIds.has(nid)) {
           nodeImageKeys.delete(nid);
-          gpu.invalidateCanvasInputs(nid);
+          presentation.invalidateCanvasInputs(nid);
         } else {
           liveKeys.add(key);
         }
@@ -1022,7 +1033,7 @@ export function createMediaSurfaces(
       videoTextures.clear();
       videoSecondaryTextures.clear();
       videoFrameCache.clear();
-      gpu.invalidateCanvasInputs();
+      presentation.invalidateCanvasInputs();
     },
   };
 }

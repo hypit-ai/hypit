@@ -5,6 +5,7 @@ import type { SampleInstant, TemporalSamplePoint } from "../../temporal-footprin
 import { MAX_RENDER_DENSITY } from "../display-surface.js";
 import { surfTarget, surfView, type CompositorBackend } from "./backend-contract.js";
 import type { MediaSurfaces } from "./media-surfaces.js";
+import type { CompositorSessionMetrics } from "./session-metrics.js";
 import type {
   CompositorSurface,
   OffscreenSurfaceFormat,
@@ -27,6 +28,7 @@ type QuantizedRegion = { readonly region: PictureRect; readonly width: number; r
 
 export type TemporalEvalContext = {
   readonly gpu: CompositorBackend;
+  readonly metrics: CompositorSessionMetrics;
   readonly media: MediaSurfaces;
   readonly signal: AbortSignal | undefined;
   readonly compInstanceSeq: number;
@@ -96,6 +98,7 @@ export async function evalTemporalNode(
 ): Promise<CompositorSurface | null> {
   const {
     gpu,
+    metrics,
     media,
     signal,
     compInstanceSeq,
@@ -129,7 +132,7 @@ export async function evalTemporalNode(
     const hostInstant = inst;
     const hostDf = activeDiscreteFrame(hostInstant);
     if (isShutterSubtreeStationary(node.input, schedule, hostInstant, density)) {
-      gpu.stats.temporalShutterBypassed += 1;
+      metrics.stats.temporalShutterBypassed += 1;
       return await evalToSurface(node.input, density, requestedRegion, hostInstant);
     }
     const analyzed = tryAnalyzeShutterTransformChain(node.input, hostDf);
@@ -145,7 +148,7 @@ export async function evalTemporalNode(
         const baseSup = nodeSupport(analyzed.baseId, hostInstant);
         if (baseSup.width <= 0 || baseSup.height <= 0) return null;
         if (shutterChainIsStationary(baseSup, evaluated)) {
-          gpu.stats.temporalShutterBypassed += 1;
+          metrics.stats.temporalShutterBypassed += 1;
           return await evalToSurface(node.input, density, requestedRegion, hostInstant);
         }
         let maxMag = 1;
@@ -175,7 +178,7 @@ export async function evalTemporalNode(
             if (s.op <= 1e-5 || s.weight <= 0) continue;
             gpu.drawQuad(accTarget, q.region, q.width, q.height, surfView(ownedBase), ownedBase.region, s.mat, s.op * s.weight, null, 0, "add");
           }
-          gpu.stats.temporalShutterFastDraws += 1;
+          metrics.stats.temporalShutterFastDraws += 1;
           const subOv = getSubtreeOverrideSig(nodeId);
           acc.contentToken = `tfast:${compInstanceSeq}:${nodeId}:${ownedBase.contentToken}@${instantCacheKey(inst)}@${q.width}x${q.height}${subOv ? `|ov=${subOv}` : ""}`;
           return acc;

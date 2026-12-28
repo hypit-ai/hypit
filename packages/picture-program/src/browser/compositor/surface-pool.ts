@@ -1,5 +1,5 @@
 import type { PictureRect } from "../../picture-space.js";
-import type { BackendTexture, MutableCompositorRenderStats } from "./backend-contract.js";
+import type { BackendTexture } from "./backend-contract.js";
 import { computeMipLevelCount, type GpuTextureLedger, type TextureLedgerHandle } from "./gpu-ledger.js";
 import {
   FLOAT16_FORMAT,
@@ -28,7 +28,7 @@ export type SurfacePoolDeps = {
   readonly hasFloat16Render: boolean;
   readonly textureLedger: GpuTextureLedger;
   readonly ledgerCtrl: SurfacePoolLedgerControl;
-  readonly stats: MutableCompositorRenderStats;
+  readonly onFloat16Surface?: () => void;
   readonly isAlive: () => boolean;
   readonly assertAlive: (stage?: string) => void;
   readonly createSurfaceTexture: (input: {
@@ -72,7 +72,7 @@ export function createSurfacePool(deps: SurfacePoolDeps): SurfacePool {
     hasFloat16Render,
     textureLedger,
     ledgerCtrl,
-    stats,
+    onFloat16Surface,
     isAlive,
     assertAlive,
     createSurfaceTexture,
@@ -147,7 +147,7 @@ export function createSurfacePool(deps: SurfacePoolDeps): SurfacePool {
     const h = Math.max(1, Math.min(maxTexSize, height | 0));
     const fmt: OffscreenSurfaceFormat = format === FLOAT16_FORMAT && hasFloat16Render ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
     const mipLevelCount = mipmapped ? computeMipLevelCount(w, h) : 1;
-    if (fmt === FLOAT16_FORMAT) stats.float16Surfaces += 1;
+    if (fmt === FLOAT16_FORMAT) onFloat16Surface?.();
     const key = surfaceBucketKey(fmt, w, h, mipLevelCount);
     const bucket = surfaceBuckets.get(key);
     if (bucket && bucket.length > 0) {

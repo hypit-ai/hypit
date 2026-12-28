@@ -1,12 +1,16 @@
+import {
+  needsUndoBt709Apple,
+  type BackendPolicyPlatform,
+  type CompositorBackendKind,
+} from "../../backend-policy.js";
 import type { PictureRect } from "../../picture-space.js";
 import { mat4Multiply, mat4Ortho, type Mat4 } from "../../space-math.js";
-import type { BlitBlendMode, CompositorBackendKind, MutableCompositorRenderStats } from "./backend-contract.js";
-import { needsUndoBt709Apple, type BackendPolicyPlatform } from "../../backend-policy.js";
+import type { BlitBlendMode } from "./backend-contract.js";
 
 /**
  * Single authoritative owner of backend-agnostic blit/pack uniform packing,
  * perspective edge-AA Jacobian padding, RGBA straight-alpha unpremultiplication,
- * external media dimension probing, and compositor render stats lifecycle.
+ * and external media dimension probing.
  *
  * Shared identically by both WebGPU and WebGL 2 backends.
  */
@@ -157,23 +161,6 @@ export function packInternalPackUniforms(
   out[7] = ditherStep;
 }
 
-/** Pack the 36-float identity video-norm uniform buffer for `materializeExternalToSurface8`. */
-export function packExternalMaterializeUniforms(
-  out: Float32Array,
-  uvRot: number | undefined,
-  externalSource: unknown,
-  backendKind: CompositorBackendKind,
-  platform: BackendPolicyPlatform,
-): void {
-  const rotDeg = uvRot === 1 ? 90 : uvRot === 2 ? 180 : uvRot === 3 ? 270 : 0;
-  out.fill(0);
-  out[0] = 1; out[5] = 1; out[10] = 1;
-  out[16] = 1; out[21] = 1; out[26] = 1;
-  out[28] = rotDeg;
-  out[31] = 1;
-  out[32] = needsUndoBt709Apple(externalSource, backendKind, platform) ? 1 : 0;
-}
-
 /** Unpremultiply tightly packed RGBA8 pixels in-place (for 2D canvas straight-alpha readback presentation). */
 export function unpremultiplyRgbaBytesInPlace(out: Uint8ClampedArray | Uint8Array): void {
   for (let i = 0; i < out.length; i += 4) {
@@ -225,36 +212,4 @@ export function extractMediaSourceDimensions(source: unknown): { readonly width:
     width: s?.displayWidth || s?.codedWidth || s?.videoWidth || s?.naturalWidth || s?.width || 0,
     height: s?.displayHeight || s?.codedHeight || s?.videoHeight || s?.naturalHeight || s?.height || 0,
   };
-}
-
-export function createCompositorRenderStats(): MutableCompositorRenderStats {
-  return {
-    leafRasterizations: 0,
-    float16Surfaces: 0,
-    canvasInputCpuReadbacks: 0,
-    temporalShutterFastDraws: 0,
-    temporalShutterBypassed: 0,
-    temporalInvariantHits: 0,
-    space3dFastDraws: 0,
-    space3dBspDraws: 0,
-    fusedColorTransferPasses: 0,
-    fusedClearPasses: 0,
-    directSurfaceHandoffs: 0,
-    builtinEvaluatorCalls: 0,
-  };
-}
-
-export function resetCompositorRenderStats(stats: MutableCompositorRenderStats): void {
-  stats.leafRasterizations = 0;
-  stats.float16Surfaces = 0;
-  stats.canvasInputCpuReadbacks = 0;
-  stats.temporalShutterFastDraws = 0;
-  stats.temporalShutterBypassed = 0;
-  stats.temporalInvariantHits = 0;
-  stats.space3dFastDraws = 0;
-  stats.space3dBspDraws = 0;
-  stats.fusedColorTransferPasses = 0;
-  stats.fusedClearPasses = 0;
-  stats.directSurfaceHandoffs = 0;
-  stats.builtinEvaluatorCalls = 0;
 }

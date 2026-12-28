@@ -86,6 +86,8 @@ import { PATH_MASK_AA_MARGIN_PX, type LeafRenderer } from "./leaves.js";
 import type { MediaSurfaces } from "./media-surfaces.js";
 import type { OpticalFlowEngine } from "./optical-flow.js";
 import type { ShaderAndGradePasses } from "./passes.js";
+import type { CompositorPresentation } from "./presentation.js";
+import type { CompositorSessionMetrics } from "./session-metrics.js";
 import type { ShaderFeedbackManager } from "./shader-feedback.js";
 import {
   createSpace3dBspCache,
@@ -147,6 +149,8 @@ export function createFrameRenderer(
   passes: ShaderAndGradePasses,
   opticalFlow: OpticalFlowEngine,
   shaderFeedback: ShaderFeedbackManager,
+  presentation: CompositorPresentation,
+  metrics: CompositorSessionMetrics,
 ): FrameRenderer {
   const space3dBspCache = createSpace3dBspCache();
   const fpTracker = createFrameFingerprintTracker({
@@ -219,7 +223,7 @@ export function createFrameRenderer(
     const sharedNodeSet = installed.sharedNodes !== undefined && installed.sharedNodes.length > 0
       ? new Set(installed.sharedNodes)
       : null;
-    gpu.currentFrameProvisional = false;
+    metrics.currentFrameProvisional = false;
     const { width: canvasW, height: canvasH, background, alpha } = state.canvas;
     const rootDims = computeRootOutputDimensions(canvasW, canvasH, outputDensity);
     const { pixelW, pixelH, rootDensity, densityKey: rootDensityKey } = rootDims;
@@ -363,7 +367,7 @@ export function createFrameRenderer(
       const key = nodeId + "@" + Math.round(density * 1000) + (mipmapped ? ":mip" : "");
       const hit = subframeInvariantCache!.get(key);
       if (hit !== undefined) {
-        gpu.stats.temporalInvariantHits += 1;
+        metrics.stats.temporalInvariantHits += 1;
         return hit ? { ...hit.surf, pooled: false } : null;
       }
       const hostInstant = makeSampleInstant(inst.shutterHost!.progFrameRat, clock);
@@ -836,7 +840,7 @@ export function createFrameRenderer(
             && rectsApproxEqual(direct.region, q.region)
           ) {
             direct.contentToken = baseToken;
-            gpu.stats.directSurfaceHandoffs += 1;
+            metrics.stats.directSurfaceHandoffs += 1;
             return direct;
           }
           // Already evaluated `direct` — blit it once into a fresh pooled surface (ensures ownership & mipmap isolation).
@@ -906,6 +910,7 @@ export function createFrameRenderer(
     const effectsEvalCtx: EffectsEvalContext = {
       gpu,
       host,
+      metrics,
       leaves,
       passes,
       compNodes,
@@ -924,6 +929,7 @@ export function createFrameRenderer(
 
     const temporalEvalCtx: TemporalEvalContext = {
       gpu,
+      metrics,
       media,
       signal,
       compInstanceSeq,
@@ -947,6 +953,7 @@ export function createFrameRenderer(
 
     const shaderEvalCtx: ShaderEvalContext = {
       gpu,
+      metrics,
       host,
       media,
       passes,
@@ -1152,6 +1159,7 @@ export function createFrameRenderer(
         const wantDepth = requestedDepthNodes.has(depthKey);
         return await renderSpace3dNode({
           gpu,
+          metrics,
           passes,
           nodeId,
           node,
@@ -1259,7 +1267,7 @@ export function createFrameRenderer(
         if (node.mode !== "max") {
           const hostInstant = inst;
           if (isShutterSubtreeStationary(node.input, schedule, hostInstant, density)) {
-            gpu.stats.temporalShutterBypassed += 1;
+            metrics.stats.temporalShutterBypassed += 1;
             await renderIntoTarget(node.input, target, targetRegion, targetW, targetH, worldMatrix, opacity, clipRect, clipRadius, density, hostInstant, bypassShared);
             return;
           }
@@ -1713,10 +1721,10 @@ export function createFrameRenderer(
           signal?.throwIfAborted();
           gpu.assertAlive("renderFrame-post-render");
           if (presentToScreen) {
-            if (gpu.currentFrameProvisional && policy?.holdOnProvisional) {
+            if (metrics.currentFrameProvisional && policy?.holdOnProvisional) {
               return { hit: "hold", provisional: true, presented: false };
             }
-            await gpu.presentSurface(rootSurf, {
+            await presentation.presentSurface(rootSurf, {
               width: pixelW,
               height: pixelH,
               region: canvasRegion,
@@ -1755,7 +1763,7 @@ export function createFrameRenderer(
     }
     gpu.assertAlive("renderFrame-commit");
     gpu.consumeGpuError("renderFrame-commit");
-    return { hit: "miss", provisional: gpu.currentFrameProvisional, presented: Boolean(presentToScreen) };
+    return { hit: "miss", provisional: metrics.currentFrameProvisional, presented: Boolean(presentToScreen) };
   }
 
   return {

@@ -38,6 +38,7 @@ import { surfTarget, type CompositorBackend, type FragmentTextureBindingValue } 
 import type { MediaSurfaces } from "./media-surfaces.js";
 import type { OpticalFlowEngine } from "./optical-flow.js";
 import type { ShaderAndGradePasses } from "./passes.js";
+import type { CompositorSessionMetrics } from "./session-metrics.js";
 import type { FeedbackBufferSpec, ShaderFeedbackManager } from "./shader-feedback.js";
 import { renderSpace3dNode, type Space3dBspCache, type Space3dEvaluation } from "./space3d-bsp.js";
 import {
@@ -68,6 +69,7 @@ type ShaderNode = Extract<RuntimeCompositorNode, { readonly kind: "shader" }>;
 
 export type ShaderEvalContext = {
   readonly gpu: CompositorBackend;
+  readonly metrics: CompositorSessionMetrics;
   readonly host: CompositorHostDeps;
   readonly media: MediaSurfaces;
   readonly passes: ShaderAndGradePasses;
@@ -129,6 +131,7 @@ export async function evalShaderNode(
 ): Promise<CompositorSurface | null> {
   const {
     gpu,
+    metrics,
     host,
     media,
     passes,
@@ -472,6 +475,7 @@ export async function evalShaderNode(
                   const s3dFull = quantizeRegion(s3dNode.reference, evalDensity);
                   const discardedColor = await renderSpace3dNode({
                     gpu,
+                    metrics,
                     passes,
                     nodeId: space3dId,
                     node: s3dNode,

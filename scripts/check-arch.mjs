@@ -329,8 +329,8 @@ const TS_EXTS = new Set([".ts", ".tsx", ".mts"]);
 // ---------------------------------------------------------------------------
 {
   const browserSrc = join(ROOT, "packages/picture-program/src/browser");
-  const webgpuIndex = "packages/picture-program/src/browser/compositor/backends/webgpu/index.ts";
-  const webgl2Index = "packages/picture-program/src/browser/compositor/backends/webgl2/index.ts";
+  const webgpuResources = "packages/picture-program/src/browser/compositor/backends/webgpu/resources.ts";
+  const webgl2Resources = "packages/picture-program/src/browser/compositor/backends/webgl2/resources.ts";
 
   for (const file of walkFiles(browserSrc, TS_EXTS)) {
     const rel = relPosix(file);
@@ -344,13 +344,13 @@ const TS_EXTS = new Set([".ts", ".tsx", ".mts"]);
       const recv = unwrapExpr(node.expression.expression);
       if (!ts.isIdentifier(recv)) return;
 
-      if (!reportedDevice && rel !== webgpuIndex && recv.text === "device" && (method === "createTexture" || method === "createBuffer")) {
+      if (!reportedDevice && rel !== webgpuResources && recv.text === "device" && (method === "createTexture" || method === "createBuffer")) {
         reportedDevice = true;
-        fail("single-gpu-allocator", file, "Raw WebGPU device.createTexture/createBuffer is allowed only in backends/webgpu/index.ts");
+        fail("single-gpu-allocator", file, "Raw WebGPU device.createTexture/createBuffer is allowed only in backends/webgpu/resources.ts");
       }
-      if (!reportedGl && rel !== webgl2Index && recv.text === "gl" && (method === "createTexture" || method === "createBuffer")) {
+      if (!reportedGl && rel !== webgl2Resources && recv.text === "gl" && (method === "createTexture" || method === "createBuffer")) {
         reportedGl = true;
-        fail("single-gpu-allocator", file, "Raw gl.createTexture/createBuffer is allowed only in backends/webgl2/index.ts");
+        fail("single-gpu-allocator", file, "Raw gl.createTexture/createBuffer is allowed only in backends/webgl2/resources.ts");
       }
     });
   }
@@ -625,7 +625,7 @@ assertNoRuntimeImportCycles("render-local-no-cycles", join(ROOT, "packages/rende
 }
 
 // ---------------------------------------------------------------------------
-// 15. no-layer2-backend-kind-branch: Layer 2 never branches on gpu.kind / backend.kind
+// 15. no-layer2-backend-kind-branch: Layer 2 never branches on gpu.kind / gpuInfo.backend
 // ---------------------------------------------------------------------------
 {
   const backendKindLiterals = new Set(["webgpu", "webgl2"]);
@@ -635,9 +635,10 @@ assertNoRuntimeImportCycles("render-local-no-cycles", join(ROOT, "packages/rende
     ts.SyntaxKind.EqualsEqualsToken,
     ts.SyntaxKind.ExclamationEqualsToken,
   ]);
-  const isKindPropAccess = (expr) => {
+  const isBackendSelectorPropAccess = (expr, checkBackendProp) => {
     const u = unwrapExpr(expr);
-    return ts.isPropertyAccessExpression(u) && u.name.text === "kind";
+    if (!ts.isPropertyAccessExpression(u)) return false;
+    return u.name.text === "kind" || (checkBackendProp && u.name.text === "backend");
   };
   const isBackendKindLiteral = (expr) => {
     const u = unwrapExpr(expr);
@@ -654,28 +655,47 @@ assertNoRuntimeImportCycles("render-local-no-cycles", join(ROOT, "packages/rende
     ) {
       continue;
     }
+    const checkBackendProp = rel.startsWith("packages/picture-program/src/browser/compositor/");
     const sf = parseTs(file);
     let hit = false;
     walkAst(sf, node => {
       if (hit) return;
       if (ts.isBinaryExpression(node) && equalityOps.has(node.operatorToken.kind)) {
         if (
-          (isKindPropAccess(node.left) && isBackendKindLiteral(node.right))
-          || (isKindPropAccess(node.right) && isBackendKindLiteral(node.left))
+          (isBackendSelectorPropAccess(node.left, checkBackendProp) && isBackendKindLiteral(node.right))
+          || (isBackendSelectorPropAccess(node.right, checkBackendProp) && isBackendKindLiteral(node.left))
         ) {
           hit = true;
-          fail("no-layer2-backend-kind-branch", file, "Layer 2 must not branch directly on backend kind (\"webgpu\" / \"webgl2\")");
+          fail("no-layer2-backend-kind-branch", file, "Layer 2 must not branch directly on backend kind/name (\"webgpu\" / \"webgl2\")");
         }
-      } else if (ts.isSwitchStatement(node) && isKindPropAccess(node.expression)) {
+      } else if (ts.isSwitchStatement(node) && isBackendSelectorPropAccess(node.expression, checkBackendProp)) {
         for (const clause of node.caseBlock.clauses) {
           if (ts.isCaseClause(clause) && isBackendKindLiteral(clause.expression)) {
             hit = true;
-            fail("no-layer2-backend-kind-branch", file, "Layer 2 must not switch directly on backend kind (\"webgpu\" / \"webgl2\")");
+            fail("no-layer2-backend-kind-branch", file, "Layer 2 must not switch directly on backend kind/name (\"webgpu\" / \"webgl2\")");
             break;
           }
         }
       }
     });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 16. layer4-no-host-deps: Layer 4 backends and backend-factory never depend on CompositorHostDeps
+// ---------------------------------------------------------------------------
+{
+  const forbidden = new Set(["CompositorHostDeps"]);
+  const targets = [
+    ...walkFiles(join(ROOT, "packages/picture-program/src/browser/compositor/backends"), TS_EXTS),
+    join(ROOT, "packages/picture-program/src/browser/compositor/backend-factory.ts"),
+  ];
+  for (const file of targets) {
+    const sf = parseTs(file);
+    const bad = findIdentifierInSet(sf, forbidden);
+    if (bad) {
+      fail("layer4-no-host-deps", file, `Layer 4 must not reference ${bad}; pass narrow BackendRuntimeDeps instead`);
+    }
   }
 }
 
@@ -688,4 +708,4 @@ if (violations.length > 0) {
   process.exit(1);
 }
 
-console.log("[check-arch] PASS (16 live architectural invariants verified)");
+console.log("[check-arch] PASS (17 live architectural invariants verified)");

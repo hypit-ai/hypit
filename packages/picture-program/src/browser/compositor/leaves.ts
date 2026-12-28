@@ -30,6 +30,7 @@ import {
   type CompositorBackend,
 } from "./backend-contract.js";
 import type { ShaderAndGradePasses } from "./passes.js";
+import type { CompositorSessionMetrics } from "./session-metrics.js";
 import {
   createSequentialHistoryEngine,
   shouldSaveSequentialCheckpoint,
@@ -157,6 +158,7 @@ export function createLeafRenderer(
   gpu: CompositorBackend,
   host: CompositorHostDeps,
   passes: ShaderAndGradePasses,
+  metrics: CompositorSessionMetrics,
 ): LeafRenderer {
   const canvasTextures = new Map<string, TrackedUploadTextureEntry>();
   const pathMaskTextures = new Map<string, TrackedUploadTextureEntry>();
@@ -377,7 +379,7 @@ export function createLeafRenderer(
           evict: () => deleteSpriteAtlas(nodeId),
         });
         gpu.uploadImage(created, pageCanvas, { opaque: false, premultiplied: false });
-        gpu.stats.leafRasterizations += 1;
+        metrics.stats.leafRasterizations += 1;
         builtPages.push({ tracked: created, tex: created, view: created.view, width: pageW, height: pageH, pixelW: pw, pixelH: ph });
       }
     } catch (err) {
@@ -514,7 +516,7 @@ export function createLeafRenderer(
     const outsetObj = Object.freeze({ top: padT, right: padR, bottom: padB, left: padL });
 
     if (!leaf || !leaf.ready || (!leaf.render && !(leaf.atlas && leaf.draw))) {
-      gpu.currentFrameProvisional = true;
+      metrics.currentFrameProvisional = true;
       if (cached) {
         cached.ledger.touch();
         gpu.textureLedger.pinForFrame(cached.ledger);
@@ -725,7 +727,7 @@ export function createLeafRenderer(
       entry.ledger.touch();
     }
     gpu.uploadImage(entry, c, { opaque: false, premultiplied: false });
-    gpu.stats.leafRasterizations += 1;
+    metrics.stats.leafRasterizations += 1;
     entry.key = cacheKey;
     canvasTextures.set(nodeId, entry);
     gpu.textureLedger.pinForFrame(entry.ledger);

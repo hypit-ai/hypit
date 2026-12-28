@@ -11,7 +11,9 @@ import { createLeafRenderer } from "./leaves.js";
 import { createMediaSurfaces } from "./media-surfaces.js";
 import { createOpticalFlowEngine } from "./optical-flow.js";
 import { createShaderAndGradePasses } from "./passes.js";
+import { createCompositorPresentation } from "./presentation.js";
 import { createFrameRenderer } from "./render-frame.js";
+import { createCompositorSessionMetrics } from "./session-metrics.js";
 import { createShaderFeedbackManager } from "./shader-feedback.js";
 import {
   createDeviceLostError,
@@ -51,13 +53,32 @@ export async function createPictureCompositor(
   host: CompositorHostDeps,
   backendOptions?: CreateCompositorBackendOptions,
 ): Promise<PictureCompositor> {
-  const gpu = await createCompositorBackend(canvas, onDeviceLost, host, backendOptions);
+  const metrics = createCompositorSessionMetrics();
+  const gpu = await createCompositorBackend(
+    canvas,
+    onDeviceLost,
+    {
+      getBudgetCanvasSpec: () => {
+        const st = host.getState();
+        return {
+          width: st.canvas.width,
+          height: st.canvas.height,
+          linear: st.document.compositor.workingSpace?.colorSpace === "linear-srgb",
+        };
+      },
+      waitForAbortable: (promise, signal) => host.waitForFrame(promise, signal),
+      onFusedClear: () => { metrics.stats.fusedClearPasses += 1; },
+      onFloat16Surface: () => { metrics.stats.float16Surfaces += 1; },
+    },
+    backendOptions,
+  );
   const opticalFlow = createOpticalFlowEngine(gpu);
-  const passes = createShaderAndGradePasses(gpu, host);
-  const media = createMediaSurfaces(gpu, host, opticalFlow, passes);
-  const leaves = createLeafRenderer(gpu, host, passes);
+  const passes = createShaderAndGradePasses(gpu, host, metrics);
+  const presentation = createCompositorPresentation(gpu, host, metrics);
+  const media = createMediaSurfaces(gpu, host, opticalFlow, passes, presentation, metrics);
+  const leaves = createLeafRenderer(gpu, host, passes, metrics);
   const shaderFeedback = createShaderFeedbackManager(gpu);
-  const frameRenderer = createFrameRenderer(gpu, host, media, leaves, passes, opticalFlow, shaderFeedback);
+  const frameRenderer = createFrameRenderer(gpu, host, media, leaves, passes, opticalFlow, shaderFeedback, presentation, metrics);
 
   function invalidateLeaf(nodeId: string, preserveCheckpoints = false): void {
     leaves.invalidateNode(nodeId, preserveCheckpoints);
@@ -102,6 +123,7 @@ export async function createPictureCompositor(
     shaderFeedback.dispose();
     leaves.dispose();
     media.dispose();
+    presentation.dispose();
     passes.dispose();
     opticalFlow.dispose();
     gpu.dispose();
@@ -122,7 +144,7 @@ export async function createPictureCompositor(
       peakBytes: gpu.textureLedger.peakBytes,
     }),
     staticSignatureAt: frame => frameRenderer.staticSignatureAt(frame),
-    presentExternalSource: (source, outputDensity) => gpu.presentExternalSource(source, outputDensity),
+    presentExternalSource: (source, outputDensity) => presentation.presentExternalSource(source, outputDensity),
     flushPendingWork: () => gpu.flush(),
     acquireCachedVideoFrame: key => media.acquireCachedVideoFrame(key),
     bakeVideoFrameToCache: input => media.bakeVideoFrameToCache(input),
@@ -181,7 +203,7 @@ export async function createPictureCompositor(
       }
       gpu.clearSurfacePool();
     },
-    resetRenderStats: () => gpu.resetRenderStats(),
-    getRenderStats: () => gpu.getRenderStats(),
+    resetRenderStats: () => metrics.reset(),
+    getRenderStats: () => metrics.snapshot(),
   };
 }

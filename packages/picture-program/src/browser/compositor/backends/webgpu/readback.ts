@@ -1,48 +1,31 @@
-import type { PictureRect } from "../../../../picture-space.js";
-import { mat4Identity, type Mat4 } from "../../../../space-math.js";
 import { wgslPackBufferComputeSource } from "../../../../builtin-shaders.js";
 import {
   GPU_BUFFER_USAGE,
   GPU_MAP_MODE,
   GPU_SHADER_STAGE,
   type GpuBuffer,
-  type GpuBufferBinding,
-  type GpuCanvasContext,
-  type GpuCommandEncoder,
   type GpuDevice,
   type GpuTexture,
-  type GpuTextureFormat,
-  type GpuTextureView,
 } from "../../../webgpu-types.js";
-import {
-  isOpaqueVideoSource,
-  type BackendTexture,
-  type BackendTextureView,
-  type BlitBlendMode,
-  type PackedReadbackParams,
+import type {
+  BackendRuntimeDeps,
+  BackendTextureView,
+  PackedReadbackParams,
 } from "../../backend-contract.js";
-import { computeRootOutputDimensions } from "../../frame-overrides.js";
-import type { GpuTextureLedger, TextureLedgerHandle } from "../../gpu-ledger.js";
+import type { TextureLedgerHandle } from "../../gpu-ledger.js";
 import {
   copyStridedRgbaToImageData,
-  extractMediaSourceDimensions,
   packInternalPackUniforms,
 } from "../../quad-geometry.js";
-import type { CompositorHostDeps, RenderTarget, VideoSourceLike } from "../../types.js";
+import type { CompositorSurface } from "../../types.js";
+import { unwrapTexture, unwrapView, type WebGpuResources } from "./resources.js";
 
 /**
- * WebGPU readback & presentation controller:
+ * WebGPU readback hardware primitive controller:
  * - Sink B double-buffered RGBA8/RGBA16 compute pack (`cs_pack_buffer`) + `MAP_READ` staging slots.
- * - Software / Linux fallback 2D OffscreenCanvas readback presentation.
- * - Direct external VideoFrame / ImageBitmap presentation.
+ * - Software / Linux fallback 2D OffscreenCanvas readback presentation primitives.
+ * - Pooled `MAP_READ` RGBA8 readback primitive for `canvas-leaf` CPU handoff.
  */
-
-export type TrackedWebGpuBuffer = {
-  readonly buf: GpuBuffer;
-  readonly bytes: number;
-  readonly ledger: TextureLedgerHandle;
-  destroy(immediate?: boolean): void;
-};
 
 type ReadbackSlot = {
   buf: GpuBuffer | null;
@@ -56,14 +39,15 @@ export type WebGpuReadbackController = {
   startPackedReadback(slotIndex: 0 | 1, srcView: BackendTextureView, params: PackedReadbackParams): void;
   readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;
   discardPackedSlot(slotIndex: 0 | 1): void;
-  presentTextureViaReadback(
-    tex: GpuTexture,
-    w: number,
-    h: number,
+  presentSurfaceViaCpuReadback(
+    surf: CompositorSurface,
+    width: number,
+    height: number,
     unpremultiply: boolean,
     signal?: AbortSignal,
   ): Promise<void>;
-  presentExternalSource(source: CanvasImageSource | VideoFrame, outputDensity?: number): boolean;
+  presentExternalViaCpuReadback(source: CanvasImageSource | VideoFrame, pixelW: number, pixelH: number): void;
+  readSurfaceRgba8(surface: CompositorSurface, dst: Uint8ClampedArray, signal?: AbortSignal): Promise<void>;
   getOutputCanvas(): OffscreenCanvas;
   isCpuReadbackOutput(): boolean;
   dispose(): void;
@@ -72,77 +56,13 @@ export type WebGpuReadbackController = {
 export function createWebGpuReadbackController(deps: {
   readonly device: GpuDevice;
   readonly canvas: OffscreenCanvas;
-  readonly getCtx: () => GpuCanvasContext | null;
-  readonly presentationFormat: GpuTextureFormat;
   readonly requiresCpuReadbackPresentation: boolean;
-  readonly host: CompositorHostDeps;
-  readonly textureLedger: GpuTextureLedger;
-  readonly allocTrackedBuffer: (input: {
-    readonly size: number;
-    readonly usage: number;
-    readonly pinned?: boolean;
-    readonly evict?: () => void;
-  }) => TrackedWebGpuBuffer;
-  readonly createUploadTexture: (
-    w: number,
-    h: number,
-    mipLevelCount?: number,
-    opts?: { readonly pinned?: boolean; readonly evict?: () => void },
-  ) => BackendTexture;
-  readonly uploadImage: (
-    tex: BackendTexture,
-    source: VideoSourceLike,
-    opts?: { readonly opaque?: boolean; readonly premultiplied?: boolean },
-  ) => void;
-  readonly unwrapView: (view: BackendTextureView) => GpuTextureView;
-  readonly wrapScreenView: (view: GpuTextureView) => BackendTextureView;
-  readonly writeUniformBytes: (bytes: Uint8Array) => GpuBufferBinding;
-  readonly ensureEncoder: () => GpuCommandEncoder;
-  readonly flushEncoder: () => void;
-  readonly flushPendingClear: (view: BackendTextureView | null | undefined) => void;
-  readonly flushAllPendingClears: () => void;
-  readonly clearTarget: (target: RenderTarget, rgba: readonly [number, number, number, number]) => void;
-  readonly drawQuad: (
-    target: RenderTarget,
-    targetRegion: PictureRect,
-    targetW: number,
-    targetH: number,
-    srcView: BackendTextureView | null,
-    quadRect: PictureRect,
-    worldMatrix: Mat4,
-    opacity: number,
-    clipRect: PictureRect | null,
-    clipRadius?: number,
-    blendMode?: BlitBlendMode,
-    uvRect?: readonly [number, number, number, number] | null,
-    uvRot?: number,
-    externalSource?: VideoFrame | null,
-    nearest?: boolean,
-  ) => void;
+  readonly runtime: BackendRuntimeDeps;
+  readonly resources: WebGpuResources;
   readonly assertAlive: (stage: string) => void;
 }): WebGpuReadbackController {
-  const {
-    device,
-    canvas,
-    getCtx,
-    presentationFormat,
-    requiresCpuReadbackPresentation,
-    host,
-    textureLedger,
-    allocTrackedBuffer,
-    createUploadTexture,
-    uploadImage,
-    unwrapView,
-    wrapScreenView,
-    writeUniformBytes,
-    ensureEncoder,
-    flushEncoder,
-    flushPendingClear,
-    flushAllPendingClears,
-    clearTarget,
-    drawQuad,
-    assertAlive,
-  } = deps;
+  const { device, canvas, requiresCpuReadbackPresentation, runtime, resources, assertAlive } = deps;
+  const { textureLedger } = resources;
 
   const bglPackBuffer = device.createBindGroupLayout({
     entries: [
@@ -180,7 +100,7 @@ export function createWebGpuReadbackController(deps: {
       packStorageLedger = null;
       try { packStorageBuf.destroy(); } catch {}
     }
-    const tracked = allocTrackedBuffer({
+    const tracked = resources.allocTrackedBuffer({
       size: byteLength,
       usage: GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC,
       evict: () => {
@@ -231,7 +151,7 @@ export function createWebGpuReadbackController(deps: {
     const storageBuf = ensurePackStorageBuffer(packedBytes);
     if (!slot.buf || slot.byteLength < packedBytes) {
       if (slot.buf) detachAndDestroySlotBuffer(slot);
-      const tracked = allocTrackedBuffer({
+      const tracked = resources.allocTrackedBuffer({
         size: packedBytes,
         usage: GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.MAP_READ,
         pinned: true,
@@ -260,7 +180,7 @@ export function createWebGpuReadbackController(deps: {
     packBufferU32[10] = bitDepth >>> 0;
     packBufferU32[11] = 0;
 
-    const uBinding = writeUniformBytes(new Uint8Array(packBufferUniformBuf));
+    const uBinding = resources.writeUniformBytes(new Uint8Array(packBufferUniformBuf));
     const bg = device.createBindGroup({
       layout: bglPackBuffer,
       entries: [
@@ -269,16 +189,16 @@ export function createWebGpuReadbackController(deps: {
         { binding: 2, resource: { buffer: storageBuf, offset: 0, size: packedBytes } },
       ],
     });
-    flushPendingClear(srcView);
-    flushAllPendingClears();
-    const enc = ensureEncoder();
+    resources.flushPendingClear(srcView);
+    resources.flushAllPendingClears();
+    const enc = resources.ensureEncoder();
     const cpass = enc.beginComputePass({ label: "cs_pack_buffer" });
     cpass.setPipeline(packBufferPipe);
     cpass.setBindGroup(0, bg);
     cpass.dispatchWorkgroups(Math.ceil(width / 16), Math.ceil(height / 16), 1);
     cpass.end();
     enc.copyBufferToBuffer(storageBuf, 0, slot.buf, 0, packedBytes);
-    flushEncoder();
+    resources.flush();
     const p = slot.buf.mapAsync(GPU_MAP_MODE.READ, 0, packedBytes);
     p.catch(() => {});
     slot.mapPromise = p;
@@ -292,7 +212,7 @@ export function createWebGpuReadbackController(deps: {
     const packedBytes = slot.packedBytes;
     if (dst.byteLength < packedBytes) throw new Error("Readback destination buffer too small.");
     try {
-      await host.waitForFrame(p, signal);
+      await runtime.waitForAbortable(p, signal);
     } catch (err) {
       detachAndDestroySlotBuffer(slot);
       throw err;
@@ -315,14 +235,6 @@ export function createWebGpuReadbackController(deps: {
   let readbackBuffer: GpuBuffer | null = null;
   let readbackBufferSize = 0;
   let readbackBufferLedger: TextureLedgerHandle | null = null;
-  let externalUploadTex: BackendTexture | null = null;
-
-  function deleteExternalUploadTex(): void {
-    if (!externalUploadTex) return;
-    const old = externalUploadTex;
-    externalUploadTex = null;
-    old.destroy();
-  }
 
   function ensureReadbackCanvas(w: number, h: number): OffscreenCanvas {
     if (!readbackCanvas) {
@@ -340,11 +252,13 @@ export function createWebGpuReadbackController(deps: {
     return readbackCanvas;
   }
 
-  async function presentTextureViaReadback(
+  async function copyTextureToRgba8(
     tex: GpuTexture,
     w: number,
     h: number,
+    dst: Uint8ClampedArray,
     unpremultiply: boolean,
+    stageLabel: string,
     signal?: AbortSignal,
   ): Promise<void> {
     const bytesPerRow = (w * 4 + 255) & ~255;
@@ -355,7 +269,7 @@ export function createWebGpuReadbackController(deps: {
         readbackBufferLedger = null;
         try { readbackBuffer.destroy(); } catch {}
       }
-      const tracked = allocTrackedBuffer({
+      const tracked = resources.allocTrackedBuffer({
         size: needed,
         usage: GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.MAP_READ,
         pinned: true,
@@ -378,21 +292,19 @@ export function createWebGpuReadbackController(deps: {
     const buf = readbackBuffer;
     const bufLedger = readbackBufferLedger;
     textureLedger.pinForFrame(bufLedger);
-    flushAllPendingClears();
-    const enc = ensureEncoder();
+    resources.flushAllPendingClears();
+    const enc = resources.ensureEncoder();
     enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow, rowsPerImage: h }, [w, h, 1]);
-    flushEncoder();
+    resources.flush();
     const mapP = buf.mapAsync(GPU_MAP_MODE.READ, 0, needed);
     mapP.catch(() => {});
     let isMapped = false;
     try {
-      await host.waitForFrame(mapP, signal);
+      await runtime.waitForAbortable(mapP, signal);
       isMapped = true;
-      assertAlive("presentTextureViaReadback");
+      assertAlive(stageLabel);
       const mapped = new Uint8Array(buf.getMappedRange(0, needed));
-      ensureReadbackCanvas(w, h);
-      copyStridedRgbaToImageData(mapped, bytesPerRow, w, h, readbackImageData!.data, unpremultiply);
-      readbackCtx!.putImageData(readbackImageData!, 0, 0);
+      copyStridedRgbaToImageData(mapped, bytesPerRow, w, h, dst, unpremultiply);
     } finally {
       if (isMapped) {
         try { buf.unmap(); } catch {}
@@ -408,57 +320,48 @@ export function createWebGpuReadbackController(deps: {
     }
   }
 
-  function presentExternalSource(source: CanvasImageSource | VideoFrame, outputDensity = 1): boolean {
-    assertAlive("presentExternalSource-enter");
-    if (!source) return false;
-    const { width: srcW, height: srcH } = extractMediaSourceDimensions(source);
-    if (srcW <= 0 || srcH <= 0) return false;
-    const state = host.getState();
-    const canvasW = state.canvas.width;
-    const canvasH = state.canvas.height;
-    const { pixelW, pixelH } = computeRootOutputDimensions(canvasW, canvasH, outputDensity);
-    if (requiresCpuReadbackPresentation) {
-      ensureReadbackCanvas(pixelW, pixelH);
-      readbackCtx!.globalCompositeOperation = "copy";
-      readbackCtx!.drawImage(source as CanvasImageSource, 0, 0, pixelW, pixelH);
-      return true;
-    }
-    if (canvas.width !== pixelW) canvas.width = pixelW;
-    if (canvas.height !== pixelH) canvas.height = pixelH;
-    const screenTex = getCtx()!.getCurrentTexture();
-    const screenTarget: RenderTarget = {
-      tex: null,
-      view: wrapScreenView(screenTex.createView()),
-      format: presentationFormat,
-      isScreen: true,
-    };
-    const canvasRegion: PictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
-    clearTarget(screenTarget, [0, 0, 0, 0]);
-    const canImportExt = typeof VideoFrame === "function"
-      && source instanceof VideoFrame
-      && isOpaqueVideoSource(source);
-    if (canImportExt) {
-      drawQuad(screenTarget, canvasRegion, pixelW, pixelH, null, canvasRegion, mat4Identity(), 1, null, 0, "none", null, 0, source as VideoFrame);
-    } else {
-      if (!externalUploadTex || externalUploadTex.width !== srcW || externalUploadTex.height !== srcH) {
-        deleteExternalUploadTex();
-        externalUploadTex = createUploadTexture(srcW, srcH, 1, {
-          evict: () => deleteExternalUploadTex(),
-        });
-      } else {
-        externalUploadTex.ledger.touch();
-      }
-      externalUploadTex.ledger.setPinned(true);
-      try {
-        uploadImage(externalUploadTex, source as VideoSourceLike, { opaque: isOpaqueVideoSource(source) });
-        drawQuad(screenTarget, canvasRegion, pixelW, pixelH, externalUploadTex.view, canvasRegion, mat4Identity(), 1, null, 0, "none");
-        flushEncoder();
-      } finally {
-        externalUploadTex.ledger.setPinned(false);
-      }
-    }
-    assertAlive("presentExternalSource-commit");
-    return true;
+  async function presentSurfaceViaCpuReadback(
+    surf: CompositorSurface,
+    width: number,
+    height: number,
+    unpremultiply: boolean,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    ensureReadbackCanvas(width, height);
+    await copyTextureToRgba8(
+      unwrapTexture(surf.tex!).raw,
+      width,
+      height,
+      readbackImageData!.data,
+      unpremultiply,
+      "presentSurfaceViaCpuReadback",
+      signal,
+    );
+    readbackCtx!.putImageData(readbackImageData!, 0, 0);
+  }
+
+  function presentExternalViaCpuReadback(source: CanvasImageSource | VideoFrame, pixelW: number, pixelH: number): void {
+    ensureReadbackCanvas(pixelW, pixelH);
+    readbackCtx!.globalCompositeOperation = "copy";
+    readbackCtx!.drawImage(source as CanvasImageSource, 0, 0, pixelW, pixelH);
+  }
+
+  async function readSurfaceRgba8(
+    surface: CompositorSurface,
+    dst: Uint8ClampedArray,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const width = Math.max(1, surface.width | 0);
+    const height = Math.max(1, surface.height | 0);
+    await copyTextureToRgba8(
+      unwrapTexture(surface.tex!).raw,
+      width,
+      height,
+      dst,
+      false,
+      "readSurfaceRgba8",
+      signal,
+    );
   }
 
   function getOutputCanvas(): OffscreenCanvas {
@@ -478,10 +381,6 @@ export function createWebGpuReadbackController(deps: {
       readbackBufferSize = 0;
     }
     readbackImageData = null;
-    if (externalUploadTex) {
-      externalUploadTex.destroy(true);
-      externalUploadTex = null;
-    }
     if (packStorageBuf) {
       packStorageLedger?.remove();
       packStorageLedger = null;
@@ -507,8 +406,9 @@ export function createWebGpuReadbackController(deps: {
     startPackedReadback,
     readPackedSlot,
     discardPackedSlot,
-    presentTextureViaReadback,
-    presentExternalSource,
+    presentSurfaceViaCpuReadback,
+    presentExternalViaCpuReadback,
+    readSurfaceRgba8,
     getOutputCanvas,
     isCpuReadbackOutput,
     dispose,

@@ -8,9 +8,8 @@ import {
 } from "../../backend-policy.js";
 import { probeBrowserWebGl2Identity } from "../webgl2-probe.js";
 import { getNavigatorGpu } from "../webgpu-types.js";
-import type { CompositorBackend } from "./backend-contract.js";
+import type { BackendRuntimeDeps, CompositorBackend } from "./backend-contract.js";
 import { createWebGpuBackend } from "./backends/webgpu/index.js";
-import type { CompositorHostDeps } from "./types.js";
 
 /**
  * Single owner of compositor backend instantiation (`webgpu` vs lazy-loaded `webgl2`).
@@ -33,7 +32,7 @@ type WebGl2BackendModule = {
   readonly createWebGl2Backend: (
     canvas: OffscreenCanvas,
     onDeviceLost: ((reason: string) => void) | null,
-    host: CompositorHostDeps,
+    runtime: BackendRuntimeDeps,
     options?: { readonly wasmUrl?: string | URL; readonly backendReason?: string },
   ) => Promise<CompositorBackend>;
 };
@@ -52,11 +51,11 @@ function loadWebGl2BackendModule(): Promise<WebGl2BackendModule> {
 async function instantiateWebGl2(
   canvas: OffscreenCanvas,
   onDeviceLost: ((reason: string) => void) | null,
-  host: CompositorHostDeps,
+  runtime: BackendRuntimeDeps,
   reason: string,
 ): Promise<CompositorBackend> {
   const mod = await loadWebGl2BackendModule();
-  return mod.createWebGl2Backend(canvas, onDeviceLost, host, {
+  return mod.createWebGl2Backend(canvas, onDeviceLost, runtime, {
     backendReason: reason,
   });
 }
@@ -64,7 +63,7 @@ async function instantiateWebGl2(
 export async function createCompositorBackend(
   canvas: OffscreenCanvas,
   onDeviceLost: ((reason: string) => void) | null,
-  host: CompositorHostDeps,
+  runtime: BackendRuntimeDeps,
   options?: CreateCompositorBackendOptions,
 ): Promise<CompositorBackend> {
   const preferredBackend = options?.preferredBackend ?? "auto";
@@ -73,12 +72,12 @@ export async function createCompositorBackend(
 
   // Fast path: explicit webgl2 NEVER touches navigator.gpu
   if (preferredBackend === "webgl2") {
-    return instantiateWebGl2(canvas, onDeviceLost, host, "explicit-webgl2");
+    return instantiateWebGl2(canvas, onDeviceLost, runtime, "explicit-webgl2");
   }
 
   // Fast path: explicit webgpu NEVER touches WebGL2 or naga-wasm
   if (preferredBackend === "webgpu") {
-    return createWebGpuBackend(canvas, onDeviceLost, host, { backendReason: "explicit-webgpu" });
+    return createWebGpuBackend(canvas, onDeviceLost, runtime, { backendReason: "explicit-webgpu" });
   }
 
   // Auto mode: on Windows, probe WebGL 2 renderer BEFORE touching navigator.gpu so single-GPU
@@ -110,16 +109,16 @@ export async function createCompositorBackend(
     hasNavigatorGpu: hasNavigatorGpuProp,
   });
   if (early?.backend === "webgl2") {
-    return instantiateWebGl2(canvas, onDeviceLost, host, early.reason);
+    return instantiateWebGl2(canvas, onDeviceLost, runtime, early.reason);
   }
   if (early?.backend === "webgpu") {
-    return createWebGpuBackend(canvas, onDeviceLost, host, { backendReason: early.reason });
+    return createWebGpuBackend(canvas, onDeviceLost, runtime, { backendReason: early.reason });
   }
 
   // Only now touch navigator.gpu (guaranteed zero WebGPU access on any preselected WebGL 2 route)
   const gpu = getNavigatorGpu();
   if (!gpu) {
-    return instantiateWebGl2(canvas, onDeviceLost, host, "no-navigator-gpu");
+    return instantiateWebGl2(canvas, onDeviceLost, runtime, "no-navigator-gpu");
   }
 
   let adapter = await gpu.requestAdapter({ powerPreference: "high-performance" }).catch(() => null);
@@ -154,16 +153,16 @@ export async function createCompositorBackend(
   });
 
   if (decision.backend === "webgl2") {
-    return instantiateWebGl2(canvas, onDeviceLost, host, decision.reason);
+    return instantiateWebGl2(canvas, onDeviceLost, runtime, decision.reason);
   }
 
   try {
-    return await createWebGpuBackend(canvas, onDeviceLost, host, {
+    return await createWebGpuBackend(canvas, onDeviceLost, runtime, {
       ...(adapter ? { adapter } : {}),
       usedFallbackRequest,
       backendReason: decision.reason,
     });
   } catch {
-    return instantiateWebGl2(canvas, onDeviceLost, host, "webgpu-init-failed-fallback");
+    return instantiateWebGl2(canvas, onDeviceLost, runtime, "webgpu-init-failed-fallback");
   }
 }

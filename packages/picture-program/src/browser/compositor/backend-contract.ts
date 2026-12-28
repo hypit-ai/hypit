@@ -8,7 +8,6 @@ import type { PictureRect } from "../../picture-space.js";
 import type { Mat4 } from "../../space-math.js";
 import type { GpuTextureLedger, LedgerTextureFormat, TextureLedgerHandle } from "./gpu-ledger.js";
 import type {
-  CompositorRenderStats,
   CompositorSurface,
   DecodedImage16,
   GpuInfo,
@@ -207,19 +206,33 @@ export type MutableCompositorRenderStats = {
   builtinEvaluatorCalls: number;
 };
 
+/** Narrow runtime hooks injected into Layer 4 backends (zero `CompositorHostDeps` coupling). */
+export type BackendRuntimeDeps = {
+  readonly getBudgetCanvasSpec: () => { readonly width: number; readonly height: number; readonly linear: boolean };
+  readonly waitForAbortable: <T>(promise: Promise<T>, signal?: AbortSignal) => Promise<T>;
+  readonly onFusedClear?: () => void;
+  readonly onFloat16Surface?: () => void;
+};
+
+/** Opaque per-canvas GPU presentation target for zero-readback canvas-leaf input handoff. */
+export type DirectCanvasTarget = {
+  acquireTarget(width: number, height: number): RenderTarget;
+  dispose(): void;
+};
+
 export type CompositorBackend = {
   readonly kind: CompositorBackendKind;
   readonly presentationFormat: BackendTextureFormat;
   readonly maxTexSize: number;
   readonly maxCubeSize: number;
   readonly hasFloat16Render: boolean;
+  readonly formatSpecificPrograms: boolean;
   readonly canRenderDirectToScreen: boolean;
+  readonly requiresCpuReadbackPresentation: boolean;
   readonly textureLedger: GpuTextureLedger;
   readonly empty2dView: BackendTextureView;
   readonly emptyLutView: BackendTextureView;
   readonly emptyU16View: BackendTextureView;
-  readonly stats: MutableCompositorRenderStats;
-  currentFrameProvisional: boolean;
 
   // 1. Lifecycle, frame & diagnostics
   isAlive(): boolean;
@@ -233,8 +246,6 @@ export type CompositorBackend = {
   discardPendingWork(): void;
   waitSubmittedWorkDone(): Promise<void>;
   getGpuInfo(): GpuInfo;
-  resetRenderStats(): void;
-  getRenderStats(): CompositorRenderStats;
   dispose(): void;
 
   // 2. Surfaces, persistent textures & uploads
@@ -294,18 +305,19 @@ export type CompositorBackend = {
     nearest?: boolean,
   ): void;
 
-  // 4. Screen presentation, canvas materialization & Sink B readback
+  // 4. Screen targets, CPU readback primitives & Sink B packed readback
   acquireScreenTarget(pixelW: number, pixelH: number): RenderTarget | null;
-  presentSurface(surf: CompositorSurface, opts: PresentSurfaceOptions): Promise<void>;
-  presentExternalSource(source: CanvasImageSource | VideoFrame, outputDensity?: number): boolean;
-  materializeSurfaceToCanvas(
-    key: string,
-    ownerNodeId: string,
-    surface: CompositorSurface,
-    encodeSrgb: boolean,
+  commitScreenPresentation(): void;
+  presentSurfaceViaCpuReadback(
+    surf: CompositorSurface,
+    width: number,
+    height: number,
+    unpremultiply: boolean,
     signal?: AbortSignal,
-  ): Promise<OffscreenCanvas>;
-  invalidateCanvasInputs(ownerNodeId?: string): void;
+  ): Promise<void>;
+  presentExternalViaCpuReadback(source: CanvasImageSource | VideoFrame, pixelW: number, pixelH: number): void;
+  createDirectCanvasTarget(canvas: OffscreenCanvas, width: number, height: number): DirectCanvasTarget | null;
+  readSurfaceRgba8(surface: CompositorSurface, dst: Uint8ClampedArray, signal?: AbortSignal): Promise<void>;
   getOutputCanvas(): OffscreenCanvas;
   isCpuReadbackOutput(): boolean;
   startPackedReadback(slotIndex: 0 | 1, srcView: BackendTextureView, params: PackedReadbackParams): void;

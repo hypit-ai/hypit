@@ -13,6 +13,7 @@ import {
 } from "./backend-contract.js";
 import { quantizeDensityScale } from "./frame-geometry.js";
 import type { ShaderAndGradePasses } from "./passes.js";
+import type { CompositorSessionMetrics } from "./session-metrics.js";
 import { FLOAT16_FORMAT, OFFSCREEN_FORMAT, type CompositorSurface, type OffscreenSurfaceFormat } from "./types.js";
 
 const poly3dProgCacheByBackend = new WeakMap<CompositorBackend, Map<string, BackendPoly3dProgram>>();
@@ -724,6 +725,7 @@ function isUnsplitOuterQuad(verts: readonly Vertex5[]): boolean {
 
 export async function renderSpace3dNode(params: {
   readonly gpu: CompositorBackend;
+  readonly metrics: CompositorSessionMetrics;
   readonly passes: ShaderAndGradePasses;
   readonly nodeId?: string;
   readonly node: Space3dNode;
@@ -739,7 +741,7 @@ export async function renderSpace3dNode(params: {
   /** Optional on-demand analytical depth AOV callback; zero extra surfaces or passes are created when omitted. */
   readonly onDepthSurface?: (depthSurf: CompositorSurface) => void;
 }): Promise<CompositorSurface> {
-  const { gpu, passes, nodeId, node, ev, qFull, nodeFmt, isLinear = false, density, instant, bspCache, evalChildSurface, materializeExternalSurface, onDepthSurface } = params;
+  const { gpu, metrics, passes, nodeId, node, ev, qFull, nodeFmt, isLinear = false, density, instant, bspCache, evalChildSurface, materializeExternalSurface, onDepthSurface } = params;
   const outSurf = gpu.acquireSurface(qFull.width, qFull.height, qFull.region, nodeFmt);
   const outTarget = surfTarget(outSurf);
   gpu.clearTarget(outTarget, [0, 0, 0, 0]);
@@ -910,7 +912,7 @@ export async function renderSpace3dNode(params: {
         const worldCollected: WorldBspPoly[] = [];
         collectWorldBackToFront(cachedBsp, camPos, worldCollected);
         ordered = collectFromWorld(worldCollected);
-        gpu.stats.space3dFastDraws += 1;
+        metrics.stats.space3dFastDraws += 1;
       } else {
         const visiblePolys: BspPoly[] = [];
         for (let i = 0; i < liveSurfaces.length; i++) {
@@ -934,7 +936,7 @@ export async function renderSpace3dNode(params: {
         const fastOrdered = visiblePolys.length > 0 ? tryFastPainterOrder(visiblePolys, camPos, forward) : [];
         if (fastOrdered !== null) {
           ordered = fastOrdered.map(p => (p.aaVerts ? { ...p, verts: p.aaVerts } : p));
-          gpu.stats.space3dFastDraws += 1;
+          metrics.stats.space3dFastDraws += 1;
         } else {
           const worldPolys: WorldBspPoly[] = liveSurfaces.map((live, surfaceIndex) => ({
             surfaceIndex,
@@ -948,7 +950,7 @@ export async function renderSpace3dNode(params: {
           const worldCollected: WorldBspPoly[] = [];
           collectWorldBackToFront(bspRoot, camPos, worldCollected);
           ordered = collectFromWorld(worldCollected);
-          gpu.stats.space3dBspDraws += 1;
+          metrics.stats.space3dBspDraws += 1;
         }
       }
 
