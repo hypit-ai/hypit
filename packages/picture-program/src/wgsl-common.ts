@@ -39,8 +39,10 @@ fn hypitLinearToSrgbSigned(rgb: vec3<f32>) -> vec3<f32> {
   return sign(rgb) * select(1.055 * pow(v, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), v * 12.92, v <= vec3<f32>(0.0031308));
 }
 
+const hypitRec709Weights = vec3<f32>(0.2126, 0.7152, 0.0722);
+
 fn hypitRec709Luma(rgb: vec3<f32>) -> f32 {
-  return dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+  return dot(rgb, hypitRec709Weights);
 }
 `;
 
@@ -468,7 +470,7 @@ fn hypitDepthAovNearness(aov: vec4<f32>, invert: f32) -> vec2<f32> {
 }
 `;
 
-const SRGB_USAGE_RE = /\b(?:hypitSrgbToLinear|hypitLinearToSrgb|hypitLinearToSrgbUnclamped|hypitSrgbToLinearSigned|hypitLinearToSrgbSigned|hypitRec709Luma)\b/u;
+const SRGB_USAGE_RE = /\b(?:hypitSrgbToLinear|hypitLinearToSrgb|hypitLinearToSrgbUnclamped|hypitSrgbToLinearSigned|hypitLinearToSrgbSigned|hypitRec709Luma|hypitRec709Weights)\b/u;
 const OKLAB_USAGE_RE = /\b(?:hypitLinearSrgbToOklab|hypitOklabToLinearSrgb)\b/u;
 const VIDEO_UV_USAGE_RE = /\b(?:rotateNormUv|undoBt709AppleRgb)\b/u;
 const VIGNETTE_GRAIN_USAGE_RE = /\b(?:applyVignette|hashFilmGrain|applyFilmGrain)\b/u;

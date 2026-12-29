@@ -166,7 +166,7 @@ fn distortRefUv(p: vec2<f32>, r2: f32, k1: f32, k2: f32, invScale: f32, refMin: 
   let uvB = distortRefUv(p, r2, u.u_k1 - disp, u.u_k2, invScale, refMin, refSize, regMin, regSize);
   let cR = sample_u_signal(uvR, lod);
   let cB = sample_u_signal(uvB, lod);
-  let outA = clamp(hypitRec709Luma(vec3<f32>(cR.a, cG.a, cB.a)), 0.0, 1.0);
+  let outA = clamp(cR.a * hypitRec709Weights.r + cG.a * hypitRec709Weights.g + cB.a * hypitRec709Weights.b, 0.0, 1.0);
   return vec4<f32>(cR.r, cG.g, cB.b, outA);
 }
 `;
