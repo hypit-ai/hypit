@@ -161,11 +161,11 @@ export type WebGpuResources = {
 
 export function createWebGpuResources(deps: {
   readonly device: GpuDevice;
-  readonly requiresCpuReadbackPresentation: boolean;
+  readonly requiresCpuImageUpload: boolean;
   readonly runtime: BackendRuntimeDeps;
   readonly assertAlive: (stage?: string) => void;
 }): WebGpuResources {
-  const { device, requiresCpuReadbackPresentation, runtime, assertAlive } = deps;
+  const { device, requiresCpuImageUpload, runtime, assertAlive } = deps;
   const { textureLedger } = runtime;
 
   const maxTexSize = Math.min(8192, device.limits?.maxTextureDimension2D || 4096);
@@ -815,7 +815,7 @@ export function createWebGpuResources(deps: {
     const opaque = opts?.opaque === true;
     const premultiplied = opts?.premultiplied === true;
     const imgSource = source as CanvasImageSource;
-    if (requiresCpuReadbackPresentation) {
+    if (requiresCpuImageUpload) {
       const w = tex.width;
       const h = tex.height;
       if (!uploadScratchCanvas) {

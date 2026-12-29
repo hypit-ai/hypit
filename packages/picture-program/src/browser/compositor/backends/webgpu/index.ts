@@ -82,7 +82,7 @@ export async function createWebGpuBackend(
     explicitFallback: Boolean(usedFallbackRequest || adapter.isFallbackAdapter),
     deviceMemoryGiB: detectDeviceMemoryGiB(),
   });
-  const { isFallbackAdapter, hardwareAccelerated, constrainedGpu, requiresCpuReadbackPresentation } = profile;
+  const { isFallbackAdapter, hardwareAccelerated, constrainedGpu, requiresCpuReadbackPresentation, requiresCpuImageUpload } = profile;
 
   const desiredLimits: Record<string, number> = {};
   if (adapter.limits) {
@@ -168,7 +168,7 @@ export async function createWebGpuBackend(
 
     const resources = createWebGpuResources({
       device,
-      requiresCpuReadbackPresentation,
+      requiresCpuImageUpload,
       runtime,
       assertAlive,
     });
@@ -282,7 +282,7 @@ export async function createWebGpuBackend(
       maxCubeSize: resources.maxCubeSize,
       hasFloat16Render: true,
       formatSpecificPrograms: true,
-      supportsZeroCopyExternalVideo: true,
+      supportsZeroCopyExternalVideo: !requiresCpuImageUpload,
       requiresCpuReadbackPresentation,
       empty2dView: resources.empty2dView,
       emptyLutView: resources.emptyLutView,

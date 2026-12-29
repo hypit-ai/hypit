@@ -74,6 +74,8 @@ export type ClassifiedGpuProfile = {
   readonly hardwareAccelerated: boolean;
   readonly constrainedGpu: boolean;
   readonly requiresCpuReadbackPresentation: boolean;
+  /** Images and `VideoFrame`s must reach GPU textures as CPU pixels (Linux software adapters cannot import them). */
+  readonly requiresCpuImageUpload: boolean;
 };
 
 /**
@@ -200,12 +202,13 @@ export function classifyGpuProfile(input: GpuProfileInput): ClassifiedGpuProfile
     || CONSTRAINED_IGPU_RE.test(desc)
     || (typeof input.deviceMemoryGiB === "number" && input.deviceMemoryGiB > 0 && input.deviceMemoryGiB <= 8)
   );
-  const requiresCpuReadbackPresentation = Boolean(isFallbackAdapter && input.platform === "linux");
+  const isLinuxSoftware = isFallbackAdapter && input.platform === "linux";
   return {
     isFallbackAdapter,
     hardwareAccelerated: !isFallbackAdapter,
     constrainedGpu,
-    requiresCpuReadbackPresentation,
+    requiresCpuReadbackPresentation: isLinuxSoftware,
+    requiresCpuImageUpload: isLinuxSoftware,
   };
 }
 
