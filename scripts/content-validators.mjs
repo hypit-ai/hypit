@@ -408,7 +408,7 @@ export function validatePackDisplay(value, options = {}) {
   }
   if (requirePublicBlobPaths) {
     if (display.cover?.poster !== undefined) validatePublicBlobPath(display.cover.poster, `Pack display "${display.packId}".cover.poster`);
-    if (display.cover?.motion !== undefined) validatePublicBlobPath(display.cover.motion, `Pack display "${display.packId}".cover.motion`);
+    if (display.cover?.preview !== undefined) validatePublicBlobPath(display.cover.preview, `Pack display "${display.packId}".cover.preview`);
   }
   for (const card of display.cards) {
     if (card.packId !== display.packId) {
