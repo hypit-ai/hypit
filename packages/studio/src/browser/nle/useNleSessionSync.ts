@@ -9,7 +9,7 @@ import type {
   NleStudioProcessEdit,
   NleStudioRenderSegmentsProjection,
 } from "@hypit/nle/session/protocol";
-import { studioFramePosition, studioFrameTime, studioPositionTime, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
+import { clampStudioTime, studioFramePosition, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
 import { createTimelineIndex, cutKey } from "@hypit/nle/timeline";
 import type { PictureNodeOverride } from "@hypit/picture-program";
@@ -202,13 +202,10 @@ export function useNleSessionSync({
     const previous = sessionRef.current?.timeline.scene;
     const timeline = next.timeline.scene;
     if (previous?.composition === timeline.composition) {
-      const previousRate = previous.editRate.numerator / previous.editRate.denominator;
-      const nextRate = timeline.editRate.numerator / timeline.editRate.denominator;
-      const position = previousRate === nextRate ? frameRef.current : frameRef.current * nextRate / previousRate;
-      const editMaximum = Math.max(timeline.programmeEndFrame, timeline.editEndFrame);
-      const clamped = Math.min(editMaximum, position);
-      if (clamped !== frameRef.current) {
-        setFrame(clamped, clamped === position ? playheadTimeRef.current : studioPositionTime(clamped, timeline.editRate));
+      const at = clampStudioTime(playheadTimeRef.current, timeline);
+      if (at !== playheadTimeRef.current || previous.editRate.numerator !== timeline.editRate.numerator
+        || previous.editRate.denominator !== timeline.editRate.denominator) {
+        setFrame(studioFramePosition(at, timeline.editRate), at);
       }
     }
     if (next.status.history.undo === 0) history.current.undo = [];
@@ -221,7 +218,7 @@ export function useNleSessionSync({
         selectItems(pruned);
       }
     }
-  }, [frameRef, playheadTimeRef, recordRevision, selectItems, selectionRef, sessionRef, setFrame]);
+  }, [playheadTimeRef, recordRevision, selectItems, selectionRef, sessionRef, setFrame]);
 
   const enqueue = useCallback((operation: () => Promise<void>) => {
     const result = work.current.then(operation);
@@ -744,9 +741,8 @@ export function useNleSessionSync({
       history.current[direction === "undo" ? "redo" : "undo"].push(entry);
       const position = direction === "undo" ? entry.before : entry.after;
       const current = sessionRef.current!.timeline.scene;
-      const editMaximum = Math.max(current.programmeEndFrame, current.editEndFrame);
-      const target = Math.min(studioFramePosition(position.at, current.editRate), editMaximum);
-      setFrame(target, target === editMaximum ? studioFrameTime(target, current.editRate) : position.at);
+      const at = clampStudioTime(position.at, current);
+      setFrame(studioFramePosition(at, current.editRate), at);
       const nextSelection = editableSelection(current, position.selection);
       selectItems(nextSelection);
       if (position.transition && current.transitions.some(value => value.id === position.transition)) {

@@ -53,6 +53,8 @@ export function createTimelineTimeIndex(projection: NleStudioTimelineProjection)
       times.set(item.startFrame + item.durationFrames, item.end);
     }
   }
+  // startFrame + durationFrames can differ from the projection of the exact end.
+  times.set(scene.editEndFrame, scene.editEnd);
   function at(position: number, frame: number, playhead: ExactTemporalValue): ExactTemporalValue {
     if (position === frame) return playhead;
     return times.get(position) ?? studioPositionTime(position, rate);

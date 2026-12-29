@@ -157,7 +157,8 @@ export type NleTimelineScene = {
   readonly tracks: readonly NleTimelineSceneTrack[];
   /** Exclusive playback end on the edit grid. The last readable frame is one frame before it. */
   readonly programmeEndFrame: number;
-  /** Latest authored Item boundary, including fractional positions. */
+  /** Latest authored Item boundary and its (possibly fractional) UI coordinate. */
+  readonly editEnd: ExactTemporalValue;
   readonly editEndFrame: number;
 };
 
