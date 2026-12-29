@@ -17,9 +17,11 @@ import {
   type GpuBindGroupLayoutEntry,
   type GpuBlendState,
   type GpuBuffer,
+  type GpuCommandEncoder,
   type GpuCompilationMessage,
   type GpuDevice,
   type GpuError,
+  type GpuRenderPassEncoder,
   type GpuRenderPipeline,
   type GpuRenderPipelineDescriptor,
   type GpuShaderModule,
@@ -39,6 +41,7 @@ import type {
   Poly3dProgramSpec,
   RunFragmentPassInput,
 } from "../../backend-contract.js";
+import type { ClearColor } from "../../pending-clears.js";
 import { packBlitQuadUniforms } from "../../quad-geometry.js";
 import { OFFSCREEN_FORMAT, type CompositorSurface, type RenderTarget } from "../../types.js";
 import { extractBackendTexture, unwrapView, type WebGpuResources } from "./resources.js";
@@ -68,6 +71,18 @@ function formatCustomWgslErrors(label: string, headerLineCount: number, messages
     return `${userLine > 0 ? `line ${userLine}:${m.linePos} ` : ""}${m.message}`;
   });
   return `${label}: WGSL shader compilation failed (${details.join("; ")})`;
+}
+
+function beginTargetPass(enc: GpuCommandEncoder, view: GpuTextureView, clear: ClearColor | null): GpuRenderPassEncoder {
+  return enc.beginRenderPass({
+    colorAttachments: [{
+      view,
+      ...(clear
+        ? { loadOp: "clear" as const, clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] } }
+        : { loadOp: "load" as const }),
+      storeOp: "store",
+    }],
+  });
 }
 
 export type WebGpuPipelines = {
@@ -501,7 +516,7 @@ export function createWebGpuPipelines(deps: {
       if ("externalVideo" in tb) {
         hasExternal = true;
       } else {
-        resources.flushPendingClearRaw(unwrapView(tb.view));
+        resources.pendingClears.flush(unwrapView(tb.view));
       }
     }
     const useExternal = hasExternal && prog.externalPipeline !== null && prog.externalBgl0 !== null;
@@ -541,31 +556,8 @@ export function createWebGpuPipelines(deps: {
       });
     }
     const dstView = unwrapView(input.target.view);
-    let loadOp: "clear" | "load" = "load";
-    let clearRgba: readonly [number, number, number, number] | null = null;
-    if (input.clear) {
-      resources.deletePendingClear(dstView);
-      loadOp = "clear";
-      clearRgba = input.clear;
-    } else if (input.consumePendingClear) {
-      const pending = resources.consumePendingClear(dstView);
-      if (pending) {
-        loadOp = "clear";
-        clearRgba = pending;
-      }
-    } else {
-      resources.flushPendingClearRaw(dstView);
-    }
-    const enc = resources.ensureEncoder();
-    const pass = enc.beginRenderPass({
-      colorAttachments: [{
-        view: dstView,
-        ...(loadOp === "clear" && clearRgba
-          ? { loadOp: "clear" as const, clearValue: { r: clearRgba[0], g: clearRgba[1], b: clearRgba[2], a: clearRgba[3] } }
-          : { loadOp: "load" as const }),
-        storeOp: "store",
-      }],
-    });
+    const clear = resources.pendingClears.resolveForDraw(dstView, input);
+    const pass = beginTargetPass(resources.ensureEncoder(), dstView, clear);
     pass.setViewport(0, 0, input.width, input.height, 0, 1);
     pass.setPipeline(useExternal ? prog.externalPipeline! : prog.pipeline);
     pass.setBindGroup(0, bg0);
@@ -579,35 +571,12 @@ export function createWebGpuPipelines(deps: {
     const prog = input.program as WebGpuPoly3dProgram;
     if (input.items.length === 0) return;
     for (const item of input.items) {
-      resources.flushPendingClearRaw(unwrapView(item.texture));
+      resources.pendingClears.flush(unwrapView(item.texture));
     }
     const vBuf = resources.writeVertexFloats(input.vertices);
     const dstView = unwrapView(input.target.view);
-    let loadOp: "clear" | "load" = "load";
-    let clearRgba: readonly [number, number, number, number] | null = null;
-    if (input.clear) {
-      resources.deletePendingClear(dstView);
-      loadOp = "clear";
-      clearRgba = input.clear;
-    } else if (input.consumePendingClear) {
-      const pending = resources.consumePendingClear(dstView);
-      if (pending) {
-        loadOp = "clear";
-        clearRgba = pending;
-      }
-    } else {
-      resources.flushPendingClearRaw(dstView);
-    }
-    const enc = resources.ensureEncoder();
-    const pass = enc.beginRenderPass({
-      colorAttachments: [{
-        view: dstView,
-        ...(loadOp === "clear" && clearRgba
-          ? { loadOp: "clear" as const, clearValue: { r: clearRgba[0], g: clearRgba[1], b: clearRgba[2], a: clearRgba[3] } }
-          : { loadOp: "load" as const }),
-        storeOp: "store",
-      }],
-    });
+    const clear = resources.pendingClears.resolveForDraw(dstView, input);
+    const pass = beginTargetPass(resources.ensureEncoder(), dstView, clear);
     pass.setViewport(0, 0, input.width, input.height, 0, 1);
     pass.setPipeline(prog.pipeline);
     pass.setVertexBuffer(0, vBuf.buffer, vBuf.offset);
@@ -690,7 +659,7 @@ export function createWebGpuPipelines(deps: {
     });
 
     const rawSrcView = srcView ? unwrapView(srcView) : null;
-    if (rawSrcView) resources.flushPendingClearRaw(rawSrcView);
+    if (rawSrcView) resources.pendingClears.flush(rawSrcView);
     const uBinding = resources.writeUniformFloats(blitU);
     const pipe = getBlitPipeline(isExternal, target.format as GpuTextureFormat, blendMode);
     const bg = isExternal
@@ -704,20 +673,11 @@ export function createWebGpuPipelines(deps: {
         })
       : getBlit2dBindGroup(uBinding.buffer, rawSrcView!, filter);
     const dstView = unwrapView(target.view);
-    const pendingClear = resources.consumePendingClear(dstView);
+    const pendingClear = resources.pendingClears.consume(dstView);
     let active = resources.getActivePass();
     if (pendingClear || !active.pass || active.view !== dstView) {
       resources.endActivePass();
-      const enc = resources.ensureRawEncoder();
-      const pass = enc.beginRenderPass({
-        colorAttachments: [{
-          view: dstView,
-          ...(pendingClear
-            ? { clearValue: { r: pendingClear[0], g: pendingClear[1], b: pendingClear[2], a: pendingClear[3] }, loadOp: "clear" as const }
-            : { loadOp: "load" as const }),
-          storeOp: "store",
-        }],
-      });
+      const pass = beginTargetPass(resources.ensureRawEncoder(), dstView, pendingClear);
       resources.setActivePass(pass, dstView, -1, -1);
       active = resources.getActivePass();
     }
@@ -739,7 +699,7 @@ export function createWebGpuPipelines(deps: {
   function generateMipmaps(target: CompositorSurface | BackendTexture): void {
     const bt = extractBackendTexture(target);
     if (!bt || bt.mipLevelCount <= 1 || !isAlive()) return;
-    if (bt.rawRenderView) resources.flushPendingClearRaw(bt.rawRenderView);
+    if (bt.rawRenderView) resources.pendingClears.flush(bt.rawRenderView);
     const enc = resources.ensureEncoder();
     const pipe = getMipPipeline(bt.format as GpuTextureFormat);
     let prevView = bt.rawRenderView ?? bt.raw.createView({ baseMipLevel: 0, mipLevelCount: 1 });

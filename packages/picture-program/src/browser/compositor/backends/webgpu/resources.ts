@@ -25,6 +25,7 @@ import {
   type GpuTextureLedger,
   type TextureLedgerHandle,
 } from "../../gpu-ledger.js";
+import { createPendingClears, type PendingClears } from "../../pending-clears.js";
 import { createSamplerCache, type SamplerRequest } from "../../sampler-cache.js";
 import {
   FLOAT16_FORMAT,
@@ -132,11 +133,8 @@ export type WebGpuResources = {
   endActivePass(): void;
   ensureRawEncoder(): GpuCommandEncoder;
   ensureEncoder(): GpuCommandEncoder;
-  deletePendingClear(view: GpuTextureView): void;
-  consumePendingClear(view: GpuTextureView): readonly [number, number, number, number] | null;
-  flushPendingClearRaw(view: GpuTextureView | null | undefined): void;
+  readonly pendingClears: PendingClears<GpuTextureView>;
   flushPendingClear(view: BackendTextureView | null | undefined): void;
-  flushAllPendingClears(): void;
   clearTarget(target: RenderTarget, rgba: readonly [number, number, number, number]): void;
   flush(): void;
   discardPendingWork(): void;
@@ -187,7 +185,6 @@ export function createWebGpuResources(deps: {
   const mipSampler = resolveSampler("mip");
 
   const pendingDestroy: GpuDestroyable[] = [];
-  const pendingClears = new Map<GpuTextureView, readonly [number, number, number, number]>();
   let currentEncoder: GpuCommandEncoder | null = null;
   let activePass: GpuRenderPassEncoder | null = null;
   let activePassView: GpuTextureView | null = null;
@@ -434,56 +431,27 @@ export function createWebGpuResources(deps: {
     return ensureRawEncoder();
   }
 
-  function deletePendingClear(view: GpuTextureView): void {
-    pendingClears.delete(view);
-  }
-
-  function consumePendingClear(view: GpuTextureView): readonly [number, number, number, number] | null {
-    const rgba = pendingClears.get(view);
-    if (!rgba) return null;
-    pendingClears.delete(view);
-    runtime.onFusedClear?.();
-    return rgba;
-  }
-
-  function flushPendingClearRaw(view: GpuTextureView | null | undefined): void {
-    if (!view || pendingClears.size === 0) return;
-    const rgba = pendingClears.get(view);
-    if (!rgba) return;
-    pendingClears.delete(view);
-    endActivePass();
-    const enc = ensureRawEncoder();
-    const pass = enc.beginRenderPass({
-      colorAttachments: [{
-        view,
-        clearValue: { r: rgba[0], g: rgba[1], b: rgba[2], a: rgba[3] },
-        loadOp: "clear",
-        storeOp: "store",
-      }],
-    });
-    pass.end();
-  }
+  const pendingClears = createPendingClears<GpuTextureView>({
+    execute(clears): void {
+      endActivePass();
+      const enc = ensureRawEncoder();
+      for (const [view, rgba] of clears) {
+        const pass = enc.beginRenderPass({
+          colorAttachments: [{
+            view,
+            clearValue: { r: rgba[0], g: rgba[1], b: rgba[2], a: rgba[3] },
+            loadOp: "clear",
+            storeOp: "store",
+          }],
+        });
+        pass.end();
+      }
+    },
+    onFusedClear: runtime.onFusedClear,
+  });
 
   function flushPendingClear(view: BackendTextureView | null | undefined): void {
-    if (view) flushPendingClearRaw(unwrapView(view));
-  }
-
-  function flushAllPendingClears(): void {
-    if (pendingClears.size === 0) return;
-    endActivePass();
-    const enc = ensureRawEncoder();
-    for (const [view, rgba] of pendingClears) {
-      const pass = enc.beginRenderPass({
-        colorAttachments: [{
-          view,
-          clearValue: { r: rgba[0], g: rgba[1], b: rgba[2], a: rgba[3] },
-          loadOp: "clear",
-          storeOp: "store",
-        }],
-      });
-      pass.end();
-    }
-    pendingClears.clear();
+    if (view) pendingClears.flush(unwrapView(view));
   }
 
   function clearTarget(target: RenderTarget, rgba: readonly [number, number, number, number]): void {
@@ -491,7 +459,7 @@ export function createWebGpuResources(deps: {
     if (activePass && activePassView === rawView) {
       endActivePass();
     }
-    pendingClears.set(rawView, [rgba[0], rgba[1], rgba[2], rgba[3]]);
+    pendingClears.record(rawView, rgba);
   }
 
   const YUV_SCRATCH_RING_SIZE = 3;
@@ -503,7 +471,7 @@ export function createWebGpuResources(deps: {
   let yuvScratchNextSlot = 0;
 
   function flush(): void {
-    flushAllPendingClears();
+    pendingClears.flushAll();
     endActivePass();
     for (let i = 0; i <= activeChunkIdx && i < uniformChunks.length; i++) {
       const ch = uniformChunks[i]!;
@@ -534,7 +502,7 @@ export function createWebGpuResources(deps: {
   }
 
   function discardPendingWork(): void {
-    pendingClears.clear();
+    pendingClears.discardAll();
     endActivePass();
     yuvScratchNextSlot = 0;
     if (currentEncoder) {
@@ -689,12 +657,12 @@ export function createWebGpuResources(deps: {
         endActivePass();
       }
     }
-    if (surface.view) pendingClears.delete(unwrapView(surface.view));
-    if (surface.renderView) pendingClears.delete(unwrapView(surface.renderView));
+    if (surface.view) pendingClears.discard(unwrapView(surface.view));
+    if (surface.renderView) pendingClears.discard(unwrapView(surface.renderView));
   }
 
   function onBeforeSurfacePoolClear(): void {
-    pendingClears.clear();
+    pendingClears.discardAll();
     if (uploadScratchCanvas) {
       uploadScratchCanvas.width = 0;
       uploadScratchCanvas.height = 0;
@@ -829,9 +797,9 @@ export function createWebGpuResources(deps: {
     const srcBt = extractBackendTexture(src);
     const dstBt = extractBackendTexture(dst);
     if (!srcBt || !dstBt) return;
-    flushPendingClearRaw(srcBt.rawRenderView ?? srcBt.rawView);
-    pendingClears.delete(dstBt.rawView);
-    if (dstBt.rawRenderView) pendingClears.delete(dstBt.rawRenderView);
+    pendingClears.flush(srcBt.rawRenderView ?? srcBt.rawView);
+    pendingClears.discard(dstBt.rawView);
+    if (dstBt.rawRenderView) pendingClears.discard(dstBt.rawRenderView);
     const enc = ensureEncoder();
     enc.copyTextureToTexture(
       { texture: srcBt.raw },
@@ -894,11 +862,8 @@ export function createWebGpuResources(deps: {
     endActivePass,
     ensureRawEncoder,
     ensureEncoder,
-    deletePendingClear,
-    consumePendingClear,
-    flushPendingClearRaw,
+    pendingClears,
     flushPendingClear,
-    flushAllPendingClears,
     clearTarget,
     flush,
     discardPendingWork,

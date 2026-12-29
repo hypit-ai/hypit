@@ -12,6 +12,7 @@ import {
   type GpuTextureLedger,
   type TextureLedgerHandle,
 } from "../../gpu-ledger.js";
+import { createPendingClears, type PendingClears } from "../../pending-clears.js";
 import { createSamplerCache, type SamplerRequest } from "../../sampler-cache.js";
 import {
   FLOAT16_FORMAT,
@@ -89,11 +90,8 @@ export type WebGl2Resources = {
   getFramebuffer(texHandle: WebGl2BackendTexture): WebGLFramebuffer;
   bindUbo(slot: 0 | 1, data: Float32Array | Uint8Array, minBytes: number): void;
   uploadPoly3dVertices(vertBytes: Uint8Array): WebGLBuffer;
-  consumePendingClear(texHandle: WebGl2BackendTexture): readonly [number, number, number, number] | null;
-  deletePendingClear(texHandle: WebGl2BackendTexture): void;
-  flushPendingClearHandle(texHandle: WebGl2BackendTexture | null | undefined): void;
+  readonly pendingClears: PendingClears<WebGl2BackendTexture>;
   flushPendingClear(view: BackendTextureView | null | undefined): void;
-  flushAllPendingClears(): void;
   clearTarget(target: RenderTarget, rgba: readonly [number, number, number, number]): void;
   markIfScreenTarget(texHandle: WebGl2BackendTexture): void;
   acquireScreenTarget(pixelW: number, pixelH: number): RenderTarget | null;
@@ -208,7 +206,19 @@ export function createWebGl2Resources(deps: {
   });
 
   // Pending lazy clears & live FBO tracking
-  const pendingClears = new Map<WebGl2BackendTexture, readonly [number, number, number, number]>();
+  const pendingClears = createPendingClears<WebGl2BackendTexture>({
+    execute(clears): void {
+      for (const [texHandle, rgba] of clears) {
+        if (texHandle.destroyed) continue;
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, getFramebuffer(texHandle));
+        gl.viewport(0, 0, texHandle.width, texHandle.height);
+        gl.clearColor(rgba[0], rgba[1], rgba[2], rgba[3]);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      }
+    },
+    onFusedClear: runtime.onFusedClear,
+  });
   let activeFramebufferCount = 0;
 
   function makeTrackedTexture(input: WebGl2MakeTextureInput): WebGl2BackendTexture {
@@ -288,7 +298,7 @@ export function createWebGl2Resources(deps: {
       destroy(): void {
         if (handle.destroyed) return;
         handle.destroyed = true;
-        pendingClears.delete(handle);
+        pendingClears.discard(handle);
         ledger.remove();
         if (handle.fb) {
           try { gl.deleteFramebuffer(handle.fb); } catch {}
@@ -437,47 +447,8 @@ export function createWebGl2Resources(deps: {
     return poly3dVbo;
   }
 
-  function consumePendingClear(texHandle: WebGl2BackendTexture): readonly [number, number, number, number] | null {
-    const rgba = pendingClears.get(texHandle);
-    if (!rgba) return null;
-    pendingClears.delete(texHandle);
-    runtime.onFusedClear?.();
-    return rgba;
-  }
-
-  function deletePendingClear(texHandle: WebGl2BackendTexture): void {
-    pendingClears.delete(texHandle);
-  }
-
-  function clearFramebufferHandle(texHandle: WebGl2BackendTexture, rgba: readonly [number, number, number, number]): void {
-    const fb = getFramebuffer(texHandle);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fb);
-    gl.viewport(0, 0, texHandle.width, texHandle.height);
-    gl.clearColor(rgba[0], rgba[1], rgba[2], rgba[3]);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
-  }
-
-  function flushPendingClearHandle(texHandle: WebGl2BackendTexture | null | undefined): void {
-    if (!texHandle || pendingClears.size === 0) return;
-    const rgba = pendingClears.get(texHandle);
-    if (!rgba) return;
-    pendingClears.delete(texHandle);
-    if (texHandle.destroyed) return;
-    clearFramebufferHandle(texHandle, rgba);
-  }
-
   function flushPendingClear(view: BackendTextureView | null | undefined): void {
-    if (view) flushPendingClearHandle(unwrapView(view).tex);
-  }
-
-  function flushAllPendingClears(): void {
-    if (pendingClears.size === 0) return;
-    for (const [texHandle, rgba] of [...pendingClears]) {
-      pendingClears.delete(texHandle);
-      if (texHandle.destroyed) continue;
-      clearFramebufferHandle(texHandle, rgba);
-    }
+    if (view) pendingClears.flush(unwrapView(view).tex);
   }
 
   // Top-down screen backbuffer FBO (Y-flipped to default GL backbuffer strictly on commitScreenPresentation)
@@ -494,7 +465,7 @@ export function createWebGl2Resources(deps: {
     if (canvas.height !== pixelH) canvas.height = pixelH;
     if (!screenBackbuffer || screenBackbuffer.width !== pixelW || screenBackbuffer.height !== pixelH) {
       if (screenBackbuffer) {
-        pendingClears.delete(screenBackbuffer);
+        pendingClears.discard(screenBackbuffer);
         screenBackbuffer.destroy();
       }
       screenBackbuffer = makeTrackedTexture({
@@ -511,7 +482,7 @@ export function createWebGl2Resources(deps: {
 
   function presentScreenBackbuffer(): void {
     if (!screenDirty || !screenBackbuffer || screenBackbuffer.destroyed) return;
-    flushAllPendingClears();
+    pendingClears.flushAll();
     screenDirty = false;
     const w = screenBackbuffer.width;
     const h = screenBackbuffer.height;
@@ -525,12 +496,12 @@ export function createWebGl2Resources(deps: {
   }
 
   function flush(): void {
-    flushAllPendingClears();
+    pendingClears.flushAll();
     gl.flush();
   }
 
   function discardPendingWork(): void {
-    pendingClears.clear();
+    pendingClears.discardAll();
     screenDirty = false;
   }
 
@@ -771,7 +742,7 @@ export function createWebGl2Resources(deps: {
   function generateMipmaps(target: CompositorSurface | BackendTexture): void {
     const texHandle = extractTexHandle(target);
     if (!texHandle || texHandle.mipLevelCount <= 1 || gl.isContextLost()) return;
-    flushPendingClearHandle(texHandle);
+    pendingClears.flush(texHandle);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, texHandle.raw);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 0);
@@ -784,8 +755,8 @@ export function createWebGl2Resources(deps: {
     const srcHandle = extractTexHandle(src);
     const dstHandle = extractTexHandle(dst);
     if (!srcHandle || !dstHandle) return;
-    flushPendingClearHandle(srcHandle);
-    pendingClears.delete(dstHandle);
+    pendingClears.flush(srcHandle);
+    pendingClears.discard(dstHandle);
     const w = Math.min(srcHandle.width, dstHandle.width);
     const h = Math.min(srcHandle.height, dstHandle.height);
     const srcFb = getFramebuffer(srcHandle);
@@ -801,7 +772,7 @@ export function createWebGl2Resources(deps: {
   function clearTarget(target: RenderTarget, rgba: readonly [number, number, number, number]): void {
     const h = unwrapView(target.view).tex;
     if (h === screenBackbuffer) screenDirty = true;
-    pendingClears.set(h, [rgba[0], rgba[1], rgba[2], rgba[3]]);
+    pendingClears.record(h, rgba);
   }
 
   function createSurfaceTexture(input: CreateSurfaceTextureInput): BackendTexture {
@@ -817,15 +788,15 @@ export function createWebGl2Resources(deps: {
   }
 
   function onBeforeSurfaceRelease(surface: CompositorSurface): void {
-    if (surface.tex) pendingClears.delete(unwrapTex(surface.tex));
+    if (surface.tex) pendingClears.discard(unwrapTex(surface.tex));
   }
 
   function onBeforeSurfacePoolClear(): void {
-    pendingClears.clear();
+    pendingClears.discardAll();
   }
 
   function dispose(): void {
-    pendingClears.clear();
+    pendingClears.discardAll();
     if (screenBackbuffer) { screenBackbuffer.destroy(); screenBackbuffer = null; }
     for (const slot of yuvScratchRing) {
       if (slot.y) { slot.y.destroy(); slot.y = null; }
@@ -870,11 +841,8 @@ export function createWebGl2Resources(deps: {
     getFramebuffer,
     bindUbo,
     uploadPoly3dVertices,
-    consumePendingClear,
-    deletePendingClear,
-    flushPendingClearHandle,
+    pendingClears,
     flushPendingClear,
-    flushAllPendingClears,
     clearTarget,
     markIfScreenTarget,
     acquireScreenTarget,
