@@ -160,10 +160,9 @@ function shaderShape(s: {
     id: string;
     kind?: string;
     fragment?: string;
-    compute?: string;
-    workgroupSize?: unknown;
     inputs?: unknown;
     samplers?: unknown;
+    uniforms?: unknown;
     scale?: unknown;
     outset?: unknown;
     precision?: string;
@@ -173,6 +172,8 @@ function shaderShape(s: {
   aovInputs?: unknown;
   feedback?: unknown;
   inputMargin?: unknown;
+  bypassWhen?: unknown;
+  optionalInputs?: unknown;
   resources?: unknown;
   spatial?: unknown;
   animatedParams?: unknown;
@@ -187,10 +188,9 @@ function shaderShape(s: {
       p.id,
       p.kind ?? "fragment",
       p.fragment,
-      p.compute,
-      p.workgroupSize,
       p.inputs,
       p.samplers,
+      p.uniforms,
       p.scale,
       p.outset,
       p.precision,
@@ -200,6 +200,8 @@ function shaderShape(s: {
     aovInputs: s.aovInputs,
     feedback: s.feedback,
     inputMargin: s.inputMargin,
+    bypassWhen: s.bypassWhen,
+    optionalInputs: s.optionalInputs,
     resources: s.resources,
     spatial: s.spatial,
     animatedParams: s.animatedParams,

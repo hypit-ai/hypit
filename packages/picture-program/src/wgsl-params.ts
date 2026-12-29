@@ -30,6 +30,9 @@ const WGSL_RESERVED_VERTEX_FN_RE = /\bfn\s+vs_full\s*\(/u;
 const WGSL_ANY_GROUP_RE = /@group\s*\(\s*([^)]*)\s*\)/iu;
 const WGSL_MODULE_DECL_RE = /\b(?:var(?:\s*<[^>]*>)?|let|const|override|fn|struct|alias)\s+([A-Za-z_][A-Za-z0-9_]*)\b/gu;
 const WGSL_FIELD_ATTR_RE = /@([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(\s*([^)]*?)\s*\))?/gu;
+const WGSL_TEX_SAMPLE_RE = /\btextureSample(?:Level|Bias|Grad)?\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\b/gu;
+const WGSL_HELPER_SAMPLE_RE = /\bsample_([A-Za-z_][A-Za-z0-9_]*)\s*\(/gu;
+const WGSL_RESERVED_HELPER_PREFIX_RE = /^hypit[A-Z0-9_]/u;
 const WGSL_MAX_SAMPLED_TEXTURES = 16;
 const WGSL_MAX_EXTRA_SAMPLERS = 15;
 const WGSL_RESERVED_FRAGMENT_INPUT_NAMES = new Set([
@@ -158,10 +161,10 @@ function extractWgslModuleScope(stripped: string): string {
 
 /** True when any WGSL pass references a time-varying built-in uniform (`b.u_time`, `b.u_frame`, `b.u_source_time`, `b.u_source_velocity`, or `b.u_spatial_velocity`). */
 export function wgslShaderUsesTimeUniforms(
-  passes: readonly { readonly fragment?: string; readonly compute?: string }[],
+  passes: readonly { readonly fragment?: string }[],
 ): boolean {
   for (const pass of passes) {
-    const src = pass.compute ?? pass.fragment ?? "";
+    const src = pass.fragment ?? "";
     if (WGSL_TIME_UNIFORM_RE.test(stripWgslComments(src))) return true;
   }
   return false;
@@ -172,20 +175,9 @@ export function wgslShaderUsesSpatialVelocity(source: string): boolean {
   return WGSL_SPATIAL_VELOCITY_RE.test(stripWgslComments(source));
 }
 
-function parseWgslPositiveIntAttr(raw: string, attrName: string, label: string): number {
-  const cleaned = raw.trim().replace(/[iu]$/u, "");
-  const parsed = /^0x[0-9a-f]+$/iu.test(cleaned)
-    ? Number.parseInt(cleaned.slice(2), 16)
-    : (/^[1-9]\d*$/u.test(cleaned) ? Number(cleaned) : Number.NaN);
-  if (!Number.isSafeInteger(parsed) || parsed < 1) {
-    throw new Error(`${label} @${attrName}(${raw.trim()}) must be a positive integer literal.`);
-  }
-  return parsed;
-}
-
 /**
  * Parse an optional `struct Params { ... }` declaration from a WGSL fragment pass
- * (already stripped of comments) and compute exact WGSL uniform-address-space byte offsets.
+ * (already stripped of comments) and compute exact WGSL/GLSL ES 300 `std140` byte offsets.
  */
 function parseWgslParamsLayoutFromStripped(stripped: string, label: string): WgslParamsLayout | null {
   if (!/@fragment\b/u.test(stripped)) {
@@ -220,29 +212,15 @@ function parseWgslParamsLayoutFromStripped(stripped: string, label: string): Wgs
     if (spec === undefined) {
       throw new Error(`${label} Params field "${name}" has unsupported WGSL uniform type "${rawType}".`);
     }
-    let fieldAlign = spec.align;
-    let fieldSize = spec.size;
+    const fieldAlign = spec.align;
+    const fieldSize = spec.size;
     if (attrPrefix.length > 0) {
       for (const attr of attrPrefix.matchAll(WGSL_FIELD_ATTR_RE)) {
         const attrName = attr[1]!;
-        const attrArg = attr[2];
-        if (attrName === "align") {
-          if (attrArg === undefined) throw new Error(`${label} Params field "${name}" @align requires an integer argument.`);
-          const explicitAlign = parseWgslPositiveIntAttr(attrArg, "align", label);
-          if ((explicitAlign & (explicitAlign - 1)) !== 0) {
-            throw new Error(`${label} Params field "${name}" @align(${explicitAlign}) must be a power of 2.`);
-          }
-          if (explicitAlign < spec.align) {
-            throw new Error(`${label} Params field "${name}" @align(${explicitAlign}) must be >= required alignment ${spec.align}.`);
-          }
-          fieldAlign = explicitAlign;
-        } else if (attrName === "size") {
-          if (attrArg === undefined) throw new Error(`${label} Params field "${name}" @size requires an integer argument.`);
-          const explicitSize = parseWgslPositiveIntAttr(attrArg, "size", label);
-          if (explicitSize < spec.size) {
-            throw new Error(`${label} Params field "${name}" @size(${explicitSize}) must be >= type size ${spec.size}.`);
-          }
-          fieldSize = explicitSize;
+        if (attrName === "align" || attrName === "size") {
+          throw new Error(
+            `${label} Params field "${name}" cannot use @${attrName}; use explicit std140 padding fields so WebGPU and WebGL 2 UBO layouts match.`,
+          );
         }
       }
     }
@@ -342,9 +320,37 @@ export function validateWgslFragmentPass(
   const moduleScope = extractWgslModuleScope(stripped);
   for (const match of moduleScope.matchAll(WGSL_MODULE_DECL_RE)) {
     const name = match[1]!;
-    if (reservedGlobals.has(name)) {
+    if (reservedGlobals.has(name) || WGSL_RESERVED_HELPER_PREFIX_RE.test(name)) {
       throw createFatalGpuRenderError(
-        `${label} cannot redeclare auto-injected module-scope WGSL binding "${name}".`,
+        `${label} cannot redeclare auto-injected or reserved Hypit WGSL symbol "${name}".`,
+      );
+    }
+  }
+  const declaredTextureNames = new Set(inputEntries.map(([bindingName]) => bindingName));
+  const declaredSamplerNames = new Set(samplerKeys);
+  const samplersByTexture = new Map<string, Set<string>>();
+  const recordTextureSampler = (texName: string, samplerName: string): void => {
+    if (!declaredTextureNames.has(texName)) return;
+    let used = samplersByTexture.get(texName);
+    if (used === undefined) {
+      used = new Set<string>();
+      samplersByTexture.set(texName, used);
+    }
+    used.add(samplerName);
+  };
+  for (const match of stripped.matchAll(WGSL_TEX_SAMPLE_RE)) {
+    recordTextureSampler(match[1]!, match[2]!);
+  }
+  for (const match of stripped.matchAll(WGSL_HELPER_SAMPLE_RE)) {
+    const helperTarget = match[1]!;
+    if (declaredSamplerNames.has(helperTarget)) {
+      recordTextureSampler(helperTarget, `samp_${helperTarget}`);
+    }
+  }
+  for (const [texName, usedSamplers] of samplersByTexture) {
+    if (usedSamplers.size > 1) {
+      throw createFatalGpuRenderError(
+        `${label} binds texture "${texName}" with multiple samplers (${[...usedSamplers].sort().join(", ")}); each texture_2d may use at most one sampler per pass for WebGL 2 portability.`,
       );
     }
   }

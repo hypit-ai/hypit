@@ -573,7 +573,7 @@ export function createWorkerVideoPlanner(deps: WorkerVideoPlannerDeps): WorkerVi
                 if (toBake.length === 0) continue;
                 const acq = await videoPool.decodeAtDecodeIndex(rendition.url, idx, signal, entry.id, "sequential", 0);
                 if (acq === null) continue;
-                const planarYuv = await maybeExtractPlanarYuvFrame(acq.frame, rendition.interpretation);
+                let planarYuv: PlanarYuvFrame | null = null;
                 let rawRefCount = 0;
                 const retainRaw = (): (() => void) => {
                   rawRefCount += 1;
@@ -598,6 +598,7 @@ export function createWorkerVideoPlanner(deps: WorkerVideoPlannerDeps): WorkerVi
                 };
                 let bakedAnyInBatch = false;
                 try {
+                  planarYuv = await maybeExtractPlanarYuvFrame(acq.frame, rendition.interpretation);
                   for (const linear of toBake) {
                     const k = videoL2CacheKey(rendition.url, idx, rendition, linear);
                     const isCurrentNeed = Boolean(neededNow?.colorSpaces.has(linear));
@@ -741,10 +742,11 @@ export function createWorkerVideoPlanner(deps: WorkerVideoPlannerDeps): WorkerVi
             if (acquired === null) {
               throw new Error("WebCodecs decoder cannot decode video source " + entry.id + " (" + rendition.url + ").");
             }
-            const planarYuv = await maybeExtractPlanarYuvFrame(acquired.frame, rendition.interpretation);
+            let planarYuv: PlanarYuvFrame | null = null;
             const unbakedLinear: boolean[] = [];
             let bakedAnyInBatch = false;
             try {
+              planarYuv = await maybeExtractPlanarYuvFrame(acquired.frame, rendition.interpretation);
               for (const linear of remainingLinear) {
                 if (canBakeL2 && comp!.isAlive()) {
                   const key = videoL2CacheKey(rendition.url, decodeIndex, rendition, linear);

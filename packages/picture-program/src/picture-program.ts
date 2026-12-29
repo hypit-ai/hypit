@@ -1071,12 +1071,15 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
         ...(hasEntries(node.shader.aovInputs) ? { aovInputs: node.shader.aovInputs } : {}),
         ...(hasFeedback ? { feedback: node.shader.feedback } : {}),
         ...(node.shader.inputMargin !== undefined ? { inputMargin: node.shader.inputMargin } : {}),
+        ...(node.shader.bypassWhen !== undefined && node.shader.bypassWhen.length > 0 ? { bypassWhen: node.shader.bypassWhen } : {}),
+        ...(node.shader.optionalInputs !== undefined && node.shader.optionalInputs.length > 0 ? { optionalInputs: node.shader.optionalInputs } : {}),
         passes: node.shader.passes.map((pass, passIdx): PictureCompositorShaderPass => {
           const passMeta = shaderValidation.passes[passIdx]!;
           const common = {
             id: pass.id,
             inputs: pass.inputs,
             ...(pass.samplers !== undefined ? { samplers: pass.samplers } : {}),
+            ...(pass.uniforms !== undefined ? { uniforms: pass.uniforms } : {}),
             ...(pass.scale !== undefined ? { scale: pass.scale } : {}),
             ...(pass.outset !== undefined ? { outset: pass.outset } : {}),
             ...(pass.precision !== undefined ? { precision: pass.precision } : {}),
@@ -1542,13 +1545,15 @@ export class PictureCompilation {
           || !sameJson(node.shader.aovInputs, previous.shader.aovInputs)
           || !sameJson(node.shader.feedback, previous.shader.feedback)
           || !sameJson(node.shader.inputMargin, previous.shader.inputMargin)
+          || !sameJson(node.shader.bypassWhen, previous.shader.bypassWhen)
+          || !sameJson(node.shader.optionalInputs, previous.shader.optionalInputs)
           || node.shader.workingColorSpace !== previous.shader.workingColorSpace
           || !sameJson(node.shader.inputEncodings, previous.shader.inputEncodings)
           || !sameJson(node.shader.animatedParams, previous.shader.animatedParams)
           || !sameJson(node.shader.uniformBindings, previous.shader.uniformBindings)
           || !sameJson(
-            node.shader.passes.map(p => ["fragment", p.fragment, p.samplers ?? null, p.mipmapped ?? false]),
-            previous.shader.passes.map(p => ["fragment", p.fragment, p.samplers ?? null, p.mipmapped ?? false]),
+            node.shader.passes.map(p => ["fragment", p.fragment, p.samplers ?? null, p.uniforms ?? null, p.mipmapped ?? false]),
+            previous.shader.passes.map(p => ["fragment", p.fragment, p.samplers ?? null, p.uniforms ?? null, p.mipmapped ?? false]),
           ))) return this.#reset(input);
       const fragment = compilePictureProgramInternal({ ...input, root: id, nodes: ownGraph(id, node) }, false);
       compiled.push({ id, node, previous, fragment });

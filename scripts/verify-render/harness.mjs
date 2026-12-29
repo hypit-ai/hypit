@@ -828,6 +828,24 @@ export async function openVerifyHarness({ requireHw = false, backend = "auto", c
         if (obs.state !== "complete") {
           throw new Error(`Case "${label}" failed (${obs.state}): ${obs.diagnostic ?? "unknown"}`);
         }
+        const exec = obs.result?.execution;
+        const allCachedSplice = exec !== undefined
+          && exec.gpuBackend === undefined
+          && (exec.timings?.cachedSegmentFrames ?? 0) > 0
+          && exec.timings?.renderMs === 0
+          && exec.timings?.encodeMs === 0;
+        if (
+          (backend === "webgpu" || backend === "webgl2")
+          && exec !== undefined
+          && exec.capture !== "stream-copy"
+          && exec.capture !== "audio-only"
+          && !allCachedSplice
+        ) {
+          assert(
+            exec.gpuBackend === backend,
+            `${label}: explicit --backend=${backend} required, but worker ran on ${exec.gpuBackend ?? "unknown"} (${exec.gpuBackendReason ?? ""})`,
+          );
+        }
         return obs;
       }
       await new Promise(r => setTimeout(r, 60));

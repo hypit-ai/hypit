@@ -477,6 +477,7 @@ export type PictureVideoExecutionTimings = {
   readonly float16Surfaces?: number;
   readonly canvasInputCpuReadbacks?: number;
   readonly peakWebGlCanvasContexts?: number;
+  readonly activeFramebuffers?: number;
   readonly temporalShutterFastDraws?: number;
   readonly temporalShutterBypassed?: number;
   readonly temporalInvariantHits?: number;

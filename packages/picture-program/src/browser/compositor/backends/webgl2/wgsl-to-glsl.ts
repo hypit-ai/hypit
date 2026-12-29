@@ -32,7 +32,10 @@ export async function ensureNagaTranslatorReady(wasmSource?: string | URL | Buff
   if (!initPromise) {
     initPromise = (async () => {
       await initNaga({ module_or_path: wasmSource ?? resolveDefaultNagaWasmUrl() });
-    })();
+    })().catch((err: unknown) => {
+      initPromise = null;
+      throw err;
+    });
   }
   await initPromise;
 }
@@ -44,7 +47,11 @@ export function translateWgslToGlsl300(
 ): TranslatedGlslProgram {
   const key = vsEntry + "\0" + fsEntry + "\0" + wgslSource;
   const cached = programCache.get(key);
-  if (cached) return cached;
+  if (cached) {
+    programCache.delete(key);
+    programCache.set(key, cached);
+    return cached;
+  }
 
   const vsOut = translate({
     from: "wgsl",

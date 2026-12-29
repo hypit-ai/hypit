@@ -269,7 +269,7 @@ export type NleSessionClient = {
     readonly profile: PictureVideoDeliveryProfile;
     readonly composition?: string;
     readonly clientId?: string;
-  }) => Promise<PictureClientDownloadPlan>;
+  }, signal?: AbortSignal) => Promise<PictureClientDownloadPlan>;
   readonly releaseClientDownload: (sessionId: string) => Promise<void>;
   readonly refreshSession: () => Promise<NleStudioStatus>;
   readonly observeFonts: (sources: readonly string[]) => Promise<readonly import("@hypit/project").SystemFontEntry[]>;
@@ -360,14 +360,17 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     };
   };
 
-  const request = async <T>(path: string, body?: unknown): Promise<T> => {
+  const request = async <T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> => {
     const headers = studioHeaders(body === undefined ? undefined : { "content-type": "application/json" });
     const response = await fetch(resolveUrl(path), body === undefined
-      ? (Object.keys(headers).length === 0 ? undefined : { headers })
+      ? (Object.keys(headers).length === 0 && signal === undefined
+          ? undefined
+          : { ...(Object.keys(headers).length === 0 ? {} : { headers }), ...(signal === undefined ? {} : { signal }) })
       : {
         method: "POST",
         headers,
         body: JSON.stringify(body),
+        ...(signal === undefined ? {} : { signal }),
       });
     const value = await response.json() as T & Partial<NleStudioErrorResponse>;
     if (!response.ok) {
@@ -594,8 +597,8 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     return value;
   };
 
-  const prepareClientDownload: NleSessionClient["prepareClientDownload"] = (value) =>
-    request<PictureClientDownloadPlan>("api/delivery/client-download", value);
+  const prepareClientDownload: NleSessionClient["prepareClientDownload"] = (value, signal) =>
+    request<PictureClientDownloadPlan>("api/delivery/client-download", value, signal);
 
   const releaseClientDownload: NleSessionClient["releaseClientDownload"] = async (sessionId) => {
     await fetch(resolveUrl(`api/delivery/client-download/${encodeURIComponent(sessionId)}`), {

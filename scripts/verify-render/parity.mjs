@@ -347,7 +347,12 @@ export async function runDualBackendParity() {
     const p3Gpu = await decodeFrameRgba16(p3.webgpu.resource.address, 1);
     const p3Gl2 = await decodeFrameRgba16(p3.webgl2.resource.address, 1);
     const p3Mad16 = meanAbsU16Diff(p3Gpu, p3Gl2);
-    console.log(`  PASS parity.16bit-prores | 16-bit MAD=${p3Mad16.toFixed(2)} / 65535`);
+    const p3Gl2Fbos = p3.webgl2.execution.timings?.activeFramebuffers;
+    assert(
+      typeof p3Gl2Fbos === "number" && p3Gl2Fbos >= 0 && p3Gl2Fbos <= 64,
+      `parity.16bit-prores: expected bounded WebGL 2 activeFramebuffers (<=64), got ${p3Gl2Fbos}`,
+    );
+    console.log(`  PASS parity.16bit-prores | 16-bit MAD=${p3Mad16.toFixed(2)} / 65535 | webgl2.activeFBOs=${p3Gl2Fbos}`);
     assert(p3Mad16 <= 128, `parity.16bit-prores diverged: 16-bit MAD=${p3Mad16}`);
 
     // Case 4: Optical-flow 0.5x slow-motion interpolation + pixel motion blur

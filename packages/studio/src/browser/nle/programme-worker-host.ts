@@ -643,7 +643,12 @@ export function createProgrammeWorkerHost(input: {
       ) {
         const failed = desiredUpdate;
         desiredUpdate = undefined;
-        report({ kind: "programme-install-error", generation, target: failed.generation, message: fatal });
+        // When the worker already reported a fatal GPU device state (`deviceFailureMessage`),
+        // keep the UI on the manual-recovery device banner instead of emitting `programme-install-error`
+        // (which triggers an automatic remount loop).
+        if (deviceFailureMessage === undefined) {
+          report({ kind: "programme-install-error", generation, target: failed.generation, message: fatal });
+        }
       }
       const failedSeek = pending !== undefined && !pending.internal
         ? pending
@@ -1087,6 +1092,9 @@ export function createProgrammeWorkerHost(input: {
       initFailure = error instanceof Error ? error.message : String(error);
       initialized = true;
       input.onReady(host);
+      if (pending === undefined && deferredSeek === undefined && desiredUpdate === undefined && deviceFailureMessage === undefined) {
+        report({ kind: "programme-install-error", generation, target: generation, message: initFailure });
+      }
       void drain();
     }
   })();

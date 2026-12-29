@@ -26,7 +26,7 @@ export type HostGpuDriverInfo = {
 
 /**
  * Shared runtime-config wire contract served by host loopback/session routes
- * (`/__render-stage/:stageId/runtime-config.json`, `/api/programme-runtime/runtime-config.json`,
+ * (`/__hypit_runtime/runtime-config.json`, `/api/programme-runtime/runtime-config.json`,
  * `/api/application/render-config`) and consumed by Studio and Dedicated Web Workers.
  */
 export type PictureRuntimeConfig = {

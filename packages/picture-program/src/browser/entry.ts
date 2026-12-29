@@ -1173,15 +1173,33 @@ function createPictureRuntime(input: {
       try { gpuDevice.getCurrentCompositor()?.resetRenderStats?.(); } catch {}
     },
     getRenderStats() {
+      const compositor = gpuDevice.getCurrentCompositor();
       const base = (() => {
-        try { return gpuDevice.getCurrentCompositor()?.getRenderStats?.() ?? { leafRasterizations: 0 }; }
+        try { return compositor?.getRenderStats?.() ?? { leafRasterizations: 0 }; }
         catch { return { leafRasterizations: 0 }; }
       })();
-      return { ...base, peakWebGlCanvasContexts: canvasLeaves.getPeakWebGlCanvasContexts() };
+      const activeFramebuffers = (() => {
+        try { return compositor?.getGpuInfo?.().activeFramebuffers; }
+        catch { return undefined; }
+      })();
+      return {
+        ...base,
+        peakWebGlCanvasContexts: canvasLeaves.getPeakWebGlCanvasContexts(),
+        ...(activeFramebuffers === undefined ? {} : { activeFramebuffers }),
+      };
     },
   });
 
   let captureRgbaScratch: Uint8Array | null = null;
+
+  function finishActiveCaptureWork(): void {
+    activeCaptureCount = Math.max(0, activeCaptureCount - 1);
+    if (activeCaptureCount === 0 && pendingBackgroundHibernate) {
+      pendingBackgroundHibernate = false;
+      hibernateIdleResources();
+      flushPendingHibernateWaiters();
+    }
+  }
 
   async function captureFrame(
     frame: number,
@@ -1225,7 +1243,7 @@ function createPictureRuntime(input: {
     } finally {
       try { gpuDevice.getCurrentCompositor()?.discardPackedSlot?.(0); } catch {}
       release?.();
-      activeCaptureCount -= 1;
+      finishActiveCaptureWork();
     }
   }
 
@@ -1249,12 +1267,7 @@ function createPictureRuntime(input: {
     } finally {
       clearCapturePrefetch();
       captureSequentialMode = false;
-      activeCaptureCount -= 1;
-      if (activeCaptureCount === 0 && pendingBackgroundHibernate) {
-        pendingBackgroundHibernate = false;
-        hibernateIdleResources();
-        flushPendingHibernateWaiters();
-      }
+      finishActiveCaptureWork();
     }
   }
 
@@ -1271,12 +1284,7 @@ function createPictureRuntime(input: {
     } finally {
       clearCapturePrefetch();
       captureSequentialMode = false;
-      activeCaptureCount -= 1;
-      if (activeCaptureCount === 0 && pendingBackgroundHibernate) {
-        pendingBackgroundHibernate = false;
-        hibernateIdleResources();
-        flushPendingHibernateWaiters();
-      }
+      finishActiveCaptureWork();
     }
   }
 

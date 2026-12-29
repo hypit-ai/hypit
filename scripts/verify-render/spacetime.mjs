@@ -273,8 +273,9 @@ export async function runSpacetimeDimension(ctx) {
 
     const docsF = ["timeline-st-morph.svml", "timeline-st-dis.svml", "timeline-st-cut-m.svml", "timeline-st-cut-d.svml", "timeline-st-motion-aov.svml"];
     try {
-      const writeMorphDoc = async (doc, sym, pA, pB) => ctx.writeTimeline(doc, {
+      const writeMorphDoc = async (doc, sym, pA, pB, colorSpace) => ctx.writeTimeline(doc, {
         id: doc, name: doc, width: w, height: h,
+        ...(colorSpace === undefined ? {} : { colorSpace }),
         pictureTracks: [{
           id: "v1", kind: "picture", enabled: true,
           items: [
@@ -287,8 +288,8 @@ export async function runSpacetimeDimension(ctx) {
       await Promise.all([
         writeMorphDoc("timeline-st-morph.svml", "optical-morph", { cx: 104, mode: 0 }, { cx: 160, mode: 0 }),
         writeMorphDoc("timeline-st-dis.svml", "dissolve", { cx: 104, mode: 0 }, { cx: 160, mode: 0 }),
-        writeMorphDoc("timeline-st-cut-m.svml", "optical-morph", { cx: 104, mode: 1 }, { cx: 160, mode: 2 }),
-        writeMorphDoc("timeline-st-cut-d.svml", "dissolve", { cx: 104, mode: 1 }, { cx: 160, mode: 2 }),
+        writeMorphDoc("timeline-st-cut-m.svml", "optical-morph", { cx: 104, mode: 1 }, { cx: 160, mode: 2 }, "linear-srgb"),
+        writeMorphDoc("timeline-st-cut-d.svml", "dissolve", { cx: 104, mode: 1 }, { cx: 160, mode: 2 }, "linear-srgb"),
       ]);
       const [mMid, dMid, cM, cD] = await Promise.all([
         ctx.renderStill({ document: "timeline-st-morph.svml", destination: "exports/st-morph.png", frames: [15] }),

@@ -16,18 +16,16 @@ import type { ShaderAndGradePasses } from "./passes.js";
 import type { CompositorSessionMetrics } from "./session-metrics.js";
 import { FLOAT16_FORMAT, OFFSCREEN_FORMAT, type CompositorSurface, type OffscreenSurfaceFormat } from "./types.js";
 
-const poly3dProgCacheByBackend = new WeakMap<CompositorBackend, Map<string, BackendPoly3dProgram>>();
-
-function getPoly3dColorProgram(gpu: CompositorBackend, fmt: OffscreenSurfaceFormat, blend: BlitBlendMode): BackendPoly3dProgram {
-  let cache = poly3dProgCacheByBackend.get(gpu);
-  if (!cache) {
-    cache = new Map();
-    poly3dProgCacheByBackend.set(gpu, cache);
-  }
-  const key = `poly3d:${fmt}:${blend}`;
-  let prog = cache.get(key);
-  if (!prog) {
-    prog = gpu.compilePoly3dProgram({
+function getPoly3dColorProgram(
+  gpu: CompositorBackend,
+  bspCache: Space3dBspCache,
+  fmt: OffscreenSurfaceFormat,
+  blend: BlitBlendMode,
+): BackendPoly3dProgram {
+  const fmtKey = gpu.formatSpecificPrograms ? fmt : "any";
+  const key = `poly3d:${fmtKey}:${blend}`;
+  return bspCache.getOrCompileProgram(key, () =>
+    gpu.compilePoly3dProgram({
       label: key,
       wgsl: wgslPoly3dSource,
       vsEntry: "vs_poly3d",
@@ -39,22 +37,15 @@ function getPoly3dColorProgram(gpu: CompositorBackend, fmt: OffscreenSurfaceForm
         { shaderLocation: 1, offsetFloats: 3, format: "float32x2" },
       ],
       blend,
-    });
-    cache.set(key, prog);
-  }
-  return prog;
+    }),
+  );
 }
 
-function getPoly3dDepthProgram(gpu: CompositorBackend): BackendPoly3dProgram {
-  let cache = poly3dProgCacheByBackend.get(gpu);
-  if (!cache) {
-    cache = new Map();
-    poly3dProgCacheByBackend.set(gpu, cache);
-  }
-  const key = "poly3d:depth:rgba16float";
-  let prog = cache.get(key);
-  if (!prog) {
-    prog = gpu.compilePoly3dProgram({
+function getPoly3dDepthProgram(gpu: CompositorBackend, bspCache: Space3dBspCache): BackendPoly3dProgram {
+  const fmtKey = gpu.formatSpecificPrograms ? FLOAT16_FORMAT : "any";
+  const key = `poly3d:depth:${fmtKey}`;
+  return bspCache.getOrCompileProgram(key, () =>
+    gpu.compilePoly3dProgram({
       label: key,
       wgsl: wgslPoly3dDepthSource,
       vsEntry: "vs_poly3d_depth",
@@ -66,10 +57,8 @@ function getPoly3dDepthProgram(gpu: CompositorBackend): BackendPoly3dProgram {
         { shaderLocation: 1, offsetFloats: 3, format: "float32x2" },
       ],
       blend: "none",
-    });
-    cache.set(key, prog);
-  }
-  return prog;
+    }),
+  );
 }
 
 /** Analytical 3D BSP plane-splitting and perspective-correct polygon compositing for `space-3d` nodes. */
@@ -116,13 +105,16 @@ type WorldBspNode = {
 export type Space3dBspCache = {
   get(key: string): WorldBspNode | null | undefined;
   set(key: string, root: WorldBspNode | null): void;
+  getOrCompileProgram(key: string, compile: () => BackendPoly3dProgram): BackendPoly3dProgram;
   clear(): void;
+  dispose(): void;
 };
 
 const MAX_BSP_CACHE_ENTRIES = 32;
 
 export function createSpace3dBspCache(): Space3dBspCache {
   const entries = new Map<string, WorldBspNode | null>();
+  const programs = new Map<string, BackendPoly3dProgram>();
   return {
     get(key: string): WorldBspNode | null | undefined {
       const hit = entries.get(key);
@@ -141,8 +133,21 @@ export function createSpace3dBspCache(): Space3dBspCache {
         entries.delete(oldest);
       }
     },
+    getOrCompileProgram(key: string, compile: () => BackendPoly3dProgram): BackendPoly3dProgram {
+      let prog = programs.get(key);
+      if (!prog) {
+        prog = compile();
+        programs.set(key, prog);
+      }
+      return prog;
+    },
     clear(): void {
       entries.clear();
+    },
+    dispose(): void {
+      entries.clear();
+      for (const prog of programs.values()) prog.destroy?.();
+      programs.clear();
     },
   };
 }
@@ -735,7 +740,7 @@ export async function renderSpace3dNode(params: {
   readonly isLinear?: boolean;
   readonly density: number;
   readonly instant: SampleInstant;
-  readonly bspCache?: Space3dBspCache;
+  readonly bspCache: Space3dBspCache;
   readonly evalChildSurface: (childId: string, texDensity: number, instant: SampleInstant) => Promise<CompositorSurface | null>;
   readonly materializeExternalSurface: (surf: CompositorSurface) => CompositorSurface;
   /** Optional on-demand analytical depth AOV callback; zero extra surfaces or passes are created when omitted. */
@@ -981,8 +986,8 @@ export async function renderSpace3dNode(params: {
           gpu.flushPendingClear(drawMeta[i]!.poly.surf.view);
         }
 
-        const normalProg = getPoly3dColorProgram(gpu, nodeFmt, "over");
-        const layerProg = getPoly3dColorProgram(gpu, nodeFmt, "none");
+        const normalProg = getPoly3dColorProgram(gpu, bspCache, nodeFmt, "over");
+        const layerProg = getPoly3dColorProgram(gpu, bspCache, nodeFmt, "none");
         let pendingNormalDraws: Poly3dDrawCall[] = [];
 
         const flushNormalBatch = (): void => {
@@ -1097,7 +1102,7 @@ export async function renderSpace3dNode(params: {
           }
           if (depthDraws.length > 0) {
             gpu.drawPoly3d({
-              program: getPoly3dDepthProgram(gpu),
+              program: getPoly3dDepthProgram(gpu, bspCache),
               target: surfTarget(depthSurf),
               width: qFull.width,
               height: qFull.height,

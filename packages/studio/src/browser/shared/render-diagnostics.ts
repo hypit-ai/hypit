@@ -304,10 +304,14 @@ export function probeBrowserGraphicsCapabilities(forceRefresh = false): Promise<
       ?? (hasWebGpu ? "webgpu-candidate" : (hasWebGl2 ? "no-navigator-gpu" : undefined));
     const gpuVendor = webglProbe.vendor ?? undefined;
     const gpuRenderer = webglProbe.renderer ?? (gpuBackend === "webgpu" ? "WebGPU" : (hasWebGl2 ? "WebGL 2" : undefined));
-    const desc = [gpuVendor, gpuRenderer].filter(Boolean).join(" ");
-    const isSoftware = desc.length > 0 ? isSoftwareGpuText(desc) : !hasWebGpu && !hasWebGl2;
-    const isFallbackAdapter = desc.length > 0 ? isSoftware : undefined;
-    const hardwareGpu = (hasWebGpu || hasWebGl2) && !isSoftware;
+    const probedDesc = [webglProbe.vendor, webglProbe.renderer].filter(Boolean).join(" ");
+    const isSoftware = probedDesc.length > 0 ? isSoftwareGpuText(probedDesc) : !hasWebGpu && !hasWebGl2;
+    const isFallbackAdapter = probedDesc.length > 0 ? isSoftware : undefined;
+    // Never fabricate `hardwareGpu: true` from a placeholder `"WebGPU"` label when no GPU adapter
+    // identity was actually observed; require either non-software probed identity or WebGL 2 support.
+    const hardwareGpu = probedDesc.length > 0
+      ? !isSoftware
+      : (hasWebGl2 && !isSoftware);
     const gpuArchitecture: string | undefined = undefined;
 
     const finalArch = arch ?? (platform === "darwin" && gpuRenderer !== undefined && /apple|metal/iu.test(gpuRenderer) ? "arm64" : undefined);

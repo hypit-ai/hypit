@@ -655,7 +655,7 @@ assertNoRuntimeImportCycles("render-local-no-cycles", join(ROOT, "packages/rende
     ) {
       continue;
     }
-    const checkBackendProp = rel.startsWith("packages/picture-program/src/browser/compositor/");
+    const checkBackendProp = true;
     const sf = parseTs(file);
     let hit = false;
     walkAst(sf, node => {
@@ -699,6 +699,24 @@ assertNoRuntimeImportCycles("render-local-no-cycles", join(ROOT, "packages/rende
   }
 }
 
+// ---------------------------------------------------------------------------
+// 17. layer2-owns-ledger-and-pool: Layer 4 drivers never instantiate TextureLedger or SurfacePool
+// ---------------------------------------------------------------------------
+{
+  const forbidden = new Set([
+    "createSurfacePool",
+    "createTextureLedgerController",
+    "computeGpuCacheBudgetBytes",
+  ]);
+  for (const file of walkFiles(join(ROOT, "packages/picture-program/src/browser/compositor/backends"), TS_EXTS)) {
+    const sf = parseTs(file);
+    const bad = findIdentifierInSet(sf, forbidden);
+    if (bad) {
+      fail("layer2-owns-ledger-and-pool", file, `Layer 4 backend must not reference ${bad}; Layer 2 backend-factory owns GpuTextureLedger and SurfacePool`);
+    }
+  }
+}
+
 if (violations.length > 0) {
   console.error(`\n[check-arch] FAILED with ${violations.length} violation(s):\n`);
   for (const v of violations) {
@@ -708,4 +726,4 @@ if (violations.length > 0) {
   process.exit(1);
 }
 
-console.log("[check-arch] PASS (17 live architectural invariants verified)");
+console.log("[check-arch] PASS (18 live architectural invariants verified)");

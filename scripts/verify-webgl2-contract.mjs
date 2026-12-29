@@ -206,11 +206,23 @@ for (const [key, val] of Object.entries(flowMod)) {
   }
 }
 
-function wrapCustomFragmentWgsl(body, inputNames, samplerNames = [], hasParams = true) {
-  const texDecls = inputNames.map((n, i) => `@group(0) @binding(${2 + i}) var ${n}: texture_2d<f32>;`).join("\n");
-  const samplerDecls = samplerNames.map((n, i) => {
-    const bIdx = 2 + inputNames.length + i;
-    return `@group(0) @binding(${bIdx}) var samp_${n}: sampler;\nfn sample_${n}(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLevel(${n}, samp_${n}, uv, lod); }`;
+function wrapCustomFragmentWgsl(body, inputNames, samplersByName = undefined, hasParams = true) {
+  const sortedInputs = [...inputNames].sort();
+  const sortedSamplers = samplersByName ? Object.keys(samplersByName).sort() : [];
+  const texDecls = sortedInputs.map((n, i) => `@group(0) @binding(${2 + i}) var ${n}: texture_2d<f32>;`).join("\n");
+  const samplerDecls = sortedSamplers.map((n, i) => {
+    const s = samplersByName[n];
+    const u = s.addressModeU ?? s.addressMode ?? "clamp-to-edge";
+    const v = s.addressModeV ?? s.addressMode ?? "clamp-to-edge";
+    const bIdx = 2 + sortedInputs.length + i;
+    const decl = `@group(0) @binding(${bIdx}) var samp_${n}: sampler;`;
+    const conds = [];
+    if (u === "transparent-border") conds.push("uv.x >= 0.0 && uv.x <= 1.0");
+    if (v === "transparent-border") conds.push("uv.y >= 0.0 && uv.y <= 1.0");
+    const helper = conds.length > 0
+      ? `fn sample_${n}(uv: vec2<f32>, lod: f32) -> vec4<f32> { let c = textureSampleLevel(${n}, samp_${n}, uv, lod); return select(vec4<f32>(0.0), c, ${conds.join(" && ")}); }`
+      : `fn sample_${n}(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLevel(${n}, samp_${n}, uv, lod); }`;
+    return `${decl}\n${helper}`;
   }).join("\n");
   const paramsDecl = hasParams ? "\n@group(1) @binding(0) var<uniform> u: Params;\n" : "\n";
   return shadersMod.wgslCustomShaderHeader
@@ -221,44 +233,141 @@ function wrapCustomFragmentWgsl(body, inputNames, samplerNames = [], hasParams =
     + body;
 }
 
-const customShaderDirs = [
-  join(repoRoot, "packages/motion-fine/src"),
-  join(repoRoot, "packages/color-fine/src"),
-];
+const policyMod = await import(pathToFileURL(join(picPkgRoot, "dist/index.js")).href);
+const compGraphMod = await import(pathToFileURL(join(picPkgRoot, "dist/compositor-graph.js")).href);
+const motionFineMod = await import(pathToFileURL(join(repoRoot, "packages/motion-fine/dist/hypit.js")).href);
+const colorFineMod = await import(pathToFileURL(join(repoRoot, "packages/color-fine/dist/hypit.js")).href);
+const {
+  assertPictureShaderProgram,
+  optimizePictureGraph,
+  validatePictureShaderProgram,
+  validateWgslFragmentPass,
+} = policyMod;
+const { analyzeCompositorColorSpaces } = compGraphMod;
+
+const zeroSec = { ticks: "0", timeBase: { numerator: 1, denominator: 1 } };
+const oneSec = { ticks: "1", timeBase: { numerator: 1, denominator: 1 } };
+const verifiedShaderOps = new Set();
 let packageShaderCount = 0;
-for (const dir of customShaderDirs) {
-  for (const file of await listTsFiles(dir)) {
-    const src = await readFile(file, "utf8");
-    const stringConsts = new Map();
-    for (const cm of src.matchAll(/\bconst\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*`([^`]*)`/gu)) {
-      stringConsts.set(cm[1], cm[2]);
+
+function verifyShaderProgram(opLabel, shader, availableInputs) {
+  const validated = validatePictureShaderProgram(shader, availableInputs);
+  assert(validated.passes.length === shader.passes.length, `${opLabel}: validated pass count mismatch`);
+  for (let i = 0; i < shader.passes.length; i += 1) {
+    const pass = shader.passes[i];
+    const passInfo = validated.passes[i];
+    const full = wrapCustomFragmentWgsl(
+      pass.fragment,
+      Object.keys(pass.inputs),
+      pass.samplers,
+      passInfo.layout !== null,
+    );
+    verifyWgslPair(`${opLabel}:${pass.id}`, full, "vs_full", "main");
+    translatedCount += 1;
+    packageShaderCount += 1;
+  }
+  verifiedShaderOps.add(opLabel);
+}
+
+for (const pkg of [motionFineMod.hypitPackage, colorFineMod.hypitPackage]) {
+  const renderContrib = pkg.contributions.find(c => c.kind === "hypit.nle-render")?.value;
+  assert(renderContrib !== undefined, `${pkg.package}: missing hypit.nle-render contribution`);
+  const defaultProcessParams = new Map();
+  const defaultTransitionParams = new Map();
+  for (const offering of pkg.catalog ?? []) {
+    if (offering.kind === "hypit.nle-process" && !defaultProcessParams.has(offering.value.operator.symbol)) {
+      defaultProcessParams.set(offering.value.operator.symbol, offering.value.parameters);
+    } else if (offering.kind === "hypit.nle-transition" && !defaultTransitionParams.has(offering.value.operator.symbol)) {
+      defaultTransitionParams.set(offering.value.operator.symbol, offering.value.parameters);
     }
-    const templateRx = /`([^`]*@fragment\s+fn\s+main[^`]*)`/gu;
-    let m;
-    let idx = 0;
-    while ((m = templateRx.exec(src)) !== null) {
-      idx += 1;
-      const frag = m[1].replace(/\$\{([^}]+)\}/gu, (_, expr) => stringConsts.get(expr.trim()) ?? "0.5");
-      const inputs = new Set();
-      const samplers = new Set();
-      for (const sm of frag.matchAll(/\b(?:textureSample(?:Level|Bias|Grad)?|textureLoad|textureDimensions)\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\b/gu)) {
-        inputs.add(sm[1]);
-      }
-      for (const sm of frag.matchAll(/\bsample_([A-Za-z_][A-Za-z0-9_]*)\s*\(/gu)) {
-        inputs.add(sm[1]);
-        samplers.add(sm[1]);
-      }
-      const hasParams = /\bstruct\s+Params\b/u.test(frag);
-      const full = wrapCustomFragmentWgsl(frag, [...inputs].sort(), [...samplers].sort(), hasParams);
-      verifyWgslPair(`${relative(repoRoot, file)}#${idx}`, full, "vs_full", "main");
-      translatedCount += 1;
-      packageShaderCount += 1;
+  }
+  const stubResources = {
+    resolveAsset: () => { throw new Error("Unexpected asset lookup during contract verification"); },
+  };
+
+  for (const proc of renderContrib.pictureProcesses ?? []) {
+    const params = structuredClone(defaultProcessParams.get(proc.symbol) ?? {});
+    const picInputs = proc.pictureInputs
+      ? Object.fromEntries(proc.pictureInputs.map(p => [p.name, { source: "signal", signal: "sig-contract" }]))
+      : undefined;
+    const effect = proc.render(
+      { id: `contract-${proc.symbol}`, parameters: params },
+      {
+        parameters: params,
+        scopeDuration: oneSec,
+        controlDuration: oneSec,
+        ...(picInputs === undefined ? {} : { pictureInputs: picInputs }),
+        resources: stubResources,
+      },
+    );
+    if (effect?.shader !== undefined) {
+      const availableInputs = ["signal", ...(proc.pictureInputs?.map(p => p.name) ?? [])];
+      verifyShaderProgram(`${pkg.package}#${proc.symbol}`, effect.shader, availableInputs);
+    }
+  }
+
+  for (const trans of renderContrib.transitions ?? []) {
+    const params = structuredClone(defaultTransitionParams.get(trans.symbol) ?? {});
+    const picInputs = trans.pictureInputs
+      ? Object.fromEntries(trans.pictureInputs.map(p => [p.name, { source: "signal", signal: "sig-contract" }]))
+      : undefined;
+    const effect = trans.render(
+      { id: `contract-${trans.symbol}`, parameters: params },
+      {
+        parameters: params,
+        domain: { start: zeroSec, duration: oneSec },
+        ...(picInputs === undefined ? {} : { pictureInputs: picInputs }),
+        resources: stubResources,
+      },
+    );
+    if (effect?.shader !== undefined) {
+      const availableInputs = ["outgoing", "incoming", ...(trans.pictureInputs?.map(p => p.name) ?? [])];
+      verifyShaderProgram(`${pkg.package}#${trans.symbol}`, effect.shader, availableInputs);
     }
   }
 }
-assert(packageShaderCount >= 10, `Expected >= 10 WGSL fragment shaders in motion-fine/color-fine, found ${packageShaderCount}`);
 
-const syntheticCustom = wrapCustomFragmentWgsl(`
+const expectedOfficialShaderOps = [
+  "@hypit.core/motion-fine#chromatic",
+  "@hypit.core/motion-fine#pixelate",
+  "@hypit.core/motion-fine#pixel-motion-blur",
+  "@hypit.core/motion-fine#motion-tile",
+  "@hypit.core/motion-fine#radial-blur",
+  "@hypit.core/motion-fine#trail-feedback",
+  "@hypit.core/motion-fine#bokeh-blur",
+  "@hypit.core/motion-fine#wipe",
+  "@hypit.core/motion-fine#optical-morph",
+  "@hypit.core/color-fine#bloom",
+  "@hypit.core/color-fine#halation",
+];
+for (const op of expectedOfficialShaderOps) {
+  assert(verifiedShaderOps.has(op), `Official shader operator was not exercised via real render(): ${op}`);
+}
+assert(packageShaderCount >= 23, `Expected >= 23 official shader passes from motion-fine/color-fine, found ${packageShaderCount}`);
+
+// Synthetic R5.2 shader covering all std140 Param types, WGSL_NOISE_HELPERS, custom samplers,
+// pass.uniforms, bypassWhen, and optionalInputs
+const syntheticProgram = {
+  workingColorSpace: "linear-srgb",
+  precision: "rgba16f",
+  uniforms: {
+    fVal: 1.0,
+    iVal: 2,
+    uVal: 3,
+    v2: [0.5, -0.5],
+    v3: [1.0, 0.5, 0.25],
+    v4: [0.1, 0.2, 0.3, 1.0],
+    m3: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+    m4: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+  },
+  optionalInputs: ["aux"],
+  bypassWhen: [{ uniform: "fVal", threshold: 0 }],
+  passes: [{
+    id: "synth",
+    inputs: { aux: "aux", signal: "signal" },
+    samplers: { signal: { addressMode: "transparent-border", filter: "linear" } },
+    uniforms: { fVal: 0.75 },
+    fragment: `
 struct Params {
   fVal: f32,
   iVal: i32,
@@ -270,25 +379,161 @@ struct Params {
   m4: mat4x4<f32>,
 };
 @fragment
-fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
-  let c0 = sample_signal(uv + u.v2 * 0.001, 0.0);
+fn main(in: FullOut) -> @location(0) vec4<f32> {
+  let uv = in.uv;
+  let jitter = hypitIgn(in.pos.xy) + hypitHash12(uv * 16.0) + hypitHash22(uv * 8.0).x;
+  let c0 = sample_signal(uv + u.v2 * (0.001 + jitter * 1e-4), 0.0);
   let c1 = textureSampleLevel(aux, samp, uv, 0.0);
   let rgb = (u.m3 * c0.rgb) * (u.v3 + vec3<f32>(f32(u.iVal) * 0.01 + f32(u.uVal) * 0.01));
   let h = (u.m4 * vec4<f32>(rgb, c1.a)) * u.fVal + u.v4 * 0.01;
   return vec4<f32>(h.rgb, clamp(h.a, 0.0, 1.0));
 }
-`, ["aux", "signal"], ["signal"], true);
-verifyWgslPair("synthetic:all-params-and-custom-sampler", syntheticCustom, "vs_full", "main");
-translatedCount += 1;
+`,
+  }],
+};
+verifyShaderProgram("synthetic:all-params-noise-and-r52-extensions", syntheticProgram, ["signal", "aux"]);
 
-console.log(`  PASS WGSL -> GLSL ES 300 translation (${translatedCount} shaders translated cleanly via naga-wasm)`);
+// Comment-aware WGSL_NOISE_HELPERS injection
+const commentOnlyNoise = commonMod.wgslCommonPreludeForSource(
+  "// hypitIgn(in.pos.xy) hypitHash12(in.uv)\n@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(1.0); }",
+);
+assert(!commentOnlyNoise.includes("fn hypitIgn"), "Commented hypitIgn() must not trigger WGSL_NOISE_HELPERS injection");
+const liveNoise = commonMod.wgslCommonPreludeForSource(
+  "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(hypitIgn(in.pos.xy)); }",
+);
+assert(liveNoise.includes("fn hypitIgn"), "Live hypitIgn() call must inject WGSL_NOISE_HELPERS");
+
+// Negative Layer 1 contract self-tests (std140 layout, single-texture-single-sampler, reserved hypit*, R5.2 extensions)
+function assertThrows(label, fn, needle) {
+  let caught;
+  try { fn(); } catch (err) { caught = err; }
+  assert(caught !== undefined, `Expected rejection for ${label}, but succeeded`);
+  if (needle !== undefined) {
+    const msg = String(caught?.message ?? caught);
+    assert(msg.includes(needle), `${label}: expected error containing "${needle}", got "${msg}"`);
+  }
+}
+
+assertThrows(
+  "std140-@align-rejected",
+  () => validateWgslFragmentPass(
+    "struct Params { @align(16) x: f32 }; @fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(u.x); }",
+    {},
+    undefined,
+    "neg:align",
+  ),
+  "@align",
+);
+assertThrows(
+  "std140-@size-rejected",
+  () => validateWgslFragmentPass(
+    "struct Params { @size(16) x: f32 }; @fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(u.x); }",
+    {},
+    undefined,
+    "neg:size",
+  ),
+  "@size",
+);
+assertThrows(
+  "multi-sampler-same-texture-rejected",
+  () => validateWgslFragmentPass(
+    "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return sample_u_sig(in.uv, 0.0) + textureSampleLevel(u_sig, samp, in.uv, 0.0); }",
+    { u_sig: "signal" },
+    new Set(["signal"]),
+    "neg:multi-sampler",
+    { u_sig: { addressMode: "clamp-to-edge", filter: "linear" } },
+  ),
+  "sampler",
+);
+assertThrows(
+  "reserved-hypit-symbol-rejected",
+  () => validateWgslFragmentPass(
+    "fn hypitCustom(x: f32) -> f32 { return x; } @fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(hypitCustom(1.0)); }",
+    {},
+    undefined,
+    "neg:hypit-prefix",
+  ),
+  "hypit",
+);
+assertThrows(
+  "invalid-bypassWhen-input",
+  () => assertPictureShaderProgram({
+    uniforms: { u_amt: 1 },
+    bypassWhen: [{ uniform: "u_amt", input: "nonexistent" }],
+    passes: [{ id: "p", inputs: { u_s: "signal" }, fragment: "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return textureSampleLevel(u_s, samp, in.uv, 0.0); }" }],
+  }, ["signal"]),
+  "bypassWhen",
+);
+assertThrows(
+  "invalid-optionalInputs-empty",
+  () => assertPictureShaderProgram({
+    optionalInputs: [""],
+    passes: [{ id: "p", inputs: { u_s: "signal" }, fragment: "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return textureSampleLevel(u_s, samp, in.uv, 0.0); }" }],
+  }, ["signal"]),
+  "optionalInputs",
+);
+
+// Dual-use "linear-srgb" color + raw "data" consumer conflict rejection & optimizePictureGraph Pass 1.35 isolation
+const dualUseComp = {
+  root: "useData",
+  workingSpace: { colorSpace: "linear-srgb" },
+  shaders: [
+    "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return textureSampleLevel(u_sig, samp, in.uv, 0.0); }",
+    "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return textureSampleLevel(u_sig, samp, in.uv, 0.0) * textureSampleLevel(u_mask, samp, in.uv, 0.0).r; }",
+  ],
+  nodes: {
+    src: {
+      kind: "image",
+      url: "asset://mask.png",
+      reference: { x: 0, y: 0, width: 64, height: 64 },
+      contract: { temporal: "static" },
+    },
+    lin: {
+      kind: "shader",
+      inputs: { signal: "src" },
+      passes: [{ id: "p", shader: 0, inputs: { u_sig: "signal" } }],
+      contract: { temporal: "static" },
+    },
+    useData: {
+      kind: "shader",
+      inputs: { signal: "lin", mask: "src" },
+      inputEncodings: { mask: "data" },
+      passes: [{ id: "p", shader: 1, inputs: { u_sig: "signal", u_mask: "mask" } }],
+      contract: { temporal: "static" },
+    },
+  },
+};
+assertThrows(
+  "dual-use-linear-and-data-unisolated",
+  () => analyzeCompositorColorSpaces(dualUseComp),
+  "data",
+);
+const isolatedOpt = optimizePictureGraph({
+  frameRate: { numerator: 30, denominator: 1 },
+  canvas: { width: 64, height: 64 },
+  compositor: dualUseComp,
+  spans: {
+    src: [{ start: 0, end: 10 }],
+    lin: [{ start: 0, end: 10 }],
+    useData: [{ start: 0, end: 10 }],
+  },
+});
+const isolatedSpaces = analyzeCompositorColorSpaces(isolatedOpt.compositor);
+const dataCloneId = isolatedOpt.compositor.nodes.useData?.kind === "shader"
+  ? isolatedOpt.compositor.nodes.useData.inputs.mask
+  : undefined;
+assert(
+  typeof dataCloneId === "string" && dataCloneId !== "src" && isolatedSpaces[dataCloneId] === "srgb",
+  `Pass 1.35 failed to isolate raw data clone: dataCloneId=${dataCloneId} spaces=${JSON.stringify(isolatedSpaces)}`,
+);
+
+console.log(`  PASS WGSL -> GLSL ES 300 translation & Layer 1 contracts (${translatedCount} shaders across ${verifiedShaderOps.size} real/synthetic ops + 7 negative/isolation checks)`);
 
 // ---------------------------------------------------------------------------
 // 4. Multi-Adapter Backend Policy, Runtime-Config, WARP Classifier & Budget Tests
 // ---------------------------------------------------------------------------
 console.log("[4/4] Running multi-adapter backend-policy, WARP classifier & VRAM budget matrix...");
 
-const policyMod = await import(pathToFileURL(join(picPkgRoot, "dist/index.js")).href);
 const hardwareMod = await import(pathToFileURL(join(renderLocalRoot, "dist/hardware.js")).href);
 const {
   MIN_FIXED_INTEL_WIN_DRIVER,
@@ -300,7 +545,8 @@ const {
   parsePictureRuntimeConfig,
   preselectBackendBeforeWebGpu,
 } = policyMod;
-const { isSoftwareOnlyHostGpu } = hardwareMod;
+const { chromiumGpuLaunchArgs, isSoftwareOnlyHostGpu } = hardwareMod;
+assert(Array.isArray(chromiumGpuLaunchArgs(null)), "chromiumGpuLaunchArgs(null) must return an array");
 
 assert(MIN_FIXED_INTEL_WIN_DRIVER === "32.0.101.9261", "Unexpected MIN_FIXED_INTEL_WIN_DRIVER");
 assert(compareDriverVersions("32.0.101.6554", "32.0.101.9261") < 0, "6554 must be < 9261");

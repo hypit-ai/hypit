@@ -1,5 +1,4 @@
 import type { PictureSamplerSpec } from "../../../../gpu-compositor.js";
-import { computeGpuCacheBudgetBytes } from "../../../../backend-policy.js";
 import { createFatalGpuRenderError } from "../../../../wgsl-params.js";
 import {
   isOpaqueVideoSource,
@@ -8,14 +7,13 @@ import {
   type BackendTextureFormat,
   type BackendTextureView,
   type CreatePersistentTextureInput,
+  type CreateSurfaceTextureInput,
 } from "../../backend-contract.js";
 import {
-  createTextureLedgerController,
   estimateTextureBytes,
   type GpuTextureLedger,
   type TextureLedgerHandle,
 } from "../../gpu-ledger.js";
-import { createSurfacePool, type SurfacePool } from "../../surface-pool.js";
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
@@ -29,7 +27,8 @@ import {
  * Sole tracked WebGL 2 GPU resource allocator and state owner.
  *
  * Every raw `gl.createTexture` and `gl.createBuffer` call in the WebGL 2 backend
- * lives in this module and registers its memory footprint in `GpuTextureLedger`.
+ * lives in this module and registers its memory footprint in the Layer 2-owned `GpuTextureLedger`.
+ * Surface pooling is owned by Layer 2 (`backend-factory.ts`).
  */
 
 type GlFormatSpec = {
@@ -81,7 +80,11 @@ export type WebGl2Resources = {
   readonly empty2dView: BackendTextureView;
   readonly emptyLutView: BackendTextureView;
   readonly emptyU16View: BackendTextureView;
-  readonly surfacePool: SurfacePool;
+  createSurfaceTexture(input: CreateSurfaceTextureInput): BackendTexture;
+  onBeforeSurfaceRelease(surface: CompositorSurface): void;
+  onBeforeSurfacePoolClear(): void;
+  onDriverEndFrame(): void;
+  getActiveFramebufferCount(): number;
   getGlSampler(spec: PictureSamplerSpec | "linear" | "nearest" | "mip"): WebGLSampler;
   makeTrackedTexture(input: WebGl2MakeTextureInput): WebGl2BackendTexture;
   createPersistentTexture(input: CreatePersistentTextureInput): BackendTexture;
@@ -116,7 +119,6 @@ export type WebGl2Resources = {
   uploadLut3dData(tex: BackendTexture, size: number, rgba16fData: Uint16Array): void;
   generateMipmaps(target: CompositorSurface | BackendTexture): void;
   copySurface(src: CompositorSurface | BackendTexture, dst: CompositorSurface | BackendTexture): void;
-  endFrame(): void;
   dispose(): void;
 };
 
@@ -175,11 +177,8 @@ export function createWebGl2Resources(deps: {
   readonly hasFloat16Render: boolean;
   readonly extAniso: EXT_texture_filter_anisotropic | null;
   readonly maxAniso: number;
-  readonly constrainedGpu: boolean;
   readonly requiresCpuReadbackPresentation: boolean;
   readonly runtime: BackendRuntimeDeps;
-  readonly isAlive: () => boolean;
-  readonly assertAlive: (stage?: string) => void;
 }): WebGl2Resources {
   const {
     gl,
@@ -187,28 +186,13 @@ export function createWebGl2Resources(deps: {
     hasFloat16Render,
     extAniso,
     maxAniso,
-    constrainedGpu,
     requiresCpuReadbackPresentation,
     runtime,
-    isAlive,
-    assertAlive,
   } = deps;
+  const { textureLedger } = runtime;
 
   const maxTexSize = Math.min(8192, Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 4096);
   const maxCubeSize = Math.min(256, Number(gl.getParameter(gl.MAX_3D_TEXTURE_SIZE)) || 64);
-
-  const ledgerCtrl = createTextureLedgerController({
-    getBudgetBytes: () => {
-      const spec = runtime.getBudgetCanvasSpec();
-      return computeGpuCacheBudgetBytes({
-        width: spec.width,
-        height: spec.height,
-        linear: spec.linear,
-        constrainedGpu,
-      });
-    },
-  });
-  const { textureLedger } = ledgerCtrl;
 
   // Cached WebGLSampler objects keyed by address modes + filter
   const glSamplerCache = new Map<string, WebGLSampler>();
@@ -252,8 +236,10 @@ export function createWebGl2Resources(deps: {
     return sampler;
   }
 
-  // Pending lazy clears
+  // Pending lazy clears & live FBO tracking
   const pendingClears = new Map<WebGl2BackendTexture, readonly [number, number, number, number]>();
+  let activeFramebufferCount = 0;
+  let warnedFloat16Downgrade = false;
 
   function makeTrackedTexture(input: WebGl2MakeTextureInput): WebGl2BackendTexture {
     const dimension = input.dimension ?? "2d";
@@ -261,10 +247,14 @@ export function createWebGl2Resources(deps: {
     const h = Math.max(1, Math.min(maxTexSize, input.height | 0));
     const depth = Math.max(1, (input.depthOrArrayLayers ?? 1) | 0);
     const mipLevelCount = dimension === "3d" ? 1 : Math.max(1, (input.mipLevelCount ?? 1) | 0);
-    const effectiveFmt: BackendTextureFormat =
-      input.format === FLOAT16_FORMAT && input.renderable && !hasFloat16Render
-        ? OFFSCREEN_FORMAT
-        : input.format;
+    const downgradedFloat16 = input.format === FLOAT16_FORMAT && Boolean(input.renderable) && !hasFloat16Render;
+    if (downgradedFloat16 && !warnedFloat16Downgrade) {
+      warnedFloat16Downgrade = true;
+      console.warn("[hypit:webgl2] EXT_color_buffer_float/EXT_color_buffer_half_float unavailable; renderable rgba16float surfaces downgrade to rgba8unorm.");
+    }
+    const effectiveFmt: BackendTextureFormat = downgradedFloat16
+      ? OFFSCREEN_FORMAT
+      : input.format;
     const spec = mapGlFormat(gl, effectiveFmt);
     const glTarget = dimension === "3d" ? gl.TEXTURE_3D : gl.TEXTURE_2D;
 
@@ -341,6 +331,7 @@ export function createWebGl2Resources(deps: {
         if (handle.fb) {
           try { gl.deleteFramebuffer(handle.fb); } catch {}
           handle.fb = null;
+          activeFramebufferCount = Math.max(0, activeFramebufferCount - 1);
         }
         try { gl.deleteTexture(handle.raw); } catch {}
       },
@@ -415,6 +406,7 @@ export function createWebGl2Resources(deps: {
         );
       }
       texHandle.fb = fb;
+      activeFramebufferCount += 1;
     }
     return texHandle.fb;
   }
@@ -864,7 +856,7 @@ export function createWebGl2Resources(deps: {
 
   function generateMipmaps(target: CompositorSurface | BackendTexture): void {
     const texHandle = extractTexHandle(target);
-    if (!texHandle || texHandle.mipLevelCount <= 1 || !isAlive()) return;
+    if (!texHandle || texHandle.mipLevelCount <= 1 || gl.isContextLost()) return;
     flushPendingClearHandle(texHandle);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, texHandle.raw);
@@ -898,36 +890,29 @@ export function createWebGl2Resources(deps: {
     pendingClears.set(h, [rgba[0], rgba[1], rgba[2], rgba[3]]);
   }
 
-  const surfacePool = createSurfacePool({
-    maxTexSize,
-    hasFloat16Render,
-    textureLedger,
-    ledgerCtrl,
-    ...(runtime.onFloat16Surface ? { onFloat16Surface: runtime.onFloat16Surface } : {}),
-    isAlive,
-    assertAlive,
-    createSurfaceTexture: ({ width, height, format, mipLevelCount, evict }) =>
-      makeTrackedTexture({
-        width,
-        height,
-        format,
-        mipLevelCount,
-        renderable: true,
-        pinned: true,
-        evict,
-      }),
-    onBeforeRelease: surface => {
-      if (surface.tex) pendingClears.delete(unwrapTex(surface.tex));
-    },
-    onBeforeClear: () => {
-      pendingClears.clear();
-    },
-  });
+  function createSurfaceTexture(input: CreateSurfaceTextureInput): BackendTexture {
+    return makeTrackedTexture({
+      width: input.width,
+      height: input.height,
+      format: input.format,
+      mipLevelCount: input.mipLevelCount,
+      renderable: true,
+      pinned: true,
+      evict: input.evict,
+    });
+  }
 
-  function endFrame(): void {
+  function onBeforeSurfaceRelease(surface: CompositorSurface): void {
+    if (surface.tex) pendingClears.delete(unwrapTex(surface.tex));
+  }
+
+  function onBeforeSurfacePoolClear(): void {
+    pendingClears.clear();
+  }
+
+  function onDriverEndFrame(): void {
     lastExtVideoRef = null;
     lastExtVideoTs = null;
-    surfacePool.endFrame();
   }
 
   function dispose(): void {
@@ -939,7 +924,6 @@ export function createWebGl2Resources(deps: {
       if (slot.u) { slot.u.destroy(); slot.u = null; }
       if (slot.v) { slot.v.destroy(); slot.v = null; }
     }
-    surfacePool.dispose();
     emptyLutTex.destroy();
     empty2dTex.destroy();
     emptyU16Tex.destroy();
@@ -961,7 +945,6 @@ export function createWebGl2Resources(deps: {
     try { gl.deleteBuffer(uboGroup0); } catch {}
     try { gl.deleteBuffer(uboGroup1); } catch {}
     yuvUnalignedScratch = null;
-    ledgerCtrl.clearAllLedgerState();
   }
 
   return {
@@ -972,7 +955,11 @@ export function createWebGl2Resources(deps: {
     empty2dView: empty2dTex.view,
     emptyLutView: emptyLutTex.view,
     emptyU16View: emptyU16Tex.view,
-    surfacePool,
+    createSurfaceTexture,
+    onBeforeSurfaceRelease,
+    onBeforeSurfacePoolClear,
+    onDriverEndFrame,
+    getActiveFramebufferCount: () => activeFramebufferCount,
     getGlSampler,
     makeTrackedTexture,
     createPersistentTexture,
@@ -999,7 +986,6 @@ export function createWebGl2Resources(deps: {
     uploadLut3dData,
     generateMipmaps,
     copySurface,
-    endFrame,
     dispose,
   };
 }

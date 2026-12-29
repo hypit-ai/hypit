@@ -768,6 +768,8 @@ function effectToNodeOverride(
     if (JSON.stringify(beforeS.temporalInputs ?? null) !== JSON.stringify(afterS.temporalInputs ?? null)) return undefined;
     if (JSON.stringify(beforeS.aovInputs ?? null) !== JSON.stringify(afterS.aovInputs ?? null)) return undefined;
     if (JSON.stringify(beforeS.feedback ?? null) !== JSON.stringify(afterS.feedback ?? null)) return undefined;
+    if (JSON.stringify(beforeS.bypassWhen ?? null) !== JSON.stringify(afterS.bypassWhen ?? null)) return undefined;
+    if (JSON.stringify(beforeS.optionalInputs ?? null) !== JSON.stringify(afterS.optionalInputs ?? null)) return undefined;
     if (JSON.stringify(beforeEffect.mediaInputs ?? null) !== JSON.stringify(afterEffect.mediaInputs ?? null)) return undefined;
     if (installedNode.passes.length !== afterS.passes.length) return undefined;
     const shaders = program.document.compositor.shaders;
@@ -777,6 +779,7 @@ function effectToNodeOverride(
       if (shaders[installedPass.shader] !== nextPass.fragment) return undefined;
       if (JSON.stringify(installedPass.inputs) !== JSON.stringify(nextPass.inputs)) return undefined;
       if (JSON.stringify(installedPass.samplers ?? null) !== JSON.stringify(nextPass.samplers ?? null)) return undefined;
+      if (JSON.stringify(installedPass.uniforms ?? null) !== JSON.stringify(nextPass.uniforms ?? null)) return undefined;
       if ((installedPass.scale ?? 1) !== (nextPass.scale ?? 1)) return undefined;
       if (installedPass.precision !== nextPass.precision) return undefined;
       if ((installedPass.mipmapped ?? false) !== (nextPass.mipmapped ?? false)) return undefined;
@@ -1021,7 +1024,7 @@ export class NleStudioProgramme {
   #trackPendingInstallation(value: Programme, window: PictureWindow): void {
     this.#pendingInstallations.delete(window);
     this.#pendingInstallations.set(window, value);
-    while (this.#pendingInstallations.size > 8) {
+    while (this.#pendingInstallations.size > 4) {
       const oldestWindow = this.#pendingInstallations.keys().next().value!;
       this.#pendingInstallations.delete(oldestWindow);
     }
@@ -1488,6 +1491,7 @@ export class NleStudioProgramme {
     if (abandoned !== value && abandoned !== this.#active && abandoned !== this.#current) this.#remember(abandoned);
     const beforeWindow = previous.windows.get(baseWindow);
     if (beforeWindow === undefined) throw new Error("Installed preview window is no longer available.");
+    this.#installed = previous;
     this.#installedWindow = beforeWindow;
     const window = this.#window(value, frame, clientId);
     this.#installingWindow = window;

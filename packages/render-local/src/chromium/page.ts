@@ -622,13 +622,13 @@ export class ChromiumPicturePage {
     await Promise.all([this.#event("Page.loadEventFired"), navigation]);
     onStage?.("initializing the Picture Worker");
     await this.#evaluate("window.__hypitWorkerHost.ready", true);
-    onStage?.("preparing the Picture program");
-    await this.#evaluate(`window.__hypitWorkerHost.call("prepare", ${JSON.stringify({ selection })})`, true);
     onStage?.("initializing GPU context");
     const rawGpuInfo = await this.#evaluate(
       'window.__hypitWorkerHost.call("ensureGpuReady")',
       true,
     ).catch(() => undefined);
+    onStage?.("preparing the Picture program");
+    await this.#evaluate(`window.__hypitWorkerHost.call("prepare", ${JSON.stringify({ selection })})`, true);
     const rawBackend = rawGpuInfo !== null && typeof rawGpuInfo === "object"
       ? (rawGpuInfo as { backend?: unknown }).backend
       : undefined;

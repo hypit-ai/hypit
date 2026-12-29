@@ -130,6 +130,7 @@ export type FrameRenderer = {
     outputDensity?: number,
   ): string | undefined;
   clearCaches(destroy?: boolean): void;
+  dispose(): void;
   renderFrame(
     frame: number,
     signal: AbortSignal | undefined,
@@ -164,6 +165,11 @@ export function createFrameRenderer(
   function clearCaches(resetFeedback = false): void {
     space3dBspCache.clear();
     fpTracker.clear(resetFeedback);
+  }
+
+  function dispose(): void {
+    space3dBspCache.dispose();
+    fpTracker.clear(true);
   }
 
   function segmentAt(frame: number): PictureSegment | null {
@@ -248,13 +254,37 @@ export function createFrameRenderer(
     let dagUseCountsMap: ReadonlyMap<string, number> | null = precomputedDagUseCounts;
     const dagSurfaceCache = new Map<string, DagCacheEntry>();
     const requestedDepthNodes = new Map<string, CompositorSurface | null>();
+    const producedDepthByKey = new Map<string, CompositorSurface>();
+    let hasAnyDepthAov = false;
+    for (const cn of Object.values(compNodes)) {
+      if (cn.kind === "shader" && cn.aovInputs !== undefined) {
+        for (const aov of Object.values(cn.aovInputs)) {
+          if (aov.kind === "depth") {
+            hasAnyDepthAov = true;
+            break;
+          }
+        }
+        if (hasAnyDepthAov) break;
+      }
+    }
     const depthNodeKey = (id: string, sampleInst: SampleInstant, d: number): string =>
       `${id}@${instantCacheKey(sampleInst)}@${Math.round(d * 1000)}`;
     const releaseRequestedDepthNodes = (): void => {
+      const released = new Set<CompositorSurface>();
       for (const surf of requestedDepthNodes.values()) {
-        if (surf) gpu.releaseSurface(surf);
+        if (surf && !released.has(surf)) {
+          released.add(surf);
+          gpu.releaseSurface(surf);
+        }
       }
       requestedDepthNodes.clear();
+      for (const surf of producedDepthByKey.values()) {
+        if (!released.has(surf)) {
+          released.add(surf);
+          gpu.releaseSurface(surf);
+        }
+      }
+      producedDepthByKey.clear();
     };
     const makeEmptyAovSurface = (region: PictureRect): CompositorSurface => ({
       tex: null,
@@ -803,6 +833,7 @@ export function createFrameRenderer(
       inst: SampleInstant,
       requireOwnedCopy = false,
       mipmapped = false,
+      nearest = false,
     ): Promise<CompositorSurface> {
       const childNode = compNodes[childId];
       if (childNode !== undefined && isDirectSurfaceProducer(childNode)) {
@@ -844,7 +875,9 @@ export function createFrameRenderer(
             return direct;
           }
           // Already evaluated `direct` — blit it once into a fresh pooled surface (ensures ownership & mipmap isolation).
-          const inp = gpu.acquireSurface(q.width, q.height, q.region, requiredFmt, mipmapped);
+          // Preserve float16 precision when `direct` is already float16 (e.g. 16-bit depth/data PNG).
+          const blitFmt: OffscreenSurfaceFormat = directFmt === FLOAT16_FORMAT ? FLOAT16_FORMAT : requiredFmt;
+          const inp = gpu.acquireSurface(q.width, q.height, q.region, blitFmt, mipmapped);
           try {
             const inpTarget = surfTarget(inp);
             gpu.clearTarget(inpTarget, [0, 0, 0, 0]);
@@ -852,7 +885,8 @@ export function createFrameRenderer(
               inpTarget, q.region, q.width, q.height,
               direct.externalSource ? null : surfView(direct),
               direct.region, mat4Identity(), 1, null, 0,
-              "over", null, direct.uvRot || 0, direct.externalSource || null,
+              nearest ? "none" : "over", null, direct.uvRot || 0, direct.externalSource || null,
+              nearest,
             );
             if (mipmapped && (inp.mipLevelCount ?? 1) > 1 && inp.tex) {
               gpu.flushPendingClear(inp.renderView ?? inp.view);
@@ -972,6 +1006,7 @@ export function createFrameRenderer(
       compInstanceSeq,
       feedbackSubtreeFingerprint: id => feedbackSubtreeFingerprintForState(state, id),
       requestedDepthNodes,
+      producedDepthByKey,
       isNodeActive,
       activeDiscreteFrame,
       instantCacheKey,
@@ -1156,7 +1191,7 @@ export function createFrameRenderer(
         const qFull = quantizeRegion(node.reference, density);
         const nodeFmt = surfaceFormatFor(nodeId);
         const depthKey = depthNodeKey(nodeId, inst, density);
-        const wantDepth = requestedDepthNodes.has(depthKey);
+        const wantDepth = requestedDepthNodes.has(depthKey) || (hasAnyDepthAov && !producedDepthByKey.has(depthKey));
         return await renderSpace3dNode({
           gpu,
           metrics,
@@ -1174,9 +1209,12 @@ export function createFrameRenderer(
           materializeExternalSurface: surf => media.materializeExternalSurface(surf, true),
           ...(wantDepth ? {
             onDepthSurface: (depthSurf: CompositorSurface) => {
-              const prev = requestedDepthNodes.get(depthKey);
-              if (prev) gpu.releaseSurface(prev);
-              requestedDepthNodes.set(depthKey, depthSurf);
+              const prev = producedDepthByKey.get(depthKey);
+              if (prev && prev !== depthSurf) gpu.releaseSurface(prev);
+              producedDepthByKey.set(depthKey, depthSurf);
+              if (requestedDepthNodes.has(depthKey)) {
+                requestedDepthNodes.set(depthKey, depthSurf);
+              }
             },
           } : {}),
         });
@@ -1772,6 +1810,7 @@ export function createFrameRenderer(
     syncInstalledProgram,
     getFeedbackHistoryKey,
     clearCaches,
+    dispose,
     renderFrame,
   };
 }

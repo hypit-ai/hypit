@@ -934,7 +934,8 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       const program = await job.compileProgram(runSignal);
       runSignal.throwIfAborted();
       resetWatchdog();
-      const { worker, stage } = await this.#warmWorker.prepareInsideLock(program, runSignal);
+      const pinnedClient = this.#warmWorker.backend.clientProfile();
+      const { worker, stage } = await this.#warmWorker.prepareInsideLock(program, runSignal, pinnedClient?.clientId);
       runSignal.throwIfAborted();
       resetWatchdog();
 
@@ -951,7 +952,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           options?.onSliceClean?.(artifact);
         },
       };
-      return await this.#renderClosedGopMp4(job, targetDir, program, worker, stage, runSignal, watchdogOptions);
+      return await this.#renderClosedGopMp4(job, targetDir, program, worker, stage, pinnedClient, runSignal, watchdogOptions);
     } catch (error) {
       if (!signal.aborted) {
         await this.#warmWorker.resetInsideLock().catch(() => undefined);
@@ -968,6 +969,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     program: Awaited<ReturnType<PictureRenderSegmentJob["compileProgram"]>>,
     worker: PictureFrameCaptureWorker,
     stage: WarmLiveStage,
+    pinnedClient: ReturnType<LocalWarmRenderWorker["backend"]["clientProfile"]>,
     signal: AbortSignal,
     options?: {
       readonly forceHostDisk?: boolean;
@@ -977,7 +979,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   ): Promise<{ readonly primary: PictureRenderSegmentArtifact; readonly artifacts: readonly PictureRenderSegmentArtifact[] }> {
     const ffmpegPath = this.#options.ffmpegPath ?? "ffmpeg";
     const isBackgroundPrerender = options?.forceHostDisk !== true;
-    const activeClient = this.#warmWorker.backend.clientProfile();
+    const activeClient = pinnedClient ?? this.#warmWorker.backend.clientProfile();
     // Route all browser clients with OPFS (both local Studio and remote Web) identically to
     // zero-upload `client-opfs`; headless CLI Chromium has no OPFS and writes to `host-disk`.
     const useClientOpfs = options?.forceHostDisk !== true

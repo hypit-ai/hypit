@@ -108,6 +108,8 @@ export function useProgrammePreview(
   const [surface, setSurface] = useState<NleStudioProgrammeProjection>();
   const [installation, setInstallation] = useState(0);
   const [mountRevision, setMountRevision] = useState(0);
+  const mountRevisionRef = useRef(mountRevision);
+  mountRevisionRef.current = mountRevision;
   const installErrorRemounted = useRef<string | undefined>(undefined);
   const [active, setActive] = useState<NleStudioProgrammeProjection>();
   const [presented, setPresented] = useState<{ generation: string; target: number; frame: number; frameCount: number }>();
@@ -117,12 +119,13 @@ export function useProgrammePreview(
   errorRef.current = error;
   const [deviceStatus, setDeviceStatus] = useState<{
     generation: string;
+    mountRevision: number;
     state: "recovering" | "failed";
     message: string;
     guidance?: string;
     failureKind?: "secure-context" | "adapter-unavailable" | "device-lost" | "unknown";
   }>();
-  const [gpuBusyGeneration, setGpuBusyGeneration] = useState<string>();
+  const [gpuBusy, setGpuBusy] = useState<{ generation: string; mountRevision: number }>();
   const [hibernated, setHibernated] = useState<boolean>(() => getGpuHibernationState().hibernated);
   const mounted = useRef<Mounted>(undefined);
   const compositionSamples = useRef<{ readonly composition: string; readonly samples: ReadonlyMap<string, NlePictureExtent> }>(undefined);
@@ -159,7 +162,10 @@ export function useProgrammePreview(
   const { from, fps, muted, mode } = playback;
   const isPlaying = from !== undefined;
   const deviceUnavailable = programme !== undefined
-    && (deviceStatus?.generation === programme.generation || gpuBusyGeneration === programme.generation);
+    && (
+      (deviceStatus?.generation === programme.generation && deviceStatus.mountRevision === mountRevision)
+      || (gpuBusy?.generation === programme.generation && gpuBusy.mountRevision === mountRevision)
+    );
   const target = from !== undefined ? Math.max(0, Math.floor(from)) : clampPreviewTarget(playheadClock.read(), playbackEnd);
   const current = useRef({ programme, canvas, visible, target, seeking, scrubbing, playbackEnd, isPlaying, deviceUnavailable });
   current.current = { programme, canvas, visible, target, seeking, scrubbing, playbackEnd, isPlaying, deviceUnavailable };
@@ -374,6 +380,8 @@ export function useProgrammePreview(
         setActive(undefined);
         presentedRef.current = undefined;
         setPresented(undefined);
+        setDeviceStatus(undefined);
+        setGpuBusy(undefined);
         setSurface(latest === undefined ? undefined : { ...latest, document: `${client.resolveUrl(latest.document)}?frame=${safeFrame}` });
         setMountRevision(value => value + 1);
         setInstallation(value => value + 1);
@@ -382,8 +390,8 @@ export function useProgrammePreview(
       if (data.kind === "programme-device-state" && typeof data.generation === "string") {
         if (data.state === "ready") {
           if (typeof data.hardwareGpu === "boolean") callbacks.current.onHardwareGpu?.(data.hardwareGpu);
-          setGpuBusyGeneration(current => (current === data.generation ? undefined : current));
-          setDeviceStatus(current => (current?.generation === data.generation ? undefined : current));
+          setGpuBusy(undefined);
+          setDeviceStatus(undefined);
           setError(current => (current?.generation === data.generation ? undefined : current));
           return;
         }
@@ -391,7 +399,7 @@ export function useProgrammePreview(
           interaction.current = undefined;
           nodeOverrideState.current = undefined;
           shared.overridden = false;
-          if (data.gpuBusy !== false) setGpuBusyGeneration(data.generation);
+          if (data.gpuBusy !== false) setGpuBusy({ generation: data.generation, mountRevision: mountRevisionRef.current });
           const silentRecovery = data.state === "recovering" && data.silent === true;
           if (!silentRecovery) {
             const run = running.current;
@@ -407,6 +415,7 @@ export function useProgrammePreview(
             });
             setDeviceStatus({
               generation: data.generation,
+              mountRevision: mountRevisionRef.current,
               state: data.state,
               message: copy.message,
               ...(copy.guidance === undefined ? {} : { guidance: copy.guidance }),
@@ -489,7 +498,7 @@ export function useProgrammePreview(
     if (programme === undefined || surface === undefined) {
       mounted.current = undefined;
       setDeviceStatus(undefined);
-      setGpuBusyGeneration(undefined);
+      setGpuBusy(undefined);
       setSurface(programme === undefined ? undefined : {
         ...programme, document: `${client.resolveUrl(programme.document)}?frame=${current.current.target}`,
       });
@@ -744,7 +753,10 @@ export function useProgrammePreview(
 
   const workerUrl = client.resolveUrl("api/programme-runtime/picture-worker.js");
 
-  const activeDeviceStatus: ProgrammeDeviceStatus | undefined = deviceStatus !== undefined && deviceStatus.generation === generation
+  const activeDeviceStatus: ProgrammeDeviceStatus | undefined =
+    deviceStatus !== undefined
+    && deviceStatus.generation === generation
+    && deviceStatus.mountRevision === mountRevision
     ? {
         state: deviceStatus.state,
         message: deviceStatus.message,
@@ -786,7 +798,7 @@ export function useProgrammePreview(
     const latest = current.current.programme;
     installErrorRemounted.current = undefined;
     setDeviceStatus(undefined);
-    setGpuBusyGeneration(undefined);
+    setGpuBusy(undefined);
     setError(undefined);
     if (latest === undefined) return;
     const safeFrame = clampPreviewTarget(current.current.target, current.current.playbackEnd);

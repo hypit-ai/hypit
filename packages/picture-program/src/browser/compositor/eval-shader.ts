@@ -34,6 +34,7 @@ import {
   rectsApproxEqual,
   solveNodeWorkRegion,
 } from "./frame-geometry.js";
+import { formatFeedbackHistoryKey } from "./frame-fingerprint.js";
 import { surfTarget, type CompositorBackend, type FragmentTextureBindingValue } from "./backend-contract.js";
 import type { MediaSurfaces } from "./media-surfaces.js";
 import type { OpticalFlowEngine } from "./optical-flow.js";
@@ -88,6 +89,7 @@ export type ShaderEvalContext = {
   readonly compInstanceSeq: number;
   readonly feedbackSubtreeFingerprint: (nodeId: string) => string;
   readonly requestedDepthNodes: Map<string, CompositorSurface | null>;
+  readonly producedDepthByKey: Map<string, CompositorSurface>;
   readonly isNodeActive: (nodeId: string, df: number) => boolean;
   readonly activeDiscreteFrame: (inst: SampleInstant) => number;
   readonly instantCacheKey: (inst: SampleInstant) => string;
@@ -109,6 +111,7 @@ export type ShaderEvalContext = {
     inst: SampleInstant,
     requireOwnedCopy?: boolean,
     mipmapped?: boolean,
+    nearest?: boolean,
   ) => Promise<CompositorSurface>;
   readonly evalToSurface: (
     nodeId: string,
@@ -150,6 +153,7 @@ export async function evalShaderNode(
     compInstanceSeq,
     feedbackSubtreeFingerprint,
     requestedDepthNodes,
+    producedDepthByKey,
     isNodeActive,
     activeDiscreteFrame,
     instantCacheKey,
@@ -174,9 +178,34 @@ export async function evalShaderNode(
     : inst;
   const rootEv = evalDynamic(nodeId, node, effInst) as ShaderDynamicResult | null;
   const rootSp = rootEv?.spatial ?? {};
+  // Declarative zero-strength bypass: forward upstream input zero-copy without allocating AOVs or running passes.
+  if (!hasFeedback && node.bypassWhen !== undefined && node.bypassWhen.length > 0) {
+    const hasSpatialClip = rootSp.clip !== undefined || rootSp.clipInset !== undefined;
+    if (!hasSpatialClip) {
+      for (const cond of node.bypassWhen) {
+        const raw = rootEv?.uniforms?.[cond.uniform];
+        const scalar = typeof raw === "number" ? raw : (Array.isArray(raw) && typeof raw[0] === "number" ? raw[0] : Number.NaN);
+        const threshold = cond.threshold ?? 1e-4;
+        if (Number.isFinite(scalar) && scalar <= threshold) {
+          const forwardKey = cond.input ?? "signal";
+          const forwardId = node.inputs[forwardKey];
+          if (forwardId !== undefined) {
+            return await evalToSurface(forwardId, density, requestedRegion, effInst, false, mipmapped);
+          }
+        }
+      }
+    }
+  }
   const inputIds = Object.values(node.inputs);
+  const contentInputIds = node.inputEncodings === undefined
+    ? inputIds
+    : Object.entries(node.inputs)
+      .filter(([k]) => node.inputEncodings![k] !== "data")
+      .map(([, cid]) => cid);
+  const regionInputIds = contentInputIds.length > 0 ? contentInputIds : inputIds;
   const tapEntries = node.temporalInputs !== undefined ? Object.entries(node.temporalInputs) : [];
   const aovEntries = node.aovInputs !== undefined ? Object.entries(node.aovInputs) : [];
+  const optionalInputSet = node.optionalInputs !== undefined ? new Set(node.optionalInputs) : null;
   const multiSampledInputNames = new Set<string>();
   for (const [, tap] of tapEntries) {
     multiSampledInputNames.add(tap.input);
@@ -196,8 +225,9 @@ export async function evalShaderNode(
     baseRegion = node.reference;
   } else {
     const supportRects: PictureRect[] = [];
-    for (const cid of inputIds) supportRects.push(nodeSupport(cid, effInst));
+    for (const cid of regionInputIds) supportRects.push(nodeSupport(cid, effInst));
     for (const [, tap] of tapEntries) {
+      if (node.inputEncodings?.[tap.input] === "data" && contentInputIds.length > 0) continue;
       const childId = node.inputs[tap.input]!;
       const tapInst = computeShaderTemporalTapInstant({ tap, center: effInst, maxProgFrame, clock });
       if (tapInst !== null) supportRects.push(nodeSupport(childId, tapInst));
@@ -375,6 +405,7 @@ export async function evalShaderNode(
       const inputTokenParts: string[] = [];
       for (const [inputName, childId] of Object.entries(node.inputs)) {
         const needsMip = mipmappedSources.has(inputName);
+        const isDataInput = node.inputEncodings?.[inputName] === "data";
         const inputFmt = surfaceFormatFor(childId);
         const needOwned = !isTargetStep || multiSampledInputNames.has(inputName);
         let surf: CompositorSurface;
@@ -387,7 +418,7 @@ export async function evalShaderNode(
           }
           surf.contentToken = `empty:${qWork.width}x${qWork.height}`;
         } else {
-          surf = await acquireInputSurfaceOrHandoff(childId, qWork, inputFmt, evalDensity, stepInst, needOwned, needsMip);
+          surf = await acquireInputSurfaceOrHandoff(childId, qWork, inputFmt, evalDensity, stepInst, needOwned, needsMip, isDataInput);
         }
         inputTokenParts.push(`${inputName}=${surf.contentToken}`);
         buffers.set(inputName, surf);
@@ -463,10 +494,15 @@ export async function evalShaderNode(
             let depthSurf = resolvedDepthBySpaceId.get(space3dId) ?? null;
             if (depthSurf === null) {
               const dKey = registeredDepthKeys.get(space3dId) ?? depthNodeKey(space3dId, stepInst, evalDensity);
-              let rawDepth = requestedDepthNodes.get(dKey) ?? null;
+              const cachedProduced = producedDepthByKey.get(dKey) ?? null;
+              let rawDepth = cachedProduced ?? requestedDepthNodes.get(dKey) ?? null;
               let ownsRawDepth = registeredDepthKeys.delete(space3dId);
               if (ownsRawDepth) {
                 requestedDepthNodes.delete(dKey);
+              }
+              // When the surface is owned by frame-level `producedDepthByKey`, do not release it locally.
+              if (cachedProduced !== null && rawDepth === cachedProduced) {
+                ownsRawDepth = false;
               }
               if (rawDepth === null) {
                 const s3dNode = compNodes[space3dId];
@@ -491,7 +527,10 @@ export async function evalShaderNode(
                     onDepthSurface: d => { rawDepth = d; },
                   });
                   gpu.releaseSurface(discardedColor);
-                  if (rawDepth !== null) ownsRawDepth = true;
+                  if (rawDepth !== null) {
+                    producedDepthByKey.set(dKey, rawDepth);
+                    ownsRawDepth = false;
+                  }
                 }
               }
               if (rawDepth === null) {
@@ -711,12 +750,21 @@ export async function evalShaderNode(
           for (let idx = 0; idx < entry.sortedNames.length; idx++) {
             const bindingName = entry.sortedNames[idx]!;
             const sourceKey = pass.inputs[bindingName]!;
-            const src = buffers.get(sourceKey);
-            if (!src) throw new Error("Missing shader pass input " + sourceKey);
+            let src = buffers.get(sourceKey);
+            if (!src) {
+              if (optionalInputSet !== null && optionalInputSet.has(sourceKey)) {
+                src = makeEmptyAovSurface(qWork.region);
+              } else {
+                throw new Error("Missing shader pass input " + sourceKey);
+              }
+            }
             gpu.flushPendingClear(src.renderView ?? src.view);
             textures.push({ binding: 2 + idx, view: src.view! });
           }
-          const uniforms1 = entry.layout ? passes.packCustomParamsBytes(entry, ev?.uniforms) : null;
+          const mergedUniforms = pass.uniforms !== undefined
+            ? (ev?.uniforms !== undefined ? { ...ev.uniforms, ...pass.uniforms } : pass.uniforms)
+            : ev?.uniforms;
+          const uniforms1 = entry.layout ? passes.packCustomParamsBytes(entry, mergedUniforms) : null;
           gpu.runFragmentPass({
             program: entry.program,
             target: surfTarget(outSurf),
@@ -801,7 +849,7 @@ export async function evalShaderNode(
       for (const rel of aovReleases) rel();
       for (const dKey of registeredDepthKeys.values()) {
         const unclaimed = requestedDepthNodes.get(dKey);
-        if (unclaimed) gpu.releaseSurface(unclaimed);
+        if (unclaimed && producedDepthByKey.get(dKey) !== unclaimed) gpu.releaseSurface(unclaimed);
         requestedDepthNodes.delete(dKey);
       }
     }
@@ -817,7 +865,7 @@ export async function evalShaderNode(
   const prerollFrames = shaderFeedbackPrerollFrames(feedbackSpec, state.frameRate);
   const fbOverrideSig = getSubtreeOverrideSig(nodeId);
   const subtreeFp = feedbackSubtreeFingerprint(nodeId);
-  const historyKey = `${subtreeFp}|${qWork.width}x${qWork.height}|${qWork.region.x.toFixed(2)},${qWork.region.y.toFixed(2)},${qWork.region.width.toFixed(2)},${qWork.region.height.toFixed(2)}|${rootDensityKey}|${fbOverrideSig}`;
+  const historyKey = formatFeedbackHistoryKey(subtreeFp, qWork.width, qWork.height, qWork.region, rootDensityKey, fbOverrideSig);
   const passById = new Map(node.passes.map(p => [p.id, p] as const));
   const bufferSpecs: FeedbackBufferSpec[] = Object.entries(feedbackSpec.buffers).map(([bufName, bufSpec]) => {
     const srcPass = passById.get(bufSpec.source);

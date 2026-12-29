@@ -119,7 +119,7 @@ export async function createPictureCompositor(
   }
 
   function dispose(): void {
-    frameRenderer.clearCaches(true);
+    frameRenderer.dispose();
     shaderFeedback.dispose();
     leaves.dispose();
     media.dispose();

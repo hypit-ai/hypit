@@ -107,8 +107,9 @@ function getVideoSourceDims(src: VideoSourceLike): { readonly w: number; readonl
   return { w, h };
 }
 
-type CachedImageTextureEntry = BackendTexture & {
+type CachedImageTextureEntry = {
   readonly key: string;
+  readonly tracked: BackendTexture;
   readonly format: OffscreenSurfaceFormat;
 };
 
@@ -158,7 +159,7 @@ export function createMediaSurfaces(
     const entry = imageTextures.get(key);
     if (!entry) return;
     imageTextures.delete(key);
-    entry.destroy();
+    entry.tracked.destroy();
     for (const [nid, k] of nodeImageKeys) {
       if (k === key) nodeImageKeys.delete(nid);
     }
@@ -204,12 +205,13 @@ export function createMediaSurfaces(
       + "|" + texW + "x" + texH;
     let entry = imageTextures.get(key);
     if (entry) {
-      entry.ledger.touch();
-      gpu.textureLedger.pinForFrame(entry.ledger);
+      entry.tracked.ledger.touch();
+      gpu.textureLedger.pinForFrame(entry.tracked.ledger);
       nodeImageKeys.set(nodeId, key);
     } else {
       const mipLevels = computeMipLevelCount(texW, texH);
-      const dstFmt: OffscreenSurfaceFormat = outputLinear ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+      // Preserve full float16 precision for 16-bit PNGs even when `outputLinear === false` (e.g. raw 16-bit depth/data maps).
+      const dstFmt: OffscreenSurfaceFormat = outputLinear || loaded.kind === "rgba16" ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
       let built: BackendTexture;
       let builtFmt: OffscreenSurfaceFormat = dstFmt;
       if (loaded.kind === "rgba16") {
@@ -332,18 +334,19 @@ export function createMediaSurfaces(
         }
       }
       built.ledger.setPinned(false);
-      entry = { ...built, key, format: builtFmt };
+      const actualFmt: OffscreenSurfaceFormat = built.format === FLOAT16_FORMAT ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+      entry = { key, tracked: built, format: actualFmt };
       imageTextures.set(key, entry);
       nodeImageKeys.set(nodeId, key);
-      gpu.textureLedger.pinForFrame(entry.ledger);
-      gpu.textureLedger.enforceBudget(entry.ledger);
+      gpu.textureLedger.pinForFrame(entry.tracked.ledger);
+      gpu.textureLedger.enforceBudget(entry.tracked.ledger);
     }
     return {
-      tex: entry,
-      view: entry.view,
-      width: entry.width,
-      height: entry.height,
-      mipLevelCount: entry.mipLevelCount ?? 1,
+      tex: entry.tracked,
+      view: entry.tracked.view,
+      width: entry.tracked.width,
+      height: entry.tracked.height,
+      mipLevelCount: entry.tracked.mipLevelCount ?? 1,
       region: node.reference,
       format: entry.format || OFFSCREEN_FORMAT,
       pooled: false,
@@ -533,7 +536,7 @@ export function createMediaSurfaces(
     const norm = videoNormalizationPlanFor(input.interpretation, src);
     const externalVideoFrame = planarYuv === null
       && src !== null
-      && gpu.canRenderDirectToScreen
+      && gpu.supportsZeroCopyExternalVideo
       && typeof VideoFrame === "function"
       && src instanceof VideoFrame
       && (opaque || isStackedAlpha)
@@ -1023,7 +1026,7 @@ export function createMediaSurfaces(
       }
     },
     dispose(): void {
-      for (const entry of imageTextures.values()) entry.destroy(true);
+      for (const entry of imageTextures.values()) entry.tracked.destroy(true);
       for (const entry of videoTextures.values()) entry.destroy(true);
       for (const entry of videoSecondaryTextures.values()) entry.destroy(true);
       for (const entry of videoFrameCache.values()) entry.tracked.destroy(true);

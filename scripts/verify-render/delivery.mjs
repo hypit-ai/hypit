@@ -623,6 +623,12 @@ export async function runDeliveryDimension(ctx) {
         && mp4Stats.frameCount === 180 && mp4Stats.minYavg >= 18 && mp4Stats.maxYdif > 0.2,
         `delivery.remote-mp4: invariant mismatch`,
       );
+      if (ctx.backend === "webgpu" || ctx.backend === "webgl2") {
+        assert(
+          mp4Res.execution.gpuBackend === ctx.backend,
+          `delivery.remote-mp4: explicit --backend=${ctx.backend} required, got ${mp4Res.execution.gpuBackend ?? "unknown"} (${mp4Res.execution.gpuBackendReason ?? ""})`,
+        );
+      }
 
       // Single PNG + 2x2 contact sheet over remote Studio Worker
       const pngProg = compR.compilePicture({ frameRate: { numerator: 30, denominator: 1 }, frames: [15], canvas: { width: 320, height: 180, background: "#000000", alpha: "opaque" } });
@@ -692,6 +698,12 @@ export async function runDeliveryDimension(ctx) {
       }));
       assert(lbObs.state === "complete" && (lbObs.result.execution.timings?.cachedSegmentFrames ?? 0) === segLb.frameCount,
         `delivery.loopback-mp4: expected complete + cached splice`);
+      if (ctx.backend === "webgpu" || ctx.backend === "webgl2") {
+        assert(
+          lbObs.result.execution.gpuBackend === ctx.backend,
+          `delivery.loopback-mp4: explicit --backend=${ctx.backend} required, got ${lbObs.result.execution.gpuBackend ?? "unknown"} (${lbObs.result.execution.gpuBackendReason ?? ""})`,
+        );
+      }
     } finally {
       try { lbBrowser?.kill("SIGKILL"); } catch { /* ignore */ }
       lbDelivery.close();

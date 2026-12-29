@@ -6,6 +6,7 @@ import {
   analyzeCompositorVideoTemporalBudgets,
   canonicalCompositorNodePayload,
   compositorChildIds,
+  compositorContentChildIds,
   compositorPostOrder,
   hash128,
   hashLutTable,
@@ -308,6 +309,87 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): Optimize
   };
 
   let liveNodes = pruneReachable(nextRoot, working);
+
+  // Pass 1.35: Isolate nodes consumed simultaneously as `"linear-srgb"` color content and as raw `"data"`
+  // (e.g. a shared image/video used in both the linear scene and a shader `inputEncodings: "data"` or matte branch).
+  // Clones a dedicated `"__data"` copy of the data-consumed subgraph so `"data"` channels stay strictly un-gamma-warped.
+  {
+    const rootSpace = compositor.workingSpace?.colorSpace === "linear-srgb" ? "linear-srgb" : "srgb";
+    const linearContentIds = new Set<string>();
+    const dataEdgeTargets = new Set<string>();
+    const seenContent = new Set<string>();
+    const seenData = new Set<string>();
+    const scanSpaces = (id: string, space: "srgb" | "linear-srgb", isContent: boolean): void => {
+      const node = liveNodes[id];
+      if (!node) return;
+      const effSpace: "srgb" | "linear-srgb" = node.kind === "color-space-convert"
+        ? (node.direction === "srgb-to-linear" ? "linear-srgb" : "srgb")
+        : node.kind === "rgb-transfer" && node.outputSpace !== undefined
+          ? node.outputSpace
+          : (isContent ? space : "srgb");
+      if (isContent) {
+        const key = `${id}:${effSpace}`;
+        if (seenContent.has(key)) return;
+        seenContent.add(key);
+        if (effSpace === "linear-srgb") linearContentIds.add(id);
+      } else {
+        if (seenData.has(id)) return;
+        seenData.add(id);
+        dataEdgeTargets.add(id);
+      }
+      if (node.kind === "color-space-convert") {
+        scanSpaces(node.input, node.direction === "srgb-to-linear" ? "srgb" : "linear-srgb", true);
+        return;
+      }
+      if (node.kind === "rgb-transfer" && node.inputSpace !== undefined) {
+        scanSpaces(node.input, node.inputSpace, true);
+        return;
+      }
+      const contentSet = new Set(compositorContentChildIds(node));
+      for (const cid of compositorChildIds(node)) {
+        const childIsContent = isContent && contentSet.has(cid);
+        scanSpaces(cid, childIsContent ? effSpace : "srgb", childIsContent);
+      }
+    };
+    scanSpaces(nextRoot, rootSpace, true);
+    let hasDataConflict = false;
+    for (const id of dataEdgeTargets) {
+      if (linearContentIds.has(id)) {
+        hasDataConflict = true;
+        break;
+      }
+    }
+    if (hasDataConflict) {
+      const isolatedNodes: Record<string, PictureCompositorNode> = { ...liveNodes };
+      const clonedDataIds = new Map<string, string>();
+      const cloneForData = (cid: string): string => {
+        if (!linearContentIds.has(cid)) return cid;
+        const existing = clonedDataIds.get(cid);
+        if (existing !== undefined) return existing;
+        const orig = isolatedNodes[cid];
+        if (!orig) return cid;
+        let cloneId = `${cid}__data`;
+        while (isolatedNodes[cloneId] !== undefined) cloneId += "_d";
+        clonedDataIds.set(cid, cloneId);
+        const clonedChildren = mapCompositorNodeChildren(orig, sub => cloneForData(sub));
+        isolatedNodes[cloneId] = clonedChildren;
+        if (workingSpans[cid] !== undefined) workingSpans[cloneId] = workingSpans[cid]!;
+        return cloneId;
+      };
+      for (const [id, node] of Object.entries(liveNodes)) {
+        const contentSet = new Set(compositorContentChildIds(node));
+        let changed = false;
+        const rewritten = mapCompositorNodeChildren(node, cid => {
+          if (contentSet.has(cid)) return cid;
+          const nextCid = cloneForData(cid);
+          if (nextCid !== cid) changed = true;
+          return nextCid;
+        });
+        if (changed) isolatedNodes[id] = rewritten;
+      }
+      liveNodes = pruneReachable(nextRoot, isolatedNodes);
+    }
+  }
 
   // Pass 1.4: Container-level NF-3 `shader.workingColorSpace === "linear-srgb"` lowering
   // Wraps any linear-only shader enclosed in an `"srgb"` subtree with minimal boundary CSC nodes

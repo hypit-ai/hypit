@@ -16,7 +16,7 @@ import {
 } from "../../../webgpu-types.js";
 import type {
   BackendRuntimeDeps,
-  CompositorBackend,
+  CompositorBackendDriver,
   DirectCanvasTarget,
 } from "../../backend-contract.js";
 import {
@@ -48,7 +48,7 @@ export async function createWebGpuBackend(
   onDeviceLost: ((reason: string) => void) | null,
   runtime: BackendRuntimeDeps,
   options?: CreateWebGpuBackendOptions,
-): Promise<CompositorBackend> {
+): Promise<CompositorBackendDriver> {
   const gpu = getNavigatorGpu();
   if (!gpu) {
     throw new Error("WebGPU (navigator.gpu) is unavailable in this browser context (requires a Secure Context and WebGPU-capable browser).");
@@ -105,6 +105,7 @@ export async function createWebGpuBackend(
   // Defer binding `canvas.getContext("webgpu")` until startup pipelines compile so any WebGPU
   // initialization failure leaves `canvas` unbound for clean WebGL 2 fallback in `auto` mode.
   let ctx: GpuCanvasContext | null = null;
+  let cleanupOnFail: (() => void) | null = null;
   try {
     let disposed = false;
     let deviceLost = false;
@@ -166,10 +167,8 @@ export async function createWebGpuBackend(
 
     const resources = createWebGpuResources({
       device,
-      constrainedGpu,
       requiresCpuReadbackPresentation,
       runtime,
-      isAlive,
       assertAlive,
     });
     const pipelines = createWebGpuPipelines({
@@ -179,6 +178,14 @@ export async function createWebGpuBackend(
       resources,
       isAlive,
     });
+    cleanupOnFail = () => {
+      if (disposed) return;
+      disposed = true;
+      pipelines.dispose();
+      resources.dispose();
+      try { ctx?.unconfigure(); } catch {}
+      try { device.destroy(); } catch {}
+    };
     await pipelines.warmStartupPipelines();
 
     const readback = createWebGpuReadbackController({
@@ -189,6 +196,9 @@ export async function createWebGpuBackend(
       resources,
       assertAlive,
     });
+    cleanupOnFail = () => {
+      dispose();
+    };
 
     function acquireScreenTarget(pixelW: number, pixelH: number): RenderTarget | null {
       if (requiresCpuReadbackPresentation || !ctx) return null;
@@ -252,6 +262,7 @@ export async function createWebGpuBackend(
         isFallbackAdapter,
         constrainedGpu,
         requiresCpuReadbackPresentation,
+        reservedWebGlContextSlots: 0,
       };
     }
 
@@ -265,7 +276,7 @@ export async function createWebGpuBackend(
       try { device.destroy(); } catch {}
     }
 
-    const backend: CompositorBackend = {
+    const driver: CompositorBackendDriver = {
       kind: "webgpu",
       presentationFormat,
       maxTexSize: resources.maxTexSize,
@@ -273,8 +284,8 @@ export async function createWebGpuBackend(
       hasFloat16Render: true,
       formatSpecificPrograms: true,
       canRenderDirectToScreen: !requiresCpuReadbackPresentation,
+      supportsZeroCopyExternalVideo: true,
       requiresCpuReadbackPresentation,
-      textureLedger: resources.textureLedger,
       empty2dView: resources.empty2dView,
       emptyLutView: resources.emptyLutView,
       emptyU16View: resources.emptyU16View,
@@ -284,17 +295,15 @@ export async function createWebGpuBackend(
       reportGpuError,
       consumeGpuError,
       runValidatedGpuWork,
-      beginFrame: resources.surfacePool.beginFrame,
-      endFrame: resources.surfacePool.endFrame,
       flush: resources.flush,
       discardPendingWork: resources.discardPendingWork,
       waitSubmittedWorkDone,
       getGpuInfo,
       dispose,
 
-      acquireSurface: resources.surfacePool.acquireSurface,
-      releaseSurface: resources.surfacePool.releaseSurface,
-      clearSurfacePool: resources.surfacePool.clearSurfacePool,
+      createSurfaceTexture: resources.createSurfaceTexture,
+      onBeforeSurfaceRelease: resources.onBeforeSurfaceRelease,
+      onBeforeSurfacePoolClear: resources.onBeforeSurfacePoolClear,
       createPersistentTexture: resources.createPersistentTexture,
       uploadImage: resources.uploadImage,
       uploadFloatData: resources.uploadFloatData,
@@ -341,10 +350,14 @@ export async function createWebGpuBackend(
       });
     }
 
-    return backend;
+    return driver;
   } catch (err) {
-    try { ctx?.unconfigure(); } catch {}
-    try { device.destroy(); } catch {}
+    if (cleanupOnFail) {
+      try { cleanupOnFail(); } catch {}
+    } else {
+      try { ctx?.unconfigure(); } catch {}
+      try { device.destroy(); } catch {}
+    }
     throw err;
   }
 }

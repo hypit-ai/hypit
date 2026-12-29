@@ -162,7 +162,12 @@ export function createCustomShaderRegistry(
   ): Promise<CustomPipelineEntry> {
     const prep = prepareCustomPipelineDesc(shaderIndex, passInputs, format, passSamplers);
     const cached = customPipelineCache.get(prep.key);
-    if (cached !== undefined) return Promise.resolve(cached);
+    if (cached !== undefined) {
+      // Promote to MRU so hot R5.2 shaders stay resident under bounded cache eviction.
+      customPipelineCache.delete(prep.key);
+      customPipelineCache.set(prep.key, cached);
+      return Promise.resolve(cached);
+    }
     const cachedError = customPipelineErrors.get(prep.key);
     if (cachedError !== undefined) return Promise.reject(cachedError);
     const inflight = customPipelinePromises.get(prep.key);
@@ -288,7 +293,13 @@ export function createCustomShaderRegistry(
     const comp = host.getState().document.compositor;
     if (!comp || !comp.nodes) return;
     const precomputedFormats = comp.nodeSurfaceFormats;
-    const tasks: Promise<unknown>[] = [];
+    const descriptors: {
+      readonly shaderIndex: number;
+      readonly inputs: Readonly<Record<string, string>>;
+      readonly format: OffscreenSurfaceFormat;
+      readonly meta: CustomPipelineMeta;
+      readonly samplers: Readonly<Record<string, PictureSamplerSpec>> | undefined;
+    }[] = [];
     for (const [nodeId, node] of Object.entries(comp.nodes)) {
       if (node.kind === "shader") {
         const nodeFmt: OffscreenSurfaceFormat = precomputedFormats?.[nodeId] === "rgba16f" ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
@@ -312,11 +323,28 @@ export function createCustomShaderRegistry(
               : fbFmt !== undefined
                 ? fbFmt
                 : (node.precision === "rgba16f" || (i === lastIdx && nodeFmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT);
-          tasks.push(ensureCustomPipeline(pass.shader, pass.inputs, passFmt, { nodeId, passId: pass.id }, pass.samplers));
+          descriptors.push({
+            shaderIndex: pass.shader,
+            inputs: pass.inputs,
+            format: passFmt,
+            meta: { nodeId, passId: pass.id },
+            samplers: pass.samplers,
+          });
         }
       }
     }
-    if (tasks.length > 0) await Promise.all(tasks);
+    // Compile in bounded chunks and yield between batches so heavy R5.2 timelines do not starve worker RPC.
+    const BATCH_SIZE = 4;
+    for (let i = 0; i < descriptors.length; i += BATCH_SIZE) {
+      if (!gpu.isAlive() || host.getState().document.compositor !== comp) return;
+      const chunk = descriptors.slice(i, i + BATCH_SIZE);
+      await Promise.all(
+        chunk.map(d => ensureCustomPipeline(d.shaderIndex, d.inputs, d.format, d.meta, d.samplers)),
+      );
+      if (i + BATCH_SIZE < descriptors.length) {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+      }
+    }
   }
 
   function getEvaluator(nodeId: string, node: RuntimeCompositorNode): ((inst: SampleInstant, ...scriptArgs: unknown[]) => unknown) | null {

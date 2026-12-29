@@ -1,3 +1,5 @@
+import { stripWgslComments } from "./wgsl-params.js";
+
 /**
  * Single authoritative WGSL common utility library for `@hypit/picture-program`, official operator
  * packs, and user custom WGSL shaders:
@@ -6,6 +8,7 @@
  * - OKLab <-> linear sRGB perceptual color transforms (`WGSL_OKLAB_HELPERS`)
  * - Video UV rotation & Apple BT.709 transfer undo (`WGSL_VIDEO_UV_HELPERS`)
  * - Radial vignette & filmic luminance-responsive grain (`WGSL_VIGNETTE_GRAIN_HELPERS`)
+ * - Deterministic stateless IGN & pixel hash helpers (`WGSL_NOISE_HELPERS`)
  * - Display finishing (`Filmic` / `AgX` / sRGB OETF / TPDF dither, `WGSL_OUTPUT_FINISH_HELPERS`)
  */
 
@@ -363,24 +366,47 @@ fn finishPackedRgba(
 }
 `;
 
+export const WGSL_NOISE_HELPERS = `
+fn hypitIgn(p: vec2<f32>) -> f32 {
+  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+fn hypitHash12(p: vec2<f32>) -> f32 {
+  var p3 = fract(vec3<f32>(p.xyx) * 0.1031);
+  p3 += vec3<f32>(dot(p3, p3.yzx + vec3<f32>(33.33)));
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+fn hypitHash22(p: vec2<f32>) -> vec2<f32> {
+  var p3 = fract(vec3<f32>(p.xyx) * vec3<f32>(0.1031, 0.1030, 0.0973));
+  p3 += vec3<f32>(dot(p3, p3.yzx + vec3<f32>(33.33)));
+  return fract((p3.xx + p3.yz) * p3.zy);
+}
+`;
+
 const SRGB_USAGE_RE = /\b(?:hypitSrgbToLinear|hypitLinearToSrgb|hypitLinearToSrgbUnclamped|hypitSrgbToLinearSigned|hypitLinearToSrgbSigned|hypitRec709Luma)\b/u;
 const OKLAB_USAGE_RE = /\b(?:hypitLinearSrgbToOklab|hypitOklabToLinearSrgb)\b/u;
 const VIDEO_UV_USAGE_RE = /\b(?:rotateNormUv|undoBt709AppleRgb)\b/u;
 const VIGNETTE_GRAIN_USAGE_RE = /\b(?:applyVignette|hashFilmGrain|applyFilmGrain)\b/u;
+const NOISE_USAGE_RE = /\b(?:hypitIgn|hypitHash12|hypitHash22)\b/u;
 
 /**
  * On-demand WGSL common prelude injector for official and user-authored custom shaders.
- * Emits only the helper blocks actually referenced by `source` so shader compilation stays minimal.
+ * Emits only the helper blocks actually referenced by non-comment code in `source`
+ * so shader compilation stays minimal.
  */
 export function wgslCommonPreludeForSource(source: string): string {
-  const needsVideoUv = VIDEO_UV_USAGE_RE.test(source);
-  const needsVignetteGrain = VIGNETTE_GRAIN_USAGE_RE.test(source);
-  const needsSrgb = needsVideoUv || needsVignetteGrain || SRGB_USAGE_RE.test(source);
-  const needsOklab = OKLAB_USAGE_RE.test(source);
+  const stripped = stripWgslComments(source);
+  const needsVideoUv = VIDEO_UV_USAGE_RE.test(stripped);
+  const needsVignetteGrain = VIGNETTE_GRAIN_USAGE_RE.test(stripped);
+  const needsSrgb = needsVideoUv || needsVignetteGrain || SRGB_USAGE_RE.test(stripped);
+  const needsOklab = OKLAB_USAGE_RE.test(stripped);
+  const needsNoise = NOISE_USAGE_RE.test(stripped);
   let prelude = "";
   if (needsSrgb) prelude += WGSL_SRGB_COLOR_HELPERS;
   if (needsOklab) prelude += WGSL_OKLAB_HELPERS;
   if (needsVideoUv) prelude += WGSL_VIDEO_UV_HELPERS;
   if (needsVignetteGrain) prelude += WGSL_VIGNETTE_GRAIN_HELPERS;
+  if (needsNoise) prelude += WGSL_NOISE_HELPERS;
   return prelude;
 }

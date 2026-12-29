@@ -111,7 +111,7 @@ export function createWorkerCanvasLeafRegistry(deps: WorkerCanvasLeafRegistryDep
   }
 
   function evictWebGlBudget(activeIds: ReadonlySet<string>, reserveSlots = 0): void {
-    const compositorWebGlSlot = deps.getCompositor()?.getGpuInfo().backend === "webgl2" ? 1 : 0;
+    const compositorWebGlSlot = deps.getCompositor()?.getGpuInfo().reservedWebGlContextSlots ?? 0;
     const limit = Math.max(0, MAX_WEBGL_CANVAS_CONTEXTS - compositorWebGlSlot - reserveSlots);
     let liveWebGl = countLiveWebGlCanvasContexts();
     if (liveWebGl <= limit) return;

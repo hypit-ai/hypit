@@ -180,6 +180,7 @@ export function createSurfacePool(deps: SurfacePoolDeps): SurfacePool {
       mipLevelCount,
       evict: () => { if (created) removePooledSurface(created); },
     });
+    const actualFmt: OffscreenSurfaceFormat = tracked.format === FLOAT16_FORMAT ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
     created = {
       tex: tracked,
       view: tracked.view,
@@ -187,7 +188,7 @@ export function createSurfacePool(deps: SurfacePoolDeps): SurfacePool {
       width: tracked.width,
       height: tracked.height,
       mipLevelCount: tracked.mipLevelCount,
-      format: fmt,
+      format: actualFmt,
       bytes: tracked.bytes,
       region,
       pooled: true,
@@ -200,13 +201,13 @@ export function createSurfacePool(deps: SurfacePoolDeps): SurfacePool {
 
   function releaseSurface(surface: CompositorSurface): void {
     if (!surface) return;
-    onBeforeRelease?.(surface);
     if (typeof surface.__consumeDag === "function") {
       surface.__consumeDag();
       return;
     }
     if (!surface.pooled) return;
     if (pooledSurfaceSet.has(surface)) return;
+    onBeforeRelease?.(surface);
     if (!isAlive()) {
       surfaceLedgerHandles.get(surface)?.remove();
       surfaceLedgerHandles.delete(surface);

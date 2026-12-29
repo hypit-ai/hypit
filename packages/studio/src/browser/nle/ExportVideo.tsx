@@ -537,7 +537,8 @@ export function ExportVideo({
         profile,
         ...(targetComp === undefined ? {} : { composition: targetComp.id }),
         ...(activeClientId === undefined ? {} : { clientId: activeClientId }),
-      });
+      }, controller.signal);
+      controller.signal.throwIfAborted();
       sessionId = plan.sessionId;
       const result = await executeClientLocalDownload({
         plan,

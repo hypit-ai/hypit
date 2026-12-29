@@ -130,6 +130,11 @@ export function createWebGl2Pipelines(deps: {
 
   const trackedPrograms: WebGLProgram[] = [];
   const trackedPoly3dVaos: WebGLVertexArrayObject[] = [];
+  // Reusable scratch buffers to avoid per-draw Map/array allocation churn.
+  const drawTexMap = new Map<number, WebGl2BackendTexture>();
+  const boundUnitUnits: number[] = [];
+  const boundUnitTargets: number[] = [];
+  const boundUnitHasSampler: boolean[] = [];
 
   function applyBlendMode(mode: BlitBlendMode): void {
     if (mode === "none") {
@@ -266,14 +271,20 @@ export function createWebGl2Pipelines(deps: {
   }
 
   function compileFragmentProgram(spec: FragmentProgramSpec): BackendFragmentProgram {
-    const compiled = compileGlPipeline(
-      spec.label,
-      spec.wgsl,
-      spec.vsEntry ?? "vs_full",
-      spec.fsEntry,
-      spec.blend ?? "none",
-      spec.headerLineCount,
-    );
+    const isSharedPack8 = spec.wgsl === wgslRgbaPackSource
+      && (spec.vsEntry ?? "vs_full") === "vs_full"
+      && spec.fsEntry === "fs_pack"
+      && (spec.blend ?? "none") === "none";
+    const compiled = isSharedPack8
+      ? getPack8Pipeline()
+      : compileGlPipeline(
+          spec.label,
+          spec.wgsl,
+          spec.vsEntry ?? "vs_full",
+          spec.fsEntry,
+          spec.blend ?? "none",
+          spec.headerLineCount,
+        );
     const samplersByBinding = new Map<number, FragmentSamplerBindingSpec["spec"]>();
     if (spec.samplers) {
       for (const s of spec.samplers) samplersByBinding.set(s.binding, s.spec);
@@ -286,7 +297,7 @@ export function createWebGl2Pipelines(deps: {
       compiled,
       samplersByBinding,
       destroy(): void {
-        if (progDestroyed) return;
+        if (progDestroyed || isSharedPack8) return;
         progDestroyed = true;
         const idx = trackedPrograms.indexOf(compiled.program);
         if (idx >= 0) trackedPrograms.splice(idx, 1);
@@ -325,6 +336,7 @@ export function createWebGl2Pipelines(deps: {
       spec.fsEntry,
       spec.blend,
     );
+    let polyDestroyed = false;
     const prog: WebGl2Poly3dProgram = {
       label: spec.label,
       format: spec.format,
@@ -332,6 +344,22 @@ export function createWebGl2Pipelines(deps: {
       compiled,
       vao: null,
       vaoVbo: null,
+      destroy(): void {
+        if (polyDestroyed) return;
+        polyDestroyed = true;
+        if (prog.vao) {
+          const vIdx = trackedPoly3dVaos.indexOf(prog.vao);
+          if (vIdx >= 0) trackedPoly3dVaos.splice(vIdx, 1);
+          if (isAlive()) { try { gl.deleteVertexArray(prog.vao); } catch {} }
+          prog.vao = null;
+          prog.vaoVbo = null;
+        }
+        const pIdx = trackedPrograms.indexOf(compiled.program);
+        if (pIdx >= 0) trackedPrograms.splice(pIdx, 1);
+        if (isAlive()) {
+          try { gl.deleteProgram(compiled.program); } catch {}
+        }
+      },
     };
     return prog;
   }
@@ -399,7 +427,7 @@ export function createWebGl2Pipelines(deps: {
       resources.bindUbo(1, uniforms1, compiled.group1MinBytes);
     }
 
-    const boundUnits: { readonly unit: number; readonly target: number; readonly hadSampler: boolean }[] = [];
+    let boundCount = 0;
     for (let i = 0; i < compiled.textureBindings.length; i += 1) {
       const tb = compiled.textureBindings[i]!;
       const texHandle = texturesByBinding.get(tb.binding);
@@ -412,7 +440,10 @@ export function createWebGl2Pipelines(deps: {
       if (glSamp) {
         gl.bindSampler(tb.textureUnit, glSamp);
       }
-      boundUnits.push({ unit: tb.textureUnit, target: texHandle.glTarget, hadSampler: glSamp !== null });
+      boundUnitUnits[boundCount] = tb.textureUnit;
+      boundUnitTargets[boundCount] = texHandle.glTarget;
+      boundUnitHasSampler[boundCount] = glSamp !== null;
+      boundCount += 1;
     }
 
     try {
@@ -420,11 +451,11 @@ export function createWebGl2Pipelines(deps: {
       gl.drawArrays(gl.TRIANGLES, firstVertex, vertexCount);
     } finally {
       gl.bindVertexArray(null);
-      for (let i = 0; i < boundUnits.length; i += 1) {
-        const b = boundUnits[i]!;
-        gl.activeTexture(gl.TEXTURE0 + b.unit);
-        gl.bindTexture(b.target, null);
-        if (b.hadSampler) gl.bindSampler(b.unit, null);
+      for (let i = 0; i < boundCount; i += 1) {
+        const unit = boundUnitUnits[i]!;
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(boundUnitTargets[i]!, null);
+        if (boundUnitHasSampler[i]) gl.bindSampler(unit, null);
       }
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
     }
@@ -432,15 +463,15 @@ export function createWebGl2Pipelines(deps: {
 
   function runFragmentPass(input: RunFragmentPassInput): void {
     const prog = input.program as WebGl2FragmentProgram;
-    const texMap = new Map<number, WebGl2BackendTexture>();
+    drawTexMap.clear();
     for (const tb of input.textures) {
       if ("externalVideo" in tb) {
         const scratch = resources.uploadExternalVideoToScratch(tb.externalVideo);
-        texMap.set(tb.binding, scratch);
+        drawTexMap.set(tb.binding, scratch);
       } else {
         const th = unwrapView(tb.view).tex;
         resources.flushPendingClearHandle(th);
-        texMap.set(tb.binding, th);
+        drawTexMap.set(tb.binding, th);
       }
     }
     const u0 = prog.spec.hasUniform0 ? (input.uniforms0 ?? new Float32Array(4)) : null;
@@ -462,12 +493,14 @@ export function createWebGl2Pipelines(deps: {
           return spec ? resources.getGlSampler(spec) : null;
         }
       : null;
-    drawCompiled(prog.compiled, dstHandle, input.width, input.height, clearColor, u0, u1, texMap, samplerForUnit, 3);
+    drawCompiled(prog.compiled, dstHandle, input.width, input.height, clearColor, u0, u1, drawTexMap, samplerForUnit, 3);
   }
 
   function ensurePoly3dVao(prog: WebGl2Poly3dProgram, vbo: WebGLBuffer): WebGLVertexArrayObject {
     if (prog.vao && prog.vaoVbo === vbo) return prog.vao;
     if (prog.vao) {
+      const oldIdx = trackedPoly3dVaos.indexOf(prog.vao);
+      if (oldIdx >= 0) trackedPoly3dVaos.splice(oldIdx, 1);
       try { gl.deleteVertexArray(prog.vao); } catch {}
       prog.vao = null;
       prog.vaoVbo = null;
@@ -519,10 +552,10 @@ export function createWebGl2Pipelines(deps: {
     const mipSamp = resources.getGlSampler("mip");
     const samplerForUnit = (tb: CompiledTextureBinding): WebGLSampler | null =>
       tb.samplerBinding !== null ? mipSamp : null;
-    const texMap = new Map<number, WebGl2BackendTexture>();
+    drawTexMap.clear();
     for (let i = 0; i < input.items.length; i += 1) {
       const item = input.items[i]!;
-      texMap.set(2, unwrapView(item.texture).tex);
+      drawTexMap.set(2, unwrapView(item.texture).tex);
       drawCompiled(
         prog.compiled,
         dstHandle,
@@ -531,7 +564,7 @@ export function createWebGl2Pipelines(deps: {
         i === 0 ? firstClear : false,
         item.uniforms,
         null,
-        texMap,
+        drawTexMap,
         samplerForUnit,
         item.vertCount,
         item.firstVert,
@@ -588,7 +621,8 @@ export function createWebGl2Pipelines(deps: {
     const dstHandle = unwrapView(target.view).tex;
     const clearColor = resources.consumePendingClear(dstHandle) ?? false;
     const compiled = getBlitPipeline(blendMode);
-    const texMap = new Map<number, WebGl2BackendTexture>([[2, srcHandle]]);
+    drawTexMap.clear();
+    drawTexMap.set(2, srcHandle);
     const chosenSampler = nearest
       ? resources.getGlSampler("nearest")
       : (isExternal ? resources.getGlSampler("linear") : resources.getGlSampler("mip"));
@@ -600,7 +634,7 @@ export function createWebGl2Pipelines(deps: {
       clearColor,
       blitU,
       null,
-      texMap,
+      drawTexMap,
       tb => (tb.samplerBinding !== null ? chosenSampler : null),
       6,
     );
@@ -622,8 +656,9 @@ export function createWebGl2Pipelines(deps: {
     resources.flushPendingClearHandle(srcHandle);
     resources.deletePendingClear(dstHandle);
     const pipe = bitDepth === 16 ? getPack16Pipeline() : getPack8Pipeline();
-    const texMap = new Map<number, WebGl2BackendTexture>([[1, srcHandle]]);
-    drawCompiled(pipe, dstHandle, dstW, dstH, [0, 0, 0, 0], packU, null, texMap, null, 3);
+    drawTexMap.clear();
+    drawTexMap.set(1, srcHandle);
+    drawCompiled(pipe, dstHandle, dstW, dstH, [0, 0, 0, 0], packU, null, drawTexMap, null, 3);
   }
 
   function warmStartupPipelines(): void {

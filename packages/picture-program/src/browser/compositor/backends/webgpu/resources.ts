@@ -1,5 +1,4 @@
 import type { PictureSamplerSpec } from "../../../../gpu-compositor.js";
-import { computeGpuCacheBudgetBytes } from "../../../../backend-policy.js";
 import {
   GPU_BUFFER_USAGE,
   GPU_TEXTURE_USAGE,
@@ -20,14 +19,13 @@ import type {
   BackendTextureFormat,
   BackendTextureView,
   CreatePersistentTextureInput,
+  CreateSurfaceTextureInput,
 } from "../../backend-contract.js";
 import {
-  createTextureLedgerController,
   estimateTextureBytes,
   type GpuTextureLedger,
   type TextureLedgerHandle,
 } from "../../gpu-ledger.js";
-import { createSurfacePool, type SurfacePool } from "../../surface-pool.js";
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
@@ -39,10 +37,11 @@ import {
 
 /**
  * Single tracked GPU resource allocator, command-encoder/pass state owner,
- * uniform/vertex ring buffer manager, 3-slot YUV scratch ring, and surface pool
+ * uniform/vertex ring buffer manager, and 3-slot YUV scratch ring
  * for the native WebGPU backend.
  *
  * All raw `device.createTexture` and `device.createBuffer` calls live exclusively here.
+ * Ledger & offscreen surface pooling are owned by Layer 2 (`backend-factory.ts`).
  */
 
 export type TrackedWebGpuBuffer = {
@@ -105,8 +104,10 @@ export type WebGpuResources = {
   readonly empty2dView: BackendTextureView;
   readonly emptyLutView: BackendTextureView;
   readonly emptyU16View: BackendTextureView;
-  readonly surfacePool: SurfacePool;
 
+  createSurfaceTexture(input: CreateSurfaceTextureInput): BackendTexture;
+  onBeforeSurfaceRelease(surface: CompositorSurface): void;
+  onBeforeSurfacePoolClear(): void;
   resolveSampler(spec: PictureSamplerSpec | "linear" | "nearest" | "mip"): GpuSampler;
   allocTrackedBuffer(input: {
     readonly size: number;
@@ -158,13 +159,12 @@ export type WebGpuResources = {
 
 export function createWebGpuResources(deps: {
   readonly device: GpuDevice;
-  readonly constrainedGpu: boolean;
   readonly requiresCpuReadbackPresentation: boolean;
   readonly runtime: BackendRuntimeDeps;
-  readonly isAlive: () => boolean;
   readonly assertAlive: (stage?: string) => void;
 }): WebGpuResources {
-  const { device, constrainedGpu, requiresCpuReadbackPresentation, runtime, isAlive, assertAlive } = deps;
+  const { device, requiresCpuReadbackPresentation, runtime, assertAlive } = deps;
+  const { textureLedger } = runtime;
 
   const maxTexSize = Math.min(8192, device.limits?.maxTextureDimension2D || 4096);
   const maxCubeSize = Math.min(256, device.limits?.maxTextureDimension3D || 64);
@@ -259,19 +259,6 @@ export function createWebGpuResources(deps: {
     if (currentEncoder) pendingDestroy.push(res);
     else { try { res.destroy(); } catch {} }
   }
-
-  const ledgerCtrl = createTextureLedgerController({
-    getBudgetBytes: () => {
-      const spec = runtime.getBudgetCanvasSpec();
-      return computeGpuCacheBudgetBytes({
-        width: spec.width,
-        height: spec.height,
-        linear: spec.linear,
-        constrainedGpu,
-      });
-    },
-  });
-  const { textureLedger } = ledgerCtrl;
 
   function allocTrackedBuffer(input: {
     readonly size: number;
@@ -710,46 +697,40 @@ export function createWebGpuResources(deps: {
   let uploadScratchCtx: OffscreenCanvasRenderingContext2D | null = null;
   let rgbaUploadScratch: Uint8Array | null = null;
 
-  const surfacePool = createSurfacePool({
-    maxTexSize,
-    hasFloat16Render: true,
-    textureLedger,
-    ledgerCtrl,
-    ...(runtime.onFloat16Surface ? { onFloat16Surface: runtime.onFloat16Surface } : {}),
-    isAlive,
-    assertAlive,
-    createSurfaceTexture: ({ width, height, format, mipLevelCount, evict }) =>
-      createTrackedTexture({
-        width,
-        height,
-        format,
-        mipLevelCount,
-        usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT
-          | GPU_TEXTURE_USAGE.TEXTURE_BINDING
-          | GPU_TEXTURE_USAGE.COPY_SRC
-          | GPU_TEXTURE_USAGE.COPY_DST,
-        pinned: true,
-        evict,
-      }),
-    onBeforeRelease: surface => {
-      if (activePassView !== null) {
-        const sv = surface.view ? unwrapView(surface.view) : null;
-        const srv = surface.renderView ? unwrapView(surface.renderView) : null;
-        if (activePassView === sv || (srv !== null && activePassView === srv)) {
-          endActivePass();
-        }
+  function createSurfaceTexture(input: CreateSurfaceTextureInput): BackendTexture {
+    return createTrackedTexture({
+      width: input.width,
+      height: input.height,
+      format: input.format,
+      mipLevelCount: input.mipLevelCount,
+      usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT
+        | GPU_TEXTURE_USAGE.TEXTURE_BINDING
+        | GPU_TEXTURE_USAGE.COPY_SRC
+        | GPU_TEXTURE_USAGE.COPY_DST,
+      pinned: true,
+      evict: input.evict,
+    });
+  }
+
+  function onBeforeSurfaceRelease(surface: CompositorSurface): void {
+    if (activePassView !== null) {
+      const sv = surface.view ? unwrapView(surface.view) : null;
+      const srv = surface.renderView ? unwrapView(surface.renderView) : null;
+      if (activePassView === sv || (srv !== null && activePassView === srv)) {
+        endActivePass();
       }
-      if (surface.view) pendingClears.delete(unwrapView(surface.view));
-      if (surface.renderView) pendingClears.delete(unwrapView(surface.renderView));
-    },
-    onBeforeClear: () => {
-      pendingClears.clear();
-      if (uploadScratchCanvas) {
-        uploadScratchCanvas.width = 0;
-        uploadScratchCanvas.height = 0;
-      }
-    },
-  });
+    }
+    if (surface.view) pendingClears.delete(unwrapView(surface.view));
+    if (surface.renderView) pendingClears.delete(unwrapView(surface.renderView));
+  }
+
+  function onBeforeSurfacePoolClear(): void {
+    pendingClears.clear();
+    if (uploadScratchCanvas) {
+      uploadScratchCanvas.width = 0;
+      uploadScratchCanvas.height = 0;
+    }
+  }
 
   function uploadRgbaToTexture(
     raw: GpuTexture,
@@ -893,7 +874,6 @@ export function createWebGpuResources(deps: {
   function dispose(): void {
     endActivePass();
     currentEncoder = null;
-    surfacePool.dispose();
     for (const res of pendingDestroy.splice(0)) { try { res.destroy(); } catch {} }
     for (const ch of uniformChunks) ch.tracked.destroy(true);
     uniformChunks.length = 0;
@@ -908,7 +888,6 @@ export function createWebGpuResources(deps: {
       if (slot.v) { slot.v.tex.destroy(true); slot.v = null; }
     }
     yuvScratchNextSlot = 0;
-    ledgerCtrl.clearAllLedgerState();
     uploadScratchCanvas = null;
     uploadScratchCtx = null;
     rgbaUploadScratch = null;
@@ -924,8 +903,10 @@ export function createWebGpuResources(deps: {
     empty2dView: empty2dTex.view,
     emptyLutView: emptyLutTex.view,
     emptyU16View: emptyU16Tex.view,
-    surfacePool,
 
+    createSurfaceTexture,
+    onBeforeSurfaceRelease,
+    onBeforeSurfacePoolClear,
     resolveSampler,
     allocTrackedBuffer,
     createPersistentTexture,

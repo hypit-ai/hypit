@@ -52,6 +52,7 @@ type CachedCanvasInput =
       imageData: ImageData | null;
       width: number;
       height: number;
+      readonly ledger: TextureLedgerHandle;
     };
 
 export type CompositorPresentation = {
@@ -78,6 +79,9 @@ export function createCompositorPresentation(
   const packUniforms = new Float32Array(8);
   let externalUploadTex: BackendTexture | null = null;
   const canvasInputCanvases = new Map<string, CachedCanvasInput>();
+  // Latches false on the first `createDirectCanvasTarget() === null` (e.g. WebGL 2) so we never
+  // allocate a throwaway OffscreenCanvas on every frame probing for direct presentation.
+  let directCanvasSupported = !gpu.requiresCpuReadbackPresentation;
 
   function getPackProgram(format: BackendTextureFormat): BackendFragmentProgram {
     const key = gpu.formatSpecificPrograms ? format : "any";
@@ -224,9 +228,11 @@ export function createCompositorPresentation(
   }
 
   function disposeCanvasInputEntry(entry: CachedCanvasInput): void {
+    entry.ledger.remove();
     if (entry.mode === "direct") {
-      entry.ledger.remove();
       entry.target.dispose();
+    } else {
+      entry.imageData = null;
     }
     entry.canvas.width = 0;
     entry.canvas.height = 0;
@@ -257,7 +263,8 @@ export function createCompositorPresentation(
     const width = Math.max(1, surface.width | 0);
     const height = Math.max(1, surface.height | 0);
 
-    if (!gpu.requiresCpuReadbackPresentation) {
+    let probeCanvasFor2dFallback: OffscreenCanvas | null = null;
+    if (directCanvasSupported) {
       let entry = canvasInputCanvases.get(key);
       if (!entry || entry.mode !== "direct") {
         const c = new OffscreenCanvas(width, height);
@@ -277,6 +284,9 @@ export function createCompositorPresentation(
           entry = { mode: "direct", ownerNodeId, canvas: c, target: directTarget, width, height, ledger };
           canvasInputCanvases.set(key, entry);
           gpu.textureLedger.enforceBudget(ledger);
+        } else {
+          directCanvasSupported = false;
+          probeCanvasFor2dFallback = c;
         }
       }
       if (entry && entry.mode === "direct") {
@@ -315,7 +325,18 @@ export function createCompositorPresentation(
     let entry: Extract<CachedCanvasInput, { readonly mode: "2d" }>;
     if (!existing || existing.mode !== "2d") {
       if (existing) disposeCanvasInputEntry(existing);
-      const c = new OffscreenCanvas(width, height);
+      const c = probeCanvasFor2dFallback ?? new OffscreenCanvas(width, height);
+      probeCanvasFor2dFallback = null;
+      const ledger = gpu.textureLedger.register({
+        bytes: width * height * 4,
+        evict: () => {
+          const cur = canvasInputCanvases.get(key);
+          if (cur && cur === entry) {
+            canvasInputCanvases.delete(key);
+            disposeCanvasInputEntry(cur);
+          }
+        },
+      });
       entry = {
         mode: "2d",
         ownerNodeId,
@@ -324,12 +345,21 @@ export function createCompositorPresentation(
         imageData: null,
         width: 0,
         height: 0,
+        ledger,
       };
       canvasInputCanvases.set(key, entry);
+      gpu.textureLedger.enforceBudget(ledger);
     } else {
+      if (probeCanvasFor2dFallback) {
+        probeCanvasFor2dFallback.width = 0;
+        probeCanvasFor2dFallback.height = 0;
+        probeCanvasFor2dFallback = null;
+      }
       entry = existing;
+      entry.ledger.touch();
     }
     entry.ownerNodeId = ownerNodeId;
+    gpu.textureLedger.pinForFrame(entry.ledger);
     try {
       runOutputPack(surfTarget(unpacked), width, height, srcSurf.view!, [0, 0, 0, 0], 1, encodeSrgb, 0, 0);
       if (entry.width !== width || entry.height !== height || !entry.imageData) {
@@ -338,6 +368,7 @@ export function createCompositorPresentation(
         entry.width = width;
         entry.height = height;
         entry.imageData = entry.ctx.createImageData(width, height);
+        entry.ledger.resize(width * height * 4);
       }
       await gpu.readSurfaceRgba8(unpacked, entry.imageData.data, signal);
       entry.ctx.putImageData(entry.imageData, 0, 0);

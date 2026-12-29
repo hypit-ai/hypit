@@ -74,6 +74,7 @@ export type BackendPoly3dProgram = {
   readonly __brand?: "BackendPoly3dProgram";
   readonly label: string;
   readonly format: BackendTextureFormat;
+  destroy?(): void;
 };
 
 export type FragmentTextureBindingSpec = {
@@ -206,12 +207,25 @@ export type MutableCompositorRenderStats = {
   builtinEvaluatorCalls: number;
 };
 
-/** Narrow runtime hooks injected into Layer 4 backends (zero `CompositorHostDeps` coupling). */
-export type BackendRuntimeDeps = {
+/** Narrow runtime hooks provided by Layer 2 compositor into `backend-factory.ts`. */
+export type CompositorBackendRuntimeHooks = {
   readonly getBudgetCanvasSpec: () => { readonly width: number; readonly height: number; readonly linear: boolean };
   readonly waitForAbortable: <T>(promise: Promise<T>, signal?: AbortSignal) => Promise<T>;
   readonly onFusedClear?: () => void;
   readonly onFloat16Surface?: () => void;
+};
+
+/** Narrow runtime hooks injected into Layer 4 drivers (includes Layer 2-owned `GpuTextureLedger`). */
+export type BackendRuntimeDeps = CompositorBackendRuntimeHooks & {
+  readonly textureLedger: GpuTextureLedger;
+};
+
+export type CreateSurfaceTextureInput = {
+  readonly width: number;
+  readonly height: number;
+  readonly format: OffscreenSurfaceFormat;
+  readonly mipLevelCount: number;
+  readonly evict: () => void;
 };
 
 /** Opaque per-canvas GPU presentation target for zero-readback canvas-leaf input handoff. */
@@ -228,6 +242,7 @@ export type CompositorBackend = {
   readonly hasFloat16Render: boolean;
   readonly formatSpecificPrograms: boolean;
   readonly canRenderDirectToScreen: boolean;
+  readonly supportsZeroCopyExternalVideo: boolean;
   readonly requiresCpuReadbackPresentation: boolean;
   readonly textureLedger: GpuTextureLedger;
   readonly empty2dView: BackendTextureView;
@@ -323,6 +338,21 @@ export type CompositorBackend = {
   startPackedReadback(slotIndex: 0 | 1, srcView: BackendTextureView, params: PackedReadbackParams): void;
   readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;
   discardPackedSlot(slotIndex: 0 | 1): void;
+};
+
+/**
+ * Raw Layer 4 hardware driver contract implemented by `backends/webgpu/` and `backends/webgl2/`.
+ * Layer 2 (`backend-factory.ts`) owns `GpuTextureLedger` and `SurfacePool` and wraps this driver
+ * into a complete `CompositorBackend`.
+ */
+export type CompositorBackendDriver = Omit<
+  CompositorBackend,
+  "textureLedger" | "beginFrame" | "endFrame" | "acquireSurface" | "releaseSurface" | "clearSurfacePool"
+> & {
+  createSurfaceTexture(input: CreateSurfaceTextureInput): BackendTexture;
+  onBeforeSurfaceRelease?(surface: CompositorSurface): void;
+  onBeforeSurfacePoolClear?(): void;
+  onDriverEndFrame?(): void;
 };
 
 export function isOpaqueVideoSource(source: unknown): boolean {

@@ -89,10 +89,10 @@ function spawnLocalPictureWorker(
         ...(runtimeConfig.preferredBackend !== undefined ? { preferredBackend: runtimeConfig.preferredBackend } : {}),
         ...(runtimeConfig.hostGpuDriverInfo !== undefined ? { hostGpuDriverInfo: runtimeConfig.hostGpuDriverInfo } : {}),
       }, signal);
+      await call("ensureGpuReady", {}, signal);
       if (selection.length > 0) {
         await call("prepare", { selection }, signal);
       }
-      await call("ensureGpuReady", {}, signal);
       return { call, dispose };
     } catch (error) {
       dispose();
@@ -275,6 +275,15 @@ export async function executeClientLocalDownload(input: {
   let writable: LocalSaveWritableLike | undefined;
   let bytesWritten = 0;
   try {
+    // Overlap the first video segment's decode/GPU work with Host AAC audio fetch instead of
+    // blocking GPU video rendering behind `audioPromise`.
+    const firstSegPromise: Promise<readonly ResolvedMp4Chunk[]> | undefined = plan.segments.length > 0
+      ? resolveSegmentMp4Chunks(plan.segments[0]!)
+      : undefined;
+    // Attach no-op rejection handler while awaiting `audioPromise` so an early audio failure does
+    // not emit an unhandled rejection if `firstSegPromise` also rejects concurrently.
+    firstSegPromise?.catch(() => undefined);
+
     const adtsBytes = await audioPromise;
     signal?.throwIfAborted();
     const parsedAudio = adtsBytes !== undefined && adtsBytes.byteLength > 0
@@ -320,8 +329,11 @@ export async function executeClientLocalDownload(input: {
           }),
     });
 
-    for (const seg of plan.segments) {
-      const mp4Buffers = await resolveSegmentMp4Chunks(seg);
+    for (let segIdx = 0; segIdx < plan.segments.length; segIdx += 1) {
+      const seg = plan.segments[segIdx]!;
+      const mp4Buffers = segIdx === 0 && firstSegPromise !== undefined
+        ? await firstSegPromise
+        : await resolveSegmentMp4Chunks(seg);
       for (const mp4 of mp4Buffers) {
         await muxer.spliceMp4VideoTrack(mp4.bytes, undefined, mp4.colorimetry ?? plan.colorimetry);
       }

@@ -209,6 +209,7 @@ export const opticalMorphTransition = defineTransition({
     return {
       controls: ["progress"],
       shader: {
+        workingColorSpace: "linear-srgb",
         precision: "rgba16f",
         aovInputs: {
           flow: { kind: "motion-pair", from: "outgoing", to: "incoming", cut: "cut" },

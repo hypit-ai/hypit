@@ -180,6 +180,8 @@ function mergeExecutionTimings(
   let hasCanvasInputReadbacks = false;
   let peakWebGlCanvasContexts = 0;
   let hasPeakWebGl = false;
+  let activeFramebuffers = 0;
+  let hasActiveFramebuffers = false;
   let temporalShutterFastDraws = 0;
   let hasTemporalFastDraws = false;
   let temporalShutterBypassed = 0;
@@ -231,6 +233,10 @@ function mergeExecutionTimings(
       peakWebGlCanvasContexts = Math.max(peakWebGlCanvasContexts, timings.peakWebGlCanvasContexts);
       hasPeakWebGl = true;
     }
+    if (timings.activeFramebuffers !== undefined) {
+      activeFramebuffers = Math.max(activeFramebuffers, timings.activeFramebuffers);
+      hasActiveFramebuffers = true;
+    }
     if (timings.temporalShutterFastDraws !== undefined) {
       temporalShutterFastDraws += timings.temporalShutterFastDraws;
       hasTemporalFastDraws = true;
@@ -281,6 +287,7 @@ function mergeExecutionTimings(
     ...(hasFloat16 ? { float16Surfaces } : {}),
     ...(hasCanvasInputReadbacks ? { canvasInputCpuReadbacks } : {}),
     ...(hasPeakWebGl ? { peakWebGlCanvasContexts } : {}),
+    ...(hasActiveFramebuffers ? { activeFramebuffers } : {}),
     ...(hasTemporalFastDraws ? { temporalShutterFastDraws } : {}),
     ...(hasTemporalBypassed ? { temporalShutterBypassed } : {}),
     ...(hasTemporalInvariantHits ? { temporalInvariantHits } : {}),

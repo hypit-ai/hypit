@@ -522,11 +522,11 @@ export function startStudioRenderWorkerHost(options: {
       if (effectiveBridgePaused() && !entry.disposed) {
         entry.rpc.post("setPaused", { paused: true });
       }
-      await callManagedWorker(entry, "prepare", { selection });
       const leasedAway = hostGpuLeaseActive && !hostGpuLeaseRunningOnClient;
       const rawGpuInfo = leasedAway
         ? undefined
         : await callManagedWorker<unknown>(entry, "ensureGpuReady", {}).catch(() => undefined);
+      await callManagedWorker(entry, "prepare", { selection });
       if (leasedAway && !entry.disposed) {
         entry.rpc.post("setPaused", { paused: true });
         void entry.rpc.call("hibernate", {}).catch(() => undefined);

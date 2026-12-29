@@ -178,8 +178,13 @@ export function createPictureWorkerRpcClient(input: {
 
   const cancelTag = (requestTag?: string): void => {
     if (disposed) return;
-    const targetId = requestTag !== undefined ? tagToRpcId.get(requestTag) : undefined;
-    post("cancel", targetId === undefined ? {} : { targetId });
+    if (requestTag !== undefined) {
+      const targetId = tagToRpcId.get(requestTag);
+      if (targetId === undefined) return;
+      post("cancel", { targetId });
+      return;
+    }
+    post("cancel", {});
   };
 
   const dispose = (reason?: string, immediate = false): void => {

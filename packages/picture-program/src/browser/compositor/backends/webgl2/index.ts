@@ -6,7 +6,7 @@ import {
 import { createFatalGpuRenderError } from "../../../../wgsl-params.js";
 import type {
   BackendRuntimeDeps,
-  CompositorBackend,
+  CompositorBackendDriver,
 } from "../../backend-contract.js";
 import {
   OFFSCREEN_FORMAT,
@@ -45,7 +45,7 @@ export async function createWebGl2Backend(
   onDeviceLost: ((reason: string) => void) | null,
   runtime: BackendRuntimeDeps,
   options?: CreateWebGl2BackendOptions,
-): Promise<CompositorBackend> {
+): Promise<CompositorBackendDriver> {
   await ensureNagaTranslatorReady(options?.wasmUrl);
 
   const rawGl = canvas.getContext("webgl2", {
@@ -122,9 +122,24 @@ export async function createWebGl2Backend(
       throw createFatalGpuRenderError(`WebGL 2 error (${stage}): ${message}`);
     }
   };
+  function drainGlErrors(): number[] {
+    const errors: number[] = [];
+    for (let i = 0; i < 16; i += 1) {
+      const code = gl.getError();
+      if (code === gl.NO_ERROR) break;
+      errors.push(code);
+    }
+    return errors;
+  }
   async function runValidatedGpuWork<T>(label: string, fn: () => T): Promise<T> {
     assertAlive(label);
+    drainGlErrors();
     const result = fn();
+    const errs = drainGlErrors();
+    if (errs.length > 0) {
+      const formatted = errs.map(code => `0x${code.toString(16)}`).join(", ");
+      reportGpuError(`gl.getError() returned ${formatted}`);
+    }
     consumeGpuError(label);
     return result;
   }
@@ -140,11 +155,8 @@ export async function createWebGl2Backend(
       hasFloat16Render,
       extAniso,
       maxAniso,
-      constrainedGpu,
       requiresCpuReadbackPresentation,
       runtime,
-      isAlive,
-      assertAlive,
     });
     pipelines = createWebGl2Pipelines({
       gl,
@@ -177,8 +189,7 @@ export async function createWebGl2Backend(
   const rb = readback;
 
   async function waitSubmittedWorkDone(): Promise<void> {
-    res.flush();
-    gl.finish();
+    await rb.waitGpuIdle();
     consumeGpuError("waitSubmittedWorkDone");
   }
 
@@ -193,6 +204,8 @@ export async function createWebGl2Backend(
       isFallbackAdapter,
       constrainedGpu,
       requiresCpuReadbackPresentation,
+      reservedWebGlContextSlots: 1,
+      activeFramebuffers: res.getActiveFramebufferCount(),
     };
   }
 
@@ -209,7 +222,7 @@ export async function createWebGl2Backend(
     } catch {}
   }
 
-  const backend: CompositorBackend = {
+  const driver: CompositorBackendDriver = {
     kind: "webgl2",
     presentationFormat: OFFSCREEN_FORMAT,
     maxTexSize: res.maxTexSize,
@@ -217,8 +230,8 @@ export async function createWebGl2Backend(
     hasFloat16Render: res.hasFloat16Render,
     formatSpecificPrograms: false,
     canRenderDirectToScreen: !requiresCpuReadbackPresentation,
+    supportsZeroCopyExternalVideo: false,
     requiresCpuReadbackPresentation,
-    textureLedger: res.textureLedger,
     empty2dView: res.empty2dView,
     emptyLutView: res.emptyLutView,
     emptyU16View: res.emptyU16View,
@@ -228,17 +241,16 @@ export async function createWebGl2Backend(
     reportGpuError,
     consumeGpuError,
     runValidatedGpuWork,
-    beginFrame: res.surfacePool.beginFrame,
-    endFrame: res.endFrame,
     flush: res.flush,
     discardPendingWork: res.discardPendingWork,
     waitSubmittedWorkDone,
     getGpuInfo,
     dispose,
 
-    acquireSurface: res.surfacePool.acquireSurface,
-    releaseSurface: res.surfacePool.releaseSurface,
-    clearSurfacePool: res.surfacePool.clearSurfacePool,
+    createSurfaceTexture: res.createSurfaceTexture,
+    onBeforeSurfaceRelease: res.onBeforeSurfaceRelease,
+    onBeforeSurfacePoolClear: res.onBeforeSurfacePoolClear,
+    onDriverEndFrame: res.onDriverEndFrame,
     createPersistentTexture: res.createPersistentTexture,
     uploadImage: res.uploadImage,
     uploadFloatData: res.uploadFloatData,
@@ -272,5 +284,5 @@ export async function createWebGl2Backend(
     discardPackedSlot: rb.discardPackedSlot,
   };
 
-  return backend;
+  return driver;
 }

@@ -1,3 +1,4 @@
+import { createFatalGpuRenderError } from "../../../../wgsl-params.js";
 import type {
   BackendRuntimeDeps,
   BackendTextureView,
@@ -31,6 +32,7 @@ type ReadbackSlot = {
 };
 
 export type WebGl2ReadbackController = {
+  waitGpuIdle(signal?: AbortSignal): Promise<void>;
   startPackedReadback(slotIndex: 0 | 1, srcView: BackendTextureView, params: PackedReadbackParams): void;
   readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;
   discardPackedSlot(slotIndex: 0 | 1): void;
@@ -123,9 +125,28 @@ export function createWebGl2ReadbackController(deps: {
       assertAlive("readPackedSlot-wait");
       const status = gl.clientWaitSync(sync, 0, 0);
       if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) return;
-      if (status === gl.WAIT_FAILED) return;
+      if (status === gl.WAIT_FAILED) {
+        assertAlive("readPackedSlot-wait-failed");
+        throw createFatalGpuRenderError("WebGL 2 fence sync wait failed (WAIT_FAILED).");
+      }
       spins += 1;
       await yieldFenceMacrotask(spins <= 8);
+    }
+  }
+
+  async function waitGpuIdle(signal?: AbortSignal): Promise<void> {
+    assertAlive("waitSubmittedWorkDone");
+    resources.flush();
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    if (!sync) {
+      gl.finish();
+      return;
+    }
+    try {
+      await runtime.waitForAbortable(waitSyncObject(sync, signal), signal);
+    } finally {
+      try { gl.deleteSync(sync); } catch {}
     }
   }
 
@@ -181,7 +202,6 @@ export function createWebGl2ReadbackController(deps: {
     slot.height = height;
     slot.bitDepth = bitDepth;
     resources.flushAllPendingClears();
-    resources.presentScreenBackbuffer();
     const fb = resources.getFramebuffer(packDst);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.pbo.buffer);
@@ -213,15 +233,34 @@ export function createWebGl2ReadbackController(deps: {
       assertAlive("readPackedSlot");
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.pbo.buffer);
       if (slot.bitDepth === 16) {
-        const elemCount = slot.width * slot.height * 4;
-        if (!readbackU32Scratch || readbackU32Scratch.length < elemCount) {
-          readbackU32Scratch = new Uint32Array(elemCount);
+        // Stream 16-bit readback in bounded row chunks (~15 MiB peak scratch at 4K instead of ~132 MiB full-frame copy).
+        const rowsPerChunk = Math.max(1, Math.min(slot.height, 256));
+        const maxChunkElems = slot.width * rowsPerChunk * 4;
+        if (!readbackU32Scratch || readbackU32Scratch.length < maxChunkElems) {
+          readbackU32Scratch = new Uint32Array(maxChunkElems);
         }
-        const u32 = readbackU32Scratch.subarray(0, elemCount);
-        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, u32, 0, elemCount);
-        const u16 = new Uint16Array(dst.buffer, dst.byteOffset, elemCount);
-        for (let i = 0; i < elemCount; i += 1) {
-          u16[i] = u32[i]!;
+        const alignedU16 = (dst.byteOffset & 1) === 0;
+        const dstU16 = alignedU16 ? new Uint16Array(dst.buffer, dst.byteOffset, slot.width * slot.height * 4) : null;
+        const dstView = alignedU16 ? null : new DataView(dst.buffer, dst.byteOffset, packedBytes);
+        let row = 0;
+        let dstElemCursor = 0;
+        while (row < slot.height) {
+          const chunkRows = Math.min(rowsPerChunk, slot.height - row);
+          const chunkElems = slot.width * chunkRows * 4;
+          const srcByteOffset = row * slot.width * 16;
+          const u32 = readbackU32Scratch.subarray(0, chunkElems);
+          gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, srcByteOffset, u32, 0, chunkElems);
+          if (dstU16 !== null) {
+            for (let i = 0; i < chunkElems; i += 1) {
+              dstU16[dstElemCursor + i] = u32[i]!;
+            }
+          } else {
+            for (let i = 0; i < chunkElems; i += 1) {
+              dstView!.setUint16((dstElemCursor + i) * 2, u32[i]! & 0xffff, true);
+            }
+          }
+          dstElemCursor += chunkElems;
+          row += chunkRows;
         }
       } else {
         gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, dst, 0, packedBytes);
@@ -365,10 +404,14 @@ export function createWebGl2ReadbackController(deps: {
       inputPbo = null;
     }
     if (fenceChannel) {
+      // Wake any awaiting fence waiters before closing ports so promises settle via `assertAlive()` instead of hanging.
+      const pending = fenceResolvers.splice(0);
       try { fenceChannel.port1.close(); } catch {}
       try { fenceChannel.port2.close(); } catch {}
       fenceChannel = null;
-      fenceResolvers.length = 0;
+      for (const resolve of pending) {
+        try { resolve(); } catch {}
+      }
     }
     readbackCanvas = null;
     readbackCtx = null;
@@ -377,6 +420,7 @@ export function createWebGl2ReadbackController(deps: {
   }
 
   return {
+    waitGpuIdle,
     startPackedReadback,
     readPackedSlot,
     discardPackedSlot,

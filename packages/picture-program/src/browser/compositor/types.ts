@@ -294,6 +294,8 @@ export type GpuInfo = {
   readonly isFallbackAdapter: boolean;
   readonly constrainedGpu?: boolean;
   readonly requiresCpuReadbackPresentation?: boolean;
+  readonly reservedWebGlContextSlots: number;
+  readonly activeFramebuffers?: number;
 };
 
 export type GpuLedgerStats = {

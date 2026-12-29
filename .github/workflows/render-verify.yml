@@ -6,6 +6,7 @@ on:
     paths:
       - "packages/picture-program/**"
       - "packages/render-local/**"
+      - "packages/studio/**"
       - "packages/nle/**"
       - "packages/media/**"
       - "packages/application/**"
@@ -26,6 +27,7 @@ on:
     paths:
       - "packages/picture-program/**"
       - "packages/render-local/**"
+      - "packages/studio/**"
       - "packages/nle/**"
       - "packages/media/**"
       - "packages/application/**"
@@ -107,6 +109,10 @@ jobs:
 
       - name: Run dual-backend pixel parity (WebGPU vs WebGL 2)
         run: pnpm run verify:render -- --parity
+
+      - name: Run core orthogonal black-box render checks (WebGL 2, pull_request)
+        if: github.event_name == 'pull_request'
+        run: pnpm run verify:render -- --backend webgl2 --dim geometry,spacetime,color,delivery.alpha-and-10bit-masters
 
       - name: Run full orthogonal black-box render matrix (WebGL 2, push/dispatch)
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'

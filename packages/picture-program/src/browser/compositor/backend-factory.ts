@@ -1,4 +1,5 @@
 import {
+  computeGpuCacheBudgetBytes,
   decideCompositorBackend,
   detectWorkerPlatform,
   preselectBackendBeforeWebGpu,
@@ -8,11 +9,19 @@ import {
 } from "../../backend-policy.js";
 import { probeBrowserWebGl2Identity } from "../webgl2-probe.js";
 import { getNavigatorGpu } from "../webgpu-types.js";
-import type { BackendRuntimeDeps, CompositorBackend } from "./backend-contract.js";
-import { createWebGpuBackend } from "./backends/webgpu/index.js";
+import type {
+  BackendRuntimeDeps,
+  CompositorBackend,
+  CompositorBackendDriver,
+  CompositorBackendRuntimeHooks,
+} from "./backend-contract.js";
+import { createWebGpuBackend, type CreateWebGpuBackendOptions } from "./backends/webgpu/index.js";
+import { createTextureLedgerController } from "./gpu-ledger.js";
+import { createSurfacePool } from "./surface-pool.js";
 
 /**
- * Single owner of compositor backend instantiation (`webgpu` vs lazy-loaded `webgl2`).
+ * Single owner of compositor backend instantiation (`webgpu` vs lazy-loaded `webgl2`)
+ * and Layer 2 ownership of `GpuTextureLedger` + `SurfacePool`.
  *
  * Isolation guarantees:
  * - When `webgl2` is selected (explicitly or via pre-WebGPU policy on Windows Intel / no WebGPU),
@@ -28,42 +37,162 @@ export type CreateCompositorBackendOptions = {
   readonly hostGpuDriverInfo?: HostGpuDriverInfo | null;
 };
 
-type WebGl2BackendModule = {
-  readonly createWebGl2Backend: (
-    canvas: OffscreenCanvas,
-    onDeviceLost: ((reason: string) => void) | null,
-    runtime: BackendRuntimeDeps,
-    options?: { readonly wasmUrl?: string | URL; readonly backendReason?: string },
-  ) => Promise<CompositorBackend>;
-};
+type WebGl2BackendModule = typeof import("./backends/webgl2/index.js");
 
 let webgl2ModulePromise: Promise<WebGl2BackendModule> | null = null;
 
 function loadWebGl2BackendModule(): Promise<WebGl2BackendModule> {
   if (!webgl2ModulePromise) {
-    // Externalized lazy chunk built alongside `picture-worker.js` — never bundled into WebGPU runtime.
-    const moduleUrl = "./picture-webgl2-backend.js";
-    webgl2ModulePromise = import(/* @vite-ignore */ moduleUrl) as Promise<WebGl2BackendModule>;
+    // Externalized lazy chunk rewritten by `build-browser-runtime.mjs` (`externalizeWebGl2BackendPlugin`)
+    // to `./picture-webgl2-backend.js` — stays strictly typechecked in TS while never bundling into WebGPU runtime.
+    // Clearing the cached promise on rejection prevents permanent poisoning after a transient fetch error.
+    webgl2ModulePromise = import("./backends/webgl2/index.js").catch((err: unknown) => {
+      webgl2ModulePromise = null;
+      throw err;
+    });
   }
   return webgl2ModulePromise;
+}
+
+async function mountDriverWithLayer2Pool(
+  hooks: CompositorBackendRuntimeHooks,
+  createDriver: (runtime: BackendRuntimeDeps) => Promise<CompositorBackendDriver>,
+): Promise<CompositorBackend> {
+  let constrainedGpu = false;
+  const ledgerCtrl = createTextureLedgerController({
+    getBudgetBytes: () => {
+      const spec = hooks.getBudgetCanvasSpec();
+      return computeGpuCacheBudgetBytes({
+        width: spec.width,
+        height: spec.height,
+        linear: spec.linear,
+        constrainedGpu,
+      });
+    },
+  });
+  let driver: CompositorBackendDriver;
+  try {
+    driver = await createDriver({
+      ...hooks,
+      textureLedger: ledgerCtrl.textureLedger,
+    });
+  } catch (err) {
+    ledgerCtrl.clearAllLedgerState();
+    throw err;
+  }
+  constrainedGpu = Boolean(driver.getGpuInfo().constrainedGpu);
+  const surfacePool = createSurfacePool({
+    maxTexSize: driver.maxTexSize,
+    hasFloat16Render: driver.hasFloat16Render,
+    textureLedger: ledgerCtrl.textureLedger,
+    ledgerCtrl,
+    ...(hooks.onFloat16Surface ? { onFloat16Surface: hooks.onFloat16Surface } : {}),
+    isAlive: driver.isAlive,
+    assertAlive: driver.assertAlive,
+    createSurfaceTexture: driver.createSurfaceTexture,
+    ...(driver.onBeforeSurfaceRelease ? { onBeforeRelease: driver.onBeforeSurfaceRelease } : {}),
+    ...(driver.onBeforeSurfacePoolClear ? { onBeforeClear: driver.onBeforeSurfacePoolClear } : {}),
+  });
+
+  return {
+    kind: driver.kind,
+    presentationFormat: driver.presentationFormat,
+    maxTexSize: driver.maxTexSize,
+    maxCubeSize: driver.maxCubeSize,
+    hasFloat16Render: driver.hasFloat16Render,
+    formatSpecificPrograms: driver.formatSpecificPrograms,
+    canRenderDirectToScreen: driver.canRenderDirectToScreen,
+    supportsZeroCopyExternalVideo: driver.supportsZeroCopyExternalVideo,
+    requiresCpuReadbackPresentation: driver.requiresCpuReadbackPresentation,
+    textureLedger: ledgerCtrl.textureLedger,
+    empty2dView: driver.empty2dView,
+    emptyLutView: driver.emptyLutView,
+    emptyU16View: driver.emptyU16View,
+
+    isAlive: driver.isAlive,
+    assertAlive: driver.assertAlive,
+    reportGpuError: driver.reportGpuError,
+    consumeGpuError: driver.consumeGpuError,
+    runValidatedGpuWork: driver.runValidatedGpuWork,
+    beginFrame: () => surfacePool.beginFrame(),
+    endFrame: () => {
+      driver.onDriverEndFrame?.();
+      surfacePool.endFrame();
+    },
+    flush: driver.flush,
+    discardPendingWork: driver.discardPendingWork,
+    waitSubmittedWorkDone: driver.waitSubmittedWorkDone,
+    getGpuInfo: driver.getGpuInfo,
+    dispose: () => {
+      surfacePool.dispose();
+      driver.dispose();
+      ledgerCtrl.clearAllLedgerState();
+    },
+
+    acquireSurface: surfacePool.acquireSurface,
+    releaseSurface: surfacePool.releaseSurface,
+    clearSurfacePool: surfacePool.clearSurfacePool,
+    createPersistentTexture: driver.createPersistentTexture,
+    uploadImage: driver.uploadImage,
+    uploadFloatData: driver.uploadFloatData,
+    uploadRgba16Data: driver.uploadRgba16Data,
+    uploadLut3dData: driver.uploadLut3dData,
+    uploadPlanarYuv: driver.uploadPlanarYuv,
+    generateMipmaps: driver.generateMipmaps,
+    copySurface: driver.copySurface,
+    clearTarget: driver.clearTarget,
+    flushPendingClear: driver.flushPendingClear,
+
+    compileFragmentProgram: driver.compileFragmentProgram,
+    compileFragmentProgramAsync: driver.compileFragmentProgramAsync,
+    compileFragmentProgramsAsync: driver.compileFragmentProgramsAsync,
+    compilePoly3dProgram: driver.compilePoly3dProgram,
+    compilePoly3dProgramAsync: driver.compilePoly3dProgramAsync,
+    runFragmentPass: driver.runFragmentPass,
+    drawPoly3d: driver.drawPoly3d,
+    drawQuad: driver.drawQuad,
+
+    acquireScreenTarget: driver.acquireScreenTarget,
+    commitScreenPresentation: driver.commitScreenPresentation,
+    presentSurfaceViaCpuReadback: driver.presentSurfaceViaCpuReadback,
+    presentExternalViaCpuReadback: driver.presentExternalViaCpuReadback,
+    createDirectCanvasTarget: driver.createDirectCanvasTarget,
+    readSurfaceRgba8: driver.readSurfaceRgba8,
+    getOutputCanvas: driver.getOutputCanvas,
+    isCpuReadbackOutput: driver.isCpuReadbackOutput,
+    startPackedReadback: driver.startPackedReadback,
+    readPackedSlot: driver.readPackedSlot,
+    discardPackedSlot: driver.discardPackedSlot,
+  };
 }
 
 async function instantiateWebGl2(
   canvas: OffscreenCanvas,
   onDeviceLost: ((reason: string) => void) | null,
-  runtime: BackendRuntimeDeps,
+  hooks: CompositorBackendRuntimeHooks,
   reason: string,
 ): Promise<CompositorBackend> {
   const mod = await loadWebGl2BackendModule();
-  return mod.createWebGl2Backend(canvas, onDeviceLost, runtime, {
-    backendReason: reason,
-  });
+  return mountDriverWithLayer2Pool(hooks, runtime =>
+    mod.createWebGl2Backend(canvas, onDeviceLost, runtime, { backendReason: reason }),
+  );
+}
+
+async function instantiateWebGpu(
+  canvas: OffscreenCanvas,
+  onDeviceLost: ((reason: string) => void) | null,
+  hooks: CompositorBackendRuntimeHooks,
+  options?: CreateWebGpuBackendOptions,
+): Promise<CompositorBackend> {
+  return mountDriverWithLayer2Pool(hooks, runtime =>
+    createWebGpuBackend(canvas, onDeviceLost, runtime, options),
+  );
 }
 
 export async function createCompositorBackend(
   canvas: OffscreenCanvas,
   onDeviceLost: ((reason: string) => void) | null,
-  runtime: BackendRuntimeDeps,
+  runtime: CompositorBackendRuntimeHooks,
   options?: CreateCompositorBackendOptions,
 ): Promise<CompositorBackend> {
   const preferredBackend = options?.preferredBackend ?? "auto";
@@ -77,7 +206,7 @@ export async function createCompositorBackend(
 
   // Fast path: explicit webgpu NEVER touches WebGL2 or naga-wasm
   if (preferredBackend === "webgpu") {
-    return createWebGpuBackend(canvas, onDeviceLost, runtime, { backendReason: "explicit-webgpu" });
+    return instantiateWebGpu(canvas, onDeviceLost, runtime, { backendReason: "explicit-webgpu" });
   }
 
   // Auto mode: on Windows, probe WebGL 2 renderer BEFORE touching navigator.gpu so single-GPU
@@ -112,7 +241,7 @@ export async function createCompositorBackend(
     return instantiateWebGl2(canvas, onDeviceLost, runtime, early.reason);
   }
   if (early?.backend === "webgpu") {
-    return createWebGpuBackend(canvas, onDeviceLost, runtime, { backendReason: early.reason });
+    return instantiateWebGpu(canvas, onDeviceLost, runtime, { backendReason: early.reason });
   }
 
   // Only now touch navigator.gpu (guaranteed zero WebGPU access on any preselected WebGL 2 route)
@@ -138,7 +267,7 @@ export async function createCompositorBackend(
       }
     : null;
 
-  if (webGpuProbe?.isFallbackAdapter && !webglProbed && platform !== "linux") {
+  if (webGpuProbe?.isFallbackAdapter && !webglProbed) {
     ensureWebGl2Identity();
   }
 
@@ -157,7 +286,7 @@ export async function createCompositorBackend(
   }
 
   try {
-    return await createWebGpuBackend(canvas, onDeviceLost, runtime, {
+    return await instantiateWebGpu(canvas, onDeviceLost, runtime, {
       ...(adapter ? { adapter } : {}),
       usedFallbackRequest,
       backendReason: decision.reason,

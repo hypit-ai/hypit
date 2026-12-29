@@ -94,6 +94,7 @@ export function analyzeCompositorColorSpaces(
   const rootSpace: WorkingColorSpace = compositor.workingSpace?.colorSpace === "linear-srgb" ? "linear-srgb" : "srgb";
   const spaces: Record<string, WorkingColorSpace> = Object.create(null);
   const contentSpaces: Record<string, WorkingColorSpace> = Object.create(null);
+  const dataConsumed = new Set<string>();
   const visit = (id: string, space: WorkingColorSpace, isContentEdge: boolean): void => {
     if (!id) return;
     const node = compositor.nodes[id];
@@ -104,6 +105,11 @@ export function analyzeCompositorColorSpaces(
         ? node.outputSpace
         : (isContentEdge ? space : "srgb");
     if (isContentEdge) {
+      if (dataConsumed.has(id) && effectiveSpace === "linear-srgb") {
+        throw new Error(
+          `Compositor node "${id}" is consumed both as raw "data" ("srgb") and as "linear-srgb" color.`,
+        );
+      }
       const priorContent = contentSpaces[id];
       if (priorContent !== undefined) {
         if (priorContent !== effectiveSpace) {
@@ -116,8 +122,14 @@ export function analyzeCompositorColorSpaces(
       contentSpaces[id] = effectiveSpace;
       spaces[id] = effectiveSpace;
     } else {
-      if (contentSpaces[id] !== undefined || spaces[id] !== undefined) return;
-      spaces[id] = effectiveSpace;
+      if (contentSpaces[id] === "linear-srgb") {
+        throw new Error(
+          `Compositor node "${id}" is consumed both as "linear-srgb" color and as raw "data" ("srgb").`,
+        );
+      }
+      if (dataConsumed.has(id)) return;
+      dataConsumed.add(id);
+      if (spaces[id] === undefined) spaces[id] = effectiveSpace;
     }
     if (node.kind === "color-space-convert") {
       visit(node.input, node.direction === "srgb-to-linear" ? "srgb" : "linear-srgb", true);
@@ -865,12 +877,13 @@ export function canonicalCompositorNodePayload(
           .map(([k, url]) => [k, ctx.artifactByUrl.get(url) ?? url]);
       return [
         "shader", tag, node.reference, spans, node.uniforms, node.uniformBindings, node.animatedParams,
-        node.temporalInputs, node.aovInputs, node.feedback, node.inputMargin, node.spatial, node.precision,
+        node.temporalInputs, node.aovInputs, node.feedback, node.inputMargin, node.bypassWhen, node.optionalInputs,
+        node.spatial, node.precision,
         node.workingColorSpace,
         node.inputEncodings,
         resources,
         node.passes.map(pass => [
-          pass.id, "fragment", undefined, pass.inputs, pass.samplers,
+          pass.id, "fragment", pass.inputs, pass.samplers, pass.uniforms,
           pass.scale, pass.outset, pass.precision, pass.mipmapped, ctx.shaders[pass.shader],
         ]),
         node.evaluate === undefined ? undefined : ctx.evaluators[node.evaluate],

@@ -275,7 +275,8 @@ export function chromiumGpuLaunchArgs(hostGpuDriverInfo?: HostGpuDriverInfo | nu
     // On GPU-less Windows VMs whose only Win32_VideoController adapters are virtual/software adapters
     // (e.g. Microsoft Hyper-V Video / Basic Display Adapter), Chromium's blocklist disables both
     // Microsoft WARP WebGPU and WebGL 2 unless `--ignore-gpu-blocklist` is passed.
-    const softwareOnlyHost = isSoftwareOnlyHostGpu(hostGpuDriverInfo);
+    const softwareOnlyHost = isSoftwareOnlyHostGpu(hostGpuDriverInfo)
+      || (Boolean(process.env.CI) && (!hostGpuDriverInfo || hostGpuDriverInfo.adapters.length === 0));
     return [
       "--use-gl=angle",
       "--use-angle=d3d11",

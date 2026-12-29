@@ -90,7 +90,7 @@ for (let i = 0; i < argv.length; i += 1) {
       throw new Error(`Invalid --backend value "${val}". Expected auto, webgpu, or webgl2.`);
     }
     backend = val;
-  } else if (arg !== "--require-hw" && arg !== "--parity") {
+  } else if (arg !== "--" && arg !== "--require-hw" && arg !== "--parity") {
     throw new Error(`Unknown flag "${arg}". Supported flags: --require-hw, --backend <auto|webgpu|webgl2>, --parity, --dim <filter>, --list`);
   }
 }

@@ -61,7 +61,7 @@ export function joinPictureTemporalMode(
 
 /** True when any WGSL pass references a time-varying built-in uniform (`b.u_time`, `b.u_frame`, `b.u_source_time`, `b.u_source_velocity`, or `b.u_spatial_velocity`). */
 export function shaderUsesTimeUniforms(
-  passes: readonly { readonly fragment?: string; readonly compute?: string }[],
+  passes: readonly { readonly fragment?: string }[],
 ): boolean {
   return wgslShaderUsesTimeUniforms(passes);
 }
@@ -419,12 +419,12 @@ export type PictureShaderAovInput =
       readonly cut?: string;
       /**
        * Optional McGuire dilated tile-max velocity AOV input name (`direction: "centered"` only).
-       * Computed inside the same single GPUComputePassEncoder as the centered velocity field.
+       * Computed alongside the centered velocity field via separable fragment passes.
        */
       readonly neighborMax?: string;
       /**
        * Optional shader uniform names whose product (times `velocityScaleMultiplier`) scales the
-       * centered velocity field in `cs_vel_combine`. When `<= 1e-4`, optical flow is skipped.
+       * centered velocity field. When `<= 1e-4`, optical flow is skipped.
        */
       readonly velocityScaleUniforms?: readonly string[];
       /** Optional constant multiplier combined with `velocityScaleUniforms` (defaults to `1`). */
@@ -452,10 +452,12 @@ export type PictureShaderAovInput =
 
 type PictureShaderPassBase = {
   readonly id: string;
-  /** Maps WGSL `texture_2d<f32>` binding names to upstream input names ("signal", "outgoing", "incoming", temporal tap name, feedback buffer name, or prior pass id). */
+  /** Maps WGSL `texture_2d<f32>` binding names to upstream input names ("signal", "outgoing", "incoming", temporal tap name, feedback buffer name, optional input name, or prior pass id). */
   readonly inputs: Readonly<Record<string, string>>;
   /** Optional per-binding sampler specifications keyed by WGSL texture binding name in `inputs` (exposes `samp_<name>` and `sample_<name>(uv, lod)`). */
   readonly samplers?: Readonly<Record<string, PictureSamplerSpec>>;
+  /** Optional per-pass constant uniforms merged on top of node uniforms (e.g. pass direction vectors or scale factors). */
+  readonly uniforms?: Readonly<Record<string, PictureUniformValue>>;
   /** Optional resolution scale factor relative to upstream density (e.g. 0.5 for downsampled blur). */
   readonly scale?: number;
   /** Optional support expansion in local signal coordinates. */
@@ -474,11 +476,21 @@ export type PictureShaderFragmentPass = PictureShaderPassBase & {
 
 export type PictureShaderPass = PictureShaderFragmentPass;
 
+export type PictureShaderBypassCondition = {
+  /** Scalar uniform name evaluated after `uniforms` / `uniformBindings` / overrides; when `<= threshold`, all passes and AOVs are skipped. */
+  readonly uniform: string;
+  /** Zero-strength threshold (defaults to `1e-4`). */
+  readonly threshold?: number;
+  /** Upstream input key forwarded zero-copy on bypass (defaults to `"signal"`). */
+  readonly input?: string;
+};
+
 type PictureCompositorShaderPassBase = {
   readonly id: string;
   readonly shader: number;
   readonly inputs: Readonly<Record<string, string>>;
   readonly samplers?: Readonly<Record<string, PictureSamplerSpec>>;
+  readonly uniforms?: Readonly<Record<string, PictureUniformValue>>;
   readonly scale?: number;
   readonly outset?: PictureOutset;
   readonly precision?: PictureSurfacePrecision;
@@ -499,6 +511,10 @@ export type PictureShaderProgram = {
   readonly feedback?: PictureShaderFeedback;
   /** Optional NF-5 upstream sampling margin in local pixels (propagated to input acquisition & temporal neighbors). */
   readonly inputMargin?: PictureOutset;
+  /** Optional declarative zero-strength bypass conditions (forward upstream input zero-copy without executing passes or AOVs). */
+  readonly bypassWhen?: readonly PictureShaderBypassCondition[];
+  /** Optional upstream input keys that passes may bind even when omitted from the enclosing node's `inputs` (bound to an empty transparent/zero surface at runtime). */
+  readonly optionalInputs?: readonly string[];
   readonly uniforms?: Readonly<Record<string, PictureUniformValue>>;
   /** Declarative uniform bindings driven directly by `animatedParams` without custom JS evaluator strings. */
   readonly uniformBindings?: Readonly<Record<string, PictureUniformBinding>>;
@@ -1073,6 +1089,8 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly aovInputs?: Readonly<Record<string, PictureShaderAovInput>>;
       readonly feedback?: PictureShaderFeedback;
       readonly inputMargin?: PictureOutset;
+      readonly bypassWhen?: readonly PictureShaderBypassCondition[];
+      readonly optionalInputs?: readonly string[];
       readonly passes: readonly PictureCompositorShaderPass[];
       readonly uniforms?: Readonly<Record<string, PictureUniformValue>>;
       readonly uniformBindings?: Readonly<Record<string, PictureUniformBinding>>;
@@ -1759,6 +1777,17 @@ export function validatePictureShaderProgram(
       }
     }
   }
+  if (value.optionalInputs !== undefined) {
+    if (!Array.isArray(value.optionalInputs)) {
+      throw new Error("Picture shader optionalInputs must be an array of non-empty input names.");
+    }
+    for (const optName of value.optionalInputs) {
+      if (typeof optName !== "string" || optName.length === 0) {
+        throw new Error("Picture shader optionalInputs entries must be non-empty strings.");
+      }
+      if (available !== undefined) available.add(optName);
+    }
+  }
   const seen = new Set<string>();
   const validatedPasses: ValidatedPictureShaderPass[] = [];
   let usesTimeUniforms = false;
@@ -1793,11 +1822,13 @@ export function validatePictureShaderProgram(
     if (pass.mipmapped !== undefined && typeof pass.mipmapped !== "boolean") {
       throw new Error(`Picture shader pass ${pass.id} mipmapped must be boolean.`);
     }
-    if (rawPass.compute !== undefined) {
-      throw new Error(`Picture shader pass ${pass.id} cannot specify compute source; use @fragment WGSL.`);
-    }
-    if (rawPass.workgroupSize !== undefined) {
-      throw new Error(`Picture shader pass ${pass.id} cannot specify workgroupSize.`);
+    if (pass.uniforms !== undefined) {
+      if (pass.uniforms === null || typeof pass.uniforms !== "object" || Array.isArray(pass.uniforms)) {
+        throw new Error(`Picture shader pass ${pass.id} uniforms must be an object.`);
+      }
+      for (const [key, entry] of Object.entries(pass.uniforms)) {
+        assertPictureUniformValue(entry as PictureUniformValue, `${pass.id}.${key}`);
+      }
     }
     const fragSrc = rawPass.fragment;
     if (typeof fragSrc !== "string" || fragSrc.trim().length === 0) {
@@ -1835,6 +1866,27 @@ export function validatePictureShaderProgram(
     for (const [key, encoding] of Object.entries(value.inputEncodings)) {
       if (encoding !== "color" && encoding !== "data") {
         throw new Error(`Picture shader inputEncodings.${key} must be 'color' or 'data'.`);
+      }
+    }
+  }
+  if (value.bypassWhen !== undefined) {
+    if (!Array.isArray(value.bypassWhen)) {
+      throw new Error("Picture shader bypassWhen must be an array.");
+    }
+    for (const cond of value.bypassWhen) {
+      if (cond === null || typeof cond !== "object" || Array.isArray(cond)
+        || typeof cond.uniform !== "string" || cond.uniform.length === 0) {
+        throw new Error("Picture shader bypassWhen entry requires a non-empty uniform name.");
+      }
+      if (cond.threshold !== undefined && (typeof cond.threshold !== "number" || !Number.isFinite(cond.threshold))) {
+        throw new Error(`Picture shader bypassWhen.${cond.uniform}.threshold must be a finite number.`);
+      }
+      if (cond.input !== undefined && (typeof cond.input !== "string" || cond.input.length === 0)) {
+        throw new Error(`Picture shader bypassWhen.${cond.uniform}.input must be a non-empty string.`);
+      }
+      const targetInput = cond.input ?? "signal";
+      if (baseAvailable !== undefined && !baseAvailable.has(targetInput)) {
+        throw new Error(`Picture shader bypassWhen.${cond.uniform} references unknown input "${targetInput}".`);
       }
     }
   }

@@ -83,12 +83,13 @@ struct Params {
   let regionSize = max(b.u_region.zw, vec2<f32>(1.0));
   let centerUv = (b.u_reference.xy + u.u_center * b.u_reference.zw - b.u_region.xy) / regionSize;
   let delta = in.uv - centerUv;
-  let pxSpan = length(delta * b.u_resolution);
+  let physDensity = max(b.u_density, 0.25);
+  let pxSpan = length(delta * regionSize) * physDensity;
   var acc = vec4<f32>(0.0);
   var wSum = 0.0;
   let invCount = 1.0 / f32(max(count - 1, 1));
   if (u.u_mode < 0.5) {
-    // Zoom blur: radial stretch from center with LOD-assisted anti-aliasing.
+    // Zoom blur: radial stretch from center with density-normalized LOD anti-aliasing.
     let strength = amount * 0.0065;
     let stepPx = (pxSpan * strength) * invCount;
     let lod = clamp(log2(max(1.0, stepPx * 0.75)), 0.0, 5.0);
@@ -102,9 +103,9 @@ struct Params {
       wSum = wSum + w;
     }
   } else {
-    // Spin blur: symmetric angular integration around center in pixel aspect space.
+    // Spin blur: symmetric angular integration around center in logical aspect space.
     let maxAngle = amount * 0.008;
-    let aspect = b.u_resolution.x / max(b.u_resolution.y, 1.0);
+    let aspect = regionSize.x / max(regionSize.y, 1.0);
     let p = vec2<f32>(delta.x * aspect, delta.y);
     let stepPx = (pxSpan * maxAngle) * invCount;
     let lod = clamp(log2(max(1.0, stepPx * 0.75)), 0.0, 5.0);
@@ -226,6 +227,56 @@ fn pmbIgnJitter(px: vec2<f32>) -> f32 {
 }
 `;
 
+const bokehCocDilateFragment = `
+struct Params {
+  u_focusDistance: f32,
+  u_focusRange: f32,
+  u_maxRadius: f32,
+  u_highlightBoost: f32,
+  u_samples: f32,
+};
+
+fn bokehCocPx(d: vec4<f32>, maxR: f32) -> f32 {
+  if (d.z < 0.5) { return maxR; }
+  let vz = max(d.x, 1.0);
+  let fDist = max(u.u_focusDistance, 1.0);
+  let fRange = max(u.u_focusRange, 0.0);
+  let excess = max(abs(vz - fDist) - fRange, 0.0);
+  let denom = max(min(vz, fDist) * 0.5, max(fRange, 100.0));
+  return clamp(excess / denom, 0.0, 1.0) * maxR;
+}
+
+@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
+  let maxR = clamp(u.u_maxRadius, 0.0, 64.0);
+  let centerDepth = sample_u_depth(in.uv, 0.0);
+  let hasCenterDepth = centerDepth.z >= 0.5;
+  let centerCoc = bokehCocPx(centerDepth, maxR);
+  var gatherR = centerCoc;
+  if (maxR > 0.15 && hasCenterDepth) {
+    let invRegion = vec2<f32>(1.0) / max(b.u_region.zw, vec2<f32>(1.0));
+    var dirs = array<vec2<f32>, 8>(
+      vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0),
+      vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0),
+      vec2<f32>(0.70710678, 0.70710678), vec2<f32>(-0.70710678, 0.70710678),
+      vec2<f32>(0.70710678, -0.70710678), vec2<f32>(-0.70710678, -0.70710678)
+    );
+    let innerOff = maxR * 0.5 * invRegion;
+    let outerOff = maxR * invRegion;
+    for (var k: i32 = 0; k < 8; k = k + 1) {
+      let pdIn = sample_u_depth(clamp(in.uv + dirs[k] * innerOff, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+      if (pdIn.z >= 0.5 && pdIn.x < centerDepth.x - 1.0) {
+        gatherR = max(gatherR, bokehCocPx(pdIn, maxR));
+      }
+      let pdOut = sample_u_depth(clamp(in.uv + dirs[k] * outerOff, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+      if (pdOut.z >= 0.5 && pdOut.x < centerDepth.x - 1.0) {
+        gatherR = max(gatherR, bokehCocPx(pdOut, maxR));
+      }
+    }
+  }
+  return vec4<f32>(centerCoc, gatherR, centerDepth.x, centerDepth.z);
+}
+`;
+
 const bokehBlurFragment = `
 struct Params {
   u_focusDistance: f32,
@@ -254,33 +305,15 @@ fn bokehCocPx(d: vec4<f32>, maxR: f32) -> f32 {
   let hasCenterDepth = centerDepth.z >= 0.5;
   let centerCoc = bokehCocPx(centerDepth, maxR);
   let invRegion = vec2<f32>(1.0) / max(b.u_region.zw, vec2<f32>(1.0));
-
-  var gatherR = centerCoc;
-  if (hasCenterDepth) {
-    // Probe 8 directions across inner (0.5R) and outer (1.0R) rings so foreground blur blooms smoothly up to full maxR.
-    var dirs = array<vec2<f32>, 8>(
-      vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0),
-      vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0),
-      vec2<f32>(0.70710678, 0.70710678), vec2<f32>(-0.70710678, 0.70710678),
-      vec2<f32>(0.70710678, -0.70710678), vec2<f32>(-0.70710678, -0.70710678)
-    );
-    let innerOff = maxR * 0.5 * invRegion;
-    let outerOff = maxR * invRegion;
-    for (var k: i32 = 0; k < 8; k = k + 1) {
-      let pdIn = sample_u_depth(clamp(in.uv + dirs[k] * innerOff, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-      if (pdIn.z >= 0.5 && pdIn.x < centerDepth.x - 1.0) {
-        gatherR = max(gatherR, bokehCocPx(pdIn, maxR));
-      }
-      let pdOut = sample_u_depth(clamp(in.uv + dirs[k] * outerOff, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-      if (pdOut.z >= 0.5 && pdOut.x < centerDepth.x - 1.0) {
-        gatherR = max(gatherR, bokehCocPx(pdOut, maxR));
-      }
-    }
-  }
+  let dilatedCoc = sample_u_coc(in.uv, 0.0);
+  let gatherR = max(centerCoc, dilatedCoc.y);
   if (gatherR <= 0.15) { return centerCol; }
 
-  let count = clamp(i32(round(u.u_samples)), 16, 64);
+  let requestedCount = clamp(i32(round(u.u_samples)), 16, 64);
+  let qualityCap = select(select(40, 64, b.u_quality > 1.5), 24, b.u_quality < 0.5);
+  let count = min(requestedCount, qualityCap);
   let goldenAngle = 2.39996323;
+  let baseAngle = hypitIgn(in.pos.xy) * 6.2831853;
   let physRadius = gatherR * max(b.u_density, 0.25);
   let lod = clamp(log2(max(1.0, (physRadius / sqrt(f32(count))) * 1.35)), 0.0, 3.0);
   let hiStrength = max(0.0, u.u_highlightBoost);
@@ -294,7 +327,7 @@ fn bokehCocPx(d: vec4<f32>, maxR: f32) -> f32 {
   for (var i: i32 = 1; i < 64; i = i + 1) {
     if (i >= count) { break; }
     let frac = sqrt((f32(i) + 0.5) / f32(count));
-    let ang = f32(i) * goldenAngle;
+    let ang = baseAngle + f32(i) * goldenAngle;
     let distPx = frac * gatherR;
     let offUv = vec2<f32>(cos(ang), sin(ang)) * distPx * invRegion;
     let tapUv = clamp(in.uv + offUv, vec2<f32>(0.0), vec2<f32>(1.0));
@@ -381,6 +414,7 @@ export const chromaticEffect = defineProcess({
       shader: {
         workingColorSpace: "linear-srgb",
         precision: "rgba16f",
+        bypassWhen: [{ uniform: "u_intensity", threshold: 0.001 }],
         ...(pad > 0 ? { spatial: { outset: { top: pad, right: pad, bottom: pad, left: pad } } } : {}),
         inputMargin: { top: pad, right: pad, bottom: pad, left: pad },
         passes: [{
@@ -586,6 +620,11 @@ export const pixelMotionBlurEffect = defineProcess({
       ...(animated.any ? { controls: ["time"] } : {}),
       shader: {
         inputMargin: outset ?? { top: 0, right: 0, bottom: 0, left: 0 },
+        bypassWhen: [
+          { uniform: "u_shutterAngle", threshold: 1e-4 },
+          { uniform: "u_sensitivity", threshold: 1e-4 },
+          { uniform: "u_maxRadius", threshold: 0.1 },
+        ],
         ...(outset === undefined ? {} : { spatial: { outset } }),
         aovInputs: {
           velocity: {
@@ -731,11 +770,15 @@ export const radialBlurEffect = defineProcess({
     const animCenter = animCx || animCy;
     const animAmount = animated.has("amount");
     const maxAmount = Math.max(0, animated.numberBounds("amount", props.amount).max);
+    const marginPad = maxAmount <= 0.001 ? 0 : Math.min(512, Math.ceil(maxAmount * 4));
     return {
       ...(animated.any ? { controls: ["time"] } : {}),
       shader: {
+        workingColorSpace: "linear-srgb",
+        precision: "rgba16f",
+        bypassWhen: [{ uniform: "u_amount", threshold: 0.001 }],
         spatial: { includeReference: true },
-        ...(maxAmount <= 0.001 ? { inputMargin: { top: 0, right: 0, bottom: 0, left: 0 } } : {}),
+        inputMargin: { top: marginPad, right: marginPad, bottom: marginPad, left: marginPad },
         passes: [{
           id: "radial-blur",
           fragment: radialBlurFragment,
@@ -848,20 +891,34 @@ export const bokehBlurEffect = defineProcess({
         workingColorSpace: "linear-srgb",
         spatial: { includeReference: true },
         inputMargin: { top: pad, right: pad, bottom: pad, left: pad },
+        bypassWhen: [{ uniform: "u_maxRadius", threshold: 0.15 }],
         precision: "rgba16f",
         aovInputs: {
           depth: { kind: "depth", input: "signal" },
         },
-        passes: [{
-          id: "bokeh",
-          fragment: bokehBlurFragment,
-          inputs: { u_signal: "signal", u_depth: "depth" },
-          samplers: {
-            u_signal: { addressMode: "clamp-to-edge", filter: "mipmap-linear" },
-            u_depth: { addressMode: "clamp-to-edge", filter: "nearest" },
+        passes: [
+          {
+            id: "coc-dilate",
+            fragment: bokehCocDilateFragment,
+            inputs: { u_depth: "depth" },
+            samplers: {
+              u_depth: { addressMode: "clamp-to-edge", filter: "nearest" },
+            },
+            scale: 0.5,
+            precision: "rgba16f",
           },
-          precision: "rgba16f",
-        }],
+          {
+            id: "bokeh",
+            fragment: bokehBlurFragment,
+            inputs: { u_signal: "signal", u_depth: "depth", u_coc: "coc-dilate" },
+            samplers: {
+              u_signal: { addressMode: "clamp-to-edge", filter: "mipmap-linear" },
+              u_depth: { addressMode: "clamp-to-edge", filter: "nearest" },
+              u_coc: { addressMode: "clamp-to-edge", filter: "nearest" },
+            },
+            precision: "rgba16f",
+          },
+        ],
         uniforms: {
           u_focusDistance: props.focusDistance,
           u_focusRange: props.focusRange,

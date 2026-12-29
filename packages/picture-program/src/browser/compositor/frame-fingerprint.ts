@@ -2,6 +2,7 @@ import { hashLutTable } from "../../compositor-graph.js";
 import type { PictureCompositorDocument } from "../../gpu-compositor.js";
 import { compositorChildIds } from "../../node-descriptors.js";
 import type { PictureSegment } from "../../picture-program.js";
+import type { PictureRect } from "../../picture-space.js";
 import { rectExpand, rectIntersect } from "../../space-math.js";
 import { computeSpatialClip, quantizeRegion as quantizeRegionBounded } from "./frame-geometry.js";
 import { computeRootOutputDimensions } from "./frame-overrides.js";
@@ -28,6 +29,17 @@ export function findSegmentAtFrame(
     else return seg;
   }
   return null;
+}
+
+export function formatFeedbackHistoryKey(
+  subtreeFp: string,
+  width: number,
+  height: number,
+  region: PictureRect,
+  densityKey: number,
+  overrideSig: string,
+): string {
+  return `${subtreeFp}|${width}x${height}|${region.x.toFixed(2)},${region.y.toFixed(2)},${region.width.toFixed(2)},${region.height.toFixed(2)}|${densityKey}|${overrideSig}`;
 }
 
 export function isNodeActiveAtFrame(
@@ -123,7 +135,14 @@ export function createFrameFingerprintTracker(deps: {
       } else if (n.kind === "video") {
         const src = sourcesById.get(n.sourceId);
         if (src) {
-          extras.video = [src.url, src.streamIndex, src.sourceTime, src.reconstruction, src.packedAlpha, src.interpretation];
+          extras.video = [
+            src.url,
+            src.streamIndex,
+            src.sourceTime ?? null,
+            src.reconstruction,
+            src.packedAlpha,
+            src.interpretation,
+          ];
         }
       }
       parts.push([id, n, extras]);
@@ -180,7 +199,7 @@ export function createFrameFingerprintTracker(deps: {
     if (region.width <= 0 || region.height <= 0) return undefined;
     const qWork = quantizeRegionBounded(region, rootDensity, maxTexSize);
     const subtreeFp = feedbackSubtreeFingerprintForState(state, nodeId);
-    return `${subtreeFp}|${qWork.width}x${qWork.height}|${qWork.region.x.toFixed(2)},${qWork.region.y.toFixed(2)},${qWork.region.width.toFixed(2)},${qWork.region.height.toFixed(2)}|${densityKey}|${overrideSig}`;
+    return formatFeedbackHistoryKey(subtreeFp, qWork.width, qWork.height, qWork.region, densityKey, overrideSig);
   }
 
   return {
