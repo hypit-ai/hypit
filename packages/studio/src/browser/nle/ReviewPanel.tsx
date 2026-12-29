@@ -299,7 +299,7 @@ export function ReviewPanel({
   const handleSendPromptToAgent = () => {
     if (openComments.length === 0) return;
     const text = buildOpenPromptText();
-    void desktopBridge?.insertPrompt(text).then(() => {
+    void desktopBridge?.submitPrompt({ action: "draft", text }).then(() => {
       setCopied(false);
       setSentToAgent(true);
       if (copyTimerRef.current !== undefined) clearTimeout(copyTimerRef.current);

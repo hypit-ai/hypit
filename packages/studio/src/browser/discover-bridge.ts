@@ -75,7 +75,7 @@ export type ShellToDiscoverMessage =
   };
 
 export type DiscoverAction =
-  | { readonly action: "copyPrompt"; readonly text: string; readonly copied?: boolean }
+  | { readonly action: "copyPrompt"; readonly text: string; readonly copied?: boolean; readonly send?: boolean }
   | { readonly action: "openExternal"; readonly url: string }
   | { readonly action: "createProject"; readonly name?: string; readonly mode?: WorkspaceMode }
   | { readonly action: "installPack"; readonly packId: string; readonly claimCode?: string }
@@ -313,6 +313,7 @@ export function parseDiscoverMessage(raw: unknown): DiscoverToShellMessage | und
             action: "copyPrompt",
             text: record.text,
             ...(record.copied === true ? { copied: true } : {}),
+            ...(record.send === true ? { send: true } : {}),
           };
         }
         case "openExternal": {
