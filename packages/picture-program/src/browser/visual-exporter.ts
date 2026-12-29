@@ -77,6 +77,7 @@ export type BrowserVisualExportDeps = {
     readonly canvasInputCpuReadbacks?: number;
     readonly peakWebGlCanvasContexts?: number;
     readonly activeFramebuffers?: number;
+    readonly gpuLedgerPeakBytes?: number;
     readonly temporalShutterFastDraws?: number;
     readonly temporalShutterBypassed?: number;
     readonly temporalInvariantHits?: number;
@@ -137,6 +138,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         ...(renderStats.canvasInputCpuReadbacks === undefined ? {} : { canvasInputCpuReadbacks: renderStats.canvasInputCpuReadbacks }),
         ...(renderStats.peakWebGlCanvasContexts === undefined ? {} : { peakWebGlCanvasContexts: renderStats.peakWebGlCanvasContexts }),
         ...(renderStats.activeFramebuffers === undefined ? {} : { activeFramebuffers: renderStats.activeFramebuffers }),
+        ...(renderStats.gpuLedgerPeakBytes === undefined ? {} : { gpuLedgerPeakBytes: renderStats.gpuLedgerPeakBytes }),
         ...(renderStats.temporalShutterFastDraws === undefined ? {} : { temporalShutterFastDraws: renderStats.temporalShutterFastDraws }),
         ...(renderStats.temporalShutterBypassed === undefined ? {} : { temporalShutterBypassed: renderStats.temporalShutterBypassed }),
         ...(renderStats.temporalInvariantHits === undefined ? {} : { temporalInvariantHits: renderStats.temporalInvariantHits }),

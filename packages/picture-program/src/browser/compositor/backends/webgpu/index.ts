@@ -2,6 +2,7 @@ import {
   classifyGpuProfile,
   detectDeviceMemoryGiB,
   detectWorkerPlatform,
+  needsUndoBt709Apple,
 } from "../../../../backend-policy.js";
 import { createFatalGpuRenderError } from "../../../../wgsl-params.js";
 import {
@@ -190,8 +191,6 @@ export async function createWebGpuBackend(
 
     const readback = createWebGpuReadbackController({
       device,
-      canvas,
-      requiresCpuReadbackPresentation,
       runtime,
       resources,
       assertAlive,
@@ -292,6 +291,7 @@ export async function createWebGpuBackend(
 
       isAlive,
       assertAlive,
+      needsExternalVideoBt709AppleUndo: source => needsUndoBt709Apple(source, "webgpu", platform),
       reportGpuError,
       consumeGpuError,
       runValidatedGpuWork,
@@ -304,6 +304,7 @@ export async function createWebGpuBackend(
       createSurfaceTexture: resources.createSurfaceTexture,
       onBeforeSurfaceRelease: resources.onBeforeSurfaceRelease,
       onBeforeSurfacePoolClear: resources.onBeforeSurfacePoolClear,
+      onDriverEndFrame: resources.onDriverEndFrame,
       createPersistentTexture: resources.createPersistentTexture,
       uploadImage: resources.uploadImage,
       uploadFloatData: resources.uploadFloatData,
@@ -326,12 +327,8 @@ export async function createWebGpuBackend(
 
       acquireScreenTarget,
       commitScreenPresentation: () => {},
-      presentSurfaceViaCpuReadback: readback.presentSurfaceViaCpuReadback,
-      presentExternalViaCpuReadback: readback.presentExternalViaCpuReadback,
       createDirectCanvasTarget,
       readSurfaceRgba8: readback.readSurfaceRgba8,
-      getOutputCanvas: readback.getOutputCanvas,
-      isCpuReadbackOutput: readback.isCpuReadbackOutput,
       startPackedReadback: readback.startPackedReadback,
       readPackedSlot: readback.readPackedSlot,
       discardPackedSlot: readback.discardPackedSlot,

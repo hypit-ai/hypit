@@ -111,6 +111,7 @@ async function mountDriverWithLayer2Pool(
 
     isAlive: driver.isAlive,
     assertAlive: driver.assertAlive,
+    needsExternalVideoBt709AppleUndo: driver.needsExternalVideoBt709AppleUndo,
     reportGpuError: driver.reportGpuError,
     consumeGpuError: driver.consumeGpuError,
     runValidatedGpuWork: driver.runValidatedGpuWork,
@@ -154,12 +155,8 @@ async function mountDriverWithLayer2Pool(
 
     acquireScreenTarget: driver.acquireScreenTarget,
     commitScreenPresentation: driver.commitScreenPresentation,
-    presentSurfaceViaCpuReadback: driver.presentSurfaceViaCpuReadback,
-    presentExternalViaCpuReadback: driver.presentExternalViaCpuReadback,
     createDirectCanvasTarget: driver.createDirectCanvasTarget,
     readSurfaceRgba8: driver.readSurfaceRgba8,
-    getOutputCanvas: driver.getOutputCanvas,
-    isCpuReadbackOutput: driver.isCpuReadbackOutput,
     startPackedReadback: driver.startPackedReadback,
     readPackedSlot: driver.readPackedSlot,
     discardPackedSlot: driver.discardPackedSlot,

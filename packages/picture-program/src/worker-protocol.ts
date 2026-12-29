@@ -101,6 +101,7 @@ export type PictureWorkerTimings = {
   readonly canvasInputCpuReadbacks?: number;
   readonly peakWebGlCanvasContexts?: number;
   readonly activeFramebuffers?: number;
+  readonly gpuLedgerPeakBytes?: number;
   readonly temporalShutterFastDraws?: number;
   readonly temporalShutterBypassed?: number;
   readonly temporalInvariantHits?: number;

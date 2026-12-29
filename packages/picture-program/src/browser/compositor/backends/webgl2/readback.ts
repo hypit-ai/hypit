@@ -4,7 +4,6 @@ import type {
   BackendTextureView,
   PackedReadbackParams,
 } from "../../backend-contract.js";
-import { unpremultiplyRgbaBytesInPlace } from "../../quad-geometry.js";
 import { OFFSCREEN_FORMAT, type CompositorSurface } from "../../types.js";
 import type { WebGl2Pipelines } from "./pipelines.js";
 import {
@@ -18,8 +17,8 @@ import {
 /**
  * WebGL 2 readback hardware primitive controller:
  * - Sink B double-buffered 8-bit/16-bit PBO + `WebGLSync` fence readback (`startPackedReadback`, `readPackedSlot`).
- * - Software / headless 2D OffscreenCanvas readback presentation primitives.
- * - Pooled PBO RGBA8 readback primitive (`readSurfaceRgba8`) for `canvas-leaf` CPU handoff.
+ * - Pooled async PBO RGBA8 readback primitive (`readSurfaceRgba8`) shared by `presentation.ts`
+ *   CPU-readback presentation and `canvas-leaf` CPU handoff.
  */
 
 type ReadbackSlot = {
@@ -37,30 +36,18 @@ export type WebGl2ReadbackController = {
   startPackedReadback(slotIndex: 0 | 1, srcView: BackendTextureView, params: PackedReadbackParams): void;
   readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;
   discardPackedSlot(slotIndex: 0 | 1): void;
-  presentSurfaceViaCpuReadback(
-    surf: CompositorSurface,
-    width: number,
-    height: number,
-    unpremultiply: boolean,
-    signal?: AbortSignal,
-  ): Promise<void>;
-  presentExternalViaCpuReadback(source: CanvasImageSource | VideoFrame, pixelW: number, pixelH: number): void;
   readSurfaceRgba8(surface: CompositorSurface, dst: Uint8ClampedArray, signal?: AbortSignal): Promise<void>;
-  getOutputCanvas(): OffscreenCanvas;
-  isCpuReadbackOutput(): boolean;
   dispose(): void;
 };
 
 export function createWebGl2ReadbackController(deps: {
   readonly gl: WebGL2RenderingContext;
-  readonly canvas: OffscreenCanvas;
-  readonly requiresCpuReadbackPresentation: boolean;
   readonly runtime: BackendRuntimeDeps;
   readonly resources: WebGl2Resources;
   readonly pipelines: WebGl2Pipelines;
   readonly assertAlive: (stage?: string) => void;
 }): WebGl2ReadbackController {
-  const { gl, canvas, requiresCpuReadbackPresentation, runtime, resources, pipelines, assertAlive } = deps;
+  const { gl, runtime, resources, pipelines, assertAlive } = deps;
   const { textureLedger } = resources;
 
   let packSurf8: WebGl2BackendTexture | null = null;
@@ -266,55 +253,7 @@ export function createWebGl2ReadbackController(deps: {
     }
   }
 
-  // Headless / software 2D OffscreenCanvas readback presentation
-  let readbackCanvas: OffscreenCanvas | null = null;
-  let readbackCtx: OffscreenCanvasRenderingContext2D | null = null;
-  let readbackImageData: ImageData | null = null;
-
-  function ensureReadbackCanvas(w: number, h: number): OffscreenCanvas {
-    if (!readbackCanvas) {
-      readbackCanvas = new OffscreenCanvas(w, h);
-      readbackCtx = readbackCanvas.getContext("2d", { willReadFrequently: true });
-    }
-    if (readbackCanvas.width !== w || readbackCanvas.height !== h) {
-      readbackCanvas.width = w;
-      readbackCanvas.height = h;
-      readbackImageData = null;
-    }
-    if (!readbackImageData) {
-      readbackImageData = readbackCtx!.createImageData(w, h);
-    }
-    return readbackCanvas;
-  }
-
-  async function presentSurfaceViaCpuReadback(
-    surf: CompositorSurface,
-    width: number,
-    height: number,
-    unpremultiply: boolean,
-    _signal?: AbortSignal,
-  ): Promise<void> {
-    assertAlive("presentSurfaceViaCpuReadback");
-    resources.flushAllPendingClears();
-    ensureReadbackCanvas(width, height);
-    const out = readbackImageData!.data;
-    const fb = resources.getFramebuffer(unwrapTex(surf.tex!));
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
-    gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
-    gl.pixelStorei(gl.PACK_ROW_LENGTH, 0);
-    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, out);
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
-    if (unpremultiply) unpremultiplyRgbaBytesInPlace(out);
-    readbackCtx!.putImageData(readbackImageData!, 0, 0);
-  }
-
-  function presentExternalViaCpuReadback(source: CanvasImageSource | VideoFrame, pixelW: number, pixelH: number): void {
-    ensureReadbackCanvas(pixelW, pixelH);
-    readbackCtx!.globalCompositeOperation = "copy";
-    readbackCtx!.drawImage(source as CanvasImageSource, 0, 0, pixelW, pixelH);
-  }
-
-  // Pooled PBO for `readSurfaceRgba8` (`canvas-leaf` CPU handoff)
+  // Pooled async PBO for `readSurfaceRgba8` (`presentation.ts` CPU readback & `canvas-leaf` CPU handoff)
   let inputPbo: TrackedGlPbo | null = null;
   let inputPboPending = false;
 
@@ -373,14 +312,6 @@ export function createWebGl2ReadbackController(deps: {
     }
   }
 
-  function getOutputCanvas(): OffscreenCanvas {
-    return requiresCpuReadbackPresentation && readbackCanvas ? readbackCanvas : canvas;
-  }
-
-  function isCpuReadbackOutput(): boolean {
-    return Boolean(requiresCpuReadbackPresentation && readbackCanvas);
-  }
-
   function dispose(): void {
     for (const slot of readbackSlots) {
       if (slot.sync) { try { gl.deleteSync(slot.sync); } catch {} slot.sync = null; }
@@ -407,9 +338,6 @@ export function createWebGl2ReadbackController(deps: {
         try { resolve(); } catch {}
       }
     }
-    readbackCanvas = null;
-    readbackCtx = null;
-    readbackImageData = null;
     readbackOddRowScratch = null;
   }
 
@@ -418,11 +346,7 @@ export function createWebGl2ReadbackController(deps: {
     startPackedReadback,
     readPackedSlot,
     discardPackedSlot,
-    presentSurfaceViaCpuReadback,
-    presentExternalViaCpuReadback,
     readSurfaceRgba8,
-    getOutputCanvas,
-    isCpuReadbackOutput,
     dispose,
   };
 }

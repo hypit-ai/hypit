@@ -285,7 +285,7 @@ export async function decodeFrameRgba16(file, frameIndex = 0) {
     "-vf", `select=eq(n\\,${frameIndex})`,
     "-fps_mode", "passthrough", "-frames:v", "1",
     "-f", "rawvideo", "-pix_fmt", "rgba64le", "pipe:1",
-  ], { timeout: 30_000, maxBuffer: 32 * 1024 * 1024, encoding: "buffer" });
+  ], { timeout: 30_000, maxBuffer: 96 * 1024 * 1024, encoding: "buffer" });
   return new Uint16Array(stdout.buffer, stdout.byteOffset, Math.floor(stdout.byteLength / 2));
 }
 

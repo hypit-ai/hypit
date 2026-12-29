@@ -1211,10 +1211,15 @@ function createPictureRuntime(input: {
         try { return compositor?.getGpuInfo?.().activeFramebuffers; }
         catch { return undefined; }
       })();
+      const gpuLedgerPeakBytes = (() => {
+        try { return compositor?.getLedgerStats?.().peakBytes; }
+        catch { return undefined; }
+      })();
       return {
         ...base,
         peakWebGlCanvasContexts: canvasLeaves.getPeakWebGlCanvasContexts(),
         ...(activeFramebuffers === undefined ? {} : { activeFramebuffers }),
+        ...(gpuLedgerPeakBytes === undefined ? {} : { gpuLedgerPeakBytes }),
       };
     },
   });

@@ -717,6 +717,40 @@ assertNoRuntimeImportCycles("render-local-no-cycles", join(ROOT, "packages/rende
   }
 }
 
+// ---------------------------------------------------------------------------
+// 18. webgl2-lazy-literal-import: backend-factory loads WebGL 2 only via literal dynamic import
+// ---------------------------------------------------------------------------
+{
+  const factoryFile = join(ROOT, "packages/picture-program/src/browser/compositor/backend-factory.ts");
+  const sf = parseTs(factoryFile);
+  let hasLiteralDynamicWebGl2Import = false;
+  walkAst(sf, node => {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      const spec = node.moduleSpecifier.text;
+      if (spec.includes("backends/webgl2")) {
+        const clause = node.importClause;
+        const isTypeOnly = Boolean(clause?.isTypeOnly)
+          || Boolean(clause && !clause.name && clause.namedBindings && ts.isNamedImports(clause.namedBindings) && clause.namedBindings.elements.every(el => el.isTypeOnly));
+        if (!isTypeOnly) {
+          fail("webgl2-lazy-literal-import", factoryFile, `Static runtime import "${spec}" breaks esbuild WebGL 2 lazy chunk isolation`);
+        }
+      }
+      return;
+    }
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const arg = node.arguments[0];
+      if (arg && ts.isStringLiteral(arg) && arg.text === "./backends/webgl2/index.js") {
+        hasLiteralDynamicWebGl2Import = true;
+      } else if (arg && (!ts.isStringLiteral(arg) || arg.text.includes("webgl2"))) {
+        fail("webgl2-lazy-literal-import", factoryFile, 'Dynamic import for WebGL 2 backend must use the exact literal "./backends/webgl2/index.js" for externalizeWebGl2BackendPlugin');
+      }
+    }
+  });
+  if (!hasLiteralDynamicWebGl2Import) {
+    fail("webgl2-lazy-literal-import", factoryFile, 'Missing literal dynamic import("./backends/webgl2/index.js") required for esbuild lazy WebGL 2 chunking');
+  }
+}
+
 if (violations.length > 0) {
   console.error(`\n[check-arch] FAILED with ${violations.length} violation(s):\n`);
   for (const v of violations) {
@@ -726,4 +760,4 @@ if (violations.length > 0) {
   process.exit(1);
 }
 
-console.log("[check-arch] PASS (18 live architectural invariants verified)");
+console.log("[check-arch] PASS (19 live architectural invariants verified)");

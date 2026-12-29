@@ -1267,13 +1267,17 @@ export function createFrameRenderer(
       density: number,
       isoFmt: OffscreenSurfaceFormat,
     ): void {
+      const srcView = surf.externalSource ? null : surfView(surf);
+      const uvRot = surf.externalSource ? (surf.uvRot || 0) : 0;
+      const ext = surf.externalSource ?? null;
       if (clipRect && (!isAxisAligned2d(localMatrix) || (clipRadius > 0 && !isUniformAxisAligned2d(localMatrix)))) {
         const q2 = quantizeRegion(sup, density);
         const surf2 = gpu.acquireSurface(q2.width, q2.height, q2.region, isoFmt);
         try {
           const s2Target = surfTarget(surf2);
           gpu.clearTarget(s2Target, [0, 0, 0, 0]);
-          gpu.drawQuad(s2Target, q2.region, q2.width, q2.height, surf.view!, surf.region, localMatrix, localOpacity, null, 0);
+          gpu.drawQuad(s2Target, q2.region, q2.width, q2.height, srcView, surf.region, localMatrix, localOpacity, null, 0, "over", null, uvRot, ext);
+          if (ext !== null) gpu.flush();
           gpu.drawQuad(target, targetRegion, targetW, targetH, surf2.view!, surf2.region, worldMatrix, parentOpacity, clipRect, clipRadius);
         } finally {
           gpu.releaseSurface(surf2);
@@ -1281,7 +1285,8 @@ export function createFrameRenderer(
       } else {
         const mappedClip = clipRect ? unmapAxisAlignedRect(clipRect, localMatrix) : null;
         const mappedRadius = (clipRect && clipRadius > 0) ? (clipRadius / localMatrix[0]!) : 0;
-        gpu.drawQuad(target, targetRegion, targetW, targetH, surf.view!, surf.region, nextWorld, parentOpacity * localOpacity, mappedClip, mappedRadius);
+        gpu.drawQuad(target, targetRegion, targetW, targetH, srcView, surf.region, nextWorld, parentOpacity * localOpacity, mappedClip, mappedRadius, "over", null, uvRot, ext);
+        if (ext !== null) gpu.flush();
       }
     }
 

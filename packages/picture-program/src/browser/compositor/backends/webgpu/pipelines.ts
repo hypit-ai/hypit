@@ -501,6 +501,11 @@ export function createWebGpuPipelines(deps: {
       }
     }
     const useExternal = hasExternal && prog.externalPipeline !== null && prog.externalBgl0 !== null;
+    if (hasExternal && !useExternal) {
+      throw createFatalGpuRenderError(
+        `WebGPU fragment program "${prog.spec.label}" received an externalVideo binding without an externalWgsl pipeline.`,
+      );
+    }
     const entries: { readonly binding: number; readonly resource: unknown }[] = [];
     if (prog.spec.hasUniform0) {
       const uData = input.uniforms0 ?? new Float32Array(4);

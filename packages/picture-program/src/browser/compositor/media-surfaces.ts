@@ -19,7 +19,6 @@ import {
   type PictureCstPlan,
   type VideoColorRemap,
 } from "./backend-contract.js";
-import { needsUndoBt709Apple } from "../../backend-policy.js";
 import { computeMipLevelCount } from "./gpu-ledger.js";
 import type { OpticalFlowEngine } from "./optical-flow.js";
 import type { ShaderAndGradePasses } from "./passes.js";
@@ -609,7 +608,7 @@ export function createMediaSurfaces(
         spec.norm ? spec.norm.colorRemap : null,
         spec.norm ? spec.norm.cst : null,
         spec.isStackedAlpha ? false : (spec.norm ? spec.norm.forceOpaque : true),
-        needsUndoBt709Apple(spec.externalVideoFrame, gpu.kind),
+        gpu.needsExternalVideoBt709AppleUndo(spec.externalVideoFrame),
         spec.outputLinear,
         spec.packedAlphaMode,
         spec.halfPixelV,
@@ -770,7 +769,7 @@ export function createMediaSurfaces(
       null,
       null,
       true,
-      needsUndoBt709Apple(surf.externalSource, gpu.kind),
+      gpu.needsExternalVideoBt709AppleUndo(surf.externalSource),
       false,
       0,
       0,

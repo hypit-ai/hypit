@@ -2,6 +2,7 @@ import {
   classifyGpuProfile,
   detectDeviceMemoryGiB,
   detectWorkerPlatform,
+  needsUndoBt709Apple,
 } from "../../../../backend-policy.js";
 import { createFatalGpuRenderError } from "../../../../wgsl-params.js";
 import type {
@@ -168,8 +169,6 @@ export async function createWebGl2Backend(
     pipelines.warmStartupPipelines();
     readback = createWebGl2ReadbackController({
       gl,
-      canvas,
-      requiresCpuReadbackPresentation,
       runtime,
       resources,
       pipelines,
@@ -238,6 +237,7 @@ export async function createWebGl2Backend(
 
     isAlive,
     assertAlive,
+    needsExternalVideoBt709AppleUndo: source => needsUndoBt709Apple(source, "webgl2", platform),
     reportGpuError,
     consumeGpuError,
     runValidatedGpuWork,
@@ -273,12 +273,8 @@ export async function createWebGl2Backend(
 
     acquireScreenTarget: res.acquireScreenTarget,
     commitScreenPresentation: res.presentScreenBackbuffer,
-    presentSurfaceViaCpuReadback: rb.presentSurfaceViaCpuReadback,
-    presentExternalViaCpuReadback: rb.presentExternalViaCpuReadback,
     createDirectCanvasTarget: () => null,
     readSurfaceRgba8: rb.readSurfaceRgba8,
-    getOutputCanvas: rb.getOutputCanvas,
-    isCpuReadbackOutput: rb.isCpuReadbackOutput,
     startPackedReadback: rb.startPackedReadback,
     readPackedSlot: rb.readPackedSlot,
     discardPackedSlot: rb.discardPackedSlot,

@@ -270,21 +270,55 @@ export function createWebGl2Pipelines(deps: {
     };
   }
 
+  type CachedGlProgramEntry = {
+    readonly key: string;
+    readonly compiled: CompiledGlPipeline;
+    refCount: number;
+  };
+  const sharedProgramCache = new Map<string, CachedGlProgramEntry>();
+
+  function acquireCompiledPipeline(
+    label: string,
+    wgsl: string,
+    vsEntry: string,
+    fsEntry: string,
+    blendMode: BlitBlendMode,
+    headerLineCount?: number,
+  ): CachedGlProgramEntry {
+    const key = `${blendMode}\0${vsEntry}\0${fsEntry}\0${wgsl}`;
+    const existing = sharedProgramCache.get(key);
+    if (existing !== undefined) {
+      existing.refCount += 1;
+      return existing;
+    }
+    const compiled = compileGlPipeline(label, wgsl, vsEntry, fsEntry, blendMode, headerLineCount);
+    const entry: CachedGlProgramEntry = { key, compiled, refCount: 1 };
+    sharedProgramCache.set(key, entry);
+    return entry;
+  }
+
+  function releaseCompiledPipeline(entry: CachedGlProgramEntry): void {
+    entry.refCount -= 1;
+    if (entry.refCount > 0) return;
+    if (sharedProgramCache.get(entry.key) === entry) {
+      sharedProgramCache.delete(entry.key);
+    }
+    const idx = trackedPrograms.indexOf(entry.compiled.program);
+    if (idx >= 0) trackedPrograms.splice(idx, 1);
+    if (isAlive()) {
+      try { gl.deleteProgram(entry.compiled.program); } catch {}
+    }
+  }
+
   function compileFragmentProgram(spec: FragmentProgramSpec): BackendFragmentProgram {
-    const isSharedPack8 = spec.wgsl === wgslRgbaPackSource
-      && (spec.vsEntry ?? "vs_full") === "vs_full"
-      && spec.fsEntry === "fs_pack"
-      && (spec.blend ?? "none") === "none";
-    const compiled = isSharedPack8
-      ? getPack8Pipeline()
-      : compileGlPipeline(
-          spec.label,
-          spec.wgsl,
-          spec.vsEntry ?? "vs_full",
-          spec.fsEntry,
-          spec.blend ?? "none",
-          spec.headerLineCount,
-        );
+    const entry = acquireCompiledPipeline(
+      spec.label,
+      spec.wgsl,
+      spec.vsEntry ?? "vs_full",
+      spec.fsEntry,
+      spec.blend ?? "none",
+      spec.headerLineCount,
+    );
     const samplersByBinding = new Map<number, FragmentSamplerBindingSpec["spec"]>();
     if (spec.samplers) {
       for (const s of spec.samplers) samplersByBinding.set(s.binding, s.spec);
@@ -294,16 +328,12 @@ export function createWebGl2Pipelines(deps: {
       label: spec.label,
       format: spec.format,
       spec,
-      compiled,
+      compiled: entry.compiled,
       samplersByBinding,
       destroy(): void {
-        if (progDestroyed || isSharedPack8) return;
+        if (progDestroyed) return;
         progDestroyed = true;
-        const idx = trackedPrograms.indexOf(compiled.program);
-        if (idx >= 0) trackedPrograms.splice(idx, 1);
-        if (isAlive()) {
-          try { gl.deleteProgram(compiled.program); } catch {}
-        }
+        releaseCompiledPipeline(entry);
       },
     };
     return prog;
@@ -329,7 +359,7 @@ export function createWebGl2Pipelines(deps: {
   }
 
   function compilePoly3dProgram(spec: Poly3dProgramSpec): BackendPoly3dProgram {
-    const compiled = compileGlPipeline(
+    const entry = acquireCompiledPipeline(
       spec.label,
       spec.wgsl,
       spec.vsEntry,
@@ -341,7 +371,7 @@ export function createWebGl2Pipelines(deps: {
       label: spec.label,
       format: spec.format,
       spec,
-      compiled,
+      compiled: entry.compiled,
       vao: null,
       vaoVbo: null,
       destroy(): void {
@@ -354,11 +384,7 @@ export function createWebGl2Pipelines(deps: {
           prog.vao = null;
           prog.vaoVbo = null;
         }
-        const pIdx = trackedPrograms.indexOf(compiled.program);
-        if (pIdx >= 0) trackedPrograms.splice(pIdx, 1);
-        if (isAlive()) {
-          try { gl.deleteProgram(compiled.program); } catch {}
-        }
+        releaseCompiledPipeline(entry);
       },
     };
     return prog;
@@ -369,29 +395,29 @@ export function createWebGl2Pipelines(deps: {
     return compilePoly3dProgram(spec);
   }
 
-  // Internal hardware primitive pipelines (blit2d, Sink B pack8/pack16)
-  const blitPipeCache = new Map<BlitBlendMode, CompiledGlPipeline>();
+  // Internal hardware primitive pipelines (blit2d, Sink B pack8/pack16), backed by the shared ref-counted cache
+  const blitPipeCache = new Map<BlitBlendMode, CachedGlProgramEntry>();
   function getBlitPipeline(blendMode: BlitBlendMode): CompiledGlPipeline {
-    let compiled = blitPipeCache.get(blendMode);
-    if (!compiled) {
-      compiled = compileGlPipeline(`blit:${blendMode}`, wgslBlit2dSource, "vs_blit", "fs_blit", blendMode);
-      blitPipeCache.set(blendMode, compiled);
+    let entry = blitPipeCache.get(blendMode);
+    if (!entry) {
+      entry = acquireCompiledPipeline(`blit:${blendMode}`, wgslBlit2dSource, "vs_blit", "fs_blit", blendMode);
+      blitPipeCache.set(blendMode, entry);
     }
-    return compiled;
+    return entry.compiled;
   }
-  let pack8Pipe: CompiledGlPipeline | null = null;
+  let pack8Pipe: CachedGlProgramEntry | null = null;
   function getPack8Pipeline(): CompiledGlPipeline {
     if (!pack8Pipe) {
-      pack8Pipe = compileGlPipeline("rgbaPack8", wgslRgbaPackSource, "vs_full", "fs_pack", "none");
+      pack8Pipe = acquireCompiledPipeline("rgbaPack8", wgslRgbaPackSource, "vs_full", "fs_pack", "none");
     }
-    return pack8Pipe;
+    return pack8Pipe.compiled;
   }
-  let pack16Pipe: CompiledGlPipeline | null = null;
+  let pack16Pipe: CachedGlProgramEntry | null = null;
   function getPack16Pipeline(): CompiledGlPipeline {
     if (!pack16Pipe) {
-      pack16Pipe = compileGlPipeline("rgbaPack16", wgslRgbaPack16Source, "vs_full", "fs_pack16", "none");
+      pack16Pipe = acquireCompiledPipeline("rgbaPack16", wgslRgbaPack16Source, "vs_full", "fs_pack16", "none");
     }
-    return pack16Pipe;
+    return pack16Pipe.compiled;
   }
 
   function drawCompiled(
@@ -675,6 +701,7 @@ export function createWebGl2Pipelines(deps: {
       try { gl.deleteProgram(p); } catch {}
     }
     blitPipeCache.clear();
+    sharedProgramCache.clear();
     pack8Pipe = null;
     pack16Pipe = null;
   }

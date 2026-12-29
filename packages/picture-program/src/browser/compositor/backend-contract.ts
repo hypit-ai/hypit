@@ -252,6 +252,7 @@ export type CompositorBackend = {
   // 1. Lifecycle, frame & diagnostics
   isAlive(): boolean;
   assertAlive(stage?: string): void;
+  needsExternalVideoBt709AppleUndo(source: VideoFrame): boolean;
   reportGpuError(message: string): void;
   consumeGpuError(stage?: string): void;
   runValidatedGpuWork<T>(label: string, fn: () => T): Promise<T>;
@@ -320,21 +321,11 @@ export type CompositorBackend = {
     nearest?: boolean,
   ): void;
 
-  // 4. Screen targets, CPU readback primitives & Sink B packed readback
+  // 4. Screen targets, RGBA8 readback primitive & Sink B packed readback
   acquireScreenTarget(pixelW: number, pixelH: number): RenderTarget | null;
   commitScreenPresentation(): void;
-  presentSurfaceViaCpuReadback(
-    surf: CompositorSurface,
-    width: number,
-    height: number,
-    unpremultiply: boolean,
-    signal?: AbortSignal,
-  ): Promise<void>;
-  presentExternalViaCpuReadback(source: CanvasImageSource | VideoFrame, pixelW: number, pixelH: number): void;
   createDirectCanvasTarget(canvas: OffscreenCanvas, width: number, height: number): DirectCanvasTarget | null;
   readSurfaceRgba8(surface: CompositorSurface, dst: Uint8ClampedArray, signal?: AbortSignal): Promise<void>;
-  getOutputCanvas(): OffscreenCanvas;
-  isCpuReadbackOutput(): boolean;
   startPackedReadback(slotIndex: 0 | 1, srcView: BackendTextureView, params: PackedReadbackParams): void;
   readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;
   discardPackedSlot(slotIndex: 0 | 1): void;

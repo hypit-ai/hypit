@@ -14,7 +14,11 @@ import {
 } from "./backend-contract.js";
 import { computeRootOutputDimensions } from "./frame-overrides.js";
 import type { TextureLedgerHandle } from "./gpu-ledger.js";
-import { extractMediaSourceDimensions, packInternalPackUniforms } from "./quad-geometry.js";
+import {
+  extractMediaSourceDimensions,
+  packInternalPackUniforms,
+  unpremultiplyRgbaBytesInPlace,
+} from "./quad-geometry.js";
 import type { CompositorSessionMetrics } from "./session-metrics.js";
 import {
   OFFSCREEN_FORMAT,
@@ -66,11 +70,14 @@ export type CompositorPresentation = {
     signal: AbortSignal | undefined,
     materializeExternal: (surf: CompositorSurface) => CompositorSurface,
   ): Promise<OffscreenCanvas>;
+  getOutputCanvas(): OffscreenCanvas;
+  isCpuReadbackOutput(): boolean;
   invalidateCanvasInputs(ownerNodeId?: string): void;
   dispose(): void;
 };
 
 export function createCompositorPresentation(
+  canvas: OffscreenCanvas,
   gpu: CompositorBackend,
   host: CompositorHostDeps,
   metrics: CompositorSessionMetrics,
@@ -79,9 +86,64 @@ export function createCompositorPresentation(
   const packUniforms = new Float32Array(8);
   let externalUploadTex: BackendTexture | null = null;
   const canvasInputCanvases = new Map<string, CachedCanvasInput>();
+  // Headless / software 2D OffscreenCanvas readback presentation (owned in Layer 2 and accounted in `GpuTextureLedger`).
+  let readbackCanvas: OffscreenCanvas | null = null;
+  let readbackCtx: OffscreenCanvasRenderingContext2D | null = null;
+  let readbackImageData: ImageData | null = null;
+  let readbackCanvasLedger: TextureLedgerHandle | null = null;
   // Latches false on the first `createDirectCanvasTarget() === null` (e.g. WebGL 2) so we never
   // allocate a throwaway OffscreenCanvas on every frame probing for direct presentation.
   let directCanvasSupported = !gpu.requiresCpuReadbackPresentation;
+
+  function ensureReadbackCanvas(w: number, h: number): {
+    readonly canvas: OffscreenCanvas;
+    readonly ctx: OffscreenCanvasRenderingContext2D;
+    readonly imageData: ImageData;
+  } {
+    const bytes = Math.max(1, w) * Math.max(1, h) * 4;
+    if (!readbackCanvas) {
+      readbackCanvas = new OffscreenCanvas(w, h);
+      readbackCtx = readbackCanvas.getContext("2d", { willReadFrequently: true });
+      readbackCanvasLedger = gpu.textureLedger.register({
+        bytes,
+        pinned: true,
+        evict: () => {},
+      });
+    }
+    if (readbackCanvas.width !== w || readbackCanvas.height !== h) {
+      readbackCanvas.width = w;
+      readbackCanvas.height = h;
+      readbackImageData = null;
+      readbackCanvasLedger?.resize(bytes);
+    } else {
+      readbackCanvasLedger?.touch();
+    }
+    gpu.textureLedger.pinForFrame(readbackCanvasLedger);
+    if (!readbackImageData) {
+      readbackImageData = readbackCtx!.createImageData(w, h);
+    }
+    return { canvas: readbackCanvas, ctx: readbackCtx!, imageData: readbackImageData };
+  }
+
+  function disposeReadbackCanvas(): void {
+    readbackCanvasLedger?.remove();
+    readbackCanvasLedger = null;
+    if (readbackCanvas) {
+      readbackCanvas.width = 0;
+      readbackCanvas.height = 0;
+      readbackCanvas = null;
+    }
+    readbackCtx = null;
+    readbackImageData = null;
+  }
+
+  function getOutputCanvas(): OffscreenCanvas {
+    return gpu.requiresCpuReadbackPresentation && readbackCanvas ? readbackCanvas : canvas;
+  }
+
+  function isCpuReadbackOutput(): boolean {
+    return Boolean(gpu.requiresCpuReadbackPresentation && readbackCanvas);
+  }
 
   function getPackProgram(format: BackendTextureFormat): BackendFragmentProgram {
     const key = gpu.formatSpecificPrograms ? format : "any";
@@ -160,7 +222,10 @@ export function createCompositorPresentation(
       const presentSurf = gpu.acquireSurface(width, height, region, OFFSCREEN_FORMAT);
       try {
         finishToTarget(surfTarget(presentSurf));
-        await gpu.presentSurfaceViaCpuReadback(presentSurf, width, height, straightAlpha, signal);
+        const { ctx, imageData } = ensureReadbackCanvas(width, height);
+        await gpu.readSurfaceRgba8(presentSurf, imageData.data, signal);
+        if (straightAlpha) unpremultiplyRgbaBytesInPlace(imageData.data);
+        ctx.putImageData(imageData, 0, 0);
       } finally {
         gpu.releaseSurface(presentSurf);
       }
@@ -188,7 +253,9 @@ export function createCompositorPresentation(
     const canvasH = state.canvas.height;
     const { pixelW, pixelH } = computeRootOutputDimensions(canvasW, canvasH, outputDensity);
     if (gpu.requiresCpuReadbackPresentation) {
-      gpu.presentExternalViaCpuReadback(source, pixelW, pixelH);
+      const { ctx } = ensureReadbackCanvas(pixelW, pixelH);
+      ctx.globalCompositeOperation = "copy";
+      ctx.drawImage(source as CanvasImageSource, 0, 0, pixelW, pixelH);
       return true;
     }
     const screenTarget = gpu.acquireScreenTarget(pixelW, pixelH)!;
@@ -381,6 +448,7 @@ export function createCompositorPresentation(
 
   function dispose(): void {
     invalidateCanvasInputs();
+    disposeReadbackCanvas();
     deleteExternalUploadTex(true);
     for (const prog of packPrograms.values()) prog.destroy?.();
     packPrograms.clear();
@@ -390,6 +458,8 @@ export function createCompositorPresentation(
     presentSurface,
     presentExternalSource,
     materializeSurfaceToCanvas,
+    getOutputCanvas,
+    isCpuReadbackOutput,
     invalidateCanvasInputs,
     dispose,
   };

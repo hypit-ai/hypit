@@ -74,7 +74,7 @@ export async function createPictureCompositor(
   );
   const opticalFlow = createOpticalFlowEngine(gpu);
   const passes = createShaderAndGradePasses(gpu, host, metrics);
-  const presentation = createCompositorPresentation(gpu, host, metrics);
+  const presentation = createCompositorPresentation(canvas, gpu, host, metrics);
   const media = createMediaSurfaces(gpu, host, opticalFlow, passes, presentation, metrics);
   const leaves = createLeafRenderer(gpu, host, passes, metrics);
   const shaderFeedback = createShaderFeedbackManager(gpu);
@@ -186,8 +186,8 @@ export async function createPictureCompositor(
       }
     },
     waitSubmittedWorkDone: () => gpu.waitSubmittedWorkDone(),
-    getOutputCanvas: () => gpu.getOutputCanvas(),
-    isCpuReadbackOutput: () => gpu.isCpuReadbackOutput(),
+    getOutputCanvas: () => presentation.getOutputCanvas(),
+    isCpuReadbackOutput: () => presentation.isCpuReadbackOutput(),
     invalidateLeaf,
     invalidateAllLeaves,
     saveCanvasCheckpoint,

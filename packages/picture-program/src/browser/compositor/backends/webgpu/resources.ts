@@ -62,6 +62,7 @@ type UniformChunk = {
   readonly gpuBuf: GpuBuffer;
   readonly cpu: Uint8Array;
   offset: number;
+  idleFrames: number;
 };
 
 type YuvPlaneScratch = {
@@ -108,6 +109,7 @@ export type WebGpuResources = {
   createSurfaceTexture(input: CreateSurfaceTextureInput): BackendTexture;
   onBeforeSurfaceRelease(surface: CompositorSurface): void;
   onBeforeSurfacePoolClear(): void;
+  onDriverEndFrame(): void;
   resolveSampler(spec: PictureSamplerSpec | "linear" | "nearest" | "mip"): GpuSampler;
   allocTrackedBuffer(input: {
     readonly size: number;
@@ -372,15 +374,17 @@ export function createWebGpuResources(deps: {
   }
 
   const UNIFORM_CHUNK_SIZE = 256 * 1024;
+  const CHUNK_SHRINK_IDLE_FRAMES = 4;
   const uniformChunks: UniformChunk[] = [];
   let activeChunkIdx = 0;
+  let frameMaxUniformChunkIdx = 0;
   function allocUniformChunk(): UniformChunk {
     const tracked = allocTrackedBuffer({
       size: UNIFORM_CHUNK_SIZE,
       usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
       pinned: true,
     });
-    return { tracked, gpuBuf: tracked.buf, cpu: new Uint8Array(UNIFORM_CHUNK_SIZE), offset: 0 };
+    return { tracked, gpuBuf: tracked.buf, cpu: new Uint8Array(UNIFORM_CHUNK_SIZE), offset: 0, idleFrames: 0 };
   }
   uniformChunks.push(allocUniformChunk());
 
@@ -394,6 +398,8 @@ export function createWebGpuResources(deps: {
       chunk = uniformChunks[activeChunkIdx]!;
       chunk.offset = 0;
     }
+    if (activeChunkIdx > frameMaxUniformChunkIdx) frameMaxUniformChunkIdx = activeChunkIdx;
+    chunk.idleFrames = 0;
     const off = chunk.offset;
     chunk.cpu.set(bytes, off);
     chunk.offset += aligned;
@@ -411,13 +417,14 @@ export function createWebGpuResources(deps: {
   const VERTEX_CHUNK_SIZE = 256 * 1024;
   const vertexChunks: UniformChunk[] = [];
   let activeVertexChunkIdx = 0;
+  let frameMaxVertexChunkIdx = 0;
   function allocVertexChunk(): UniformChunk {
     const tracked = allocTrackedBuffer({
       size: VERTEX_CHUNK_SIZE,
       usage: GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST,
       pinned: true,
     });
-    return { tracked, gpuBuf: tracked.buf, cpu: new Uint8Array(VERTEX_CHUNK_SIZE), offset: 0 };
+    return { tracked, gpuBuf: tracked.buf, cpu: new Uint8Array(VERTEX_CHUNK_SIZE), offset: 0, idleFrames: 0 };
   }
 
   function writeVertexFloats(f32: Float32Array): { readonly buffer: GpuBuffer; readonly offset: number } {
@@ -439,10 +446,34 @@ export function createWebGpuResources(deps: {
       chunk = vertexChunks[activeVertexChunkIdx]!;
       chunk.offset = 0;
     }
+    if (activeVertexChunkIdx > frameMaxVertexChunkIdx) frameMaxVertexChunkIdx = activeVertexChunkIdx;
+    chunk.idleFrames = 0;
     const off = chunk.offset;
     chunk.cpu.set(bytes, off);
     chunk.offset += aligned;
     return { buffer: chunk.gpuBuf, offset: off };
+  }
+
+  function shrinkIdleChunks(chunks: UniformChunk[], maxUsedIdx: number): void {
+    for (let i = 1; i < chunks.length; i += 1) {
+      const ch = chunks[i]!;
+      if (i <= maxUsedIdx) {
+        ch.idleFrames = 0;
+      } else {
+        ch.idleFrames += 1;
+      }
+    }
+    while (chunks.length > 1 && chunks[chunks.length - 1]!.idleFrames >= CHUNK_SHRINK_IDLE_FRAMES) {
+      const removed = chunks.pop()!;
+      removed.tracked.destroy(true);
+    }
+  }
+
+  function onDriverEndFrame(): void {
+    shrinkIdleChunks(uniformChunks, frameMaxUniformChunkIdx);
+    shrinkIdleChunks(vertexChunks, frameMaxVertexChunkIdx);
+    frameMaxUniformChunkIdx = 0;
+    frameMaxVertexChunkIdx = 0;
   }
 
   function endActivePass(): void {
@@ -907,6 +938,7 @@ export function createWebGpuResources(deps: {
     createSurfaceTexture,
     onBeforeSurfaceRelease,
     onBeforeSurfacePoolClear,
+    onDriverEndFrame,
     resolveSampler,
     allocTrackedBuffer,
     createPersistentTexture,

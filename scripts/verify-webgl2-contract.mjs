@@ -239,7 +239,9 @@ const motionFineMod = await import(pathToFileURL(join(repoRoot, "packages/motion
 const colorFineMod = await import(pathToFileURL(join(repoRoot, "packages/color-fine/dist/hypit.js")).href);
 const {
   assertPictureShaderProgram,
+  collectFrameTemporalFootprint,
   optimizePictureGraph,
+  resolveShaderBypassInputId,
   validatePictureShaderProgram,
   validateWgslFragmentPass,
 } = policyMod;
@@ -527,7 +529,62 @@ assert(
   `Pass 1.35 failed to isolate raw data clone: dataCloneId=${dataCloneId} spaces=${JSON.stringify(isolatedSpaces)}`,
 );
 
-console.log(`  PASS WGSL -> GLSL ES 300 translation & Layer 1 contracts (${translatedCount} shaders across ${verifiedShaderOps.size} real/synthetic ops + 7 negative/isolation checks)`);
+// Check 8: bypassWhen shares zero-strength skipping with temporal-footprint (no neighbor or unused secondary input queries)
+const bypassFootprintComp = {
+  root: "fx",
+  shaders: [
+    "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return textureSampleLevel(u_sig, samp, in.uv, 0.0); }",
+  ],
+  evaluators: [],
+  temporal: "seekable",
+  nodes: {
+    vidMain: { kind: "video", sourceId: "main-vid", reference: { x: 0, y: 0, width: 64, height: 64 } },
+    vidMask: { kind: "video", sourceId: "mask-vid", reference: { x: 0, y: 0, width: 64, height: 64 } },
+    fx: {
+      kind: "shader",
+      inputs: { signal: "vidMain", mask: "vidMask" },
+      temporalInputs: { prev: { input: "signal", offset: { kind: "frame", offset: ["-1", "1"] } } },
+      aovInputs: { motion: { kind: "motion", input: "signal", direction: "centered" } },
+      bypassWhen: [{ uniform: "amount", threshold: 1e-4, input: "signal" }],
+      uniforms: { amount: 0 },
+      passes: [{ id: "p", shader: 0, inputs: { u_sig: "signal" } }],
+      reference: { x: 0, y: 0, width: 64, height: 64 },
+    },
+  },
+};
+const bypassSpans = {
+  vidMain: [{ startFrame: 0, endFrameExclusive: 30 }],
+  vidMask: [{ startFrame: 0, endFrameExclusive: 30 }],
+  fx: [{ startFrame: 0, endFrameExclusive: 30 }],
+};
+const bypassClock = { frameRate: { numerator: 30, denominator: 1 } };
+const fpStaticBypassed = collectFrameTemporalFootprint({
+  compositor: bypassFootprintComp,
+  spans: bypassSpans,
+  frame: 5,
+  frameCount: 30,
+  clock: bypassClock,
+});
+assert(
+  (fpStaticBypassed.videosBySource.get("main-vid")?.length ?? 0) === 1
+    && !fpStaticBypassed.videosBySource.has("mask-vid"),
+  `bypassWhen static zero-strength must skip neighbor & unused secondary video queries (main=${fpStaticBypassed.videosBySource.get("main-vid")?.length}, mask=${fpStaticBypassed.videosBySource.get("mask-vid")?.length})`,
+);
+const fpActiveOverride = collectFrameTemporalFootprint({
+  compositor: bypassFootprintComp,
+  spans: bypassSpans,
+  frame: 5,
+  frameCount: 30,
+  clock: bypassClock,
+  resolveShaderBypass: (_id, n) => resolveShaderBypassInputId(n, { amount: 0.5 }),
+});
+assert(
+  (fpActiveOverride.videosBySource.get("main-vid")?.length ?? 0) === 3
+    && (fpActiveOverride.videosBySource.get("mask-vid")?.length ?? 0) === 1,
+  `bypassWhen non-zero override must restore full temporal & secondary queries (main=${fpActiveOverride.videosBySource.get("main-vid")?.length}, mask=${fpActiveOverride.videosBySource.get("mask-vid")?.length})`,
+);
+
+console.log(`  PASS WGSL -> GLSL ES 300 translation & Layer 1 contracts (${translatedCount} shaders across ${verifiedShaderOps.size} real/synthetic ops + 8 negative/isolation/bypass checks)`);
 
 // ---------------------------------------------------------------------------
 // 4. Multi-Adapter Backend Policy, Runtime-Config, WARP Classifier & Budget Tests
