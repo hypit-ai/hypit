@@ -17,9 +17,9 @@ import type { InvocationObservation } from "@hypit/execution";
 import { ApplicationJobTracker, createApplicationJobTracker, type ApplicationJobHandle, type BeginApplicationJobInput } from "./jobs.js";
 import type { ApplicationPacksService } from "./packs.js";
 import type { ApplicationHardwareProfile, ApplicationMediaRuntime } from "./runtime.js";
-import { isSemanticRoute } from "./bridge/index.js";
 import {
   defaultWorkspaceMode,
+  isSemanticRoute,
   parseSurfaceFocusTarget,
   type AgentModelCatalog,
   type AgentModelOption,

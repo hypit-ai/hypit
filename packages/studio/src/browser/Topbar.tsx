@@ -20,7 +20,7 @@ import { COMMUNITY_LINKS } from "./shared/community.js";
 import { useI18n, type StudioMessageKey } from "./shared/i18n.js";
 import { LanguageMenu } from "./shared/LanguageMenu.js";
 import { Notice } from "./shared/Notice.js";
-import { useSurfaceBridge } from "./surface-bridge.js";
+import { desktopBridge } from "./desktop-bridge.js";
 
 export type TopbarHomeProps = {
   readonly tabs: readonly DiscoverTab[];
@@ -254,7 +254,6 @@ function accountSummary(
 
 export function Topbar(props: TopbarProps) {
   const { t } = useI18n();
-  const bridge = useSurfaceBridge();
   const managedAccount = props.account.mode === "managed";
   const summary = accountSummary(props.account, t);
   const pendingLogin = managedAccount ? undefined : props.account.pendingLogin;
@@ -410,7 +409,7 @@ export function Topbar(props: TopbarProps) {
   };
 
   const isWorkspace = props.surface === "workspace";
-  const { ref, layout } = useTopbarLayout(props.surface, props.home?.tabs, workspace?.projectName, renaming, bridge.embedded);
+  const { ref, layout } = useTopbarLayout(props.surface, props.home?.tabs, workspace?.projectName, renaming, desktopBridge !== undefined);
   const showCommunity = !isWorkspace && layout === "wide";
   const showPreferences = isWorkspace
     ? layout === "wide"
@@ -549,7 +548,7 @@ export function Topbar(props: TopbarProps) {
         </div>
 
         <div className="studio-topbar-right">
-          {showPreferences && (!bridge.embedded || (!isWorkspace && showCommunity)) && <>
+          {showPreferences && (!desktopBridge || (!isWorkspace && showCommunity)) && <>
             <div className="studio-topbar-icons">
               {!isWorkspace && showCommunity && COMMUNITY_LINKS.map(({ label, href, Icon }) => (
                 <a
@@ -565,7 +564,7 @@ export function Topbar(props: TopbarProps) {
                 </a>
               ))}
 
-              {!bridge.embedded && (
+              {!desktopBridge && (
                 <>
                   <LanguageMenu
                     variant="icon"
@@ -711,7 +710,7 @@ export function Topbar(props: TopbarProps) {
                     <Settings size={15} strokeWidth={1.75} aria-hidden="true" />
                     <span>{t("nav.settings")}</span>
                   </a>
-                  {!showPreferences && !bridge.embedded && <>
+                  {!showPreferences && !desktopBridge && <>
                     <div className="dropdown-separator" aria-hidden="true" />
                     <LanguageMenu variant="row" />
                     <ThemeMenu themeSetting={props.themeSetting} onSetTheme={props.onSetTheme} />

@@ -532,7 +532,11 @@ export function openNodeHypitApplicationServer(
     ?? applicationRenderWorkerAdapters.get(application);
   const home = createStudioAppNodeAdapter({
     packOrigins: () => [process.env.HYPIT_PACKS_CATALOG_URL, process.env.HYPIT_SHELF_CATALOG_URL],
-    theme: () => application.settings().theme,
+    // Hypit Desktop owns the theme of its Studio tabs through `prefers-color-scheme`.
+    theme: () => {
+      const { managedHost, deployment } = application.capabilities();
+      return managedHost && deployment === "local" ? undefined : application.settings().theme;
+    },
     ...(options.frameAncestors === undefined ? {} : { frameAncestors: options.frameAncestors }),
   });
   return openNodeApplicationServer({

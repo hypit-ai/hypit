@@ -3,15 +3,88 @@ import { watch, type FSWatcher } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import {
-  parseManagedCredentialFile,
-  type ManagedCredentialFileV1,
-} from "@hypit/application/bridge";
 import { HypitError } from "@hypit/project";
 import {
   hypiHubBaseUrl,
   type HypiHubCredentialSource,
 } from "@hypit/hypihub";
+
+const MANAGED_CREDENTIAL_VERSION = 1 as const;
+
+export interface ManagedCredentialAccount {
+  readonly id: string;
+  readonly email?: string;
+  readonly name?: string;
+}
+
+export interface ManagedCredentialFileV1 {
+  readonly version: typeof MANAGED_CREDENTIAL_VERSION;
+  readonly apiKey: string;
+  readonly baseUrl: string;
+  readonly account?: ManagedCredentialAccount;
+}
+
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === "127.0.0.1" || lower === "localhost" || lower === "[::1]" || lower === "::1";
+}
+
+function normalizeCredentialBaseUrl(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed === "*" || trimmed.includes("*")) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    const allowedScheme = parsed.protocol === "https:"
+      || (parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname));
+    if (!allowedScheme) return undefined;
+    if (parsed.username.length > 0 || parsed.password.length > 0) return undefined;
+    if (parsed.pathname !== "/" && parsed.pathname !== "") return undefined;
+    if (parsed.search.length > 0 || parsed.hash.length > 0) return undefined;
+    return parsed.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseManagedCredentialFile(value: unknown): ManagedCredentialFileV1 | undefined {
+  if (!isPlainRecord(value) || value.version !== MANAGED_CREDENTIAL_VERSION) return undefined;
+  const apiKey = nonEmptyString(value.apiKey);
+  const rawBaseUrl = nonEmptyString(value.baseUrl);
+  if (apiKey === undefined || rawBaseUrl === undefined) return undefined;
+  const baseUrl = normalizeCredentialBaseUrl(rawBaseUrl);
+  if (baseUrl === undefined) return undefined;
+  let account: ManagedCredentialAccount | undefined;
+  if (value.account !== undefined) {
+    if (!isPlainRecord(value.account)) return undefined;
+    const id = nonEmptyString(value.account.id);
+    if (id === undefined) return undefined;
+    const email = value.account.email === undefined ? undefined : nonEmptyString(value.account.email);
+    if (value.account.email !== undefined && email === undefined) return undefined;
+    const name = value.account.name === undefined ? undefined : nonEmptyString(value.account.name);
+    if (value.account.name !== undefined && name === undefined) return undefined;
+    account = {
+      id,
+      ...(email === undefined ? {} : { email }),
+      ...(name === undefined ? {} : { name }),
+    };
+  }
+  return {
+    version: MANAGED_CREDENTIAL_VERSION,
+    apiKey,
+    baseUrl,
+    ...(account === undefined ? {} : { account }),
+  };
+}
 
 export type ManagedHypiHubCredentialSource = HypiHubCredentialSource & {
   readonly filePath: string;

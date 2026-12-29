@@ -21,9 +21,9 @@ import { ProjectWorkspace } from "./ProjectWorkspace.js";
 import { SettingsPage } from "./SettingsPage.js";
 import { I18nProvider, useI18n } from "./shared/i18n.js";
 import { applyStudioTheme, type ResolvedStudioTheme } from "./shared/theme.js";
+import { desktopBridge } from "./desktop-bridge.js";
 import { GpuLeaseProvider, useGpuLeaseCoordinator } from "./gpu-lease-coordinator.js";
 import { startStudioRenderWorkerHost } from "./render-worker-host.js";
-import { SurfaceBridgeProvider, useSurfaceBridge } from "./surface-bridge.js";
 import { useDisableBrowserZoom } from "./useDisableBrowserZoom.js";
 
 type ParsedRoute =
@@ -108,7 +108,6 @@ function AppContent({
   readonly onSetPreviewTransport: (transport: ApplicationPreviewTransport) => void;
 }) {
   const { t } = useI18n();
-  const bridge = useSurfaceBridge();
 
   const workspaceProjectName = route.kind === "workspace"
     ? (app?.projects.find((item) => item.id === route.projectId)?.name ?? route.projectId)
@@ -131,14 +130,6 @@ function AppContent({
   useEffect(() => {
     if (route.kind !== "workspace") document.title = pageTitle;
   }, [route.kind, pageTitle]);
-
-  useEffect(() => {
-    if (!bridge.embedded) return;
-    bridge.reportRoute({
-      route: pathname,
-      title: pageTitle,
-    });
-  }, [bridge, pathname, pageTitle]);
 
   useEffect(() => {
     if (app === undefined || route.kind === "workspace") return;
@@ -221,7 +212,6 @@ function AppContent({
 
 function StudioAppShell() {
   useDisableBrowserZoom();
-  const bridge = useSurfaceBridge();
   const gpuLease = useGpuLeaseCoordinator();
   const [pathname, setPathname] = useState(() => location.pathname);
   const [app, setApp] = useState<ApplicationProjection>();
@@ -320,49 +310,30 @@ function StudioAppShell() {
     setPathname(nextRoute);
   }, []);
 
-  useEffect(() => {
-    return bridge.subscribeNavigate((message) => {
-      const targetUrl = new URL(message.route, window.location.origin);
-      const nextPath = targetUrl.pathname;
-      const fullRoute = `${targetUrl.pathname}${targetUrl.search}${targetUrl.hash}`;
-      if (fullRoute !== `${location.pathname}${location.search}${location.hash}`) {
-        history.pushState(null, "", fullRoute);
-      }
-      setPathname(nextPath);
-    });
-  }, [bridge]);
-
-  const shellLocalePreference = useMemo<ApplicationLocale | undefined>(
-    () => (bridge.shellLocale !== undefined ? (parseLocalePreference(bridge.shellLocale) ?? "en") : undefined),
-    [bridge.shellLocale],
-  );
-  const themeSetting: ApplicationTheme = bridge.shellTheme ?? initialTransientTheme ?? app?.settings.theme ?? "system";
-  const localePreference: ApplicationLocale = shellLocalePreference ?? initialTransientLocale ?? app?.settings.locale ?? "system";
+  const themeSetting: ApplicationTheme = initialTransientTheme ?? (desktopBridge ? "system" : app?.settings.theme ?? "system");
+  const localePreference: ApplicationLocale = initialTransientLocale ?? (desktopBridge ? "system" : app?.settings.locale ?? "system");
   const resolvedTheme = resolveTheme(themeSetting, prefersDark);
-  const themeReady = app !== undefined || bridge.shellTheme !== undefined || initialTransientTheme !== undefined;
+  const themeReady = app !== undefined || desktopBridge !== undefined || initialTransientTheme !== undefined;
   const themeHydratedRef = useRef(false);
 
   useLayoutEffect(() => {
     if (!themeReady) return;
     const animate = themeHydratedRef.current;
     themeHydratedRef.current = true;
-    applyStudioTheme(resolvedTheme, {
-      animate,
-      ...(bridge.shellThemeDurationMs === undefined ? {} : { durationMs: bridge.shellThemeDurationMs }),
-    });
-  }, [themeReady, resolvedTheme, bridge.shellThemeDurationMs]);
+    applyStudioTheme(resolvedTheme, { animate });
+  }, [themeReady, resolvedTheme]);
 
   const setTheme = useCallback((nextTheme: ApplicationTheme) => {
-    if (bridge.embedded) return;
+    if (desktopBridge) return;
     setApp((prev) => prev ? { ...prev, settings: { ...prev.settings, theme: nextTheme } } : prev);
     void updateSettings({ theme: nextTheme }).catch(() => reload());
-  }, [bridge.embedded, reload]);
+  }, [reload]);
 
   const setLocale = useCallback((nextLocale: ApplicationLocale) => {
-    if (bridge.embedded) return;
+    if (desktopBridge) return;
     setApp((prev) => prev ? { ...prev, settings: { ...prev.settings, locale: nextLocale } } : prev);
     void updateSettings({ locale: nextLocale }).catch(() => reload());
-  }, [bridge.embedded, reload]);
+  }, [reload]);
 
   const setPrerender = useCallback((enabled: boolean) => {
     setApp((prev) => prev ? { ...prev, settings: { ...prev.settings, prerender: enabled } } : prev);
@@ -403,10 +374,8 @@ function StudioAppShell() {
 
 export function App() {
   return (
-    <SurfaceBridgeProvider>
-      <GpuLeaseProvider>
-        <StudioAppShell />
-      </GpuLeaseProvider>
-    </SurfaceBridgeProvider>
+    <GpuLeaseProvider>
+      <StudioAppShell />
+    </GpuLeaseProvider>
   );
 }

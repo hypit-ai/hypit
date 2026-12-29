@@ -24,7 +24,7 @@ export {
   MIN_EXECUTION_CONCURRENCY,
   isValidExecutionConcurrency,
 } from "./settings.js";
-export { applicationProtocolVersion, defaultWorkspaceMode, parseSurfaceFocusTarget } from "./types.js";
+export { applicationProtocolVersion, defaultWorkspaceMode, isSemanticRoute, parseSurfaceFocusTarget } from "./types.js";
 export {
   assertPackComponentSlug,
   assertPackId,
@@ -153,6 +153,8 @@ export type {
   OpenNavigationInput,
   OpenNavigationResult,
   PersistedApplicationProject,
+  HostHealthActiveWork,
+  HostHealthResponse,
   RegisteredApplicationProject,
   SurfaceContextObservation,
   SurfaceDescriptor,

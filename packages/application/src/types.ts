@@ -5,14 +5,39 @@ import type {
   ProjectExecutionClientLease,
   ProjectHost,
 } from "@hypit/project";
-import type {
-  HostAccountMode,
-  HostHealthCapabilities,
-} from "./bridge/index.js";
 
 export const applicationProtocolVersion = 1;
 export const defaultWorkspaceMode = "comments";
 export type ApplicationWorkspaceMode = string;
+export type HostDeploymentMode = "local" | "remote";
+export type HostAccountMode = "oauth" | "managed";
+
+export interface HostHealthCapabilities {
+  readonly deployment: HostDeploymentMode;
+  readonly localFilesystem: boolean;
+  readonly managedHost: boolean;
+}
+
+export interface HostHealthActiveWork {
+  readonly inFlightRequests: number;
+  readonly jobs: number;
+  readonly activeCovers: number;
+  readonly activeSurfaces: number;
+  readonly activeRenderClients: number;
+}
+
+export interface HostHealthResponse {
+  readonly service: "hypit.application";
+  readonly instance: string;
+  readonly release: string;
+  readonly protocolVersion: number;
+  readonly capabilities: HostHealthCapabilities;
+  readonly activeWork: HostHealthActiveWork;
+}
+
+export function isSemanticRoute(value: unknown): value is string {
+  return typeof value === "string" && value.startsWith("/") && !value.startsWith("//");
+}
 
 export {
   assertPackComponentSlug,

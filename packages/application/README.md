@@ -32,4 +32,4 @@ choices (`<vendor>/<model>` sets a preference and `null` clears it). Official ca
 preferences have independent lifetimes. Reading or clearing saved IDs works offline. The embedded
 [Execution](../execution/README.md) runtime runs exclusively on the Host's Hypit account via [`@hypit/hypihub`](../hypihub/README.md).
 
-- **Exports**: `.` (`openApplicationHost`, host contracts), `./bridge` (zero-dependency Host Bridge v1 protocol, guards, env constants & JSON Schema), `./projection` (browser-safe application projection & protocol types), `./node` (Node project provider, modular UDS/HTTP/WS server, shared CDN Channel Syncer, Packs & runtime integration).
+- **Exports**: `.` (`openApplicationHost`, host contracts), `./projection` (browser-safe application projection & protocol types), `./node` (Node project provider, modular UDS/HTTP/WS server, shared CDN Channel Syncer, Packs & runtime integration).

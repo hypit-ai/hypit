@@ -5,12 +5,13 @@ import { connect as netConnect, type AddressInfo } from "node:net";
 import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { httpStatus, hypitError, type ProjectHost } from "@hypit/project";
-import type { HostHealthActiveWork, HostHealthResponse } from "../../bridge/index.js";
 import {
   applicationProtocolVersion,
   type ApplicationHost,
   type ApplicationProductSession,
   type ApplicationProductSessionHandle,
+  type HostHealthActiveWork,
+  type HostHealthResponse,
 } from "../../index.js";
 import type { ProjectComponentInspector } from "../project-inspect.js";
 import { upgradeApplicationWebSocket, upgradeJsonWebSocket, type JsonWebSocketConnection } from "../ws.js";

@@ -44,7 +44,7 @@ import {
   type BrowserGraphicsCapabilities,
 } from "./shared/render-diagnostics.js";
 import { StudioDialog } from "./shared/StudioDialog.js";
-import { useSurfaceBridge } from "./surface-bridge.js";
+import { desktopBridge } from "./desktop-bridge.js";
 import { Topbar } from "./Topbar.js";
 
 export type SettingsPageProps = {
@@ -94,7 +94,6 @@ const PROTOCOL_LABEL_KEYS: Readonly<Record<CapabilityProtocolId, StudioMessageKe
 
 export function SettingsPage(props: SettingsPageProps) {
   const { locale, t } = useI18n();
-  const bridge = useSurfaceBridge();
   const { settings, capabilities, account } = props.app;
   const managedAccount = account.mode === "managed";
   const signedIn = account.status === "signed-in" || account.status === "needs-refresh";
@@ -613,7 +612,7 @@ export function SettingsPage(props: SettingsPageProps) {
                   <h1>{t("settings.nav.general")}</h1>
                 </header>
 
-                {!bridge.embedded && (
+                {!desktopBridge && (
                   <section className="settings-card">
                     <div className="settings-card-block">
                       <div className="settings-row-copy">
