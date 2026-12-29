@@ -14,6 +14,7 @@ import type {
   Poly3dProgramSpec,
   RunFragmentPassInput,
 } from "../../backend-contract.js";
+import type { ClearColor } from "../../pending-clears.js";
 import { packBlitQuadUniforms } from "../../quad-geometry.js";
 import type { RenderTarget } from "../../types.js";
 import { unwrapView, type WebGl2BackendTexture, type WebGl2Resources } from "./resources.js";
@@ -395,7 +396,7 @@ export function createWebGl2Pipelines(deps: {
     targetHandle: WebGl2BackendTexture,
     targetW: number,
     targetH: number,
-    clearColor: readonly [number, number, number, number] | false,
+    clearColor: ClearColor | null,
     uniforms0: Float32Array | Uint8Array | null,
     uniforms1: Float32Array | Uint8Array | null,
     texturesByBinding: ReadonlyMap<number, WebGl2BackendTexture>,
@@ -465,21 +466,13 @@ export function createWebGl2Pipelines(deps: {
         throw createFatalGpuRenderError(EXTERNAL_VIDEO_UNSUPPORTED);
       }
       const th = unwrapView(tb.view).tex;
-      resources.flushPendingClearHandle(th);
+      resources.pendingClears.flush(th);
       drawTexMap.set(tb.binding, th);
     }
     const u0 = prog.spec.hasUniform0 ? (input.uniforms0 ?? new Float32Array(4)) : null;
     const u1 = prog.spec.hasUniform1 ? (input.uniforms1 ?? new Uint8Array(16)) : null;
     const dstHandle = unwrapView(input.target.view).tex;
-    let clearColor: readonly [number, number, number, number] | false = false;
-    if (input.clear) {
-      resources.deletePendingClear(dstHandle);
-      clearColor = input.clear;
-    } else if (input.consumePendingClear) {
-      clearColor = resources.consumePendingClear(dstHandle) ?? false;
-    } else {
-      resources.flushPendingClearHandle(dstHandle);
-    }
+    const clearColor = resources.pendingClears.resolveForDraw(dstHandle, input);
     const samplerForUnit = prog.samplersByBinding.size > 0
       ? (tb: CompiledTextureBinding): WebGLSampler | null => {
           if (tb.samplerBinding === null) return null;
@@ -527,22 +520,14 @@ export function createWebGl2Pipelines(deps: {
     const prog = input.program as WebGl2Poly3dProgram;
     if (input.items.length === 0) return;
     for (const item of input.items) {
-      resources.flushPendingClearHandle(unwrapView(item.texture).tex);
+      resources.pendingClears.flush(unwrapView(item.texture).tex);
     }
     const vertBytes = new Uint8Array(input.vertices.buffer, input.vertices.byteOffset, input.vertices.byteLength);
     const vbo = resources.uploadPoly3dVertices(vertBytes);
     const vao = ensurePoly3dVao(prog, vbo);
 
     const dstHandle = unwrapView(input.target.view).tex;
-    let firstClear: readonly [number, number, number, number] | false = false;
-    if (input.clear) {
-      resources.deletePendingClear(dstHandle);
-      firstClear = input.clear;
-    } else if (input.consumePendingClear) {
-      firstClear = resources.consumePendingClear(dstHandle) ?? false;
-    } else {
-      resources.flushPendingClearHandle(dstHandle);
-    }
+    const firstClear = resources.pendingClears.resolveForDraw(dstHandle, input);
     const mipSamp = resources.getGlSampler("mip");
     const samplerForUnit = (tb: CompiledTextureBinding): WebGLSampler | null =>
       tb.samplerBinding !== null ? mipSamp : null;
@@ -555,7 +540,7 @@ export function createWebGl2Pipelines(deps: {
         dstHandle,
         input.width,
         input.height,
-        i === 0 ? firstClear : false,
+        i === 0 ? firstClear : null,
         item.uniforms,
         null,
         drawTexMap,
@@ -602,9 +587,9 @@ export function createWebGl2Pipelines(deps: {
     });
 
     const srcHandle = unwrapView(srcView!).tex;
-    resources.flushPendingClearHandle(srcHandle);
+    resources.pendingClears.flush(srcHandle);
     const dstHandle = unwrapView(target.view).tex;
-    const clearColor = resources.consumePendingClear(dstHandle) ?? false;
+    const clearColor = resources.pendingClears.consume(dstHandle);
     const compiled = getBlitPipeline(blendMode);
     drawTexMap.clear();
     drawTexMap.set(2, srcHandle);

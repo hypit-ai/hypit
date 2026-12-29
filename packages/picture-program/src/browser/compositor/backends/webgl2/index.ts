@@ -3,16 +3,12 @@ import {
   detectDeviceMemoryGiB,
   detectWorkerPlatform,
 } from "../../../../backend-policy.js";
-import { createFatalGpuRenderError } from "../../../../wgsl-params.js";
 import type {
   BackendRuntimeDeps,
   CompositorBackendDriver,
 } from "../../backend-contract.js";
-import {
-  OFFSCREEN_FORMAT,
-  createDeviceLostError,
-  type GpuInfo,
-} from "../../types.js";
+import { createDriverState } from "../../driver-state.js";
+import { OFFSCREEN_FORMAT, type GpuInfo } from "../../types.js";
 import { createWebGl2Pipelines } from "./pipelines.js";
 import { createWebGl2ReadbackController } from "./readback.js";
 import { createWebGl2Resources } from "./resources.js";
@@ -96,32 +92,19 @@ export async function createWebGl2Backend(
   gl.colorMask(true, true, true, true);
   gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
 
-  let disposed = false;
-  let contextLost = false;
-  let pendingGpuError: string | null = null;
+  const state = createDriverState({
+    errorLabel: "WebGL 2 error",
+    defaultStage: "webgl2",
+    onLost: onDeviceLost,
+    isLost: () => gl.isContextLost(),
+  });
+  const { isAlive, assertAlive, reportGpuError, consumeGpuError } = state;
   const onContextLost = (event: Event): void => {
     try { event.preventDefault(); } catch {}
-    contextLost = true;
-    if (!disposed && typeof onDeviceLost === "function") {
-      onDeviceLost("webglcontextlost");
-    }
+    state.markLost("webglcontextlost");
   };
   canvas.addEventListener("webglcontextlost", onContextLost);
 
-  const isAlive = (): boolean => !disposed && !contextLost && !gl.isContextLost();
-  const assertAlive = (stage?: string): void => {
-    if (!isAlive()) throw createDeviceLostError(stage);
-  };
-  const reportGpuError = (message: string): void => {
-    if (pendingGpuError === null) pendingGpuError = message;
-  };
-  const consumeGpuError = (stage = "webgl2"): void => {
-    if (pendingGpuError !== null) {
-      const message = pendingGpuError;
-      pendingGpuError = null;
-      throw createFatalGpuRenderError(`WebGL 2 error (${stage}): ${message}`);
-    }
-  };
   function drainGlErrors(): number[] {
     const errors: number[] = [];
     for (let i = 0; i < 16; i += 1) {
@@ -206,8 +189,7 @@ export async function createWebGl2Backend(
   }
 
   function dispose(): void {
-    if (disposed) return;
-    disposed = true;
+    if (!state.markDisposed()) return;
     canvas.removeEventListener("webglcontextlost", onContextLost);
     rb.dispose();
     pipe.dispose();

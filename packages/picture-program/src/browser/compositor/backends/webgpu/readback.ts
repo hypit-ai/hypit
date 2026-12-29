@@ -178,7 +178,7 @@ export function createWebGpuReadbackController(deps: {
       ],
     });
     resources.flushPendingClear(srcView);
-    resources.flushAllPendingClears();
+    resources.pendingClears.flushAll();
     const enc = resources.ensureEncoder();
     const cpass = enc.beginComputePass({ label: "cs_pack_buffer" });
     cpass.setPipeline(packBufferPipe);
@@ -260,7 +260,7 @@ export function createWebGpuReadbackController(deps: {
     const buf = readbackBuffer;
     const bufLedger = readbackBufferLedger;
     textureLedger.pinForFrame(bufLedger);
-    resources.flushAllPendingClears();
+    resources.pendingClears.flushAll();
     const enc = resources.ensureEncoder();
     enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow, rowsPerImage: h }, [w, h, 1]);
     resources.flush();

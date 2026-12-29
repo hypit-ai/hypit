@@ -20,11 +20,8 @@ import type {
   CompositorBackendDriver,
   DirectCanvasTarget,
 } from "../../backend-contract.js";
-import {
-  createDeviceLostError,
-  type GpuInfo,
-  type RenderTarget,
-} from "../../types.js";
+import { createDriverState } from "../../driver-state.js";
+import type { GpuInfo, RenderTarget } from "../../types.js";
 import { createWebGpuPipelines } from "./pipelines.js";
 import { createWebGpuReadbackController } from "./readback.js";
 import { createWebGpuResources, wrapView } from "./resources.js";
@@ -92,40 +89,26 @@ export async function createWebGpuBackend(
   let ctx: GpuCanvasContext | null = null;
   let cleanupOnFail: (() => void) | null = null;
   try {
-    let disposed = false;
-    let deviceLost = false;
-    let pendingGpuError: string | null = null;
+    const state = createDriverState({
+      errorLabel: "WebGPU uncaptured error",
+      defaultStage: "webgpu",
+      onLost: onDeviceLost,
+    });
+    const { isAlive, assertAlive, reportGpuError, consumeGpuError } = state;
     if (typeof device.addEventListener === "function") {
       device.addEventListener("uncapturederror", event => {
         try {
           const err = event?.error as { readonly message?: string } | undefined;
           const message = err?.message || String(err || event);
-          if (pendingGpuError === null) pendingGpuError = message;
+          reportGpuError(message);
           console.error("[hypit:webgpu] uncaptured error:", message);
         } catch {}
       });
     }
     void device.lost.then(info => {
-      deviceLost = true;
-      if (!disposed && typeof onDeviceLost === "function") {
-        onDeviceLost(info?.message || info?.reason || "device-lost");
-      }
+      state.markLost(info?.message || info?.reason || "device-lost");
     });
 
-    const isAlive = (): boolean => !disposed && !deviceLost;
-    const assertAlive = (stage?: string): void => {
-      if (!isAlive()) throw createDeviceLostError(stage);
-    };
-    const reportGpuError = (message: string): void => {
-      if (pendingGpuError === null) pendingGpuError = message;
-    };
-    const consumeGpuError = (stage = "webgpu"): void => {
-      if (pendingGpuError !== null) {
-        const message = pendingGpuError;
-        pendingGpuError = null;
-        throw createFatalGpuRenderError(`WebGPU uncaptured error (${stage}): ${message}`);
-      }
-    };
     async function runValidatedGpuWork<T>(label: string, fn: () => T): Promise<T> {
       assertAlive(label);
       const hasScopes = typeof device.pushErrorScope === "function" && typeof device.popErrorScope === "function";
@@ -164,8 +147,7 @@ export async function createWebGpuBackend(
       isAlive,
     });
     cleanupOnFail = () => {
-      if (disposed) return;
-      disposed = true;
+      if (!state.markDisposed()) return;
       pipelines.dispose();
       resources.dispose();
       try { ctx?.unconfigure(); } catch {}
@@ -250,8 +232,7 @@ export async function createWebGpuBackend(
     }
 
     function dispose(): void {
-      if (disposed) return;
-      disposed = true;
+      if (!state.markDisposed()) return;
       readback.dispose();
       pipelines.dispose();
       resources.dispose();

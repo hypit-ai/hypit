@@ -16,6 +16,7 @@ import type {
   RenderTarget,
   VideoSourceLike,
 } from "./types.js";
+import type { YuvPlaneViews } from "./yuv-scratch.js";
 
 /**
  * Single authoritative thin hardware-primitive contract (`CompositorBackend`) shared by
@@ -283,11 +284,7 @@ export type CompositorBackend = {
   uploadFloatData(tex: BackendTexture, data: Float32Array): void;
   uploadRgba16Data(tex: BackendTexture, data: Uint16Array): void;
   uploadLut3dData(tex: BackendTexture, size: number, rgba16fData: Uint16Array): void;
-  uploadPlanarYuv(yuv: PlanarYuvFrame): {
-    readonly yView: BackendTextureView;
-    readonly uView: BackendTextureView;
-    readonly vView: BackendTextureView;
-  };
+  uploadPlanarYuv(yuv: PlanarYuvFrame): YuvPlaneViews;
   generateMipmaps(target: CompositorSurface | BackendTexture): void;
   copySurface(src: CompositorSurface | BackendTexture, dst: CompositorSurface | BackendTexture): void;
   clearTarget(target: RenderTarget, rgba: readonly [number, number, number, number]): void;

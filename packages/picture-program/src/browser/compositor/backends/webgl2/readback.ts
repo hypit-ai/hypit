@@ -183,7 +183,7 @@ export function createWebGl2ReadbackController(deps: {
     slot.packWidth = packWidth;
     slot.height = height;
     slot.bitDepth = bitDepth;
-    resources.flushAllPendingClears();
+    resources.pendingClears.flushAll();
     const fb = resources.getFramebuffer(packDst);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.pbo.buffer);
@@ -278,7 +278,7 @@ export function createWebGl2ReadbackController(deps: {
     inputPboPending = true;
     let sync: WebGLSync | null = null;
     try {
-      resources.flushAllPendingClears();
+      resources.pendingClears.flushAll();
       const fb = resources.getFramebuffer(unwrapTex(surface.tex!));
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, activePbo.buffer);
