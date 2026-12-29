@@ -9,6 +9,7 @@ import { stripWgslComments } from "./wgsl-params.js";
  * - Video UV rotation & Apple BT.709 transfer undo (`WGSL_VIDEO_UV_HELPERS`)
  * - Radial vignette & filmic luminance-responsive grain (`WGSL_VIGNETTE_GRAIN_HELPERS`)
  * - Deterministic stateless IGN & pixel hash helpers (`WGSL_NOISE_HELPERS`)
+ * - 9-tap median (`WGSL_MEDIAN_HELPERS`) & depth-map / depth-AOV nearness decode (`WGSL_DEPTH_HELPERS`)
  * - Display finishing (`Filmic` / `AgX` / sRGB OETF / TPDF dither, `WGSL_OUTPUT_FINISH_HELPERS`)
  */
 
@@ -239,11 +240,18 @@ fn applyFilmGrain(rgb: vec3<f32>, amount: f32, sigPos: vec2<f32>, grainScale: f3
 }
 `;
 
+/** Interleaved gradient noise shared by display dither and `WGSL_NOISE_HELPERS`. */
+const WGSL_IGN_HELPER = `
+fn hypitIgn(p: vec2<f32>) -> f32 {
+  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+`;
+
 /**
  * Single authoritative WGSL Output Finishing library (`Display Transform -> OETF -> Spatial TPDF Dither`).
  * Shared across all display, WebCodecs canvas, still, and Sink B output pack paths.
  */
-export const WGSL_OUTPUT_FINISH_HELPERS = `${WGSL_SRGB_COLOR_HELPERS}
+export const WGSL_OUTPUT_FINISH_HELPERS = `${WGSL_SRGB_COLOR_HELPERS}${WGSL_IGN_HELPER}
 fn finishFilmic(c: vec3<f32>) -> vec3<f32> {
   // Stephen Hill fitted ACES RRT+ODT anchored at 18% middle gray (0.18 -> ~0.178 linear).
   let acesIn = mat3x3<f32>(
@@ -292,14 +300,10 @@ fn finishAgx(c: vec3<f32>) -> vec3<f32> {
   return pow(outSrgb22, vec3<f32>(2.2));
 }
 
-fn finishIgn(p: vec2<f32>) -> f32 {
-  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
-}
-
 fn finishDither(encoded: vec3<f32>, pos: vec2<f32>, ditherStep: f32) -> vec3<f32> {
   if (ditherStep <= 0.0) { return encoded; }
   // Zero-mean spatial triangular PDF (TPDF) in [-ditherStep, +ditherStep]; deterministic & static-reuse safe.
-  let tpdf = (finishIgn(pos) - finishIgn(pos + vec2<f32>(17.0, 31.0))) * ditherStep;
+  let tpdf = (hypitIgn(pos) - hypitIgn(pos + vec2<f32>(17.0, 31.0))) * ditherStep;
   let mask = step(vec3<f32>(1e-6), encoded) * step(encoded, vec3<f32>(1.0 - 1e-6));
   return clamp(encoded + vec3<f32>(tpdf) * mask, vec3<f32>(0.0), vec3<f32>(1.0));
 }
@@ -366,11 +370,7 @@ fn finishPackedRgba(
 }
 `;
 
-export const WGSL_NOISE_HELPERS = `
-fn hypitIgn(p: vec2<f32>) -> f32 {
-  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
-}
-
+export const WGSL_NOISE_HELPERS = `${WGSL_IGN_HELPER}
 fn hypitHash12(p: vec2<f32>) -> f32 {
   var p3 = fract(vec3<f32>(p.xyx) * 0.1031);
   p3 += vec3<f32>(dot(p3, p3.yzx + vec3<f32>(33.33)));
@@ -384,11 +384,97 @@ fn hypitHash22(p: vec2<f32>) -> vec2<f32> {
 }
 `;
 
+/** Median of 9 samples via partial selection sort (optical-flow outlier rejection, depth-map cleanup). */
+export const WGSL_MEDIAN_HELPERS = `
+fn hypitMedian9(arr: array<f32, 9>) -> f32 {
+  var v = arr;
+  for (var i: i32 = 0; i < 5; i = i + 1) {
+    var minIdx = i;
+    for (var j: i32 = i + 1; j < 9; j = j + 1) {
+      if (v[j] < v[minIdx]) { minIdx = j; }
+    }
+    let tmp = v[i];
+    v[i] = v[minIdx];
+    v[minIdx] = tmp;
+  }
+  return v[4];
+}
+`;
+
+/**
+ * Depth-map nearness decode (`1.0` nearest foreground, `0.0` farthest background).
+ * - `hypitDecodeDepthMap`: `encoding` 0 = auto per pixel, 1 = 17-point matplotlib inferno polyline in
+ *   normalized sRGB (verified against `lucataco/depth-anything-video`), 2 = grayscale inverse depth.
+ * - `hypitDepthAovNearness`: 3D `<space>` depth AOV sample to `(nearness, valid)`.
+ *
+ * Requires `WGSL_SRGB_COLOR_HELPERS`.
+ */
+export const WGSL_DEPTH_HELPERS = `
+fn hypitDecodeDepthMap(sample: vec4<f32>, encoding: f32, invert: f32) -> f32 {
+  let rgb = clamp(select(vec3<f32>(0.0), sample.rgb / max(sample.a, 1e-4), sample.a > 1e-4), vec3<f32>(0.0), vec3<f32>(1.0));
+  let luma = hypitRec709Luma(rgb);
+  var raw = luma;
+  if (encoding < 1.5) {
+    var lut = array<vec3<f32>, 17>(
+      vec3<f32>(0.001462, 0.000466, 0.013866),
+      vec3<f32>(0.050383, 0.029803, 0.162165),
+      vec3<f32>(0.145759, 0.044576, 0.330378),
+      vec3<f32>(0.258234, 0.038571, 0.406485),
+      vec3<f32>(0.362553, 0.070677, 0.431954),
+      vec3<f32>(0.467199, 0.111200, 0.427254),
+      vec3<f32>(0.573107, 0.145912, 0.402904),
+      vec3<f32>(0.678489, 0.184611, 0.360000),
+      vec3<f32>(0.777967, 0.236712, 0.300592),
+      vec3<f32>(0.865006, 0.316822, 0.226055),
+      vec3<f32>(0.931797, 0.415006, 0.142290),
+      vec3<f32>(0.972153, 0.528416, 0.053863),
+      vec3<f32>(0.987622, 0.645320, 0.039886),
+      vec3<f32>(0.980032, 0.766402, 0.159254),
+      vec3<f32>(0.952995, 0.881010, 0.349120),
+      vec3<f32>(0.956052, 0.967262, 0.548400),
+      vec3<f32>(0.988362, 0.998364, 0.644924)
+    );
+    var bestD2 = 1e9;
+    var bestT = 0.0;
+    for (var i: i32 = 0; i < 16; i = i + 1) {
+      let a = lut[i];
+      let b1 = lut[i + 1];
+      let ab = b1 - a;
+      let ap = rgb - a;
+      let denom = max(dot(ab, ab), 1e-6);
+      let f = clamp(dot(ap, ab) / denom, 0.0, 1.0);
+      let diff = ap - ab * f;
+      let d2 = dot(diff, diff);
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestT = (f32(i) + f) * 0.0625;
+      }
+    }
+    if (encoding > 0.5) {
+      raw = bestT;
+    } else {
+      let chroma = max(rgb.r, max(rgb.g, rgb.b)) - min(rgb.r, min(rgb.g, rgb.b));
+      let useInf = smoothstep(0.025, 0.08, chroma);
+      raw = mix(luma, bestT, useInf);
+    }
+  }
+  return select(raw, 1.0 - raw, invert > 0.5);
+}
+
+fn hypitDepthAovNearness(aov: vec4<f32>, invert: f32) -> vec2<f32> {
+  if (aov.z < 0.5) { return vec2<f32>(0.0, 0.0); }
+  let nearness = clamp(1.0 - aov.y, 0.0, 1.0);
+  return vec2<f32>(select(nearness, 1.0 - nearness, invert > 0.5), 1.0);
+}
+`;
+
 const SRGB_USAGE_RE = /\b(?:hypitSrgbToLinear|hypitLinearToSrgb|hypitLinearToSrgbUnclamped|hypitSrgbToLinearSigned|hypitLinearToSrgbSigned|hypitRec709Luma)\b/u;
 const OKLAB_USAGE_RE = /\b(?:hypitLinearSrgbToOklab|hypitOklabToLinearSrgb)\b/u;
 const VIDEO_UV_USAGE_RE = /\b(?:rotateNormUv|undoBt709AppleRgb)\b/u;
 const VIGNETTE_GRAIN_USAGE_RE = /\b(?:applyVignette|hashFilmGrain|applyFilmGrain)\b/u;
 const NOISE_USAGE_RE = /\b(?:hypitIgn|hypitHash12|hypitHash22)\b/u;
+const MEDIAN_USAGE_RE = /\bhypitMedian9\b/u;
+const DEPTH_USAGE_RE = /\b(?:hypitDecodeDepthMap|hypitDepthAovNearness)\b/u;
 
 /**
  * On-demand WGSL common prelude injector for official and user-authored custom shaders.
@@ -399,14 +485,18 @@ export function wgslCommonPreludeForSource(source: string): string {
   const stripped = stripWgslComments(source);
   const needsVideoUv = VIDEO_UV_USAGE_RE.test(stripped);
   const needsVignetteGrain = VIGNETTE_GRAIN_USAGE_RE.test(stripped);
-  const needsSrgb = needsVideoUv || needsVignetteGrain || SRGB_USAGE_RE.test(stripped);
+  const needsDepth = DEPTH_USAGE_RE.test(stripped);
+  const needsSrgb = needsVideoUv || needsVignetteGrain || needsDepth || SRGB_USAGE_RE.test(stripped);
   const needsOklab = OKLAB_USAGE_RE.test(stripped);
   const needsNoise = NOISE_USAGE_RE.test(stripped);
+  const needsMedian = MEDIAN_USAGE_RE.test(stripped);
   let prelude = "";
   if (needsSrgb) prelude += WGSL_SRGB_COLOR_HELPERS;
   if (needsOklab) prelude += WGSL_OKLAB_HELPERS;
   if (needsVideoUv) prelude += WGSL_VIDEO_UV_HELPERS;
   if (needsVignetteGrain) prelude += WGSL_VIGNETTE_GRAIN_HELPERS;
   if (needsNoise) prelude += WGSL_NOISE_HELPERS;
+  if (needsMedian) prelude += WGSL_MEDIAN_HELPERS;
+  if (needsDepth) prelude += WGSL_DEPTH_HELPERS;
   return prelude;
 }

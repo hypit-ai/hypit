@@ -14,75 +14,17 @@ function hexToLinearRgb(hex: string): readonly [number, number, number] {
   ];
 }
 
-// Empirically verified decoder for `<signal>` depth maps (`lucataco/depth-anything-video` matplotlib inferno
-// colormap, grayscale inverse-depth maps, or auto-detected per pixel) and 3D `<space>` depth AOVs.
-// Returns `vec2(nearness, valid)` where `nearness = 1.0` is nearest foreground and `0.0` is farthest background.
+// Samples `(nearness, valid)` from the `<signal>` depth map when present, otherwise from the 3D `<space>` depth AOV.
 const depthSignalDecodeWgsl = `
-fn decodeDepthMapSample(sample: vec4<f32>, encoding: f32, invert: f32) -> f32 {
-  let rgb = clamp(select(vec3<f32>(0.0), sample.rgb / max(sample.a, 1e-4), sample.a > 1e-4), vec3<f32>(0.0), vec3<f32>(1.0));
-  let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-  var raw = luma;
-  if (encoding < 1.5) {
-    var lut = array<vec3<f32>, 17>(
-      vec3<f32>(0.001462, 0.000466, 0.013866),
-      vec3<f32>(0.050383, 0.029803, 0.162165),
-      vec3<f32>(0.145759, 0.044576, 0.330378),
-      vec3<f32>(0.258234, 0.038571, 0.406485),
-      vec3<f32>(0.362553, 0.070677, 0.431954),
-      vec3<f32>(0.467199, 0.111200, 0.427254),
-      vec3<f32>(0.573107, 0.145912, 0.402904),
-      vec3<f32>(0.678489, 0.184611, 0.360000),
-      vec3<f32>(0.777967, 0.236712, 0.300592),
-      vec3<f32>(0.865006, 0.316822, 0.226055),
-      vec3<f32>(0.931797, 0.415006, 0.142290),
-      vec3<f32>(0.972153, 0.528416, 0.053863),
-      vec3<f32>(0.987622, 0.645320, 0.039886),
-      vec3<f32>(0.980032, 0.766402, 0.159254),
-      vec3<f32>(0.952995, 0.881010, 0.349120),
-      vec3<f32>(0.956052, 0.967262, 0.548400),
-      vec3<f32>(0.988362, 0.998364, 0.644924)
-    );
-    var bestD2 = 1e9;
-    var bestT = 0.0;
-    for (var i: i32 = 0; i < 16; i = i + 1) {
-      let a = lut[i];
-      let b1 = lut[i + 1];
-      let ab = b1 - a;
-      let ap = rgb - a;
-      let denom = max(dot(ab, ab), 1e-6);
-      let f = clamp(dot(ap, ab) / denom, 0.0, 1.0);
-      let diff = ap - ab * f;
-      let d2 = dot(diff, diff);
-      if (d2 < bestD2) {
-        bestD2 = d2;
-        bestT = (f32(i) + f) * 0.0625;
-      }
-    }
-    if (encoding > 0.5) {
-      raw = bestT;
-    } else {
-      let chroma = max(rgb.r, max(rgb.g, rgb.b)) - min(rgb.r, min(rgb.g, rgb.b));
-      let useInf = smoothstep(0.025, 0.08, chroma);
-      raw = mix(luma, bestT, useInf);
-    }
-  }
-  return select(raw, 1.0 - raw, invert > 0.5);
-}
-
 fn sampleDepthNearness(uv: vec2<f32>, hasDepthMap: f32, encoding: f32, invert: f32) -> vec2<f32> {
   if (hasDepthMap > 0.5) {
     let dm = sample_u_depthMap(uv, 0.0);
     if (dm.a > 0.001) {
-      return vec2<f32>(decodeDepthMapSample(dm, encoding, invert), 1.0);
+      return vec2<f32>(hypitDecodeDepthMap(dm, encoding, invert), 1.0);
     }
     return vec2<f32>(0.0, 0.0);
   }
-  let d3 = sample_u_depth3d(uv, 0.0);
-  if (d3.z >= 0.5) {
-    let nearness = clamp(1.0 - d3.y, 0.0, 1.0);
-    return vec2<f32>(select(nearness, 1.0 - nearness, invert > 0.5), 1.0);
-  }
-  return vec2<f32>(0.0, 0.0);
+  return hypitDepthAovNearness(sample_u_depth3d(uv, 0.0), invert);
 }
 `;
 
@@ -91,7 +33,7 @@ fn median9Depth(uv: vec2<f32>, hasDepthMap: f32) -> vec2<f32> {
   let c = sample_u_depth(uv, 0.0);
   if (hasDepthMap <= 0.5 || c.y < 0.5) { return c.xy; }
   let stepUv = vec2<f32>(1.0) / max(b.u_resolution, vec2<f32>(1.0));
-  var a = array<f32, 9>(
+  let taps = array<f32, 9>(
     sample_u_depth(uv + stepUv * vec2<f32>(-1.0, -1.0), 0.0).x,
     sample_u_depth(uv + stepUv * vec2<f32>( 0.0, -1.0), 0.0).x,
     sample_u_depth(uv + stepUv * vec2<f32>( 1.0, -1.0), 0.0).x,
@@ -102,17 +44,7 @@ fn median9Depth(uv: vec2<f32>, hasDepthMap: f32) -> vec2<f32> {
     sample_u_depth(uv + stepUv * vec2<f32>( 0.0,  1.0), 0.0).x,
     sample_u_depth(uv + stepUv * vec2<f32>( 1.0,  1.0), 0.0).x
   );
-  for (var i: i32 = 1; i < 9; i = i + 1) {
-    let key = a[i];
-    var j = i - 1;
-    loop {
-      if (j < 0 || a[j] <= key) { break; }
-      a[j + 1] = a[j];
-      j = j - 1;
-    }
-    a[j + 1] = key;
-  }
-  return vec2<f32>(a[4], c.y);
+  return vec2<f32>(hypitMedian9(taps), c.y);
 }
 `;
 
@@ -227,7 +159,7 @@ fn applyLinearRegionGrade(rgb: vec3<f32>, exposure: f32, contrast: f32, sat: f32
   if (abs(warmth) > 1e-4) {
     let w = clamp(warmth, -1.0, 1.0);
     let wb = vec3<f32>(1.0 + w * 0.24, 1.0, 1.0 - w * 0.24);
-    let norm = 1.0 / max(dot(wb, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4);
+    let norm = 1.0 / max(hypitRec709Luma(wb), 1e-4);
     c = max(c * (wb * norm), vec3<f32>(0.0));
   }
   if (abs(contrast) > 1e-4) {
@@ -236,7 +168,7 @@ fn applyLinearRegionGrade(rgb: vec3<f32>, exposure: f32, contrast: f32, sat: f32
     c = vec3<f32>(pivot) * pow(max(c / pivot, vec3<f32>(1e-6)), vec3<f32>(power));
   }
   if (abs(sat) > 1e-4) {
-    let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let luma = hypitRec709Luma(c);
     c = max(mix(vec3<f32>(luma), c, max(0.0, 1.0 + sat)), vec3<f32>(0.0));
   }
   return c;
