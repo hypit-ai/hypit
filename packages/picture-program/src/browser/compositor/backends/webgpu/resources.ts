@@ -1,4 +1,3 @@
-import { normalizePictureSampler, type PictureSamplerSpec } from "../../../../gpu-compositor.js";
 import {
   GPU_BUFFER_USAGE,
   GPU_TEXTURE_USAGE,
@@ -26,6 +25,7 @@ import {
   type GpuTextureLedger,
   type TextureLedgerHandle,
 } from "../../gpu-ledger.js";
+import { createSamplerCache, type SamplerRequest } from "../../sampler-cache.js";
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
@@ -110,7 +110,7 @@ export type WebGpuResources = {
   onBeforeSurfaceRelease(surface: CompositorSurface): void;
   onBeforeSurfacePoolClear(): void;
   onDriverEndFrame(): void;
-  resolveSampler(spec: PictureSamplerSpec | "linear" | "nearest" | "mip"): GpuSampler;
+  resolveSampler(spec: SamplerRequest): GpuSampler;
   allocTrackedBuffer(input: {
     readonly size: number;
     readonly usage: number;
@@ -172,25 +172,18 @@ export function createWebGpuResources(deps: {
   const maxCubeSize = Math.min(256, device.limits?.maxTextureDimension3D || 64);
   const uniformAlign = Math.max(256, device.limits?.minUniformBufferOffsetAlignment || 256);
 
-  const samplerCache = new Map<string, GpuSampler>();
-  function resolveSampler(spec: PictureSamplerSpec | "linear" | "nearest" | "mip"): GpuSampler {
-    const { key, addressModeU, addressModeV, filter } = normalizePictureSampler(spec);
-    let sampler = samplerCache.get(key);
-    if (!sampler) {
-      const base = filter === "nearest" ? "nearest" as const : "linear" as const;
-      sampler = device.createSampler({
-        magFilter: base,
-        minFilter: base,
-        ...(filter === "linear" ? {} : { mipmapFilter: base }),
-        addressModeU,
-        addressModeV,
-        addressModeW: "clamp-to-edge",
-        ...(filter === "mipmap-linear" ? { maxAnisotropy: 8 } : {}),
-      });
-      samplerCache.set(key, sampler);
-    }
-    return sampler;
-  }
+  const { resolve: resolveSampler } = createSamplerCache(({ addressModeU, addressModeV, filter }) => {
+    const base = filter === "nearest" ? "nearest" as const : "linear" as const;
+    return device.createSampler({
+      magFilter: base,
+      minFilter: base,
+      ...(filter === "linear" ? {} : { mipmapFilter: base }),
+      addressModeU,
+      addressModeV,
+      addressModeW: "clamp-to-edge",
+      ...(filter === "mipmap-linear" ? { maxAnisotropy: 8 } : {}),
+    });
+  });
   const linearSampler = resolveSampler("linear");
   const mipSampler = resolveSampler("mip");
   const nearestSampler = resolveSampler("nearest");

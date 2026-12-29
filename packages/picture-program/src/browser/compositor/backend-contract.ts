@@ -3,10 +3,10 @@ import type {
   CompositorBackendPreference,
   HostGpuDriverInfo,
 } from "../../backend-policy.js";
-import type { PictureSamplerSpec } from "../../gpu-compositor.js";
 import type { PictureRect } from "../../picture-space.js";
 import type { Mat4 } from "../../space-math.js";
 import type { GpuTextureLedger, LedgerTextureFormat, TextureLedgerHandle } from "./gpu-ledger.js";
+import type { SamplerRequest } from "./sampler-cache.js";
 import type {
   CompositorSurface,
   DecodedImage16,
@@ -87,7 +87,7 @@ export type FragmentTextureBindingSpec = {
 
 export type FragmentSamplerBindingSpec = {
   readonly binding: number;
-  readonly spec: PictureSamplerSpec | "linear" | "nearest" | "mip";
+  readonly spec: SamplerRequest;
 };
 
 export type FragmentProgramSpec = {

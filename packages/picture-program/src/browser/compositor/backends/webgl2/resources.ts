@@ -1,4 +1,3 @@
-import { normalizePictureSampler, type PictureSamplerSpec } from "../../../../gpu-compositor.js";
 import { createFatalGpuRenderError } from "../../../../wgsl-params.js";
 import type {
   BackendRuntimeDeps,
@@ -13,6 +12,7 @@ import {
   type GpuTextureLedger,
   type TextureLedgerHandle,
 } from "../../gpu-ledger.js";
+import { createSamplerCache, type SamplerRequest } from "../../sampler-cache.js";
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
@@ -82,7 +82,7 @@ export type WebGl2Resources = {
   onBeforeSurfaceRelease(surface: CompositorSurface): void;
   onBeforeSurfacePoolClear(): void;
   getActiveFramebufferCount(): number;
-  getGlSampler(spec: PictureSamplerSpec | "linear" | "nearest" | "mip"): WebGLSampler;
+  getGlSampler(spec: SamplerRequest): WebGLSampler;
   makeTrackedTexture(input: WebGl2MakeTextureInput): WebGl2BackendTexture;
   createPersistentTexture(input: CreatePersistentTextureInput): BackendTexture;
   createTrackedPbo(byteLength: number, evict: () => void): TrackedGlPbo;
@@ -190,33 +190,22 @@ export function createWebGl2Resources(deps: {
   const maxTexSize = Math.min(8192, Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 4096);
   const maxCubeSize = Math.min(256, Number(gl.getParameter(gl.MAX_3D_TEXTURE_SIZE)) || 64);
 
-  // Cached WebGLSampler objects keyed by address modes + filter
-  const glSamplerCache = new Map<string, WebGLSampler>();
-  function getGlSampler(spec: PictureSamplerSpec | "linear" | "nearest" | "mip"): WebGLSampler {
-    const { key, addressModeU, addressModeV, filter } = normalizePictureSampler(spec);
-    let sampler = glSamplerCache.get(key);
-    if (!sampler) {
-      sampler = gl.createSampler()!;
-      gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_S, glWrapMode(gl, addressModeU));
-      gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_T, glWrapMode(gl, addressModeV));
-      gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
-      if (filter === "nearest") {
-        gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      } else if (filter === "mipmap-linear") {
-        gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-        gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        if (extAniso && maxAniso > 1) {
-          gl.samplerParameterf(sampler, extAniso.TEXTURE_MAX_ANISOTROPY_EXT, maxAniso);
-        }
-      } else {
-        gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-        gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      }
-      glSamplerCache.set(key, sampler);
+  const samplerCache = createSamplerCache(({ addressModeU, addressModeV, filter }) => {
+    const sampler = gl.createSampler()!;
+    gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_S, glWrapMode(gl, addressModeU));
+    gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_T, glWrapMode(gl, addressModeV));
+    gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    gl.samplerParameteri(
+      sampler,
+      gl.TEXTURE_MIN_FILTER,
+      filter === "nearest" ? gl.NEAREST : filter === "mipmap-linear" ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR,
+    );
+    gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, filter === "nearest" ? gl.NEAREST : gl.LINEAR);
+    if (filter === "mipmap-linear" && extAniso && maxAniso > 1) {
+      gl.samplerParameterf(sampler, extAniso.TEXTURE_MAX_ANISOTROPY_EXT, maxAniso);
     }
     return sampler;
-  }
+  });
 
   // Pending lazy clears & live FBO tracking
   const pendingClears = new Map<WebGl2BackendTexture, readonly [number, number, number, number]>();
@@ -846,10 +835,9 @@ export function createWebGl2Resources(deps: {
     emptyLutTex.destroy();
     empty2dTex.destroy();
     emptyU16Tex.destroy();
-    for (const samp of glSamplerCache.values()) {
+    for (const samp of samplerCache.values()) {
       try { gl.deleteSampler(samp); } catch {}
     }
-    glSamplerCache.clear();
     if (poly3dVbo) {
       poly3dVboLedger?.remove();
       poly3dVboLedger = null;
@@ -875,7 +863,7 @@ export function createWebGl2Resources(deps: {
     onBeforeSurfaceRelease,
     onBeforeSurfacePoolClear,
     getActiveFramebufferCount: () => activeFramebufferCount,
-    getGlSampler,
+    getGlSampler: samplerCache.resolve,
     makeTrackedTexture,
     createPersistentTexture,
     createTrackedPbo,
