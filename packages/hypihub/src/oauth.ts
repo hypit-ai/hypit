@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { hypiHubBaseUrl, type HypiHubCredentialSource } from "./authentication.js";
 
 export const DEFAULT_HYPIHUB_CLIENT_ID = "hyc_abd9210c5dd28c77ebe90a7b";
@@ -14,6 +14,8 @@ export type HypiHubOAuthRecord = {
   readonly expiresAt: number;
   readonly refreshExpiresAt?: number;
   readonly rotationPending?: true;
+  /** Identifies one sign-in. Token rotation keeps it. */
+  readonly grantId?: string;
 };
 
 /** One credential slot. The lock covers read, remote rotation and durable replacement. */
@@ -36,17 +38,34 @@ export type HypiHubOAuthAttempt = {
   acceptsState(state: string | null): boolean;
   complete(result: { readonly state: string; readonly code?: string; readonly error?: string }, signal?: AbortSignal): Promise<HypiHubOAuthStatus>;
   cancel(): void;
+  /** Aborted when this attempt is cancelled or replaced by a newer one. */
+  readonly signal: AbortSignal;
 };
 
+/** A sign-in, sign-out, account switch or lost grant. Token rotation is not a grant change. */
+export type HypiHubGrantChange = {
+  /** The grant that was usable before this change no longer is. */
+  readonly ended: boolean;
+  /** A usable grant exists after this change. */
+  readonly active: boolean;
+};
+
+/**
+ * The process-wide owner of one credential slot. It keeps the current record in memory and rotates it;
+ * share one connection between every consumer in a process.
+ */
 export type HypiHubOAuthConnection = HypiHubCredentialSource & {
   inspectAccess: NonNullable<HypiHubCredentialSource["inspectAccess"]>;
+  /** Start a sign-in, replacing one that is still waiting for its callback. */
   beginAuthorization(options?: { readonly callbackPort?: number; readonly timeoutMs?: number }): HypiHubOAuthAttempt;
+  /** Read the credential slot again, picking up changes made by other processes. */
   status(): Promise<HypiHubOAuthStatus>;
   disconnect(): Promise<void>;
+  subscribe(listener: (change: HypiHubGrantChange) => void): () => void;
 };
 
 export class HypiHubOAuthError extends Error {
-  constructor(readonly code: "hypihub-authorization-required" | "hypihub-oauth-unavailable" | "hypihub-oauth-rejected",
+  constructor(readonly code: "hypihub-authorization-required" | "hypihub-authorization-cancelled" | "hypihub-oauth-unavailable" | "hypihub-oauth-rejected",
     message: string) { super(message); }
 }
 
@@ -77,15 +96,17 @@ function fields(value: unknown): Record<string, unknown> {
 }
 
 export function readHypiHubOAuthRecord(value: unknown): HypiHubOAuthRecord {
-  const { origin, accessToken, refreshToken, expiresAt, refreshExpiresAt, rotationPending } = fields(value);
+  const { origin, accessToken, refreshToken, expiresAt, refreshExpiresAt, rotationPending, grantId } = fields(value);
   if (typeof origin !== "string" || hypiHubBaseUrl(origin).origin !== origin || !token(accessToken) || !token(refreshToken)
     || !timestamp(expiresAt) || (refreshExpiresAt !== undefined && !timestamp(refreshExpiresAt))
-    || (rotationPending !== undefined && rotationPending !== true)) {
+    || (rotationPending !== undefined && rotationPending !== true)
+    || (grantId !== undefined && (typeof grantId !== "string" || grantId.length === 0))) {
     throw new Error("Invalid HypiHub OAuth record.");
   }
   return { origin, accessToken, refreshToken, expiresAt,
     ...(refreshExpiresAt === undefined ? {} : { refreshExpiresAt }),
-    ...(rotationPending === undefined ? {} : { rotationPending }) };
+    ...(rotationPending === undefined ? {} : { rotationPending }),
+    ...(grantId === undefined ? {} : { grantId }) };
 }
 
 export function createHypiHubOAuthConnection(options: {
@@ -102,14 +123,81 @@ export function createHypiHubOAuthConnection(options: {
   const fetcher = options.fetch ?? globalThis.fetch;
   const timeout = duration(options.requestTimeoutMs ?? 30_000, "OAuth request timeout");
   const { store, clientId = CLIENT_ID, scopes = SCOPES } = options;
-  let active: HypiHubOAuthAttempt | undefined;
+  let active: { readonly attempt: HypiHubOAuthAttempt; readonly abort: AbortController } | undefined;
   let refreshing: Promise<string> | undefined;
+  let cached: HypiHubOAuthRecord | undefined;
+  let grant: { readonly id?: string } | undefined;
+  let observed = false;
+  // Counts local writes, so a slot read that overlaps one cannot restore the older record.
+  let writes = 0;
+  const listeners = new Set<(change: HypiHubGrantChange) => void>();
+
+  function observe(record: HypiHubOAuthRecord | undefined, signedIn = false) {
+    cached = record;
+    const previous = grant;
+    const usable = record !== undefined && status(record).status !== "reconnect";
+    grant = usable ? (record.grantId === undefined ? {} : { id: record.grantId }) : undefined;
+    const first = !observed;
+    observed = true;
+    if (first && !signedIn) return;
+    // A record saved before grant ids existed gains one on rotation and still belongs to the same sign-in.
+    const same = previous !== undefined && grant !== undefined && !signedIn
+      && (previous.id === undefined || grant.id === undefined || previous.id === grant.id);
+    if (same || (previous === undefined && grant === undefined)) return;
+    const change = { ended: previous !== undefined, active: usable };
+    for (const listener of [...listeners]) {
+      try { listener(change); } catch { /* Listeners cannot veto a credential change. */ }
+    }
+  }
+
+  async function write(record: HypiHubOAuthRecord) {
+    writes++;
+    try { await store.write(record); }
+    finally { writes++; }
+  }
+
+  async function remove() {
+    writes++;
+    try { await store.remove(); }
+    finally { writes++; }
+  }
+
+  function cancelActive() {
+    const current = active;
+    active = undefined;
+    current?.abort.abort();
+  }
 
   async function read() {
     const stored = await store.read();
     if (stored === undefined) return undefined;
     const record = readHypiHubOAuthRecord(stored);
     if (record.origin !== origin) throw new Error("The OAuth credential belongs to a different HypiHub origin.");
+    return record;
+  }
+
+  /** Read inside the slot lock, where the stored record is authoritative. */
+  async function readLocked() {
+    const record = await read();
+    observe(record);
+    return record;
+  }
+
+  async function load() {
+    const started = writes;
+    const stored = await read();
+    let record = stored;
+    if (stored?.rotationPending) {
+      // Another process may be rotating right now. Holding the lock proves that nobody is.
+      try { record = await store.withLock(read); }
+      catch {
+        if (started !== writes) return cached;
+        const { rotationPending: _, ...rotating } = stored;
+        return rotating;
+      }
+    }
+    if (started !== writes) return cached;
+    observe(record);
     return record;
   }
 
@@ -185,7 +273,6 @@ export function createHypiHubOAuthConnection(options: {
     id: options.id,
     origin,
     beginAuthorization({ callbackPort, timeoutMs = 5 * 60_000 } = {}) {
-      if (active !== undefined) throw new Error("Hypit authorization is already in progress.");
       if (callbackPort !== undefined && (!Number.isInteger(callbackPort) || callbackPort < 1 || callbackPort > 65_535)) {
         throw new Error("Invalid HypiHub OAuth callback port.");
       }
@@ -199,9 +286,10 @@ export function createHypiHubOAuthConnection(options: {
         state, code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256",
       }).toString();
       let used = false;
+      const abort = new AbortController();
       const attempt: HypiHubOAuthAttempt = {
-        authorizationUrl: url.href, callbackOrigin: origin, expiresAt,
-        acceptsState: value => active === attempt && !used && Date.now() < expiresAt && value === state,
+        authorizationUrl: url.href, callbackOrigin: origin, expiresAt, signal: abort.signal,
+        acceptsState: value => active?.attempt === attempt && !used && Date.now() < expiresAt && value === state,
         async complete(result, signal) {
           if (!attempt.acceptsState(result.state)) throw new Error("Hypit authorization response does not match an active request.");
           used = true;
@@ -213,16 +301,17 @@ export function createHypiHubOAuthConnection(options: {
               signal?.throwIfAborted();
               let previous: HypiHubOAuthRecord | undefined;
               try {
-                previous = await read();
+                previous = await readLocked();
               } catch {
                 // Corrupt or mismatched leftover slot must not permanently block fresh authorization.
-                await store.remove().catch(() => undefined);
+                await remove().catch(() => undefined);
                 previous = undefined;
               }
-              const record = await exchange({
+              const record = { ...await exchange({
                 grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier,
-              }, signal);
-              await store.write(record);
+              }, signal), grantId: randomUUID() };
+              await write(record);
+              observe(record, true);
               if (previous !== undefined && previous.refreshToken !== record.refreshToken) {
                 await post("/oauth/revoke", { token: previous.refreshToken, token_type_hint: "refresh_token" })
                   .then(res => res.body?.cancel().catch(() => undefined))
@@ -231,20 +320,22 @@ export function createHypiHubOAuthConnection(options: {
               return status(record);
             });
           } finally {
-            if (active === attempt) active = undefined;
+            if (active?.attempt === attempt) active = undefined;
           }
         },
-        cancel() { if (!used && active === attempt) active = undefined; },
+        cancel() { if (!used && active?.attempt === attempt) cancelActive(); },
       };
-      active = attempt;
+      cancelActive();
+      active = { attempt, abort };
       return attempt;
     },
     async status() {
-      const record = await read();
+      await refreshing?.catch(() => undefined);
+      const record = await load();
       return record === undefined ? { status: "disconnected" } : status(record);
     },
     async inspectAccess() {
-      const record = await read();
+      const record = cached ?? await load();
       if (record === undefined) return { status: "disconnected" };
       const current = status(record).status;
       return current === "connected" ? { status: current, token: record.accessToken } : { status: current };
@@ -253,37 +344,48 @@ export function createHypiHubOAuthConnection(options: {
       const usable = (record: HypiHubOAuthRecord) =>
         record.accessToken !== rejectedToken && record.expiresAt > Date.now() + REFRESH_SKEW_MS;
       if (refreshing !== undefined) return await refreshing;
-      const record = await read();
+      const record = cached ?? await load();
       if (record === undefined) throw reconnect();
       if (refreshing !== undefined) return await refreshing;
       if (usable(record)) return record.accessToken;
       refreshing = store.withLock(async () => {
-        const current = await read();
+        const current = await readLocked();
         if (current === undefined) throw reconnect();
         if (usable(current)) return current.accessToken;
         if (status(current).status === "reconnect") throw reconnect();
         // HypiHub rotates a single-use token. Persist uncertainty before issuing the request
         // so a restart after a lost reply cannot replay the old refresh token.
-        await store.write({ ...current, rotationPending: true });
-        const rotated = await exchange({ grant_type: "refresh_token", refresh_token: current.refreshToken });
-        await store.write(rotated);
-        return rotated.accessToken;
+        const pending = { ...current, rotationPending: true } as const;
+        await write(pending);
+        try {
+          const rotated = {
+            ...await exchange({ grant_type: "refresh_token", refresh_token: current.refreshToken }),
+            grantId: current.grantId ?? randomUUID(),
+          };
+          await write(rotated);
+          observe(rotated);
+          return rotated.accessToken;
+        } catch (error) {
+          observe(pending);
+          throw error;
+        }
       });
       try { return await refreshing; }
       finally { refreshing = undefined; }
     },
     async disconnect() {
-      if (active !== undefined) throw new Error("Finish or cancel Hypit authorization before disconnecting.");
+      cancelActive();
       await store.withLock(async () => {
         let record: HypiHubOAuthRecord | undefined;
         try {
           record = await read();
         } catch {
           // Always allow clearing a corrupted local credential slot.
-          await store.remove();
+          await remove();
+          observe(undefined);
           return;
         }
-        if (record === undefined) return;
+        if (record === undefined) { observe(undefined); return; }
         let revokeError: unknown;
         try {
           const response = await post("/oauth/revoke", { token: record.refreshToken, token_type_hint: "refresh_token" });
@@ -295,11 +397,16 @@ export function createHypiHubOAuthConnection(options: {
         } catch (error) {
           revokeError = error;
         }
-        await store.remove();
+        await remove();
+        observe(undefined);
         if (revokeError !== undefined && status(record).status !== "reconnect") {
           throw revokeError;
         }
       });
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
     },
   };
 }

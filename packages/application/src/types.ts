@@ -10,7 +10,6 @@ export const applicationProtocolVersion = 1;
 export const defaultWorkspaceMode = "comments";
 export type ApplicationWorkspaceMode = string;
 export type HostDeploymentMode = "local" | "remote";
-export type HostAccountMode = "oauth" | "managed";
 
 export interface HostHealthCapabilities {
   readonly deployment: HostDeploymentMode;
@@ -88,7 +87,6 @@ export type ApplicationAccountPendingLogin = {
 };
 
 export type ApplicationAccountProjection = {
-  readonly mode: HostAccountMode;
   readonly status: ApplicationAccountStatus;
   readonly origin: string;
   readonly profile?: ApplicationAccountProfile;

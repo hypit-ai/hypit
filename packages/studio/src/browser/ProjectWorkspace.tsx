@@ -313,7 +313,6 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
   }, [props.mode, props.projectId, props.onNavigate]);
 
   const handleSignIn = useCallback(() => {
-    if (props.app.account.mode === "managed") return;
     void launchAccountLoginInNewTab()
       .then(() => {
         props.onRefresh();
@@ -321,7 +320,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       .catch(() => {
         props.onNavigate("/settings");
       });
-  }, [props.app.account.mode, props.onRefresh, props.onNavigate]);
+  }, [props.onRefresh, props.onNavigate]);
 
   useEffect(() => {
     if (project !== undefined) return;
@@ -405,7 +404,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
           onSetPreviewQuality={props.onSetPreviewQuality}
           previewTransport={props.app.settings.previewTransport}
           onSetPreviewTransport={props.onSetPreviewTransport}
-          {...(props.app.account.mode === "managed" ? {} : { onSignIn: handleSignIn })}
+          onSignIn={handleSignIn}
           onModeChange={handleModeChange}
         />
       </main>

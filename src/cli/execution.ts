@@ -37,9 +37,6 @@ export function formatAccountText(account: ApplicationAccountProjection): string
     ];
     if (parts.length > 0) lines.push(`Balance: ${parts.join(" · ")}`);
   }
-  if (account.mode === "managed") {
-    lines.push("Mode: managed");
-  }
   return lines.join("\n");
 }
 

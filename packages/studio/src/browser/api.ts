@@ -67,7 +67,6 @@ export type ApplicationAccountPendingLogin = {
 };
 
 export type ApplicationAccountProjection = {
-  readonly mode?: "oauth" | "managed";
   readonly status: ApplicationAccountStatus;
   readonly origin: string;
   readonly profile?: ApplicationAccountProfile;

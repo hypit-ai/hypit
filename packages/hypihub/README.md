@@ -1,6 +1,6 @@
 # `@hypit/hypihub`
 
-Internal workspace package owning Hypit's official cloud service integration (HypiHub): unified credential sources (`HypiHubCredentialSource` covering OS-backed OAuth 2.0 + PKCE credential slots, `HYPIT_CREDENTIAL_FILE` managed credentials, and static API keys via `createStaticHypiHubCredential`), account & live model catalog, explicit pricing & public reference cache, Pack content grants, and the 10-protocol wire adapters implementing `@hypit/execution/backend`. Retained as its own package strictly for responsibility separation from `@hypit/execution`'s durable state machine.
+Internal workspace package owning Hypit's official cloud service integration (HypiHub): unified credential sources (`HypiHubCredentialSource` covering OS-backed OAuth 2.0 + PKCE credential slots and static API keys via `createStaticHypiHubCredential`; one `HypiHubOAuthConnection` per process owns the slot, caches and rotates its token, and reports sign-in, sign-out and account changes through `subscribe`), account & live model catalog, explicit pricing & public reference cache, Pack content grants, and the 10-protocol wire adapters implementing `@hypit/execution/backend`. Retained as its own package strictly for responsibility separation from `@hypit/execution`'s durable state machine.
 
 [Backend creation](src/index.ts) (`createHypiHubBackend`) receives the official model descriptors and binds every model whose protocol HypiHub translates, exposing `updateCatalog(catalog)` and `invalidateModels()` for zero-downtime CDN hot-updates.
 

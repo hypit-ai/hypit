@@ -254,9 +254,8 @@ function accountSummary(
 
 export function Topbar(props: TopbarProps) {
   const { t } = useI18n();
-  const managedAccount = props.account.mode === "managed";
   const summary = accountSummary(props.account, t);
-  const pendingLogin = managedAccount ? undefined : props.account.pendingLogin;
+  const pendingLogin = props.account.pendingLogin;
   const workspace = props.workspace;
 
   const [accountOpen, setAccountOpen] = useState(false);
@@ -362,7 +361,7 @@ export function Topbar(props: TopbarProps) {
   };
 
   const handleStartLogin = async () => {
-    if (managedAccount || authBusy) return;
+    if (authBusy) return;
     setAuthBusy(true);
     setAuthError("");
     try {
@@ -642,7 +641,7 @@ export function Topbar(props: TopbarProps) {
                       )}
                     </div>
 
-                    {!summary.signedIn && !pendingLogin && !managedAccount && (
+                    {!summary.signedIn && !pendingLogin && (
                       <button
                         type="button"
                         className="studio-btn-primary studio-account-cta"

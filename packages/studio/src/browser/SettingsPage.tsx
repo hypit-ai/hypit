@@ -95,7 +95,6 @@ const PROTOCOL_LABEL_KEYS: Readonly<Record<CapabilityProtocolId, StudioMessageKe
 export function SettingsPage(props: SettingsPageProps) {
   const { locale, t } = useI18n();
   const { settings, capabilities, account } = props.app;
-  const managedAccount = account.mode === "managed";
   const signedIn = account.status === "signed-in" || account.status === "needs-refresh";
   const creditsLabel = account.balance?.credits !== undefined
     ? new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(account.balance.credits)
@@ -307,7 +306,7 @@ export function SettingsPage(props: SettingsPageProps) {
   };
 
   const handleLogin = async () => {
-    if (managedAccount || authBusy) return;
+    if (authBusy) return;
     setAuthBusy(true);
     setAuthError("");
     try {
@@ -426,7 +425,7 @@ export function SettingsPage(props: SettingsPageProps) {
             ))}
           </nav>
 
-          {signedIn && !managedAccount && (
+          {signedIn && (
             <div className="settings-rail-footer">
               <button
                 type="button"
@@ -496,7 +495,7 @@ export function SettingsPage(props: SettingsPageProps) {
                       >
                         <RefreshCw size={14} strokeWidth={1.75} className={refreshingAccount ? "spin" : undefined} aria-hidden="true" />
                       </button>
-                    ) : !managedAccount && (
+                    ) : (
                       <div className="settings-row-actions">
                         <button
                           type="button"
@@ -523,7 +522,7 @@ export function SettingsPage(props: SettingsPageProps) {
                     </div>
                   )}
 
-                  {!managedAccount && account.pendingLogin && (
+                  {account.pendingLogin && (
                     <div className="settings-card-row settings-card-row--stack">
                       <div className="settings-row-copy">
                         <strong>{t("settings.account.pendingTitle")}</strong>
