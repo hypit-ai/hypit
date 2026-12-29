@@ -769,6 +769,22 @@ function stripCommentsForStaticCheck(code) {
   return code.replace(/\/\*[\s\S]*?\*\//gu, " ").replace(/(^|[^:\\])\/\/[^\n]*/gu, "$1");
 }
 
+/** Relative import specifiers in `code` that leave the component directory (`depth` folders below it). */
+function collectImportsOutsideComponent(code, depth) {
+  const cleaned = stripCommentsForStaticCheck(code);
+  return [...cleaned.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*["'`](\.\.?\/[^"'`\r\n]+)["'`]/gu)]
+    .map(match => match[1])
+    .filter(specifier => {
+      let level = depth;
+      for (const part of specifier.split("/")) {
+        if (part === "..") level -= 1;
+        else if (part !== "." && part !== "") level += 1;
+        if (level < 0) return true;
+      }
+      return false;
+    });
+}
+
 function collectStaticDefaultAssets(code) {
   const cleaned = stripCommentsForStaticCheck(code);
   const found = [];
@@ -867,6 +883,11 @@ export function validatePackSources(packId, files, options = {}) {
       if (rule.pattern.test(cleaned)) {
         throw new Error(`Pack "${packId}" (${file.relPath}) violates pure-Worker contract: found ${rule.label}.`);
       }
+    }
+    // `components/<slug>/<file>`: a component is copied into a project on its own.
+    const [outsideImport] = collectImportsOutsideComponent(file.content, file.relPath.split("/").length - 3);
+    if (outsideImport !== undefined) {
+      throw new Error(`Pack "${packId}" (${file.relPath}) imports "${outsideImport}" from outside its component directory.`);
     }
     for (const defaultRel of collectStaticDefaultAssets(file.content)) {
       if (defaultRel.startsWith("/") || defaultRel.startsWith("assets/") || defaultRel.includes("..") || defaultRel.includes(":")) {

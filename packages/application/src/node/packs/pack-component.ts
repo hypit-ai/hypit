@@ -114,8 +114,6 @@ export type CopyPackComponentIntoProjectRequest = {
   readonly slug: string;
   /** Source component directory or single `.ts`/`.tsx`/`.js`/`.mjs` file inside the Pack. */
   readonly sourcePath: string;
-  /** Optional sibling `_shared/` directory inside `<pack>/components/_shared/`. */
-  readonly sharedDir?: string;
 };
 
 export type CopyPackComponentIntoProjectResult = {
@@ -156,13 +154,6 @@ export async function copyPackComponentIntoProject(
   }
 
   await mkdir(packParent, { recursive: true });
-
-  if (request.sharedDir !== undefined && existsSync(request.sharedDir)) {
-    const sharedTarget = join(packParent, "_shared");
-    if (!existsSync(sharedTarget)) {
-      await copyDirectoryAtomic(realpathSync(resolve(request.sharedDir)), sharedTarget, packParent, "_shared");
-    }
-  }
 
   if (isSingleFile) {
     const tmpFile = join(packParent, `.${targetName}.${randomUUID()}.tmp`);

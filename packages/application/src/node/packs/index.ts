@@ -889,7 +889,6 @@ export function openNodeApplicationPacks(
       return {
         ...req,
         sourcePath,
-        sharedDir: pack.hasSharedComponents ? join(pack.directory, "components", "_shared") : undefined,
       };
     });
 
@@ -940,7 +939,6 @@ export function openNodeApplicationPacks(
           packId: item.packId,
           slug: item.slug,
           sourcePath: item.sourcePath,
-          ...(item.sharedDir === undefined ? {} : { sharedDir: item.sharedDir }),
         });
         if (!adopted.reused) anyWritten = true;
         requestedOfferingsByPkg.set(
@@ -1047,7 +1045,6 @@ export function openNodeApplicationPacks(
             packId: dep.packId,
             slug: dep.slug,
             sourcePath: join(pack.directory, entry.path),
-            ...(pack.hasSharedComponents ? { sharedDir: join(pack.directory, "components", "_shared") } : {}),
           });
           if (!adopted.reused) anyDepWritten = true;
           const depRecord: AdoptedPackComponentEntry = {
@@ -1231,14 +1228,12 @@ export function openNodeApplicationPacks(
 
     const copiedComponents: string[] = [];
     const copiedSet = new Set<string>();
-    const sharedDir = pack.hasSharedComponents ? join(pack.directory, "components", "_shared") : undefined;
     for (const comp of pack.components) {
       const copied = await copyPackComponentIntoProject({
         projectRoot: destination,
         packId: pack.id,
         slug: comp.slug,
         sourcePath: join(pack.directory, comp.path),
-        ...(sharedDir === undefined ? {} : { sharedDir }),
       });
       copiedComponents.push(copied.package);
       copiedSet.add(copied.package);
@@ -1247,13 +1242,11 @@ export function openNodeApplicationPacks(
     for (const { refPack, refComp } of resolvedBundledComponents) {
       const pkgName = packComponentPackageName(refPack.id, refComp.slug);
       if (copiedSet.has(pkgName)) continue;
-      const refShared = refPack.hasSharedComponents ? join(refPack.directory, "components", "_shared") : undefined;
       const copied = await copyPackComponentIntoProject({
         projectRoot: destination,
         packId: refPack.id,
         slug: refComp.slug,
         sourcePath: join(refPack.directory, refComp.path),
-        ...(refShared === undefined ? {} : { sharedDir: refShared }),
       });
       copiedComponents.push(copied.package);
       copiedSet.add(copied.package);
