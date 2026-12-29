@@ -1,8 +1,4 @@
-import {
-  wgslBlit2dSource,
-  wgslRgbaPack16Source,
-  wgslRgbaPackSource,
-} from "../../../../builtin-shaders.js";
+import { wgslBlit2dSource } from "../../../../builtin-shaders.js";
 import type { PictureRect } from "../../../../picture-space.js";
 import type { Mat4 } from "../../../../space-math.js";
 import { createFatalGpuRenderError } from "../../../../wgsl-params.js";
@@ -17,14 +13,14 @@ import type {
   Poly3dProgramSpec,
   RunFragmentPassInput,
 } from "../../backend-contract.js";
-import { packBlitQuadUniforms, packInternalPackUniforms } from "../../quad-geometry.js";
+import { packBlitQuadUniforms } from "../../quad-geometry.js";
 import type { RenderTarget } from "../../types.js";
 import { unwrapView, type WebGl2BackendTexture, type WebGl2Resources } from "./resources.js";
 import { translateWgslToGlsl300, type TranslatedGlslProgram } from "./wgsl-to-glsl.js";
 
 /**
  * WebGL 2 shader compilation (WGSL -> GLSL ES 3.00 via `naga-wasm`), VAO/program lifecycle,
- * and drawing primitives (`runFragmentPass`, `drawPoly3d`, `drawQuad`, internal pack for Sink B).
+ * and drawing primitives (`runFragmentPass`, `drawPoly3d`, `drawQuad`).
  */
 
 const EXTERNAL_VIDEO_UNSUPPORTED = "WebGL 2 cannot bind an external VideoFrame; upload it to a texture first (supportsZeroCopyExternalVideo is false).";
@@ -92,18 +88,6 @@ export type WebGl2Pipelines = {
     uvRot?: number,
     externalSource?: VideoFrame | null,
     nearest?: boolean,
-  ): void;
-  runInternalPack(
-    dstHandle: WebGl2BackendTexture,
-    dstW: number,
-    dstH: number,
-    srcHandle: WebGl2BackendTexture,
-    bgRgba: readonly [number, number, number, number],
-    alphaMode: number,
-    encodeSrgb: boolean,
-    displayTransform: number,
-    ditherStep: number,
-    bitDepth?: 8 | 16,
   ): void;
   dispose(): void;
 };
@@ -395,7 +379,7 @@ export function createWebGl2Pipelines(deps: {
     return compilePoly3dProgram(spec);
   }
 
-  // Internal hardware primitive pipelines (blit2d, Sink B pack8/pack16), backed by the shared ref-counted cache
+  // `drawQuad` blit pipelines, backed by the shared ref-counted cache
   const blitPipeCache = new Map<BlitBlendMode, CachedGlProgramEntry>();
   function getBlitPipeline(blendMode: BlitBlendMode): CompiledGlPipeline {
     let entry = blitPipeCache.get(blendMode);
@@ -405,21 +389,6 @@ export function createWebGl2Pipelines(deps: {
     }
     return entry.compiled;
   }
-  let pack8Pipe: CachedGlProgramEntry | null = null;
-  function getPack8Pipeline(): CompiledGlPipeline {
-    if (!pack8Pipe) {
-      pack8Pipe = acquireCompiledPipeline("rgbaPack8", wgslRgbaPackSource, "vs_full", "fs_pack", "none");
-    }
-    return pack8Pipe.compiled;
-  }
-  let pack16Pipe: CachedGlProgramEntry | null = null;
-  function getPack16Pipeline(): CompiledGlPipeline {
-    if (!pack16Pipe) {
-      pack16Pipe = acquireCompiledPipeline("rgbaPack16", wgslRgbaPack16Source, "vs_full", "fs_pack16", "none");
-    }
-    return pack16Pipe.compiled;
-  }
-
   function drawCompiled(
     compiled: CompiledGlPipeline,
     targetHandle: WebGl2BackendTexture,
@@ -598,7 +567,6 @@ export function createWebGl2Pipelines(deps: {
   }
 
   const blitU = new Float32Array(36);
-  const packU = new Float32Array(8);
 
   function drawQuad(
     target: RenderTarget,
@@ -654,27 +622,6 @@ export function createWebGl2Pipelines(deps: {
     );
   }
 
-  function runInternalPack(
-    dstHandle: WebGl2BackendTexture,
-    dstW: number,
-    dstH: number,
-    srcHandle: WebGl2BackendTexture,
-    bgRgba: readonly [number, number, number, number],
-    alphaMode: number,
-    encodeSrgb: boolean,
-    displayTransform: number,
-    ditherStep: number,
-    bitDepth: 8 | 16 = 8,
-  ): void {
-    packInternalPackUniforms(packU, bgRgba, alphaMode, encodeSrgb, displayTransform, ditherStep);
-    resources.flushPendingClearHandle(srcHandle);
-    resources.deletePendingClear(dstHandle);
-    const pipe = bitDepth === 16 ? getPack16Pipeline() : getPack8Pipeline();
-    drawTexMap.clear();
-    drawTexMap.set(1, srcHandle);
-    drawCompiled(pipe, dstHandle, dstW, dstH, [0, 0, 0, 0], packU, null, drawTexMap, null, 3);
-  }
-
   function warmStartupPipelines(): void {
     getBlitPipeline("over");
     getBlitPipeline("none");
@@ -690,8 +637,6 @@ export function createWebGl2Pipelines(deps: {
     }
     blitPipeCache.clear();
     sharedProgramCache.clear();
-    pack8Pipe = null;
-    pack16Pipe = null;
   }
 
   return {
@@ -704,7 +649,6 @@ export function createWebGl2Pipelines(deps: {
     runFragmentPass,
     drawPoly3d,
     drawQuad,
-    runInternalPack,
     dispose,
   };
 }
