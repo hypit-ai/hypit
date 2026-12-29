@@ -376,8 +376,7 @@ export function createBuiltinPasses(
   const detailU32 = new Uint32Array(detailBuf);
 
   function getBuiltinProgram(kind: BuiltinPassKind, fmt: OffscreenSurfaceFormat = OFFSCREEN_FORMAT): BackendFragmentProgram {
-    const cacheFmt = gpu.formatSpecificPrograms ? fmt : "any";
-    const key = `${kind}:${cacheFmt}`;
+    const key = `${kind}:${fmt}`;
     let prog = builtinProgCache.get(key);
     if (!prog) {
       prog = gpu.compileFragmentProgram(makeBuiltinProgramSpec(kind, fmt));

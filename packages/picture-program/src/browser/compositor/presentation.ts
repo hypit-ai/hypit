@@ -146,11 +146,10 @@ export function createCompositorPresentation(
   }
 
   function getPackProgram(format: BackendTextureFormat): BackendFragmentProgram {
-    const key = gpu.formatSpecificPrograms ? format : "any";
-    let prog = packPrograms.get(key);
+    let prog = packPrograms.get(format);
     if (!prog) {
       prog = gpu.compileFragmentProgram({
-        label: `rgbaPack:${key}`,
+        label: `rgbaPack:${format}`,
         wgsl: wgslRgbaPackSource,
         vsEntry: "vs_full",
         fsEntry: "fs_pack",
@@ -159,7 +158,7 @@ export function createCompositorPresentation(
         textures: [{ binding: 1, sampleType: "unfilterable-float" }],
         blend: "none",
       });
-      packPrograms.set(key, prog);
+      packPrograms.set(format, prog);
     }
     return prog;
   }

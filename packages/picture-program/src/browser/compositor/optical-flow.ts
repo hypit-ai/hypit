@@ -243,13 +243,12 @@ export function createOpticalFlowEngine(gpu: CompositorBackend): OpticalFlowEngi
     const p = progs;
     if (!p) return;
     const fmtTasks: Promise<void>[] = [];
-    const seenFmtKeys = new Set<OffscreenSurfaceFormat>();
+    const seenFmts = new Set<OffscreenSurfaceFormat>();
     for (const fmt of formats) {
-      const keyFmt: OffscreenSurfaceFormat = gpu.formatSpecificPrograms ? fmt : OFFSCREEN_FORMAT;
-      if (!seenFmtKeys.has(keyFmt) && !p.interpByFmt.has(keyFmt)) {
-        seenFmtKeys.add(keyFmt);
+      if (!seenFmts.has(fmt) && !p.interpByFmt.has(fmt)) {
+        seenFmts.add(fmt);
         fmtTasks.push(
-          gpu.compileFragmentProgramAsync(interpSpec(keyFmt)).then(prog => { p.interpByFmt.set(keyFmt, prog); }),
+          gpu.compileFragmentProgramAsync(interpSpec(fmt)).then(prog => { p.interpByFmt.set(fmt, prog); }),
         );
       }
     }
@@ -278,11 +277,10 @@ export function createOpticalFlowEngine(gpu: CompositorBackend): OpticalFlowEngi
   }
 
   function getInterpProgram(p: FlowProgramSet, fmt: OffscreenSurfaceFormat): BackendFragmentProgram {
-    const keyFmt: OffscreenSurfaceFormat = gpu.formatSpecificPrograms ? fmt : OFFSCREEN_FORMAT;
-    let prog = p.interpByFmt.get(keyFmt);
+    let prog = p.interpByFmt.get(fmt);
     if (!prog) {
-      prog = gpu.compileFragmentProgram(interpSpec(keyFmt));
-      p.interpByFmt.set(keyFmt, prog);
+      prog = gpu.compileFragmentProgram(interpSpec(fmt));
+      p.interpByFmt.set(fmt, prog);
     }
     return prog;
   }
