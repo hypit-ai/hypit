@@ -214,20 +214,6 @@ export async function handleControlRoutes(
     return true;
   }
 
-  if (
-    request.method === "POST"
-    && (
-      url.pathname === "/api/application/account/login"
-      || url.pathname === "/api/application/account/login/complete"
-      || url.pathname === "/api/application/account/login/cancel"
-      || url.pathname === "/api/application/account/logout"
-    )
-    && ctx.application.account().mode === "managed"
-  ) {
-    fail(response, "conflict", "managed-account", "Account credentials are managed by the external host.");
-    return true;
-  }
-
   if (request.method === "POST" && url.pathname === "/api/application/account/login") {
     const raw = await jsonBody(request).catch(() => ({}));
     const body = raw !== null && typeof raw === "object" && !Array.isArray(raw)

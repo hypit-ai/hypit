@@ -7,15 +7,13 @@ import {
   type HypiHubCredentialSource,
 } from "@hypit/hypihub";
 import type { PackContentGrantResolver } from "@hypit/application/node";
-import { openNodeHypiHubOAuthConnection, type OpenNodeHypiHubOAuthConnectionOptions } from "./hypihub-auth-node.js";
-import { openManagedHypiHubCredentialSource } from "./hypihub-managed-credential.js";
+import { openNodeHypiHubOAuthConnection } from "./hypihub-auth-node.js";
 
 export type NodeContentGrantOptions = {
   readonly baseUrl?: string;
   readonly expectedCdnOrigin?: string;
   readonly apiKey?: string;
   readonly credential?: HypiHubCredentialSource;
-  readonly oauth?: OpenNodeHypiHubOAuthConnectionOptions;
   readonly fetch?: typeof globalThis.fetch;
 };
 
@@ -41,20 +39,10 @@ async function resolveNodeHypiHubCredential(options: NodeContentGrantOptions = {
   if (options.credential !== undefined) {
     const access = await options.credential.inspectAccess?.().catch(() => undefined);
     const baseUrl = options.baseUrl?.trim() || options.credential.origin;
-    return access?.status === "connected" ? { baseUrl, credential: options.credential } : { baseUrl };
-  }
-  const managedFile = process.env.HYPIT_CREDENTIAL_FILE?.trim();
-  if (managedFile !== undefined && managedFile.length > 0) {
-    const managed = openManagedHypiHubCredentialSource(managedFile, {
-      ...(options.baseUrl?.trim() ? { fallbackOrigin: options.baseUrl.trim() } : {}),
-    });
-    const access = await managed.inspectAccess?.().catch(() => undefined);
-    const baseUrl = options.baseUrl?.trim() || managed.origin;
-    return access?.status === "connected" ? { baseUrl, credential: managed } : { baseUrl };
+    return access?.status === "connected" || access?.status === "needs-refresh" ? { baseUrl, credential: options.credential } : { baseUrl };
   }
   const baseUrl = options.baseUrl?.trim()
     || process.env.HYPIHUB_BASE_URL?.trim()
-    || options.oauth?.baseUrl?.trim()
     || "https://hypit.ai";
   const explicitKey = options.apiKey?.trim() || process.env.HYPIHUB_API_KEY?.trim();
   if (explicitKey !== undefined && explicitKey.length > 0) {
@@ -62,7 +50,6 @@ async function resolveNodeHypiHubCredential(options: NodeContentGrantOptions = {
   }
   try {
     const connection = openNodeHypiHubOAuthConnection({
-      ...(options.oauth ?? {}),
       baseUrl,
       ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     });

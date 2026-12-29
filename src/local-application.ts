@@ -9,7 +9,7 @@ import {
   type NodeHypitApplicationEndpointOptions,
 } from "./application-endpoint.js";
 import { resolveEnvExecutionConcurrency } from "./execution-node.js";
-import type { OpenNodeHypiHubOAuthConnectionOptions } from "./hypihub-auth-node.js";
+import type { HypiHubOAuthConnection } from "@hypit/hypihub";
 import {
   cleanupStaleLocalServiceEndpoint,
   localControlSocketPath,
@@ -22,7 +22,6 @@ function resolveHostRuntimePolicy(explicit?: {
   readonly capabilities?: ApplicationCapabilitiesInput;
   readonly trustedProxy?: boolean;
   readonly frameAncestors?: string;
-  readonly credentialFile?: string;
 }) {
   const envRemote = process.env.HYPIT_DEPLOYMENT?.trim().toLowerCase() === "remote";
   const deployment = explicit?.capabilities?.deployment ?? (envRemote ? "remote" : "local");
@@ -31,15 +30,11 @@ function resolveHostRuntimePolicy(explicit?: {
     ?? (process.env.HYPIT_HOST_MANAGED === "1" || deployment === "remote");
   const trustedProxy = explicit?.trustedProxy ?? (process.env.HYPIT_TRUSTED_PROXY === "1");
   const frameAncestors = explicit?.frameAncestors ?? process.env.HYPIT_FRAME_ANCESTORS;
-  const credentialFile = explicit?.credentialFile?.trim()
-    || process.env.HYPIT_CREDENTIAL_FILE?.trim()
-    || undefined;
   return {
     capabilities: { deployment, localFilesystem, managedHost },
     disableLocalBrowser: deployment === "remote",
     trustedProxy,
     frameAncestors,
-    credentialFile,
   };
 }
 
@@ -60,13 +55,12 @@ export async function startLocalApplication(
     readonly socketPath?: string;
     readonly idleTimeoutMs?: number;
     readonly onShutdown?: (reason: "handover" | "stop" | "idle") => void;
-    readonly onAccountChanged?: () => void;
-    readonly oauth?: OpenNodeHypiHubOAuthConnectionOptions;
+    /** The process-wide OAuth connection of an embedding application. */
+    readonly connection?: HypiHubOAuthConnection;
     readonly localPictureBackend?: PictureWorkerBackend;
     readonly capabilities?: ApplicationCapabilitiesInput;
     readonly trustedProxy?: boolean;
     readonly frameAncestors?: string;
-    readonly credentialFile?: string;
   },
 ) {
   const deadline = Date.now() + 8_000;
@@ -83,7 +77,6 @@ export async function startLocalApplication(
   if (reservation === undefined) throw new Error("Hypit Host startup is busy. Try again when the running Host is ready.");
 
   let binding: LocalExecutionBinding | undefined;
-  let unsubscribeAccount: (() => void) | undefined;
   let application: ReturnType<typeof openNodeHypitApplication> | undefined;
   let server: ReturnType<typeof openNodeHypitApplicationServer> | undefined;
   const lifetime = new AbortController();
@@ -92,7 +85,6 @@ export async function startLocalApplication(
       ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
       ...(options.trustedProxy === undefined ? {} : { trustedProxy: options.trustedProxy }),
       ...(options.frameAncestors === undefined ? {} : { frameAncestors: options.frameAncestors }),
-      ...(options.credentialFile === undefined ? {} : { credentialFile: options.credentialFile }),
     });
     const state = openNodeApplicationStateStore({
       dataRoot: nodeHypitDataRoot(),
@@ -100,14 +92,9 @@ export async function startLocalApplication(
     });
     const initialConcurrency = resolveEnvExecutionConcurrency() ?? state.settings().executionConcurrency;
     binding = await openLocalExecutionBinding({
-      ...(policy.credentialFile === undefined ? {} : { credentialFile: policy.credentialFile }),
-      ...(options.oauth === undefined ? {} : { oauth: options.oauth }),
+      ...(options.connection === undefined ? {} : { connection: options.connection }),
       accountConcurrency: initialConcurrency,
     });
-    if (options.onAccountChanged !== undefined) {
-      unsubscribeAccount = binding.account.subscribe(() => options.onAccountChanged?.());
-    }
-
     const localPictureVideo = {
       ...(process.env.HYPIT_FFMPEG_PATH?.trim() ? { ffmpegPath: process.env.HYPIT_FFMPEG_PATH.trim() } : {}),
       ...(process.env.HYPIT_FFPROBE_PATH?.trim() ? { ffprobePath: process.env.HYPIT_FFPROBE_PATH.trim() } : {}),
@@ -151,8 +138,6 @@ export async function startLocalApplication(
     const selectedBinding = binding;
     closeHost = async () => {
       lifetime.abort();
-      unsubscribeAccount?.();
-      unsubscribeAccount = undefined;
       try {
         await selectedServer.close();
         await selectedApplication.close();
@@ -173,8 +158,6 @@ export async function startLocalApplication(
     };
   } catch (error) {
     lifetime.abort();
-    unsubscribeAccount?.();
-    unsubscribeAccount = undefined;
     try {
       if (server !== undefined) await server.close();
       if (application !== undefined) await application.close();

@@ -274,7 +274,6 @@ for (const rel of [
   "src/execution-node.ts",
   "src/hypihub-auth-node.ts",
   "src/hypihub-credential-node.ts",
-  "src/hypihub-managed-credential.ts",
   "src/hypit-account-node.ts",
   "src/local-endpoint.ts",
   "src/local-application.ts",

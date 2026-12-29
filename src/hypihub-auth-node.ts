@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
-  createHypiHubOAuthConnection, DEFAULT_HYPIHUB_CLIENT_ID,
+  createHypiHubOAuthConnection, DEFAULT_HYPIHUB_CLIENT_ID, HypiHubOAuthError,
   type HypiHubOAuthAttempt, type HypiHubOAuthConnection, type HypiHubOAuthStatus, type HypiHubOAuthStore,
 } from "@hypit/hypihub";
 import { openLocalHypiHubCredentialSlot } from "./hypihub-credential-node.js";
@@ -68,6 +68,7 @@ export async function beginNodeHypiHubAuthorization(
   void result.catch(() => undefined);
   const timer = setTimeout(() => cancel(new Error("Hypit authorization timed out.")), Math.max(1, attempt.expiresAt - Date.now()));
   let accepting = true;
+  attempt.signal.addEventListener("abort", () => cancel(), { once: true });
   server?.once("error", () => cancel(new Error("The Hypit loopback listener failed.")));
 
   function close() {
@@ -75,7 +76,7 @@ export async function beginNodeHypiHubAuthorization(
     server?.close();
   }
 
-  function cancel(error: Error) {
+  function cancel(error: Error = new HypiHubOAuthError("hypihub-authorization-cancelled", "Hypit authorization was cancelled.")) {
     if (!accepting) return;
     accepting = false;
     attempt.cancel();
@@ -173,6 +174,6 @@ export async function beginNodeHypiHubAuthorization(
       complete(state, code);
       return await result;
     },
-    cancel: () => cancel(new Error("Hypit authorization was cancelled.")),
+    cancel: () => cancel(),
   };
 }

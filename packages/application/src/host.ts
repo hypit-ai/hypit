@@ -309,7 +309,6 @@ function semanticSessionKey(
 
 function createSignedOutAccountController(): ApplicationAccountController {
   const projection: ApplicationAccountProjection = {
-    mode: "oauth",
     status: "signed-out",
     origin: "https://hypit.ai",
   };
