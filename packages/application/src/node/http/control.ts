@@ -1,10 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isCapabilityProtocolId, type CapabilityProtocolId } from "@hypit/execution/model";
 import { HypitError, parseLocalePreference } from "@hypit/project";
-import { isSemanticRoute } from "../../bridge/index.js";
 import {
   applicationProtocolVersion,
   defaultWorkspaceMode,
+  isSemanticRoute,
   isValidExecutionConcurrency,
   MAX_EXECUTION_CONCURRENCY,
   MIN_EXECUTION_CONCURRENCY,

@@ -1172,10 +1172,8 @@ export function Studio({
                       key={scene.composition}
                       playheadClock={playheadClock}
                       review={review.comments}
-                      projectId={surfaceProjectId}
                       projectName={projectName}
                       document={session.project.document}
-                      revision={session.status.revision}
                       composition={scene.composition}
                       indexedComments={review.indexedComments}
                       visibleComments={review.visibleComments}

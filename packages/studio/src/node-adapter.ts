@@ -1,7 +1,6 @@
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
-import { parseAllowedOrigins } from "@hypit/application/bridge";
 import type { NodeApplicationHomeAdapter } from "@hypit/application/node";
 import { parseLocalePreference } from "@hypit/project";
 
@@ -17,9 +16,38 @@ export type StudioAppNodeAdapterOptions = {
   readonly packOrigins?: () => readonly (string | undefined)[];
   /** Optional resolver returning the persisted application theme so `index.html` paints the right theme on byte 0. */
   readonly theme?: () => "light" | "dark" | "system" | undefined;
-  /** Optional whitespace-separated allowed host origins for CSP `frame-ancestors` and `<meta name="hypit-host-origins">` (defaults to `HYPIT_FRAME_ANCESTORS`). */
+  /** Optional whitespace-separated allowed host origins for CSP `frame-ancestors` (defaults to `HYPIT_FRAME_ANCESTORS`). */
   readonly frameAncestors?: string;
 };
+
+function normalizeHttpOrigin(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed === "*" || trimmed.includes("*")) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+    if (parsed.username.length > 0 || parsed.password.length > 0) return undefined;
+    if (parsed.pathname !== "/" && parsed.pathname !== "") return undefined;
+    if (parsed.search.length > 0 || parsed.hash.length > 0) return undefined;
+    return parsed.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Parse a space-separated list of trusted HTTP(S) origins. Skips wildcards, credentials, paths, and duplicates. */
+function parseAllowedOrigins(raw: string | undefined): readonly string[] {
+  if (typeof raw !== "string" || raw.trim().length === 0) return [];
+  const origins: string[] = [];
+  const seen = new Set<string>();
+  for (const token of raw.trim().split(/\s+/u)) {
+    const normalized = normalizeHttpOrigin(token);
+    if (normalized === undefined || seen.has(normalized)) continue;
+    seen.add(normalized);
+    origins.push(normalized);
+  }
+  return origins;
+}
 
 function parseHttpUrl(raw: string | undefined): URL | undefined {
   if (raw === undefined) return undefined;
@@ -151,9 +179,6 @@ export function createStudioAppNodeAdapter(options: StudioAppNodeAdapterOptions 
           `    <link rel="dns-prefetch" href="${escapeHtmlAttr(discoverUrl.origin)}" />\n`,
           `    <link rel="preconnect" href="${escapeHtmlAttr(discoverUrl.origin)}" crossorigin />\n`,
           `    <meta name="hypit-discover-url" content="${escapeHtmlAttr(discoverUrl.toString())}" />\n`,
-          ...(frameAncestors.length > 0
-            ? [`    <meta name="hypit-host-origins" content="${escapeHtmlAttr(frameAncestors.join(" "))}" />\n`]
-            : []),
           ...(transientLocale !== undefined
             ? [`    <meta name="hypit-initial-locale" content="${escapeHtmlAttr(transientLocale)}" />\n`]
             : []),

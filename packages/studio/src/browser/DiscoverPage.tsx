@@ -18,6 +18,7 @@ import {
   type StudioPackInstallJob,
   type StudioPackStateEntry,
 } from "./api.js";
+import { desktopBridge } from "./desktop-bridge.js";
 import {
   buildDiscoverIframeUrl,
   DISCOVER_READY_TIMEOUT_MS,
@@ -42,7 +43,6 @@ import {
   STUDIO_THEME_TRANSITION_MS,
   type ResolvedStudioTheme,
 } from "./shared/theme.js";
-import { isSurfacePromptDelivered, useSurfaceBridge } from "./surface-bridge.js";
 import { Topbar } from "./Topbar.js";
 
 export type DiscoverPageProps = {
@@ -99,9 +99,8 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 
 export function DiscoverPage(props: DiscoverPageProps) {
   const { locale, t } = useI18n();
-  const bridge = useSurfaceBridge();
   const target = useMemo(() => resolveClientDiscoverTarget(), []);
-  const promptMode = resolveDiscoverPromptMode(bridge.embedded);
+  const promptMode = resolveDiscoverPromptMode(desktopBridge !== undefined);
 
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<DiscoverStatus>(initialStatus);
@@ -379,16 +378,15 @@ export function DiscoverPage(props: DiscoverPageProps) {
         case "hypit:action": {
           switch (message.action) {
             case "copyPrompt": {
-              void bridge.sendPrompt({ source: "prompt", text: message.text }).then((outcome) => {
-                if (!isSurfacePromptDelivered(outcome) && !message.copied) {
-                  void copyTextToClipboard(message.text)
-                    .then((ok) => {
-                      if (latestContextRef.current.promptMode !== "use") return;
-                      if (ok) showNotice(t("discover.copiedPrompt"), "success");
-                      else showNotice("Clipboard access was denied.", "error");
-                    });
-                }
-              });
+              const copyPrompt = async () => {
+                if (message.copied) return;
+                const ok = await copyTextToClipboard(message.text);
+                if (latestContextRef.current.promptMode !== "use") return;
+                if (ok) showNotice(t("discover.copiedPrompt"), "success");
+                else showNotice("Clipboard access was denied.", "error");
+              };
+              if (desktopBridge) void desktopBridge.insertPrompt(message.text).catch(copyPrompt);
+              else void copyPrompt();
               break;
             }
             case "openExternal": {
@@ -479,7 +477,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [target.origin, postToEmbed, props.onNavigate, props.onRefresh, refreshHostPacks, showNotice, handlePackError, t, bridge]);
+  }, [target.origin, postToEmbed, props.onNavigate, props.onRefresh, refreshHostPacks, showNotice, handlePackError, t]);
 
   const handleSelectTab = useCallback((tab: string | null) => {
     const resolved = tab === "community" ? "community" : "explore";
