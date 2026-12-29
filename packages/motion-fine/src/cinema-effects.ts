@@ -166,7 +166,7 @@ fn distortRefUv(p: vec2<f32>, r2: f32, k1: f32, k2: f32, invScale: f32, refMin: 
   let uvB = distortRefUv(p, r2, u.u_k1 - disp, u.u_k2, invScale, refMin, refSize, regMin, regSize);
   let cR = sample_u_signal(uvR, lod);
   let cB = sample_u_signal(uvB, lod);
-  let outA = clamp(cR.a * 0.2126 + cG.a * 0.7152 + cB.a * 0.0722, 0.0, 1.0);
+  let outA = clamp(cR.a * hypitRec709Weights.r + cG.a * hypitRec709Weights.g + cB.a * hypitRec709Weights.b, 0.0, 1.0);
   return vec4<f32>(cR.r, cG.g, cB.b, outA);
 }
 `;
@@ -479,77 +479,6 @@ export const filmGateWeaveEffect = defineProcess({
   },
 });
 
-const depthDecodeWgslHelper = `
-fn decodeDepthMapSample(sample: vec4<f32>, encoding: f32, invert: f32) -> f32 {
-  let rgb = clamp(select(vec3<f32>(0.0), sample.rgb / max(sample.a, 1e-4), sample.a > 1e-4), vec3<f32>(0.0), vec3<f32>(1.0));
-  let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-  var raw = luma;
-  if (encoding < 1.5) {
-    // 17-point matplotlib inferno colormap polyline in normalized sRGB (empirically verified against lucataco/depth-anything-video).
-    var lut = array<vec3<f32>, 17>(
-      vec3<f32>(0.001462, 0.000466, 0.013866),
-      vec3<f32>(0.050383, 0.029803, 0.162165),
-      vec3<f32>(0.145759, 0.044576, 0.330378),
-      vec3<f32>(0.258234, 0.038571, 0.406485),
-      vec3<f32>(0.362553, 0.070677, 0.431954),
-      vec3<f32>(0.467199, 0.111200, 0.427254),
-      vec3<f32>(0.573107, 0.145912, 0.402904),
-      vec3<f32>(0.678489, 0.184611, 0.360000),
-      vec3<f32>(0.777967, 0.236712, 0.300592),
-      vec3<f32>(0.865006, 0.316822, 0.226055),
-      vec3<f32>(0.931797, 0.415006, 0.142290),
-      vec3<f32>(0.972153, 0.528416, 0.053863),
-      vec3<f32>(0.987622, 0.645320, 0.039886),
-      vec3<f32>(0.980032, 0.766402, 0.159254),
-      vec3<f32>(0.952995, 0.881010, 0.349120),
-      vec3<f32>(0.956052, 0.967262, 0.548400),
-      vec3<f32>(0.988362, 0.998364, 0.644924)
-    );
-    var bestD2 = 1e9;
-    var bestT = 0.0;
-    for (var i: i32 = 0; i < 16; i = i + 1) {
-      let a = lut[i];
-      let b1 = lut[i + 1];
-      let ab = b1 - a;
-      let ap = rgb - a;
-      let denom = max(dot(ab, ab), 1e-6);
-      let f = clamp(dot(ap, ab) / denom, 0.0, 1.0);
-      let diff = ap - ab * f;
-      let d2 = dot(diff, diff);
-      if (d2 < bestD2) {
-        bestD2 = d2;
-        bestT = (f32(i) + f) * 0.0625;
-      }
-    }
-    if (encoding > 0.5) {
-      raw = bestT;
-    } else {
-      let chroma = max(rgb.r, max(rgb.g, rgb.b)) - min(rgb.r, min(rgb.g, rgb.b));
-      let useInf = smoothstep(0.025, 0.08, chroma);
-      raw = mix(luma, bestT, useInf);
-    }
-  }
-  return select(raw, 1.0 - raw, invert > 0.5);
-}
-`;
-
-const depthMedian9Helper = `
-fn median9(v0: f32, v1: f32, v2: f32, v3: f32, v4: f32, v5: f32, v6: f32, v7: f32, v8: f32) -> f32 {
-  var a = array<f32, 9>(v0, v1, v2, v3, v4, v5, v6, v7, v8);
-  for (var i: i32 = 1; i < 9; i = i + 1) {
-    let key = a[i];
-    var j = i - 1;
-    loop {
-      if (j < 0 || a[j] <= key) { break; }
-      a[j + 1] = a[j];
-      j = j - 1;
-    }
-    a[j + 1] = key;
-  }
-  return a[4];
-}
-`;
-
 const anisotropicDepthDecodeFragment = `
 struct Params {
   u_focusDepth: f32,
@@ -564,22 +493,16 @@ struct Params {
   u_depthEncoding: f32,
   u_invertDepth: f32,
 };
-${depthDecodeWgslHelper}
 
 @fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
   if (u.u_hasDepthMap > 0.5) {
     let dm = sample_u_depthMap(in.uv, 0.0);
     if (dm.a > 0.001) {
-      return vec4<f32>(decodeDepthMapSample(dm, u.u_depthEncoding, u.u_invertDepth), 1.0, 0.0, 1.0);
+      return vec4<f32>(hypitDecodeDepthMap(dm, u.u_depthEncoding, u.u_invertDepth), 1.0, 0.0, 1.0);
     }
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
-  let d3 = sample_u_depth3d(in.uv, 0.0);
-  if (d3.z >= 0.5) {
-    let nearness = clamp(1.0 - d3.y, 0.0, 1.0);
-    return vec4<f32>(select(nearness, 1.0 - nearness, u.u_invertDepth > 0.5), 1.0, 0.0, 1.0);
-  }
-  return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  return vec4<f32>(hypitDepthAovNearness(sample_u_depth3d(in.uv, 0.0), u.u_invertDepth), 0.0, 1.0);
 }
 `;
 
@@ -597,7 +520,6 @@ struct Params {
   u_depthEncoding: f32,
   u_invertDepth: f32,
 };
-${depthMedian9Helper}
 
 @fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
   let c = sample_u_rawDepth(in.uv, 0.0);
@@ -612,7 +534,16 @@ ${depthMedian9Helper}
   let s6 = sample_u_rawDepth(in.uv + stepUv * vec2<f32>(-1.0,  1.0), 0.0).x;
   let s7 = sample_u_rawDepth(in.uv + stepUv * vec2<f32>( 0.0,  1.0), 0.0).x;
   let s8 = sample_u_rawDepth(in.uv + stepUv * vec2<f32>( 1.0,  1.0), 0.0).x;
-  return vec4<f32>(median9(s0, s1, s2, s3, s4, s5, s6, s7, s8), c.y, 0.0, 1.0);
+  return vec4<f32>(hypitMedian9(array<f32, 9>(s0, s1, s2, s3, s4, s5, s6, s7, s8)), c.y, 0.0, 1.0);
+}
+`;
+
+const anisoCocWgsl = `
+fn anisoCocPx(nearness: f32, valid: f32, maxR: f32) -> f32 {
+  if (valid < 0.5) { return maxR; }
+  let excess = max(abs(nearness - u.u_focusDepth) - u.u_focusRange, 0.0);
+  let denom = max(0.32, u.u_focusRange * 1.4);
+  return clamp(excess / denom, 0.0, 1.0) * maxR;
 }
 `;
 
@@ -631,13 +562,7 @@ struct Params {
   u_invertDepth: f32,
 };
 
-fn anisoCocPx(nearness: f32, valid: f32, maxR: f32) -> f32 {
-  if (valid < 0.5) { return maxR; }
-  let excess = max(abs(nearness - u.u_focusDepth) - u.u_focusRange, 0.0);
-  let denom = max(0.32, u.u_focusRange * 1.4);
-  return clamp(excess / denom, 0.0, 1.0) * maxR;
-}
-
+${anisoCocWgsl}
 @fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
   let maxR = clamp(u.u_maxRadius, 0.0, 64.0);
   let cd = sample_u_depth(in.uv, 0.0).xy;
@@ -690,13 +615,7 @@ struct Params {
   u_invertDepth: f32,
 };
 
-fn anisoCocPx(nearness: f32, valid: f32, maxR: f32) -> f32 {
-  if (valid < 0.5) { return maxR; }
-  let excess = max(abs(nearness - u.u_focusDepth) - u.u_focusRange, 0.0);
-  let denom = max(0.32, u.u_focusRange * 1.4);
-  return clamp(excess / denom, 0.0, 1.0) * maxR;
-}
-
+${anisoCocWgsl}
 fn polygonApertureScale(ang: f32, blades: f32) -> f32 {
   if (blades < 3.0) { return 1.0; }
   let n = floor(blades + 0.5);
@@ -735,7 +654,7 @@ fn polygonApertureScale(ang: f32, blades: f32) -> f32 {
   let hiStrength = max(0.0, u.u_highlightBoost);
 
   let centerStraight = select(vec3<f32>(0.0), max(centerCol.rgb, vec3<f32>(0.0)) / max(centerCol.a, 1e-4), centerCol.a > 1e-4);
-  let centerLuma = min(dot(centerStraight, vec3<f32>(0.2126, 0.7152, 0.0722)), 32.0);
+  let centerLuma = min(hypitRec709Luma(centerStraight), 32.0);
   let centerHi = 1.0 + hiStrength * smoothstep(0.65, 1.5, centerLuma) * centerLuma * clamp(centerCol.a, 0.0, 1.0);
   var acc = centerCol * centerHi;
   var wSum = centerHi;
@@ -767,7 +686,7 @@ fn polygonApertureScale(ang: f32, blades: f32) -> f32 {
     if (cov > 0.001) {
       let tapCol = sample_u_signal(tapUv, lod);
       let tapStraight = select(vec3<f32>(0.0), max(tapCol.rgb, vec3<f32>(0.0)) / max(tapCol.a, 1e-4), tapCol.a > 1e-4);
-      let luma = min(dot(tapStraight, vec3<f32>(0.2126, 0.7152, 0.0722)), 32.0);
+      let luma = min(hypitRec709Luma(tapStraight), 32.0);
       let hi = 1.0 + hiStrength * smoothstep(0.65, 1.5, luma) * luma * clamp(tapCol.a, 0.0, 1.0);
       let w = cov * hi;
       acc += tapCol * w;

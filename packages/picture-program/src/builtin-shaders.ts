@@ -567,6 +567,14 @@ struct PackUniforms {
 }
 `;
 
+/** Quantize straight RGBA to 16 bits per channel as two little-endian `u32` words (`rgba64le`). */
+const wgslPackRgba16 = `
+fn packRgba16(c: vec4<f32>) -> vec2<u32> {
+  let q = vec4<u32>(round(clamp(c, vec4<f32>(0.0), vec4<f32>(1.0)) * 65535.0));
+  return vec2<u32>(q.x | (q.y << 16u), q.z | (q.w << 16u));
+}
+`;
+
 /**
  * 16-bit integer FBO Sink B pack wrapper (`RGBA32UI` 2-pixel packed -> `rgba64le`) for WebGL 2 readback.
  * Packs 2 adjacent 16-bit RGBA output pixels (`2 * 64 bit = 128 bit = 1 uvec4`) per texel into a
@@ -574,7 +582,7 @@ struct PackUniforms {
  * transfers at 8 B/px (matching WebGPU `cs_pack_buffer`) instead of 16 B/px.
  * Shares `finishPackedRgba` verbatim with `wgslRgbaPackSource` and `wgslPackBufferComputeSource`.
  */
-export const wgslRgbaPack16Source = `${wgslFullscreenVertex}${WGSL_OUTPUT_FINISH_HELPERS}
+export const wgslRgbaPack16Source = `${wgslFullscreenVertex}${WGSL_OUTPUT_FINISH_HELPERS}${wgslPackRgba16}
 struct PackUniforms {
   bgRgba: vec4<f32>,
   params: vec4<f32>,
@@ -593,11 +601,7 @@ fn packPixel16(px: i32, py: i32) -> vec2<u32> {
     vec2<f32>(f32(px) + 0.5, f32(py) + 0.5),
     u.params.w,
   );
-  let r = u32(round(clamp(outRgba.r, 0.0, 1.0) * 65535.0));
-  let g = u32(round(clamp(outRgba.g, 0.0, 1.0) * 65535.0));
-  let b = u32(round(clamp(outRgba.b, 0.0, 1.0) * 65535.0));
-  let a = u32(round(clamp(outRgba.a, 0.0, 1.0) * 65535.0));
-  return vec2<u32>((r & 0xffffu) | ((g & 0xffffu) << 16u), (b & 0xffffu) | ((a & 0xffffu) << 16u));
+  return packRgba16(outRgba);
 }
 
 @fragment fn fs_pack16(in: FullOut) -> @location(0) vec4<u32> {
@@ -618,7 +622,7 @@ fn packPixel16(px: i32, py: i32) -> vec2<u32> {
  * WebGPU-internal Sink B storage-buffer pack wrapper (zero row-stride padding for `MAP_READ`).
  * Shares `finishPackedRgba` verbatim with `wgslRgbaPackSource` and `wgslRgbaPack16Source`.
  */
-export const wgslPackBufferComputeSource = `${WGSL_OUTPUT_FINISH_HELPERS}
+export const wgslPackBufferComputeSource = `${WGSL_OUTPUT_FINISH_HELPERS}${wgslPackRgba16}
 struct PackBufferUniforms {
   bgRgba: vec4<f32>,
   params: vec4<f32>,
@@ -646,12 +650,9 @@ fn cs_pack_buffer(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let idx = gid.y * u.dims.x + gid.x;
   if (u.dims.z >= 16u) {
-    let r = u32(round(clamp(outRgba.r, 0.0, 1.0) * 65535.0));
-    let g = u32(round(clamp(outRgba.g, 0.0, 1.0) * 65535.0));
-    let b = u32(round(clamp(outRgba.b, 0.0, 1.0) * 65535.0));
-    let a = u32(round(clamp(outRgba.a, 0.0, 1.0) * 65535.0));
-    u_out[idx * 2u] = (r & 0xffffu) | ((g & 0xffffu) << 16u);
-    u_out[idx * 2u + 1u] = (b & 0xffffu) | ((a & 0xffffu) << 16u);
+    let packed = packRgba16(outRgba);
+    u_out[idx * 2u] = packed.x;
+    u_out[idx * 2u + 1u] = packed.y;
   } else {
     let r = u32(round(clamp(outRgba.r, 0.0, 1.0) * 255.0));
     let g = u32(round(clamp(outRgba.g, 0.0, 1.0) * 255.0));

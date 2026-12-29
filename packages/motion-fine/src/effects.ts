@@ -35,7 +35,7 @@ struct Params {
   }
   let invW = max(wSum, vec3<f32>(1e-5));
   let aRgb = accAlpha / invW;
-  let outA = clamp(dot(aRgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+  let outA = clamp(hypitRec709Luma(aRgb), 0.0, 1.0);
   let dispersed = vec4<f32>(accRgb / invW, outA);
   return mix(center, dispersed, clamp(u.u_intensity, 0.0, 1.0));
 }`;
@@ -152,10 +152,6 @@ struct Params {
   u_maxRadius: f32,
 };
 
-fn pmbIgnJitter(px: vec2<f32>) -> f32 {
-  return fract(52.9829189 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715))));
-}
-
 @fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
   let uv = clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0));
   let centerColor = textureSampleLevel(u_signal, samp, uv, 0.0);
@@ -194,7 +190,7 @@ fn pmbIgnJitter(px: vec2<f32>) -> f32 {
   let nSamples = select(select(13, 19, b.u_quality > 1.5), 9, b.u_quality < 0.5);
   let invN = 1.0 / f32(nSamples);
   let stepPx = (2.0 * walkSpeed) * invN;
-  let jitter = pmbIgnJitter(in.pos.xy) - 0.5;
+  let jitter = hypitIgn(in.pos.xy) - 0.5;
   var accum = vec4<f32>(0.0);
   var totalWeight = 0.0;
 
@@ -227,15 +223,7 @@ fn pmbIgnJitter(px: vec2<f32>) -> f32 {
 }
 `;
 
-const bokehCocDilateFragment = `
-struct Params {
-  u_focusDistance: f32,
-  u_focusRange: f32,
-  u_maxRadius: f32,
-  u_highlightBoost: f32,
-  u_samples: f32,
-};
-
+const bokehCocWgsl = `
 fn bokehCocPx(d: vec4<f32>, maxR: f32) -> f32 {
   if (d.z < 0.5) { return maxR; }
   let vz = max(d.x, 1.0);
@@ -245,7 +233,18 @@ fn bokehCocPx(d: vec4<f32>, maxR: f32) -> f32 {
   let denom = max(min(vz, fDist) * 0.5, max(fRange, 100.0));
   return clamp(excess / denom, 0.0, 1.0) * maxR;
 }
+`;
 
+const bokehCocDilateFragment = `
+struct Params {
+  u_focusDistance: f32,
+  u_focusRange: f32,
+  u_maxRadius: f32,
+  u_highlightBoost: f32,
+  u_samples: f32,
+};
+
+${bokehCocWgsl}
 @fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
   let maxR = clamp(u.u_maxRadius, 0.0, 64.0);
   let centerDepth = sample_u_depth(in.uv, 0.0);
@@ -286,16 +285,7 @@ struct Params {
   u_samples: f32,
 };
 
-fn bokehCocPx(d: vec4<f32>, maxR: f32) -> f32 {
-  if (d.z < 0.5) { return maxR; }
-  let vz = max(d.x, 1.0);
-  let fDist = max(u.u_focusDistance, 1.0);
-  let fRange = max(u.u_focusRange, 0.0);
-  let excess = max(abs(vz - fDist) - fRange, 0.0);
-  let denom = max(min(vz, fDist) * 0.5, max(fRange, 100.0));
-  return clamp(excess / denom, 0.0, 1.0) * maxR;
-}
-
+${bokehCocWgsl}
 @fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
   let maxR = clamp(u.u_maxRadius, 0.0, 64.0);
   let centerCol = sample_u_signal(in.uv, 0.0);
@@ -319,7 +309,7 @@ fn bokehCocPx(d: vec4<f32>, maxR: f32) -> f32 {
   let hiStrength = max(0.0, u.u_highlightBoost);
 
   let centerStraight = select(vec3<f32>(0.0), max(centerCol.rgb, vec3<f32>(0.0)) / max(centerCol.a, 1e-4), centerCol.a > 1e-4);
-  let centerLuma = min(dot(centerStraight, vec3<f32>(0.2126, 0.7152, 0.0722)), 32.0);
+  let centerLuma = min(hypitRec709Luma(centerStraight), 32.0);
   let centerHi = 1.0 + hiStrength * smoothstep(0.65, 1.5, centerLuma) * centerLuma * clamp(centerCol.a, 0.0, 1.0);
   var acc = centerCol * centerHi;
   var wSum = centerHi;
@@ -352,7 +342,7 @@ fn bokehCocPx(d: vec4<f32>, maxR: f32) -> f32 {
     if (cov > 0.001) {
       let tapCol = sample_u_signal(tapUv, lod);
       let tapStraight = select(vec3<f32>(0.0), max(tapCol.rgb, vec3<f32>(0.0)) / max(tapCol.a, 1e-4), tapCol.a > 1e-4);
-      let luma = min(dot(tapStraight, vec3<f32>(0.2126, 0.7152, 0.0722)), 32.0);
+      let luma = min(hypitRec709Luma(tapStraight), 32.0);
       let hi = 1.0 + hiStrength * smoothstep(0.65, 1.5, luma) * luma * clamp(tapCol.a, 0.0, 1.0);
       let w = cov * hi;
       acc = acc + tapCol * w;

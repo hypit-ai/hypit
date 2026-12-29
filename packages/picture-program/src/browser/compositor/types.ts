@@ -29,6 +29,20 @@ export const OFFSCREEN_FORMAT = "rgba8unorm" as const;
 export const FLOAT16_FORMAT = "rgba16float" as const;
 export type OffscreenSurfaceFormat = typeof OFFSCREEN_FORMAT | typeof FLOAT16_FORMAT;
 
+/** Format a render target actually gets: `rgba16float` needs float16 render support, otherwise `rgba8unorm`. */
+export function renderableFormat<F extends string>(format: F, hasFloat16Render: boolean): F | typeof OFFSCREEN_FORMAT {
+  return format === FLOAT16_FORMAT && !hasFloat16Render ? OFFSCREEN_FORMAT : format;
+}
+
+export type YuvColorMatrix = "bt601" | "bt709" | "bt2020nc";
+
+/** Luma weights `(kr, kb)` of a YUV matrix; `kg = 1 - kr - kb`. */
+export function yuvLumaWeights(matrix: YuvColorMatrix): { readonly kr: number; readonly kb: number } {
+  if (matrix === "bt601") return { kr: 0.299, kb: 0.114 };
+  if (matrix === "bt2020nc") return { kr: 0.2627, kb: 0.0593 };
+  return { kr: 0.2126, kb: 0.0722 };
+}
+
 export type DeviceLostError = Error & { code: string };
 
 export function createDeviceLostError(stage?: string): DeviceLostError {

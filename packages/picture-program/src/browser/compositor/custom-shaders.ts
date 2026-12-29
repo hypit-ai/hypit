@@ -2,14 +2,14 @@ import {
   decimalToRational,
   rational,
 } from "@hypit/temporal/algebra";
-import type {
-  PictureSamplerSpec,
-  PictureUniformValue,
+import { buildCustomFragmentWgsl } from "../../custom-shader-source.js";
+import {
+  normalizePictureSampler,
+  type PictureSamplerSpec,
+  type PictureUniformValue,
 } from "../../gpu-compositor.js";
 import type { PictureRect } from "../../picture-space.js";
 import { makeSampleInstant, type SampleInstant } from "../../temporal-footprint.js";
-import { wgslCustomShaderHeader } from "../../builtin-shaders.js";
-import { wgslCommonPreludeForSource } from "../../wgsl-common.js";
 import {
   wgslShaderUsesSpatialVelocity,
   type WgslParamsLayout,
@@ -116,41 +116,20 @@ export function createCustomShaderRegistry(
     const comp = host.getState().document.compositor;
     const src = comp.shaders[shaderIndex]!;
     const layout = comp.shaderLayouts?.[shaderIndex] ?? null;
-    const sortedNames = Object.keys(passInputs).sort();
-    const sortedSamplerNames = passSamplers ? Object.keys(passSamplers).sort() : [];
-    const samplerSpecs = sortedSamplerNames.map(name => passSamplers![name]!);
-    const samplerSig = sortedSamplerNames.map((name, i) => {
-      const s = samplerSpecs[i]!;
-      const u = s.addressModeU ?? s.addressMode ?? "clamp-to-edge";
-      const v = s.addressModeV ?? s.addressMode ?? "clamp-to-edge";
-      const f = s.filter ?? "linear";
-      return `${name}:${u}:${v}:${f}`;
+    const { code, headerLineCount, inputNames, samplerNames, samplerSpecs } = buildCustomFragmentWgsl({
+      source: src,
+      inputNames: Object.keys(passInputs),
+      samplers: passSamplers,
+      hasParams: layout !== null,
+    });
+    const samplerSig = samplerNames.map((name, i) => {
+      const s = normalizePictureSampler(samplerSpecs[i]!);
+      return `${name}:${s.key}:${s.transparentU}:${s.transparentV}`;
     }).join(",");
     const fmt: OffscreenSurfaceFormat = format === FLOAT16_FORMAT ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-    const cacheFmt = gpu.formatSpecificPrograms ? fmt : "any";
-    const key = src + "\0" + sortedNames.join(",") + "\0" + samplerSig + "\0" + (layout ? "1" : "0") + "\0" + cacheFmt;
-    const texDecls = sortedNames.map((name, idx) => "@group(0) @binding(" + (2 + idx) + ") var " + name + ": texture_2d<f32>;").join("\n");
-    const samplerDecls = sortedSamplerNames.map((name, sIdx) => {
-      const s = samplerSpecs[sIdx]!;
-      const u = s.addressModeU ?? s.addressMode ?? "clamp-to-edge";
-      const v = s.addressModeV ?? s.addressMode ?? "clamp-to-edge";
-      const bindingIdx = 2 + sortedNames.length + sIdx;
-      const decl = `@group(0) @binding(${bindingIdx}) var samp_${name}: sampler;`;
-      const conds: string[] = [];
-      if (u === "transparent-border") conds.push("uv.x >= 0.0 && uv.x <= 1.0");
-      if (v === "transparent-border") conds.push("uv.y >= 0.0 && uv.y <= 1.0");
-      const helper = conds.length > 0
-        ? `fn sample_${name}(uv: vec2<f32>, lod: f32) -> vec4<f32> { let c = textureSampleLevel(${name}, samp_${name}, uv, lod); return select(vec4<f32>(0.0), c, ${conds.join(" && ")}); }`
-        : `fn sample_${name}(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLevel(${name}, samp_${name}, uv, lod); }`;
-      return `${decl}\n${helper}`;
-    }).join("\n");
-    const paramsDecl = layout ? "\n@group(1) @binding(0) var<uniform> u: Params;\n" : "\n";
-    const commonPrelude = wgslCommonPreludeForSource(src);
-    const header = wgslCustomShaderHeader + commonPrelude + texDecls + (samplerDecls.length > 0 ? "\n" + samplerDecls : "") + paramsDecl;
-    const headerLineCount = header.split("\n").length - 1;
-    const code = header + src;
+    const key = src + "\0" + inputNames.join(",") + "\0" + samplerSig + "\0" + (layout ? "1" : "0") + "\0" + fmt;
     const usesSpatialVelocity = wgslShaderUsesSpatialVelocity(src);
-    return { key, code, headerLineCount, sortedNames, sortedSamplerNames, samplerSpecs, usesSpatialVelocity, layout, format: fmt };
+    return { key, code, headerLineCount, sortedNames: inputNames, sortedSamplerNames: samplerNames, samplerSpecs, usesSpatialVelocity, layout, format: fmt };
   }
 
   function ensureCustomPipeline(

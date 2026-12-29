@@ -361,6 +361,34 @@ export type PictureSamplerSpec = {
   readonly filter?: PictureSamplerFilterMode;
 };
 
+/** Hardware sampler state plus the axes whose out-of-range samples a shader helper turns transparent. */
+export type NormalizedPictureSampler = {
+  readonly key: string;
+  readonly addressModeU: Exclude<PictureSamplerAddressMode, "transparent-border">;
+  readonly addressModeV: Exclude<PictureSamplerAddressMode, "transparent-border">;
+  readonly filter: PictureSamplerFilterMode;
+  readonly transparentU: boolean;
+  readonly transparentV: boolean;
+};
+
+/** Single owner of sampler defaults, per-axis overrides and `transparent-border` lowering to `clamp-to-edge`. */
+export function normalizePictureSampler(spec: PictureSamplerSpec | "linear" | "nearest" | "mip"): NormalizedPictureSampler {
+  const s: PictureSamplerSpec = typeof spec === "string" ? { filter: spec === "mip" ? "mipmap-linear" : spec } : spec;
+  const u = s.addressModeU ?? s.addressMode ?? "clamp-to-edge";
+  const v = s.addressModeV ?? s.addressMode ?? "clamp-to-edge";
+  const addressModeU = u === "transparent-border" ? "clamp-to-edge" : u;
+  const addressModeV = v === "transparent-border" ? "clamp-to-edge" : v;
+  const filter = s.filter ?? "linear";
+  return {
+    key: `${addressModeU}|${addressModeV}|${filter}`,
+    addressModeU,
+    addressModeV,
+    filter,
+    transparentU: u === "transparent-border",
+    transparentV: v === "transparent-border",
+  };
+}
+
 export type PictureShaderTemporalInput = {
   /** Upstream input key declared on the enclosing shader node's `inputs` (e.g. `"signal"`, `"outgoing"`, `"incoming"`). */
   readonly input: string;

@@ -536,7 +536,7 @@ export async function evalShaderNode(
                     const aTarget = surfTarget(aligned);
                     gpu.clearTarget(aTarget, [0, 0, 0, 0]);
                     gpu.flushPendingClear(rawDepth.view);
-                    gpu.drawQuad(aTarget, qWork.region, qWork.width, qWork.height, rawDepth.view!, rawDepth.region, mat4Identity(), 1, null, 0, "none", null, 0, null, true);
+                    gpu.drawQuad(aTarget, qWork.region, qWork.width, qWork.height, rawDepth.view!, rawDepth.region, mat4Identity(), 1, null, 0, "none", null, 0, null, "nearest");
                     aligned.contentToken = `${rawDepth.contentToken}|align:${qWork.width}x${qWork.height}`;
                   } catch (err) {
                     gpu.releaseSurface(aligned);

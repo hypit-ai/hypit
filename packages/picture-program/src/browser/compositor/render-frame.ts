@@ -461,7 +461,7 @@ export function createFrameRenderer(
               direct.externalSource ? null : surfView(direct),
               direct.region, mat4Identity(), 1, null, 0,
               nearest ? "none" : "over", null, direct.uvRot || 0, direct.externalSource || null,
-              nearest,
+              nearest ? "nearest" : "mip",
             );
             if (mipmapped && (inp.mipLevelCount ?? 1) > 1 && inp.tex) {
               gpu.flushPendingClear(inp.renderView ?? inp.view);

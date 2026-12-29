@@ -1,5 +1,5 @@
 import { wgslFullscreenVertex } from "./builtin-shaders.js";
-import { WGSL_SRGB_COLOR_HELPERS } from "./wgsl-common.js";
+import { WGSL_MEDIAN_HELPERS, WGSL_SRGB_COLOR_HELPERS } from "./wgsl-common.js";
 
 /**
  * Single-source `@fragment` WGSL kernels for R2/R3.1 multi-scale pyramidal bidirectional optical flow,
@@ -203,22 +203,8 @@ fn parabolicSubpixel(cNeg: f32, cMid: f32, cPos: f32) -> f32 {
  * 3x3 component-wise integer median filter on `(fwdU, fwdV, bwdU, bwdV)` flow fields.
  * Crushes isolated coarse-level flow outliers without blurring sharp motion boundaries.
  */
-export const wgslFlowMedianSource = `${wgslFullscreenVertex}
+export const wgslFlowMedianSource = `${wgslFullscreenVertex}${WGSL_MEDIAN_HELPERS}
 @group(0) @binding(2) var rawFlow: texture_2d<f32>;
-
-fn median9(arr: array<f32, 9>) -> f32 {
-  var v = arr;
-  for (var i: i32 = 0; i < 5; i = i + 1) {
-    var minIdx = i;
-    for (var j: i32 = i + 1; j < 9; j = j + 1) {
-      if (v[j] < v[minIdx]) { minIdx = j; }
-    }
-    let tmp = v[i];
-    v[i] = v[minIdx];
-    v[minIdx] = tmp;
-  }
-  return v[4];
-}
 
 @fragment fn fs_flow_median(in: FullOut) -> @location(0) vec4<f32> {
   let coord = vec2<i32>(floor(in.pos.xy));
@@ -240,7 +226,7 @@ fn median9(arr: array<f32, 9>) -> f32 {
       k = k + 1;
     }
   }
-  return vec4<f32>(median9(fx), median9(fy), median9(bx), median9(by));
+  return vec4<f32>(hypitMedian9(fx), hypitMedian9(fy), hypitMedian9(bx), hypitMedian9(by));
 }
 `;
 

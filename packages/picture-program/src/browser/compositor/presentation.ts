@@ -1,22 +1,18 @@
-import { wgslRgbaPackSource } from "../../builtin-shaders.js";
 import type { PictureRect } from "../../picture-space.js";
 import { mat4Identity } from "../../space-math.js";
 import {
   isOpaqueVideoSource,
   surfTarget,
-  type BackendFragmentProgram,
   type BackendTexture,
-  type BackendTextureFormat,
-  type BackendTextureView,
   type CompositorBackend,
   type DirectCanvasTarget,
   type PresentSurfaceOptions,
 } from "./backend-contract.js";
 import { computeRootOutputDimensions } from "./frame-overrides.js";
 import type { TextureLedgerHandle } from "./gpu-ledger.js";
+import { createOutputPacker } from "./output-pack.js";
 import {
   extractMediaSourceDimensions,
-  packInternalPackUniforms,
   unpremultiplyRgbaBytesInPlace,
 } from "./quad-geometry.js";
 import type { CompositorSessionMetrics } from "./session-metrics.js";
@@ -30,7 +26,7 @@ import {
 
 /**
  * Single backend-agnostic Layer 2 owner of:
- * 1. Root surface presentation (`presentSurface`) via shared `wgslRgbaPackSource` + `drawQuad`
+ * 1. Root surface presentation (`presentSurface`) via `output-pack.ts` + `drawQuad`
  * 2. Direct external media/video presentation (`presentExternalSource`)
  * 3. `canvas-leaf` `context.input(name)` GPU->OffscreenCanvas materialization and `ownerNodeId` cache
  *
@@ -82,8 +78,7 @@ export function createCompositorPresentation(
   host: CompositorHostDeps,
   metrics: CompositorSessionMetrics,
 ): CompositorPresentation {
-  const packPrograms = new Map<string, BackendFragmentProgram>();
-  const packUniforms = new Float32Array(8);
+  const packer = createOutputPacker(gpu);
   let externalUploadTex: BackendTexture | null = null;
   const canvasInputCanvases = new Map<string, CachedCanvasInput>();
   // Headless / software 2D OffscreenCanvas readback presentation (owned in Layer 2 and accounted in `GpuTextureLedger`).
@@ -145,48 +140,6 @@ export function createCompositorPresentation(
     return Boolean(gpu.requiresCpuReadbackPresentation && readbackCanvas);
   }
 
-  function getPackProgram(format: BackendTextureFormat): BackendFragmentProgram {
-    const key = gpu.formatSpecificPrograms ? format : "any";
-    let prog = packPrograms.get(key);
-    if (!prog) {
-      prog = gpu.compileFragmentProgram({
-        label: `rgbaPack:${key}`,
-        wgsl: wgslRgbaPackSource,
-        vsEntry: "vs_full",
-        fsEntry: "fs_pack",
-        format,
-        hasUniform0: true,
-        textures: [{ binding: 1, sampleType: "unfilterable-float" }],
-        blend: "none",
-      });
-      packPrograms.set(key, prog);
-    }
-    return prog;
-  }
-
-  function runOutputPack(
-    target: RenderTarget,
-    width: number,
-    height: number,
-    srcView: BackendTextureView,
-    bgRgba: readonly [number, number, number, number],
-    alphaMode: number,
-    encodeSrgb: boolean,
-    displayTransform: number,
-    ditherStep: number,
-  ): void {
-    packInternalPackUniforms(packUniforms, bgRgba, alphaMode, encodeSrgb, displayTransform, ditherStep);
-    gpu.runFragmentPass({
-      program: getPackProgram(target.format),
-      target,
-      width,
-      height,
-      uniforms0: packUniforms,
-      textures: [{ binding: 1, view: srcView }],
-      clear: [0, 0, 0, 0],
-    });
-  }
-
   async function presentSurface(surf: CompositorSurface, opts: PresentSurfaceOptions): Promise<void> {
     const {
       width,
@@ -202,17 +155,13 @@ export function createCompositorPresentation(
     } = opts;
     const finishToTarget = (destTarget: RenderTarget): void => {
       if (rootIsLinear) {
-        runOutputPack(
-          destTarget,
-          width,
-          height,
-          surf.view!,
-          workingBgRgba,
-          straightAlpha ? 2 : 0,
-          true,
+        packer.pack(destTarget, width, height, surf.view!, {
+          bgRgba: workingBgRgba,
+          alphaMode: straightAlpha ? 2 : 0,
+          encodeSrgb: true,
           displayTransform,
-          ditherStep8,
-        );
+          ditherStep: ditherStep8,
+        });
       } else {
         gpu.clearTarget(destTarget, bgRgba);
         gpu.drawQuad(destTarget, region, width, height, surf.view!, region, mat4Identity(), 1, null, 0);
@@ -261,10 +210,10 @@ export function createCompositorPresentation(
     const screenTarget = gpu.acquireScreenTarget(pixelW, pixelH)!;
     const canvasRegion: PictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
     gpu.clearTarget(screenTarget, [0, 0, 0, 0]);
-    const canImportExt = typeof VideoFrame === "function"
+    const isOpaqueFrame = typeof VideoFrame === "function"
       && source instanceof VideoFrame
       && isOpaqueVideoSource(source);
-    if (canImportExt) {
+    if (isOpaqueFrame && gpu.supportsZeroCopyExternalVideo) {
       gpu.drawQuad(screenTarget, canvasRegion, pixelW, pixelH, null, canvasRegion, mat4Identity(), 1, null, 0, "none", null, 0, source);
       gpu.flush();
       gpu.commitScreenPresentation();
@@ -283,7 +232,7 @@ export function createCompositorPresentation(
       externalUploadTex.ledger.setPinned(true);
       try {
         gpu.uploadImage(externalUploadTex, source as VideoSourceLike, { opaque: isOpaqueVideoSource(source) });
-        gpu.drawQuad(screenTarget, canvasRegion, pixelW, pixelH, externalUploadTex.view, canvasRegion, mat4Identity(), 1, null, 0, "none");
+        gpu.drawQuad(screenTarget, canvasRegion, pixelW, pixelH, externalUploadTex.view, canvasRegion, mat4Identity(), 1, null, 0, "none", null, 0, null, isOpaqueFrame ? "linear" : "mip");
         gpu.flush();
         gpu.commitScreenPresentation();
       } finally {
@@ -369,7 +318,9 @@ export function createCompositorPresentation(
         const dstTarget = entry.target.acquireTarget(width, height);
         const r = surface.region || { x: 0, y: 0, width, height };
         if (encodeSrgb && !surface.externalSource) {
-          runOutputPack(dstTarget, width, height, surface.view!, [0, 0, 0, 0], 2, true, 0, 0);
+          packer.pack(dstTarget, width, height, surface.view!, {
+            bgRgba: [0, 0, 0, 0], alphaMode: 2, encodeSrgb: true, displayTransform: 0, ditherStep: 0,
+          });
         } else {
           gpu.clearTarget(dstTarget, [0, 0, 0, 0]);
           if (surface.externalSource) {
@@ -428,7 +379,9 @@ export function createCompositorPresentation(
     entry.ownerNodeId = ownerNodeId;
     gpu.textureLedger.pinForFrame(entry.ledger);
     try {
-      runOutputPack(surfTarget(unpacked), width, height, srcSurf.view!, [0, 0, 0, 0], 1, encodeSrgb, 0, 0);
+      packer.pack(surfTarget(unpacked), width, height, srcSurf.view!, {
+        bgRgba: [0, 0, 0, 0], alphaMode: 1, encodeSrgb, displayTransform: 0, ditherStep: 0,
+      });
       if (entry.width !== width || entry.height !== height || !entry.imageData) {
         entry.canvas.width = width;
         entry.canvas.height = height;
@@ -450,8 +403,7 @@ export function createCompositorPresentation(
     invalidateCanvasInputs();
     disposeReadbackCanvas();
     deleteExternalUploadTex(true);
-    for (const prog of packPrograms.values()) prog.destroy?.();
-    packPrograms.clear();
+    packer.dispose();
   }
 
   return {

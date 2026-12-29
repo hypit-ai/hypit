@@ -7,11 +7,11 @@ import {
 import { createFatalGpuRenderError } from "../../../../wgsl-params.js";
 import {
   GPU_TEXTURE_USAGE,
-  getNavigatorGpu,
   getWebGpuContext,
   type GpuAdapter,
   type GpuCanvasContext,
   type GpuDevice,
+  type GpuNavigator,
   type GpuError,
   type GpuTextureFormat,
 } from "../../../webgpu-types.js";
@@ -39,35 +39,19 @@ import { createWebGpuResources, wrapView } from "./resources.js";
  */
 
 export type CreateWebGpuBackendOptions = {
-  readonly adapter?: GpuAdapter;
-  readonly usedFallbackRequest?: boolean;
-  readonly backendReason?: string;
+  readonly gpu: GpuNavigator;
+  readonly adapter: GpuAdapter;
+  readonly usedFallbackRequest: boolean;
+  readonly backendReason: string;
 };
 
 export async function createWebGpuBackend(
   canvas: OffscreenCanvas,
   onDeviceLost: ((reason: string) => void) | null,
   runtime: BackendRuntimeDeps,
-  options?: CreateWebGpuBackendOptions,
+  options: CreateWebGpuBackendOptions,
 ): Promise<CompositorBackendDriver> {
-  const gpu = getNavigatorGpu();
-  if (!gpu) {
-    throw new Error("WebGPU (navigator.gpu) is unavailable in this browser context (requires a Secure Context and WebGPU-capable browser).");
-  }
-
-  let adapter = options?.adapter ?? null;
-  let usedFallbackRequest = options?.usedFallbackRequest === true;
-  if (!adapter) {
-    adapter = await gpu.requestAdapter({ powerPreference: "high-performance" });
-    if (!adapter) {
-      adapter = await gpu.requestAdapter({ forceFallbackAdapter: true });
-      usedFallbackRequest = true;
-    }
-  }
-  if (!adapter) {
-    throw new Error("Failed to acquire a WebGPU adapter.");
-  }
-
+  const { gpu, adapter, usedFallbackRequest, backendReason } = options;
   const adapterInfo = adapter.info ?? {};
   const vendor = adapterInfo.vendor || "";
   const architecture = adapterInfo.architecture || "";
@@ -82,7 +66,7 @@ export async function createWebGpuBackend(
     explicitFallback: Boolean(usedFallbackRequest || adapter.isFallbackAdapter),
     deviceMemoryGiB: detectDeviceMemoryGiB(),
   });
-  const { isFallbackAdapter, hardwareAccelerated, constrainedGpu, requiresCpuReadbackPresentation } = profile;
+  const { isFallbackAdapter, hardwareAccelerated, constrainedGpu, requiresCpuReadbackPresentation, requiresCpuImageUpload } = profile;
 
   const desiredLimits: Record<string, number> = {};
   if (adapter.limits) {
@@ -168,7 +152,7 @@ export async function createWebGpuBackend(
 
     const resources = createWebGpuResources({
       device,
-      requiresCpuReadbackPresentation,
+      requiresCpuImageUpload,
       runtime,
       assertAlive,
     });
@@ -253,7 +237,7 @@ export async function createWebGpuBackend(
     function getGpuInfo(): GpuInfo {
       return {
         backend: "webgpu",
-        ...(options?.backendReason ? { backendReason: options.backendReason } : {}),
+        backendReason,
         vendor,
         architecture,
         renderer,
@@ -281,8 +265,7 @@ export async function createWebGpuBackend(
       maxTexSize: resources.maxTexSize,
       maxCubeSize: resources.maxCubeSize,
       hasFloat16Render: true,
-      formatSpecificPrograms: true,
-      supportsZeroCopyExternalVideo: true,
+      supportsZeroCopyExternalVideo: !requiresCpuImageUpload,
       requiresCpuReadbackPresentation,
       empty2dView: resources.empty2dView,
       emptyLutView: resources.emptyLutView,
@@ -290,7 +273,7 @@ export async function createWebGpuBackend(
 
       isAlive,
       assertAlive,
-      needsExternalVideoBt709AppleUndo: source => needsUndoBt709Apple(source, "webgpu", platform),
+      needsExternalVideoBt709AppleUndo: source => needsUndoBt709Apple(source, platform),
       reportGpuError,
       consumeGpuError,
       runValidatedGpuWork,

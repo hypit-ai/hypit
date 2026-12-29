@@ -579,10 +579,7 @@ assertNoRuntimeImportCycles("render-local-no-cycles", join(ROOT, "packages/rende
     "packages/picture-program/src/browser/webgl2-probe.ts",
     "packages/picture-program/src/browser/compositor/backends/webgl2/index.ts",
   ]);
-  const allowedRequestAdapterFiles = new Set([
-    "packages/picture-program/src/browser/compositor/backend-factory.ts",
-    "packages/picture-program/src/browser/compositor/backends/webgpu/index.ts",
-  ]);
+  const requestAdapterOwner = "packages/picture-program/src/browser/compositor/backend-factory.ts";
   for (const file of walkFiles(join(ROOT, "packages"), TS_EXTS)) {
     const rel = relPosix(file);
     const sf = parseTs(file);
@@ -602,9 +599,9 @@ assertNoRuntimeImportCycles("render-local-no-cycles", join(ROOT, "packages/rende
         hitWebGl2 = true;
         fail("single-backend-policy-and-probe-owner", file, 'Direct getContext("webgl2") is allowed only in webgl2-probe.ts and backends/webgl2/index.ts');
       }
-      if (!hitRequestAdapter && method === "requestAdapter" && !allowedRequestAdapterFiles.has(rel)) {
+      if (!hitRequestAdapter && method === "requestAdapter" && rel !== requestAdapterOwner) {
         hitRequestAdapter = true;
-        fail("single-backend-policy-and-probe-owner", file, "requestAdapter() is allowed only in backend-factory.ts and backends/webgpu/index.ts");
+        fail("single-backend-policy-and-probe-owner", file, "requestAdapter() is allowed only in backend-factory.ts");
       }
     });
   }

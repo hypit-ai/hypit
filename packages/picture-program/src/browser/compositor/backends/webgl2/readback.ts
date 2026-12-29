@@ -1,14 +1,15 @@
 import { createFatalGpuRenderError } from "../../../../wgsl-params.js";
-import type {
-  BackendRuntimeDeps,
-  BackendTextureView,
-  PackedReadbackParams,
+import {
+  texTarget,
+  type BackendRuntimeDeps,
+  type BackendTextureView,
+  type PackedReadbackParams,
 } from "../../backend-contract.js";
+import { createOutputPacker } from "../../output-pack.js";
 import { OFFSCREEN_FORMAT, type CompositorSurface } from "../../types.js";
 import type { WebGl2Pipelines } from "./pipelines.js";
 import {
   unwrapTex,
-  unwrapView,
   type TrackedGlPbo,
   type WebGl2BackendTexture,
   type WebGl2Resources,
@@ -49,6 +50,7 @@ export function createWebGl2ReadbackController(deps: {
 }): WebGl2ReadbackController {
   const { gl, runtime, resources, pipelines, assertAlive } = deps;
   const { textureLedger } = resources;
+  const packer = createOutputPacker(pipelines);
 
   let packSurf8: WebGl2BackendTexture | null = null;
   let packSurf16: WebGl2BackendTexture | null = null;
@@ -153,23 +155,12 @@ export function createWebGl2ReadbackController(deps: {
     const slot = readbackSlots[slotIndex];
     if (!slot) throw new Error("Invalid readback slot " + slotIndex);
     discardPackedSlot(slotIndex);
-    const { width, height, bgRgba, alphaMode, encodeSrgb, displayTransform, bitDepth, ditherStep } = params;
+    const { width, height, bitDepth } = params;
     // 16-bit packs 2 adjacent RGBA16 pixels (128 bits = 1 uvec4) per `RGBA32UI` texel at `ceil(width / 2) x height`
     // so `gl.readPixels(RGBA_INTEGER, UNSIGNED_INT)` transfers at 8 B/px instead of 16 B/px.
     const packWidth = bitDepth === 16 ? ((width + 1) >>> 1) : width;
     const packDst = ensurePackSurf(packWidth, height, bitDepth);
-    pipelines.runInternalPack(
-      packDst,
-      packWidth,
-      height,
-      unwrapView(srcView).tex,
-      bgRgba,
-      alphaMode,
-      encodeSrgb,
-      displayTransform,
-      ditherStep,
-      bitDepth,
-    );
+    packer.pack(texTarget(packDst), packWidth, height, srcView, params);
     const pboBytes = bitDepth === 16 ? packWidth * height * 16 : width * height * 4;
     if (!slot.pbo || slot.pbo.byteLength < pboBytes) {
       if (slot.pbo) {
@@ -313,6 +304,7 @@ export function createWebGl2ReadbackController(deps: {
   }
 
   function dispose(): void {
+    packer.dispose();
     for (const slot of readbackSlots) {
       if (slot.sync) { try { gl.deleteSync(slot.sync); } catch {} slot.sync = null; }
       slot.pending = false;

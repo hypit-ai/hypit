@@ -74,6 +74,8 @@ export type ClassifiedGpuProfile = {
   readonly hardwareAccelerated: boolean;
   readonly constrainedGpu: boolean;
   readonly requiresCpuReadbackPresentation: boolean;
+  /** Images and `VideoFrame`s must reach GPU textures as CPU pixels (Linux software adapters cannot import them). */
+  readonly requiresCpuImageUpload: boolean;
 };
 
 /**
@@ -168,6 +170,15 @@ export function isSoftwareGpuText(text: string | null | undefined): boolean {
   return typeof text === "string" && SOFTWARE_RENDERER_RE.test(text);
 }
 
+/** Classify a UA-CH platform, `navigator.platform` or user-agent string. `darwin` is tested before `win`. */
+export function classifyPlatformText(text: string | null | undefined): BackendPolicyPlatform {
+  const lower = (text ?? "").toLowerCase();
+  if (lower.includes("mac") || lower.includes("darwin") || lower.includes("iphone") || lower.includes("ipad")) return "darwin";
+  if (lower.includes("win")) return "win32";
+  if (lower.includes("linux")) return "linux";
+  return "unknown";
+}
+
 export function detectWorkerPlatform(): BackendPolicyPlatform {
   if (typeof navigator === "undefined") return "unknown";
   const nav = navigator as {
@@ -175,11 +186,7 @@ export function detectWorkerPlatform(): BackendPolicyPlatform {
     readonly platform?: string;
     readonly userAgent?: string;
   };
-  const raw = (nav.userAgentData?.platform || nav.platform || nav.userAgent || "").toLowerCase();
-  if (raw.includes("win")) return "win32";
-  if (raw.includes("mac") || raw.includes("darwin") || raw.includes("iphone") || raw.includes("ipad")) return "darwin";
-  if (raw.includes("linux")) return "linux";
-  return "unknown";
+  return classifyPlatformText(nav.userAgentData?.platform || nav.platform || nav.userAgent);
 }
 
 export function detectDeviceMemoryGiB(): number | undefined {
@@ -200,12 +207,13 @@ export function classifyGpuProfile(input: GpuProfileInput): ClassifiedGpuProfile
     || CONSTRAINED_IGPU_RE.test(desc)
     || (typeof input.deviceMemoryGiB === "number" && input.deviceMemoryGiB > 0 && input.deviceMemoryGiB <= 8)
   );
-  const requiresCpuReadbackPresentation = Boolean(isFallbackAdapter && input.platform === "linux");
+  const isLinuxSoftware = isFallbackAdapter && input.platform === "linux";
   return {
     isFallbackAdapter,
     hardwareAccelerated: !isFallbackAdapter,
     constrainedGpu,
-    requiresCpuReadbackPresentation,
+    requiresCpuReadbackPresentation: isLinuxSoftware,
+    requiresCpuImageUpload: isLinuxSoftware,
   };
 }
 
@@ -231,15 +239,14 @@ export function computeGpuCacheBudgetBytes(input: {
 
 /**
  * Apple VideoToolbox NV12 BT.709 transfer workaround (single owner).
- * Applies strictly to WebGPU `importExternalTexture` on macOS (WebGL 2 `texSubImage2D`
- * does not apply CoreVideo's gamma 1.961 transfer curve).
+ * Applies to frames sampled through WebGPU `importExternalTexture` on macOS, where CoreVideo's
+ * gamma 1.961 transfer curve is applied; uploaded textures are unaffected.
  */
 export function needsUndoBt709Apple(
   source: unknown,
-  backendKind: CompositorBackendKind,
   platform: BackendPolicyPlatform = detectWorkerPlatform(),
 ): boolean {
-  if (backendKind !== "webgpu" || platform !== "darwin" || !source || typeof source !== "object") return false;
+  if (platform !== "darwin" || !source || typeof source !== "object") return false;
   const s = source as { readonly format?: string; readonly colorSpace?: { readonly transfer?: string; readonly matrix?: string } };
   if (s.format !== "NV12") return false;
   const tr = s.colorSpace?.transfer;
@@ -320,6 +327,19 @@ export function preselectBackendBeforeWebGpu(input: {
     return { backend: "webgl2", reason: "no-navigator-gpu" };
   }
   return null;
+}
+
+/**
+ * Backend a Worker is expected to select, for main-thread diagnostics that must not request an adapter.
+ * `backend` is absent when the policy picks WebGL 2 on a browser without it.
+ */
+export function predictBackendBeforeAdapterProbe(
+  input: Parameters<typeof preselectBackendBeforeWebGpu>[0] & { readonly hasWebGl2: boolean },
+): { readonly backend?: CompositorBackendKind; readonly reason: string } {
+  const early = preselectBackendBeforeWebGpu(input);
+  if (early === null) return { backend: "webgpu", reason: "webgpu-candidate" };
+  if (early.backend === "webgl2" && !input.hasWebGl2) return { reason: early.reason };
+  return early;
 }
 
 /**

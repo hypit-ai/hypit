@@ -32,6 +32,7 @@ import type {
   BackendTexture,
   BackendTextureView,
   BlitBlendMode,
+  BlitFilter,
   DrawPoly3dInput,
   FragmentProgramSpec,
   FragmentSamplerBindingSpec,
@@ -95,7 +96,7 @@ export type WebGpuPipelines = {
     uvRect?: readonly [number, number, number, number] | null,
     uvRot?: number,
     externalSource?: VideoFrame | null,
-    nearest?: boolean,
+    filter?: BlitFilter,
   ): void;
   generateMipmaps(target: CompositorSurface | BackendTexture): void;
   dispose(): void;
@@ -626,10 +627,13 @@ export function createWebGpuPipelines(deps: {
     pass.end();
   }
 
-  const blitBindGroupCache = new WeakMap<GpuTextureView, Map<GpuBuffer, GpuBindGroup>>();
-  const blitNearestBindGroupCache = new WeakMap<GpuTextureView, Map<GpuBuffer, GpuBindGroup>>();
-  function getBlit2dBindGroup(buf: GpuBuffer, srcView: GpuTextureView, nearest = false): GpuBindGroup {
-    const cache = nearest ? blitNearestBindGroupCache : blitBindGroupCache;
+  const blitBindGroupCaches: Record<BlitFilter, WeakMap<GpuTextureView, Map<GpuBuffer, GpuBindGroup>>> = {
+    mip: new WeakMap(),
+    linear: new WeakMap(),
+    nearest: new WeakMap(),
+  };
+  function getBlit2dBindGroup(buf: GpuBuffer, srcView: GpuTextureView, filter: BlitFilter): GpuBindGroup {
+    const cache = blitBindGroupCaches[filter];
     let byBuf = cache.get(srcView);
     if (!byBuf) {
       byBuf = new Map();
@@ -641,7 +645,7 @@ export function createWebGpuPipelines(deps: {
         layout: bglBlit2d,
         entries: [
           { binding: 0, resource: { buffer: buf, offset: 0, size: 144 } },
-          { binding: 1, resource: nearest ? resources.nearestSampler : resources.mipSampler },
+          { binding: 1, resource: resources.resolveSampler(filter) },
           { binding: 2, resource: srcView },
         ],
       });
@@ -667,7 +671,7 @@ export function createWebGpuPipelines(deps: {
     uvRect: readonly [number, number, number, number] | null = null,
     uvRot = 0,
     externalSource: VideoFrame | null = null,
-    nearest = false,
+    filter: BlitFilter = "mip",
   ): void {
     const isExternal = externalSource !== null;
     packBlitQuadUniforms(blitU, {
@@ -682,7 +686,7 @@ export function createWebGpuPipelines(deps: {
       blendMode,
       uvRect,
       uvRot,
-      undoBt709Apple: externalSource !== null && needsUndoBt709Apple(externalSource, "webgpu", platform),
+      undoBt709Apple: externalSource !== null && needsUndoBt709Apple(externalSource, platform),
     });
 
     const rawSrcView = srcView ? unwrapView(srcView) : null;
@@ -698,7 +702,7 @@ export function createWebGpuPipelines(deps: {
             { binding: 2, resource: device.importExternalTexture({ source: externalSource }) },
           ],
         })
-      : getBlit2dBindGroup(uBinding.buffer, rawSrcView!, nearest);
+      : getBlit2dBindGroup(uBinding.buffer, rawSrcView!, filter);
     const dstView = unwrapView(target.view);
     const pendingClear = resources.consumePendingClear(dstView);
     let active = resources.getActivePass();

@@ -1,19 +1,18 @@
-import type { PictureSamplerSpec } from "../../../../gpu-compositor.js";
 import { createFatalGpuRenderError } from "../../../../wgsl-params.js";
-import {
-  isOpaqueVideoSource,
-  type BackendRuntimeDeps,
-  type BackendTexture,
-  type BackendTextureFormat,
-  type BackendTextureView,
-  type CreatePersistentTextureInput,
-  type CreateSurfaceTextureInput,
+import type {
+  BackendRuntimeDeps,
+  BackendTexture,
+  BackendTextureFormat,
+  BackendTextureView,
+  CreatePersistentTextureInput,
+  CreateSurfaceTextureInput,
 } from "../../backend-contract.js";
 import {
   estimateTextureBytes,
   type GpuTextureLedger,
   type TextureLedgerHandle,
 } from "../../gpu-ledger.js";
+import { createSamplerCache, type SamplerRequest } from "../../sampler-cache.js";
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
@@ -75,7 +74,6 @@ export type WebGl2MakeTextureInput = {
 export type WebGl2Resources = {
   readonly maxTexSize: number;
   readonly maxCubeSize: number;
-  readonly hasFloat16Render: boolean;
   readonly textureLedger: GpuTextureLedger;
   readonly empty2dView: BackendTextureView;
   readonly emptyLutView: BackendTextureView;
@@ -83,9 +81,8 @@ export type WebGl2Resources = {
   createSurfaceTexture(input: CreateSurfaceTextureInput): BackendTexture;
   onBeforeSurfaceRelease(surface: CompositorSurface): void;
   onBeforeSurfacePoolClear(): void;
-  onDriverEndFrame(): void;
   getActiveFramebufferCount(): number;
-  getGlSampler(spec: PictureSamplerSpec | "linear" | "nearest" | "mip"): WebGLSampler;
+  getGlSampler(spec: SamplerRequest): WebGLSampler;
   makeTrackedTexture(input: WebGl2MakeTextureInput): WebGl2BackendTexture;
   createPersistentTexture(input: CreatePersistentTextureInput): BackendTexture;
   createTrackedPbo(byteLength: number, evict: () => void): TrackedGlPbo;
@@ -103,7 +100,6 @@ export type WebGl2Resources = {
   presentScreenBackbuffer(): void;
   flush(): void;
   discardPendingWork(): void;
-  uploadExternalVideoToScratch(vf: VideoFrame): WebGl2BackendTexture;
   uploadPlanarYuv(yuv: PlanarYuvFrame): {
     readonly yView: BackendTextureView;
     readonly uView: BackendTextureView;
@@ -176,7 +172,6 @@ function mapGlFormat(gl: WebGL2RenderingContext, fmt: BackendTextureFormat): GlF
 export function createWebGl2Resources(deps: {
   readonly gl: WebGL2RenderingContext;
   readonly canvas: OffscreenCanvas;
-  readonly hasFloat16Render: boolean;
   readonly extAniso: EXT_texture_filter_anisotropic | null;
   readonly maxAniso: number;
   readonly requiresCpuReadbackPresentation: boolean;
@@ -185,7 +180,6 @@ export function createWebGl2Resources(deps: {
   const {
     gl,
     canvas,
-    hasFloat16Render,
     extAniso,
     maxAniso,
     requiresCpuReadbackPresentation,
@@ -196,52 +190,26 @@ export function createWebGl2Resources(deps: {
   const maxTexSize = Math.min(8192, Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 4096);
   const maxCubeSize = Math.min(256, Number(gl.getParameter(gl.MAX_3D_TEXTURE_SIZE)) || 64);
 
-  // Cached WebGLSampler objects keyed by address modes + filter
-  const glSamplerCache = new Map<string, WebGLSampler>();
-  function getGlSampler(spec: PictureSamplerSpec | "linear" | "nearest" | "mip"): WebGLSampler {
-    let addressModeU = "clamp-to-edge";
-    let addressModeV = "clamp-to-edge";
-    let filter: "linear" | "nearest" | "mipmap-linear" = "linear";
-    if (spec === "nearest") {
-      filter = "nearest";
-    } else if (spec === "mip") {
-      filter = "mipmap-linear";
-    } else if (spec !== "linear") {
-      const rawU = spec.addressModeU ?? spec.addressMode ?? "clamp-to-edge";
-      const rawV = spec.addressModeV ?? spec.addressMode ?? "clamp-to-edge";
-      addressModeU = rawU === "transparent-border" ? "clamp-to-edge" : rawU;
-      addressModeV = rawV === "transparent-border" ? "clamp-to-edge" : rawV;
-      filter = spec.filter ?? "linear";
-    }
-    const key = `${addressModeU}|${addressModeV}|${filter}`;
-    let sampler = glSamplerCache.get(key);
-    if (!sampler) {
-      sampler = gl.createSampler()!;
-      gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_S, glWrapMode(gl, addressModeU));
-      gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_T, glWrapMode(gl, addressModeV));
-      gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
-      if (filter === "nearest") {
-        gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      } else if (filter === "mipmap-linear") {
-        gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-        gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        if (extAniso && maxAniso > 1) {
-          gl.samplerParameterf(sampler, extAniso.TEXTURE_MAX_ANISOTROPY_EXT, maxAniso);
-        }
-      } else {
-        gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-        gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      }
-      glSamplerCache.set(key, sampler);
+  const samplerCache = createSamplerCache(({ addressModeU, addressModeV, filter }) => {
+    const sampler = gl.createSampler()!;
+    gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_S, glWrapMode(gl, addressModeU));
+    gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_T, glWrapMode(gl, addressModeV));
+    gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    gl.samplerParameteri(
+      sampler,
+      gl.TEXTURE_MIN_FILTER,
+      filter === "nearest" ? gl.NEAREST : filter === "mipmap-linear" ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR,
+    );
+    gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, filter === "nearest" ? gl.NEAREST : gl.LINEAR);
+    if (filter === "mipmap-linear" && extAniso && maxAniso > 1) {
+      gl.samplerParameterf(sampler, extAniso.TEXTURE_MAX_ANISOTROPY_EXT, maxAniso);
     }
     return sampler;
-  }
+  });
 
   // Pending lazy clears & live FBO tracking
   const pendingClears = new Map<WebGl2BackendTexture, readonly [number, number, number, number]>();
   let activeFramebufferCount = 0;
-  let warnedFloat16Downgrade = false;
 
   function makeTrackedTexture(input: WebGl2MakeTextureInput): WebGl2BackendTexture {
     const dimension = input.dimension ?? "2d";
@@ -249,15 +217,7 @@ export function createWebGl2Resources(deps: {
     const h = Math.max(1, Math.min(maxTexSize, input.height | 0));
     const depth = Math.max(1, (input.depthOrArrayLayers ?? 1) | 0);
     const mipLevelCount = dimension === "3d" ? 1 : Math.max(1, (input.mipLevelCount ?? 1) | 0);
-    const downgradedFloat16 = input.format === FLOAT16_FORMAT && Boolean(input.renderable) && !hasFloat16Render;
-    if (downgradedFloat16 && !warnedFloat16Downgrade) {
-      warnedFloat16Downgrade = true;
-      console.warn("[hypit:webgl2] EXT_color_buffer_float/EXT_color_buffer_half_float unavailable; renderable rgba16float surfaces downgrade to rgba8unorm.");
-    }
-    const effectiveFmt: BackendTextureFormat = downgradedFloat16
-      ? OFFSCREEN_FORMAT
-      : input.format;
-    const spec = mapGlFormat(gl, effectiveFmt);
+    const spec = mapGlFormat(gl, input.format);
     const glTarget = dimension === "3d" ? gl.TEXTURE_3D : gl.TEXTURE_2D;
 
     const raw = gl.createTexture();
@@ -308,7 +268,7 @@ export function createWebGl2Resources(deps: {
     }
     gl.bindTexture(glTarget, null);
 
-    const bytes = estimateTextureBytes(w, h, effectiveFmt, mipLevelCount, depth);
+    const bytes = estimateTextureBytes(w, h, input.format, mipLevelCount, depth);
     let ledger!: TextureLedgerHandle;
     const handle: WebGl2BackendTexture = {
       raw,
@@ -317,7 +277,7 @@ export function createWebGl2Resources(deps: {
       filterable: spec.filterable,
       width: w,
       height: h,
-      format: effectiveFmt,
+      format: input.format,
       mipLevelCount,
       bytes,
       fb: null,
@@ -599,11 +559,6 @@ export function createWebGl2Resources(deps: {
     pinned: true,
   });
 
-  // Pooled 2D scratch texture for uploading VideoFrame passed as `{ externalVideo }` with 1-slot intra-frame cache.
-  let externalVideoScratch: WebGl2BackendTexture | null = null;
-  let lastExtVideoRef: VideoFrame | null = null;
-  let lastExtVideoTs: number | null = null;
-
   function uploadImage(
     tex: BackendTexture,
     source: VideoSourceLike,
@@ -639,50 +594,6 @@ export function createWebGl2Resources(deps: {
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
       gl.bindTexture(gl.TEXTURE_2D, null);
     }
-  }
-
-  function uploadExternalVideoToScratch(vf: VideoFrame): WebGl2BackendTexture {
-    const w = Math.max(1, vf.displayWidth || vf.codedWidth || 1);
-    const h = Math.max(1, vf.displayHeight || vf.codedHeight || 1);
-    const ts = typeof vf.timestamp === "number" ? vf.timestamp : null;
-    if (
-      externalVideoScratch
-      && !externalVideoScratch.destroyed
-      && externalVideoScratch.width === w
-      && externalVideoScratch.height === h
-      && lastExtVideoRef === vf
-      && lastExtVideoTs === ts
-    ) {
-      externalVideoScratch.ledger.touch();
-      textureLedger.pinForFrame(externalVideoScratch.ledger);
-      return externalVideoScratch;
-    }
-    if (!externalVideoScratch || externalVideoScratch.width !== w || externalVideoScratch.height !== h || externalVideoScratch.destroyed) {
-      if (externalVideoScratch) externalVideoScratch.destroy();
-      lastExtVideoRef = null;
-      lastExtVideoTs = null;
-      externalVideoScratch = makeTrackedTexture({
-        width: w,
-        height: h,
-        format: OFFSCREEN_FORMAT,
-        evict: () => {
-          lastExtVideoRef = null;
-          lastExtVideoTs = null;
-          if (externalVideoScratch) {
-            const old = externalVideoScratch;
-            externalVideoScratch = null;
-            old.destroy();
-          }
-        },
-      });
-    } else {
-      externalVideoScratch.ledger.touch();
-    }
-    textureLedger.pinForFrame(externalVideoScratch.ledger);
-    uploadImage(externalVideoScratch, vf, { opaque: isOpaqueVideoSource(vf) });
-    lastExtVideoRef = vf;
-    lastExtVideoTs = ts;
-    return externalVideoScratch;
   }
 
   // 3-slot YUV scratch ring (native WebGL 2 integer textures)
@@ -913,15 +824,9 @@ export function createWebGl2Resources(deps: {
     pendingClears.clear();
   }
 
-  function onDriverEndFrame(): void {
-    lastExtVideoRef = null;
-    lastExtVideoTs = null;
-  }
-
   function dispose(): void {
     pendingClears.clear();
     if (screenBackbuffer) { screenBackbuffer.destroy(); screenBackbuffer = null; }
-    if (externalVideoScratch) { externalVideoScratch.destroy(); externalVideoScratch = null; }
     for (const slot of yuvScratchRing) {
       if (slot.y) { slot.y.destroy(); slot.y = null; }
       if (slot.u) { slot.u.destroy(); slot.u = null; }
@@ -930,12 +835,9 @@ export function createWebGl2Resources(deps: {
     emptyLutTex.destroy();
     empty2dTex.destroy();
     emptyU16Tex.destroy();
-    for (const samp of glSamplerCache.values()) {
+    for (const samp of samplerCache.values()) {
       try { gl.deleteSampler(samp); } catch {}
     }
-    glSamplerCache.clear();
-    lastExtVideoRef = null;
-    lastExtVideoTs = null;
     if (poly3dVbo) {
       poly3dVboLedger?.remove();
       poly3dVboLedger = null;
@@ -953,7 +855,6 @@ export function createWebGl2Resources(deps: {
   return {
     maxTexSize,
     maxCubeSize,
-    hasFloat16Render,
     textureLedger,
     empty2dView: empty2dTex.view,
     emptyLutView: emptyLutTex.view,
@@ -961,9 +862,8 @@ export function createWebGl2Resources(deps: {
     createSurfaceTexture,
     onBeforeSurfaceRelease,
     onBeforeSurfacePoolClear,
-    onDriverEndFrame,
     getActiveFramebufferCount: () => activeFramebufferCount,
-    getGlSampler,
+    getGlSampler: samplerCache.resolve,
     makeTrackedTexture,
     createPersistentTexture,
     createTrackedPbo,
@@ -981,7 +881,6 @@ export function createWebGl2Resources(deps: {
     presentScreenBackbuffer,
     flush,
     discardPendingWork,
-    uploadExternalVideoToScratch,
     uploadPlanarYuv,
     uploadImage,
     uploadFloatData,

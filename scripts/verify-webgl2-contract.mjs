@@ -206,33 +206,7 @@ for (const [key, val] of Object.entries(flowMod)) {
   }
 }
 
-function wrapCustomFragmentWgsl(body, inputNames, samplersByName = undefined, hasParams = true) {
-  const sortedInputs = [...inputNames].sort();
-  const sortedSamplers = samplersByName ? Object.keys(samplersByName).sort() : [];
-  const texDecls = sortedInputs.map((n, i) => `@group(0) @binding(${2 + i}) var ${n}: texture_2d<f32>;`).join("\n");
-  const samplerDecls = sortedSamplers.map((n, i) => {
-    const s = samplersByName[n];
-    const u = s.addressModeU ?? s.addressMode ?? "clamp-to-edge";
-    const v = s.addressModeV ?? s.addressMode ?? "clamp-to-edge";
-    const bIdx = 2 + sortedInputs.length + i;
-    const decl = `@group(0) @binding(${bIdx}) var samp_${n}: sampler;`;
-    const conds = [];
-    if (u === "transparent-border") conds.push("uv.x >= 0.0 && uv.x <= 1.0");
-    if (v === "transparent-border") conds.push("uv.y >= 0.0 && uv.y <= 1.0");
-    const helper = conds.length > 0
-      ? `fn sample_${n}(uv: vec2<f32>, lod: f32) -> vec4<f32> { let c = textureSampleLevel(${n}, samp_${n}, uv, lod); return select(vec4<f32>(0.0), c, ${conds.join(" && ")}); }`
-      : `fn sample_${n}(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLevel(${n}, samp_${n}, uv, lod); }`;
-    return `${decl}\n${helper}`;
-  }).join("\n");
-  const paramsDecl = hasParams ? "\n@group(1) @binding(0) var<uniform> u: Params;\n" : "\n";
-  return shadersMod.wgslCustomShaderHeader
-    + commonMod.wgslCommonPreludeForSource(body)
-    + texDecls
-    + (samplerDecls ? "\n" + samplerDecls : "")
-    + paramsDecl
-    + body;
-}
-
+const { buildCustomFragmentWgsl } = await import(pathToFileURL(join(picPkgRoot, "dist/custom-shader-source.js")).href);
 const policyMod = await import(pathToFileURL(join(picPkgRoot, "dist/index.js")).href);
 const compGraphMod = await import(pathToFileURL(join(picPkgRoot, "dist/compositor-graph.js")).href);
 const motionFineMod = await import(pathToFileURL(join(repoRoot, "packages/motion-fine/dist/hypit.js")).href);
@@ -258,13 +232,13 @@ function verifyShaderProgram(opLabel, shader, availableInputs) {
   for (let i = 0; i < shader.passes.length; i += 1) {
     const pass = shader.passes[i];
     const passInfo = validated.passes[i];
-    const full = wrapCustomFragmentWgsl(
-      pass.fragment,
-      Object.keys(pass.inputs),
-      pass.samplers,
-      passInfo.layout !== null,
-    );
-    verifyWgslPair(`${opLabel}:${pass.id}`, full, "vs_full", "main");
+    const { code } = buildCustomFragmentWgsl({
+      source: pass.fragment,
+      inputNames: Object.keys(pass.inputs),
+      samplers: pass.samplers,
+      hasParams: passInfo.layout !== null,
+    });
+    verifyWgslPair(`${opLabel}:${pass.id}`, code, "vs_full", "main");
     translatedCount += 1;
     packageShaderCount += 1;
   }
@@ -829,9 +803,8 @@ assert(parsedInvalidLegacy.preferredBackend === undefined && parsedInvalidLegacy
 
 // Apple VideoToolbox BT.709 transfer quirk (WebGPU macOS NV12 only)
 const nv12Bt709 = { format: "NV12", colorSpace: { transfer: "bt709", matrix: "bt709" } };
-assert(needsUndoBt709Apple(nv12Bt709, "webgpu", "darwin") === true, "macOS WebGPU NV12 bt709 must undo BT709_APPLE");
-assert(needsUndoBt709Apple(nv12Bt709, "webgl2", "darwin") === false, "macOS WebGL 2 must not undo BT709_APPLE");
-assert(needsUndoBt709Apple(nv12Bt709, "webgpu", "win32") === false, "Windows WebGPU must not undo BT709_APPLE");
+assert(needsUndoBt709Apple(nv12Bt709, "darwin") === true, "macOS WebGPU NV12 bt709 must undo BT709_APPLE");
+assert(needsUndoBt709Apple(nv12Bt709, "win32") === false, "Windows WebGPU must not undo BT709_APPLE");
 
 // Windows software-only VM classifier for WARP launch flags
 assert(isSoftwareOnlyHostGpu({ adapters: [{ vendor: "Microsoft", renderer: "Microsoft Hyper-V Video" }] }) === true,
@@ -868,5 +841,5 @@ assert(computeGpuCacheBudgetBytes({ width: 1920, height: 1080, linear: false, co
 assert(computeGpuCacheBudgetBytes({ width: 3840, height: 2160, linear: false, constrainedGpu: false }) === 384 * MiB, "Normal 4K budget must be 384 MiB");
 assert(computeGpuCacheBudgetBytes({ width: 3840, height: 2160, linear: true, constrainedGpu: false }) === 512 * MiB, "Normal 4K linear budget must be 512 MiB");
 
-console.log(`  PASS policy, runtime-config, WARP & VRAM budget matrix (${preCases.length} pre-WebGPU + ${fullCases.length} full decision + 8 driver + 19 schema/quirk/WARP/budget assertions)`);
+console.log(`  PASS policy, runtime-config, WARP & VRAM budget matrix (${preCases.length} pre-WebGPU + ${fullCases.length} full decision + 8 driver + 18 schema/quirk/WARP/budget assertions)`);
 console.log("\nALL WEBGL 2 CONTRACT & SINGLE-OWNER ISOLATION CHECKS PASSED!");

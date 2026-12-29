@@ -2,7 +2,6 @@ import {
   classifyGpuProfile,
   detectDeviceMemoryGiB,
   detectWorkerPlatform,
-  needsUndoBt709Apple,
 } from "../../../../backend-policy.js";
 import { createFatalGpuRenderError } from "../../../../wgsl-params.js";
 import type {
@@ -153,7 +152,6 @@ export async function createWebGl2Backend(
     resources = createWebGl2Resources({
       gl,
       canvas,
-      hasFloat16Render,
       extAniso,
       maxAniso,
       requiresCpuReadbackPresentation,
@@ -161,7 +159,6 @@ export async function createWebGl2Backend(
     });
     pipelines = createWebGl2Pipelines({
       gl,
-      platform,
       resources,
       isAlive,
       assertAlive,
@@ -226,8 +223,7 @@ export async function createWebGl2Backend(
     presentationFormat: OFFSCREEN_FORMAT,
     maxTexSize: res.maxTexSize,
     maxCubeSize: res.maxCubeSize,
-    hasFloat16Render: res.hasFloat16Render,
-    formatSpecificPrograms: false,
+    hasFloat16Render,
     supportsZeroCopyExternalVideo: false,
     requiresCpuReadbackPresentation,
     empty2dView: res.empty2dView,
@@ -236,7 +232,7 @@ export async function createWebGl2Backend(
 
     isAlive,
     assertAlive,
-    needsExternalVideoBt709AppleUndo: source => needsUndoBt709Apple(source, "webgl2", platform),
+    needsExternalVideoBt709AppleUndo: () => false,
     reportGpuError,
     consumeGpuError,
     runValidatedGpuWork,
@@ -249,7 +245,6 @@ export async function createWebGl2Backend(
     createSurfaceTexture: res.createSurfaceTexture,
     onBeforeSurfaceRelease: res.onBeforeSurfaceRelease,
     onBeforeSurfacePoolClear: res.onBeforeSurfacePoolClear,
-    onDriverEndFrame: res.onDriverEndFrame,
     createPersistentTexture: res.createPersistentTexture,
     uploadImage: res.uploadImage,
     uploadFloatData: res.uploadFloatData,

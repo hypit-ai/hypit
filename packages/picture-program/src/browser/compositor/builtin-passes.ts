@@ -41,6 +41,8 @@ import {
   type PlanarYuvFrame,
   type RenderTarget,
   type RgbTransferOverride,
+  yuvLumaWeights,
+  type YuvColorMatrix,
 } from "./types.js";
 
 /**
@@ -135,7 +137,7 @@ export type BuiltinPasses = {
     outSurf: { readonly target: RenderTarget; readonly width: number; readonly height: number; readonly format?: OffscreenSurfaceFormat },
     yuv: PlanarYuvFrame,
     rotDeg: number,
-    colorMatrix: "bt601" | "bt709" | "bt2020nc",
+    colorMatrix: YuvColorMatrix,
     fullRange: boolean,
     cst: PictureCstPlan | null,
     forceOpaque: boolean,
@@ -376,8 +378,7 @@ export function createBuiltinPasses(
   const detailU32 = new Uint32Array(detailBuf);
 
   function getBuiltinProgram(kind: BuiltinPassKind, fmt: OffscreenSurfaceFormat = OFFSCREEN_FORMAT): BackendFragmentProgram {
-    const cacheFmt = gpu.formatSpecificPrograms ? fmt : "any";
-    const key = `${kind}:${cacheFmt}`;
+    const key = `${kind}:${fmt}`;
     let prog = builtinProgCache.get(key);
     if (!prog) {
       prog = gpu.compileFragmentProgram(makeBuiltinProgramSpec(kind, fmt));
@@ -632,7 +633,7 @@ export function createBuiltinPasses(
     outSurf: { readonly target: RenderTarget; readonly width: number; readonly height: number; readonly format?: OffscreenSurfaceFormat },
     yuv: PlanarYuvFrame,
     rotDeg: number,
-    colorMatrix: "bt601" | "bt709" | "bt2020nc",
+    colorMatrix: YuvColorMatrix,
     fullRange: boolean,
     cst: PictureCstPlan | null,
     forceOpaque: boolean,
@@ -676,8 +677,7 @@ export function createBuiltinPasses(
     const yInvSpan = fullRange ? (1 / fullMax) : (1 / (219 * bitScale));
     const cOffset = 128 * bitScale;
     const cInvSpan = fullRange ? (1 / fullMax) : (1 / (224 * bitScale));
-    const kr = colorMatrix === "bt601" ? 0.299 : colorMatrix === "bt2020nc" ? 0.2627 : 0.2126;
-    const kb = colorMatrix === "bt601" ? 0.114 : colorMatrix === "bt2020nc" ? 0.0593 : 0.0722;
+    const { kr, kb } = yuvLumaWeights(colorMatrix);
 
     videoNormYuvU[36] = yuv.width;
     videoNormYuvU[37] = yuv.height;

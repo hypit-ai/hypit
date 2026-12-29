@@ -10,6 +10,7 @@ import { computeMipLevelCount } from "./gpu-ledger.js";
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
+  renderableFormat,
   type CompositorSurface,
   type OffscreenSurfaceFormat,
 } from "./types.js";
@@ -251,7 +252,7 @@ export function createShaderFeedbackManager(gpu: CompositorBackend): ShaderFeedb
       for (const spec of specs) {
         const slot = bufs.currentBuffers.get(spec.name);
         const wantMips = spec.mipmapped ? computeMipLevelCount(spec.width, spec.height) : 1;
-        const expectedFmt: OffscreenSurfaceFormat = spec.format === FLOAT16_FORMAT && gpu.hasFloat16Render ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+        const expectedFmt = renderableFormat(spec.format, gpu.hasFloat16Render);
         if (
           !slot
           || slot.tracked.width !== spec.width

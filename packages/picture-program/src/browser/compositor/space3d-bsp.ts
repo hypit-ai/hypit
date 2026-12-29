@@ -23,8 +23,7 @@ function getPoly3dColorProgram(
   fmt: OffscreenSurfaceFormat,
   blend: BlitBlendMode,
 ): BackendPoly3dProgram {
-  const fmtKey = gpu.formatSpecificPrograms ? fmt : "any";
-  const key = `poly3d:${fmtKey}:${blend}`;
+  const key = `poly3d:${fmt}:${blend}`;
   return bspCache.getOrCompileProgram(key, () =>
     gpu.compilePoly3dProgram({
       label: key,
@@ -43,8 +42,7 @@ function getPoly3dColorProgram(
 }
 
 function getPoly3dDepthProgram(gpu: CompositorBackend, bspCache: Space3dBspCache): BackendPoly3dProgram {
-  const fmtKey = gpu.formatSpecificPrograms ? FLOAT16_FORMAT : "any";
-  const key = `poly3d:depth:${fmtKey}`;
+  const key = `poly3d:depth:${FLOAT16_FORMAT}`;
   return bspCache.getOrCompileProgram(key, () =>
     gpu.compilePoly3dProgram({
       label: key,

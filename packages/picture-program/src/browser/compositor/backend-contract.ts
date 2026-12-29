@@ -3,10 +3,10 @@ import type {
   CompositorBackendPreference,
   HostGpuDriverInfo,
 } from "../../backend-policy.js";
-import type { PictureSamplerSpec } from "../../gpu-compositor.js";
 import type { PictureRect } from "../../picture-space.js";
 import type { Mat4 } from "../../space-math.js";
 import type { GpuTextureLedger, LedgerTextureFormat, TextureLedgerHandle } from "./gpu-ledger.js";
+import type { SamplerRequest } from "./sampler-cache.js";
 import type {
   CompositorSurface,
   DecodedImage16,
@@ -31,6 +31,8 @@ export type { CompositorBackendKind, CompositorBackendPreference, HostGpuDriverI
 
 export type BackendTextureFormat = LedgerTextureFormat;
 export type BlitBlendMode = "over" | "add" | "max" | "none";
+/** `drawQuad` source filter; `mip` is trilinear with anisotropy. */
+export type BlitFilter = "mip" | "linear" | "nearest";
 
 export type VideoColorRemap = {
   readonly matrix: Float32Array;
@@ -85,7 +87,7 @@ export type FragmentTextureBindingSpec = {
 
 export type FragmentSamplerBindingSpec = {
   readonly binding: number;
-  readonly spec: PictureSamplerSpec | "linear" | "nearest" | "mip";
+  readonly spec: SamplerRequest;
 };
 
 export type FragmentProgramSpec = {
@@ -240,7 +242,6 @@ export type CompositorBackend = {
   readonly maxTexSize: number;
   readonly maxCubeSize: number;
   readonly hasFloat16Render: boolean;
-  readonly formatSpecificPrograms: boolean;
   readonly supportsZeroCopyExternalVideo: boolean;
   readonly requiresCpuReadbackPresentation: boolean;
   readonly textureLedger: GpuTextureLedger;
@@ -317,7 +318,8 @@ export type CompositorBackend = {
     uvRect?: readonly [number, number, number, number] | null,
     uvRot?: number,
     externalSource?: VideoFrame | null,
-    nearest?: boolean,
+    /** Ignored for `externalSource`, which is always sampled linearly. */
+    filter?: BlitFilter,
   ): void;
 
   // 4. Screen targets, RGBA8 readback primitive & Sink B packed readback
