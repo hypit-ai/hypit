@@ -42,6 +42,7 @@ import {
 import { createDisplaySurface, type DisplaySurfaceMode } from "./display-surface.js";
 import { createImageAndFontCatalog } from "./image-font-catalog.js";
 import { clearPlanarYuvBufferPool } from "./png16-decoder.js";
+import { createWorkerStillCapturer } from "./still-capturer.js";
 import { createTimeMapEvaluator } from "./time-map-eval.js";
 import { createBrowserVisualExporter } from "./visual-exporter.js";
 import { createWebCodecsVideoPool, type WebCodecsDecodeMode, type WebCodecsVideoPool } from "./webcodecs-video-pool.js";
@@ -51,6 +52,7 @@ import {
   type VisualDocEntry,
   type WorkerVisualRuntime,
 } from "./worker-canvas-budget.js";
+import { createWorkerScheduler, type WorkerScheduler } from "./worker-scheduler.js";
 import {
   createWorkerVideoPlanner,
   releaseVideoBatch,
@@ -65,12 +67,14 @@ type FrameSpanPair = { readonly start: number; readonly end: number };
 function createPictureRuntime(input: {
   readonly initialState: PictureProgramState;
   readonly baseUrl: string;
+  readonly scheduler: WorkerScheduler;
   readonly mode?: DisplaySurfaceMode;
   readonly canvas?: OffscreenCanvas;
   readonly preferredBackend?: CompositorBackendPreference;
   readonly hostGpuDriverInfo?: HostGpuDriverInfo | null;
   readonly onDeviceState?: (event: PictureWorkerDeviceStateEvent) => void;
 }) {
+  const { scheduler } = input;
   let state: PictureProgramState = input.initialState;
   let baseUrl = input.baseUrl;
   let entries = state.document.entries;
@@ -518,19 +522,6 @@ function createPictureRuntime(input: {
     },
   });
 
-  // Serialize frame presentation so aborted rapid-scrub requests never interleave
-  // `applyVideoBatch` or `comp.renderFrame` on the shared command encoder.
-  let presentSerial: Promise<void> = Promise.resolve();
-  function runSerializedPresent<T>(signal: AbortSignal, task: () => Promise<T>): Promise<T> {
-    const run = async (): Promise<T> => {
-      signal.throwIfAborted();
-      return await task();
-    };
-    const next = presentSerial.then(run, run);
-    presentSerial = next.then(() => undefined, () => undefined);
-    return next;
-  }
-
   async function prepare(selection?: readonly PictureFrameSpan[], signal?: AbortSignal): Promise<void> {
     const firstFrame = selection?.[0]?.startFrame ?? 0;
     const hasFrames = selection === undefined || selection.length > 0;
@@ -744,13 +735,12 @@ function createPictureRuntime(input: {
   }
 
   let installedRevision = 0;
-  let activeCaptureCount = 0;
 
   function applyProgramUpdate(update: PictureProgramUpdate, nextBaseUrl?: string): number {
     if (update.baseRevision !== installedRevision || !Number.isSafeInteger(update.revision) || update.revision <= installedRevision) {
       throw new Error("Picture Program update base does not match installed revision " + installedRevision + ".");
     }
-    if (activeCaptureCount > 0) throw new Error("Cannot update an executing Picture frame.");
+    if (scheduler.hasActiveCapture()) throw new Error("Cannot update an executing Picture frame.");
     if (typeof nextBaseUrl === "string" && nextBaseUrl.length > 0) baseUrl = nextBaseUrl;
     releaseInteractiveFrame();
     clearCapturePrefetch();
@@ -991,8 +981,7 @@ function createPictureRuntime(input: {
         throw error;
       }
     };
-    const effectiveSignal = signal ?? new AbortController().signal;
-    return await runSerializedPresent(effectiveSignal, run);
+    return await scheduler.runSerialized(run, signal);
   }
 
   function clearCapturePrefetch(): void {
@@ -1186,10 +1175,10 @@ function createPictureRuntime(input: {
       return gpuDevice.getCurrentCompositor()?.waitSubmittedWorkDone?.() ?? Promise.resolve();
     },
     isPaused() {
-      return backgroundPaused;
+      return scheduler.isPaused();
     },
     waitIfPaused(signal) {
-      return waitIfBackgroundPaused(signal);
+      return scheduler.waitIfPaused(signal);
     },
     preferSoftware: isSoftwareGpu,
     getStaticSignature(frame) {
@@ -1224,107 +1213,24 @@ function createPictureRuntime(input: {
     },
   });
 
-  let captureRgbaScratch: Uint8Array | null = null;
-
-  function finishActiveCaptureWork(): void {
-    activeCaptureCount = Math.max(0, activeCaptureCount - 1);
-    if (activeCaptureCount === 0 && pendingBackgroundHibernate) {
-      pendingBackgroundHibernate = false;
-      hibernateIdleResources();
-      flushPendingHibernateWaiters();
-    }
-  }
-
-  async function captureFrame(
-    frame: number,
-    transparent: boolean,
-    format: "png" | "jpg",
-    quality: number,
-    signal: AbortSignal,
-  ): Promise<ArrayBuffer> {
-    assertFrame(frame);
-    activeCaptureCount += 1;
-    let release: (() => void) | undefined;
-    try {
-      const preparedCapture = await prepareFrameForCapture(frame, signal);
-      release = preparedCapture.release;
-      const alpha: "opaque" | "straight" = transparent ? "straight" : "opaque";
-      const background = transparent ? undefined : state.canvas.background;
-      await renderCompositorFrameForCapture(
-        frame,
-        signal,
-        1,
-        false,
-        { alpha, bitDepth: 8, ...(background !== undefined ? { background } : {}), readbackSlot: 0 },
-        preparedCapture.dagUseCounts,
-      );
-      const { width, height } = state.canvas;
-      const needed = width * height * 4;
-      if (captureRgbaScratch === null || captureRgbaScratch.byteLength !== needed) {
-        captureRgbaScratch = new Uint8Array(needed);
-      }
-      await getCompositor().readPackedSlot(0, captureRgbaScratch, signal);
-      await getCompositor().waitSubmittedWorkDone?.();
-      signal.throwIfAborted();
-      const blob = await visualExporter.encodeRgbaBufferToBlob(captureRgbaScratch, width, height, format, quality);
-      signal.throwIfAborted();
-      return await blob.arrayBuffer();
-    } catch (error) {
-      if (error && typeof error === "object" && (error as { code?: string }).code === "GPU_DEVICE_LOST") {
-        gpuDevice.markLost((error as Error).message || "captureFrame");
-      }
-      throw error;
-    } finally {
-      try { gpuDevice.getCurrentCompositor()?.discardPackedSlot?.(0); } catch {}
-      release?.();
-      finishActiveCaptureWork();
-    }
-  }
-
-  async function exportVisualRange(request: PictureWorkerExportRequest, signal: AbortSignal) {
-    activeCaptureCount += 1;
-    captureSequentialMode = true;
-    try {
-      return await visualExporter.exportRange(request, signal);
-    } catch (error) {
-      if (error && typeof error === "object" && (error as { code?: string }).code === "GPU_DEVICE_LOST") {
-        gpuDevice.markLost((error as Error).message || "exportVisualRange");
-      } else if (!(error instanceof Error && error.name === "AbortError")) {
-        const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
-        pushDiagnostic(
-          code === "FATAL_GPU_RENDER_ERROR" ? "gpu-error" : "render-error",
-          error,
-          { stage: "exportVisualRange", sink: request.sink },
-        );
-      }
-      throw error;
-    } finally {
-      clearCapturePrefetch();
-      captureSequentialMode = false;
-      finishActiveCaptureWork();
-    }
-  }
-
-  async function exportStills(request: PictureWorkerStillExportRequest, signal: AbortSignal) {
-    activeCaptureCount += 1;
-    captureSequentialMode = true;
-    try {
-      return await visualExporter.exportStills(request, signal);
-    } catch (error) {
-      if (error && typeof error === "object" && (error as { code?: string }).code === "GPU_DEVICE_LOST") {
-        gpuDevice.markLost((error as Error).message || "exportStills");
-      }
-      throw error;
-    } finally {
-      clearCapturePrefetch();
-      captureSequentialMode = false;
-      finishActiveCaptureWork();
-    }
-  }
-
-  function isSafeToHibernate(): boolean {
-    return activeCaptureCount === 0 || backgroundPauseWaiters.size > 0;
-  }
+  const stillCapturer = createWorkerStillCapturer({
+    getCanvas: () => state.canvas,
+    assertFrame,
+    getCompositor,
+    getCurrentCompositor,
+    markDeviceLost: reason => gpuDevice.markLost(reason),
+    pushDiagnostic,
+    setCaptureSequentialMode: sequential => {
+      captureSequentialMode = sequential;
+    },
+    clearCapturePrefetch,
+    prepareFrameForCapture,
+    renderCompositorFrameForCapture,
+    encodeRgbaBufferToBlob: (rgba, width, height, format, quality) =>
+      visualExporter.encodeRgbaBufferToBlob(rgba, width, height, format, quality),
+    exportVisualRange: (request, signal) => visualExporter.exportRange(request, signal),
+    exportStills: (request, signal) => visualExporter.exportStills(request, signal),
+  });
 
   /**
    * Release idle VideoDecoders, L1/L2 caches, offscreen surfaces, and leaf canvases while
@@ -1334,6 +1240,7 @@ function createPictureRuntime(input: {
   function hibernateIdleResources(): void {
     releaseInteractiveFrame();
     clearCapturePrefetch();
+    stillCapturer.releaseScratch();
     videoPool.resetDecoders();
     clearPlanarYuvBufferPool();
     disposeCanvasLeaves();
@@ -1357,9 +1264,16 @@ function createPictureRuntime(input: {
     }
   }
 
+  scheduler.attachHandlers({
+    onHibernateIdle: hibernateIdleResources,
+    waitGpuQueueIdle,
+  });
+
   function dispose(): void {
+    scheduler.detachHandlers();
     releaseInteractiveFrame();
     clearCapturePrefetch();
+    stillCapturer.releaseScratch();
     disposeCanvasLeaves();
     catalog.dispose();
     videoPool.clear();
@@ -1371,20 +1285,12 @@ function createPictureRuntime(input: {
     dispose();
   }
 
-  function runSerializedOp<T>(task: () => Promise<T> | T): Promise<T> {
-    const next = presentSerial.then(() => task(), () => task());
-    presentSerial = next.then(() => undefined, () => undefined);
-    return next;
-  }
-
   return {
     get frameCount() { return state.frameCount; },
     get revision() { return installedRevision; },
     get supportsSegmentDecode() { return videoPool.supported; },
     prepare: (selection?: readonly PictureFrameSpan[], signal?: AbortSignal) =>
-      signal !== undefined
-        ? runSerializedPresent(signal, () => prepare(selection, signal))
-        : runSerializedOp(() => prepare(selection, signal)),
+      scheduler.runSerialized(() => prepare(selection, signal), signal),
     update: updateProgram,
     precompileShaders: () => gpuDevice.getCurrentCompositor()?.precompileShaders?.() ?? Promise.resolve(),
     getGpuInfo: () => gpuDevice.getCurrentCompositor()?.getGpuInfo() ?? null,
@@ -1436,7 +1342,7 @@ function createPictureRuntime(input: {
           gpuDevice.setMode(prevMode);
         }
       };
-      return signal !== undefined ? runSerializedPresent(signal, task) : runSerializedOp(task);
+      return scheduler.runSerialized(task, signal);
     },
     getDeviceState: () => gpuDevice.getState(),
     warmFrame(frame: number, options?: PictureWorkerPresentOptions) {
@@ -1444,18 +1350,18 @@ function createPictureRuntime(input: {
       warmDecoder(frame, options, true);
     },
     seekFrame: (frame: number, options: PictureWorkerPresentOptions | undefined, signal: AbortSignal) =>
-      runSerializedPresent(signal, () => presentFrame(frame, options, signal, false)),
+      scheduler.runSerialized(() => presentFrame(frame, options, signal, false), signal),
     playFrame: (frame: number, options: PictureWorkerPresentOptions | undefined, signal: AbortSignal) =>
-      runSerializedPresent(signal, () => presentFrame(frame, options, signal, true)),
+      scheduler.runSerialized(() => presentFrame(frame, options, signal, true), signal),
     prefetchSegment: (_signature: string, url: string) => videoPool.prefetch(resolveRuntimeUrl(url)),
     // Cached prerender segments are already decoded at full composition resolution; always present
     // them at native density 1 so lower live-render preview tiers never blur cached segments.
     presentSegmentFrame: (_signature: string, url: string, localFrame: number, signal: AbortSignal) =>
-      runSerializedPresent(signal, () => {
+      scheduler.runSerialized(() => {
         releaseInteractiveFrame();
         return videoPool.presentAtIndex(resolveRuntimeUrl(url), localFrame, 1, signal);
-      }),
-    clearSegmentDecoders: () => runSerializedOp(() => {
+      }, signal),
+    clearSegmentDecoders: () => scheduler.runSerialized(() => {
       videoPool.clear();
       getCurrentCompositor()?.clearVideoFrameCache();
     }),
@@ -1465,50 +1371,11 @@ function createPictureRuntime(input: {
       format: "png" | "jpg",
       quality: number,
       signal: AbortSignal,
-    ) => runSerializedPresent(signal, () => captureFrame(frame, transparent, format, quality, signal)),
+    ) => scheduler.runCapture(() => stillCapturer.captureFrame(frame, transparent, format, quality, signal), signal),
     exportVisualRange: (request: PictureWorkerExportRequest, signal: AbortSignal) =>
-      runSerializedPresent(signal, () => exportVisualRange(request, signal)),
+      scheduler.runCapture(() => stillCapturer.exportVisualRange(request, signal), signal),
     exportStills: (request: PictureWorkerStillExportRequest, signal: AbortSignal) =>
-      runSerializedPresent(signal, () => exportStills(request, signal)),
-    isSafeToHibernate,
-    hibernateIdleResources: () => {
-      if (!backgroundPaused) return;
-      if (backgroundPauseWaiters.size > 0) {
-        // Export loop is cleanly parked at a frame boundary inside `waitIfBackgroundPaused`
-        // (while holding `presentSerial`): run synchronous hibernation immediately instead of
-        // deadlocking behind `presentSerial`.
-        hibernateIdleResources();
-        return;
-      }
-      void runSerializedOp(() => {
-        if (backgroundPaused && isSafeToHibernate()) {
-          hibernateIdleResources();
-        }
-      });
-    },
-    hibernateNow: async (): Promise<boolean> => {
-      const perform = async (): Promise<boolean> => {
-        releaseInteractiveFrame();
-        hibernateIdleResources();
-        await waitGpuQueueIdle(400);
-        return true;
-      };
-      if (backgroundPauseWaiters.size > 0) {
-        return await perform();
-      }
-      if (backgroundPaused && activeCaptureCount > 0) {
-        // Export/capture is mid-frame holding `presentSerial` and will park in
-        // `waitIfBackgroundPaused` at the next frame boundary (or finish and reset
-        // `activeCaptureCount` to 0). Never queue behind `presentSerial` or we deadlock.
-        pendingBackgroundHibernate = true;
-        await new Promise<void>((resolve) => {
-          pendingHibernateWaiters.add(resolve);
-        });
-        await waitGpuQueueIdle(400);
-        return true;
-      }
-      return await runSerializedOp(perform);
-    },
+      scheduler.runCapture(() => stillCapturer.exportStills(request, signal), signal),
     dispose,
     disposeAsync,
   };
@@ -1520,83 +1387,6 @@ type PictureWorkerScope = {
   postMessage(message: unknown, transfer?: Transferable[]): void;
   addEventListener(type: "message", listener: (event: MessageEvent<PictureWorkerRpcRequest>) => void): void;
 };
-
-// Dedicated Web Worker message loop
-const workerScope = globalThis as unknown as PictureWorkerScope;
-let runtime: PictureRuntimeInstance | null = null;
-const activeControllers = new Map<number, AbortController>();
-const activeTasks = new Set<Promise<void>>();
-const BACKGROUND_PAUSE_HIBERNATE_MS = 3_000;
-let backgroundPaused = false;
-let pendingBackgroundHibernate = false;
-let backgroundHibernateTimer: ReturnType<typeof setTimeout> | null = null;
-const backgroundPauseWaiters = new Set<() => void>();
-const pendingHibernateWaiters = new Set<() => void>();
-
-function flushPendingHibernateWaiters(): void {
-  if (pendingHibernateWaiters.size === 0) return;
-  for (const resolve of [...pendingHibernateWaiters]) resolve();
-  pendingHibernateWaiters.clear();
-}
-
-function clearBackgroundHibernateTimer(): void {
-  if (backgroundHibernateTimer !== null) {
-    clearTimeout(backgroundHibernateTimer);
-    backgroundHibernateTimer = null;
-  }
-}
-
-function setBackgroundPaused(paused: boolean): void {
-  if (backgroundPaused === paused) return;
-  backgroundPaused = paused;
-  if (paused) {
-    clearBackgroundHibernateTimer();
-    backgroundHibernateTimer = setTimeout(() => {
-      backgroundHibernateTimer = null;
-      if (!backgroundPaused || runtime === null) return;
-      if (runtime.isSafeToHibernate()) {
-        runtime.hibernateIdleResources();
-        flushPendingHibernateWaiters();
-      } else {
-        pendingBackgroundHibernate = true;
-      }
-    }, BACKGROUND_PAUSE_HIBERNATE_MS);
-  } else {
-    clearBackgroundHibernateTimer();
-    pendingBackgroundHibernate = false;
-    flushPendingHibernateWaiters();
-    for (const wake of backgroundPauseWaiters) wake();
-    backgroundPauseWaiters.clear();
-  }
-}
-
-async function waitIfBackgroundPaused(signal: AbortSignal): Promise<void> {
-  while (backgroundPaused) {
-    signal.throwIfAborted();
-    await new Promise<void>((resolve, reject) => {
-      const wake = () => {
-        signal.removeEventListener("abort", onAbort);
-        resolve();
-      };
-      const onAbort = () => {
-        backgroundPauseWaiters.delete(wake);
-        reject(signal.reason ?? new DOMException("Picture Worker request aborted while paused.", "AbortError"));
-      };
-      backgroundPauseWaiters.add(wake);
-      signal.addEventListener("abort", onAbort, { once: true });
-      if (pendingBackgroundHibernate && runtime !== null) {
-        pendingBackgroundHibernate = false;
-        runtime.hibernateIdleResources();
-        flushPendingHibernateWaiters();
-      }
-    });
-  }
-}
-
-function postWorkerMessage(message: PictureWorkerRpcMessage, transfer?: Transferable[]): void {
-  if (transfer && transfer.length > 0) workerScope.postMessage(message, transfer);
-  else workerScope.postMessage(message);
-}
 
 function serializeError(error: unknown): { readonly message: string; readonly name?: string; readonly code?: string } {
   if (error instanceof Error) {
@@ -1619,180 +1409,194 @@ function serializeError(error: unknown): { readonly message: string; readonly na
   return { message: String(error) };
 }
 
-workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcRequest>) => {
-  const req = event.data;
-  if (!req || typeof req !== "object") return;
+function installPictureWorkerHost(workerScope: PictureWorkerScope): void {
+  const scheduler = createWorkerScheduler();
+  let runtime: PictureRuntimeInstance | null = null;
+  const activeControllers = new Map<number, AbortController>();
+  const activeTasks = new Set<Promise<void>>();
 
-  if (req.kind === "setPaused") {
-    setBackgroundPaused(req.paused === true);
-    postWorkerMessage({ kind: "result", id: req.id, value: true });
-    return;
+  function postWorkerMessage(message: PictureWorkerRpcMessage, transfer?: Transferable[]): void {
+    if (transfer && transfer.length > 0) workerScope.postMessage(message, transfer);
+    else workerScope.postMessage(message);
   }
 
-  if (req.kind === "getDiagnostics") {
-    postWorkerMessage({ kind: "result", id: req.id, value: runtime?.getDiagnostics() ?? null });
-    return;
-  }
+  workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcRequest>) => {
+    const req = event.data;
+    if (!req || typeof req !== "object") return;
 
-  if (req.kind === "cancel") {
-    const reason = new DOMException("Picture Worker request cancelled.", "AbortError");
-    if (req.targetId !== undefined) {
-      const target = activeControllers.get(req.targetId);
-      if (target) target.abort(reason);
-    } else {
-      for (const ctrl of activeControllers.values()) ctrl.abort(reason);
+    if (req.kind === "setPaused") {
+      scheduler.setPaused(req.paused === true);
+      postWorkerMessage({ kind: "result", id: req.id, value: true });
+      return;
     }
-    postWorkerMessage({ kind: "result", id: req.id, value: true });
-    return;
-  }
 
-  const controller = new AbortController();
-  activeControllers.set(req.id, controller);
+    if (req.kind === "getDiagnostics") {
+      postWorkerMessage({ kind: "result", id: req.id, value: runtime?.getDiagnostics() ?? null });
+      return;
+    }
 
-  const task = (async () => {
-    try {
-      if (req.kind === "init") {
-        if (runtime !== null) {
-          await runtime.disposeAsync();
-          runtime = null;
-        }
-        runtime = createPictureRuntime({
-          initialState: req.state,
-          baseUrl: req.baseUrl,
-          ...(req.mode === undefined ? {} : { mode: req.mode }),
-          ...(req.canvas instanceof OffscreenCanvas ? { canvas: req.canvas } : {}),
-          ...(req.preferredBackend === undefined ? {} : { preferredBackend: req.preferredBackend }),
-          ...(req.hostGpuDriverInfo === undefined ? {} : { hostGpuDriverInfo: req.hostGpuDriverInfo }),
-          onDeviceState(detail) {
-            postWorkerMessage({ kind: "device-state", detail });
-          },
-        });
-        postWorkerMessage({
-          kind: "result",
-          id: req.id,
-          value: {
-            frameCount: runtime.frameCount,
-            revision: runtime.revision,
-            supportsSegmentDecode: runtime.supportsSegmentDecode,
-          },
-        });
-        return;
+    if (req.kind === "cancel") {
+      const reason = new DOMException("Picture Worker request cancelled.", "AbortError");
+      if (req.targetId !== undefined) {
+        const target = activeControllers.get(req.targetId);
+        if (target) target.abort(reason);
+      } else {
+        for (const ctrl of activeControllers.values()) ctrl.abort(reason);
       }
+      postWorkerMessage({ kind: "result", id: req.id, value: true });
+      return;
+    }
 
-      if (req.kind === "dispose") {
-        setBackgroundPaused(false);
-        for (const [id, ctrl] of activeControllers) {
-          if (id !== req.id) ctrl.abort(new DOMException("Picture Worker disposed.", "AbortError"));
-        }
-        if (activeTasks.size > 0) {
-          await Promise.allSettled([...activeTasks]);
-        }
-        if (runtime !== null) {
-          await runtime.disposeAsync();
-          runtime = null;
-        }
-        postWorkerMessage({ kind: "result", id: req.id, value: true });
-        return;
-      }
+    const controller = new AbortController();
+    activeControllers.set(req.id, controller);
 
-      if (req.kind === "hibernate") {
-        if (runtime !== null) {
-          await runtime.hibernateNow();
-        }
-        postWorkerMessage({ kind: "result", id: req.id, value: true });
-        return;
-      }
-
-      if (runtime === null) {
-        throw new Error("Picture Worker is not initialized.");
-      }
-
-      switch (req.kind) {
-        case "prepare":
-          await runtime.prepare(req.selection, controller.signal);
-          postWorkerMessage({ kind: "result", id: req.id, value: true });
-          return;
-        case "update": {
-          const updated = await runtime.update(req.update, req.baseUrl, controller.signal);
+    const task = (async () => {
+      try {
+        if (req.kind === "init") {
+          if (runtime !== null) {
+            await runtime.disposeAsync();
+            runtime = null;
+          }
+          runtime = createPictureRuntime({
+            initialState: req.state,
+            baseUrl: req.baseUrl,
+            scheduler,
+            ...(req.mode === undefined ? {} : { mode: req.mode }),
+            ...(req.canvas instanceof OffscreenCanvas ? { canvas: req.canvas } : {}),
+            ...(req.preferredBackend === undefined ? {} : { preferredBackend: req.preferredBackend }),
+            ...(req.hostGpuDriverInfo === undefined ? {} : { hostGpuDriverInfo: req.hostGpuDriverInfo }),
+            onDeviceState(detail) {
+              postWorkerMessage({ kind: "device-state", detail });
+            },
+          });
           postWorkerMessage({
             kind: "result",
             id: req.id,
-            value: { revision: updated.revision, frameCount: runtime.frameCount },
+            value: {
+              frameCount: runtime.frameCount,
+              revision: runtime.revision,
+              supportsSegmentDecode: runtime.supportsSegmentDecode,
+            },
           });
           return;
         }
-        case "ensureGpuReady": {
-          const info = await runtime.ensureGpuReady(controller.signal);
-          postWorkerMessage({ kind: "result", id: req.id, value: info });
-          return;
-        }
-        case "getGpuInfo":
-          postWorkerMessage({ kind: "result", id: req.id, value: runtime.getGpuInfo() });
-          return;
-        case "getDeviceState":
-          postWorkerMessage({ kind: "result", id: req.id, value: runtime.getDeviceState() });
-          return;
-        case "warmFrame":
-          runtime.warmFrame(req.frame, req.options);
+
+        if (req.kind === "dispose") {
+          scheduler.setPaused(false);
+          for (const [id, ctrl] of activeControllers) {
+            if (id !== req.id) ctrl.abort(new DOMException("Picture Worker disposed.", "AbortError"));
+          }
+          if (activeTasks.size > 0) {
+            await Promise.allSettled([...activeTasks]);
+          }
+          if (runtime !== null) {
+            await runtime.disposeAsync();
+            runtime = null;
+          }
+          scheduler.dispose();
           postWorkerMessage({ kind: "result", id: req.id, value: true });
           return;
-        case "seekFrame": {
-          const res = await runtime.seekFrame(req.frame, req.options, controller.signal);
-          postWorkerMessage({ kind: "result", id: req.id, value: res });
-          return;
         }
-        case "playFrame": {
-          const res = await runtime.playFrame(req.frame, req.options, controller.signal);
-          postWorkerMessage({ kind: "result", id: req.id, value: res });
-          return;
-        }
-        case "prefetchSegment":
-          runtime.prefetchSegment(req.signature, req.url);
+
+        if (req.kind === "hibernate") {
+          await scheduler.hibernateNow();
           postWorkerMessage({ kind: "result", id: req.id, value: true });
           return;
-        case "presentSegmentFrame": {
-          const ok = await runtime.presentSegmentFrame(req.signature, req.url, req.localFrame, controller.signal);
-          postWorkerMessage({ kind: "result", id: req.id, value: ok });
-          return;
         }
-        case "clearSegmentDecoders":
-          await runtime.clearSegmentDecoders();
-          postWorkerMessage({ kind: "result", id: req.id, value: true });
-          return;
-        case "captureFrame": {
-          const buffer = await runtime.captureFrame(
-            req.frame,
-            req.transparent,
-            req.format ?? "png",
-            req.quality ?? 0.92,
-            controller.signal,
-          );
-          postWorkerMessage({ kind: "result", id: req.id, value: buffer }, [buffer]);
-          return;
+
+        if (runtime === null) {
+          throw new Error("Picture Worker is not initialized.");
         }
-        case "exportVisualRange": {
-          const summary = await runtime.exportVisualRange(req.request, controller.signal);
-          const transfer = summary.inlineMp4 !== undefined ? [summary.inlineMp4] : undefined;
-          postWorkerMessage({ kind: "result", id: req.id, value: summary }, transfer);
-          return;
+
+        switch (req.kind) {
+          case "prepare":
+            await runtime.prepare(req.selection, controller.signal);
+            postWorkerMessage({ kind: "result", id: req.id, value: true });
+            return;
+          case "update": {
+            const updated = await runtime.update(req.update, req.baseUrl, controller.signal);
+            postWorkerMessage({
+              kind: "result",
+              id: req.id,
+              value: { revision: updated.revision, frameCount: runtime.frameCount },
+            });
+            return;
+          }
+          case "ensureGpuReady": {
+            const info = await runtime.ensureGpuReady(controller.signal);
+            postWorkerMessage({ kind: "result", id: req.id, value: info });
+            return;
+          }
+          case "getGpuInfo":
+            postWorkerMessage({ kind: "result", id: req.id, value: runtime.getGpuInfo() });
+            return;
+          case "getDeviceState":
+            postWorkerMessage({ kind: "result", id: req.id, value: runtime.getDeviceState() });
+            return;
+          case "warmFrame":
+            runtime.warmFrame(req.frame, req.options);
+            postWorkerMessage({ kind: "result", id: req.id, value: true });
+            return;
+          case "seekFrame": {
+            const res = await runtime.seekFrame(req.frame, req.options, controller.signal);
+            postWorkerMessage({ kind: "result", id: req.id, value: res });
+            return;
+          }
+          case "playFrame": {
+            const res = await runtime.playFrame(req.frame, req.options, controller.signal);
+            postWorkerMessage({ kind: "result", id: req.id, value: res });
+            return;
+          }
+          case "prefetchSegment":
+            runtime.prefetchSegment(req.signature, req.url);
+            postWorkerMessage({ kind: "result", id: req.id, value: true });
+            return;
+          case "presentSegmentFrame": {
+            const ok = await runtime.presentSegmentFrame(req.signature, req.url, req.localFrame, controller.signal);
+            postWorkerMessage({ kind: "result", id: req.id, value: ok });
+            return;
+          }
+          case "clearSegmentDecoders":
+            await runtime.clearSegmentDecoders();
+            postWorkerMessage({ kind: "result", id: req.id, value: true });
+            return;
+          case "captureFrame": {
+            const buffer = await runtime.captureFrame(
+              req.frame,
+              req.transparent,
+              req.format ?? "png",
+              req.quality ?? 0.92,
+              controller.signal,
+            );
+            postWorkerMessage({ kind: "result", id: req.id, value: buffer }, [buffer]);
+            return;
+          }
+          case "exportVisualRange": {
+            const summary = await runtime.exportVisualRange(req.request, controller.signal);
+            const transfer = summary.inlineMp4 !== undefined ? [summary.inlineMp4] : undefined;
+            postWorkerMessage({ kind: "result", id: req.id, value: summary }, transfer);
+            return;
+          }
+          case "exportStills": {
+            const summary = await runtime.exportStills(req.request, controller.signal);
+            postWorkerMessage({ kind: "result", id: req.id, value: summary });
+            return;
+          }
         }
-        case "exportStills": {
-          const summary = await runtime.exportStills(req.request, controller.signal);
-          postWorkerMessage({ kind: "result", id: req.id, value: summary });
-          return;
-        }
+      } catch (error) {
+        const err = serializeError(error);
+        postWorkerMessage({ kind: "error", id: req.id, ...err });
+      } finally {
+        activeControllers.delete(req.id);
       }
-    } catch (error) {
-      const err = serializeError(error);
-      postWorkerMessage({ kind: "error", id: req.id, ...err });
-    } finally {
-      activeControllers.delete(req.id);
+    })();
+    if (req.kind !== "dispose") {
+      activeTasks.add(task);
+      void task.finally(() => {
+        activeTasks.delete(task);
+      });
     }
-  })();
-  if (req.kind !== "dispose") {
-    activeTasks.add(task);
-    void task.finally(() => {
-      activeTasks.delete(task);
-    });
-  }
-});
+  });
+}
+
+installPictureWorkerHost(globalThis as unknown as PictureWorkerScope);
