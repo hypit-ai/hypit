@@ -75,7 +75,6 @@ export type WebGl2MakeTextureInput = {
 export type WebGl2Resources = {
   readonly maxTexSize: number;
   readonly maxCubeSize: number;
-  readonly hasFloat16Render: boolean;
   readonly textureLedger: GpuTextureLedger;
   readonly empty2dView: BackendTextureView;
   readonly emptyLutView: BackendTextureView;
@@ -176,7 +175,6 @@ function mapGlFormat(gl: WebGL2RenderingContext, fmt: BackendTextureFormat): GlF
 export function createWebGl2Resources(deps: {
   readonly gl: WebGL2RenderingContext;
   readonly canvas: OffscreenCanvas;
-  readonly hasFloat16Render: boolean;
   readonly extAniso: EXT_texture_filter_anisotropic | null;
   readonly maxAniso: number;
   readonly requiresCpuReadbackPresentation: boolean;
@@ -185,7 +183,6 @@ export function createWebGl2Resources(deps: {
   const {
     gl,
     canvas,
-    hasFloat16Render,
     extAniso,
     maxAniso,
     requiresCpuReadbackPresentation,
@@ -227,7 +224,6 @@ export function createWebGl2Resources(deps: {
   // Pending lazy clears & live FBO tracking
   const pendingClears = new Map<WebGl2BackendTexture, readonly [number, number, number, number]>();
   let activeFramebufferCount = 0;
-  let warnedFloat16Downgrade = false;
 
   function makeTrackedTexture(input: WebGl2MakeTextureInput): WebGl2BackendTexture {
     const dimension = input.dimension ?? "2d";
@@ -235,15 +231,7 @@ export function createWebGl2Resources(deps: {
     const h = Math.max(1, Math.min(maxTexSize, input.height | 0));
     const depth = Math.max(1, (input.depthOrArrayLayers ?? 1) | 0);
     const mipLevelCount = dimension === "3d" ? 1 : Math.max(1, (input.mipLevelCount ?? 1) | 0);
-    const downgradedFloat16 = input.format === FLOAT16_FORMAT && Boolean(input.renderable) && !hasFloat16Render;
-    if (downgradedFloat16 && !warnedFloat16Downgrade) {
-      warnedFloat16Downgrade = true;
-      console.warn("[hypit:webgl2] EXT_color_buffer_float/EXT_color_buffer_half_float unavailable; renderable rgba16float surfaces downgrade to rgba8unorm.");
-    }
-    const effectiveFmt: BackendTextureFormat = downgradedFloat16
-      ? OFFSCREEN_FORMAT
-      : input.format;
-    const spec = mapGlFormat(gl, effectiveFmt);
+    const spec = mapGlFormat(gl, input.format);
     const glTarget = dimension === "3d" ? gl.TEXTURE_3D : gl.TEXTURE_2D;
 
     const raw = gl.createTexture();
@@ -294,7 +282,7 @@ export function createWebGl2Resources(deps: {
     }
     gl.bindTexture(glTarget, null);
 
-    const bytes = estimateTextureBytes(w, h, effectiveFmt, mipLevelCount, depth);
+    const bytes = estimateTextureBytes(w, h, input.format, mipLevelCount, depth);
     let ledger!: TextureLedgerHandle;
     const handle: WebGl2BackendTexture = {
       raw,
@@ -303,7 +291,7 @@ export function createWebGl2Resources(deps: {
       filterable: spec.filterable,
       width: w,
       height: h,
-      format: effectiveFmt,
+      format: input.format,
       mipLevelCount,
       bytes,
       fb: null,
@@ -939,7 +927,6 @@ export function createWebGl2Resources(deps: {
   return {
     maxTexSize,
     maxCubeSize,
-    hasFloat16Render,
     textureLedger,
     empty2dView: empty2dTex.view,
     emptyLutView: emptyLutTex.view,

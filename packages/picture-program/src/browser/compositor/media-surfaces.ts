@@ -38,6 +38,7 @@ import {
   type RuntimeVideoEntry,
   type UploadTextureEntry,
   type VideoSourceLike,
+  renderableFormat,
   yuvLumaWeights,
   type YuvColorMatrix,
 } from "./types.js";
@@ -741,7 +742,7 @@ export function createMediaSurfaces(
     if (!cacheKey) return null;
     const entry = videoFrameCache.get(cacheKey);
     if (!entry) return null;
-    const expectedFmt: OffscreenSurfaceFormat = outputLinear && gpu.hasFloat16Render ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+    const expectedFmt = outputLinear ? renderableFormat(FLOAT16_FORMAT, gpu.hasFloat16Render) : OFFSCREEN_FORMAT;
     if (entry.format !== expectedFmt) return null;
     entry.tracked.ledger.touch();
     gpu.textureLedger.pinForFrame(entry.tracked.ledger);

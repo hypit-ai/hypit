@@ -153,7 +153,6 @@ export async function createWebGl2Backend(
     resources = createWebGl2Resources({
       gl,
       canvas,
-      hasFloat16Render,
       extAniso,
       maxAniso,
       requiresCpuReadbackPresentation,
@@ -226,7 +225,7 @@ export async function createWebGl2Backend(
     presentationFormat: OFFSCREEN_FORMAT,
     maxTexSize: res.maxTexSize,
     maxCubeSize: res.maxCubeSize,
-    hasFloat16Render: res.hasFloat16Render,
+    hasFloat16Render,
     supportsZeroCopyExternalVideo: false,
     requiresCpuReadbackPresentation,
     empty2dView: res.empty2dView,

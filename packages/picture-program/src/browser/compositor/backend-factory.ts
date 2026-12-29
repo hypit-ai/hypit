@@ -11,13 +11,16 @@ import { probeBrowserWebGl2Identity } from "../webgl2-probe.js";
 import { getNavigatorGpu } from "../webgpu-types.js";
 import type {
   BackendRuntimeDeps,
+  BackendTexture,
   CompositorBackend,
   CompositorBackendDriver,
   CompositorBackendRuntimeHooks,
+  CreatePersistentTextureInput,
 } from "./backend-contract.js";
 import { createWebGpuBackend, type CreateWebGpuBackendOptions } from "./backends/webgpu/index.js";
 import { createTextureLedgerController } from "./gpu-ledger.js";
 import { createSurfacePool } from "./surface-pool.js";
+import { renderableFormat } from "./types.js";
 
 /**
  * Single owner of compositor backend instantiation (`webgpu` vs lazy-loaded `webgl2`)
@@ -94,6 +97,17 @@ async function mountDriverWithLayer2Pool(
     ...(driver.onBeforeSurfacePoolClear ? { onBeforeClear: driver.onBeforeSurfacePoolClear } : {}),
   });
 
+  let warnedFloat16Fallback = false;
+  function createPersistentTexture(input: CreatePersistentTextureInput): BackendTexture {
+    const format = input.renderable === true ? renderableFormat(input.format, driver.hasFloat16Render) : input.format;
+    if (format === input.format) return driver.createPersistentTexture(input);
+    if (!warnedFloat16Fallback) {
+      warnedFloat16Fallback = true;
+      console.warn(`[hypit:${driver.kind}] float16 render targets are unavailable; renderable rgba16float textures use ${format}.`);
+    }
+    return driver.createPersistentTexture({ ...input, format });
+  }
+
   return {
     kind: driver.kind,
     presentationFormat: driver.presentationFormat,
@@ -131,7 +145,7 @@ async function mountDriverWithLayer2Pool(
     acquireSurface: surfacePool.acquireSurface,
     releaseSurface: surfacePool.releaseSurface,
     clearSurfacePool: surfacePool.clearSurfacePool,
-    createPersistentTexture: driver.createPersistentTexture,
+    createPersistentTexture,
     uploadImage: driver.uploadImage,
     uploadFloatData: driver.uploadFloatData,
     uploadRgba16Data: driver.uploadRgba16Data,

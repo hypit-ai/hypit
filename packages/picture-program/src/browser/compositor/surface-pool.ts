@@ -4,6 +4,7 @@ import { computeMipLevelCount, type GpuTextureLedger, type TextureLedgerHandle }
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
+  renderableFormat,
   type CompositorSurface,
   type OffscreenSurfaceFormat,
 } from "./types.js";
@@ -145,7 +146,7 @@ export function createSurfacePool(deps: SurfacePoolDeps): SurfacePool {
     assertAlive("acquireSurface");
     const w = Math.max(1, Math.min(maxTexSize, width | 0));
     const h = Math.max(1, Math.min(maxTexSize, height | 0));
-    const fmt: OffscreenSurfaceFormat = format === FLOAT16_FORMAT && hasFloat16Render ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+    const fmt = renderableFormat(format, hasFloat16Render);
     const mipLevelCount = mipmapped ? computeMipLevelCount(w, h) : 1;
     if (fmt === FLOAT16_FORMAT) onFloat16Surface?.();
     const key = surfaceBucketKey(fmt, w, h, mipLevelCount);
