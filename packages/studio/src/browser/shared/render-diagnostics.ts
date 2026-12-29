@@ -1,8 +1,9 @@
 import {
+  classifyPlatformText,
   isOpfsAvailable,
   isSoftwareGpuText,
   parsePictureRuntimeConfig,
-  preselectBackendBeforeWebGpu,
+  predictBackendBeforeAdapterProbe,
   probeBrowserWebGl2Identity,
   type BackendPolicyPlatform,
   type CompositorBackendKind,
@@ -236,7 +237,7 @@ export function registerBridgeDiagnosticsProvider(
 }
 
 async function detectPlatformAndArch(gpuRenderer: string | undefined): Promise<{
-  readonly platform?: string;
+  readonly platform?: Exclude<BackendPolicyPlatform, "unknown">;
   readonly arch?: string;
 }> {
   if (typeof navigator === "undefined") return {};
@@ -258,14 +259,8 @@ async function detectPlatformAndArch(gpuRenderer: string | undefined): Promise<{
   } catch {
     // High-entropy UA hints are optional.
   }
-  const lower = rawPlatform.toLowerCase();
-  const platform = lower.includes("mac") || lower.includes("darwin")
-    ? "darwin"
-    : lower.includes("win")
-      ? "win32"
-      : lower.includes("linux")
-        ? "linux"
-        : undefined;
+  const classified = classifyPlatformText(rawPlatform);
+  const platform = classified === "unknown" ? undefined : classified;
   if (arch === undefined && platform === "darwin" && gpuRenderer !== undefined && /apple|metal/iu.test(gpuRenderer)) {
     arch = "arm64";
   }
@@ -336,7 +331,7 @@ async function probeSupportedVideoDecoders(): Promise<readonly string[]> {
  * Main-thread browser graphics & WebCodecs capability snapshot for Studio diagnostics
  * and Host client-profile registration.
  *
- * Uses the single-owner `probeBrowserWebGl2Identity()` and `preselectBackendBeforeWebGpu()`
+ * Uses the single-owner `probeBrowserWebGl2Identity()` and `predictBackendBeforeAdapterProbe()`
  * from `@hypit/picture-program`, and never calls `navigator.gpu.requestAdapter` on the main
  * thread — active backend selection and GPU initialization remain owned exclusively by
  * Dedicated Web Workers (`backend-factory.ts`).
@@ -358,23 +353,15 @@ export function probeBrowserGraphicsCapabilities(forceRefresh = false): Promise<
         fetchPictureRuntimeConfig("/api/application/render-config"),
       ]);
 
-      const policyPlatform: BackendPolicyPlatform =
-        platform === "win32" || platform === "darwin" || platform === "linux" ? platform : "unknown";
-
-      const preselected = preselectBackendBeforeWebGpu({
+      const { backend: gpuBackend, reason: gpuBackendReason } = predictBackendBeforeAdapterProbe({
         ...(runtimeConfig.preferredBackend === undefined ? {} : { preferredBackend: runtimeConfig.preferredBackend }),
-        platform: policyPlatform,
+        platform: platform ?? "unknown",
         ...(runtimeConfig.hostGpuDriverInfo === undefined ? {} : { hostGpuDriverInfo: runtimeConfig.hostGpuDriverInfo }),
         webglVendor: webglProbe.vendor,
         webglRenderer: webglProbe.renderer,
         hasNavigatorGpu: hasWebGpu,
+        hasWebGl2,
       });
-
-      const gpuBackend: CompositorBackendKind | undefined = preselected
-        ? (preselected.backend === "webgl2" && !hasWebGl2 ? undefined : preselected.backend)
-        : (hasWebGpu ? "webgpu" : (hasWebGl2 ? "webgl2" : undefined));
-      const gpuBackendReason: string | undefined = preselected?.reason
-        ?? (hasWebGpu ? "webgpu-candidate" : (hasWebGl2 ? "no-navigator-gpu" : undefined));
       const gpuVendor = webglProbe.vendor ?? undefined;
       const gpuRenderer = webglProbe.renderer ?? (gpuBackend === "webgpu" ? "WebGPU" : (hasWebGl2 ? "WebGL 2" : undefined));
       const probedDesc = [webglProbe.vendor, webglProbe.renderer].filter(Boolean).join(" ");
@@ -411,7 +398,7 @@ export function probeBrowserGraphicsCapabilities(forceRefresh = false): Promise<
         hasVideoDecoder,
         hasVideoEncoder,
         ...(gpuBackend === undefined ? {} : { gpuBackend }),
-        ...(gpuBackendReason === undefined ? {} : { gpuBackendReason }),
+        gpuBackendReason,
         ...(gpuVendor === undefined ? {} : { gpuVendor }),
         ...(gpuArchitecture === undefined ? {} : { gpuArchitecture }),
         ...(gpuRenderer === undefined ? {} : { gpuRenderer }),

@@ -170,6 +170,15 @@ export function isSoftwareGpuText(text: string | null | undefined): boolean {
   return typeof text === "string" && SOFTWARE_RENDERER_RE.test(text);
 }
 
+/** Classify a UA-CH platform, `navigator.platform` or user-agent string. `darwin` is tested before `win`. */
+export function classifyPlatformText(text: string | null | undefined): BackendPolicyPlatform {
+  const lower = (text ?? "").toLowerCase();
+  if (lower.includes("mac") || lower.includes("darwin") || lower.includes("iphone") || lower.includes("ipad")) return "darwin";
+  if (lower.includes("win")) return "win32";
+  if (lower.includes("linux")) return "linux";
+  return "unknown";
+}
+
 export function detectWorkerPlatform(): BackendPolicyPlatform {
   if (typeof navigator === "undefined") return "unknown";
   const nav = navigator as {
@@ -177,11 +186,7 @@ export function detectWorkerPlatform(): BackendPolicyPlatform {
     readonly platform?: string;
     readonly userAgent?: string;
   };
-  const raw = (nav.userAgentData?.platform || nav.platform || nav.userAgent || "").toLowerCase();
-  if (raw.includes("win")) return "win32";
-  if (raw.includes("mac") || raw.includes("darwin") || raw.includes("iphone") || raw.includes("ipad")) return "darwin";
-  if (raw.includes("linux")) return "linux";
-  return "unknown";
+  return classifyPlatformText(nav.userAgentData?.platform || nav.platform || nav.userAgent);
 }
 
 export function detectDeviceMemoryGiB(): number | undefined {
@@ -323,6 +328,19 @@ export function preselectBackendBeforeWebGpu(input: {
     return { backend: "webgl2", reason: "no-navigator-gpu" };
   }
   return null;
+}
+
+/**
+ * Backend a Worker is expected to select, for main-thread diagnostics that must not request an adapter.
+ * `backend` is absent when the policy picks WebGL 2 on a browser without it.
+ */
+export function predictBackendBeforeAdapterProbe(
+  input: Parameters<typeof preselectBackendBeforeWebGpu>[0] & { readonly hasWebGl2: boolean },
+): { readonly backend?: CompositorBackendKind; readonly reason: string } {
+  const early = preselectBackendBeforeWebGpu(input);
+  if (early === null) return { backend: "webgpu", reason: "webgpu-candidate" };
+  if (early.backend === "webgl2" && !input.hasWebGl2) return { reason: early.reason };
+  return early;
 }
 
 /**
