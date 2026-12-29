@@ -1,6 +1,8 @@
+import type { VideoDepthEncodingMetadata } from "@hypit/execution/model";
+
 /**
  * Compatibility fallback for legacy HypiHub catalogue entries whose upstream cards are split
- * per mode or do not yet declare `uploads.person_reference` on the card itself.
+ * per mode or do not yet declare `uploads.person_reference` / `depth_encoding` on the card itself.
  *
  * All future HypiHub models follow 1:1 `capability.id === card.id` and require zero entries here.
  */
@@ -40,3 +42,13 @@ export const legacyPersonReferenceModels: ReadonlySet<string> = new Set([
   "bytedance/seedance-2.5",
   "bytedance/seedance-2.5-flash",
 ]);
+
+/** Empirically verified depth-video encodings for upstream cards that omit `depth_encoding` metadata. */
+export const legacyDepthEncodings: Readonly<Record<string, VideoDepthEncodingMetadata>> = {
+  "lucataco/depth-anything-video": {
+    pixelEncoding: "colormap",
+    colormap: "inferno",
+    metric: "inverse-depth",
+    normalization: "per-clip",
+  },
+};

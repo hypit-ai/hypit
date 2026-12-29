@@ -32,6 +32,7 @@ import {
   type OrderedJobAsset,
 } from "./dispatch.js";
 import { mimeForFormat } from "./media.js";
+import { legacyDepthEncodings } from "./legacy-routes.js";
 import { serializeWireFields, toolVariant, type WireFieldSpec } from "./support.js";
 
 function defined(fields: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
@@ -297,6 +298,8 @@ async function resolveDepthEncoding(
       ?? parseDepthMetadata(variant?.output_encoding);
     if (parsed !== undefined) return parsed;
   }
+  const fallback = legacyDepthEncodings[capabilityId];
+  if (fallback !== undefined) return fallback;
   return { pixelEncoding: "unknown", metric: "unknown", normalization: "unknown" };
 }
 
