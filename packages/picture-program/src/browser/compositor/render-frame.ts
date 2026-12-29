@@ -5,21 +5,15 @@ import {
   compositorChildIds,
   isDirectSurfaceProducer,
   isNodeMediaDrivenOnly,
-  isNodeShutterSubframeInvariant,
 } from "../../node-descriptors.js";
-import {
-  PICTURE_GAUSSIAN_BLUR,
-  resolveShaderBypassInputId,
-  type PictureSpatialEvaluation,
-  type PictureUniformValue,
-  type PictureCompositorNode,
+import type {
+  PictureSpatialEvaluation,
+  PictureCompositorNode,
 } from "../../gpu-compositor.js";
 import type { PictureSegment } from "../../picture-program.js";
 import type { PictureRect } from "../../picture-space.js";
 import {
   activeDiscreteFrameForInstant,
-  collectFrameTemporalFootprint,
-  computeShaderTemporalTapInstant,
   computeTemporalSampleSchedule,
   makeSampleInstant,
   type SampleClock,
@@ -27,29 +21,23 @@ import {
   type TemporalSamplePoint,
 } from "../../temporal-footprint.js";
 import { isFrameInUsage } from "../../time-map.js";
-import {
-  BLEND_MODES,
-  evalAnimatedParamOn,
-  evalUniformBindings,
-  parseCssColor,
-} from "../animation-eval.js";
+import { BLEND_MODES, parseCssColor } from "../animation-eval.js";
 import {
   isAxisAligned2d,
   isUniformAxisAligned2d,
-  mapAxisAlignedRect,
   mat4Identity,
   mat4Multiply,
   mat4TranslateScale,
   pictureMagnification,
   projectPicture,
   rectContains,
-  rectEmpty,
-  rectExpand,
   rectIntersect,
   rectUnion,
   unmapAxisAlignedRect,
   type Mat4,
 } from "../../space-math.js";
+import { createFrameDagSurfaceCache } from "./dag-surface-cache.js";
+import { createDynamicNodeEvaluator } from "./eval-dynamic.js";
 import { evalBuiltinEffectNode, type EffectsEvalContext } from "./eval-effects.js";
 import { evalShaderNode, type ShaderDynamicResult, type ShaderEvalContext } from "./eval-shader.js";
 import { evalTemporalNode, type TemporalEvalContext } from "./eval-temporal.js";
@@ -60,6 +48,7 @@ import {
 } from "./frame-fingerprint.js";
 import {
   computeSpatialClip,
+  createNodeSupportEvaluator,
   isIdentityMat4Approx,
   quantize2dChildDensity,
   quantizeRegion as quantizeRegionBounded,
@@ -83,7 +72,7 @@ import {
   surfView,
   type CompositorBackend,
 } from "./backend-contract.js";
-import { PATH_MASK_AA_MARGIN_PX, type LeafRenderer } from "./leaves.js";
+import type { LeafRenderer } from "./leaves.js";
 import type { MediaSurfaces } from "./media-surfaces.js";
 import type { OpticalFlowEngine } from "./optical-flow.js";
 import type { ShaderAndGradePasses } from "./passes.js";
@@ -112,14 +101,6 @@ import {
 /** Frame DAG evaluator: temporal sampling, support bounds, pre-rasterization, and dual-backend compositing. */
 
 type TemporalNode = Extract<PictureCompositorNode, { readonly kind: "temporal" }>;
-type AlphaMixNode = Extract<PictureCompositorNode, { readonly kind: "alpha-mix" }>;
-
-type DagCacheEntry = {
-  readonly key: string;
-  readonly surf: CompositorSurface;
-  remaining: number;
-  released: boolean;
-};
 
 export type FrameRenderer = {
   segmentAt(frame: number): PictureSegment | null;
@@ -249,183 +230,75 @@ export function createFrameRenderer(
         clock,
         ...(policy?.motionBlurSamplesCap === undefined ? {} : { motionBlurSamplesCap: policy.motionBlurSamplesCap }),
       });
-    let subframeInvariantCache: Map<string, { readonly surf: CompositorSurface } | null> | null = null;
-    const evalCache = new Map<string, unknown>();
-    const supportCache = new Map<string, PictureRect>();
-    let dagUseCountsMap: ReadonlyMap<string, number> | null = precomputedDagUseCounts;
-    const dagSurfaceCache = new Map<string, DagCacheEntry>();
-    const requestedDepthNodes = new Map<string, CompositorSurface | null>();
-    const producedDepthByKey = new Map<string, CompositorSurface>();
-    let hasAnyDepthAov = false;
-    for (const cn of Object.values(compNodes)) {
-      if (cn.kind === "shader" && cn.aovInputs !== undefined) {
-        for (const aov of Object.values(cn.aovInputs)) {
-          if (aov.kind === "depth") {
-            hasAnyDepthAov = true;
-            break;
-          }
-        }
-        if (hasAnyDepthAov) break;
-      }
-    }
-    const depthNodeKey = (id: string, sampleInst: SampleInstant, d: number): string =>
-      `${id}@${instantCacheKey(sampleInst)}@${Math.round(d * 1000)}`;
-    const releaseRequestedDepthNodes = (): void => {
-      const released = new Set<CompositorSurface>();
-      for (const surf of requestedDepthNodes.values()) {
-        if (surf && !released.has(surf)) {
-          released.add(surf);
-          gpu.releaseSurface(surf);
-        }
-      }
-      requestedDepthNodes.clear();
-      for (const surf of producedDepthByKey.values()) {
-        if (!released.has(surf)) {
-          released.add(surf);
-          gpu.releaseSurface(surf);
-        }
-      }
-      producedDepthByKey.clear();
-    };
-    const makeEmptyAovSurface = (region: PictureRect): CompositorSurface => ({
-      tex: null,
-      view: gpu.empty2dView,
-      width: 1,
-      height: 1,
-      format: OFFSCREEN_FORMAT,
-      region,
-      pooled: false,
-      contentToken: "aov-empty",
-    });
-    const findSpace3dNodeId = (startId: string, sampleInst: SampleInstant): string | null => {
-      const sampleDf = activeDiscreteFrame(sampleInst);
-      const seen = new Set<string>();
-      const visit = (cid: string): string | null => {
-        if (seen.has(cid)) return null;
-        seen.add(cid);
-        const cn = compNodes[cid];
-        if (!cn || !isNodeActive(cid, sampleDf)) return null;
-        if (cn.kind === "space-3d") return cid;
-        if (
-          cn.kind === "rgb-transfer"
-          || cn.kind === "color-space-convert"
-          || cn.kind === "crop"
-          || cn.kind === "border"
-          || cn.kind === "shadow"
-          || cn.kind === "blur"
-          || cn.kind === "temporal"
-        ) {
-          return visit(cn.input);
-        }
-        if (cn.kind === "remap") {
-          if (!isIdentityMat4Approx(cn.matrix)) return null;
-          return visit(cn.input);
-        }
-        if (cn.kind === "alpha-mix") {
-          const fromEffect = visit(cn.effect);
-          if (fromEffect !== null) return fromEffect;
-          return cn.content !== undefined ? visit(cn.content) : null;
-        }
-        if (cn.kind === "spatial") {
-          const sp = evalDynamic(cid, cn, sampleInst) as PictureSpatialEvaluation | null;
-          if (sp && sp.transform !== undefined && !isIdentityMat4Approx(sp.transform)) return null;
-          return visit(cn.input);
-        }
-        if (cn.kind === "shader") {
-          if (
-            cn.spatial !== undefined
-            && cn.spatial !== "render"
-            && cn.spatial.transform !== undefined
-            && !isIdentityMat4Approx(cn.spatial.transform)
-          ) {
-            return null;
-          }
-          if (cn.evaluate !== undefined) {
-            const ev = evalDynamic(cid, cn, sampleInst) as ShaderDynamicResult | null;
-            if (ev?.spatial?.transform !== undefined && !isIdentityMat4Approx(ev.spatial.transform)) {
-              return null;
-            }
-          }
-          return cn.inputs.signal !== undefined ? visit(cn.inputs.signal) : null;
-        }
-        if (cn.kind === "box") {
-          if (cn.matrix !== undefined && !isIdentityMat4Approx(cn.matrix)) return null;
-          if (cn.scale !== undefined && Math.abs(cn.scale - 1) > 1e-5) return null;
-          if (cn.offset !== undefined && (Math.abs(cn.offset[0]) > 1e-5 || Math.abs(cn.offset[1]) > 1e-5)) return null;
-          for (let i = cn.children.length - 1; i >= 0; i--) {
-            const found = visit(cn.children[i]!);
-            if (found !== null) return found;
-          }
-        }
-        return null;
-      };
-      return visit(startId);
-    };
-    const runtimeInvariantCache = new Map<string, boolean>();
-    const runtimeInvariantVisiting = new Set<string>();
     const rendersById = host.getRendersById();
     const videosById = host.getVideosById();
 
-    function isRuntimeSubframeInvariant(nodeId: string): boolean {
-      if (runtimeInvariantCache.has(nodeId)) return runtimeInvariantCache.get(nodeId)!;
-      if (runtimeInvariantVisiting.has(nodeId)) return false;
-      const node = compNodes[nodeId];
-      if (!node) return true;
-      runtimeInvariantVisiting.add(nodeId);
-      const inv = isNodeShutterSubframeInvariant(node, {
-        isChildInvariant: isRuntimeSubframeInvariant,
-        isVideoSourceDynamic: sourceId => videosById.get(sourceId)?.currentFrameSubframeVarying === true,
-        isCanvasLeafSelfInvariant: canvasNode => {
-          const leaf = rendersById.get(nodeId);
-          const tm = leaf?.temporal ?? canvasNode.temporal;
-          const hasAnimParams = Boolean(leaf?.animatedParams && Object.keys(leaf.animatedParams).length > 0);
-          return canvasNode.contract?.temporal === "static"
-            || tm?.mode === "sequential"
-            || (tm?.mode === "static" && !hasAnimParams);
-        },
-      });
-      runtimeInvariantVisiting.delete(nodeId);
-      runtimeInvariantCache.set(nodeId, inv);
-      return inv;
-    }
+    const { evalDynamic, evalMatteControl, findSpace3dNodeId } = createDynamicNodeEvaluator({
+      compNodes,
+      host,
+      passes,
+      rootInstant,
+      rootDensity,
+      activeDiscreteFrame,
+      instantCacheKey,
+      isNodeActive,
+    });
 
-    async function acquireSubframeInvariantSurface(
-      nodeId: string,
-      density: number,
-      inst: SampleInstant,
-      mipmapped = false,
-    ): Promise<CompositorSurface | null> {
-      const key = nodeId + "@" + Math.round(density * 1000) + (mipmapped ? ":mip" : "");
-      const hit = subframeInvariantCache!.get(key);
-      if (hit !== undefined) {
-        metrics.stats.temporalInvariantHits += 1;
-        return hit ? { ...hit.surf, pooled: false } : null;
-      }
-      const hostInstant = makeSampleInstant(inst.shutterHost!.progFrameRat, clock);
-      const prevCache = subframeInvariantCache;
-      subframeInvariantCache = null;
-      let surf: CompositorSurface | null;
-      try {
-        surf = await evalToSurface(nodeId, density, null, hostInstant, true, mipmapped);
-      } finally {
-        subframeInvariantCache = prevCache;
-      }
-      if (!surf) {
-        subframeInvariantCache!.set(key, null);
-        return null;
-      }
-      if (surf.externalSource) surf = media.materializeExternalSurface(surf, mipmapped);
-      subframeInvariantCache!.set(key, { surf });
-      return { ...surf, pooled: false };
-    }
+    const { nodeSupport, shaderPreTransformSupport } = createNodeSupportEvaluator({
+      compNodes,
+      rootInstant,
+      clock,
+      maxProgFrame,
+      activeDiscreteFrame,
+      instantCacheKey,
+      isNodeActive,
+      evalDynamic,
+      temporalScheduleFor,
+      evalPathMaskState: (node, inst) => leaves.evalPathMaskState(node, inst),
+    });
 
-    function releaseSubframeInvariantCache(cache: Map<string, { readonly surf: CompositorSurface } | null> | null): void {
-      if (!cache) return;
-      for (const entry of cache.values()) {
-        if (entry && entry.surf) gpu.releaseSurface(entry.surf);
-      }
-      cache.clear();
-    }
+    const dagCache = createFrameDagSurfaceCache({
+      gpu,
+      media,
+      leaves,
+      shaderFeedback,
+      metrics,
+      state,
+      comp,
+      compNodes,
+      rendersById,
+      videosById,
+      rootSpace,
+      frame,
+      clock,
+      outputDensity,
+      rootDensity,
+      rootDensityKey,
+      policy,
+      precomputedDagUseCounts,
+      instantCacheKey,
+      getSubtreeOverrideSig,
+      getFeedbackHistoryKey,
+      evalDynamic,
+      evalToSurface,
+    });
+    const {
+      hasAnyDepthAov,
+      requestedDepthNodes,
+      producedDepthByKey,
+      depthNodeKey,
+      makeEmptyAovSurface,
+      releaseRequestedDepthNodes,
+      isRuntimeSubframeInvariant,
+      isSubframeInvariantActive,
+      acquireSubframeInvariantSurface,
+      withSubframeInvariantCache,
+      withSuspendedSubframeInvariantCache,
+      dagUseCountFor,
+      acquireSharedSurface,
+      consumeDagEntry,
+      releaseDagCache,
+    } = dagCache;
 
     const shutterAnalysisCtx: ShutterAnalysisContext = {
       compNodes,
@@ -463,317 +336,8 @@ export function createFrameRenderer(
       return inputNode !== undefined && inputNode.kind !== "temporal" && isDirectSurfaceProducer(inputNode);
     }
 
-    function dagUseCountFor(nodeId: string, inst: SampleInstant): number {
-      if (dagUseCountsMap === null) {
-        dagUseCountsMap = collectFrameTemporalFootprint({
-          compositor: comp,
-          spans: state.document.spans,
-          workingSpace: rootSpace,
-          frame,
-          frameCount: state.frameCount,
-          clock,
-          ...(policy?.motionBlurSamplesCap === undefined ? {} : { motionBlurSamplesCap: policy.motionBlurSamplesCap }),
-          getFeedbackPrerollStart: (fbNodeId, targetPf, prerollFrames, clipOriginPf) => {
-            const ovSig = getSubtreeOverrideSig(fbNodeId);
-            const hKey = getFeedbackHistoryKey(fbNodeId, ovSig, outputDensity);
-            return shaderFeedback.planPrerollStart(fbNodeId, targetPf, prerollFrames, clipOriginPf, ovSig, rootDensityKey, hKey);
-          },
-          getCanvasLeafPrerollStart: (leafNodeId, targetPf, prerollFrames, clipOriginPf) =>
-            leaves.planPrerollStart(leafNodeId, targetPf, prerollFrames, clipOriginPf, getSubtreeOverrideSig(leafNodeId), rootDensity),
-          resolveShaderBypass: (shaderNodeId, shaderNode, sInst) => {
-            const rtNode = compNodes[shaderNodeId];
-            if (!rtNode || rtNode.kind !== "shader") return null;
-            const ev = evalDynamic(shaderNodeId, rtNode, sInst) as ShaderDynamicResult | null;
-            return resolveShaderBypassInputId(shaderNode, ev?.uniforms, ev?.spatial);
-          },
-        }).dagUseCounts;
-      }
-      const key = `${nodeId}|${inst.key}|${inst.shutterHost?.key ?? ""}`;
-      return dagUseCountsMap.get(key) ?? 1;
-    }
-
-    async function acquireSharedSurface(
-      nodeId: string,
-      density: number,
-      inst: SampleInstant,
-      mipmapped = false,
-    ): Promise<DagCacheEntry | null> {
-      const useCount = dagUseCountFor(nodeId, inst);
-      const key = `${nodeId}|${inst.key}|${inst.shutterHost?.key ?? ""}@${Math.round(density * 1000)}${mipmapped ? ":mip" : ""}`;
-      let entry = dagSurfaceCache.get(key);
-      if (!entry) {
-        let surf = await evalToSurface(nodeId, density, null, inst, true, mipmapped);
-        if (!surf) return null;
-        if (surf.externalSource) surf = media.materializeExternalSurface(surf, mipmapped);
-        entry = { key, surf, remaining: useCount, released: false };
-        dagSurfaceCache.set(key, entry);
-      }
-      return entry;
-    }
-
-    function consumeDagEntry(entry: DagCacheEntry | null | undefined): void {
-      if (!entry || entry.released) return;
-      entry.remaining -= 1;
-      if (entry.remaining <= 0) {
-        entry.released = true;
-        dagSurfaceCache.delete(entry.key);
-        gpu.releaseSurface(entry.surf);
-      }
-    }
-
-    function releaseDagCache(): void {
-      for (const entry of dagSurfaceCache.values()) {
-        if (!entry.released) {
-          entry.released = true;
-          gpu.releaseSurface(entry.surf);
-        }
-      }
-      dagSurfaceCache.clear();
-    }
-
-    function evalDynamic(nodeId: string, node: RuntimeCompositorNode, inst: SampleInstant = rootInstant): unknown {
-      const cacheKey = inst === rootInstant ? nodeId : `${nodeId}@${instantCacheKey(inst)}`;
-      if (evalCache.has(cacheKey)) return evalCache.get(cacheKey);
-      const pf = inst.progFrame;
-      let result: unknown = null;
-      if (node.kind === "spatial") {
-        const fn = passes.getEvaluator(nodeId, node);
-        const base = (fn ? fn(inst) : (node.state ?? {})) as PictureSpatialEvaluation;
-        let resolvedSpatial = base;
-        if (node.clipRadiusParam !== undefined) {
-          const r = Math.max(0, evalAnimatedParamOn<number>(host.timeEval, node, node.clipRadiusParam, inst, base.clipRadius ?? 0));
-          if (r > 0) {
-            resolvedSpatial = { ...base, clipRadius: r };
-          } else if (base.clipRadius !== undefined) {
-            const { clipRadius: _droppedRadius, ...rest } = base;
-            resolvedSpatial = rest;
-          }
-        }
-        if (node.stateOverride) {
-          const merged: Record<string, unknown> = { ...resolvedSpatial };
-          const ov = node.stateOverride;
-          if (Object.prototype.hasOwnProperty.call(ov, "transform")) {
-            if (ov.transform === null || ov.transform === undefined) delete merged.transform;
-            else merged.transform = ov.transform;
-          }
-          if (Object.prototype.hasOwnProperty.call(ov, "opacity")) {
-            if (ov.opacity === null || ov.opacity === undefined) delete merged.opacity;
-            else merged.opacity = ov.opacity;
-          }
-          if (Object.prototype.hasOwnProperty.call(ov, "clip")) {
-            if (ov.clip === null || ov.clip === undefined) delete merged.clip;
-            else merged.clip = ov.clip;
-          }
-          if (ov.clipRadius !== undefined) {
-            if (ov.clipRadius > 0) merged.clipRadius = ov.clipRadius;
-            else delete merged.clipRadius;
-          }
-          result = merged as PictureSpatialEvaluation;
-        } else {
-          result = resolvedSpatial;
-        }
-      } else if (node.kind === "shader") {
-        const fn = passes.getEvaluator(nodeId, node);
-        const tSourceExact = node.sourceTime !== undefined ? host.timeEval.readSourceTimeExact(node.sourceTime, inst) : null;
-        const bound = evalUniformBindings(host.timeEval, node, inst);
-        const dyn = (fn ? fn(inst, tSourceExact ?? pf, rootDensity) : {}) as {
-          readonly uniforms?: Readonly<Record<string, PictureUniformValue>>;
-          readonly spatial?: PictureSpatialEvaluation;
-        } | null;
-        const spatial = dyn?.spatial ?? (node.spatial && node.spatial !== "render" ? (node.spatial as PictureSpatialEvaluation) : undefined);
-        result = {
-          uniforms: { ...(node.uniforms ?? {}), ...(bound ?? {}), ...(dyn?.uniforms ?? {}), ...(node.uniformsOverride ?? {}) },
-          ...(spatial !== undefined ? { spatial } : {}),
-        } satisfies ShaderDynamicResult;
-      } else if (node.kind === "space-3d") {
-        const fn = passes.getEvaluator(nodeId, node);
-        result = fn ? fn(inst) : null;
-      } else if (node.kind === "rgb-transfer") {
-        const fn = passes.getEvaluator(nodeId, node);
-        result = fn ? fn(inst) : null;
-      }
-      evalCache.set(cacheKey, result);
-      return result;
-    }
-
-    function nodeSupport(nodeId: string, inst: SampleInstant = rootInstant): PictureRect {
-      const cacheKey = inst === rootInstant ? nodeId : `${nodeId}@${instantCacheKey(inst)}`;
-      if (supportCache.has(cacheKey)) return supportCache.get(cacheKey)!;
-      const node = compNodes[nodeId];
-      const df = activeDiscreteFrame(inst);
-      if (!node || !isNodeActive(nodeId, df)) {
-        const e = rectEmpty();
-        supportCache.set(cacheKey, e);
-        return e;
-      }
-      let rect: PictureRect;
-      if (node.kind === "image" || node.kind === "video") {
-        rect = node.reference;
-      } else if (node.kind === "canvas-leaf") {
-        rect = node.outset ? rectExpand(node.reference, node.outset) : node.reference;
-      } else if (node.kind === "crop") {
-        rect = rectIntersect(nodeSupport(node.input, inst), node.rect);
-      } else if (node.kind === "remap") {
-        rect = node.opacity !== undefined && node.opacity <= 0
-          ? rectEmpty()
-          : projectPicture(nodeSupport(node.input, inst), node.matrix);
-      } else if (node.kind === "rgb-transfer" || node.kind === "color-space-convert") {
-        rect = nodeSupport(node.input, inst);
-      } else if (node.kind === "blur") {
-        const base = nodeSupport(node.input, inst);
-        rect = node.outset ? rectExpand(base, node.outset) : base;
-      } else if (node.kind === "border") {
-        rect = node.fitToInput ? nodeSupport(node.input, inst) : rectUnion([nodeSupport(node.input, inst), node.reference]);
-      } else if (node.kind === "shadow") {
-        const base = nodeSupport(node.input, inst);
-        rect = node.outset ? rectExpand(base, node.outset) : base;
-      } else if (node.kind === "dissolve") {
-        rect = rectUnion([nodeSupport(node.outgoing, inst), nodeSupport(node.incoming, inst)]);
-      } else if (node.kind === "temporal") {
-        if (node.semantics === "shutter" && inst.shutterHost !== undefined) {
-          rect = nodeSupport(node.input, inst);
-        } else {
-          const schedule = temporalScheduleFor(node, inst);
-          rect = rectUnion(schedule.map(s => nodeSupport(node.input, s.instant)));
-        }
-      } else if (node.kind === "alpha-mix") {
-        if (node.content !== undefined) {
-          rect = rectUnion([nodeSupport(node.content, inst), nodeSupport(node.effect, inst)]);
-        } else {
-          const hasFeather = (node.feather ?? 0) > PICTURE_GAUSSIAN_BLUR.zeroEpsilon || node.featherParam !== undefined;
-          rect = (node.invert || hasFeather) ? nodeSupport(node.effect, inst) : rectIntersect(nodeSupport(node.effect, inst), nodeSupport(node.matte, inst));
-        }
-      } else if (node.kind === "path-mask") {
-        const st = leaves.evalPathMaskState(node, inst);
-        if (st.opacity <= 0 || st.shapes.length === 0) {
-          rect = rectEmpty();
-        } else {
-          const ref = node.reference;
-          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-          let hasInvertedShape = false;
-          for (const sh of st.shapes) {
-            if (sh.invert) hasInvertedShape = true;
-            for (const pt of sh.path.points) {
-              const px = ref.x + pt.p[0] * ref.width;
-              const py = ref.y + pt.p[1] * ref.height;
-              if (px < minX) minX = px;
-              if (py < minY) minY = py;
-              if (px > maxX) maxX = px;
-              if (py > maxY) maxY = py;
-              if (pt.in) {
-                const ix = px + pt.in[0] * ref.width, iy = py + pt.in[1] * ref.height;
-                if (ix < minX) minX = ix;
-                if (iy < minY) minY = iy;
-                if (ix > maxX) maxX = ix;
-                if (iy > maxY) maxY = iy;
-              }
-              if (pt.out) {
-                const ox = px + pt.out[0] * ref.width, oy = py + pt.out[1] * ref.height;
-                if (ox < minX) minX = ox;
-                if (oy < minY) minY = oy;
-                if (ox > maxX) maxX = ox;
-                if (oy > maxY) maxY = oy;
-              }
-            }
-          }
-          if (!Number.isFinite(minX)) {
-            rect = rectEmpty();
-          } else {
-            rect = { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) };
-            if (hasInvertedShape) rect = rectUnion([rect, ref]);
-            const pad = Math.max(0, st.expansion)
-              + Math.max(0, st.feather) * PICTURE_GAUSSIAN_BLUR.sigmaRatio * PICTURE_GAUSSIAN_BLUR.supportSigmaMultiplier
-              + PATH_MASK_AA_MARGIN_PX;
-            rect = rectExpand(rect, { top: pad, right: pad, bottom: pad, left: pad });
-            if (node.outset) rect = rectUnion([rect, rectExpand(ref, node.outset)]);
-          }
-        }
-      } else if (node.kind === "box") {
-        if (node.opacity !== undefined && node.opacity <= 0) rect = rectEmpty();
-        else {
-          rect = rectUnion(node.children.map(cid => nodeSupport(cid, inst)));
-          if (node.clip) rect = rectIntersect(rect, node.reference);
-          if (node.matrix) rect = projectPicture(rect, node.matrix);
-          else if (node.scale !== undefined || node.offset !== undefined) {
-            const s = node.scale ?? 1;
-            const [ox, oy] = node.offset ?? [0, 0];
-            rect = mapAxisAlignedRect(rect, mat4TranslateScale(ox, oy, s, s));
-          }
-        }
-      } else if (node.kind === "spatial") {
-        const ev = (evalDynamic(nodeId, node, inst) as PictureSpatialEvaluation | null) ?? {};
-        if (ev.opacity !== undefined && ev.opacity <= 0) rect = rectEmpty();
-        else {
-          rect = nodeSupport(node.input, inst);
-          if (ev.includeReference) rect = rectUnion([rect, node.reference]);
-          if (ev.outset) rect = rectExpand(rect, ev.outset);
-          const clipRect = computeSpatialClip(node.reference, ev.clip, ev.clipInset);
-          if (clipRect) rect = rectIntersect(rect, clipRect);
-          if (ev.transform) rect = projectPicture(rect, ev.transform);
-        }
-      } else if (node.kind === "shader") {
-        const ev = evalDynamic(nodeId, node, inst) as ShaderDynamicResult | null;
-        const sp = ev?.spatial ?? {};
-        rect = shaderPreTransformSupport(nodeId, node, inst);
-        if (sp.transform) rect = projectPicture(rect, sp.transform);
-      } else if (node.kind === "space-3d") {
-        rect = node.reference;
-      } else {
-        rect = rectEmpty();
-      }
-      supportCache.set(cacheKey, rect);
-      return rect;
-    }
-
-    function shaderPreTransformSupport(
-      nodeId: string,
-      node: Extract<RuntimeCompositorNode, { readonly kind: "shader" }>,
-      inst: SampleInstant,
-    ): PictureRect {
-      const ev = evalDynamic(nodeId, node, inst) as ShaderDynamicResult | null;
-      const sp = ev?.spatial ?? {};
-      const bypassId = resolveShaderBypassInputId(node, ev?.uniforms, sp);
-      if (bypassId !== null) {
-        return nodeSupport(bypassId, inst);
-      }
-      let rect: PictureRect;
-      if (node.feedback !== undefined) {
-        // Persistent feedback buffers anchor on the temporally invariant reference domain so moving subjects never resize or reset state.
-        rect = node.reference;
-      } else {
-        const inputIds = Object.values(node.inputs);
-        const supportRects: PictureRect[] = [];
-        for (const cid of inputIds) supportRects.push(nodeSupport(cid, inst));
-        if (node.temporalInputs !== undefined) {
-          for (const tap of Object.values(node.temporalInputs)) {
-            const cid = node.inputs[tap.input];
-            if (cid === undefined) continue;
-            const tapInst = computeShaderTemporalTapInstant({ tap, center: inst, maxProgFrame, clock });
-            if (tapInst !== null) supportRects.push(nodeSupport(cid, tapInst));
-          }
-        }
-        rect = supportRects.length === 0 ? node.reference : rectUnion(supportRects);
-        if (sp.includeReference) rect = rectUnion([rect, node.reference]);
-      }
-      for (const pass of node.passes) if (pass.outset) rect = rectExpand(rect, pass.outset);
-      if (sp.outset) rect = rectExpand(rect, sp.outset);
-      const clipRect = computeSpatialClip(node.reference, sp.clip, sp.clipInset);
-      if (clipRect) rect = rectIntersect(rect, clipRect);
-      return rect;
-    }
-
     function quantizeRegion(rect: PictureRect, density: number): { readonly region: PictureRect; readonly width: number; readonly height: number } {
       return quantizeRegionBounded(rect, density, gpu.maxTexSize);
-    }
-
-    function evalMatteControl(node: AlphaMixNode, inst: SampleInstant): { readonly feather: number; readonly opacity: number } {
-      const feather = Math.max(0, node.featherParam
-        ? evalAnimatedParamOn<number>(host.timeEval, node, node.featherParam, inst, node.feather ?? 0)
-        : (node.feather ?? 0));
-      const rawOpacity = node.opacityParam
-        ? evalAnimatedParamOn<number>(host.timeEval, node, node.opacityParam, inst, node.opacity ?? 1) * (node.opacityScale ?? 1)
-        : (node.opacity ?? 1);
-      return { feather, opacity: Math.max(0, Math.min(1, rawOpacity)) };
     }
 
     const mediaDrivenSubtreeCache = new Map<string, boolean>();
@@ -930,28 +494,6 @@ export function createFrameRenderer(
       }
     }
 
-    async function withSubframeInvariantCache<T>(enabled: boolean, fn: () => Promise<T>): Promise<T> {
-      const prevInvCache = subframeInvariantCache;
-      const localInvCache = enabled ? new Map<string, { readonly surf: CompositorSurface } | null>() : null;
-      subframeInvariantCache = localInvCache;
-      try {
-        return await fn();
-      } finally {
-        subframeInvariantCache = prevInvCache;
-        releaseSubframeInvariantCache(localInvCache);
-      }
-    }
-
-    async function withSuspendedSubframeInvariantCache<T>(fn: () => Promise<T>): Promise<T> {
-      const prevInvCache = subframeInvariantCache;
-      subframeInvariantCache = null;
-      try {
-        return await fn();
-      } finally {
-        subframeInvariantCache = prevInvCache;
-      }
-    }
-
     const effectsEvalCtx: EffectsEvalContext = {
       gpu,
       host,
@@ -1052,7 +594,7 @@ export function createFrameRenderer(
       const target = requestedRegion ? rectIntersect(sup, requestedRegion) : sup;
       if (target.width <= 0 || target.height <= 0) return null;
       if (
-        inst.shutterHost !== undefined && subframeInvariantCache !== null && isRuntimeSubframeInvariant(nodeId)
+        inst.shutterHost !== undefined && isSubframeInvariantActive() && isRuntimeSubframeInvariant(nodeId)
         && !(node.kind === "box" && node.blendMode && node.blendMode !== "normal")
       ) {
         return await acquireSubframeInvariantSurface(nodeId, density, inst, mipmapped);
@@ -1346,7 +888,7 @@ export function createFrameRenderer(
       }
 
       if (
-        inst.shutterHost !== undefined && subframeInvariantCache !== null && isRuntimeSubframeInvariant(nodeId)
+        inst.shutterHost !== undefined && isSubframeInvariantActive() && isRuntimeSubframeInvariant(nodeId)
         && !(node.kind === "box" && node.blendMode && node.blendMode !== "normal")
       ) {
         const invSurf = await acquireSubframeInvariantSurface(nodeId, density, inst);

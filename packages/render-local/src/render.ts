@@ -6,10 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   computeCanonicalVideoTiming,
-  computeContactSheetGeometry,
   isFatalGpuRenderError,
-  type PictureFrameSpan,
   type PictureFrameRequest,
+  type PictureFrameSpan,
   type PictureRasterRequest,
   type PictureOutputColorimetry,
   type RenderedVisual,
@@ -17,10 +16,7 @@ import {
 import {
   supportsWebCodecsEncodedH264,
   videoDeliveryFormatSpec,
-  type PictureStillFrameMetadata,
-  type PictureVideoContactSheetSpec,
   type PictureVideoEncoder,
-  type PictureVideoExecutionTimings,
   type PictureVideoFormat,
 } from "@hypit/picture-program/video";
 import {
@@ -31,6 +27,11 @@ import {
   type DeliveryExecutionPlan,
 } from "./execution-plan.js";
 import {
+  buildFullGpuPlan,
+  buildRawRgbaFfmpegArgs,
+  mergeExecutionTimings,
+} from "./execution-timings.js";
+import {
   buildLocalVideoFormatEncoderArgs,
   probeLocalFfmpegEncoderAvailable,
   probeLocalHevcEncoder,
@@ -39,8 +40,8 @@ import {
 } from "./hardware.js";
 import { mediaProcessEnv } from "./media/process-env.js";
 import { terminateLocalChildGracefully } from "./process-tree.js";
-import { servePictureProgram } from "./server.js";
-import { stagePictureProgram } from "./stage.js";
+import { openStaged, withStagedPictureProgram } from "./staged-program.js";
+import { renderPictureStillDeliveryLocally, type RenderedStillOutput } from "./still-delivery.js";
 import {
   NoRenderClientError,
   RemoteRawRgbaDisallowedError,
@@ -53,78 +54,8 @@ import {
 } from "./types.js";
 import { computeClosedGopFrames, encodeWebCodecsH264Chunk, remuxAnnexBToMp4 } from "./webcodecs-chunk.js";
 
-export { remuxAnnexBToMp4 } from "./webcodecs-chunk.js";
-
-export async function openStaged(
-  program: PictureRasterRequest["program"],
-  selection: readonly { startFrame: number; endFrameExclusive: number }[],
-  options: LocalPictureRenderOptions,
-) {
-  const directory = await mkdtemp(join(tmpdir(), "hypit-picture-render-"));
-  const controller = new AbortController();
-  const signal = options.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, options.signal]);
-  let server: Awaited<ReturnType<typeof servePictureProgram>> | undefined;
-  const close = async () => {
-    controller.abort();
-    try {
-      await server?.close();
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
-  };
-  try {
-    const files = await stagePictureProgram(
-      program,
-      directory,
-      selection,
-      undefined,
-      {
-        ffmpegPath: options.ffmpegPath ?? "ffmpeg",
-        ...(options.ffprobePath === undefined ? {} : { ffprobePath: options.ffprobePath }),
-        ...(options.remuxCacheRoot === undefined ? {} : { cacheDir: options.remuxCacheRoot }),
-        ...(options.onRemuxWrite === undefined ? {} : { onCacheWrite: options.onRemuxWrite }),
-        ...(options.allowHevcDirect === undefined ? {} : { allowHevcDirect: options.allowHevcDirect }),
-        signal,
-      },
-    );
-    signal.throwIfAborted();
-
-    server = await servePictureProgram(directory, {
-      getState: () => files.state,
-      referencedArtifacts: files.referencedArtifacts,
-      ...(options.preferredBackend === undefined ? {} : { preferredBackend: options.preferredBackend }),
-      ...(options.stageRegistry === undefined ? {} : { stageRegistry: options.stageRegistry }),
-    });
-    signal.throwIfAborted();
-    return {
-      ...files,
-      url: server.url,
-      registerExportStream: server.registerExportStream,
-      registerStillStream: server.registerStillStream,
-      close,
-      diagnostic: (error: unknown) => error,
-    };
-  } catch (error) {
-    await close();
-    throw error;
-  }
-}
-
-async function staged<T>(
-  program: PictureRasterRequest["program"],
-  selection: readonly { startFrame: number; endFrameExclusive: number }[],
-  options: LocalPictureRenderOptions,
-  run: (staged: StagedPictureProgram) => Promise<T>,
-): Promise<T> {
-  const files = await openStaged(program, selection, options);
-  try {
-    return await run(files);
-  } catch (error) {
-    throw files.diagnostic(error);
-  } finally {
-    await files.close();
-  }
-}
+export { openStaged, renderPictureStillDeliveryLocally, remuxAnnexBToMp4 };
+export type { RenderedStillOutput };
 
 export type VisualExportChunkResult = {
   readonly rendered: RenderedVisual;
@@ -144,171 +75,6 @@ function isWebCodecsOnlyError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   if (error.name === "WebCodecsUnavailableError") return true;
   return /^(?:WebCodecs|All WebCodecs)\b/u.test(error.message);
-}
-
-function mergeDecoderMode(
-  a: PictureVideoExecutionTimings["decoderMode"],
-  b: PictureVideoExecutionTimings["decoderMode"],
-): PictureVideoExecutionTimings["decoderMode"] {
-  if (a === undefined || a === "none") return b;
-  if (b === undefined || b === "none") return a;
-  return a === b ? a : "mixed";
-}
-
-function mergeExecutionTimings(
-  chunks: readonly { readonly frames: number; readonly timings?: PictureVideoExecutionTimings }[],
-  extras: {
-    readonly cachedSegmentFrames?: number;
-    readonly passthroughFrames?: number;
-  },
-): PictureVideoExecutionTimings {
-  let totalFrames = 0;
-  let decodeWeighted = 0;
-  let renderWeighted = 0;
-  let encodeWeighted = 0;
-  let staticReuseFrames = 0;
-  let decoderResets = 0;
-  let hasResets = false;
-  let decoderMode: PictureVideoExecutionTimings["decoderMode"];
-  let peakSurfaces = 0;
-  let hasPeak = false;
-  let leafRasterizations = 0;
-  let hasLeafRast = false;
-  let float16Surfaces = 0;
-  let hasFloat16 = false;
-  let canvasInputCpuReadbacks = 0;
-  let hasCanvasInputReadbacks = false;
-  let peakWebGlCanvasContexts = 0;
-  let hasPeakWebGl = false;
-  let activeFramebuffers = 0;
-  let hasActiveFramebuffers = false;
-  let gpuLedgerPeakBytes = 0;
-  let hasGpuLedgerPeakBytes = false;
-  let temporalShutterFastDraws = 0;
-  let hasTemporalFastDraws = false;
-  let temporalShutterBypassed = 0;
-  let hasTemporalBypassed = false;
-  let temporalInvariantHits = 0;
-  let hasTemporalInvariantHits = false;
-  let space3dFastDraws = 0;
-  let hasSpace3dFastDraws = false;
-  let space3dBspDraws = 0;
-  let hasSpace3dBspDraws = false;
-  let fusedColorTransferPasses = 0;
-  let hasFusedColorTransferPasses = false;
-  let fusedClearPasses = 0;
-  let hasFusedClearPasses = false;
-  let directSurfaceHandoffs = 0;
-  let hasDirectSurfaceHandoffs = false;
-  let builtinEvaluatorCalls = 0;
-  let hasBuiltinEvaluatorCalls = false;
-
-  for (const { frames, timings } of chunks) {
-    if (timings === undefined || frames <= 0) continue;
-    totalFrames += frames;
-    decodeWeighted += timings.decodeMs * frames;
-    renderWeighted += timings.renderMs * frames;
-    encodeWeighted += timings.encodeMs * frames;
-    staticReuseFrames += timings.staticReuseFrames;
-    if (timings.decoderResets !== undefined) {
-      decoderResets += timings.decoderResets;
-      hasResets = true;
-    }
-    decoderMode = mergeDecoderMode(decoderMode, timings.decoderMode);
-    if (timings.peakSurfaces !== undefined) {
-      peakSurfaces = Math.max(peakSurfaces, timings.peakSurfaces);
-      hasPeak = true;
-    }
-    if (timings.leafRasterizations !== undefined) {
-      leafRasterizations += timings.leafRasterizations;
-      hasLeafRast = true;
-    }
-    if (timings.float16Surfaces !== undefined) {
-      float16Surfaces += timings.float16Surfaces;
-      hasFloat16 = true;
-    }
-    if (timings.canvasInputCpuReadbacks !== undefined) {
-      canvasInputCpuReadbacks += timings.canvasInputCpuReadbacks;
-      hasCanvasInputReadbacks = true;
-    }
-    if (timings.peakWebGlCanvasContexts !== undefined) {
-      peakWebGlCanvasContexts = Math.max(peakWebGlCanvasContexts, timings.peakWebGlCanvasContexts);
-      hasPeakWebGl = true;
-    }
-    if (timings.activeFramebuffers !== undefined) {
-      activeFramebuffers = Math.max(activeFramebuffers, timings.activeFramebuffers);
-      hasActiveFramebuffers = true;
-    }
-    if (timings.gpuLedgerPeakBytes !== undefined) {
-      gpuLedgerPeakBytes = Math.max(gpuLedgerPeakBytes, timings.gpuLedgerPeakBytes);
-      hasGpuLedgerPeakBytes = true;
-    }
-    if (timings.temporalShutterFastDraws !== undefined) {
-      temporalShutterFastDraws += timings.temporalShutterFastDraws;
-      hasTemporalFastDraws = true;
-    }
-    if (timings.temporalShutterBypassed !== undefined) {
-      temporalShutterBypassed += timings.temporalShutterBypassed;
-      hasTemporalBypassed = true;
-    }
-    if (timings.temporalInvariantHits !== undefined) {
-      temporalInvariantHits += timings.temporalInvariantHits;
-      hasTemporalInvariantHits = true;
-    }
-    if (timings.space3dFastDraws !== undefined) {
-      space3dFastDraws += timings.space3dFastDraws;
-      hasSpace3dFastDraws = true;
-    }
-    if (timings.space3dBspDraws !== undefined) {
-      space3dBspDraws += timings.space3dBspDraws;
-      hasSpace3dBspDraws = true;
-    }
-    if (timings.fusedColorTransferPasses !== undefined) {
-      fusedColorTransferPasses += timings.fusedColorTransferPasses;
-      hasFusedColorTransferPasses = true;
-    }
-    if (timings.fusedClearPasses !== undefined) {
-      fusedClearPasses += timings.fusedClearPasses;
-      hasFusedClearPasses = true;
-    }
-    if (timings.directSurfaceHandoffs !== undefined) {
-      directSurfaceHandoffs += timings.directSurfaceHandoffs;
-      hasDirectSurfaceHandoffs = true;
-    }
-    if (timings.builtinEvaluatorCalls !== undefined) {
-      builtinEvaluatorCalls += timings.builtinEvaluatorCalls;
-      hasBuiltinEvaluatorCalls = true;
-    }
-  }
-  const denom = Math.max(1, totalFrames);
-  return {
-    decodeMs: Number((decodeWeighted / denom).toFixed(2)),
-    renderMs: Number((renderWeighted / denom).toFixed(2)),
-    encodeMs: Number((encodeWeighted / denom).toFixed(2)),
-    staticReuseFrames,
-    ...(hasResets ? { decoderResets } : {}),
-    ...(decoderMode === undefined ? {} : { decoderMode }),
-    ...(hasPeak ? { peakSurfaces } : {}),
-    ...(hasLeafRast ? { leafRasterizations } : {}),
-    ...(hasFloat16 ? { float16Surfaces } : {}),
-    ...(hasCanvasInputReadbacks ? { canvasInputCpuReadbacks } : {}),
-    ...(hasPeakWebGl ? { peakWebGlCanvasContexts } : {}),
-    ...(hasActiveFramebuffers ? { activeFramebuffers } : {}),
-    ...(hasGpuLedgerPeakBytes ? { gpuLedgerPeakBytes } : {}),
-    ...(hasTemporalFastDraws ? { temporalShutterFastDraws } : {}),
-    ...(hasTemporalBypassed ? { temporalShutterBypassed } : {}),
-    ...(hasTemporalInvariantHits ? { temporalInvariantHits } : {}),
-    ...(hasSpace3dFastDraws ? { space3dFastDraws } : {}),
-    ...(hasSpace3dBspDraws ? { space3dBspDraws } : {}),
-    ...(hasFusedColorTransferPasses ? { fusedColorTransferPasses } : {}),
-    ...(hasFusedClearPasses ? { fusedClearPasses } : {}),
-    ...(hasDirectSurfaceHandoffs ? { directSurfaceHandoffs } : {}),
-    ...(hasBuiltinEvaluatorCalls ? { builtinEvaluatorCalls } : {}),
-    ...(extras.cachedSegmentFrames !== undefined && extras.cachedSegmentFrames > 0
-      ? { cachedSegmentFrames: extras.cachedSegmentFrames } : {}),
-    ...(extras.passthroughFrames !== undefined && extras.passthroughFrames > 0
-      ? { passthroughFrames: extras.passthroughFrames } : {}),
-  };
 }
 
 /**
@@ -443,19 +209,20 @@ export async function runRawRgbaExportChunk(input: {
   const mediaType = encoderArgs.mediaType;
   const resolvedEncoder = encoderArgs.encoder;
 
-  const ffmpeg = spawn(input.options.ffmpegPath ?? "ffmpeg", [
-    "-hide_banner", "-loglevel", "error", "-y",
-    ...encoderArgs.inputArgs,
-    "-f", "rawvideo",
-    "-pixel_format", packBitDepth === 16 ? "rgba64le" : "rgba",
-    "-video_size", `${width}x${height}`,
-    "-framerate", `${input.request.program.frameRate.numerator}/${input.request.program.frameRate.denominator}`,
-    "-i", "pipe:0",
-    "-frames:v", String(frameCount),
-    "-an",
-    ...encoderArgs.outputArgs,
-    input.destination,
-  ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true, env: mediaProcessEnv() });
+  const ffmpeg = spawn(
+    input.options.ffmpegPath ?? "ffmpeg",
+    buildRawRgbaFfmpegArgs({
+      inputArgs: encoderArgs.inputArgs,
+      outputArgs: encoderArgs.outputArgs,
+      packBitDepth,
+      width,
+      height,
+      frameRate: input.request.program.frameRate,
+      frameCount,
+      destination: input.destination,
+    }),
+    { stdio: ["pipe", "ignore", "pipe"], windowsHide: true, env: mediaProcessEnv() },
+  );
 
   let diagnostic = "";
   ffmpeg.stderr.on("data", (chunk: Buffer) => { diagnostic += chunk.toString("utf8"); });
@@ -829,7 +596,7 @@ async function executeDeliveryPlan(input: {
         options.targetClientId === undefined ? undefined : { targetClientId: options.targetClientId },
       );
     } else {
-      await staged(request.program, gpuSelections, options, async (files) => {
+      await withStagedPictureProgram(request.program, gpuSelections, options, async (files) => {
         const primaryWorker = await backend.createWorker({ ...request, range: plan.range }, files, { ...options, signal });
         try {
           await runTasksOnWorker(primaryWorker, files);
@@ -985,200 +752,6 @@ async function executeDeliveryPlan(input: {
   }
 }
 
-function buildFullGpuPlan(_program: PictureRasterRequest["program"], range: PictureFrameSpan): DeliveryExecutionPlan {
-  const frames = Math.max(0, range.endFrameExclusive - range.startFrame);
-  if (frames === 0) return { range, segments: [], cachedFrames: 0, passthroughFrames: 0, gpuFrames: 0 };
-  return {
-    range,
-    segments: [{
-      kind: "gpu-render",
-      startFrame: range.startFrame,
-      endFrameExclusive: range.endFrameExclusive,
-    }],
-    cachedFrames: 0,
-    passthroughFrames: 0,
-    gpuFrames: frames,
-  };
-}
-
-export type RenderedStillOutput = {
-  readonly path: string;
-  readonly mediaType: string;
-  readonly size: number;
-  readonly width: number;
-  readonly height: number;
-  readonly frame?: number;
-  readonly seconds?: number;
-  readonly page?: number;
-  readonly pages?: number;
-  readonly frames?: readonly PictureStillFrameMetadata[];
-};
-
-/**
- * In-Worker PNG/JPEG still-image delivery: renders single/multi-frame discrete stills
- * or paginated labeled contact sheets directly inside the Dedicated Web Worker via
- * `OffscreenCanvas.convertToBlob` and writes finished image files over the staged sink.
- */
-export async function renderPictureStillDeliveryLocally(input: {
-  readonly backend: PictureWorkerBackend;
-  readonly request: PictureRasterRequest;
-  readonly format: "png" | "jpg";
-  readonly tempDir: string;
-  readonly stillFrames?: readonly PictureStillFrameMetadata[];
-  readonly sheet?: PictureVideoContactSheetSpec;
-  readonly options?: LocalPictureRenderOptions;
-}): Promise<readonly RenderedStillOutput[]> {
-  const exportFrames = input.request.frames;
-  const range = input.request.range ?? { startFrame: 0, endFrameExclusive: input.request.program.frameCount };
-  const totalFrames = exportFrames !== undefined ? exportFrames.length : range.endFrameExclusive - range.startFrame;
-  if (totalFrames <= 0) throw new Error("Still-image delivery frame range is empty.");
-  const baseOptions: LocalPictureRenderOptions = { ...input.options };
-  const controller = new AbortController();
-  const signal = baseOptions.signal === undefined
-    ? controller.signal
-    : AbortSignal.any([controller.signal, baseOptions.signal]);
-  signal.throwIfAborted();
-
-  const effectiveRequest = input.request;
-  const { width, height, background } = effectiveRequest.program.canvas;
-  const formatSpec = videoDeliveryFormatSpec(input.format);
-  const ext = formatSpec.extension;
-  const mediaType = formatSpec.mediaType;
-  const formatEncoder: PictureVideoEncoder = formatSpec.defaultEncoder;
-  const quality = effectiveRequest.quality === "draft" ? 0.78 : effectiveRequest.quality === "high" ? 0.95 : 0.90;
-  const sheet = input.sheet;
-  const geometry = sheet === undefined
-    ? undefined
-    : computeContactSheetGeometry({
-        columns: sheet.columns,
-        rows: sheet.rows,
-        cellWidth: width,
-        cellHeight: height,
-        labels: sheet.labels !== false,
-      });
-  const perPage = sheet === undefined ? 1 : sheet.columns * sheet.rows;
-  const outputCount = sheet === undefined ? totalFrames : Math.ceil(totalFrames / perPage);
-  const outputWidth = geometry?.sheetWidth ?? width;
-  const outputHeight = geometry?.sheetHeight ?? height;
-
-  const runOnWorker = async (worker: PictureFrameCaptureWorker, stage: StagedPictureProgram) => {
-    if (worker.gpuInfo !== undefined) baseOptions.onGpuObserved?.(worker.gpuInfo);
-    const token = randomUUID();
-    const stream = stage.registerStillStream(
-      token,
-      { dir: input.tempDir, ext, singleFile: outputCount === 1 },
-      baseOptions.onProgress,
-    );
-    try {
-      const summary = await worker.exportStills({
-        format: input.format,
-        quality,
-        startFrame: range.startFrame,
-        endFrameExclusive: range.endFrameExclusive,
-        ...(exportFrames === undefined ? {} : { frames: exportFrames }),
-        width,
-        height,
-        alpha: effectiveRequest.picture.alpha,
-        ...(background === undefined ? {} : { background }),
-        uploadStillUrl: stream.uploadStillUrl,
-        progressUrl: stream.progressUrl,
-        ...(input.stillFrames === undefined ? {} : { stillFrames: input.stillFrames }),
-        ...(sheet === undefined ? {} : { sheet }),
-      }, signal);
-      await stream.close();
-      signal.throwIfAborted();
-      if (summary.encodedOutputs !== outputCount) {
-        throw new Error(`Still-image Worker produced ${summary.encodedOutputs} of ${outputCount} expected output(s).`);
-      }
-      const gpuInfo = worker.gpuInfo;
-      const timings = summary.timings;
-      baseOptions.onExecutionDetail?.({
-        capture: "frame-buffer",
-        encoder: formatEncoder,
-        codec: formatSpec.defaultCodec,
-        hardwareEncoder: false,
-        ...(timings === undefined ? {} : { timings }),
-        ...(gpuInfo === undefined ? {} : {
-          ...(gpuInfo.backend === undefined ? {} : { gpuBackend: gpuInfo.backend }),
-          ...(gpuInfo.backendReason === undefined ? {} : { gpuBackendReason: gpuInfo.backendReason }),
-          gpuRenderer: gpuInfo.renderer,
-          hardwareGpu: gpuInfo.hardwareAccelerated,
-        }),
-      });
-    } catch (error) {
-      stream.abort();
-      if (signal.aborted) {
-        if (!(error instanceof Error && error.message.includes("DevTools connection closed"))) {
-          signal.throwIfAborted();
-        }
-        throw error;
-      }
-      throw error;
-    }
-  };
-
-  if (input.backend.clientProfile() === undefined) {
-    throw new NoRenderClientError();
-  }
-  const canUseWarmWorker = baseOptions.warmWorker !== undefined
-    && (input.backend === baseOptions.warmWorker.backend || input.backend.id === baseOptions.warmWorker.backend.id);
-  if (canUseWarmWorker) {
-    await baseOptions.warmWorker!.run(
-      effectiveRequest.program,
-      signal,
-      async ({ worker, stage }) => {
-        await runOnWorker(worker, stage);
-      },
-      baseOptions.targetClientId === undefined ? undefined : { targetClientId: baseOptions.targetClientId },
-    );
-  } else {
-    const stillSelection = exportFrames !== undefined
-      ? exportFrames.map(frame => ({ startFrame: frame, endFrameExclusive: frame + 1 }))
-      : [range];
-    await staged(effectiveRequest.program, stillSelection, baseOptions, async (files) => {
-      const worker = await input.backend.createWorker({ ...effectiveRequest, range }, files, { ...baseOptions, signal });
-      try {
-        await runOnWorker(worker, files);
-      } finally {
-        await worker.close().catch(() => undefined);
-      }
-    });
-  }
-
-  const outputs: RenderedStillOutput[] = [];
-  for (let i = 0; i < outputCount; i += 1) {
-    const tempPath = outputCount === 1
-      ? join(input.tempDir, `out${ext}`)
-      : join(input.tempDir, `out-${String(i + 1).padStart(6, "0")}${ext}`);
-    const info = await stat(tempPath);
-    if (sheet !== undefined) {
-      const startIdx = i * perPage;
-      const pageFrames = input.stillFrames?.slice(startIdx, Math.min(totalFrames, startIdx + perPage));
-      outputs.push({
-        path: tempPath,
-        mediaType,
-        size: info.size,
-        width: outputWidth,
-        height: outputHeight,
-        page: i + 1,
-        pages: outputCount,
-        ...(pageFrames === undefined ? {} : { frames: pageFrames }),
-      });
-    } else {
-      const meta = input.stillFrames?.[i];
-      outputs.push({
-        path: tempPath,
-        mediaType,
-        size: info.size,
-        width: outputWidth,
-        height: outputHeight,
-        ...(meta === undefined ? {} : { frame: meta.frame, seconds: meta.seconds }),
-      });
-    }
-  }
-  return outputs;
-}
-
 export async function renderPictureVisualLocally(input: {
   readonly backend?: PictureWorkerBackend;
   readonly request: PictureRasterRequest;
@@ -1235,7 +808,7 @@ export async function renderPictureVisualLocally(input: {
       if (signal.aborted) throw error;
       await rm(input.destination, { force: true }).catch(() => undefined);
     }
-    plan = buildFullGpuPlan(input.request.program, range);
+    plan = buildFullGpuPlan(range);
   }
 
   if (input.backend === undefined || input.backend.clientProfile() === undefined) {
@@ -1260,7 +833,7 @@ export async function renderPictureVisualLocally(input: {
       if (outcome.status === "ok") return outcome.rendered;
       if (outcome.status === "homogeneity-mismatch" && plan.cachedFrames > 0) {
         await rm(input.destination, { force: true }).catch(() => undefined);
-        const fullGpu = buildFullGpuPlan(input.request.program, range);
+        const fullGpu = buildFullGpuPlan(range);
         const retry = await executeDeliveryPlan({
           backend,
           request: input.request,
@@ -1298,7 +871,7 @@ export async function renderPictureVisualLocally(input: {
   }
   const rawRequest = input.request;
   const rawPlan = plan.cachedFrames > 0
-    ? buildFullGpuPlan(rawRequest.program, range)
+    ? buildFullGpuPlan(range)
     : plan;
   const ffmpegPath = baseOptions.ffmpegPath ?? "ffmpeg";
   if (
@@ -1398,7 +971,7 @@ export async function capturePictureFramesLocally(input: {
   options.signal?.throwIfAborted();
   if (backend.clientProfile() === undefined) throw new NoRenderClientError();
   const selection = request.frames.map(frame => ({ startFrame: frame, endFrameExclusive: frame + 1 }));
-  return await staged(request.program, selection, options, async (files) => {
+  return await withStagedPictureProgram(request.program, selection, options, async (files) => {
     options.signal?.throwIfAborted();
     const worker = await backend.createWorker(request, files, options);
     try {

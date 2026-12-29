@@ -22,7 +22,8 @@ import {
 } from "../animation-eval.js";
 import { mat4Identity, mat4Multiply } from "../../space-math.js";
 import { projectRationalToExact } from "../time-map-eval.js";
-import { quantizeDensityScale } from "./frame-geometry.js";
+import { PATH_MASK_AA_MARGIN_PX, quantizeDensityScale } from "./frame-geometry.js";
+export { PATH_MASK_AA_MARGIN_PX };
 import {
   surfTarget,
   type BackendTexture,
@@ -48,7 +49,6 @@ import {
 
 /** Worker-first OffscreenCanvas leaf renderer, GPU sprite atlas, sparse sequential checkpoints, and vector path masks. */
 
-export const PATH_MASK_AA_MARGIN_PX = 2;
 const PATH_MASK_EXPANSION_EPSILON_PX = 0.05;
 const PATH_MASK_OPACITY_EPSILON = 1e-4;
 

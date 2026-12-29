@@ -44,6 +44,8 @@ on:
       - "scripts/verify-render.mjs"
       - "scripts/verify-render/**"
       - ".github/workflows/render-verify.yml"
+  schedule:
+    - cron: "0 19 * * *"
   workflow_dispatch:
     inputs:
       run_windows_gpu:
@@ -69,6 +71,20 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+
+      - name: Detect PR render-backend changes
+        id: pr_scope
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          CHANGED=$(git diff --name-only "origin/${GITHUB_BASE_REF}...HEAD" || true)
+          if echo "$CHANGED" | grep -qE '^(packages/picture-program/|packages/render-local/|packages/motion-fine/|packages/color-fine/|scripts/verify-render)'; then
+            echo "render_core=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "render_core=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -95,7 +111,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck
+      - name: Typecheck & architectural invariants
         run: pnpm run check
 
       - name: Build workspace
@@ -104,18 +120,27 @@ jobs:
       - name: Verify WebGL 2 contract, bundle isolation, WGSL translation & policy matrix
         run: pnpm run verify:webgl2-contract
 
-      - name: Run orthogonal black-box render matrix (default backend)
-        run: pnpm run verify:render
-
       - name: Run dual-backend pixel parity (WebGPU vs WebGL 2)
         run: pnpm run verify:render -- --parity
 
-      - name: Run core orthogonal black-box render checks (WebGL 2, pull_request)
-        if: github.event_name == 'pull_request'
+      - name: Run PR core render dims (default backend, render-core changed)
+        if: github.event_name == 'pull_request' && steps.pr_scope.outputs.render_core == 'true'
+        run: pnpm run verify:render -- --dim geometry,spacetime,color,decode,delivery
+
+      - name: Run PR core render dims (WebGL 2, render-core changed)
+        if: github.event_name == 'pull_request' && steps.pr_scope.outputs.render_core == 'true'
         run: pnpm run verify:render -- --backend webgl2 --dim geometry,spacetime,color,delivery.alpha-and-10bit-masters
 
-      - name: Run full orthogonal black-box render matrix (WebGL 2, push/dispatch)
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+      - name: Run PR integration render dims (default backend, non-render-core PR)
+        if: github.event_name == 'pull_request' && steps.pr_scope.outputs.render_core != 'true'
+        run: pnpm run verify:render -- --dim delivery,audio,ingest
+
+      - name: Run full orthogonal black-box render matrix (default backend, push/nightly/dispatch)
+        if: github.event_name != 'pull_request'
+        run: pnpm run verify:render
+
+      - name: Run full orthogonal black-box render matrix (WebGL 2, push/nightly/dispatch)
+        if: github.event_name != 'pull_request'
         run: pnpm run verify:render -- --backend webgl2
 
   windows-gpu-hw:
