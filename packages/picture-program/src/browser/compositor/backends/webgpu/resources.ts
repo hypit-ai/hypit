@@ -101,7 +101,6 @@ export type WebGpuResources = {
   readonly textureLedger: GpuTextureLedger;
   readonly linearSampler: GpuSampler;
   readonly mipSampler: GpuSampler;
-  readonly nearestSampler: GpuSampler;
   readonly empty2dView: BackendTextureView;
   readonly emptyLutView: BackendTextureView;
   readonly emptyU16View: BackendTextureView;
@@ -186,7 +185,6 @@ export function createWebGpuResources(deps: {
   });
   const linearSampler = resolveSampler("linear");
   const mipSampler = resolveSampler("mip");
-  const nearestSampler = resolveSampler("nearest");
 
   const pendingDestroy: GpuDestroyable[] = [];
   const pendingClears = new Map<GpuTextureView, readonly [number, number, number, number]>();
@@ -870,7 +868,6 @@ export function createWebGpuResources(deps: {
     textureLedger,
     linearSampler,
     mipSampler,
-    nearestSampler,
     empty2dView: empty2dTex.view,
     emptyLutView: emptyLutTex.view,
     emptyU16View: emptyU16Tex.view,
