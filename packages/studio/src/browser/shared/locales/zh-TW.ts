@@ -64,6 +64,10 @@ const zhTW: StudioMessages = {
   "discover.retry": "重試",
   "discover.copiedPrompt": "已複製提示詞到剪貼簿。",
   "discover.defaultProjectName": "未命名專案",
+  "discover.packError.signIn": "登入 Hypit 帳號後即可下載此 Pack。",
+  "discover.packError.signInAction": "前往登入",
+  "discover.packError.unlock": "此 Pack 需要解鎖或升級權益後下載。",
+  "discover.packError.unlockAction": "前往解鎖",
 
   "home.projects.heading": "我的專案",
   "home.projects.emptySearch": "找不到符合的專案。",

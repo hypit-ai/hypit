@@ -63,9 +63,9 @@ export async function runAudioDimension(ctx) {
           kind: "audio", id: "a-voice", enabled: true, audioBus: "dialogue", gain: 0.9,
           sends: [{ to: "aux-reverb", gain: 0.35 }],
           processes: [
-            { id: "p-denoise", operator: { package: "@hypit.core/audio-fine", symbol: "denoise" }, enabled: true, parameters: { reductionDb: 10, noiseFloorDb: -48, gateThresholdDb: -60 } },
-            { id: "p-eq", operator: { package: "@hypit.core/audio-fine", symbol: "eq" }, enabled: true, parameters: { eq: { lowCutHz: 85, lowGainDb: -1.5, midFreqHz: 3200, midGainDb: 3, midQ: 1.4, highGainDb: 2 } } },
-            { id: "p-comp", operator: { package: "@hypit.core/audio-fine", symbol: "compressor" }, enabled: true, parameters: { compressor: { thresholdDb: -18, ratio: 4, attackMs: 12, releaseMs: 180, makeupDb: 3, mix: 100 } } },
+            { id: "p-denoise", operator: { package: "@hypit.audio/audio-fine", symbol: "denoise" }, enabled: true, parameters: { reductionDb: 10, noiseFloorDb: -48, gateThresholdDb: -60 } },
+            { id: "p-eq", operator: { package: "@hypit.audio/audio-fine", symbol: "eq" }, enabled: true, parameters: { eq: { lowCutHz: 85, lowGainDb: -1.5, midFreqHz: 3200, midGainDb: 3, midQ: 1.4, highGainDb: 2 } } },
+            { id: "p-comp", operator: { package: "@hypit.audio/audio-fine", symbol: "compressor" }, enabled: true, parameters: { compressor: { thresholdDb: -18, ratio: 4, attackMs: 12, releaseMs: 180, makeupDb: 3, mix: 100 } } },
           ],
           items: [audioMediaItem("a1", assets.classicAv, 0, 2)],
         },
@@ -78,17 +78,17 @@ export async function runAudioDimension(ctx) {
         { id: "dialogue", name: "Dialogue", enabled: true, gain: 1 },
         {
           id: "music", name: "Music", enabled: true, gain: 0.7,
-          processes: [{ id: "b-duck", operator: { package: "@hypit.core/audio-fine", symbol: "duck" }, enabled: true, parameters: { thresholdDb: -32, ratio: 6, attackMs: 25, releaseMs: 300 }, busInputs: { sidechain: "dialogue" } }],
+          processes: [{ id: "b-duck", operator: { package: "@hypit.audio/audio-fine", symbol: "duck" }, enabled: true, parameters: { thresholdDb: -32, ratio: 6, attackMs: 25, releaseMs: 300 }, busInputs: { sidechain: "dialogue" } }],
         },
         {
           id: "aux-reverb", name: "Aux Reverb", enabled: true, gain: 0.6,
-          processes: [{ id: "b-reverb", operator: { package: "@hypit.core/audio-fine", symbol: "reverb" }, enabled: true, parameters: { size: 60, decay: 55, damping: 5500, mix: 100 } }],
+          processes: [{ id: "b-reverb", operator: { package: "@hypit.audio/audio-fine", symbol: "reverb" }, enabled: true, parameters: { size: 60, decay: 55, damping: 5500, mix: 100 } }],
         },
         {
           id: "master", name: "Master", enabled: true, gain: 1,
           processes: [
-            { id: "m-loud", operator: { package: "@hypit.core/audio-fine", symbol: "loudness" }, enabled: true, parameters: { targetLufs: -14, truePeakDb: -1, lra: 11 } },
-            { id: "m-lim", operator: { package: "@hypit.core/audio-fine", symbol: "limiter" }, enabled: true, parameters: { inputGainDb: 0, ceilingDb: -1, attackMs: 5, releaseMs: 50 } },
+            { id: "m-loud", operator: { package: "@hypit.audio/audio-fine", symbol: "loudness" }, enabled: true, parameters: { targetLufs: -14, truePeakDb: -1, lra: 11 } },
+            { id: "m-lim", operator: { package: "@hypit.audio/audio-fine", symbol: "limiter" }, enabled: true, parameters: { inputGainDb: 0, ceilingDb: -1, attackMs: 5, releaseMs: 50 } },
           ],
         },
       ],
@@ -162,15 +162,15 @@ export async function runAudioDimension(ctx) {
             {
               kind: "audio", id: "sub-a1", enabled: true, audioBus: "dialogue", gain: 0.85,
               sends: [{ to: "aux-tone", gain: 0.3 }],
-              processes: [{ id: "hp", operator: { package: "@hypit.core/audio-fine", symbol: "filter" }, enabled: true, parameters: { mode: "highpass", frequency: 120, width: 1200 } }],
+              processes: [{ id: "hp", operator: { package: "@hypit.audio/audio-fine", symbol: "filter" }, enabled: true, parameters: { mode: "highpass", frequency: 120, width: 1200 } }],
               items: [audioMediaItem("sub-ca1", assets.classicAv, 0, 1)],
             },
             { kind: "audio", id: "sub-a2", enabled: true, audioBus: "music", items: [audioMediaItem("sub-ca2", assets.classicAv, 0, 1)] },
           ],
           buses: [
             { id: "dialogue", name: "Dialogue", enabled: true, gain: 1 },
-            { id: "music", name: "Music", enabled: true, gain: 0.6, processes: [{ id: "duck", operator: { package: "@hypit.core/audio-fine", symbol: "duck" }, enabled: true, parameters: { thresholdDb: -32, ratio: 8, attackMs: 30, releaseMs: 400 }, busInputs: { sidechain: "dialogue" } }] },
-            { id: "aux-tone", name: "Aux Tone", enabled: true, gain: 0.5, processes: [{ id: "lp", operator: { package: "@hypit.core/audio-fine", symbol: "filter" }, enabled: true, parameters: { mode: "lowpass", frequency: 1800, width: 1200 } }] },
+            { id: "music", name: "Music", enabled: true, gain: 0.6, processes: [{ id: "duck", operator: { package: "@hypit.audio/audio-fine", symbol: "duck" }, enabled: true, parameters: { thresholdDb: -32, ratio: 8, attackMs: 30, releaseMs: 400 }, busInputs: { sidechain: "dialogue" } }] },
+            { id: "aux-tone", name: "Aux Tone", enabled: true, gain: 0.5, processes: [{ id: "lp", operator: { package: "@hypit.audio/audio-fine", symbol: "filter" }, enabled: true, parameters: { mode: "lowpass", frequency: 1800, width: 1200 } }] },
           ],
           crossfades: [],
         },
@@ -178,7 +178,7 @@ export async function runAudioDimension(ctx) {
       }],
       pictureTracks: [{ id: "root-v", kind: "picture", enabled: true, items: [{ id: "rv", kind: "present", source: "composition", composition: "sub-av", start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1), picture: { frame: fullFrame(640, 360) } }] }],
       audioTracks: [{ kind: "audio", id: "root-a", enabled: true, audioBus: "master", items: [{ id: "ra", kind: "present", source: "composition", composition: "sub-av", start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1) }] }],
-      audioBuses: [{ id: "master", name: "Master", enabled: true, gain: 0.95, processes: [{ id: "mg", operator: { package: "@hypit.core/audio-fine", symbol: "gain" }, enabled: true, parameters: { gainDb: -1 } }] }],
+      audioBuses: [{ id: "master", name: "Master", enabled: true, gain: 0.95, processes: [{ id: "mg", operator: { package: "@hypit.audio/audio-fine", symbol: "gain" }, enabled: true, parameters: { gainDb: -1 } }] }],
       groups: [{ id: "root-g1", items: ["rv", "ra"] }],
       check: ({ exec }) => ctx.enforceWebCodecsDecode("audio.nested-bus", exec),
     });
@@ -225,7 +225,7 @@ export async function runAudioDimension(ctx) {
       `audio.loop-hold: interior sample-58000 cycle hold smeared`,
     );
 
-    // 2c. Delayed clip (t=2s..3s) `@hypit.core/audio-fine#pitch` exact 3.000s output duration
+    // 2c. Delayed clip (t=2s..3s) `@hypit.audio/audio-fine#pitch` exact 3.000s output duration
     const tmpDir = join(mediaDir, "audio-pitch");
     await mkdir(tmpDir, { recursive: true });
     const tonePath = join(tmpDir, "tone-1s.wav");
@@ -236,7 +236,7 @@ export async function runAudioDimension(ctx) {
       audioTracks: [{
         kind: "audio", id: "a1", enabled: true,
         items: [audioMediaItem("ap", toneAsset, sec(2), sec(1), {
-          processes: [{ id: "pp", operator: { package: "@hypit.core/audio-fine", symbol: "pitch" }, enabled: true, parameters: { semitones: 3, cents: 15 } }],
+          processes: [{ id: "pp", operator: { package: "@hypit.audio/audio-fine", symbol: "pitch" }, enabled: true, parameters: { semitones: 3, cents: 15 } }],
         })],
       }],
     });
@@ -294,19 +294,19 @@ export async function runAudioDimension(ctx) {
       pictureTracks: [{
         id: "v1", kind: "picture", enabled: true,
         items: [{
-          id: "card", kind: "present", source: "component", component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+          id: "card", kind: "present", source: "component", component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
           start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2),
           parameters: { kind: "rectangle", fill: { color: "#e84020", opacity: 1 } },
           picture: {
             frame: { width: 320, height: 180, fit: "fill" },
-            processes: [{ id: "gr", operator: { package: "@hypit.core/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 0 } }, animations: { "grade.exposure": { keyframes: [{ at: sec(0), value: 0 }, { at: sec(1, 2), value: 0.5 }] } } }],
+            processes: [{ id: "gr", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 0 } }, animations: { "grade.exposure": { keyframes: [{ at: sec(0), value: 0 }, { at: sec(1, 2), value: 0.5 }] } } }],
           },
         }],
       }],
       audioTracks: [{
         kind: "audio", id: "a1", enabled: true,
         items: [audioMediaItem("ac", wavAsset, sec(0), sec(1, 2), {
-          processes: [{ id: "ag", operator: { package: "@hypit.core/audio-fine", symbol: "gain" }, enabled: true, parameters: { gainDb: -6 } }],
+          processes: [{ id: "ag", operator: { package: "@hypit.audio/audio-fine", symbol: "gain" }, enabled: true, parameters: { gainDb: -6 } }],
         })],
       }],
     });

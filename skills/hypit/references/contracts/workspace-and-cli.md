@@ -112,33 +112,33 @@ hypit comments remove <comment-id>
 ## 3. Symmetric Assets & Unified Packs (`1 Pack = 1 .zip`)
 
 `ProjectAssetService` (`assets/`) and `ProjectComponentService` (`components/`) follow one uniform
-**copy-into-project** rule: `ApplicationHost.packs` installs Packs globally under
-`<HYPIT_DATA_ROOT>/packs/<packId>/` (the pre-seeded `hypit.core` Pack is an ordinary official Pack in that
-exact same directory) and copies selected components or assets idempotently into
-`<project>/components/packs/<packId>/<slug>` and `<project>/assets/packs/<packId>/<relPath>` on
-adoption. After adoption, the project directory is the sole runtime truth.
+**copy-into-project** rule: `ApplicationHost.packs` caches Packs locally under
+`<HYPIT_DATA_ROOT>/packs/<packId>/` (bundled official Packs such as `hypit.text`, `hypit.elements`,
+`hypit.color`, `hypit.motion`, `hypit.audio` live in that exact same directory) and copies selected
+components or assets idempotently into `<project>/components/packs/<packId>/<slug>` and
+`<project>/assets/packs/<packId>/<relPath>` on adoption. After adoption, the project directory is
+the sole runtime truth.
 
 ### Packs
 
 ```sh
 hypit pack list [query] [--state all|ready|available] [--refresh] [--json]
 hypit pack inspect <packId> [--json]
-hypit pack install <packId> [--update] [--force] [--claim-code <code>]
-hypit pack adopt <packId> --component <slug> [--project <dir>] [--overwrite] [--install]
-hypit pack adopt <packId> --asset <relPath> [--project <dir>] [--overwrite] [--install]
+hypit pack install <packId> [--force] [--claim-code <code>]
+hypit pack adopt <packId> --component <slug> [--offering <id>] [--project <dir>] [--install]
+hypit pack adopt <packId> --asset <relPath> [--project <dir>] [--install]
 hypit pack new-project <packId> [--name "<Name>"] [--dir <parent>] [--root <dir>]
-hypit pack link <local-pack-dir> && hypit pack unlink <packId>
 hypit pack remove <packId>
 ```
 
 - `pack install` downloads and extracts a single `.zip` into `<HYPIT_DATA_ROOT>/packs/<packId>/`
   with streaming progress in `ApplicationHost.jobs` without modifying any project.
 - `pack adopt` copies strictly the requested component (`@<packId>/<slug>`), asset, or `--items` batch
-  (auto-closing declared `defaultAsset` companion files) into the target Project Boundary. It is pure-local
-  by default (failing with `pack-not-installed` if a Pack is missing unless `--install` is passed);
-  existing copies are reused idempotently unless `--overwrite` is passed.
+  (auto-closing declared companion assets at `--offering` granularity when provided) into the target
+  Project Boundary. It is pure-local by default (failing with `pack-not-installed` if a Pack is missing
+  unless `--install` is passed); existing copies in the project are always reused without overwriting.
 - `pack new-project` copies the Pack's `timeline.svml`, `canvas.json`, `assets/`, `components/`, and
-  any referenced `@hypit.core/*` components into a brand-new standalone project directory.
+  any referenced bundled official Pack components into a brand-new standalone project directory.
 
 ### Project Assets (`assets/`)
 
@@ -183,7 +183,7 @@ eligibility for that asset.
 
 ```sh
 hypit component inspect [--kind component|process|transition] [--scope all|local|official] [--list-files] --json
-hypit component inspect @hypit.core/text-fine#caption [--compact] --json  # Uses, catalogOfferings, assetSlots, animatablePaths, defaults & schema
+hypit component inspect @hypit.text/text-fine#caption [--compact] --json  # Uses, catalogOfferings, assetSlots, animatablePaths, defaults & schema
 hypit component inspect [<slug>] --mode check                        # Compiles & validates local components with esbuild
 hypit component read components/badge.ts                             # Read UTF-8 source strictly inside <project>/components/
 hypit component write components/badge.ts --file ./badge.ts          # Write & hot-compile via esbuild inside <project>/components/
@@ -201,7 +201,7 @@ re-run without `--compact` only when you need the full default parameters or Ins
 
 | Root / Env override | Default OS path | Contents |
 | --- | --- | --- |
-| `HYPIT_DATA_ROOT` | macOS: `~/Library/Application Support/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit`<br>Linux: `~/.local/share/hypit` | `application/{settings,projects}.json` (shared settings, `defaultModels`, `pinnedPacks`, project registry)<br>`credentials/` (OS-backed OAuth credential metadata, `0o600`)<br>`packs/` (installed Packs, including pre-seeded `hypit.core`, personal `my.*`, and `pack link` symlinks)<br>`execution/hypihub/` (KB-level Invocation checkpoints, idempotency tombstones & public rate cache; ephemeral runtime endpoint files, UDS sockets & single-instance locks live in the OS runtime temp dir, never in `HYPIT_DATA_ROOT`) |
+| `HYPIT_DATA_ROOT` | macOS: `~/Library/Application Support/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit`<br>Linux: `~/.local/share/hypit` | `application/{settings,projects}.json` (shared settings, `defaultModels`, project registry)<br>`credentials/` (OS-backed OAuth credential metadata, `0o600`)<br>`packs/` (read-only local Pack cache, including bundled official Packs)<br>`execution/hypihub/` (KB-level Invocation checkpoints, idempotency tombstones & public rate cache; ephemeral runtime endpoint files, UDS sockets & single-instance locks live in the OS runtime temp dir, never in `HYPIT_DATA_ROOT`) |
 | `HYPIT_CACHE_ROOT` | macOS: `~/Library/Caches/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit\cache`<br>Linux: `~/.cache/hypit` | Rebuildable `media-proxies/`, `render-segments/`, `render-remux/`, thumbnails, programme preview caches, `channels/{models,packs}/` CDN channel snapshot caches & ephemeral `execution-spool/` delivery buffers (safe to wipe when idle) |
 | `HYPIT_PROJECTS_DIR` | `~/Documents/Hypit/Projects` | Default parent directory for `hypit project setup create` |
 

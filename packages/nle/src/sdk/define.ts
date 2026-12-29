@@ -11,6 +11,7 @@ import type { AudioAutomationTrack } from "@hypit/picture-program/audio";
 import {
   isLocalizedMessageRef,
   normalizeLocaleTag,
+  normalizePackAssetRelPath,
   resolveLocalizedLabel,
   resolveLocalizedText,
   type HypitPackageCatalogOffering,
@@ -728,20 +729,7 @@ function normalizeOfferingAssets(
     if (slot.length === 0) {
       throw new Error(`${label} assets contains an empty slot name.`);
     }
-    if (typeof rawPath !== "string" || rawPath.trim().length === 0) {
-      throw new Error(`${label} assets["${slot}"] must be a non-empty relative path.`);
-    }
-    const normalized = rawPath.trim().replaceAll("\\", "/");
-    const segments = normalized.split("/");
-    if (
-      normalized.startsWith("/")
-      || normalized.startsWith("assets/")
-      || normalized.includes(":")
-      || segments.some(seg => seg.length === 0 || seg === "." || seg === ".." || seg.startsWith("."))
-    ) {
-      throw new Error(`${label} assets["${slot}"] must be a clean Pack-relative path under assets/: "${rawPath}".`);
-    }
-    out[slot] = segments.join("/");
+    out[slot] = normalizePackAssetRelPath(rawPath, `${label} assets["${slot}"]`);
   }
   return out;
 }

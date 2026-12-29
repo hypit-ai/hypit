@@ -64,6 +64,10 @@ const de: StudioMessages = {
   "discover.retry": "Erneut versuchen",
   "discover.copiedPrompt": "Prompt in die Zwischenablage kopiert.",
   "discover.defaultProjectName": "Unbenanntes Projekt",
+  "discover.packError.signIn": "Melde dich bei Hypit an, um dieses Pack herunterzuladen.",
+  "discover.packError.signInAction": "Anmelden",
+  "discover.packError.unlock": "Für den Download dieses Packs ist ein Upgrade oder Anspruch erforderlich.",
+  "discover.packError.unlockAction": "Freischalten",
 
   "home.projects.heading": "Projekte",
   "home.projects.emptySearch": "Keine passenden Projekte gefunden.",

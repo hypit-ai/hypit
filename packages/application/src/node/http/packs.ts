@@ -4,7 +4,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import {
   assertPackComponentSlug,
-  assertPackId,
+  assertRemotePackId,
+  PackItemMissingError,
   PackNotInstalledError,
   type ApplicationHost,
   type PackAdoptItem,
@@ -90,25 +91,13 @@ export async function handlePacksRoutes(
         throw new Error("Pack install requires a non-empty packId.");
       }
       const packId = body.packId.trim();
-      assertPackId(packId, "Pack id");
+      assertRemotePackId(packId, "Pack id");
       const result = await packs.install(packId, {
-        ...(body.update === true ? { update: true } : {}),
         ...(body.force === true ? { force: true } : {}),
         ...(typeof body.claimCode === "string" && body.claimCode.trim().length > 0 ? { claimCode: body.claimCode.trim() } : {}),
         signal: disconnected.signal,
       });
       sendJson(response, 200, result);
-      return true;
-    }
-
-    // POST /api/packs/link
-    if (request.method === "POST" && url.pathname === "/api/packs/link") {
-      const body = record(await jsonBody(request), "Pack link request");
-      if (typeof body.path !== "string" || body.path.trim().length === 0) {
-        throw new Error("Pack link requires a non-empty directory path.");
-      }
-      const linked = await packs.link(body.path.trim());
-      sendJson(response, 200, linked);
       return true;
     }
 
@@ -127,14 +116,22 @@ export async function handlePacksRoutes(
           throw new Error(`Pack adopt item ${index} requires a non-empty packId.`);
         }
         const packId = item.packId.trim();
-        assertPackId(packId, `Pack adopt item ${index} packId`);
+        assertRemotePackId(packId, `Pack adopt item ${index} packId`);
         if (item.kind === "component") {
           if (typeof item.slug !== "string" || item.slug.trim().length === 0) {
             throw new Error(`Pack adopt item ${index} requires a non-empty slug.`);
           }
           const slug = item.slug.trim();
           assertPackComponentSlug(slug, `Pack adopt item ${index} slug`);
-          return { kind: "component", packId, slug };
+          const offering = typeof item.offering === "string" && item.offering.trim().length > 0
+            ? item.offering.trim()
+            : undefined;
+          return {
+            kind: "component",
+            packId,
+            slug,
+            ...(offering === undefined ? {} : { offering }),
+          };
         }
         if (item.kind === "asset") {
           if (typeof item.path !== "string" || item.path.trim().length === 0) {
@@ -145,13 +142,11 @@ export async function handlePacksRoutes(
         throw new Error(`Pack adopt item ${index} kind must be "component" or "asset".`);
       });
       const projectId = body.projectId.trim();
-      const overwrite = body.overwrite === true;
       const lease = await ctx.application.openProject({ id: projectId });
       try {
         const adopted = await packs.adopt({
           project: lease.host,
           items,
-          ...(overwrite ? { overwrite: true } : {}),
         });
         sendJson(response, 200, adopted);
         return true;
@@ -164,11 +159,11 @@ export async function handlePacksRoutes(
     const packAssetMatch = /^\/api\/packs\/([^/]+)\/assets\/(.+)$/u.exec(url.pathname);
     if (packAssetMatch !== null && (request.method === "GET" || request.method === "HEAD")) {
       const packId = decodeURIComponent(packAssetMatch[1]!).trim();
-      assertPackId(packId, "Pack id");
+      assertRemotePackId(packId, "Pack id");
       const relPath = packAssetMatch[2]!.split("/").map(seg => decodeURIComponent(seg)).join("/");
       const resolved = await packs.resolveLocalAsset(packId, relPath);
       if (resolved === undefined) {
-        fail(response, "not-found", "pack-asset-not-found", `Pack asset "${packId}/${relPath}" is not installed on this Host.`);
+        fail(response, "not-found", "pack-asset-not-found", `Pack asset "${packId}/${relPath}" is not cached on this Host.`);
         return true;
       }
       const fileStat = await stat(resolved.absPath);
@@ -186,7 +181,7 @@ export async function handlePacksRoutes(
     const newProjectMatch = /^\/api\/packs\/([^/]+)\/new-project$/u.exec(url.pathname);
     if (newProjectMatch !== null && request.method === "POST") {
       const packId = decodeURIComponent(newProjectMatch[1]!).trim();
-      assertPackId(packId, "Pack id");
+      assertRemotePackId(packId, "Pack id");
       const body = record(await jsonBody(request), "Pack new-project request");
       const name = typeof body.name === "string" && body.name.trim().length > 0 ? body.name.trim() : undefined;
       const overwrite = body.overwrite === true;
@@ -211,32 +206,20 @@ export async function handlePacksRoutes(
       return true;
     }
 
-    // DELETE /api/packs/:packId/link
-    const unlinkMatch = /^\/api\/packs\/([^/]+)\/link$/u.exec(url.pathname);
-    if (unlinkMatch !== null && request.method === "DELETE") {
-      const packId = decodeURIComponent(unlinkMatch[1]!).trim();
-      assertPackId(packId, "Pack id");
-      const result = await packs.unlink(packId);
-      sendJson(response, 200, result);
-      return true;
-    }
-
     // GET / DELETE /api/packs/:packId
     const singlePackMatch = /^\/api\/packs\/([^/]+)$/u.exec(url.pathname);
-    if (singlePackMatch !== null) {
+    if (singlePackMatch !== null && (request.method === "GET" || request.method === "DELETE")) {
       const packId = decodeURIComponent(singlePackMatch[1]!).trim();
-      assertPackId(packId, "Pack id");
+      assertRemotePackId(packId, "Pack id");
       if (request.method === "GET") {
         const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
         const inspected = await packs.inspect(packId, { refresh });
         sendJson(response, 200, inspected);
         return true;
       }
-      if (request.method === "DELETE") {
-        const result = await packs.remove(packId);
-        sendJson(response, 200, result);
-        return true;
-      }
+      const result = await packs.remove(packId);
+      sendJson(response, 200, result);
+      return true;
     }
 
     fail(response, "not-found", "operation-unavailable", "Pack operation is unavailable.");
@@ -251,6 +234,20 @@ export async function handlePacksRoutes(
         message: error.message,
         missingPackIds: error.missingPackIds,
         subject: { missingPackIds: error.missingPackIds },
+      });
+      return true;
+    }
+    if (error instanceof PackItemMissingError) {
+      sendJson(response, 409, {
+        error: error.message,
+        category: error.category,
+        code: error.code,
+        owner: "packs",
+        message: error.message,
+        packId: error.packId,
+        itemKind: error.itemKind,
+        target: error.target,
+        subject: { packId: error.packId, itemKind: error.itemKind, target: error.target },
       });
       return true;
     }

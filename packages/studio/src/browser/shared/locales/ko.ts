@@ -64,6 +64,10 @@ const ko: StudioMessages = {
   "discover.retry": "다시 시도",
   "discover.copiedPrompt": "프롬프트가 클립보드에 복사되었습니다.",
   "discover.defaultProjectName": "제목 없는 프로젝트",
+  "discover.packError.signIn": "이 팩을 다운로드하려면 Hypit에 로그인하세요.",
+  "discover.packError.signInAction": "로그인",
+  "discover.packError.unlock": "이 팩을 다운로드하려면 업그레이드하거나 획득해야 합니다.",
+  "discover.packError.unlockAction": "잠금 해제",
 
   "home.projects.heading": "프로젝트",
   "home.projects.emptySearch": "일치하는 프로젝트가 없습니다.",

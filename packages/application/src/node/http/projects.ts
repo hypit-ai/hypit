@@ -25,7 +25,7 @@ import {
   removeProjectComponentPath,
   renameProjectAsset,
   writeProjectComponentFile,
-  type OfferingDetails,
+  type ProjectComponentInspector,
 } from "../project-inspect.js";
 import {
   fail,
@@ -59,7 +59,7 @@ export type ProjectRoutesContext = {
   readonly security: ApplicationHttpSecurity;
   readonly shutdownSignal: AbortSignal;
   readonly products: ReadonlyMap<string, ProjectRouteAdapter>;
-  readonly offeringDetails?: OfferingDetails;
+  readonly componentInspector?: ProjectComponentInspector;
   readonly assertMediaUnused?: (project: ProjectHost, assets: readonly { readonly path: string }[]) => Promise<void>;
   readonly rewriteAssetPaths?: (project: ProjectHost, rewrites: ReadonlyMap<string, string>) => Promise<void>;
 };
@@ -652,7 +652,7 @@ export async function handleUnifiedProjectRoutes(
       const query = url.searchParams.get("symbol")?.trim() || undefined;
       const locale = url.searchParams.get("locale")?.trim() || undefined;
       const inspected = await inspectProjectComponents(nodeHost, {
-        ...(ctx.offeringDetails === undefined ? {} : { offeringDetails: ctx.offeringDetails }),
+        ...(ctx.componentInspector === undefined ? {} : { componentInspector: ctx.componentInspector }),
         refresh,
         scope,
         ...(kind === undefined ? {} : { kind }),
@@ -712,7 +712,7 @@ export async function handleUnifiedProjectRoutes(
     const lease = await ctx.application.openProject({ id: projectId });
     try {
       const nodeHost = lease.host as unknown as NodeProjectHost;
-      const written = await writeProjectComponentFile(nodeHost, body.path, body.content, ctx.offeringDetails);
+      const written = await writeProjectComponentFile(nodeHost, body.path, body.content, ctx.componentInspector);
       sendJson(response, 200, { id: projectId, ...written });
     } finally {
       await lease.close().catch(() => undefined);

@@ -118,8 +118,8 @@ live Host (add `--json` when scripting or verifying, or call the equivalent MCP 
    - **WebGPU Kernels & WGSL Operators**: `process` / `adjust` / `transition` — prefer built-in primitives
      first, or author WGSL passes (`precision: "rgba16f"` when needed).
 
-2. **Reuse before authoring.** Check the pre-seeded `hypit.core` Pack (`@hypit.core/text-fine`,
-   `@hypit.core/picture-elements`, `@hypit.core/color-fine`, `@hypit.core/motion-fine`, `@hypit.core/audio-fine`) and
+2. **Reuse before authoring.** Check the bundled official domain Packs (`@hypit.text/text-fine`,
+   `@hypit.elements/picture-elements`, `@hypit.color/color-fine`, `@hypit.motion/motion-fine`, `@hypit.audio/audio-fine`) and
    installed/remote Packs (`hypit pack list`, `hypit pack adopt <packId> --component|--asset <x>`) before writing custom code. Create a
    project component in `components/<slug>/` (via `hypit component write` / `component_write` or direct
    files) when the piece needs a distinct visual role, coordinated multi-element motion, or reusable

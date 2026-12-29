@@ -19,9 +19,9 @@ import {
 } from "./catalogDrag.js";
 import { IconButton } from "./common.js";
 import { useNleT, type NleMessageKey } from "./i18n.js";
+import type { StudioPackInstallJob } from "../api.js";
 import { MediaThumbnail } from "./MediaThumbnail.js";
-import { SourceWaveform, StaticWaveform } from "./SourceWaveform.js";
-import { mediaSeconds } from "../shared/source-preview.js";
+import { StaticWaveform } from "./SourceWaveform.js";
 import type { BinTab } from "./StudioBinTabs.js";
 import { EditorDialog } from "./EditorDialog.js";
 import { LibraryDisplayOptions } from "./LibraryDisplayOptions.js";
@@ -78,6 +78,7 @@ type BinCardAction = {
   readonly state: "download" | "adopt" | "loading" | "ready";
   readonly label: string;
   readonly disabled?: boolean | undefined;
+  readonly cancellable?: boolean | undefined;
   readonly onClick: () => void;
 };
 
@@ -159,7 +160,7 @@ function BinCard({
           className="nle-bin-card-action"
           data-state={action.state}
           label={action.label}
-          disabled={action.disabled === true || action.state === "loading"}
+          disabled={action.disabled === true || (action.state === "loading" && action.cancellable !== true)}
           onClick={action.onClick}
         >
           {action.state === "loading" ? <LoaderCircle size={13} className="nle-spin"/>
@@ -331,16 +332,18 @@ function buildShelfOfferingCardItem(
   };
 }
 
-function ShelfOfferingCard({ item, disabled, processSignals, ensuringKey, installingPacks, onBeginDrag, onActivate, onAdopt, onDownload }: {
+function ShelfOfferingCard({ item, disabled, processSignals, ensuringKey, installingPacks, installingPackJobs, onBeginDrag, onActivate, onAdopt, onDownload, onCancelInstall }: {
   readonly item: ShelfOfferingCardItem;
   readonly disabled: boolean;
   readonly processSignals: ProcessSignals | undefined;
   readonly ensuringKey: string | undefined;
   readonly installingPacks?: ReadonlySet<string> | undefined;
+  readonly installingPackJobs?: ReadonlyMap<string, StudioPackInstallJob> | undefined;
   readonly onBeginDrag: (event: PointerEvent, entry: NleStudioCatalogEntry, onClick?: () => void) => void;
   readonly onActivate: (entry: NleStudioCatalogEntry) => void;
   readonly onAdopt?: ((card: StudioShelfOfferingCard) => void) | undefined;
   readonly onDownload?: ((card: StudioShelfCard) => void) | undefined;
+  readonly onCancelInstall?: ((packId: string) => void) | undefined;
 }) {
   const t = useNleT();
   const client = useNleClient();
@@ -363,7 +366,11 @@ function ShelfOfferingCard({ item, disabled, processSignals, ensuringKey, instal
   const canApplyProcess = canAdjust || canApplyItem || canApplyStack || canApplyTrack || canApplyBus;
   const incompatible = item.incompatible;
   const unavailable = disabled || incompatible || (item.adopted && isProcess && !canApplyProcess);
-  const loading = ensuringKey === item.key || (!item.ready && installingPacks?.has(item.card.packId) === true);
+  const activeJob = !item.ready ? installingPackJobs?.get(item.card.packId) : undefined;
+  const downloading = !item.ready && (installingPacks?.has(item.card.packId) === true || activeJob !== undefined);
+  const loading = ensuringKey === item.key || downloading;
+  const downloadPercent = Math.round((activeJob?.progress ?? 0) * 100);
+  const canCancelDownload = downloading && activeJob?.cancellable === true && activeJob.status === "running" && onCancelInstall !== undefined;
   const description = item.card.description === undefined ? undefined : resolvePackText(item.card.description, locale);
 
   const fallbackIconKey = (() => {
@@ -425,35 +432,46 @@ function ShelfOfferingCard({ item, disabled, processSignals, ensuringKey, instal
 
   const actionLabel = incompatible
     ? t("bin.incompatibleEngine")
-    : !item.ready
-      ? t("bin.download")
-      : !item.adopted
-        ? t("bin.adopt")
-        : isProcess
-          ? (canApplyItem
-            ? t("bin.applyToSelected")
-            : canApplyStack
-              ? t("bin.stack.applyToStack")
-              : canAdjust
-                ? t("bin.addToTimeline")
-                : canApplyTrack
-                  ? t("bin.audio.applyToTrack")
-                  : canApplyBus && processSignals?.audioBusName !== undefined
-                    ? t("bin.audio.applyToBus", { name: processSignals.audioBusName })
-                    : medium === "audio" ? t("bin.audio.applyToTarget") : t("bin.applyToSelected"))
-          : entry?.kind === "transition"
-            ? t("bin.applyTransition")
-            : t("bin.addToTimeline");
+    : downloading
+      ? (canCancelDownload
+        ? t("bin.cancelDownload", { percent: downloadPercent })
+        : t("bin.downloading", { percent: downloadPercent }))
+      : !item.ready
+        ? t("bin.download")
+        : !item.adopted
+          ? t("bin.adopt")
+          : isProcess
+            ? (canApplyItem
+              ? t("bin.applyToSelected")
+              : canApplyStack
+                ? t("bin.stack.applyToStack")
+                : canAdjust
+                  ? t("bin.addToTimeline")
+                  : canApplyTrack
+                    ? t("bin.audio.applyToTrack")
+                    : canApplyBus && processSignals?.audioBusName !== undefined
+                      ? t("bin.audio.applyToBus", { name: processSignals.audioBusName })
+                      : medium === "audio" ? t("bin.audio.applyToTarget") : t("bin.applyToSelected"))
+            : entry?.kind === "transition"
+              ? t("bin.applyTransition")
+              : t("bin.addToTimeline");
 
   return <BinCard
     disabled={disabled || loading || incompatible}
     draggable={entry !== undefined && !incompatible}
-    title={incompatible ? t("bin.incompatibleEngine") : description}
+    title={incompatible ? t("bin.incompatibleEngine") : downloading ? actionLabel : description}
     action={incompatible ? undefined : {
       state: actionState,
       label: actionLabel,
-      disabled: unavailable || loading,
-      onClick: invoke,
+      cancellable: canCancelDownload,
+      disabled: unavailable || (loading && !canCancelDownload),
+      onClick: () => {
+        if (canCancelDownload) {
+          onCancelInstall(item.card.packId);
+          return;
+        }
+        invoke();
+      },
     }}
     onPointerEnter={event => {
       if (motion !== undefined && event.pointerType === "mouse" && event.buttons === 0
@@ -487,14 +505,15 @@ function ShelfOfferingCard({ item, disabled, processSignals, ensuringKey, instal
 }
 
 function ShelfAssetCard({
-  card, media, ensuringKey, installingPacks, added, disabled,
+  card, media, ensuringKey, installingPacks, installingPackJobs, added, disabled,
   activePreviewMediaId, activePreviewCardKey,
-  onPlaceMedia, onPreviewMedia, onPreviewPackAsset, onBeginMediaDrag, onAdoptShelfAsset, onDownloadShelfCard,
+  onPlaceMedia, onPreviewMedia, onPreviewPackAsset, onBeginMediaDrag, onAdoptShelfAsset, onDownloadShelfCard, onCancelInstall,
 }: {
   readonly card: StudioShelfAssetCard;
   readonly media: NleStudioMediaProjection;
   readonly ensuringKey?: string | undefined;
   readonly installingPacks?: ReadonlySet<string> | undefined;
+  readonly installingPackJobs?: ReadonlyMap<string, StudioPackInstallJob> | undefined;
   readonly added: ReadonlySet<string>;
   readonly disabled: boolean;
   readonly activePreviewMediaId?: string | undefined;
@@ -505,6 +524,7 @@ function ShelfAssetCard({
   readonly onBeginMediaDrag: (event: PointerEvent, entry: NleStudioMediaEntry, onClick: () => void) => void;
   readonly onAdoptShelfAsset?: ((card: StudioShelfAssetCard) => void) | undefined;
   readonly onDownloadShelfCard?: ((card: StudioShelfCard) => void) | undefined;
+  readonly onCancelInstall?: ((packId: string) => void) | undefined;
 }) {
   const t = useNleT();
   const client = useNleClient();
@@ -513,7 +533,12 @@ function ShelfAssetCard({
   const adopted = findAdoptedPackAsset(media.entries, card.packId, card.asset);
   const adoptedAvailable = adopted !== undefined && adopted.state === "available";
   const ready = card.ready || adoptedAvailable;
-  const loading = ensuringKey === cardKey || (!ready && installingPacks?.has(card.packId) === true);
+  const incompatible = card.incompatible === true && !adoptedAvailable;
+  const activeJob = !ready ? installingPackJobs?.get(card.packId) : undefined;
+  const downloading = !ready && (installingPacks?.has(card.packId) === true || activeJob !== undefined);
+  const loading = ensuringKey === cardKey || downloading;
+  const downloadPercent = Math.round((activeJob?.progress ?? 0) * 100);
+  const canCancelDownload = downloading && activeJob?.cancellable === true && activeJob.status === "running" && onCancelInstall !== undefined;
   const used = adoptedAvailable && added.has(adopted.id);
   const isSelected = activePreviewCardKey === cardKey
     || (adoptedAvailable && activePreviewMediaId === adopted.id);
@@ -544,7 +569,7 @@ function ShelfAssetCard({
   };
 
   const previewCard = () => {
-    if (loading) return;
+    if (loading || incompatible) return;
     if (adoptedAvailable) onPreviewMedia(adopted);
     else onPreviewPackAsset?.(card);
   };
@@ -557,20 +582,24 @@ function ShelfAssetCard({
         ? "adopt"
         : "ready";
 
-  const actionLabel = !ready
-    ? t("bin.download")
-    : !adoptedAvailable
-      ? t("bin.adopt")
-      : t("bin.addToTimeline");
-
-  const useAdoptedVisualThumb = card.assetKind !== "audio" && activeVisualPoster === undefined && adoptedAvailable;
+  const actionLabel = incompatible
+    ? t("bin.incompatibleEngine")
+    : downloading
+      ? (canCancelDownload
+        ? t("bin.cancelDownload", { percent: downloadPercent })
+        : t("bin.downloading", { percent: downloadPercent }))
+      : !ready
+        ? t("bin.download")
+        : !adoptedAvailable
+          ? t("bin.adopt")
+          : t("bin.addToTimeline");
 
   return <BinCard
     selected={isSelected}
-    draggable={adoptedAvailable}
-    disabled={disabled || loading}
+    draggable={adoptedAvailable && !incompatible}
+    disabled={disabled || loading || incompatible}
     ariaPressed={isSelected}
-    title={description}
+    title={incompatible ? t("bin.incompatibleEngine") : downloading ? actionLabel : description}
     badge={used ? t("bin.card.added") : undefined}
     duration={durationLabel}
     onPointerEnter={event => {
@@ -581,38 +610,22 @@ function ShelfAssetCard({
     onPointerCancel={stopPreview}
     onPointerDown={event => {
       stopPreview();
-      if (adoptedAvailable && event.button === 0) {
+      if (adoptedAvailable && !incompatible && event.button === 0) {
         onBeginMediaDrag(event, adopted, previewCard);
       }
     }}
     onClick={event => {
-      if (loading) return;
+      if (loading || incompatible) return;
       if (adoptedAvailable) {
         if (event.detail === 0) previewCard();
       } else {
         previewCard();
       }
     }}
-    onDoubleClick={() => { if (adoptedAvailable) onPlaceMedia(adopted); }}
-    renderThumb={useAdoptedVisualThumb ? (overlays => (
-      <MediaThumbnail entry={adopted} mediaGeneration={media.derivedViews ? media.generation : undefined}>
-        {overlays}
-      </MediaThumbnail>
-    )) : undefined}
-    media={useAdoptedVisualThumb ? undefined : (card.assetKind === "audio"
+    onDoubleClick={() => { if (adoptedAvailable && !incompatible) onPlaceMedia(adopted); }}
+    media={card.assetKind === "audio"
       ? (hasStaticWaveform ? (
         <StaticWaveform peaks={staticWaveform} placeholder={<studioIcons.audio size={22}/>}/>
-      ) : adoptedAvailable && adopted.duration !== undefined ? (
-        <SourceWaveform
-          source={{
-            projectId: client.projectId,
-            media: adopted.id,
-            generation: media.derivedViews ? media.generation : undefined,
-            version: adopted.audioVersion,
-          }}
-          duration={mediaSeconds(adopted.duration)}
-          placeholder={<studioIcons.audio size={22}/>}
-        />
       ) : (
         <studioIcons.audio size={22}/>
       ))
@@ -634,13 +647,18 @@ function ShelfAssetCard({
           />
         )}
         {playMotion && visualMotion !== undefined && <CatalogMotionPreview key={visualMotion} source={visualMotion}/>}
-      </>)}
+      </>}
     name={<span className="nle-bin-card-name nle-bin-card-name-plain" title={assetTitle}>{assetTitle}</span>}
-    action={{
+    action={incompatible ? undefined : {
       state: actionState,
       label: actionLabel,
-      disabled: disabled || loading,
+      cancellable: canCancelDownload,
+      disabled: disabled || (loading && !canCancelDownload),
       onClick: () => {
+        if (canCancelDownload) {
+          onCancelInstall(card.packId);
+          return;
+        }
         if (loading) return;
         if (!ready) onDownloadShelfCard?.(card);
         else if (!adoptedAvailable) onAdoptShelfAsset?.(card);
@@ -655,10 +673,10 @@ type ShelfBrowserItem =
   | { readonly kind: "asset"; readonly key: string; readonly title: string; readonly subcategories: readonly string[]; readonly card: StudioShelfAssetCard };
 
 function Browser({
-  category, entries, media, usedMedia, componentDiagnostics, shelf, ensuringKey, installingPacks,
+  category, entries, media, usedMedia, componentDiagnostics, shelf, ensuringKey, installingPacks, installingPackJobs,
   activePreviewMediaId, activePreviewCardKey,
   onActivate, onPlaceMedia, onPreviewMedia, onPreviewPackAsset,
-  onAdoptShelfOffering, onAdoptShelfAsset, onDownloadShelfCard,
+  onAdoptShelfOffering, onAdoptShelfAsset, onDownloadShelfCard, onCancelPackInstall,
   disabled, onBeginPresetDrag, onBeginMediaDrag, processSignals,
 }: {
   readonly category: StudioCatalogTab;
@@ -672,6 +690,7 @@ function Browser({
   readonly shelf?: StudioShelfProjection | undefined;
   readonly ensuringKey?: string | undefined;
   readonly installingPacks?: ReadonlySet<string> | undefined;
+  readonly installingPackJobs?: ReadonlyMap<string, StudioPackInstallJob> | undefined;
   readonly activePreviewMediaId?: string | undefined;
   readonly activePreviewCardKey?: string | undefined;
   readonly processSignals: ProcessSignals | undefined;
@@ -682,6 +701,7 @@ function Browser({
   readonly onAdoptShelfOffering?: ((card: StudioShelfOfferingCard) => void) | undefined;
   readonly onAdoptShelfAsset?: ((card: StudioShelfAssetCard) => void) | undefined;
   readonly onDownloadShelfCard?: ((card: StudioShelfCard) => void) | undefined;
+  readonly onCancelPackInstall?: ((packId: string) => void) | undefined;
 }) {
   const t = useNleT();
   const locale = useLocale();
@@ -774,6 +794,7 @@ function Browser({
                   media={media}
                   ensuringKey={ensuringKey}
                   installingPacks={installingPacks}
+                  installingPackJobs={installingPackJobs}
                   added={added}
                   disabled={disabled}
                   activePreviewMediaId={activePreviewMediaId}
@@ -784,6 +805,7 @@ function Browser({
                   onBeginMediaDrag={onBeginMediaDrag}
                   onAdoptShelfAsset={onAdoptShelfAsset}
                   onDownloadShelfCard={onDownloadShelfCard}
+                  onCancelInstall={onCancelPackInstall}
                 />
               ) : (
                 <ShelfOfferingCard
@@ -793,10 +815,12 @@ function Browser({
                   processSignals={processSignals}
                   ensuringKey={ensuringKey}
                   installingPacks={installingPacks}
+                  installingPackJobs={installingPackJobs}
                   onBeginDrag={onBeginPresetDrag}
                   onActivate={onActivate}
                   onAdopt={onAdoptShelfOffering}
                   onDownload={onDownloadShelfCard}
+                  onCancelInstall={onCancelPackInstall}
                 />
               )
             ))}</div>
@@ -849,14 +873,16 @@ function LibraryItemMenu({ target, canRename = true, canRemove = true, onSelect 
 }
 
 function Assets({
-  media, shelf, ensuringKey, installingPacks, usedMedia, disabled, folderDrop,
+  media, shelf, ensuringKey, installingPacks, installingPackJobs, usedMedia, disabled, folderDrop,
   activePreviewMediaId, activePreviewCardKey,
-  onImport, onEditMedia, onPlace, onPreview, onPreviewPackAsset, onOpenFolder, onBeginDrag, onAdoptShelfAsset, onDownloadShelfCard,
+  onImport, onEditMedia, onPlace, onPreview, onPreviewPackAsset, onOpenFolder, onBeginDrag,
+  onAdoptShelfAsset, onDownloadShelfCard, onCancelPackInstall,
 }: {
   readonly media: NleStudioMediaProjection;
   readonly shelf?: StudioShelfProjection | undefined;
   readonly ensuringKey?: string | undefined;
   readonly installingPacks?: ReadonlySet<string> | undefined;
+  readonly installingPackJobs?: ReadonlyMap<string, StudioPackInstallJob> | undefined;
   readonly usedMedia: readonly string[];
   readonly disabled: boolean;
   readonly folderDrop: string | null | undefined;
@@ -871,6 +897,7 @@ function Assets({
   readonly onBeginDrag: (event: PointerEvent, entry: NleStudioMediaEntry, onClick: () => void) => void;
   readonly onAdoptShelfAsset?: ((card: StudioShelfAssetCard) => void) | undefined;
   readonly onDownloadShelfCard?: ((card: StudioShelfCard) => void) | undefined;
+  readonly onCancelPackInstall?: ((packId: string) => void) | undefined;
 }) {
   const [viewMode, setViewMode] = useState<"local" | "browse">("local");
   const [pendingJumpId, setPendingJumpId] = useState<string | null>(null);
@@ -1049,6 +1076,7 @@ function Assets({
                 media={media}
                 ensuringKey={ensuringKey}
                 installingPacks={installingPacks}
+                installingPackJobs={installingPackJobs}
                 added={added}
                 disabled={disabled}
                 activePreviewMediaId={activePreviewMediaId}
@@ -1059,6 +1087,7 @@ function Assets({
                 onBeginMediaDrag={onBeginDrag}
                 onAdoptShelfAsset={onAdoptShelfAsset}
                 onDownloadShelfCard={onDownloadShelfCard}
+                onCancelInstall={onCancelPackInstall}
               />
             ))}</div>
           </section>
@@ -1220,11 +1249,11 @@ function Assets({
 }
 
 export function StudioBin({
-  tab, catalog, media, shelf, ensuringKey, installingPacks, usedMedia, disabled, folderDrop,
+  tab, catalog, media, shelf, ensuringKey, installingPacks, installingPackJobs, usedMedia, disabled, folderDrop,
   activePreviewMediaId, activePreviewCardKey,
   onImportMedia, onEditMedia, onPlaceMedia,
   onPreviewMedia, onPreviewPackAsset, onOpenMediaFolder, onBeginMediaDrag, onBeginPresetDrag,
-  processSignals, onActivate, onAdoptShelfOffering, onAdoptShelfAsset, onDownloadShelfCard,
+  processSignals, onActivate, onAdoptShelfOffering, onAdoptShelfAsset, onDownloadShelfCard, onCancelPackInstall,
 }: {
   readonly tab: BinTab;
   readonly catalog: NleStudioCatalogProjection;
@@ -1232,6 +1261,7 @@ export function StudioBin({
   readonly shelf?: StudioShelfProjection | undefined;
   readonly ensuringKey?: string | undefined;
   readonly installingPacks?: ReadonlySet<string> | undefined;
+  readonly installingPackJobs?: ReadonlyMap<string, StudioPackInstallJob> | undefined;
   readonly folderDrop: string | null | undefined;
   readonly usedMedia: readonly string[];
   readonly disabled: boolean;
@@ -1250,23 +1280,25 @@ export function StudioBin({
   readonly onAdoptShelfOffering?: ((card: StudioShelfOfferingCard) => void) | undefined;
   readonly onAdoptShelfAsset?: ((card: StudioShelfAssetCard) => void) | undefined;
   readonly onDownloadShelfCard?: ((card: StudioShelfCard) => void) | undefined;
+  readonly onCancelPackInstall?: ((packId: string) => void) | undefined;
 }) {
-  if (tab === "assets") return <Assets media={media} shelf={shelf} ensuringKey={ensuringKey} installingPacks={installingPacks}
+  if (tab === "assets") return <Assets media={media} shelf={shelf} ensuringKey={ensuringKey}
+    installingPacks={installingPacks} installingPackJobs={installingPackJobs}
     usedMedia={usedMedia} disabled={disabled} folderDrop={folderDrop}
     activePreviewMediaId={activePreviewMediaId} activePreviewCardKey={activePreviewCardKey}
     onImport={onImportMedia} onEditMedia={onEditMedia} onPlace={onPlaceMedia}
     onPreview={onPreviewMedia} onPreviewPackAsset={onPreviewPackAsset} onOpenFolder={onOpenMediaFolder} onBeginDrag={onBeginMediaDrag}
-    onAdoptShelfAsset={onAdoptShelfAsset} onDownloadShelfCard={onDownloadShelfCard}/>;
+    onAdoptShelfAsset={onAdoptShelfAsset} onDownloadShelfCard={onDownloadShelfCard} onCancelPackInstall={onCancelPackInstall}/>;
   return <Browser category={tab} entries={catalog.entries}
     media={media}
     usedMedia={usedMedia}
     componentDiagnostics={catalog.componentDiagnostics}
-    shelf={shelf} ensuringKey={ensuringKey} installingPacks={installingPacks}
+    shelf={shelf} ensuringKey={ensuringKey} installingPacks={installingPacks} installingPackJobs={installingPackJobs}
     activePreviewMediaId={activePreviewMediaId} activePreviewCardKey={activePreviewCardKey}
     disabled={disabled} processSignals={processSignals}
     onBeginPresetDrag={onBeginPresetDrag} onBeginMediaDrag={onBeginMediaDrag}
     onActivate={onActivate} onPlaceMedia={onPlaceMedia}
     onPreviewMedia={onPreviewMedia} onPreviewPackAsset={onPreviewPackAsset}
     onAdoptShelfOffering={onAdoptShelfOffering} onAdoptShelfAsset={onAdoptShelfAsset}
-    onDownloadShelfCard={onDownloadShelfCard}/>;
+    onDownloadShelfCard={onDownloadShelfCard} onCancelPackInstall={onCancelPackInstall}/>;
 }

@@ -330,17 +330,17 @@ for (const pkg of [motionFineMod.hypitPackage, colorFineMod.hypitPackage]) {
 }
 
 const expectedOfficialShaderOps = [
-  "@hypit.core/motion-fine#chromatic",
-  "@hypit.core/motion-fine#pixelate",
-  "@hypit.core/motion-fine#pixel-motion-blur",
-  "@hypit.core/motion-fine#motion-tile",
-  "@hypit.core/motion-fine#radial-blur",
-  "@hypit.core/motion-fine#trail-feedback",
-  "@hypit.core/motion-fine#bokeh-blur",
-  "@hypit.core/motion-fine#wipe",
-  "@hypit.core/motion-fine#optical-morph",
-  "@hypit.core/color-fine#bloom",
-  "@hypit.core/color-fine#halation",
+  "@hypit.motion/motion-fine#chromatic",
+  "@hypit.motion/motion-fine#pixelate",
+  "@hypit.motion/motion-fine#pixel-motion-blur",
+  "@hypit.motion/motion-fine#motion-tile",
+  "@hypit.motion/motion-fine#radial-blur",
+  "@hypit.motion/motion-fine#trail-feedback",
+  "@hypit.motion/motion-fine#bokeh-blur",
+  "@hypit.motion/motion-fine#wipe",
+  "@hypit.motion/motion-fine#optical-morph",
+  "@hypit.color/color-fine#bloom",
+  "@hypit.color/color-fine#halation",
 ];
 for (const op of expectedOfficialShaderOps) {
   assert(verifiedShaderOps.has(op), `Official shader operator was not exercised via real render(): ${op}`);

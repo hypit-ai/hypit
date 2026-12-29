@@ -64,6 +64,10 @@ const ja: StudioMessages = {
   "discover.retry": "再試行",
   "discover.copiedPrompt": "プロンプトをクリップボードにコピーしました。",
   "discover.defaultProjectName": "無題のプロジェクト",
+  "discover.packError.signIn": "このパックをダウンロードするには Hypit にサインインしてください。",
+  "discover.packError.signInAction": "サインイン",
+  "discover.packError.unlock": "このパックをダウンロードするにはアップグレードまたは取得が必要です。",
+  "discover.packError.unlockAction": "ロック解除",
 
   "home.projects.heading": "プロジェクト",
   "home.projects.emptySearch": "一致するプロジェクトがありません。",

@@ -64,6 +64,10 @@ const zhCN: StudioMessages = {
   "discover.retry": "重试",
   "discover.copiedPrompt": "已复制提示词到剪贴板。",
   "discover.defaultProjectName": "未命名项目",
+  "discover.packError.signIn": "登录 Hypit 账号后即可下载此 Pack。",
+  "discover.packError.signInAction": "去登录",
+  "discover.packError.unlock": "此 Pack 需要解锁或升级权益后下载。",
+  "discover.packError.unlockAction": "去解锁",
 
   "home.projects.heading": "我的项目",
   "home.projects.emptySearch": "没有匹配的项目。",

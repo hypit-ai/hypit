@@ -1,4 +1,15 @@
-import type { PackLocalizedText } from "@hypit/application";
+import {
+  packCardAssetKinds,
+  type PackAssetCard,
+  type PackAudioAssetCard,
+  type PackAudioPreview,
+  type PackCardAssetKind,
+  type PackCardPreview,
+  type PackLocalizedText,
+  type PackOfferingCard,
+  type PackVisualAssetCard,
+  type PackVisualPreview,
+} from "@hypit/project";
 
 export const shelfFormat = "hypit.shelf.v1" as const;
 
@@ -14,66 +25,33 @@ export const shelfCardCategories = [
 export type ShelfCardCategory = typeof shelfCardCategories[number];
 
 /** Only direct audiovisual media may appear as Asset cards on the NLE Shelf. */
-export const shelfAssetKinds = ["video", "image", "audio"] as const;
-export type ShelfAssetKind = typeof shelfAssetKinds[number];
+export const shelfAssetKinds = packCardAssetKinds;
+export type ShelfAssetKind = PackCardAssetKind;
 
-/** Visual preview for image/video asset cards (poster + optional hover motion) and Offering cards (cover + optional hover motion). */
-export type ShelfVisualPreview = {
-  readonly poster?: string;
-  readonly motion?: string;
-};
-
-/** Public preview for audio asset cards: static normalized [0, 1] peak samples and optional public audition clip URL. */
-export type ShelfAudioPreview = {
-  readonly waveform?: readonly number[];
-  readonly audio?: string;
-};
-
-export type ShelfCardPreview = ShelfVisualPreview | ShelfAudioPreview;
+export type ShelfVisualPreview = PackVisualPreview;
+export type ShelfAudioPreview = PackAudioPreview;
+export type ShelfCardPreview = PackCardPreview;
 
 export type ShelfSubcategoryEntry = {
   readonly id: string;
   readonly label: PackLocalizedText;
 };
 
-type ShelfCardBase = {
-  readonly id: string;
-  readonly packId: string;
+type ShelfCardOverlay = {
   readonly category: ShelfCardCategory;
   readonly subcategories?: readonly string[];
-  readonly title: PackLocalizedText;
-  readonly description?: PackLocalizedText;
 };
 
 /** Offering card referencing a Pack component package Offering (`@<packId>/<slug>#<offering>`). */
-export type ShelfOfferingCard = ShelfCardBase & {
-  readonly kind: "offering";
-  readonly package: string;
-  readonly offering: string;
-  readonly preview?: ShelfVisualPreview;
-};
+export type ShelfOfferingCard = PackOfferingCard & ShelfCardOverlay;
 
 /** Visual media asset card (`video` / `image`) referencing a Pack asset under `assets/`. */
-export type ShelfVisualAssetCard = ShelfCardBase & {
-  readonly kind: "asset";
-  /** Clean Pack-relative path under `card.packId`'s `assets/` directory. */
-  readonly asset: string;
-  readonly assetKind: "video" | "image";
-  readonly preview?: ShelfVisualPreview;
-  readonly durationSeconds?: number;
-};
+export type ShelfVisualAssetCard = PackVisualAssetCard & ShelfCardOverlay;
 
 /** Audio media asset card (`audio`) referencing a Pack asset under `assets/`. */
-export type ShelfAudioAssetCard = ShelfCardBase & {
-  readonly kind: "asset";
-  /** Clean Pack-relative path under `card.packId`'s `assets/` directory. */
-  readonly asset: string;
-  readonly assetKind: "audio";
-  readonly preview?: ShelfAudioPreview;
-  readonly durationSeconds?: number;
-};
+export type ShelfAudioAssetCard = PackAudioAssetCard & ShelfCardOverlay;
 
-export type ShelfAssetCard = ShelfVisualAssetCard | ShelfAudioAssetCard;
+export type ShelfAssetCard = PackAssetCard & ShelfCardOverlay;
 
 export type ShelfCard = ShelfOfferingCard | ShelfAssetCard;
 

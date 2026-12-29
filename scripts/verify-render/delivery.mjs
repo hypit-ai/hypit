@@ -278,7 +278,7 @@ export async function runDeliveryDimension(ctx) {
         },
         {
           id: "adj1", kind: "picture", enabled: true,
-          items: [{ id: "g1", kind: "adjust", start: sec(0), duration: sec(8), enabled: true, processes: [{ id: "pg", operator: { package: "@hypit.core/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 0.15, contrast: 0.08 } } }] }],
+          items: [{ id: "g1", kind: "adjust", start: sec(0), duration: sec(8), enabled: true, processes: [{ id: "pg", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 0.15, contrast: 0.08 } } }] }],
         },
       ],
       audioTracks: [{
@@ -368,7 +368,7 @@ export async function runDeliveryDimension(ctx) {
         id: "stk1", kind: "picture", enabled: true,
         items: [{
           id: "alpha-logo", kind: "present", source: "component",
-          component: { package: "@hypit.core/picture-elements", symbol: "hypit-logo" },
+          component: { package: "@hypit.elements/picture-elements", symbol: "hypit-logo" },
           start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
           parameters: { variant: "lockup", color: "#ffffff", accent: "#e4434d" },
           picture: { frame: { width: 400, height: 140, fit: "contain" }, transform: { x: 120, y: 100 } },
@@ -566,11 +566,11 @@ export async function runDeliveryDimension(ctx) {
         },
         {
           id: "v2", kind: "picture", enabled: true,
-          items: [{ id: "r-logo", kind: "present", source: "component", component: { package: "@hypit.core/picture-elements", symbol: "hypit-logo" }, start: sec(0), duration: sec(6), enabled: true, sourceTime: linearMap(6, 1), parameters: { variant: "lockup", color: "#ffffff", accent: "#e4434d" }, picture: { frame: { width: 110, height: 35, fit: "contain" }, transform: { x: 12, y: 10 } } }],
+          items: [{ id: "r-logo", kind: "present", source: "component", component: { package: "@hypit.elements/picture-elements", symbol: "hypit-logo" }, start: sec(0), duration: sec(6), enabled: true, sourceTime: linearMap(6, 1), parameters: { variant: "lockup", color: "#ffffff", accent: "#e4434d" }, picture: { frame: { width: 110, height: 35, fit: "contain" }, transform: { x: 12, y: 10 } } }],
         },
         {
           id: "adj1", kind: "picture", enabled: true,
-          items: [{ id: "r-gr", kind: "adjust", start: sec(0), duration: sec(6), enabled: true, processes: [{ id: "p1", operator: { package: "@hypit.core/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 0.12, contrast: 0.06 } } }] }],
+          items: [{ id: "r-gr", kind: "adjust", start: sec(0), duration: sec(6), enabled: true, processes: [{ id: "p1", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 0.12, contrast: 0.06 } } }] }],
         },
       ],
       audioTracks: [{ kind: "audio", id: "a1", enabled: true, items: [audioMediaItem("r-a1", assets.classicAv, 0, 3), audioMediaItem("r-a2", assets.classicAv, 3, 3)] }],

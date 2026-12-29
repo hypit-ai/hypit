@@ -75,11 +75,11 @@ export async function runDualBackendParity() {
   try {
     await app.packs.adopt({
       project: host,
-      items: ["picture-elements", "color-fine", "motion-fine"].map(slug => ({
-        kind: "component",
-        packId: "hypit.core",
-        slug,
-      })),
+      items: [
+        { kind: "component", packId: "hypit.elements", slug: "picture-elements" },
+        { kind: "component", packId: "hypit.color", slug: "color-fine" },
+        { kind: "component", packId: "hypit.motion", slug: "motion-fine" },
+      ],
     });
 
     const delWebGpu = pkgs.openNleDeliveryService({ host, executor: rtWebGpu.video });
@@ -207,7 +207,7 @@ export async function runDualBackendParity() {
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "bg", kind: "present", source: "component",
-            component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
             parameters: { kind: "rectangle", fill: { color: "#335588", opacity: 1 } },
             picture: { frame: fullFrame(w, h) },
@@ -219,7 +219,7 @@ export async function runDualBackendParity() {
             mediaItem("badge", alphaAsset, 0, sec(1, 10), {
               frame: { width: 160, height: 90, fit: "fill" },
               transform: { x: 80, y: 45, rotationY: 25, perspective: 500 },
-              processes: [{ id: "bl", operator: { package: "@hypit.core/motion-fine", symbol: "blur" }, enabled: true, parameters: { radius: 4 } }],
+              processes: [{ id: "bl", operator: { package: "@hypit.motion/motion-fine", symbol: "blur" }, enabled: true, parameters: { radius: 4 } }],
             }),
           ],
         },
@@ -275,7 +275,7 @@ export async function runDualBackendParity() {
               id: "v1", kind: "picture", enabled: true,
               items: [{
                 id: "cardA", kind: "present", source: "component",
-                component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+                component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
                 start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
                 parameters: { kind: "rectangle", fill: { color: "#dd4433", opacity: 1 } },
                 picture: {
@@ -288,7 +288,7 @@ export async function runDualBackendParity() {
               id: "v2", kind: "picture", enabled: true,
               items: [{
                 id: "cardB", kind: "present", source: "component",
-                component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+                component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
                 start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
                 parameters: { kind: "rectangle", fill: { color: "#3388ee", opacity: 1 } },
                 picture: {
@@ -324,7 +324,7 @@ export async function runDualBackendParity() {
           items: [
             mediaItem("p16", png16Asset, 0, sec(1, 5), {
               width: w, height: h,
-              processes: [{ id: "gr", operator: { package: "@hypit.core/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 0.15, contrast: 0.12 } } }],
+              processes: [{ id: "gr", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 0.15, contrast: 0.12 } } }],
             }),
           ],
         },
@@ -367,8 +367,8 @@ export async function runDualBackendParity() {
           mediaItem("flow-box", boxAsset, 0, sec(1, 2), {
             width: w, height: h,
             sourceTime: linearMap(1, 2, 0, 1, 1, 2),
-            reconstruction: { using: { package: "@hypit.core/motion-fine", symbol: "optical-flow" }, parameters: {} },
-            processes: [{ id: "pm", operator: { package: "@hypit.core/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: { shutterAngle: 180 } }],
+            reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "optical-flow" }, parameters: {} },
+            processes: [{ id: "pm", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: { shutterAngle: 180 } }],
           }),
         ],
       }],
@@ -421,20 +421,20 @@ export async function runDualBackendParity() {
     const mkFeedbackTracks = () => [{
       id: "stk-fb", kind: "stack", isolate: true, enabled: true,
       processes: [
-        { id: "fb", operator: { package: "@hypit.core/motion-fine", symbol: "trail-feedback" }, enabled: true, parameters: { decay: 0.82, mixMode: "blend", prerollSeconds: 1 } },
+        { id: "fb", operator: { package: "@hypit.motion/motion-fine", symbol: "trail-feedback" }, enabled: true, parameters: { decay: 0.82, mixMode: "blend", prerollSeconds: 1 } },
       ],
       tracks: [{
         id: "v1", kind: "picture", enabled: true,
         items: [{
           id: "orb", kind: "present", source: "component",
-          component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+          component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
           start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
           parameters: { kind: "ellipse", fill: { color: "#ffaa44", opacity: 1 } },
           picture: {
             frame: { width: 48, height: 48, fit: "fill" },
             transform: { x: 24, y: 66 },
             animations: { position: { type: "vec2", keyframes: [{ at: sec(0), value: [24, 66] }, { at: sec(1), value: [248, 66] }] } },
-            processes: [{ id: "exp", operator: { package: "@hypit.core/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 1.5 } } }],
+            processes: [{ id: "exp", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 1.5 } } }],
           },
         }],
       }],
@@ -555,7 +555,7 @@ export async function runDualBackendParity() {
           id: "v2", kind: "picture", enabled: true,
           items: [{
             id: "fg-overlay", kind: "present", source: "component",
-            component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
             start: sec(0), duration: sec(1, 5), enabled: true, sourceTime: linearMap(1, 5),
             parameters: { kind: "rectangle", fill: { color: "#e83f5f", opacity: 1 } },
             picture: { frame: { width: 96, height: 64, fit: "fill" }, transform: { x: 200, y: 58 } },
@@ -593,7 +593,7 @@ export async function runDualBackendParity() {
         items: [
           mediaItem("p16-4k", png16Asset, 0, sec(2, 30), {
             frame: fullFrame(w4k, h4k),
-            processes: [{ id: "gr4k", operator: { package: "@hypit.core/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 0.1 } } }],
+            processes: [{ id: "gr4k", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 0.1 } } }],
           }),
         ],
       }],

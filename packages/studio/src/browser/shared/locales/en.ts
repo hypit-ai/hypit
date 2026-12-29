@@ -69,6 +69,10 @@ export const en = {
   "discover.retry": "Retry",
   "discover.copiedPrompt": "Prompt copied to clipboard.",
   "discover.defaultProjectName": "Untitled Project",
+  "discover.packError.signIn": "Sign in to Hypit to download this pack.",
+  "discover.packError.signInAction": "Sign in",
+  "discover.packError.unlock": "This pack requires an upgrade or claim to download.",
+  "discover.packError.unlockAction": "Unlock",
 
   // Projects page (/projects & offline fallback)
   "home.projects.heading": "Projects",

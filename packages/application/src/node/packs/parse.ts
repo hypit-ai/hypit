@@ -1,18 +1,18 @@
 import { createHash } from "node:crypto";
-import { isAbsolute } from "node:path";
 import {
-  assertPackId,
-  isValidRemotePackId,
+  assertRemotePackId,
   packEntitlements,
   packManifestFormat,
   packsIndexFormat,
+  parsePackLocalizedText,
   type PackAuthor,
   type PackEntitlement,
-  type PackLocalizedText,
   type PackManifest,
-  type PacksRemoteIndex,
   type PackSlotsSummary,
-  type RemotePackIndexEntry,
+} from "@hypit/project";
+import type {
+  PacksRemoteIndex,
+  RemotePackIndexEntry,
 } from "../../packs.js";
 
 export type ParsePackOptions = {
@@ -23,7 +23,6 @@ const validEntitlements = new Set<string>(packEntitlements);
 const allowedManifestKeys = new Set([
   "format",
   "id",
-  "version",
   "title",
   "description",
   "author",
@@ -31,15 +30,14 @@ const allowedManifestKeys = new Set([
 ]);
 const allowedRemoteIndexEntryKeys = new Set([
   "id",
-  "version",
   "title",
   "description",
   "author",
   "entitlement",
   "bytes",
   "minEngineVersion",
+  "publishedAt",
   "slots",
-  "archiveUrl",
 ]);
 
 export function sha256Hex(bytes: Uint8Array): string {
@@ -52,9 +50,7 @@ function parseSemver(version: string): readonly [number, number, number, string 
   return [Number(match[1]), Number(match[2]), Number(match[3]), match[4]];
 }
 
-/** Compare two semver strings: >0 if a > b, <0 if a < b, 0 if equal or unparseable. */
-export function compareSemver(a: string | undefined, b: string | undefined): number {
-  if (a === undefined || b === undefined) return 0;
+function compareEngineSemver(a: string, b: string): number {
   const pa = parseSemver(a);
   const pb = parseSemver(b);
   if (pa === undefined || pb === undefined) return 0;
@@ -67,57 +63,20 @@ export function compareSemver(a: string | undefined, b: string | undefined): num
   return pa[3] < pb[3] ? -1 : 1;
 }
 
-/** Returns true when `current` satisfies `>= minimum` (or when either version is absent/unparseable). */
+/** Returns true when running Hypit engine `current` satisfies `>= minimum` (or when either is absent/unparseable). */
 export function isEngineVersionSatisfied(current: string | undefined, minimum: string | undefined): boolean {
   if (current === undefined || minimum === undefined) return true;
-  return compareSemver(current, minimum) >= 0;
+  return compareEngineSemver(current, minimum) >= 0;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function parseLocalizedText(raw: unknown, label: string): PackLocalizedText {
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (trimmed.length === 0) throw new Error(`${label} must be non-empty.`);
-    return trimmed;
-  }
-  if (!isPlainObject(raw)) {
-    throw new Error(`${label} must be a string or localized text map.`);
-  }
-  const entries = Object.entries(raw);
-  if (entries.length === 0) throw new Error(`${label} must include at least one locale entry.`);
-  const out: Record<string, string> = {};
-  for (const [locale, text] of entries) {
-    if (typeof text !== "string" || text.trim().length === 0) {
-      throw new Error(`${label}.${locale} must be a non-empty string.`);
-    }
-    out[locale.trim()] = text.trim();
-  }
-  return out;
-}
-
-function resolveMaybeUrl(raw: string, baseUrl: string | undefined): string {
-  const trimmed = raw.trim();
-  if (
-    trimmed.startsWith("http://")
-    || trimmed.startsWith("https://")
-    || trimmed.startsWith("file://")
-  ) {
-    return trimmed;
-  }
-  if (baseUrl !== undefined) {
-    const isHttpBase = baseUrl.startsWith("http://") || baseUrl.startsWith("https://");
-    if (isHttpBase || !isAbsolute(trimmed)) {
-      try {
-        return new URL(trimmed, baseUrl).href;
-      } catch {
-        // Keep raw path when baseUrl is not a valid URL.
-      }
-    }
-  }
-  return trimmed;
+function isIsoUtcTimestamp(value: unknown): value is string {
+  if (typeof value !== "string" || value.trim() === "") return false;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
 }
 
 function parseAuthor(raw: unknown, label: string): PackAuthor | undefined {
@@ -133,15 +92,13 @@ function parseAuthor(raw: unknown, label: string): PackAuthor | undefined {
 }
 
 /**
- * Parse a pure identity `pack.json` manifest (`hypit.pack.v1`).
- * `version` defaults to `"0.1.0"` for minimal personal Packs (`{ format, id, title }`).
+ * Parse a 6-field identity `pack.json` manifest (`hypit.pack.v1`, no Pack-level SemVer).
  */
 export function parsePackManifest(
   raw: unknown,
   _baseUrl?: string,
-  options: ParsePackOptions = {},
+  _options: ParsePackOptions = {},
 ): PackManifest {
-  const strict = options.strict === true;
   if (!isPlainObject(raw)) {
     throw new Error("Pack manifest must be a JSON object.");
   }
@@ -153,13 +110,12 @@ export function parsePackManifest(
   if (raw.format !== packManifestFormat) {
     throw new Error(`Pack manifest requires format "${packManifestFormat}".`);
   }
-  assertPackId(raw.id, "Pack manifest id");
+  assertRemotePackId(raw.id, "Pack manifest id");
   const id = raw.id;
-  const version = typeof raw.version === "string" && raw.version.trim().length > 0
-    ? raw.version.trim()
-    : (strict ? (() => { throw new Error(`Pack "${id}" requires a non-empty version.`); })() : "0.1.0");
-  const title = parseLocalizedText(raw.title, `Pack "${id}".title`);
-  const description = raw.description === undefined ? undefined : parseLocalizedText(raw.description, `Pack "${id}".description`);
+  const title = parsePackLocalizedText(raw.title, `Pack "${id}".title`);
+  const description = raw.description === undefined
+    ? undefined
+    : parsePackLocalizedText(raw.description, `Pack "${id}".description`);
   const author = parseAuthor(raw.author, `Pack "${id}".author`);
   const minEngineVersion = typeof raw.minEngineVersion === "string" && raw.minEngineVersion.trim().length > 0
     ? raw.minEngineVersion.trim()
@@ -168,7 +124,6 @@ export function parsePackManifest(
   return {
     format: packManifestFormat,
     id,
-    version,
     title,
     ...(description === undefined ? {} : { description }),
     ...(author === undefined ? {} : { author }),
@@ -191,7 +146,7 @@ function parseSlotsSummary(raw: unknown): Partial<PackSlotsSummary> | undefined 
 /** Parse a remote `packs/v1` index snapshot (`hypit.packs-index.v1`). */
 export function parsePacksIndex(
   raw: unknown,
-  baseUrl?: string,
+  _baseUrl?: string,
   options: ParsePackOptions = {},
 ): PacksRemoteIndex {
   const strict = options.strict === true;
@@ -217,17 +172,13 @@ export function parsePacksIndex(
           }
         }
       }
-      assertPackId(entry.id, `packs[${i}].id`);
+      assertRemotePackId(entry.id, `packs[${i}].id`);
       const id = entry.id;
-      if (!isValidRemotePackId(id)) {
-        throw new Error(`Remote packs index must not contain reserved or local-only namespace "${id}".`);
-      }
       if (seenIds.has(id)) throw new Error(`Duplicate pack id "${id}" in packs index.`);
-      if (typeof entry.version !== "string" || entry.version.trim().length === 0) {
-        throw new Error(`Pack "${id}" requires a non-empty version.`);
-      }
-      const title = parseLocalizedText(entry.title, `Pack "${id}".title`);
-      const description = entry.description === undefined ? undefined : parseLocalizedText(entry.description, `Pack "${id}".description`);
+      const title = parsePackLocalizedText(entry.title, `Pack "${id}".title`);
+      const description = entry.description === undefined
+        ? undefined
+        : parsePackLocalizedText(entry.description, `Pack "${id}".description`);
       const author = parseAuthor(entry.author, `Pack "${id}".author`);
       const entitlement: PackEntitlement = typeof entry.entitlement === "string" && validEntitlements.has(entry.entitlement)
         ? entry.entitlement as PackEntitlement
@@ -238,22 +189,25 @@ export function parsePacksIndex(
       const minEngineVersion = typeof entry.minEngineVersion === "string" && entry.minEngineVersion.trim().length > 0
         ? entry.minEngineVersion.trim()
         : undefined;
+      let publishedAt: string | undefined;
+      if (entry.publishedAt !== undefined) {
+        if (!isIsoUtcTimestamp(entry.publishedAt)) {
+          throw new Error(`Pack "${id}".publishedAt must be a canonical ISO-8601 UTC timestamp.`);
+        }
+        publishedAt = entry.publishedAt;
+      }
       const slots = parseSlotsSummary(entry.slots);
-      const archiveUrl = typeof entry.archiveUrl === "string" && entry.archiveUrl.trim().length > 0
-        ? resolveMaybeUrl(entry.archiveUrl, baseUrl)
-        : undefined;
       seenIds.add(id);
       packs.push({
         id,
-        version: entry.version.trim(),
         title,
         ...(description === undefined ? {} : { description }),
         ...(author === undefined ? {} : { author }),
         entitlement,
         bytes: entry.bytes,
         ...(minEngineVersion === undefined ? {} : { minEngineVersion }),
+        ...(publishedAt === undefined ? {} : { publishedAt }),
         ...(slots === undefined ? {} : { slots }),
-        ...(archiveUrl === undefined ? {} : { archiveUrl }),
       });
     } catch (error) {
       if (strict) throw error;

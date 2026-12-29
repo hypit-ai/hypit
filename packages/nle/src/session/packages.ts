@@ -1,27 +1,59 @@
-import { corePackId, parsePackPackageName } from "@hypit/application";
-import { assertImplementationBinding, assertNlePicturePlacement, assertPackageSymbol,
-  type NleCanvas, type NleComponentTimelineAppearance, type NlePicturePlacement, type NleProcessControlTime, type NleProcessScope, type PackageSymbol } from "../index.js";
+import type {
+  ExternalPackComponentReference,
+  PackAdoptedPackageInspector,
+  ProjectComponentInspectorInput,
+  ProjectComponentInspectorResult,
+  ProjectedAnimatablePath,
+  ProjectedAssetSlot,
+  ProjectedComponentOffering,
+  ProjectedComponentReconstruction,
+} from "@hypit/application/node";
 import {
-  createNleAuthoringHost,
-  resolveNleComponentDefinitions,
-  nleAuthoringContributionKind,
-  nleInspectorPresentationContributionKind,
-  type NleAuthoringContribution,
-  type NleAuthoringHost,
-  type NleInspectorPresentationContribution,
-  type NleComponentDefinitions,
-} from "../surface/index.js";
+  isLocalComponentPackage,
+  normalizePackAssetRelPath,
+  parsePackId,
+  parsePackPackageName,
+  type ProjectPackageCatalogResolution,
+  type ProjectPackageEnvironment,
+} from "@hypit/project";
 import {
   assertExactTemporalValue,
   compareExactTemporalValues,
   exactTemporalZero,
   type ExactTemporalValue,
 } from "@hypit/temporal/algebra";
-import type { ProjectPackageCatalogResolution, ProjectPackageEnvironment } from "@hypit/project";
+import {
+  assertImplementationBinding,
+  assertNlePicturePlacement,
+  assertPackageSymbol,
+  type NleCanvas,
+  type NleComponentTimelineAppearance,
+  type NlePicturePlacement,
+  type NleProcessControlTime,
+  type NleProcessScope,
+  type PackageSymbol,
+} from "../index.js";
+import { nleRenderContributionKind } from "../delivery/render-contribution.js";
+import {
+  createNleAuthoringHost,
+  nleAuthoringContributionKind,
+  nleComponentDefinitionKind,
+  nleInspectorPresentationContributionKind,
+  resolveNleComponentDefinitions,
+  type NleAuthoringContribution,
+  type NleAuthoringHost,
+  type NleComponentDefinitions,
+  type NleInspectorPresentationContribution,
+} from "../surface/index.js";
 
 export const nleStudioComponentOfferingKind = "hypit.nle-component";
 export const nleStudioProcessOfferingKind = "hypit.nle-process";
 export const nleStudioTransitionOfferingKind = "hypit.nle-transition";
+
+export type NleStudioPackageBridgeOptions = {
+  /** Bundled official Pack IDs allowed as cross-Pack symbol dependencies (e.g. `hypit.text`, `hypit.motion`). */
+  readonly allowedDependencyPackIds?: ReadonlySet<string>;
+};
 
 export type NleStudioComponentOfferingValue = {
   readonly component: PackageSymbol;
@@ -106,15 +138,20 @@ function assertAllowedOfferingSymbolOwner(
   symbolPackage: string,
   packages: ProjectPackageEnvironment,
   label: string,
+  allowedDependencyPackIds?: ReadonlySet<string>,
 ): void {
   if (symbolPackage !== offeringPackage) {
     const symbolPack = parsePackPackageName(symbolPackage);
     const offeringPack = parsePackPackageName(offeringPackage);
-    const allowedCrossPackage = symbolPack?.packId === corePackId
-      || (symbolPack !== undefined && offeringPack !== undefined && symbolPack.packId === offeringPack.packId);
+    const samePack = symbolPack !== undefined && offeringPack !== undefined && symbolPack.packId === offeringPack.packId;
+    const allowedOfficialDependency = symbolPack !== undefined && (
+      allowedDependencyPackIds !== undefined
+        ? allowedDependencyPackIds.has(symbolPack.packId)
+        : parsePackId(symbolPack.packId)?.namespace === "hypit"
+    );
     assert(
-      allowedCrossPackage,
-      `${label} symbol package "${symbolPackage}" must belong to "${offeringPackage}", the same Pack, or "@${corePackId}/*".`,
+      samePack || allowedOfficialDependency,
+      `${label} symbol package "${symbolPackage}" must belong to "${offeringPackage}", the same Pack, or a bundled official Pack.`,
     );
     assert(
       packages.module(symbolPackage) !== undefined,
@@ -132,17 +169,7 @@ function parseOfferingAssets(raw: unknown, label: string): Readonly<Record<strin
   for (const [rawSlot, rawPath] of entries) {
     const slot = rawSlot.trim();
     assert(slot.length > 0, `${label} assets contains an empty slot name.`);
-    assert(typeof rawPath === "string" && rawPath.trim().length > 0, `${label} assets["${slot}"] must be a non-empty path.`);
-    const normalized = rawPath.trim().replaceAll("\\", "/");
-    const segments = normalized.split("/");
-    assert(
-      !normalized.startsWith("/")
-      && !normalized.startsWith("assets/")
-      && !normalized.includes(":")
-      && !segments.some(seg => seg.length === 0 || seg === "." || seg === ".." || seg.startsWith(".")),
-      `${label} assets["${slot}"] must be a clean Pack-relative path under assets/: "${rawPath}".`,
-    );
-    out[slot] = segments.join("/");
+    out[slot] = normalizePackAssetRelPath(rawPath, `${label} assets["${slot}"]`);
   }
   return out;
 }
@@ -166,6 +193,7 @@ function componentOffering(
   entry: ProjectPackageCatalogResolution,
   definitions: NleComponentDefinitions,
   packages: ProjectPackageEnvironment,
+  allowedDependencyPackIds?: ReadonlySet<string>,
 ): NleStudioComponentOffering {
   const label = `NLE Studio Component offering ${entry.package}#${entry.id}`;
   assert(entry.value !== null && typeof entry.value === "object" && !Array.isArray(entry.value),
@@ -176,7 +204,7 @@ function componentOffering(
   `${label} fields are invalid.`);
   assertPackageSymbol(value.component as PackageSymbol, `${label} Component`);
   const symbol = value.component as PackageSymbol;
-  assertAllowedOfferingSymbolOwner(entry.package, symbol.package, packages, label);
+  assertAllowedOfferingSymbolOwner(entry.package, symbol.package, packages, label, allowedDependencyPackIds);
   assertClosedRecord(value.parameters, `${label} parameters`);
   assertImplementationBinding({ implementation: symbol, parameters: value.parameters }, label);
   assertExactTemporalValue(value.duration as ExactTemporalValue, `${label} duration`);
@@ -208,6 +236,7 @@ function processRecipe(
   owner: string,
   packages: ProjectPackageEnvironment,
   label: string,
+  allowedDependencyPackIds?: ReadonlySet<string>,
 ): NleStudioProcessRecipe {
   assertClosedRecord(value, label);
   assert(Object.keys(value).every(key => ["medium", "operator", "parameters", "timing", "assets"].includes(key)),
@@ -215,7 +244,7 @@ function processRecipe(
   assert(value.medium === "picture" || value.medium === "audio", `${label} medium is invalid.`);
   const operator = value.operator as PackageSymbol;
   assertPackageSymbol(operator, `${label} Operator`);
-  assertAllowedOfferingSymbolOwner(owner, operator.package, packages, label);
+  assertAllowedOfferingSymbolOwner(owner, operator.package, packages, label, allowedDependencyPackIds);
   assertClosedRecord(value.parameters, `${label} parameters`);
   assertImplementationBinding({ implementation: operator, parameters: value.parameters }, label);
   let timing: NleStudioProcessTiming | undefined;
@@ -242,11 +271,12 @@ function processRecipe(
 function processOffering(
   entry: ProjectPackageCatalogResolution,
   packages: ProjectPackageEnvironment,
+  allowedDependencyPackIds?: ReadonlySet<string>,
 ): NleStudioProcessOffering {
   const label = `NLE Studio Process offering ${entry.package}#${entry.id}`;
   assertClosedRecord(entry.value, label);
   const { scopes, temporal, duration, ...recipe } = entry.value;
-  const parsed = processRecipe(recipe, entry.package, packages, label);
+  const parsed = processRecipe(recipe, entry.package, packages, label, allowedDependencyPackIds);
   const validScope = (scope: unknown) => parsed.medium === "audio"
     ? (scope === "item" || scope === "track" || scope === "bus")
     : (scope === "item" || scope === "adjust");
@@ -281,6 +311,7 @@ function processOffering(
 function transitionOffering(
   entry: ProjectPackageCatalogResolution,
   packages: ProjectPackageEnvironment,
+  allowedDependencyPackIds?: ReadonlySet<string>,
 ): NleStudioTransitionOffering {
   const label = `NLE Studio Transition offering ${entry.package}#${entry.id}`;
   assert(entry.value !== null && typeof entry.value === "object" && !Array.isArray(entry.value),
@@ -291,7 +322,7 @@ function transitionOffering(
     `${label} fields are invalid.`);
   assertPackageSymbol(value.operator as PackageSymbol, `${label} Operator`);
   const operator = value.operator as PackageSymbol;
-  assertAllowedOfferingSymbolOwner(entry.package, operator.package, packages, label);
+  assertAllowedOfferingSymbolOwner(entry.package, operator.package, packages, label, allowedDependencyPackIds);
   assertClosedRecord(value.parameters, `${label} parameters`);
   assertImplementationBinding({ implementation: operator, parameters: value.parameters }, label);
   assertExactTemporalValue(value.duration as ExactTemporalValue, `${label} duration`);
@@ -312,15 +343,22 @@ function transitionOffering(
 }
 
 /** Assemble the NLE-facing capabilities of only the packages selected by this Project Boundary. */
-export function createNleStudioPackageBridge(packages: ProjectPackageEnvironment): NleStudioPackageBridge {
+export function createNleStudioPackageBridge(
+  packages: ProjectPackageEnvironment,
+  options: NleStudioPackageBridgeOptions = {},
+): NleStudioPackageBridge {
+  const allowed = options.allowedDependencyPackIds;
   const authoringContributions = contribution<NleAuthoringContribution>(packages, nleAuthoringContributionKind);
   const componentDefinitions = resolveNleComponentDefinitions(packages);
   const inspectorPresentations = contribution<NleInspectorPresentationContribution>(
     packages, nleInspectorPresentationContributionKind,
   );
-  const components = packages.catalog(nleStudioComponentOfferingKind).map(entry => componentOffering(entry, componentDefinitions, packages));
-  const processes = packages.catalog(nleStudioProcessOfferingKind).map(entry => processOffering(entry, packages));
-  const transitions = packages.catalog(nleStudioTransitionOfferingKind).map(entry => transitionOffering(entry, packages));
+  const components = packages.catalog(nleStudioComponentOfferingKind)
+    .map(entry => componentOffering(entry, componentDefinitions, packages, allowed));
+  const processes = packages.catalog(nleStudioProcessOfferingKind)
+    .map(entry => processOffering(entry, packages, allowed));
+  const transitions = packages.catalog(nleStudioTransitionOfferingKind)
+    .map(entry => transitionOffering(entry, packages, allowed));
   const keys = new Set<string>();
   for (const entry of [...components, ...processes, ...transitions]) {
     const key = `${entry.package}#${entry.id}`;
@@ -345,9 +383,403 @@ export function createNleStudioPackageBridge(packages: ProjectPackageEnvironment
     },
   };
 }
-/** Describe the same recipes used for placement without opening an editing session. */
-export function nleOfferingDetails(packages: ProjectPackageEnvironment) {
-  const bridge = createNleStudioPackageBridge(packages);
+
+/**
+ * Product-supplied Pack adoption inspector for NLE packages.
+ * Extracts offering-scoped companion assets (`offering.assets` + backing symbol `declaredAssetSlots`)
+ * and same-Pack or bundled-Pack dependency components without leaking NLE contribution names into `@hypit/application`.
+ */
+export const extractNleAdoptedPackageDependencies: PackAdoptedPackageInspector = ({
+  environment,
+  packageName,
+  ownerPackId,
+  allowedDependencyPackIds,
+  offering,
+}) => {
+  const catalogEntries = environment.catalog().filter(entry => entry.package === packageName);
+  const matchingOfferings = offering === undefined
+    ? catalogEntries
+    : catalogEntries.filter(entry => entry.id === offering);
+
+  const dependencyComponents: ExternalPackComponentReference[] = [];
+  const seenDeps = new Set<string>();
+  const companionAssets = new Set<string>();
+  const activeSymbols = new Set<string>();
+
+  for (const entry of matchingOfferings) {
+    const value = entry.value;
+    if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
+    const rec = value as {
+      readonly component?: { readonly package?: unknown; readonly symbol?: unknown };
+      readonly operator?: { readonly package?: unknown; readonly symbol?: unknown };
+      readonly assets?: unknown;
+    };
+    const symRef = entry.kind === nleStudioComponentOfferingKind
+      ? rec.component
+      : (entry.kind === nleStudioProcessOfferingKind || entry.kind === nleStudioTransitionOfferingKind)
+        ? rec.operator
+        : (rec.component ?? rec.operator);
+    if (typeof symRef?.package === "string" && typeof symRef?.symbol === "string") {
+      activeSymbols.add(`${symRef.package}#${symRef.symbol}`);
+      if (symRef.package !== packageName) {
+        const parsed = parsePackPackageName(symRef.package);
+        if (parsed !== undefined && (parsed.packId === ownerPackId || allowedDependencyPackIds.has(parsed.packId))) {
+          const key = `${parsed.packId}/${parsed.slug}`;
+          if (!seenDeps.has(key)) {
+            seenDeps.add(key);
+            dependencyComponents.push(parsed);
+          }
+        }
+      }
+    }
+    if (rec.assets !== null && typeof rec.assets === "object" && !Array.isArray(rec.assets)) {
+      for (const relPath of Object.values(rec.assets as Readonly<Record<string, unknown>>)) {
+        if (typeof relPath === "string" && relPath.trim().length > 0) {
+          companionAssets.add(relPath.trim());
+        }
+      }
+    }
+  }
+
+  for (const contrib of environment.contributions(nleAuthoringContributionKind)) {
+    if (contrib.package !== packageName) continue;
+    const value = contrib.value as {
+      readonly components?: readonly {
+        readonly component?: { readonly package?: unknown; readonly symbol?: unknown };
+        readonly declaredAssetSlots?: readonly { readonly defaultAsset?: unknown }[];
+      }[];
+      readonly operators?: readonly {
+        readonly operator?: { readonly package?: unknown; readonly symbol?: unknown };
+        readonly declaredAssetSlots?: readonly { readonly defaultAsset?: unknown }[];
+      }[];
+      readonly transitions?: readonly {
+        readonly operator?: { readonly package?: unknown; readonly symbol?: unknown };
+        readonly declaredAssetSlots?: readonly { readonly defaultAsset?: unknown }[];
+      }[];
+    } | undefined;
+
+    const collectGroup = (
+      items: readonly {
+        readonly ref?: { readonly package?: unknown; readonly symbol?: unknown } | undefined;
+        readonly slots?: readonly { readonly defaultAsset?: unknown }[] | undefined;
+      }[],
+    ) => {
+      for (const item of items) {
+        if (offering !== undefined) {
+          if (typeof item.ref?.package !== "string" || typeof item.ref?.symbol !== "string") continue;
+          if (!activeSymbols.has(`${item.ref.package}#${item.ref.symbol}`)) continue;
+        }
+        for (const slot of item.slots ?? []) {
+          if (typeof slot?.defaultAsset === "string" && slot.defaultAsset.trim().length > 0) {
+            companionAssets.add(slot.defaultAsset.trim());
+          }
+        }
+      }
+    };
+
+    collectGroup((value?.components ?? []).map(item => ({ ref: item.component, slots: item.declaredAssetSlots })));
+    collectGroup((value?.operators ?? []).map(item => ({ ref: item.operator, slots: item.declaredAssetSlots })));
+    collectGroup((value?.transitions ?? []).map(item => ({ ref: item.operator, slots: item.declaredAssetSlots })));
+  }
+
+  return {
+    ...(offering === undefined ? {} : { offeringFound: matchingOfferings.length > 0 }),
+    dependencyComponents,
+    companionAssets: [...companionAssets],
+  };
+};
+
+type NleProjectedOfferingKind = "component" | "process" | "transition" | "other";
+
+function normalizeNleOfferingKind(rawKind: string): NleProjectedOfferingKind {
+  switch (rawKind) {
+    case nleStudioComponentOfferingKind: return "component";
+    case nleStudioProcessOfferingKind: return "process";
+    case nleStudioTransitionOfferingKind: return "transition";
+    default: return "other";
+  }
+}
+
+function offeringSymbol(kind: NleProjectedOfferingKind, value: Record<string, unknown>, fallbackId: string): string {
+  if (kind === "component") {
+    const ref = value.component as { readonly symbol?: unknown } | undefined;
+    if (typeof ref?.symbol === "string") return ref.symbol;
+  }
+  if (kind === "process" || kind === "transition") {
+    const ref = (value.operator ?? value.transition) as { readonly symbol?: unknown } | undefined;
+    if (typeof ref?.symbol === "string") return ref.symbol;
+  }
+  return fallbackId;
+}
+
+function offeringParameters(value: Record<string, unknown>): Readonly<Record<string, unknown>> {
+  const direct = value.parameters;
+  if (direct !== null && typeof direct === "object" && !Array.isArray(direct)) {
+    return direct as Readonly<Record<string, unknown>>;
+  }
+  return {};
+}
+
+function collectComponentTimelines(
+  packages: ProjectPackageEnvironment,
+): ReadonlyMap<string, "card" | "text" | "stamp"> {
+  const timelines = new Map<string, "card" | "text" | "stamp">();
+  for (const contrib of packages.contributions(nleComponentDefinitionKind)) {
+    const value = contrib.value as {
+      readonly components?: readonly { readonly component?: { readonly package?: string; readonly symbol?: string }; readonly timeline?: string }[];
+    } | undefined;
+    for (const def of value?.components ?? []) {
+      if (typeof def.component?.package === "string" && typeof def.component?.symbol === "string"
+        && (def.timeline === "card" || def.timeline === "text" || def.timeline === "stamp")) {
+        timelines.set(`${def.component.package}#${def.component.symbol}`, def.timeline);
+      }
+    }
+  }
+  return timelines;
+}
+
+function collectInspectorAssetSlots(inspector: unknown): readonly ProjectedAssetSlot[] {
+  const slots = new Map<string, ProjectedAssetSlot>();
+  const scanFields = (fields: unknown) => {
+    if (!Array.isArray(fields)) return;
+    for (const raw of fields) {
+      if (raw === null || typeof raw !== "object") continue;
+      const field = raw as { readonly control?: unknown; readonly assetSlot?: unknown; readonly assetKinds?: unknown; readonly label?: unknown };
+      if (field.control !== "asset-input" || typeof field.assetSlot !== "string" || field.assetSlot.length === 0) continue;
+      if (slots.has(field.assetSlot)) continue;
+      const kinds = Array.isArray(field.assetKinds) && field.assetKinds.every(k => typeof k === "string")
+        ? field.assetKinds as readonly string[]
+        : undefined;
+      const label = typeof field.label === "string" && field.label.length > 0 ? field.label : undefined;
+      slots.set(field.assetSlot, {
+        slot: field.assetSlot,
+        ...(kinds === undefined ? {} : { kinds }),
+        ...(label === undefined ? {} : { label }),
+      });
+    }
+  };
+  const scanForm = (form: unknown) => {
+    if (Array.isArray(form)) {
+      for (const item of form) scanForm(item);
+      return;
+    }
+    if (form === null || typeof form !== "object") return;
+    const obj = form as {
+      readonly fields?: unknown;
+      readonly subSections?: unknown;
+      readonly collections?: unknown;
+    };
+    scanFields(obj.fields);
+    if (Array.isArray(obj.subSections)) {
+      for (const section of obj.subSections) scanForm(section);
+    }
+    if (Array.isArray(obj.collections)) {
+      for (const collection of obj.collections) {
+        if (collection === null || typeof collection !== "object") continue;
+        const rows = (collection as { readonly rows?: unknown }).rows;
+        if (!Array.isArray(rows)) continue;
+        for (const row of rows) {
+          if (row !== null && typeof row === "object") {
+            scanFields((row as { readonly fields?: unknown }).fields);
+          }
+        }
+      }
+    }
+  };
+  scanForm(inspector);
+  return [...slots.values()];
+}
+
+function collectAuthoringAssetSlots(
+  packages: ProjectPackageEnvironment,
+  offering: ProjectedComponentOffering,
+): readonly string[] {
+  if (offering.kind !== "component") return [];
+  for (const contrib of packages.contributions(nleAuthoringContributionKind)) {
+    if (contrib.package !== offering.package) continue;
+    const value = contrib.value as {
+      readonly components?: readonly {
+        readonly component?: { readonly package?: string; readonly symbol?: string };
+        readonly assetSlots?: (ctx: unknown) => readonly string[];
+      }[];
+    } | undefined;
+    const entry = value?.components?.find(item => item.component?.package === offering.package && item.component?.symbol === offering.symbol);
+    if (entry?.assetSlots !== undefined) {
+      try {
+        const result = entry.assetSlots({
+          item: {
+            id: "inspect-preview",
+            kind: "present",
+            source: "component",
+            component: { package: offering.package, symbol: offering.symbol },
+            parameters: offering.parameters,
+            start: { ticks: "0", timeBase: { numerator: 1, denominator: 1 } },
+            duration: { ticks: "5", timeBase: { numerator: 1, denominator: 1 } },
+            enabled: true,
+          },
+        });
+        if (Array.isArray(result)) return result.filter((s): s is string => typeof s === "string" && s.length > 0);
+      } catch {
+        return [];
+      }
+    }
+  }
+  return [];
+}
+
+function normalizeAnimatablePaths(raw: unknown): readonly ProjectedAnimatablePath[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const entries = raw.filter((item): item is ProjectedAnimatablePath =>
+    item !== null && typeof item === "object"
+    && typeof (item as { path?: unknown }).path === "string"
+    && typeof (item as { type?: unknown }).type === "string");
+  return entries.length > 0 ? entries : undefined;
+}
+
+function normalizePortNames(raw: unknown): readonly string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const names = raw.flatMap(item =>
+    item !== null && typeof item === "object" && typeof (item as { name?: unknown }).name === "string"
+      ? [(item as { name: string }).name]
+      : []);
+  return names.length > 0 ? names : undefined;
+}
+
+function inspectNleOfferingMetadata(
+  packages: ProjectPackageEnvironment,
+  offering: ProjectedComponentOffering,
+  locale: string,
+): {
+  readonly inspector?: unknown;
+  readonly inspectorError?: string;
+  readonly animatablePaths?: readonly ProjectedAnimatablePath[];
+  readonly assetSlots?: readonly ProjectedAssetSlot[];
+  readonly picturePorts?: readonly string[];
+  readonly busInputs?: readonly string[];
+} {
+  const text = Object.assign(
+    (key: string, fallback: string) => packages.message(offering.package, locale, key, fallback),
+    { locale },
+  );
+  let inspector: unknown;
+  let inspectorError: string | undefined;
+  let animatablePaths: readonly ProjectedAnimatablePath[] | undefined;
+  let picturePorts: readonly string[] | undefined;
+  let busInputs: readonly string[] | undefined;
+  for (const contrib of packages.contributions(nleInspectorPresentationContributionKind)) {
+    if (contrib.package !== offering.package) continue;
+    const value = contrib.value as {
+      readonly components?: readonly {
+        readonly component?: { readonly package?: string; readonly symbol?: string };
+        readonly animatablePaths?: unknown;
+        readonly pictureInputs?: unknown;
+        readonly project?: (ctx: unknown, text: unknown) => unknown;
+      }[];
+      readonly operators?: readonly {
+        readonly operator?: { readonly package?: string; readonly symbol?: string };
+        readonly animatablePaths?: unknown;
+        readonly pictureInputs?: unknown;
+        readonly busInputs?: unknown;
+        readonly project?: (ctx: unknown, text: unknown) => unknown;
+      }[];
+      readonly transitions?: readonly {
+        readonly operator?: { readonly package?: string; readonly symbol?: string };
+        readonly animatablePaths?: unknown;
+        readonly pictureInputs?: unknown;
+        readonly project?: (ctx: unknown, text: unknown) => unknown;
+      }[];
+    } | undefined;
+    if (offering.kind === "component") {
+      const entry = value?.components?.find(item => item.component?.package === offering.package && item.component?.symbol === offering.symbol);
+      if (entry !== undefined) {
+        animatablePaths = normalizeAnimatablePaths(entry.animatablePaths);
+        picturePorts = normalizePortNames(entry.pictureInputs);
+        if (entry.project !== undefined) {
+          try {
+            inspector = entry.project({
+              item: {
+                id: "inspect-preview",
+                kind: "present",
+                source: "component",
+                component: { package: offering.package, symbol: offering.symbol },
+                parameters: offering.parameters,
+                start: { ticks: "0", timeBase: { numerator: 1, denominator: 1 } },
+                duration: { ticks: "5", timeBase: { numerator: 1, denominator: 1 } },
+                enabled: true,
+              },
+            }, text);
+          } catch (error) {
+            inspectorError = error instanceof Error ? error.message : String(error);
+          }
+        }
+        break;
+      }
+    } else if (offering.kind === "process") {
+      const entry = value?.operators?.find(item => item.operator?.package === offering.package && item.operator?.symbol === offering.symbol);
+      if (entry !== undefined) {
+        animatablePaths = normalizeAnimatablePaths(entry.animatablePaths);
+        picturePorts = normalizePortNames(entry.pictureInputs);
+        busInputs = normalizePortNames(entry.busInputs);
+        if (entry.project !== undefined) {
+          try {
+            inspector = entry.project({
+              parameters: offering.parameters,
+              process: {
+                id: "inspect-preview",
+                operator: { package: offering.package, symbol: offering.symbol },
+                parameters: offering.parameters,
+                enabled: true,
+              },
+            }, text);
+          } catch (error) {
+            inspectorError = error instanceof Error ? error.message : String(error);
+          }
+        }
+        break;
+      }
+    } else if (offering.kind === "transition") {
+      const entry = value?.transitions?.find(item => item.operator?.package === offering.package && item.operator?.symbol === offering.symbol);
+      if (entry !== undefined) {
+        animatablePaths = normalizeAnimatablePaths(entry.animatablePaths);
+        picturePorts = normalizePortNames(entry.pictureInputs);
+        if (entry.project !== undefined) {
+          try {
+            inspector = entry.project({
+              transition: {
+                id: "inspect-preview",
+                operator: { package: offering.package, symbol: offering.symbol },
+                parameters: offering.parameters,
+              },
+            }, text);
+          } catch (error) {
+            inspectorError = error instanceof Error ? error.message : String(error);
+          }
+        }
+        break;
+      }
+    }
+  }
+  const slotMap = new Map<string, ProjectedAssetSlot>();
+  for (const slot of collectInspectorAssetSlots(inspector)) slotMap.set(slot.slot, slot);
+  for (const slotName of collectAuthoringAssetSlots(packages, offering)) {
+    if (!slotMap.has(slotName)) slotMap.set(slotName, { slot: slotName });
+  }
+  const assetSlots = slotMap.size > 0 ? [...slotMap.values()] : undefined;
+  return {
+    ...(inspectorError === undefined ? {} : { inspectorError }),
+    ...(inspector === undefined ? {} : { inspector }),
+    ...(animatablePaths === undefined ? {} : { animatablePaths }),
+    ...(assetSlots === undefined ? {} : { assetSlots }),
+    ...(picturePorts === undefined ? {} : { picturePorts }),
+    ...(busInputs === undefined ? {} : { busInputs }),
+  };
+}
+
+function buildNleOfferingDetails(
+  packages: ProjectPackageEnvironment,
+  options: NleStudioPackageBridgeOptions = {},
+) {
+  const bridge = createNleStudioPackageBridge(packages, options);
   const symbolKey = (sym: PackageSymbol) => `${sym.package}#${sym.symbol}`;
   const componentPorts = new Map<string, readonly string[]>();
   const operatorPorts = new Map<string, readonly string[]>();
@@ -405,4 +837,96 @@ export function nleOfferingDetails(packages: ProjectPackageEnvironment) {
       uses, ...extras, parameterSchema: bridge.authoring.describeParameters(transition ? "transition" : "operator", recipe.operator, recipe.parameters),
     };
   };
+}
+
+/** Product-supplied component/offering inspector for `GET /api/projects/:id/components`. */
+export function inspectNleProjectComponents(
+  input: ProjectComponentInspectorInput,
+  options: NleStudioPackageBridgeOptions = {},
+): ProjectComponentInspectorResult {
+  const { packages, locale } = input;
+  const componentTimelines = collectComponentTimelines(packages);
+  const allOfferings: ProjectedComponentOffering[] = packages.catalog().map(item => {
+    const kind = normalizeNleOfferingKind(item.kind);
+    const value = (item.value !== null && typeof item.value === "object" && !Array.isArray(item.value)
+      ? item.value
+      : {}) as Record<string, unknown>;
+    const symbol = offeringSymbol(kind, value, item.id);
+    const timeline = kind === "component" ? (componentTimelines.get(`${item.package}#${symbol}`) ?? "card") : undefined;
+    const scope = isLocalComponentPackage(item.package) ? "local" as const : "official" as const;
+    const title = item.titleMessage !== undefined
+      ? packages.message(item.package, locale, item.titleMessage, item.title)
+      : item.title;
+    const medium = kind === "process" && (value.medium === "picture" || value.medium === "audio") ? value.medium : undefined;
+    const scopes = Array.isArray(value.scopes) && value.scopes.every(s => s === "item" || s === "adjust" || s === "track" || s === "bus")
+      ? value.scopes as readonly ("item" | "adjust" | "track" | "bus")[]
+      : undefined;
+    const temporal = typeof value.temporal === "boolean" ? value.temporal : undefined;
+    const timing = kind === "process" && value.timing !== undefined && value.timing !== null && typeof value.timing === "object"
+      ? value.timing
+      : undefined;
+    return {
+      package: item.package,
+      id: item.id,
+      symbol,
+      key: `${item.package}#${item.id}`,
+      kind,
+      ...(timeline === undefined ? {} : { timeline }),
+      scope,
+      title,
+      ...(medium === undefined ? {} : { medium }),
+      ...(scopes === undefined ? {} : { scopes }),
+      ...(temporal === undefined ? {} : { temporal }),
+      ...(timing === undefined ? {} : { edgeTimed: true, timing }),
+      parameters: offeringParameters(value),
+      ...(value.duration === undefined ? {} : { duration: value.duration }),
+    };
+  });
+
+  let offerings = allOfferings;
+  if (input.scope && input.scope !== "all") {
+    offerings = offerings.filter(item => item.scope === input.scope);
+  }
+  if (input.kind) {
+    offerings = offerings.filter(item => item.kind === input.kind);
+  }
+  if (input.query) {
+    const q = input.query.trim();
+    const byId = offerings.filter(item => item.key === q);
+    const matches = byId.length > 0 ? byId : offerings.filter(item =>
+      `${item.package}#${item.symbol}` === q
+      || item.package === q
+      || (item.scope === "local" && item.package === `local/${q}`),
+    );
+    let details: ReturnType<typeof buildNleOfferingDetails> | undefined;
+    let usesError: string | undefined;
+    try { details = buildNleOfferingDetails(packages, options); }
+    catch (error) { usesError = error instanceof Error ? error.message : String(error); }
+    offerings = matches.map(item => ({
+      ...item,
+      ...details?.(item.package, item.id, matches.length === 1),
+      ...(usesError === undefined ? {} : { usesError }),
+      ...(matches.length === 1 ? inspectNleOfferingMetadata(packages, item, locale) : {}),
+    }));
+  }
+
+  const reconstructions: ProjectedComponentReconstruction[] = [];
+  for (const contrib of packages.contributions(nleRenderContributionKind)) {
+    const value = contrib.value as {
+      readonly pictureReconstructions?: readonly { readonly symbol?: unknown }[];
+    } | undefined;
+    const scope = isLocalComponentPackage(contrib.package) ? "local" as const : "official" as const;
+    for (const entry of value?.pictureReconstructions ?? []) {
+      if (typeof entry?.symbol !== "string" || entry.symbol.length === 0) continue;
+      if (input.scope && input.scope !== "all" && scope !== input.scope) continue;
+      reconstructions.push({
+        package: contrib.package,
+        symbol: entry.symbol,
+        key: `${contrib.package}#${entry.symbol}`,
+        scope,
+      });
+    }
+  }
+
+  return { offerings, reconstructions };
 }

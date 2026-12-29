@@ -27,7 +27,7 @@
       "import": "./dist/bridge/index.js"
     }
   },
-  "files": ["dist", "packs", "README.md"],
+  "files": ["dist", "README.md"],
   "scripts": {
     "build": "tsc -p tsconfig.build.json"
   },

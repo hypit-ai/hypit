@@ -1,4 +1,7 @@
 import type { NleStudioCatalogEntry, NleStudioMediaEntry } from "@hypit/nle/session/protocol";
+import { packAssetAdoptedPath } from "@hypit/project";
+
+export { packAssetAdoptedPath };
 
 export type StudioCatalogTab =
   | "audio"
@@ -6,12 +9,6 @@ export type StudioCatalogTab =
   | "text"
   | "effect"
   | "transition";
-
-/** Deterministic `<project>/assets/packs/<packId>/<relPath>` destination written by `packs.adopt`. */
-export function packAssetAdoptedPath(packId: string, relPath: string): string {
-  const normalized = relPath.replaceAll("\\", "/").replace(/^\/+/u, "");
-  return `assets/packs/${packId}/${normalized}`;
-}
 
 export function findAdoptedPackAsset(
   entries: readonly NleStudioMediaEntry[],

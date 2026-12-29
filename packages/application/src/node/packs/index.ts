@@ -1,27 +1,29 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, realpathSync, watch, type FSWatcher } from "node:fs";
-import { cp, lstat, mkdir, readFile, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { existsSync, realpathSync } from "node:fs";
+import { cp, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classifyProjectAssetFile } from "@hypit/media";
 import {
+  assertPackComponentSlug,
+  assertRemotePackId,
   createProjectManifest,
+  normalizePackAssetRelPath,
+  packAssetAdoptedPath,
+  packComponentPackageName,
+  packsIndexFormat,
+  parsePackPackageName,
   projectCanvasFile,
   projectTimelineFile,
+  resolvePackText,
   serializeProjectManifest,
   type ProjectPackageEnvironment,
 } from "@hypit/project";
 import { projectManifestFile } from "@hypit/project/node";
 import type { ApplicationJobTracker } from "../../jobs.js";
 import {
-  assertPackComponentSlug,
-  assertPackId,
-  corePackId,
-  packComponentPackageName,
+  PackItemMissingError,
   PackNotInstalledError,
-  packsIndexFormat,
-  parsePackPackageName,
-  resolvePackText,
   type AdoptedPackAssetEntry,
   type AdoptedPackComponentEntry,
   type AdoptPackItemsInput,
@@ -31,10 +33,8 @@ import {
   type ApplicationPacksService,
   type InstallPackOptions,
   type InstallPackResult,
-  type LinkPackResult,
   type NewProjectFromPackInput,
   type NewProjectFromPackResult,
-  type PackManifest,
   type PacksProjection,
   type PacksRemoteIndex,
   type PackSlotsSummary,
@@ -63,7 +63,6 @@ import {
   type LocalInstalledPack,
 } from "./local-store.js";
 import {
-  compareSemver,
   isEngineVersionSatisfied,
   parsePackManifest,
   parsePacksIndex,
@@ -71,29 +70,29 @@ import {
   type ParsePackOptions,
 } from "./parse.js";
 import {
-  loadDefaultHypitPackManifest,
-  seedCoreHypitPack,
-  type SeedCorePackPackage,
+  seedBundledPacks,
+  type BundledPackComponent,
+  type BundledPackSpec,
 } from "./seed.js";
 import { extractZipSafely } from "./zip.js";
 
 export {
-  compareSemver,
   copyPackComponentIntoProject,
   extractZipSafely,
   isEngineVersionSatisfied,
-  loadDefaultHypitPackManifest,
   packComponentBrowserEntryCandidates,
   packComponentEntryCandidates,
   parsePackManifest,
   parsePacksIndex,
   resolveInsideDirectory,
   resolvePackComponentEntry,
+  seedBundledPacks,
   sha256Hex,
+  type BundledPackComponent,
+  type BundledPackSpec,
   type CopyPackComponentIntoProjectRequest,
   type CopyPackComponentIntoProjectResult,
   type ParsePackOptions,
-  type SeedCorePackPackage,
 };
 
 export const defaultOfficialPacksCatalogUrl = `${defaultOfficialCdnOrigin}/packs/v1/latest.json`;
@@ -120,47 +119,50 @@ export type ExternalPackComponentReference = {
   readonly slug: string;
 };
 
+export type PackAdoptedPackageInspection = {
+  /** Present when an explicit `offering` was requested: `false` means the Offering is missing from the adopted package. */
+  readonly offeringFound?: boolean;
+  /** Referenced dependency components (`@<packId>/<slug>`) within the same Pack or bundled Packs. */
+  readonly dependencyComponents: readonly ExternalPackComponentReference[];
+  /** Pack-relative asset paths under `assets/` required by the adopted component or requested Offering. */
+  readonly companionAssets: readonly string[];
+};
+
+export type PackAdoptedPackageInspector = (input: {
+  readonly environment: ProjectPackageEnvironment;
+  readonly packageName: string;
+  readonly ownerPackId: string;
+  readonly allowedDependencyPackIds: ReadonlySet<string>;
+  readonly offering?: string;
+}) => PackAdoptedPackageInspection;
+
 export type OpenNodeApplicationPacksOptions = {
   readonly dataRoot: string;
   /** Disposable HTTP cache root for `packs/v1` index snapshots (defaults to `<dataRoot>/cache`). */
   readonly cacheRoot?: string;
-  /** Optional core packages seeded into `<dataRoot>/packs/hypit.core/` on first launch / App upgrade. */
-  readonly corePackages?: readonly SeedCorePackPackage[];
-  /** Optional override for the seeded `hypit.core` Pack manifest. */
-  readonly coreManifest?: PackManifest;
-  /** Running Hypit engine semver (used to evaluate `minEngineVersion`). */
+  /** Official Packs pre-installed with this App release into `<dataRoot>/packs/<packId>/`. */
+  readonly bundledPacks?: readonly BundledPackSpec[];
+  /** Running Hypit engine semver (used to evaluate `minEngineVersion` and bundled Pack release sync). */
   readonly engineVersion?: string;
   /** Optional dynamic catalog URL resolver (overrides `HYPIT_PACKS_CATALOG_URL`). */
   readonly catalogUrl?: () => string | undefined;
-  /** Optional dynamic list of pinned Pack IDs from `ApplicationSettings.pinnedPacks`. */
-  readonly pinnedPacks?: () => readonly string[];
   /** Optional shared ApplicationHost job tracker for streaming install progress and cancellation. */
   readonly jobs?: ApplicationJobTracker;
   /** Optional authenticator/granter for Cloud CDN Signed URLs on `/protected/packs/*`. */
   readonly resolveGrant?: PackContentGrantResolver;
-  /** AST-based collector for external `@<packId>/<slug>` component dependencies referenced by a Pack's timeline/canvas. */
+  /** Product-supplied extractor for Offering dependency components and companion assets during `adopt`. */
+  readonly inspectAdoptedPackage?: PackAdoptedPackageInspector;
+  /** AST-based collector for `@<packId>/<slug>` component dependencies referenced by a Pack's timeline/canvas. */
   readonly collectExternalPackComponents?: (input: {
     readonly svmlText?: string;
     readonly canvasText?: string;
   }) => readonly ExternalPackComponentReference[];
-  /** Watch `<dataRoot>/packs/` for external drops/edits (defaults to true). */
-  readonly watch?: boolean;
 };
 
 export interface NodeApplicationPacksService extends ApplicationPacksService {
   readonly packsDir: string;
   readonly catalogCacheDir: string;
-}
-
-export function isProtectedCdnUrl(urlString: string | undefined): boolean {
-  if (urlString === undefined) return false;
-  try {
-    const parsed = new URL(urlString);
-    return (parsed.protocol === "https:" || parsed.protocol === "http:")
-      && parsed.pathname.startsWith("/protected/");
-  } catch {
-    return false;
-  }
+  readonly bundledPackIds: ReadonlySet<string>;
 }
 
 function defaultSlotsSummary(partial?: Partial<PackSlotsSummary>): PackSlotsSummary {
@@ -178,11 +180,9 @@ function defaultSlotsSummary(partial?: Partial<PackSlotsSummary>): PackSlotsSumm
 
 function sortProjectedPacks(packs: ProjectedPack[]): ProjectedPack[] {
   const rank = (pack: ProjectedPack): number => {
-    if (pack.pinned) return 0;
-    if (pack.id === corePackId) return 1;
-    if (pack.id.startsWith("my.")) return 2;
-    if (pack.state === "ready") return 3;
-    return 4;
+    if (pack.bundled) return 0;
+    if (pack.state === "ready") return 1;
+    return 2;
   };
   return packs.sort((a, b) => {
     const diff = rank(a) - rank(b);
@@ -312,111 +312,82 @@ async function downloadArchiveBytesWithProgress(input: {
 }
 
 function resolveInsideAssetsDir(packDir: string, relPath: string): { readonly absPath: string; readonly cleanRelPath: string } {
-  const normalized = relPath.trim().replaceAll("\\", "/").replace(/^\/+/u, "");
-  const segments = normalized.split("/");
-  if (
-    normalized.length === 0
-    || segments.some(seg => seg.length === 0 || seg === "." || seg === ".." || seg.startsWith("."))
-  ) {
-    throw new Error(`Invalid Pack asset path "${relPath}".`);
-  }
+  const cleanRelPath = normalizePackAssetRelPath(relPath, "Pack asset path");
   const assetsRoot = resolve(packDir, "assets");
-  const candidate = resolve(assetsRoot, normalized);
+  const candidate = resolve(assetsRoot, cleanRelPath);
   const rel = relative(assetsRoot, candidate);
   if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
     throw new Error(`Pack asset path "${relPath}" escapes Pack assets directory.`);
   }
-  return { absPath: candidate, cleanRelPath: segments.join("/") };
+  return { absPath: candidate, cleanRelPath };
 }
 
-function extractDeclaredDefaultAssets(
-  environment: ProjectPackageEnvironment,
-  packageName: string,
-): readonly string[] {
-  const out = new Set<string>();
-  const visitEntry = (entry: unknown) => {
-    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return;
-    const slots = (entry as { readonly declaredAssetSlots?: unknown }).declaredAssetSlots;
-    if (!Array.isArray(slots)) return;
-    for (const slot of slots) {
-      if (slot !== null && typeof slot === "object" && !Array.isArray(slot)) {
-        const defaultAsset = (slot as { readonly defaultAsset?: unknown }).defaultAsset;
-        if (typeof defaultAsset === "string" && defaultAsset.trim().length > 0) {
-          out.add(defaultAsset.trim());
-        }
-      }
-    }
-  };
-  for (const contribution of environment.contributions("hypit.nle-authoring")) {
-    if (contribution.package !== packageName) continue;
-    const value = contribution.value;
-    if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
-    const record = value as {
-      readonly components?: unknown;
-      readonly operators?: unknown;
-      readonly transitions?: unknown;
-    };
-    if (Array.isArray(record.components)) record.components.forEach(visitEntry);
-    if (Array.isArray(record.operators)) record.operators.forEach(visitEntry);
-    if (Array.isArray(record.transitions)) record.transitions.forEach(visitEntry);
-  }
-  for (const offering of environment.catalog()) {
-    if (offering.package !== packageName) continue;
-    const value = offering.value;
-    if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
-    const assets = (value as { readonly assets?: unknown }).assets;
-    if (assets === null || typeof assets !== "object" || Array.isArray(assets)) continue;
-    for (const relPath of Object.values(assets as Readonly<Record<string, unknown>>)) {
-      if (typeof relPath === "string" && relPath.trim().length > 0) {
-        out.add(relPath.trim());
-      }
-    }
-  }
-  return [...out];
-}
+/** Product-neutral fallback inspector scanning standard `catalog()` offerings without product-specific contribution strings. */
+const defaultAdoptedPackageInspector: PackAdoptedPackageInspector = ({
+  environment,
+  packageName,
+  ownerPackId,
+  allowedDependencyPackIds,
+  offering,
+}) => {
+  const catalogEntries = environment.catalog().filter(entry => entry.package === packageName);
+  const matchingOfferings = offering === undefined
+    ? catalogEntries
+    : catalogEntries.filter(entry => entry.id === offering);
+  const depOut: ExternalPackComponentReference[] = [];
+  const seenDeps = new Set<string>();
+  const assetsOut = new Set<string>();
 
-function extractOfferingDependencyComponents(
-  environment: ProjectPackageEnvironment,
-  packageName: string,
-  ownerPackId: string,
-): readonly { readonly packId: string; readonly slug: string }[] {
-  const out: { readonly packId: string; readonly slug: string }[] = [];
-  const seen = new Set<string>();
-  for (const offering of environment.catalog()) {
-    if (offering.package !== packageName) continue;
-    const value = offering.value;
+  for (const entry of matchingOfferings) {
+    const value = entry.value;
     if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
     const record = value as {
       readonly component?: { readonly package?: unknown };
       readonly operator?: { readonly package?: unknown };
+      readonly assets?: unknown;
     };
     const symbolPkg = typeof record.component?.package === "string"
       ? record.component.package
       : typeof record.operator?.package === "string"
         ? record.operator.package
         : undefined;
-    if (symbolPkg === undefined || symbolPkg === packageName) continue;
-    const parsed = parsePackPackageName(symbolPkg);
-    if (parsed === undefined) continue;
-    if (parsed.packId !== corePackId && parsed.packId !== ownerPackId) continue;
-    const key = `${parsed.packId}/${parsed.slug}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      out.push(parsed);
+    if (symbolPkg !== undefined && symbolPkg !== packageName) {
+      const parsed = parsePackPackageName(symbolPkg);
+      if (parsed !== undefined && (parsed.packId === ownerPackId || allowedDependencyPackIds.has(parsed.packId))) {
+        const key = `${parsed.packId}/${parsed.slug}`;
+        if (!seenDeps.has(key)) {
+          seenDeps.add(key);
+          depOut.push(parsed);
+        }
+      }
+    }
+    if (record.assets !== null && typeof record.assets === "object" && !Array.isArray(record.assets)) {
+      for (const relPath of Object.values(record.assets as Readonly<Record<string, unknown>>)) {
+        if (typeof relPath === "string" && relPath.trim().length > 0) {
+          assetsOut.add(relPath.trim());
+        }
+      }
     }
   }
-  return out;
-}
+
+  return {
+    ...(offering === undefined ? {} : { offeringFound: matchingOfferings.length > 0 }),
+    dependencyComponents: depOut,
+    companionAssets: [...assetsOut],
+  };
+};
 
 export function openNodeApplicationPacks(
   options: OpenNodeApplicationPacksOptions,
 ): NodeApplicationPacksService {
   const packsDir = resolve(options.dataRoot, "packs");
   const catalogCacheDir = resolve(options.cacheRoot ?? join(options.dataRoot, "cache"), "channels", "packs");
+  const bundledPacks = options.bundledPacks ?? [];
+  const bundledPackIds = new Set(bundledPacks.map(spec => spec.manifest.id));
+  const inspectAdoptedPackage = options.inspectAdoptedPackage ?? defaultAdoptedPackageInspector;
   const listeners = new Set<ApplicationPacksChangeListener>();
   const inFlightInstalls = new Map<string, Promise<InstallPackResult>>();
-  let watcher: FSWatcher | undefined;
-  let watchDebounce: ReturnType<typeof setTimeout> | undefined;
+  let localCache: Map<string, LocalInstalledPack> | undefined;
   let closed = false;
 
   const emit = (event: ApplicationPacksChangeEvent = {}) => {
@@ -426,27 +397,30 @@ export function openNodeApplicationPacks(
     }
   };
 
-  let seedTask: Promise<void> | undefined;
-  const ensureSeeded = (): Promise<void> => {
-    if (seedTask !== undefined) return seedTask;
-    seedTask = (async () => {
-      if (options.corePackages !== undefined && options.corePackages.length > 0) {
-        const manifest = options.coreManifest ?? loadDefaultHypitPackManifest();
-        await seedCoreHypitPack({
+  let initTask: Promise<Map<string, LocalInstalledPack>> | undefined;
+  const ensureReady = (): Promise<Map<string, LocalInstalledPack>> => {
+    if (localCache !== undefined) return Promise.resolve(localCache);
+    if (initTask !== undefined) return initTask;
+    initTask = (async () => {
+      if (bundledPacks.length > 0) {
+        await seedBundledPacks({
           packsDir,
-          manifest,
-          packages: options.corePackages,
+          packs: bundledPacks,
+          ...(options.engineVersion === undefined ? {} : { releaseStamp: options.engineVersion }),
         });
       }
-      if (options.watch !== false && !closed && watcher === undefined && existsSync(packsDir)) {
-        startWatcher();
-      }
-    })();
-    return seedTask;
+      const scanned = await scanLocalPacksDirectory(packsDir);
+      localCache = scanned;
+      return scanned;
+    })().catch(error => {
+      initTask = undefined;
+      throw error;
+    });
+    return initTask;
   };
 
-  // Start seeding eagerly in background so cold open is ready fast.
-  void ensureSeeded().catch(() => undefined);
+  // Start seeding & indexing eagerly in background so cold open is ready fast.
+  void ensureReady().catch(() => undefined);
 
   const resolveCatalogUrl = (): string | undefined => {
     const configured = options.catalogUrl?.()?.trim()
@@ -463,7 +437,7 @@ export function openNodeApplicationPacks(
     channel: "packs/v1",
     cacheDir: catalogCacheDir,
     resolveUrl: resolveCatalogUrl,
-    revalidateIntervalMs: 30_000,
+    revalidateIntervalMs: 60_000,
     backgroundTimeoutMs: 4_000,
     refreshTimeoutMs: 8_000,
     parse: (raw, context) => parsePacksIndex(raw, context.baseUrl),
@@ -474,28 +448,6 @@ export function openNodeApplicationPacks(
     }),
     onUpdated: () => emit({ catalogUpdated: true }),
   });
-
-  function startWatcher(): void {
-    if (watcher !== undefined || closed || options.watch === false || !existsSync(packsDir)) return;
-    try {
-      watcher = watch(packsDir, { recursive: true, persistent: false }, (_event, filename) => {
-        if (closed) return;
-        if (typeof filename === "string" && filename.split(/[\\/]/u).some(seg => seg.startsWith("."))) return;
-        if (watchDebounce !== undefined) clearTimeout(watchDebounce);
-        watchDebounce = setTimeout(() => {
-          watchDebounce = undefined;
-          emit({});
-        }, 120);
-        watchDebounce.unref();
-      });
-      watcher.on("error", () => {
-        watcher?.close();
-        watcher = undefined;
-      });
-    } catch {
-      // Best-effort watching; explicit observe/install still reads disk truth directly.
-    }
-  }
 
   async function loadRemoteIndex(
     refresh = false,
@@ -520,16 +472,13 @@ export function openNodeApplicationPacks(
   function buildProjectedPack(input: {
     readonly local?: LocalInstalledPack;
     readonly remote?: RemotePackIndexEntry;
-    readonly pinnedSet: ReadonlySet<string>;
   }): ProjectedPack {
-    const { local, remote, pinnedSet } = input;
+    const { local, remote } = input;
     if (local !== undefined) {
       const m = local.manifest;
       const incompatible = !isEngineVersionSatisfied(options.engineVersion, m.minEngineVersion);
-      const updateAvailable = remote !== undefined && compareSemver(remote.version, m.version) > 0;
       return {
         id: m.id,
-        version: m.version,
         title: m.title,
         ...(m.description === undefined ? {} : { description: m.description }),
         ...(m.author === undefined ? {} : { author: m.author }),
@@ -537,10 +486,9 @@ export function openNodeApplicationPacks(
         ...(incompatible ? { incompatible: true } : {}),
         ...(remote?.entitlement === undefined ? {} : { entitlement: remote.entitlement }),
         ...(remote?.bytes === undefined ? {} : { bytes: remote.bytes }),
-        pinned: pinnedSet.has(m.id),
+        ...(remote?.publishedAt === undefined ? {} : { publishedAt: remote.publishedAt }),
+        ...(bundledPackIds.has(m.id) ? { bundled: true } : {}),
         state: "ready",
-        ...(local.linked ? { linked: true } : {}),
-        ...(updateAvailable ? { updateAvailable: true, remoteVersion: remote!.version } : {}),
         directory: local.directory,
         slots: local.slots,
         components: local.components,
@@ -552,7 +500,6 @@ export function openNodeApplicationPacks(
     const incompatible = !isEngineVersionSatisfied(options.engineVersion, r.minEngineVersion);
     return {
       id: r.id,
-      version: r.version,
       title: r.title,
       ...(r.description === undefined ? {} : { description: r.description }),
       ...(r.author === undefined ? {} : { author: r.author }),
@@ -560,19 +507,18 @@ export function openNodeApplicationPacks(
       ...(incompatible ? { incompatible: true } : {}),
       entitlement: r.entitlement,
       bytes: r.bytes,
-      pinned: pinnedSet.has(r.id),
+      ...(r.publishedAt === undefined ? {} : { publishedAt: r.publishedAt }),
+      ...(bundledPackIds.has(r.id) ? { bundled: true } : {}),
       state: "available",
       slots: defaultSlotsSummary(r.slots),
     };
   }
 
   async function observe(observeOptions?: { readonly refresh?: boolean }): Promise<PacksProjection> {
-    await ensureSeeded();
     const [localPacks, remoteLoaded] = await Promise.all([
-      scanLocalPacksDirectory(packsDir),
+      ensureReady(),
       loadRemoteIndex(observeOptions?.refresh === true),
     ]);
-    const pinnedSet = new Set(options.pinnedPacks?.() ?? []);
     const remoteById = new Map(remoteLoaded.index.packs.map(entry => [entry.id, entry] as const));
     const allIds = new Set<string>([...localPacks.keys(), ...remoteById.keys()]);
     const projected: ProjectedPack[] = [];
@@ -582,7 +528,6 @@ export function openNodeApplicationPacks(
       projected.push(buildProjectedPack({
         ...(local === undefined ? {} : { local }),
         ...(remote === undefined ? {} : { remote }),
-        pinnedSet,
       }));
     }
     return {
@@ -594,38 +539,33 @@ export function openNodeApplicationPacks(
   }
 
   async function inspect(packId: string, inspectOptions?: { readonly refresh?: boolean }): Promise<ProjectedPack> {
-    assertPackId(packId, "Pack id");
-    await ensureSeeded();
-    const [local, remoteLoaded] = await Promise.all([
-      readLocalPackDirectory(join(packsDir, packId), packId),
+    assertRemotePackId(packId, "Pack id");
+    const [localPacks, remoteLoaded] = await Promise.all([
+      ensureReady(),
       loadRemoteIndex(inspectOptions?.refresh === true),
     ]);
+    const local = localPacks.get(packId);
     const remote = remoteLoaded.index.packs.find(entry => entry.id === packId);
     if (local === undefined && remote === undefined) {
       throw new Error(`Pack "${packId}" was not found locally or in the catalog.`);
     }
-    const pinnedSet = new Set(options.pinnedPacks?.() ?? []);
     return buildProjectedPack({
       ...(local === undefined ? {} : { local }),
       ...(remote === undefined ? {} : { remote }),
-      pinnedSet,
     });
   }
 
   async function install(packId: string, installOptions: InstallPackOptions = {}): Promise<InstallPackResult> {
-    assertPackId(packId, "Pack id");
-    await ensureSeeded();
-    const update = installOptions.update === true;
+    assertRemotePackId(packId, "Pack id");
+    const cache = await ensureReady();
     const force = installOptions.force === true;
 
-    const existingLocal = await readLocalPackDirectory(join(packsDir, packId), packId);
-    if (existingLocal !== undefined && !update && !force) {
+    const existingLocal = cache.get(packId);
+    if (existingLocal !== undefined && !force) {
       return {
         packId,
-        version: existingLocal.manifest.version,
         directory: existingLocal.directory,
         downloaded: false,
-        updated: false,
       };
     }
 
@@ -633,38 +573,17 @@ export function openNodeApplicationPacks(
     if (inFlight !== undefined) return await inFlight;
 
     const run = (async (): Promise<InstallPackResult> => {
-      let remoteLoaded = await loadRemoteIndex(update || force);
+      let remoteLoaded = await loadRemoteIndex(force);
       let remote = remoteLoaded.index.packs.find(entry => entry.id === packId);
-      if (remote === undefined && !update && !force) {
+      if (remote === undefined && !force) {
         remoteLoaded = await loadRemoteIndex(true);
         remote = remoteLoaded.index.packs.find(entry => entry.id === packId);
       }
-      if (remote === undefined) {
-        if (existingLocal !== undefined) {
-          return {
-            packId,
-            version: existingLocal.manifest.version,
-            directory: existingLocal.directory,
-            downloaded: false,
-            updated: false,
-          };
-        }
-        throw new Error(`Pack "${packId}" was not found in the remote catalog.`);
-      }
 
-      if (existingLocal !== undefined && update && !force && compareSemver(remote.version, existingLocal.manifest.version) <= 0) {
-        return {
-          packId,
-          version: existingLocal.manifest.version,
-          directory: existingLocal.directory,
-          downloaded: false,
-          updated: false,
-        };
-      }
-
-      if (remote.minEngineVersion !== undefined && !isEngineVersionSatisfied(options.engineVersion, remote.minEngineVersion)) {
+      if (remote !== undefined && remote.minEngineVersion !== undefined
+        && !isEngineVersionSatisfied(options.engineVersion, remote.minEngineVersion)) {
         throw new Error(
-          `Pack "${packId}@${remote.version}" requires Hypit >= ${remote.minEngineVersion}`
+          `Pack "${packId}" requires Hypit >= ${remote.minEngineVersion}`
           + (options.engineVersion === undefined ? "." : ` (current: ${options.engineVersion}).`),
         );
       }
@@ -673,41 +592,34 @@ export function openNodeApplicationPacks(
       const signal = installOptions.signal === undefined
         ? controller.signal
         : AbortSignal.any([installOptions.signal, controller.signal]);
-      const title = resolvePackText(remote.title) || packId;
+      const title = remote !== undefined ? (resolvePackText(remote.title) || packId) : packId;
 
       const execute = async (updateProgress?: (progress: number) => void): Promise<InstallPackResult> => {
+        if (options.resolveGrant === undefined) {
+          throw new Error(
+            `Pack "${packId}" requires Hypit sign-in to download protected content (run \`hypit auth login\`).`,
+          );
+        }
+
         let activeLoaded = remoteLoaded;
-        let activeRemote: RemotePackIndexEntry = remote;
+        let activeRemote = remote;
         const attempt = { conflictUsed: false, cdnResignUsed: false };
 
-        const assertInstallable = (entry: RemotePackIndexEntry | undefined): RemotePackIndexEntry => {
-          if (entry === undefined) {
-            throw new PackInstallStatusError(
-              "content_not_found",
-              `Pack "${packId}" is no longer available in the catalog.`,
-              404,
-            );
-          }
-          if (entry.minEngineVersion !== undefined && !isEngineVersionSatisfied(options.engineVersion, entry.minEngineVersion)) {
+        const assertEngineCompatible = (entry: RemotePackIndexEntry | undefined): void => {
+          if (entry?.minEngineVersion !== undefined && !isEngineVersionSatisfied(options.engineVersion, entry.minEngineVersion)) {
             throw new Error(
-              `Pack "${packId}@${entry.version}" requires Hypit >= ${entry.minEngineVersion}`
+              `Pack "${packId}" requires Hypit >= ${entry.minEngineVersion}`
               + (options.engineVersion === undefined ? "." : ` (current: ${options.engineVersion}).`),
             );
           }
-          return entry;
         };
 
         const authorizeProtected = async (): Promise<PackGrantedObject> => {
-          if (options.resolveGrant === undefined) {
-            throw new Error(
-              `Pack "${packId}" requires Hypit sign-in to download protected content (run \`hypit auth login\`).`,
-            );
-          }
           for (;;) {
-            const currentRemote = assertInstallable(activeRemote);
-            const currentRevision = activeLoaded.revision;
+            assertEngineCompatible(activeRemote);
+            const currentRevision = activeRemote !== undefined ? activeLoaded.revision : undefined;
             try {
-              const granted = await options.resolveGrant.resolvePack({
+              const granted = await options.resolveGrant!.resolvePack({
                 packId,
                 ...(currentRevision === undefined ? {} : { revision: currentRevision }),
                 ...(installOptions.claimCode === undefined ? {} : { claimCode: installOptions.claimCode }),
@@ -716,9 +628,9 @@ export function openNodeApplicationPacks(
               if (currentRevision !== undefined && granted.revision !== undefined && granted.revision !== currentRevision) {
                 throw new Error(`Pack "${packId}" authorization revision did not match current catalog revision.`);
               }
-              if (currentRemote.bytes !== undefined && granted.bytes !== currentRemote.bytes) {
+              if (activeRemote?.bytes !== undefined && granted.bytes !== activeRemote.bytes) {
                 throw new Error(
-                  `Pack "${packId}" authorization size (${granted.bytes}) did not match catalog size (${currentRemote.bytes}).`,
+                  `Pack "${packId}" authorization size (${granted.bytes}) did not match catalog size (${activeRemote.bytes}).`,
                 );
               }
               if (granted.expiresAt !== undefined) {
@@ -730,7 +642,7 @@ export function openNodeApplicationPacks(
               return granted;
             } catch (error) {
               if (!isRevisionMismatchError(error)) throw error;
-              if (attempt.conflictUsed) {
+              if (attempt.conflictUsed || currentRevision === undefined) {
                 throw new PackInstallStatusError(
                   "content_revision_mismatch",
                   "Pack catalog is syncing. Please try again later.",
@@ -762,33 +674,19 @@ export function openNodeApplicationPacks(
 
         let archiveBytes: Buffer;
         for (;;) {
-          let downloadUrl: string;
-          let expectedSha256: string | undefined;
-          let expectedBytes: number | undefined = activeRemote.bytes;
-
-          const directUrl = activeRemote.archiveUrl;
-          const needsGrant = directUrl === undefined || isProtectedCdnUrl(directUrl);
-          if (needsGrant) {
-            const granted = await authorizeProtected();
-            downloadUrl = granted.url;
-            expectedSha256 = granted.sha256;
-            expectedBytes = granted.bytes;
-          } else {
-            downloadUrl = directUrl;
-          }
-
+          const granted = await authorizeProtected();
           try {
             archiveBytes = await downloadArchiveBytesWithProgress({
-              url: downloadUrl,
-              protectedDownload: needsGrant,
-              ...(expectedBytes === undefined ? {} : { expectedBytes }),
-              ...(expectedSha256 === undefined ? {} : { expectedSha256 }),
+              url: granted.url,
+              protectedDownload: true,
+              expectedBytes: granted.bytes,
+              expectedSha256: granted.sha256,
               signal,
               onProgress: fraction => updateProgress?.(fraction * 0.9),
             });
             break;
           } catch (error) {
-            if (needsGrant && error instanceof PackDownloadHttpError && error.status === 403) {
+            if (error instanceof PackDownloadHttpError && error.status === 403) {
               if (!attempt.cdnResignUsed) {
                 attempt.cdnResignUsed = true;
                 updateProgress?.(0);
@@ -821,17 +719,19 @@ export function openNodeApplicationPacks(
           if (parsedManifest.id !== packId) {
             throw new Error(`Downloaded Pack archive declares id "${parsedManifest.id}", expected "${packId}".`);
           }
+          if (parsedManifest.minEngineVersion !== undefined
+            && !isEngineVersionSatisfied(options.engineVersion, parsedManifest.minEngineVersion)) {
+            throw new Error(
+              `Pack "${packId}" requires Hypit >= ${parsedManifest.minEngineVersion}`
+              + (options.engineVersion === undefined ? "." : ` (current: ${options.engineVersion}).`),
+            );
+          }
           signal.throwIfAborted();
 
           updateProgress?.(0.98);
-          const prevInfo = await lstat(targetDir).catch(() => undefined);
-          const hadPrevious = prevInfo !== undefined;
+          const hadPrevious = existsSync(targetDir);
           if (hadPrevious) {
-            if (prevInfo.isSymbolicLink()) {
-              await unlink(targetDir);
-            } else {
-              await rename(targetDir, backupDir);
-            }
+            await rename(targetDir, backupDir);
           }
           try {
             await rename(stageDir, targetDir);
@@ -844,15 +744,16 @@ export function openNodeApplicationPacks(
           if (existsSync(backupDir)) {
             await rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
           }
+          const indexed = await readLocalPackDirectory(targetDir, packId);
+          if (indexed !== undefined) {
+            cache.set(packId, indexed);
+          }
           updateProgress?.(1);
-          startWatcher();
           emit({ packId });
           return {
             packId,
-            version: parsedManifest.version,
             directory: realpathSync(targetDir),
             downloaded: true,
-            updated: existingLocal !== undefined,
             bytes: archiveBytes.byteLength,
           };
         } catch (error) {
@@ -883,91 +784,58 @@ export function openNodeApplicationPacks(
   }
 
   async function remove(packId: string): Promise<RemovePackResult> {
-    assertPackId(packId, "Pack id");
-    await ensureSeeded();
+    assertRemotePackId(packId, "Pack id");
+    const cache = await ensureReady();
     const targetDir = join(packsDir, packId);
-    const info = await lstat(targetDir).catch(() => undefined);
-    if (info === undefined) {
-      return { packId, removed: false, unlinked: false };
-    }
-    if (info.isSymbolicLink()) {
-      await unlink(targetDir);
-      emit({ packId });
-      return { packId, removed: true, unlinked: true };
+    const hadEntry = cache.delete(packId);
+    const existedOnDisk = existsSync(targetDir);
+    if (!hadEntry && !existedOnDisk) {
+      return { packId, removed: false };
     }
     await rm(targetDir, { recursive: true, force: true });
     emit({ packId });
-    return { packId, removed: true, unlinked: false };
-  }
-
-  async function link(sourceDir: string): Promise<LinkPackResult> {
-    await ensureSeeded();
-    const absSource = realpathSync(resolve(sourceDir));
-    const manifestPath = join(absSource, "pack.json");
-    if (!existsSync(manifestPath)) {
-      throw new Error(`Directory "${absSource}" does not contain a pack.json manifest.`);
-    }
-    const manifest = parsePackManifest(JSON.parse(await readFile(manifestPath, "utf8")));
-    await mkdir(packsDir, { recursive: true });
-    const linkPath = join(packsDir, manifest.id);
-    const existing = await lstat(linkPath).catch(() => undefined);
-    if (existing !== undefined) {
-      if (existing.isSymbolicLink()) {
-        await unlink(linkPath);
-      } else {
-        throw new Error(
-          `Pack "${manifest.id}" is already installed at ${linkPath}. Remove it first with \`hypit pack remove ${manifest.id}\` before linking.`,
-        );
-      }
-    }
-    await symlink(absSource, linkPath, "junction");
-    startWatcher();
-    emit({ packId: manifest.id });
-    return {
-      packId: manifest.id,
-      version: manifest.version,
-      directory: linkPath,
-      target: absSource,
-    };
-  }
-
-  async function unlinkPack(packId: string): Promise<RemovePackResult> {
-    assertPackId(packId, "Pack id");
-    await ensureSeeded();
-    const targetDir = join(packsDir, packId);
-    const info = await lstat(targetDir).catch(() => undefined);
-    if (info === undefined) {
-      return { packId, removed: false, unlinked: false };
-    }
-    if (!info.isSymbolicLink()) {
-      throw new Error(`Pack "${packId}" is not a linked Pack; use \`hypit pack remove ${packId}\` to uninstall it.`);
-    }
-    await unlink(targetDir);
-    emit({ packId });
-    return { packId, removed: true, unlinked: true };
+    return { packId, removed: true };
   }
 
   async function adopt(input: AdoptPackItemsInput): Promise<AdoptPackItemsResult> {
-    await ensureSeeded();
+    const cache = await ensureReady();
     if (input.items.length === 0) {
       return { components: [], assets: [] };
     }
 
-    const componentRequests: { readonly packId: string; readonly slug: string }[] = [];
-    const seenComponents = new Set<string>();
+    type ComponentAdoptPlan = {
+      readonly packId: string;
+      readonly slug: string;
+      readonly offerings: Set<string>;
+      readonly adoptAllOfferings: boolean;
+    };
+    const componentByKey = new Map<string, ComponentAdoptPlan>();
+    const componentRequests: ComponentAdoptPlan[] = [];
     const assetRequests: { readonly packId: string; readonly rawPath: string }[] = [];
     const seenAssets = new Set<string>();
     const neededPackIds = new Set<string>();
 
     for (const item of input.items) {
-      assertPackId(item.packId, "Pack id");
+      assertRemotePackId(item.packId, "Pack id");
       neededPackIds.add(item.packId);
       if (item.kind === "component") {
         assertPackComponentSlug(item.slug, "Pack component slug");
+        const offering = item.offering?.trim() || undefined;
         const key = `${item.packId}/${item.slug}`;
-        if (!seenComponents.has(key)) {
-          seenComponents.add(key);
-          componentRequests.push({ packId: item.packId, slug: item.slug });
+        const existing = componentByKey.get(key);
+        if (existing === undefined) {
+          const plan: ComponentAdoptPlan = {
+            packId: item.packId,
+            slug: item.slug,
+            offerings: new Set(offering === undefined ? [] : [offering]),
+            adoptAllOfferings: offering === undefined,
+          };
+          componentByKey.set(key, plan);
+          componentRequests.push(plan);
+        } else if (offering === undefined) {
+          (existing as { adoptAllOfferings: boolean }).adoptAllOfferings = true;
+        } else {
+          existing.offerings.add(offering);
         }
       } else {
         const rawPath = item.path.trim();
@@ -982,32 +850,45 @@ export function openNodeApplicationPacks(
       }
     }
 
-    // Pure-local precondition check: ALL referenced Packs must be installed locally.
+    // Pure-local precondition check: ALL referenced Packs must be present in the local read-only cache.
     const localPacks = new Map<string, LocalInstalledPack>();
     const missingPackIds: string[] = [];
-    await Promise.all([...neededPackIds].map(async packId => {
-      const pack = await readLocalPackDirectory(join(packsDir, packId), packId);
+    for (const packId of neededPackIds) {
+      const pack = cache.get(packId);
       if (pack === undefined) {
         missingPackIds.push(packId);
       } else {
         localPacks.set(packId, pack);
       }
-    }));
+    }
     if (missingPackIds.length > 0) {
       throw new PackNotInstalledError(missingPackIds);
     }
 
     // Pre-validate all component and explicit asset targets before mutating the project.
-    const resolvedComponents = componentRequests.map(({ packId, slug }) => {
-      const pack = localPacks.get(packId)!;
-      const entry = pack.components.find(c => c.slug === slug);
+    const resolvedComponents = componentRequests.map(req => {
+      const pack = localPacks.get(req.packId)!;
+      const entry = pack.components.find(c => c.slug === req.slug);
       if (entry === undefined) {
-        throw new Error(`Pack "${packId}" does not contain component "${slug}".`);
+        throw new PackItemMissingError({
+          packId: req.packId,
+          itemKind: "component",
+          target: req.slug,
+          message: `Local Pack "${req.packId}" does not contain component "${req.slug}". Reinstall the Pack cache if corrupted.`,
+        });
+      }
+      const sourcePath = join(pack.directory, entry.path);
+      if (!existsSync(sourcePath)) {
+        throw new PackItemMissingError({
+          packId: req.packId,
+          itemKind: "component",
+          target: req.slug,
+          message: `Local Pack "${req.packId}" component "${req.slug}" is missing on disk. Reinstall the Pack cache.`,
+        });
       }
       return {
-        packId,
-        slug,
-        sourcePath: join(pack.directory, entry.path),
+        ...req,
+        sourcePath,
         sharedDir: pack.hasSharedComponents ? join(pack.directory, "components", "_shared") : undefined,
       };
     });
@@ -1027,7 +908,12 @@ export function openNodeApplicationPacks(
       const { absPath, cleanRelPath } = resolveInsideAssetsDir(pack.directory, rawPath);
       const fileStat = await stat(absPath).catch(() => undefined);
       if (fileStat?.isFile() !== true) {
-        throw new Error(`Pack "${packId}" does not contain asset "${cleanRelPath}".`);
+        throw new PackItemMissingError({
+          packId,
+          itemKind: "asset",
+          target: cleanRelPath,
+          message: `Local Pack "${packId}" does not contain asset "${cleanRelPath}". Reinstall the Pack cache if corrupted.`,
+        });
       }
       const classified = classifyProjectAssetFile(cleanRelPath);
       if (classified === undefined) {
@@ -1040,8 +926,9 @@ export function openNodeApplicationPacks(
       }
     }
 
-    // Step 1: copy components into project with refresh deferred, then refresh environment once.
+    // Step 1: copy components into project by value (reusing existing copies), then refresh environment once.
     const adoptedComponents: AdoptedPackComponentEntry[] = [];
+    const requestedOfferingsByPkg = new Map<string, readonly string[] | undefined>();
     if (resolvedComponents.length > 0) {
       if (input.project.components === undefined) {
         throw new Error("Project Component Service is unavailable on this Host.");
@@ -1054,9 +941,12 @@ export function openNodeApplicationPacks(
           slug: item.slug,
           sourcePath: item.sourcePath,
           ...(item.sharedDir === undefined ? {} : { sharedDir: item.sharedDir }),
-          ...(input.overwrite === undefined ? {} : { overwrite: input.overwrite }),
         });
         if (!adopted.reused) anyWritten = true;
+        requestedOfferingsByPkg.set(
+          adopted.package,
+          item.adoptAllOfferings ? undefined : [...item.offerings],
+        );
         adoptedComponents.push({
           kind: "component",
           packId: item.packId,
@@ -1072,13 +962,53 @@ export function openNodeApplicationPacks(
         await input.project.components.refresh();
       }
 
-      // Step 1b: auto-adopt any `@hypit.core/*` or same-Pack symbol dependencies declared by adopted Offerings.
+      // Step 1b: inspect adopted packages (at requested Offering granularity) for same-Pack / bundled-Pack dependencies.
       const envAfterFirstRefresh = input.project.components.environment;
       const loadedAfterFirstRefresh = new Set(envAfterFirstRefresh.packages());
       const adoptedComponentKeys = new Set(adoptedComponents.map(entry => `${entry.packId}/${entry.slug}`));
-      const depComponents: { readonly packId: string; readonly slug: string }[] = [];
+      const depComponents: ExternalPackComponentReference[] = [];
+      const companionAssetsByComponent: { readonly packId: string; readonly packageName: string; readonly assets: readonly string[] }[] = [];
+
+      const collectPackageInspections = (
+        env: ProjectPackageEnvironment,
+        comp: AdoptedPackComponentEntry,
+        offerings: readonly string[] | undefined,
+      ): readonly ExternalPackComponentReference[] => {
+        const deps: ExternalPackComponentReference[] = [];
+        const assets = new Set<string>();
+        const targets = offerings === undefined ? [undefined] : offerings;
+        for (const offeringId of targets) {
+          const inspected = inspectAdoptedPackage({
+            environment: env,
+            packageName: comp.package,
+            ownerPackId: comp.packId,
+            allowedDependencyPackIds: bundledPackIds,
+            ...(offeringId === undefined ? {} : { offering: offeringId }),
+          });
+          if (offeringId !== undefined && inspected.offeringFound === false) {
+            throw new PackItemMissingError({
+              packId: comp.packId,
+              itemKind: "offering",
+              target: `${comp.package}#${offeringId}`,
+              message: `Local Pack "${comp.packId}" component "${comp.package}" does not export offering "${offeringId}".`,
+            });
+          }
+          for (const dep of inspected.dependencyComponents) deps.push(dep);
+          for (const assetRel of inspected.companionAssets) assets.add(assetRel);
+        }
+        if (assets.size > 0) {
+          companionAssetsByComponent.push({
+            packId: comp.packId,
+            packageName: comp.package,
+            assets: [...assets],
+          });
+        }
+        return deps;
+      };
+
       for (const comp of adoptedComponents) {
-        for (const dep of extractOfferingDependencyComponents(envAfterFirstRefresh, comp.package, comp.packId)) {
+        const requestedOfferings = requestedOfferingsByPkg.get(comp.package);
+        for (const dep of collectPackageInspections(envAfterFirstRefresh, comp, requestedOfferings)) {
           const depKey = `${dep.packId}/${dep.slug}`;
           const depPkgName = packComponentPackageName(dep.packId, dep.slug);
           if (adoptedComponentKeys.has(depKey) || loadedAfterFirstRefresh.has(depPkgName)) continue;
@@ -1086,11 +1016,12 @@ export function openNodeApplicationPacks(
           depComponents.push(dep);
         }
       }
+
       if (depComponents.length > 0) {
         const missingDepPacks: string[] = [];
         for (const dep of depComponents) {
           if (!localPacks.has(dep.packId)) {
-            const pack = await readLocalPackDirectory(join(packsDir, dep.packId), dep.packId);
+            const pack = cache.get(dep.packId);
             if (pack === undefined) missingDepPacks.push(dep.packId);
             else localPacks.set(dep.packId, pack);
           }
@@ -1099,11 +1030,17 @@ export function openNodeApplicationPacks(
           throw new PackNotInstalledError(missingDepPacks);
         }
         let anyDepWritten = false;
+        const newlyAdoptedDeps: AdoptedPackComponentEntry[] = [];
         for (const dep of depComponents) {
           const pack = localPacks.get(dep.packId)!;
           const entry = pack.components.find(c => c.slug === dep.slug);
           if (entry === undefined) {
-            throw new Error(`Pack "${dep.packId}" does not contain required dependency component "${dep.slug}".`);
+            throw new PackItemMissingError({
+              packId: dep.packId,
+              itemKind: "component",
+              target: dep.slug,
+              message: `Local Pack "${dep.packId}" does not contain required dependency component "${dep.slug}".`,
+            });
           }
           const adopted = await copyPackComponentIntoProject({
             projectRoot: input.project.boundary.root,
@@ -1111,36 +1048,41 @@ export function openNodeApplicationPacks(
             slug: dep.slug,
             sourcePath: join(pack.directory, entry.path),
             ...(pack.hasSharedComponents ? { sharedDir: join(pack.directory, "components", "_shared") } : {}),
-            ...(input.overwrite === undefined ? {} : { overwrite: input.overwrite }),
           });
           if (!adopted.reused) anyDepWritten = true;
-          adoptedComponents.push({
+          const depRecord: AdoptedPackComponentEntry = {
             kind: "component",
             packId: dep.packId,
             slug: dep.slug,
             package: adopted.package,
             adoptedPath: adopted.adoptedPath,
             reused: adopted.reused,
-          });
+          };
+          adoptedComponents.push(depRecord);
+          newlyAdoptedDeps.push(depRecord);
         }
         const loadedNow = new Set(input.project.components.environment.packages());
         if (anyDepWritten || depComponents.some(dep => !loadedNow.has(packComponentPackageName(dep.packId, dep.slug)))) {
           await input.project.components.refresh();
         }
+        const envAfterDepRefresh = input.project.components.environment;
+        for (const depComp of newlyAdoptedDeps) {
+          collectPackageInspections(envAfterDepRefresh, depComp, undefined);
+        }
       }
 
-      // Step 2: discover declared `defaultAsset` and Offering-level `assets` companions for every adopted component.
-      const env = input.project.components.environment;
-      for (const comp of adoptedComponents) {
-        const pack = localPacks.get(comp.packId)!;
-        for (const defaultAssetRel of extractDeclaredDefaultAssets(env, comp.package)) {
+      // Step 2: resolve companion assets collected from adopted components / Offerings.
+      for (const group of companionAssetsByComponent) {
+        const pack = localPacks.get(group.packId);
+        if (pack === undefined) continue;
+        for (const defaultAssetRel of group.assets) {
           let resolved: { readonly absPath: string; readonly cleanRelPath: string };
           try {
             resolved = resolveInsideAssetsDir(pack.directory, defaultAssetRel);
           } catch {
             continue;
           }
-          const key = `${comp.packId}/${resolved.cleanRelPath}`;
+          const key = `${group.packId}/${resolved.cleanRelPath}`;
           if (plannedAssetKeys.has(key)) continue;
           const fileStat = await stat(resolved.absPath).catch(() => undefined);
           if (fileStat?.isFile() !== true) continue;
@@ -1148,17 +1090,17 @@ export function openNodeApplicationPacks(
           if (classified === undefined) continue;
           plannedAssetKeys.add(key);
           assetPlan.push({
-            packId: comp.packId,
+            packId: group.packId,
             cleanRelPath: resolved.cleanRelPath,
             absPath: resolved.absPath,
             mediaType: classified.mediaType,
-            companionOf: comp.package,
+            companionOf: group.packageName,
           });
         }
       }
     }
 
-    // Step 3: copy explicit + companion assets via neutral `assets.adoptFile`, then refresh once.
+    // Step 3: copy explicit + companion assets by value via neutral `assets.adoptFile`, then refresh once.
     const adoptedAssets: AdoptedPackAssetEntry[] = [];
     if (assetPlan.length > 0) {
       if (typeof input.project.assets.adoptFile !== "function") {
@@ -1168,9 +1110,8 @@ export function openNodeApplicationPacks(
       for (const item of assetPlan) {
         const adopted = await input.project.assets.adoptFile({
           sourcePath: item.absPath,
-          targetPath: `assets/packs/${item.packId}/${item.cleanRelPath}`,
+          targetPath: packAssetAdoptedPath(item.packId, item.cleanRelPath),
           mediaType: item.mediaType,
-          ...(input.overwrite === undefined ? {} : { overwrite: input.overwrite }),
           refresh: false,
         });
         if (!adopted.reused) anyAssetWritten = true;
@@ -1196,10 +1137,10 @@ export function openNodeApplicationPacks(
   }
 
   async function newProjectFromPack(input: NewProjectFromPackInput): Promise<NewProjectFromPackResult> {
-    assertPackId(input.packId, "Pack id");
-    await ensureSeeded();
+    assertRemotePackId(input.packId, "Pack id");
+    const cache = await ensureReady();
 
-    const pack = await readLocalPackDirectory(join(packsDir, input.packId), input.packId);
+    const pack = cache.get(input.packId);
     if (pack === undefined) {
       throw new PackNotInstalledError([input.packId]);
     }
@@ -1217,53 +1158,56 @@ export function openNodeApplicationPacks(
     const srcCanvas = join(pack.directory, projectCanvasFile);
     const canvasText = existsSync(srcCanvas) ? await readFile(srcCanvas, "utf8") : undefined;
 
-    // Collect & pre-validate all external Pack component dependencies BEFORE touching destination.
+    // Self-containment rule: only own components and pre-installed bundled Packs may be referenced.
     const ownSlugs = new Set(pack.components.map(c => c.slug));
     const rawExternalRefs = options.collectExternalPackComponents?.({
       ...(svmlText === undefined ? {} : { svmlText }),
       ...(canvasText === undefined ? {} : { canvasText }),
     }) ?? [];
-    const externalRefs: ExternalPackComponentReference[] = [];
-    const seenExternal = new Set<string>();
+    const bundledRefs: ExternalPackComponentReference[] = [];
+    const seenBundled = new Set<string>();
     for (const ref of rawExternalRefs) {
-      assertPackId(ref.packId, "Pack id");
+      assertRemotePackId(ref.packId, "Pack id");
       assertPackComponentSlug(ref.slug, "Pack component slug");
       if (ref.packId === pack.id && ownSlugs.has(ref.slug)) continue;
-      const key = `${ref.packId}/${ref.slug}`;
-      if (!seenExternal.has(key)) {
-        seenExternal.add(key);
-        externalRefs.push(ref);
-      }
-    }
-
-    const externalPacks = new Map<string, LocalInstalledPack>();
-    const missingExternalPacks: string[] = [];
-    const externalPackIds = [...new Set(externalRefs.map(ref => ref.packId))];
-    await Promise.all(externalPackIds.map(async refPackId => {
-      const loaded = refPackId === pack.id
-        ? pack
-        : await readLocalPackDirectory(join(packsDir, refPackId), refPackId);
-      if (loaded === undefined) {
-        missingExternalPacks.push(refPackId);
-      } else {
-        externalPacks.set(refPackId, loaded);
-      }
-    }));
-    if (missingExternalPacks.length > 0) {
-      throw new PackNotInstalledError(missingExternalPacks);
-    }
-
-    const resolvedExternalComponents = externalRefs.map(ref => {
-      const refPack = externalPacks.get(ref.packId)!;
-      const refComp = refPack.components.find(c => c.slug === ref.slug);
-      if (refComp === undefined) {
+      if (!bundledPackIds.has(ref.packId)) {
         throw new Error(
-          `Pack "${pack.id}" references component "@${ref.packId}/${ref.slug}", which is not present in Pack "${ref.packId}".`,
+          `Pack "${pack.id}" violates self-containment: references external Pack component "@${ref.packId}/${ref.slug}".`,
         );
       }
-      return { refPack, refComp };
-    });
+      const key = `${ref.packId}/${ref.slug}`;
+      if (!seenBundled.has(key)) {
+        seenBundled.add(key);
+        bundledRefs.push(ref);
+      }
+    }
 
+    const missingBundledPacks: string[] = [];
+    const resolvedBundledComponents: { readonly refPack: LocalInstalledPack; readonly refComp: LocalInstalledPack["components"][number] }[] = [];
+    for (const ref of bundledRefs) {
+      const refPack = cache.get(ref.packId);
+      if (refPack === undefined) {
+        missingBundledPacks.push(ref.packId);
+        continue;
+      }
+      const refComp = refPack.components.find(c => c.slug === ref.slug);
+      if (refComp === undefined) {
+        throw new PackItemMissingError({
+          packId: ref.packId,
+          itemKind: "component",
+          target: ref.slug,
+          message: `Pack "${pack.id}" references component "@${ref.packId}/${ref.slug}", which is not present in bundled Pack "${ref.packId}".`,
+        });
+      }
+      resolvedBundledComponents.push({ refPack, refComp });
+    }
+    if (missingBundledPacks.length > 0) {
+      throw new PackNotInstalledError(missingBundledPacks);
+    }
+
+    if (input.overwrite === true && existsSync(destination)) {
+      await rm(join(destination, "components", "packs"), { recursive: true, force: true }).catch(() => undefined);
+    }
     await mkdir(destination, { recursive: true });
 
     const name = input.name?.trim() || resolvePackText(pack.manifest.title) || pack.id;
@@ -1295,14 +1239,13 @@ export function openNodeApplicationPacks(
         slug: comp.slug,
         sourcePath: join(pack.directory, comp.path),
         ...(sharedDir === undefined ? {} : { sharedDir }),
-        overwrite: true,
       });
       copiedComponents.push(copied.package);
       copiedSet.add(copied.package);
     }
 
-    for (const { refPack, refComp } of resolvedExternalComponents) {
-      const pkgName = `@${refPack.id}/${refComp.slug}`;
+    for (const { refPack, refComp } of resolvedBundledComponents) {
+      const pkgName = packComponentPackageName(refPack.id, refComp.slug);
       if (copiedSet.has(pkgName)) continue;
       const refShared = refPack.hasSharedComponents ? join(refPack.directory, "components", "_shared") : undefined;
       const copied = await copyPackComponentIntoProject({
@@ -1319,7 +1262,6 @@ export function openNodeApplicationPacks(
     const skillCandidate = join(pack.directory, "SKILL.md");
     return {
       packId: pack.id,
-      version: pack.manifest.version,
       projectRoot: realpathSync(destination),
       name,
       hasTimeline,
@@ -1330,9 +1272,9 @@ export function openNodeApplicationPacks(
   }
 
   async function resolveLocalAsset(packId: string, relPath: string): Promise<ResolvedPackLocalAsset | undefined> {
-    assertPackId(packId, "Pack id");
-    await ensureSeeded();
-    const local = await readLocalPackDirectory(join(packsDir, packId), packId);
+    assertRemotePackId(packId, "Pack id");
+    const cache = await ensureReady();
+    const local = cache.get(packId);
     if (local === undefined) return undefined;
     const { absPath, cleanRelPath } = resolveInsideAssetsDir(local.directory, relPath);
     const info = await stat(absPath).catch(() => undefined);
@@ -1350,12 +1292,11 @@ export function openNodeApplicationPacks(
   return {
     packsDir,
     catalogCacheDir,
+    bundledPackIds,
     observe,
     inspect,
     install,
     remove,
-    link,
-    unlink: unlinkPack,
     adopt,
     newProjectFromPack,
     resolveLocalAsset,
@@ -1365,12 +1306,6 @@ export function openNodeApplicationPacks(
     },
     close() {
       closed = true;
-      if (watchDebounce !== undefined) {
-        clearTimeout(watchDebounce);
-        watchDebounce = undefined;
-      }
-      watcher?.close();
-      watcher = undefined;
       syncer.close();
       listeners.clear();
     },

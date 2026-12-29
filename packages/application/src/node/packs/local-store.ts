@@ -1,19 +1,19 @@
 import { existsSync, realpathSync } from "node:fs";
-import { lstat, readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, extname, join, relative, sep } from "node:path";
 import { classifyProjectAssetFile } from "@hypit/media";
 import {
+  isValidPackComponentSlug,
+  isValidRemotePackId,
+  packComponentPackageName,
   projectCanvasFile,
   projectTimelineFile,
-} from "@hypit/project";
-import {
-  isValidPackComponentSlug,
-  isValidPackId,
-  packComponentPackageName,
-  type PackLocalAsset,
-  type PackLocalComponent,
   type PackManifest,
   type PackSlotsSummary,
+} from "@hypit/project";
+import type {
+  PackLocalAsset,
+  PackLocalComponent,
 } from "../../packs.js";
 import { resolvePackComponentEntry } from "./pack-component.js";
 import { parsePackManifest } from "./parse.js";
@@ -23,7 +23,6 @@ const codeExtensions = new Set([".tsx", ".ts", ".mjs", ".js"]);
 export type LocalInstalledPack = {
   readonly id: string;
   readonly directory: string;
-  readonly linked: boolean;
   readonly manifest: PackManifest;
   readonly slots: PackSlotsSummary;
   readonly components: readonly PackLocalComponent[];
@@ -122,8 +121,6 @@ export async function readLocalPackDirectory(packDir: string, expectedPackId?: s
   if (expectedPackId !== undefined && manifest.id !== expectedPackId) {
     return undefined;
   }
-  const linkInfo = await lstat(packDir).catch(() => undefined);
-  const linked = linkInfo?.isSymbolicLink() === true;
   const realDir = realpathSync(packDir);
 
   const [{ components, hasShared }, assets] = await Promise.all([
@@ -139,7 +136,6 @@ export async function readLocalPackDirectory(packDir: string, expectedPackId?: s
   return {
     id: manifest.id,
     directory: realDir,
-    linked,
     manifest,
     components,
     assets,
@@ -157,7 +153,7 @@ export async function readLocalPackDirectory(packDir: string, expectedPackId?: s
   };
 }
 
-export async function scanLocalPacksDirectory(packsDir: string): Promise<ReadonlyMap<string, LocalInstalledPack>> {
+export async function scanLocalPacksDirectory(packsDir: string): Promise<Map<string, LocalInstalledPack>> {
   const result = new Map<string, LocalInstalledPack>();
   const info = await stat(packsDir).catch(() => undefined);
   if (info?.isDirectory() !== true) return result;
@@ -165,7 +161,7 @@ export async function scanLocalPacksDirectory(packsDir: string): Promise<Readonl
     .sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of entries) {
     if (entry.name.startsWith(".") || entry.name.startsWith("_")) continue;
-    if (!isValidPackId(entry.name)) continue;
+    if (!isValidRemotePackId(entry.name)) continue;
     const candidate = join(packsDir, entry.name);
     const targetStat = await stat(candidate).catch(() => undefined);
     if (targetStat?.isDirectory() !== true) continue;

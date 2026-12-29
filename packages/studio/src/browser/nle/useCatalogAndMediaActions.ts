@@ -12,15 +12,25 @@ import type {
 } from "@hypit/nle/session/protocol";
 import { mediaFileLabel } from "@hypit/nle/session/shared";
 import type { TimelineIndex } from "@hypit/nle/timeline";
-import { parsePackPackageName } from "@hypit/application/projection";
+import { parsePackPackageName } from "@hypit/project";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { launchAccountLoginInNewTab, openExternalUrl } from "../api.js";
+import {
+  ApplicationApiError,
+  cancelApplicationJob,
+  extractPackIdFromJob,
+  fetchApplicationJobs,
+  isPackAuthError,
+  launchAccountLoginInNewTab,
+  openExternalUrl,
+  packUnlockUrl,
+  subscribeApplicationEvents,
+  type StudioPackInstallJob,
+} from "../api.js";
 import {
   adoptPackItems,
   installPack,
   packCardKey,
-  PackInstallError,
   type NleAudioMixInspectorScene,
   type NleSessionClient,
   type StudioShelfAssetCard,
@@ -133,7 +143,8 @@ export function useCatalogAndMediaActions({
 }: CatalogAndMediaActionsOptions) {
   const [shelf, setShelf] = useState<StudioShelfProjection>();
   const [ensuringKey, setEnsuringKey] = useState<string>();
-  const [installingPacks, setInstallingPacks] = useState<ReadonlySet<string>>(() => new Set());
+  const [localInstallingPacks, setLocalInstallingPacks] = useState<ReadonlySet<string>>(() => new Set());
+  const [installingPackJobs, setInstallingPackJobs] = useState<ReadonlyMap<string, StudioPackInstallJob>>(() => new Map());
   const installingPacksRef = useRef<Set<string>>(new Set());
   const [fileDragOverTimeline, setFileDragOverTimeline] = useState(false);
   const [filePlacement, setFilePlacement] = useState<MediaPlacementAt>();
@@ -147,8 +158,8 @@ export function useCatalogAndMediaActions({
   const waitingMediaDrop = useRef<{ key: string; scope: string } | undefined>(undefined);
   const readingMediaDrop = useRef(false);
 
-  const refreshShelf = useCallback(async () => {
-    const next = await client.readShelf();
+  const refreshShelf = useCallback(async (refresh = false) => {
+    const next = await client.readShelf(refresh);
     if (next !== undefined) setShelf(next);
   }, [client]);
 
@@ -161,6 +172,49 @@ export function useCatalogAndMediaActions({
       active = false;
     };
   }, [client]);
+
+  const refreshPackJobs = useCallback(async () => {
+    try {
+      const jobs = await fetchApplicationJobs();
+      const next = new Map<string, StudioPackInstallJob>();
+      for (const job of jobs) {
+        const packId = extractPackIdFromJob(job);
+        if (packId === undefined) continue;
+        next.set(packId, {
+          id: job.id,
+          packId,
+          title: job.title,
+          status: job.status,
+          ...(job.progress === undefined ? {} : { progress: job.progress }),
+          cancellable: job.cancellable,
+        });
+      }
+      setInstallingPackJobs(next);
+    } catch {
+      // Ignore transient host job lookup failures.
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshPackJobs();
+    const kinds = new Set(["jobs.changed"]);
+    return subscribeApplicationEvents(() => {
+      void refreshPackJobs();
+    }, { kinds });
+  }, [refreshPackJobs]);
+
+  const installingPacks = useMemo(() => {
+    if (installingPackJobs.size === 0) return localInstallingPacks;
+    const merged = new Set(localInstallingPacks);
+    for (const packId of installingPackJobs.keys()) merged.add(packId);
+    return merged;
+  }, [localInstallingPacks, installingPackJobs]);
+
+  const cancelPackInstall = useCallback((packId: string) => {
+    const job = installingPackJobs.get(packId);
+    if (job === undefined || !job.cancellable) return;
+    void cancelApplicationJob(job.id).catch(() => undefined);
+  }, [installingPackJobs]);
 
   const assetDrag = useAssetDrag(
     timelineIndex,
@@ -293,57 +347,47 @@ export function useCatalogAndMediaActions({
       || (allowAdjust && item.kind === "adjust"));
   };
 
-  const downloadShelfCard = (card: StudioShelfCard) => {
+  const downloadShelfCard = (card: StudioShelfCard, options?: { readonly force?: boolean }) => {
     const { packId } = card;
     if (installingPacksRef.current.has(packId)) return;
     installingPacksRef.current.add(packId);
-    setInstallingPacks(new Set(installingPacksRef.current));
+    setLocalInstallingPacks(new Set(installingPacksRef.current));
     onFailure(undefined);
     void (async () => {
       try {
-        await installPack({ packId });
+        await installPack({ packId, ...(options?.force === true ? { force: true } : {}) });
         await refreshShelf();
       } catch (error) {
-        if (error instanceof PackInstallError) {
-          if (
-            error.status === 401
-            || error.code === "auth_required"
-            || error.code === "missing_token"
-            || error.code === "invalid_token"
-          ) {
-            onFailure(nleT("bin.packError.signIn"), {
-              label: nleT("bin.packError.signInAction"),
+        if (isPackAuthError(error)) {
+          onFailure(nleT("bin.packError.signIn"), {
+            label: nleT("bin.packError.signInAction"),
+            onClick: () => {
+              onFailure(undefined);
+              void launchAccountLoginInNewTab().catch(loginError => {
+                onFailure(loginError instanceof Error ? loginError.message : String(loginError));
+              });
+            },
+          });
+          return;
+        }
+        if (error instanceof ApplicationApiError && error.code === "entitlement_required") {
+          const unlockUrl = packUnlockUrl(error);
+          onFailure(
+            unlockUrl !== undefined ? nleT("bin.packError.unlock") : error.message,
+            unlockUrl === undefined ? undefined : {
+              label: nleT("bin.packError.unlockAction"),
               onClick: () => {
                 onFailure(undefined);
-                void launchAccountLoginInNewTab().catch(loginError => {
-                  onFailure(loginError instanceof Error ? loginError.message : String(loginError));
-                });
+                openExternalUrl(unlockUrl);
               },
-            });
-            return;
-          }
-          if (error.code === "entitlement_required") {
-            const unlockUrl = error.unlockUrl !== undefined
-              && (error.unlockUrl.startsWith("https://") || error.unlockUrl.startsWith("http://"))
-              ? error.unlockUrl
-              : undefined;
-            onFailure(
-              unlockUrl !== undefined ? nleT("bin.packError.unlock") : error.message,
-              unlockUrl === undefined ? undefined : {
-                label: nleT("bin.packError.unlockAction"),
-                onClick: () => {
-                  onFailure(undefined);
-                  openExternalUrl(unlockUrl);
-                },
-              },
-            );
-            return;
-          }
+            },
+          );
+          return;
         }
         onFailure(error instanceof Error ? error.message : String(error));
       } finally {
         installingPacksRef.current.delete(packId);
-        setInstallingPacks(new Set(installingPacksRef.current));
+        setLocalInstallingPacks(new Set(installingPacksRef.current));
       }
     })();
   };
@@ -537,6 +581,21 @@ export function useCatalogAndMediaActions({
     }
   };
 
+  const handlePackAdoptMismatch = (card: StudioShelfCard, error: unknown): boolean => {
+    if (error instanceof ApplicationApiError && error.code === "pack-item-missing") {
+      void refreshShelf(true).catch(() => undefined);
+      onFailure(error.message, {
+        label: nleT("bin.packError.reinstallAction"),
+        onClick: () => {
+          onFailure(undefined);
+          downloadShelfCard(card, { force: true });
+        },
+      });
+      return true;
+    }
+    return false;
+  };
+
   const adoptShelfOffering = (card: StudioShelfOfferingCard) => {
     const parsed = parsePackPackageName(card.package);
     if (parsed === undefined) return;
@@ -546,7 +605,7 @@ export function useCatalogAndMediaActions({
       try {
         const adopted = await adoptPackItems({
           projectId: client.projectId,
-          items: [{ kind: "component", packId: parsed.packId, slug: parsed.slug }],
+          items: [{ kind: "component", packId: parsed.packId, slug: parsed.slug, offering: card.offering }],
         });
         const current = sessionRef.current;
         if (current === undefined) return;
@@ -554,6 +613,9 @@ export function useCatalogAndMediaActions({
           ? ["catalog", "media"]
           : ["catalog"];
         storeSession(await client.refreshOpen(current, { status: current.status, invalidated }));
+      } catch (error) {
+        if (handlePackAdoptMismatch(card, error)) return;
+        throw error;
       } finally {
         setEnsuringKey(prev => (prev === key ? undefined : prev));
       }
@@ -625,6 +687,9 @@ export function useCatalogAndMediaActions({
         const current = sessionRef.current;
         if (current === undefined) return;
         storeSession(await client.refreshOpen(current, { status: current.status, invalidated: ["media"] }));
+      } catch (error) {
+        if (handlePackAdoptMismatch(card, error)) return;
+        throw error;
       } finally {
         setEnsuringKey(prev => (prev === key ? undefined : prev));
       }
@@ -723,6 +788,8 @@ export function useCatalogAndMediaActions({
     refreshShelf,
     ensuringKey,
     installingPacks,
+    installingPackJobs,
+    cancelPackInstall,
     assetDrag,
     catalogDrag,
     floatingDrag,

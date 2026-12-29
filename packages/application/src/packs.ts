@@ -1,175 +1,121 @@
-import { HypitError, type ProjectHost } from "@hypit/project";
+import {
+  assertPackComponentSlug,
+  assertPackId,
+  assertRemotePackId,
+  HypitError,
+  isValidPackComponentSlug,
+  isValidPackId,
+  isValidRemotePackId,
+  maxPackIdLength,
+  maxPackWaveformSamples,
+  normalizePackAssetRelPath,
+  packAssetAdoptedPath,
+  packAssetKinds,
+  packCardAssetKinds,
+  packCardKey,
+  packComponentAdoptedPath,
+  packComponentBrowserEntryCandidates,
+  packComponentEntryCandidates,
+  packComponentPackageName,
+  packDisplayFormat,
+  packEntitlements,
+  packManifestFormat,
+  packsIndexFormat,
+  parsePackAudioPreview,
+  parsePackCard,
+  parsePackDisplay,
+  parsePackId,
+  parsePackLocalizedText,
+  parsePackPackageName,
+  parsePackVisualPreview,
+  reservedPackNamespaces,
+  resolvePackText,
+  resolvePackUrl,
+  type PackAssetCard,
+  type PackAssetKind,
+  type PackAudioAssetCard,
+  type PackAudioPreview,
+  type PackAuthor,
+  type PackCard,
+  type PackCardAssetKind,
+  type PackCardPreview,
+  type PackDisplay,
+  type PackDisplayCover,
+  type PackDisplayVideo,
+  type PackEntitlement,
+  type PackLocalizedText,
+  type PackManifest,
+  type PackOfferingCard,
+  type PackSlotsSummary,
+  type PackVisualAssetCard,
+  type PackVisualPreview,
+  type ParsePackDisplayOptions,
+  type ProjectHost,
+} from "@hypit/project";
 
-export const packManifestFormat = "hypit.pack.v1" as const;
-export const packsIndexFormat = "hypit.packs-index.v1" as const;
-
-/** Official pre-installed core Pack ID (an ordinary `hypit.<slug>` Pack seeded on startup). */
-export const corePackId = "hypit.core" as const;
-
-export const maxPackIdLength = 64 as const;
-
-/** Platform / route / local-only namespaces forbidden from remote Pack registration. */
-export const reservedPackNamespaces: ReadonlySet<string> = new Set([
-  "local",
-  "my",
-  "core",
-  "official",
-  "system",
-  "admin",
-  "api",
-  "cdn",
-  "app",
-  "studio",
-  "packs",
-  "shelf",
-  "discover",
-  "models",
-  "install",
-  "adopt",
-  "link",
-  "unlink",
-  "assets",
-  "components",
-  "public",
-  "private",
-  "protected",
-  "hypihub",
-  "hypit-ai",
-  "hypit-library",
-]);
-
-const packNamespacePattern = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])$/u;
-const packSlugPattern = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])$/u;
-const packComponentSlugPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
-
-function assertPackValid(condition: unknown, message: string): asserts condition {
-  if (!condition) throw new HypitError("invalid-request", "invalid-pack-id", message);
-}
-
-export function parsePackId(value: string): { readonly namespace: string; readonly slug: string } | undefined {
-  if (value.length === 0 || value.length > maxPackIdLength) return undefined;
-  const dot = value.indexOf(".");
-  if (dot <= 0 || dot !== value.lastIndexOf(".")) return undefined;
-  const namespace = value.slice(0, dot);
-  const slug = value.slice(dot + 1);
-  if (!packNamespacePattern.test(namespace) || !packSlugPattern.test(slug)) return undefined;
-  if (namespace.includes("--") || slug.includes("--")) return undefined;
-  return { namespace, slug };
-}
-
-export function isValidPackId(value: string): boolean {
-  return parsePackId(value) !== undefined;
-}
-
-export function isLocalOnlyPackId(value: string): boolean {
-  const parsed = parsePackId(value);
-  return parsed !== undefined && parsed.namespace === "my";
-}
-
-export function isValidRemotePackId(value: string): boolean {
-  const parsed = parsePackId(value);
-  return parsed !== undefined && !reservedPackNamespaces.has(parsed.namespace);
-}
-
-export function assertPackId(value: unknown, label = "Pack id"): asserts value is string {
-  assertPackValid(
-    typeof value === "string" && isValidPackId(value),
-    `${label} must be a valid "<namespace>.<slug>" Pack ID (max ${maxPackIdLength} chars).`,
-  );
-}
-
-export function assertRemotePackId(value: unknown, label = "Pack id"): asserts value is string {
-  assertPackId(value, label);
-  assertPackValid(
-    isValidRemotePackId(value),
-    `${label} "${value}" uses a reserved or local-only namespace.`,
-  );
-}
-
-export function isValidPackComponentSlug(value: string): boolean {
-  return packComponentSlugPattern.test(value);
-}
-
-export function assertPackComponentSlug(value: unknown, label = "Pack component slug"): asserts value is string {
-  assertPackValid(typeof value === "string" && isValidPackComponentSlug(value), `${label} is invalid.`);
-}
-
-export function packComponentPackageName(packId: string, slug: string): string {
-  assertPackId(packId, "Pack id");
-  assertPackComponentSlug(slug, "Pack component slug");
-  return `@${packId}/${slug}`;
-}
-
-export function parsePackPackageName(
-  packageName: string,
-): { readonly packId: string; readonly slug: string } | undefined {
-  if (!packageName.startsWith("@")) return undefined;
-  const slash = packageName.indexOf("/");
-  if (slash <= 1 || slash === packageName.length - 1) return undefined;
-  const packId = packageName.slice(1, slash);
-  const slug = packageName.slice(slash + 1);
-  if (!isValidPackId(packId) || !isValidPackComponentSlug(slug)) return undefined;
-  return { packId, slug };
-}
-
-export const packAssetKinds = [
-  "video",
-  "image",
-  "audio",
-  "lut",
-  "font",
-  "lottie",
-  "model-3d",
-  "data",
-] as const;
-
-export type PackAssetKind = typeof packAssetKinds[number];
-
-export const packEntitlements = ["login", "claim", "pro", "restricted"] as const;
-export type PackEntitlement = typeof packEntitlements[number];
-
-export type PackLocalizedText = string | Readonly<Record<string, string>>;
-
-export type PackAuthor = {
-  readonly name: string;
-  readonly handle?: string;
-  readonly url?: string;
-};
-
-/** Pure identity Pack manifest (`pack.json`), shared by local sources and installed Packs. */
-export type PackManifest = {
-  readonly format: typeof packManifestFormat;
-  readonly id: string;
-  readonly version: string;
-  readonly title: PackLocalizedText;
-  readonly description?: PackLocalizedText;
-  readonly author?: PackAuthor;
-  readonly minEngineVersion?: string;
-};
-
-export type PackSlotsSummary = {
-  readonly hasSkill: boolean;
-  readonly hasComponents: boolean;
-  readonly hasAssets: boolean;
-  readonly hasTimeline: boolean;
-  readonly hasCanvas: boolean;
-  readonly hasScripts: boolean;
-  readonly componentCount: number;
-  readonly assetCount: number;
+export {
+  assertPackComponentSlug,
+  assertPackId,
+  assertRemotePackId,
+  isValidPackComponentSlug,
+  isValidPackId,
+  isValidRemotePackId,
+  maxPackIdLength,
+  maxPackWaveformSamples,
+  normalizePackAssetRelPath,
+  packAssetAdoptedPath,
+  packAssetKinds,
+  packCardAssetKinds,
+  packCardKey,
+  packComponentAdoptedPath,
+  packComponentBrowserEntryCandidates,
+  packComponentEntryCandidates,
+  packComponentPackageName,
+  packDisplayFormat,
+  packEntitlements,
+  packManifestFormat,
+  packsIndexFormat,
+  parsePackAudioPreview,
+  parsePackCard,
+  parsePackDisplay,
+  parsePackId,
+  parsePackLocalizedText,
+  parsePackPackageName,
+  parsePackVisualPreview,
+  reservedPackNamespaces,
+  resolvePackText,
+  resolvePackUrl,
+  type PackAssetCard,
+  type PackAssetKind,
+  type PackAudioAssetCard,
+  type PackAudioPreview,
+  type PackAuthor,
+  type PackCard,
+  type PackCardAssetKind,
+  type PackCardPreview,
+  type PackDisplay,
+  type PackDisplayCover,
+  type PackDisplayVideo,
+  type PackEntitlement,
+  type PackLocalizedText,
+  type PackManifest,
+  type PackOfferingCard,
+  type PackSlotsSummary,
+  type PackVisualAssetCard,
+  type PackVisualPreview,
+  type ParsePackDisplayOptions,
 };
 
 export type RemotePackIndexEntry = {
   readonly id: string;
-  readonly version: string;
   readonly title: PackLocalizedText;
   readonly description?: PackLocalizedText;
   readonly author?: PackAuthor;
   readonly entitlement: PackEntitlement;
   readonly bytes: number;
   readonly minEngineVersion?: string;
+  readonly publishedAt?: string;
   readonly slots?: Partial<PackSlotsSummary>;
-  /** Optional direct `.zip` archive URL (used for local `file://` / test servers or public mirrors; protected paths go through content grant). */
-  readonly archiveUrl?: string;
 };
 
 export type PacksRemoteIndex = {
@@ -195,7 +141,6 @@ export type PackLocalAsset = {
 
 export type ProjectedPack = {
   readonly id: string;
-  readonly version: string;
   readonly title: PackLocalizedText;
   readonly description?: PackLocalizedText;
   readonly author?: PackAuthor;
@@ -203,14 +148,11 @@ export type ProjectedPack = {
   readonly incompatible?: boolean;
   readonly entitlement?: PackEntitlement;
   readonly bytes?: number;
-  readonly pinned: boolean;
-  /** Disk truth: `"ready"` when `<dataRoot>/packs/<id>/pack.json` exists, else `"available"`. */
+  readonly publishedAt?: string;
+  /** True when this Pack is pre-installed with the App release via `bundledPacks`. */
+  readonly bundled?: boolean;
+  /** Read-only local cache state: `"ready"` when materialized in `<dataRoot>/packs/<id>/`, else `"available"`. */
   readonly state: "available" | "ready";
-  /** True when mounted via symlink/junction (`hypit pack link`). */
-  readonly linked?: boolean;
-  /** True when the remote catalog publishes a newer version than the locally installed `pack.json`. */
-  readonly updateAvailable?: boolean;
-  readonly remoteVersion?: string;
   /** Absolute directory on disk when `state === "ready"`. */
   readonly directory?: string;
   readonly slots: PackSlotsSummary;
@@ -233,7 +175,7 @@ export type ApplicationPacksChangeEvent = {
 export type ApplicationPacksChangeListener = (event: ApplicationPacksChangeEvent) => void;
 
 export type InstallPackOptions = {
-  readonly update?: boolean;
+  /** Re-download and atomically replace an existing local cache directory. */
   readonly force?: boolean;
   readonly claimCode?: string;
   readonly signal?: AbortSignal;
@@ -241,27 +183,17 @@ export type InstallPackOptions = {
 
 export type InstallPackResult = {
   readonly packId: string;
-  readonly version: string;
   readonly directory: string;
   readonly downloaded: boolean;
-  readonly updated: boolean;
   readonly bytes?: number;
 };
 
 export type RemovePackResult = {
   readonly packId: string;
   readonly removed: boolean;
-  readonly unlinked: boolean;
 };
 
-export type LinkPackResult = {
-  readonly packId: string;
-  readonly version: string;
-  readonly directory: string;
-  readonly target: string;
-};
-
-/** Precondition error raised by pure-local adoption or project creation when required Pack(s) are not installed. */
+/** Precondition error raised by pure-local adoption or project creation when required Pack(s) are not cached locally. */
 export class PackNotInstalledError extends HypitError {
   readonly missingPackIds: readonly string[];
 
@@ -277,14 +209,43 @@ export class PackNotInstalledError extends HypitError {
   }
 }
 
+/** Raised when a locally materialized Pack cache does not contain a requested component, offering, or asset. */
+export class PackItemMissingError extends HypitError {
+  readonly packId: string;
+  readonly itemKind: "component" | "offering" | "asset";
+  readonly target: string;
+
+  constructor(input: {
+    readonly packId: string;
+    readonly itemKind: "component" | "offering" | "asset";
+    readonly target: string;
+    readonly message: string;
+  }) {
+    super(
+      "conflict",
+      "pack-item-missing",
+      input.message,
+      {
+        subject: {
+          packId: input.packId,
+          itemKind: input.itemKind,
+          target: input.target,
+        },
+      },
+    );
+    this.packId = input.packId;
+    this.itemKind = input.itemKind;
+    this.target = input.target;
+  }
+}
+
 export type PackAdoptItem =
-  | { readonly kind: "component"; readonly packId: string; readonly slug: string }
+  | { readonly kind: "component"; readonly packId: string; readonly slug: string; readonly offering?: string }
   | { readonly kind: "asset"; readonly packId: string; readonly path: string };
 
 export type AdoptPackItemsInput = {
   readonly project: ProjectHost;
   readonly items: readonly PackAdoptItem[];
-  readonly overwrite?: boolean;
 };
 
 export type AdoptedPackComponentEntry = {
@@ -303,7 +264,7 @@ export type AdoptedPackAssetEntry = {
   readonly adoptedPath: string;
   readonly mediaType: string;
   readonly reused: boolean;
-  /** Package name that declared this asset as a `defaultAsset` companion when auto-adopted. */
+  /** Package name that declared this asset as a companion when auto-adopted. */
   readonly companionOf?: string;
 };
 
@@ -321,7 +282,6 @@ export type NewProjectFromPackInput = {
 
 export type NewProjectFromPackResult = {
   readonly packId: string;
-  readonly version: string;
   readonly projectRoot: string;
   readonly name: string;
   readonly hasTimeline: boolean;
@@ -339,45 +299,20 @@ export type ResolvedPackLocalAsset = {
 };
 
 /**
- * Unified local Pack store + remote `packs/v1` catalog syncer + pure-local idempotent batch project adopter.
- * `<HYPIT_DATA_ROOT>/packs/<packId>/` is the sole local truth (including the pre-seeded `hypit.core` Pack).
+ * Read-only local Pack projection cache + remote `packs/v1` catalog syncer + pure-local idempotent batch project adopter.
+ * `<HYPIT_DATA_ROOT>/packs/<packId>/` is a disposable read-only cache; `Project Boundary` is the sole writable space.
  */
 export interface ApplicationPacksService {
+  readonly bundledPackIds?: ReadonlySet<string>;
   observe(options?: { readonly refresh?: boolean }): Promise<PacksProjection>;
   inspect(packId: string, options?: { readonly refresh?: boolean }): Promise<ProjectedPack>;
   install(packId: string, options?: InstallPackOptions): Promise<InstallPackResult>;
   remove(packId: string): Promise<RemovePackResult>;
-  link(sourceDir: string): Promise<LinkPackResult>;
-  unlink(packId: string): Promise<RemovePackResult>;
-  /** Pure-local idempotent batch adoption into a project; throws `PackNotInstalledError` if any Pack is missing. */
+  /** Pure-local idempotent batch adoption into a project; never overwrites existing project files. */
   adopt(input: AdoptPackItemsInput): Promise<AdoptPackItemsResult>;
-  /** Pure-local project creation from an installed Pack; throws `PackNotInstalledError` if target or external Packs are missing. */
+  /** Pure-local project creation from a cached Pack (self + configured bundled Packs only). */
   newProjectFromPack(input: NewProjectFromPackInput): Promise<NewProjectFromPackResult>;
   resolveLocalAsset(packId: string, relPath: string): Promise<ResolvedPackLocalAsset | undefined>;
   subscribe(listener: ApplicationPacksChangeListener): () => void;
   close?(): void | Promise<void>;
-}
-
-export function resolvePackText(
-  value: PackLocalizedText | undefined,
-  locale?: string,
-): string {
-  if (value === undefined) return "";
-  if (typeof value === "string") return value;
-  const requested = locale?.trim();
-  if (requested) {
-    const exact = value[requested];
-    if (typeof exact === "string" && exact.length > 0) return exact;
-    const base = requested.split(/[-_]/u)[0]?.toLowerCase();
-    if (base) {
-      for (const [key, text] of Object.entries(value)) {
-        if (key.toLowerCase() === base || key.toLowerCase().startsWith(`${base}-`)) {
-          if (typeof text === "string" && text.length > 0) return text;
-        }
-      }
-    }
-  }
-  if (typeof value.en === "string" && value.en.length > 0) return value.en;
-  const first = Object.values(value).find(entry => typeof entry === "string" && entry.length > 0);
-  return first ?? "";
 }

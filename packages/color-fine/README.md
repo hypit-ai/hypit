@@ -5,7 +5,7 @@ Bundled official baseline color-grading filter package running on `@hypit/pictur
 - **Offerings (`./hypit`)**: `grade` (`adjust` + `process`, 8 collapsible grading sections: light including linear-light piecewise C¹ soft-shoulder highlight `rolloff`, color, detail, `.cube` LUT via `p.asset`, HSL, curves, selective curves, color wheels).
 - **Exports**: `./hypit`.
 
-Use `hypit component inspect '@hypit.core/color-fine#grade' --compact --json` to see both adjustment-layer
+Use `hypit component inspect '@hypit.color/color-fine#grade' --compact --json` to see both adjustment-layer
 and picture-item placement options. Omit `--compact` for `offering.parameterSchema`. It describes
 the grade group, number bounds, wheel channels, HSL rows, curve point limits and the LUT slot.
 Binding a grade record supplies the entire group, even if the record stores only exposure.

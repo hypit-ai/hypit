@@ -12,7 +12,7 @@ import {
   type ApplicationProductSession,
   type ApplicationProductSessionHandle,
 } from "../../index.js";
-import type { OfferingDetails } from "../project-inspect.js";
+import type { ProjectComponentInspector } from "../project-inspect.js";
 import { upgradeApplicationWebSocket, upgradeJsonWebSocket, type JsonWebSocketConnection } from "../ws.js";
 import { handleControlRoutes, handleDeepLinkOpen, type ControlRouteContext } from "./control.js";
 import { handlePacksRoutes } from "./packs.js";
@@ -112,8 +112,9 @@ export type OpenNodeApplicationServerOptions = {
   readonly release: string;
   /** Optional idle grace timeout in milliseconds before triggering graceful shutdown. */
   readonly idleTimeoutMs?: number;
+  /** Product-supplied component/offering inspector for `GET /api/projects/:id/components`. */
+  readonly componentInspector?: ProjectComponentInspector;
   /** Cross-document media reference check invoked before removing assets or folders. */
-  readonly offeringDetails?: OfferingDetails;
   readonly assertMediaUnused?: (project: ProjectHost, assets: readonly { readonly path: string }[]) => Promise<void>;
   /** Cross-document path synchronization invoked when moving or renaming assets or folders. */
   readonly rewriteAssetPaths?: (project: ProjectHost, rewrites: ReadonlyMap<string, string>) => Promise<void>;
@@ -159,7 +160,7 @@ export class NodeApplicationServer {
   readonly #executionAdapter: NodeApplicationExecutionAdapter | undefined;
   readonly #renderStageAdapter: NodeApplicationRenderStageAdapter | undefined;
   readonly #renderWorkerAdapter: NodeApplicationRenderWorkerAdapter | undefined;
-  readonly #offeringDetails: OfferingDetails | undefined;
+  readonly #componentInspector: ProjectComponentInspector | undefined;
   readonly #assertMediaUnused: ((project: ProjectHost, assets: readonly { readonly path: string }[]) => Promise<void>) | undefined;
   readonly #rewriteAssetPaths: ((project: ProjectHost, rewrites: ReadonlyMap<string, string>) => Promise<void>) | undefined;
   readonly #server: Server;
@@ -201,7 +202,7 @@ export class NodeApplicationServer {
     this.#executionAdapter = options.executionAdapter;
     this.#renderStageAdapter = options.renderStageAdapter;
     this.#renderWorkerAdapter = options.renderWorkerAdapter;
-    this.#offeringDetails = options.offeringDetails;
+    this.#componentInspector = options.componentInspector;
     this.#assertMediaUnused = options.assertMediaUnused;
     this.#rewriteAssetPaths = options.rewriteAssetPaths;
     if (this.token.length < 32) throw new Error("Application server token is too short.");
@@ -559,7 +560,7 @@ export class NodeApplicationServer {
       security: this.#security,
       shutdownSignal: this.#shutdown.signal,
       products: this.#products,
-      ...(this.#offeringDetails === undefined ? {} : { offeringDetails: this.#offeringDetails }),
+      ...(this.#componentInspector === undefined ? {} : { componentInspector: this.#componentInspector }),
       ...(this.#assertMediaUnused === undefined ? {} : { assertMediaUnused: this.#assertMediaUnused }),
       ...(this.#rewriteAssetPaths === undefined ? {} : { rewriteAssetPaths: this.#rewriteAssetPaths }),
     }, request, response, url, trustedSocket)) return;

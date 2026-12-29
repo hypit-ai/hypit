@@ -1,10 +1,15 @@
 import type {
+  AdoptPackItemsResult,
   AgentModelOption,
   ApplicationExecutionDefaults,
+  ApplicationJobEntry,
   ApplicationPreviewQuality,
   ApplicationPreviewTransport,
   ApplicationSettings,
   ApplicationSettingsPatch,
+  InstallPackResult,
+  NewProjectFromPackResult,
+  PackAdoptItem,
   SurfaceFocusTarget,
 } from "@hypit/application";
 import type { MediaAssetReference } from "@hypit/media/asset";
@@ -86,10 +91,43 @@ export class ApplicationApiError extends Error {
     readonly status: number,
     readonly code?: string,
     readonly category?: string,
+    readonly unlockUrl?: string,
   ) {
     super(message);
     this.name = "ApplicationApiError";
   }
+}
+
+export class PackInstallError extends ApplicationApiError {
+  constructor(
+    message: string,
+    options: {
+      readonly status: number;
+      readonly code?: string | undefined;
+      readonly category?: string | undefined;
+      readonly unlockUrl?: string | undefined;
+    },
+  ) {
+    super(message, options.status, options.code, options.category, options.unlockUrl);
+    this.name = "PackInstallError";
+  }
+}
+
+export function isPackAuthError(error: unknown): boolean {
+  if (!(error instanceof ApplicationApiError)) return false;
+  return error.status === 401
+    || error.code === "auth_required"
+    || error.code === "missing_token"
+    || error.code === "invalid_token";
+}
+
+export function packUnlockUrl(error: unknown): string | undefined {
+  if (!(error instanceof ApplicationApiError)) return undefined;
+  if (error.code !== "entitlement_required") return undefined;
+  if (typeof error.unlockUrl !== "string") return undefined;
+  return error.unlockUrl.startsWith("https://") || error.unlockUrl.startsWith("http://")
+    ? error.unlockUrl
+    : undefined;
 }
 
 export function shouldInterceptLinkClick(event: {
@@ -138,13 +176,16 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (response.status === 204) return undefined as T;
   const text = await response.text();
-  const data = text.length > 0 ? JSON.parse(text) as T & { error?: string; message?: string; code?: string; category?: string } : undefined;
+  const data = text.length > 0
+    ? JSON.parse(text) as T & { error?: string; message?: string; code?: string; category?: string; unlockUrl?: string }
+    : undefined;
   if (!response.ok) {
     throw new ApplicationApiError(
       data?.error ?? data?.message ?? `Request failed (${response.status})`,
       response.status,
       typeof data?.code === "string" ? data.code : undefined,
       typeof data?.category === "string" ? data.category : undefined,
+      typeof data?.unlockUrl === "string" ? data.unlockUrl : undefined,
     );
   }
   return data as T;
@@ -218,27 +259,88 @@ export function createProject(input: { readonly name: string; readonly parentDir
 
 export type StudioPackStateEntry = {
   readonly id: string;
-  readonly version: string;
   readonly state: "available" | "ready";
-  readonly updateAvailable?: boolean;
+  readonly bundled?: boolean;
+  readonly incompatible?: boolean;
 };
+
+export type StudioPackInstallJob = {
+  readonly id: string;
+  readonly packId: string;
+  readonly title: string;
+  readonly status: "running" | "cancelling";
+  readonly progress?: number;
+  readonly cancellable: boolean;
+};
+
+const PACK_INSTALL_JOB_PREFIX = "pack.install:";
+
+export function extractPackIdFromJob(job: ApplicationJobEntry): string | undefined {
+  if (job.kind !== "pack" || !job.id.startsWith(PACK_INSTALL_JOB_PREFIX)) return undefined;
+  const packId = job.id.slice(PACK_INSTALL_JOB_PREFIX.length).trim();
+  return packId.length > 0 ? packId : undefined;
+}
+
+export async function fetchApplicationJobs(): Promise<readonly ApplicationJobEntry[]> {
+  const data = await fetchJson<{ readonly jobs?: readonly ApplicationJobEntry[] }>("/api/application/jobs");
+  return Array.isArray(data.jobs) ? data.jobs : [];
+}
+
+export async function cancelApplicationJob(jobId: string): Promise<boolean> {
+  try {
+    const data = await fetchJson<{ readonly cancelled?: boolean }>(
+      `/api/application/jobs/${encodeURIComponent(jobId)}/cancel`,
+      { method: "POST", body: JSON.stringify({}) },
+    );
+    return data.cancelled === true;
+  } catch (error) {
+    if (error instanceof ApplicationApiError && error.status === 404) return false;
+    throw error;
+  }
+}
+
+export function packAssetMediaUrl(packId: string, relPath: string): string {
+  const encodedRel = relPath
+    .replace(/^\/+/u, "")
+    .split("/")
+    .map(segment => encodeURIComponent(segment))
+    .join("/");
+  return `/api/packs/${encodeURIComponent(packId)}/assets/${encodedRel}`;
+}
 
 export async function fetchPacks(): Promise<readonly StudioPackStateEntry[]> {
   const data = await fetchJson<{ readonly packs?: readonly StudioPackStateEntry[] }>("/api/packs");
   return Array.isArray(data.packs) ? data.packs : [];
 }
 
-export function installHostPack(input: {
+export async function installHostPack(input: {
   readonly packId: string;
-  readonly update?: boolean;
+  readonly force?: boolean;
   readonly claimCode?: string;
-}): Promise<{
-  readonly packId: string;
-  readonly version: string;
-  readonly downloaded: boolean;
-  readonly updated: boolean;
-}> {
-  return fetchJson("/api/packs/install", {
+}): Promise<InstallPackResult> {
+  try {
+    return await fetchJson<InstallPackResult>("/api/packs/install", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  } catch (error) {
+    if (error instanceof ApplicationApiError) {
+      throw new PackInstallError(error.message, {
+        status: error.status,
+        code: error.code,
+        category: error.category,
+        unlockUrl: error.unlockUrl,
+      });
+    }
+    throw error;
+  }
+}
+
+export function adoptPackItems(input: {
+  readonly projectId: string;
+  readonly items: readonly PackAdoptItem[];
+}): Promise<AdoptPackItemsResult> {
+  return fetchJson<AdoptPackItemsResult>("/api/packs/adopt", {
     method: "POST",
     body: JSON.stringify(input),
   });
@@ -247,12 +349,7 @@ export function installHostPack(input: {
 export function createProjectFromPack(
   packId: string,
   input: { readonly name?: string } = {},
-): Promise<{
-  readonly packId: string;
-  readonly project: RegisteredProject;
-  readonly hasTimeline: boolean;
-  readonly hasCanvas: boolean;
-}> {
+): Promise<NewProjectFromPackResult & { readonly project: RegisteredProject }> {
   return fetchJson(`/api/packs/${encodeURIComponent(packId)}/new-project`, {
     method: "POST",
     body: JSON.stringify(input),

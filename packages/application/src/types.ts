@@ -18,16 +18,18 @@ export {
   assertPackComponentSlug,
   assertPackId,
   assertRemotePackId,
-  corePackId,
-  isLocalOnlyPackId,
   isValidPackComponentSlug,
   isValidPackId,
   isValidRemotePackId,
   maxPackIdLength,
+  packAssetAdoptedPath,
+  packCardKey,
+  packComponentAdoptedPath,
   packComponentPackageName,
   parsePackId,
   parsePackPackageName,
   reservedPackNamespaces,
+  resolvePackText,
 } from "./packs.js";
 
 export type ApplicationProjectId = string;
@@ -129,8 +131,6 @@ export type ApplicationSettings = {
   readonly previewTransport: ApplicationPreviewTransport;
   /** Maximum concurrent in-flight AIGC generations on the embedded Hypit Execution runtime. */
   readonly executionConcurrency: number;
-  /** Pinned Pack IDs shown at the top of the local Pack shelf. */
-  readonly pinnedPacks?: readonly string[];
   /** Explicit choices for Agent requests. An absent key means no saved preference. */
   readonly defaultModels?: AgentModelPreferences;
 };

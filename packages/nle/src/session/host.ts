@@ -8,7 +8,7 @@ import { inputField, NleOperationError } from "./input-error.js";
 import type { DefinedKind, DefinedOperation, DefinedResult } from "./operations.js";
 import { createHash, randomUUID } from "node:crypto";
 import { posix, relative, sep } from "node:path";
-import { parsePackPackageName, type ApplicationProductProvider } from "@hypit/application";
+import type { ApplicationProductProvider } from "@hypit/application";
 import { DEFAULT_PICTURE_OUTPUT_BACKGROUND, type CompositorBackendPreference } from "@hypit/picture-program";
 import type {
   PictureClientDownloadPlan,
@@ -135,6 +135,7 @@ import {
 } from "../surface/index.js";
 import {
   HypitError,
+  parsePackPackageName,
   type ProjectHost,
   type ProjectHostContext,
   type ProjectHostResource,
@@ -257,6 +258,7 @@ export type OpenNleStudioProductSessionOptions = {
   readonly initialPreviewTier?: NleStudioPreviewTier;
   readonly preferredBackend?: CompositorBackendPreference;
   readonly shelf?: NleShelfCatalog;
+  readonly allowedDependencyPackIds?: ReadonlySet<string>;
 };
 
 export type NleStudioProductInput = {
@@ -376,6 +378,7 @@ export class NleStudioProductSession {
   readonly #projectLease: NodeNleProjectLease;
   readonly #editing: StudioEditingContext;
   readonly #surface: NleEditingSurface;
+  readonly #allowedDependencyPackIds: ReadonlySet<string> | undefined;
   #packages: NleStudioPackageBridge;
   readonly #renderedPreviews: RenderedPicturePreviews | undefined;
   readonly #renderedAudio: RenderedAudioPreviews | undefined;
@@ -429,6 +432,7 @@ export class NleStudioProductSession {
     projectLease: NodeNleProjectLease;
     editing: StudioEditingContext;
     surface: NleEditingSurface;
+    allowedDependencyPackIds: ReadonlySet<string> | undefined;
     packages: NleStudioPackageBridge;
     headless: boolean;
     frameExecutor: PictureFrameExecutor | undefined;
@@ -454,6 +458,7 @@ export class NleStudioProductSession {
     this.#editing = value.editing;
     this.#localAudio = value.mediaTools !== undefined;
     this.#surface = value.surface;
+    this.#allowedDependencyPackIds = value.allowedDependencyPackIds;
     this.#packages = value.packages;
     this.programme = value.headless || value.frameExecutor === undefined ? undefined
       : new NleStudioProgramme(value.project, value.projectDocument, value.frameExecutor, value.mediaTools, () => {
@@ -556,7 +561,10 @@ export class NleStudioProductSession {
         activeComposition: projectLease.service.snapshot().project.rootComposition,
         lockedTracks: new Set(),
       };
-      const packages = createNleStudioPackageBridge(projectContext.packages);
+      const packages = createNleStudioPackageBridge(
+        projectContext.packages,
+        options.allowedDependencyPackIds === undefined ? undefined : { allowedDependencyPackIds: options.allowedDependencyPackIds },
+      );
       const surface = openNleEditingSurface(projectLease.service, {
         session: projectLease.session,
         context: editing,
@@ -573,6 +581,7 @@ export class NleStudioProductSession {
         projectLease,
         editing,
         surface,
+        allowedDependencyPackIds: options.allowedDependencyPackIds,
         packages,
         headless: options.headless === true,
         frameExecutor: options.frameExecutor,
@@ -5374,7 +5383,10 @@ export class NleStudioProductSession {
   }
 
   #commitComponentChange(generation: number): void {
-    this.#packages = createNleStudioPackageBridge(this.#project.packages);
+    this.#packages = createNleStudioPackageBridge(
+      this.#project.packages,
+      this.#allowedDependencyPackIds === undefined ? undefined : { allowedDependencyPackIds: this.#allowedDependencyPackIds },
+    );
     this.#surface.updatePackages({
       authoring: this.#packages.authoring,
       componentDefinitions: this.#packages.componentDefinitions,
@@ -5508,6 +5520,7 @@ export type NleStudioProductProviderOptions = {
   readonly removeAssets?: boolean;
   readonly shelf?: NleShelfCatalog;
   readonly closeShelf?: boolean;
+  readonly allowedDependencyPackIds?: ReadonlySet<string>;
 };
 
 /** Compose the Product Provider with its optional preview, delivery and local-media dependencies. */
@@ -5552,6 +5565,7 @@ export function createNleStudioProductProvider(
         ...(initialPreviewTier === undefined ? {} : { initialPreviewTier }),
         ...(options.preferredBackend === undefined ? {} : { preferredBackend: options.preferredBackend }),
         ...(options.shelf === undefined ? {} : { shelf: options.shelf }),
+        ...(options.allowedDependencyPackIds === undefined ? {} : { allowedDependencyPackIds: options.allowedDependencyPackIds }),
       });
     },
     ...(options.closeShelf === true ? { close: () => options.shelf?.close?.() } : {}),

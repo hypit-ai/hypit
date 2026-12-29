@@ -4,41 +4,14 @@ import { copyFile, cp, mkdir, rename, rm, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   assertPackComponentSlug,
-  assertPackId,
+  assertRemotePackId,
+  packComponentAdoptedPath,
+  packComponentBrowserEntryCandidates,
+  packComponentEntryCandidates,
   packComponentPackageName,
-} from "../../packs.js";
+} from "@hypit/project";
 
-export const packComponentEntryCandidates = [
-  "src/hypit.tsx",
-  "src/hypit.ts",
-  "hypit.tsx",
-  "hypit.ts",
-  "dist/hypit.js",
-  "dist/hypit.mjs",
-  "hypit.js",
-  "hypit.mjs",
-  "index.tsx",
-  "index.ts",
-  "index.mjs",
-  "index.js",
-] as const;
-
-export const packComponentBrowserEntryCandidates = [
-  "src/scene.tsx",
-  "src/scene.ts",
-  "scene.tsx",
-  "scene.ts",
-  "scene.mjs",
-  "scene.js",
-  "src/client.tsx",
-  "src/client.ts",
-  "dist/client.mjs",
-  "dist/client.js",
-  "client.tsx",
-  "client.ts",
-  "client.mjs",
-  "client.js",
-] as const;
+export { packComponentBrowserEntryCandidates, packComponentEntryCandidates };
 
 const codeExtensions = [".tsx", ".ts", ".mjs", ".js"] as const;
 
@@ -143,7 +116,6 @@ export type CopyPackComponentIntoProjectRequest = {
   readonly sourcePath: string;
   /** Optional sibling `_shared/` directory inside `<pack>/components/_shared/`. */
   readonly sharedDir?: string;
-  readonly overwrite?: boolean;
 };
 
 export type CopyPackComponentIntoProjectResult = {
@@ -154,12 +126,12 @@ export type CopyPackComponentIntoProjectResult = {
 
 /**
  * Copy a Pack component (directory or single file) into `<projectRoot>/components/packs/<packId>/<slug>`.
- * If target already exists and `overwrite !== true`, reuses the existing local copy without touching it.
+ * Pure by-value copy: if the target already exists in the project, it is reused untouched.
  */
 export async function copyPackComponentIntoProject(
   request: CopyPackComponentIntoProjectRequest,
 ): Promise<CopyPackComponentIntoProjectResult> {
-  assertPackId(request.packId, "Pack id");
+  assertRemotePackId(request.packId, "Pack id");
   assertPackComponentSlug(request.slug, "Pack component slug");
   const packageName = packComponentPackageName(request.packId, request.slug);
   const sourceReal = realpathSync(resolve(request.sourcePath));
@@ -177,9 +149,9 @@ export async function copyPackComponentIntoProject(
 
   const targetName = isSingleFile ? `${request.slug}${fileExt}` : request.slug;
   const targetPath = join(packParent, targetName);
-  const adoptedPath = `components/packs/${request.packId}/${targetName}`;
+  const adoptedPath = packComponentAdoptedPath(request.packId, request.slug, fileExt);
 
-  if (existsSync(targetPath) && request.overwrite !== true) {
+  if (existsSync(targetPath)) {
     return { package: packageName, adoptedPath, reused: true };
   }
 
@@ -187,7 +159,7 @@ export async function copyPackComponentIntoProject(
 
   if (request.sharedDir !== undefined && existsSync(request.sharedDir)) {
     const sharedTarget = join(packParent, "_shared");
-    if (!existsSync(sharedTarget) || request.overwrite === true) {
+    if (!existsSync(sharedTarget)) {
       await copyDirectoryAtomic(realpathSync(resolve(request.sharedDir)), sharedTarget, packParent, "_shared");
     }
   }

@@ -110,7 +110,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("flow-slow", assets.r2MovingBox, 0, 1, {
           width: w, height: h, rateNum: 1, rateDen: 4,
-          reconstruction: { using: { package: "@hypit.core/motion-fine", symbol: "optical-flow" }, parameters: {} },
+          reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "optical-flow" }, parameters: {} },
         })],
       }],
       check: async ({ exec, outPath }) => {
@@ -137,7 +137,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("flow-cut", assets.r2MovingBox, sec(0), sec(1, 3), {
           width: w, height: h, sourceTime: linearMap(1, 3, 19, 30, 1, 4),
-          reconstruction: { using: { package: "@hypit.core/motion-fine", symbol: "optical-flow" }, parameters: {} },
+          reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "optical-flow" }, parameters: {} },
         })],
       }],
       check: async ({ exec, outPath }) => {
@@ -155,7 +155,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("flow-lin", assets.r2MovingBox, sec(0), sec(8, 15), {
           width: w, height: h, rateNum: 1, rateDen: 4,
-          reconstruction: { using: { package: "@hypit.core/motion-fine", symbol: "optical-flow" }, parameters: {} },
+          reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "optical-flow" }, parameters: {} },
         })],
       }],
       check: async ({ exec, outPath }) => {
@@ -175,7 +175,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("flow-opp", assets.r2Opposing, sec(0), sec(1, 3), {
           width: w, height: h, sourceTime: linearMap(1, 3, 1, 30, 1, 2),
-          reconstruction: { using: { package: "@hypit.core/motion-fine", symbol: "optical-flow" }, parameters: {} },
+          reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "optical-flow" }, parameters: {} },
         })],
       }],
       check: async ({ exec, outPath }) => {
@@ -194,7 +194,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("flow-fl", assets.r2FlashDarkCut, sec(0), sec(1, 3), {
           width: w, height: h, sourceTime: linearMap(1, 3, 2, 30, 1, 2),
-          reconstruction: { using: { package: "@hypit.core/motion-fine", symbol: "optical-flow" }, parameters: {} },
+          reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "optical-flow" }, parameters: {} },
         })],
       }],
       check: async ({ exec, outPath }) => {
@@ -215,7 +215,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("flow-dc", assets.r2FlashDarkCut, sec(0), sec(1, 3), {
           width: w, height: h, sourceTime: linearMap(1, 3, 11, 30, 1, 4),
-          reconstruction: { using: { package: "@hypit.core/motion-fine", symbol: "optical-flow" }, parameters: {} },
+          reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "optical-flow" }, parameters: {} },
         })],
       }],
       check: async ({ exec, outPath }) => {
@@ -283,7 +283,7 @@ export async function runSpacetimeDimension(ctx) {
             { id: "clip-b", kind: "present", source: "component", component: { package: "local/st-flow-probes", symbol: "morph-box" }, start: sec(1, 2), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2), parameters: pB, picture: { frame: { width: w, height: h, fit: "fill" } } },
           ],
         }],
-        transitions: [{ id: "tr", outgoing: "clip-a", incoming: "clip-b", duration: sec(2, 5), operator: { package: "@hypit.core/motion-fine", symbol: sym }, parameters: { easing: "linear" } }],
+        transitions: [{ id: "tr", outgoing: "clip-a", incoming: "clip-b", duration: sec(2, 5), operator: { package: "@hypit.motion/motion-fine", symbol: sym }, parameters: { easing: "linear" } }],
       });
       await Promise.all([
         writeMorphDoc("timeline-st-morph.svml", "optical-morph", { cx: 104, mode: 0 }, { cx: 160, mode: 0 }),
@@ -363,7 +363,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("pmb", assets.r2MovingBox, sec(0), sec(2, 3), {
           width: w, height: h,
-          processes: [{ id: "p-pmb", operator: { package: "@hypit.core/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: pmbParams }],
+          processes: [{ id: "p-pmb", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: pmbParams }],
         })],
       }],
       check: async ({ exec, outPath }) => {
@@ -391,7 +391,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("p", assets.r2MovingBox, sec(0), sec(2, 3), {
           width: w, height: h,
-          processes: [{ id: "p0", operator: { package: "@hypit.core/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: { shutterAngle: 360, sensitivity: 1, maxRadius: 32 } }],
+          processes: [{ id: "p0", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: { shutterAngle: 360, sensitivity: 1, maxRadius: 32 } }],
         })],
       }],
     });
@@ -406,7 +406,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("pz", assets.r2MovingBox, sec(0), sec(2, 3), {
           width: w, height: h,
-          processes: [{ id: "p0", operator: { package: "@hypit.core/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: { shutterAngle: 0, sensitivity: 1, maxRadius: 32 } }],
+          processes: [{ id: "p0", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: { shutterAngle: 0, sensitivity: 1, maxRadius: 32 } }],
         })],
       }],
     });
@@ -423,7 +423,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("po", assets.r2Opposing, sec(0), sec(2, 5), {
           width: w, height: h,
-          processes: [{ id: "p0", operator: { package: "@hypit.core/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: pmbParams }],
+          processes: [{ id: "p0", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: pmbParams }],
         })],
       }],
       check: async ({ exec, outPath }) => {
@@ -445,9 +445,9 @@ export async function runSpacetimeDimension(ctx) {
         items: [mediaItem("phdr", assets.r2MovingBox, sec(0), sec(2, 3), {
           width: w, height: h,
           processes: [
-            { id: "g1", operator: { package: "@hypit.core/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 2.0 } } },
-            { id: "pm", operator: { package: "@hypit.core/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: pmbParams },
-            { id: "g2", operator: { package: "@hypit.core/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: -2.0 } } },
+            { id: "g1", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 2.0 } } },
+            { id: "pm", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: pmbParams },
+            { id: "g2", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: -2.0 } } },
           ],
         })],
       }],
@@ -471,7 +471,7 @@ export async function runSpacetimeDimension(ctx) {
         items: [mediaItem("pout", assets.r2MovingBox, sec(0), sec(2, 3), {
           frame: { width: 160, height: 120, fit: "fill", cropLeft: 0.35, cropRight: 0.115 },
           transform: { x: 80, y: 30 },
-          processes: [{ id: "pm", operator: { package: "@hypit.core/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: { shutterAngle: 360, sensitivity: 3, maxRadius: 48 } }],
+          processes: [{ id: "pm", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: { shutterAngle: 360, sensitivity: 3, maxRadius: 48 } }],
         })],
       }],
       check: async ({ exec, outPath }) => {
@@ -525,7 +525,7 @@ export async function runSpacetimeDimension(ctx) {
               start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2), parameters: {},
               picture: {
                 frame: { width: 180, height: 320, fit: "fill" },
-                processes: [{ id: "pm", operator: { package: "@hypit.core/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: { shutterAngle: angle, sensitivity: 1, maxRadius: 32 } }],
+                processes: [{ id: "pm", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: { shutterAngle: angle, sensitivity: 1, maxRadius: 32 } }],
               },
             }],
           }],
@@ -552,7 +552,7 @@ export async function runSpacetimeDimension(ctx) {
             picture: {
               frame: { width: w, height: h, fit: "fill" },
               motionBlur: { shutterAngle: 180, anchor: "centered" },
-              processes: [{ id: "pm", operator: { package: "@hypit.core/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: pmbParams }],
+              processes: [{ id: "pm", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: pmbParams }],
             },
           }],
         }],
@@ -573,8 +573,8 @@ export async function runSpacetimeDimension(ctx) {
         items: [mediaItem("ht", assets.r2MovingBox, sec(0), sec(2, 3), {
           width: w, height: h,
           processes: [
-            { id: "g", operator: { package: "@hypit.core/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: gradeParams } },
-            { id: "pm", operator: { package: "@hypit.core/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: pmbParams },
+            { id: "g", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: gradeParams } },
+            { id: "pm", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: pmbParams },
           ],
         })],
       }],
@@ -640,7 +640,7 @@ export async function runSpacetimeDimension(ctx) {
       id: "v-marker", kind: "picture", enabled: true,
       items: [{
         id: "red-marker", kind: "present", source: "component",
-        component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+        component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
         start: sec(0), duration: dur, enabled: true, sourceTime: linearMap(Number(dur.ticks), dur.timeBase.denominator),
         parameters: { kind: "rectangle", fill: { color: "#ff2020", opacity: 1 } },
         picture: {
@@ -676,7 +676,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("s120-1f", assets.r2HighFps120, sec(0), sec(1, 30), {
           width: w, height: h, sourceTime: linearMap(1, 30, 4, 30, 1, 1),
-          reconstruction: { using: { package: "@hypit.core/motion-fine", symbol: "nearest" }, parameters: {} },
+          reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "nearest" }, parameters: {} },
           motionBlur: { shutterAngle: 360, anchor: "leading" },
         })],
       }],
@@ -713,7 +713,7 @@ export async function runSpacetimeDimension(ctx) {
               id: "v1", kind: "picture", enabled: true,
               items: [mediaItem(`b24-${mode}`, assets.r2Bars24, sec(0), sec(1, 2), {
                 width: w, height: h,
-                ...(mode === "nearest" ? { reconstruction: { using: { package: "@hypit.core/motion-fine", symbol: "nearest" }, parameters: {} } } : {}),
+                ...(mode === "nearest" ? { reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "nearest" }, parameters: {} } } : {}),
               })],
             },
             mkRedMarkerTrack(sec(1, 2)),
@@ -759,7 +759,7 @@ export async function runSpacetimeDimension(ctx) {
             mediaItem("fid-static-mb", assets.classicAv, 1, 1, { width: 640, height: 360, motionBlur: { shutterAngle: 180, anchor: "centered" } }),
             mediaItem("fid-120-ok", assets.r2HighFps120, sec(2), sec(1, 2), {
               width: 640, height: 360, motionBlur: { shutterAngle: 180, anchor: "centered" },
-              processes: [{ id: "g", operator: { package: "@hypit.core/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 1.5 } } }],
+              processes: [{ id: "g", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 1.5 } } }],
             }),
             mediaItem("fid-120-frozen", assets.r2HighFps120, sec(5, 2), sec(1, 2), {
               width: 640, height: 360, rateNum: 0, rateDen: 1, motionBlur: { shutterAngle: 180, anchor: "centered" },
@@ -793,7 +793,7 @@ export async function runSpacetimeDimension(ctx) {
       pictureTracks: [{
         id: "v1", kind: "picture", enabled: true,
         items: [
-          mediaItem("ok-slow", assets.r2MovingBox, 0, 1, { width: w, height: h, rateNum: 1, rateDen: 4, reconstruction: { using: { package: "@hypit.core/motion-fine", symbol: "optical-flow" }, parameters: {} } }),
+          mediaItem("ok-slow", assets.r2MovingBox, 0, 1, { width: w, height: h, rateNum: 1, rateDen: 4, reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "optical-flow" }, parameters: {} } }),
           mediaItem("ok-fast", assets.r2FastBars, sec(1), sec(1, 2), { width: w, height: h, rateNum: 4, rateDen: 1, motionBlur: { shutterAngle: 360, anchor: "centered" } }),
         ],
       }],
@@ -818,15 +818,15 @@ export async function runSpacetimeDimension(ctx) {
         id: "stk-fold", kind: "stack", isolate: true, enabled: true,
         motionBlur: { shutterAngle: 360, anchor: "centered" },
         processes: [
-          { id: "fold-grade", operator: { package: "@hypit.core/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { contrast: 0.08, exposure: 0.05 } } },
-          { id: "fold-round", operator: { package: "@hypit.core/motion-fine", symbol: "rounding" }, enabled: true, parameters: { radius: 8 } },
+          { id: "fold-grade", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { contrast: 0.08, exposure: 0.05 } } },
+          { id: "fold-round", operator: { package: "@hypit.motion/motion-fine", symbol: "rounding" }, enabled: true, parameters: { radius: 8 } },
         ],
         tracks: [
           {
             id: "v-bg", kind: "picture", enabled: true,
             items: [{
               id: "fold-bg", kind: "present", source: "component",
-              component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+              component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
               start: sec(0), duration: sec(20, 30), enabled: true, sourceTime: linearMap(20, 30),
               parameters: { kind: "rectangle", fill: { color: "#182234", opacity: 1 } },
               picture: { frame: { width: w, height: h, fit: "fill" } },
@@ -836,7 +836,7 @@ export async function runSpacetimeDimension(ctx) {
             id: "v-fg", kind: "picture", enabled: true,
             items: [{
               id: "fold-bar", kind: "present", source: "component",
-              component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+              component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
               start: sec(0), duration: sec(20, 30), enabled: true, sourceTime: linearMap(20, 30),
               parameters: { kind: "rectangle", fill: { color: "#f4f6fa", opacity: 1 } },
               picture: {
@@ -877,7 +877,7 @@ export async function runSpacetimeDimension(ctx) {
         motionBlur: { shutterAngle: 360, anchor: "centered" },
         processes: [{
           id: "anim-blur",
-          operator: { package: "@hypit.core/motion-fine", symbol: "blur" },
+          operator: { package: "@hypit.motion/motion-fine", symbol: "blur" },
           enabled: true,
           parameters: { radius: 0 },
           animations: {
@@ -894,7 +894,7 @@ export async function runSpacetimeDimension(ctx) {
             id: "v-ab-bg", kind: "picture", enabled: true,
             items: [{
               id: "ab-bg", kind: "present", source: "component",
-              component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+              component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
               start: sec(0), duration: sec(10, 30), enabled: true, sourceTime: linearMap(10, 30),
               parameters: { kind: "rectangle", fill: { color: "#182234", opacity: 1 } },
               picture: { frame: { width: w, height: h, fit: "fill" } },
@@ -904,7 +904,7 @@ export async function runSpacetimeDimension(ctx) {
             id: "v-ab-fg", kind: "picture", enabled: true,
             items: [{
               id: "ab-bar", kind: "present", source: "component",
-              component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+              component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
               start: sec(0), duration: sec(10, 30), enabled: true, sourceTime: linearMap(10, 30),
               parameters: { kind: "rectangle", fill: { color: "#f4f6fa", opacity: 1 } },
               picture: { frame: { width: 40, height: 60, fit: "fill" }, transform: { x: 140, y: 60 } },
@@ -943,7 +943,7 @@ export async function runSpacetimeDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [mediaItem(`ef-${label}`, assets.r2HighFps120, sec(0), sec(1, 2), {
             width: w, height: h,
-            processes: [{ id: "pe", operator: { package: "@hypit.core/motion-fine", symbol: "echo" }, enabled: true, parameters: { samples: 4, spanFrames: 1.5, anchor, decay: 0.9, mode: "max" } }],
+            processes: [{ id: "pe", operator: { package: "@hypit.motion/motion-fine", symbol: "echo" }, enabled: true, parameters: { samples: 4, spanFrames: 1.5, anchor, decay: 0.9, mode: "max" } }],
           })],
         }],
         check: async ({ exec, outPath }) => {
@@ -964,12 +964,12 @@ export async function runSpacetimeDimension(ctx) {
     // Physical-time echo (30fps vs 60fps) + frame vs seconds decay parity + 15s Studio preview window support
     const mkEchoTrack = (echoParams) => [{
       id: "stk-e", kind: "stack", isolate: true, enabled: true,
-      processes: [{ id: "pe", operator: { package: "@hypit.core/motion-fine", symbol: "echo" }, enabled: true, parameters: echoParams }],
+      processes: [{ id: "pe", operator: { package: "@hypit.motion/motion-fine", symbol: "echo" }, enabled: true, parameters: echoParams }],
       tracks: [{
         id: "v1", kind: "picture", enabled: true,
         items: [{
           id: "bar", kind: "present", source: "component",
-          component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+          component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
           start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
           parameters: { kind: "rectangle", fill: { color: "#f4f6fa", opacity: 1 } },
           picture: {
@@ -995,12 +995,12 @@ export async function runSpacetimeDimension(ctx) {
       id: "st-win15", name: "st-win15", width: w, height: h,
       pictureTracks: [{
         id: "stk-w", kind: "stack", isolate: true, enabled: true,
-        processes: [{ id: "pe", operator: { package: "@hypit.core/motion-fine", symbol: "echo" }, enabled: true, parameters: { samples: 4, spanUnit: "seconds", spanSeconds: 0.2, anchor: "trailing", decay: 0.9, mode: "max" } }],
+        processes: [{ id: "pe", operator: { package: "@hypit.motion/motion-fine", symbol: "echo" }, enabled: true, parameters: { samples: 4, spanUnit: "seconds", spanSeconds: 0.2, anchor: "trailing", decay: 0.9, mode: "max" } }],
         tracks: [{
           id: "v1", kind: "picture", enabled: true,
           items: [
-            { id: "before", kind: "present", source: "component", component: { package: "@hypit.core/picture-elements", symbol: "shape" }, start: sec(0), duration: sec(15), enabled: true, sourceTime: linearMap(15, 1), parameters: { kind: "rectangle", fill: { color: "#e04040", opacity: 1 } }, picture: { frame: { width: 40, height: 40, fit: "fill" } } },
-            { id: "keep", kind: "present", source: "component", component: { package: "@hypit.core/picture-elements", symbol: "shape" }, start: sec(15), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1), parameters: { kind: "rectangle", fill: { color: "#2040e0", opacity: 1 } }, picture: { frame: { width: 40, height: 40, fit: "fill" } } },
+            { id: "before", kind: "present", source: "component", component: { package: "@hypit.elements/picture-elements", symbol: "shape" }, start: sec(0), duration: sec(15), enabled: true, sourceTime: linearMap(15, 1), parameters: { kind: "rectangle", fill: { color: "#e04040", opacity: 1 } }, picture: { frame: { width: 40, height: 40, fit: "fill" } } },
+            { id: "keep", kind: "present", source: "component", component: { package: "@hypit.elements/picture-elements", symbol: "shape" }, start: sec(15), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1), parameters: { kind: "rectangle", fill: { color: "#2040e0", opacity: 1 } }, picture: { frame: { width: 40, height: 40, fit: "fill" } } },
           ],
         }],
       }],
@@ -1097,7 +1097,7 @@ export async function runSpacetimeDimension(ctx) {
           items: [mediaItem("ne", assets.r2HighFps120, sec(0), sec(1, 2), {
             width: w, height: h,
             motionBlur: { shutterAngle: 360, anchor: "centered" },
-            processes: [{ id: "pe", operator: { package: "@hypit.core/motion-fine", symbol: "echo" }, enabled: true, parameters: { samples: 4, spanFrames: 1.5, anchor: "trailing", decay: 0.9, mode: "max" } }],
+            processes: [{ id: "pe", operator: { package: "@hypit.motion/motion-fine", symbol: "echo" }, enabled: true, parameters: { samples: 4, spanFrames: 1.5, anchor: "trailing", decay: 0.9, mode: "max" } }],
           })],
         }],
       });
@@ -1112,7 +1112,7 @@ export async function runSpacetimeDimension(ctx) {
       // Shared DAG video slot isolation (masked echo top + masked physical shutter bottom)
       const topMask = { kind: "path", paths: [{ id: "top-half", path: { closed: true, points: [{ p: [0, 0] }, { p: [1, 0] }, { p: [1, 0.5] }, { p: [0, 0.5] }] } }] };
       const botMask = { kind: "path", paths: [{ id: "bot-half", path: { closed: true, points: [{ p: [0, 0.5] }, { p: [1, 0.5] }, { p: [1, 1] }, { p: [0, 1] }] } }] };
-      const pEcho = { id: "pe", operator: { package: "@hypit.core/motion-fine", symbol: "echo" }, enabled: true, parameters: { samples: 2, spanFrames: 0.125, anchor: "trailing", decay: 1, mode: "average" }, mask: topMask };
+      const pEcho = { id: "pe", operator: { package: "@hypit.motion/motion-fine", symbol: "echo" }, enabled: true, parameters: { samples: 2, spanFrames: 0.125, anchor: "trailing", decay: 1, mode: "average" }, mask: topMask };
       const pShut = { id: "ps", operator: { package: "local/st-temporal-probes", symbol: "shutter-op" }, enabled: true, parameters: {}, mask: botMask };
       for (const [doc, procs] of [
         ["timeline-st-slot-shared.svml", [pEcho, pShut]],
@@ -1137,7 +1137,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "st-neighbor", name: "st-neighbor", width: w, height: h,
         pictureTracks: [{
           id: "stk", kind: "stack", isolate: true, enabled: true,
-          processes: [{ id: "pe", operator: { package: "@hypit.core/motion-fine", symbol: "echo" }, enabled: true, parameters: { samples: 4, spanFrames: 3, anchor: "trailing", decay: 0.95, mode: "max" } }],
+          processes: [{ id: "pe", operator: { package: "@hypit.motion/motion-fine", symbol: "echo" }, enabled: true, parameters: { samples: 4, spanFrames: 3, anchor: "trailing", decay: 0.95, mode: "max" } }],
           tracks: [
             { id: "t-img", kind: "picture", enabled: true, items: [mediaItem("ni", assets.overlayPng, sec(0), sec(5, 30), { frame: { width: 96, height: 96, fit: "fill" }, transform: { x: 24, y: 42 } })] },
             { id: "t-leaf", kind: "picture", enabled: true, items: [{ id: "nl", kind: "present", source: "component", component: { package: "local/st-temporal-probes", symbol: "early-leaf" }, start: sec(0), duration: sec(5, 30), enabled: true, sourceTime: linearMap(5, 30), parameters: {}, picture: { frame: { width: 96, height: 100, fit: "fill" }, transform: { x: 190, y: 40 } } }] },
@@ -1157,7 +1157,7 @@ export async function runSpacetimeDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "bar", kind: "present", source: "component",
-            component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
             start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
             parameters: { kind: "rectangle", fill: { color: "#ffffff", opacity: 1 } },
             picture: {
@@ -1210,7 +1210,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "st-range", name: "st-range", width: w, height: h,
         pictureTracks: [
           { id: "v0", kind: "picture", enabled: true, items: [{ id: "ut", kind: "present", source: "component", component: { package: "local/st-temporal-probes", symbol: "utime-gen" }, start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1), parameters: {}, picture: { frame: { width: w, height: h, fit: "fill" } } }] },
-          { id: "v1", kind: "picture", enabled: true, items: [{ id: "yb", kind: "present", source: "component", component: { package: "@hypit.core/picture-elements", symbol: "shape" }, start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1), parameters: { kind: "rectangle", fill: { color: "#ffe020", opacity: 1 } }, picture: { frame: { width: 24, height: 40, fit: "fill" }, transform: { x: 20, y: 70 }, animations: { position: { type: "vec2", keyframes: [{ at: sec(0), value: [20, 70] }, { at: sec(2), value: [260, 70] }] } } } }] },
+          { id: "v1", kind: "picture", enabled: true, items: [{ id: "yb", kind: "present", source: "component", component: { package: "@hypit.elements/picture-elements", symbol: "shape" }, start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1), parameters: { kind: "rectangle", fill: { color: "#ffe020", opacity: 1 } }, picture: { frame: { width: 24, height: 40, fit: "fill" }, transform: { x: 20, y: 70 }, animations: { position: { type: "vec2", keyframes: [{ at: sec(0), value: [20, 70] }, { at: sec(2), value: [260, 70] }] } } } }] },
         ],
       });
       const fullR = await ctx.awaitDelivery(await delivery.start({
@@ -1231,12 +1231,12 @@ export async function runSpacetimeDimension(ctx) {
       const mkFbTracks = (decay, mixMode = "lighten", scaled = false, outerShutter = false) => {
         const inner = {
           id: "stk-fb", kind: "stack", isolate: true, enabled: true,
-          processes: [{ id: "p-fb", operator: { package: "@hypit.core/motion-fine", symbol: "trail-feedback" }, enabled: true, parameters: { decay, mixMode, prerollSeconds: 2 } }],
+          processes: [{ id: "p-fb", operator: { package: "@hypit.motion/motion-fine", symbol: "trail-feedback" }, enabled: true, parameters: { decay, mixMode, prerollSeconds: 2 } }],
           tracks: [{
             id: "v1", kind: "picture", enabled: true,
             items: [{
               id: "sq", kind: "present", source: "component",
-              component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+              component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
               start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
               parameters: { kind: "rectangle", fill: { color: "#ffaa22", opacity: 1 } },
               picture: {
@@ -1294,7 +1294,7 @@ export async function runSpacetimeDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [mediaItem("fbv", assets.r2MovingBox, sec(0), sec(1, 2), {
             width: w, height: h,
-            processes: [{ id: "p-fbv", operator: { package: "@hypit.core/motion-fine", symbol: "trail-feedback" }, enabled: true, parameters: { decay: 0.85, mixMode: "blend", prerollSeconds: 1 } }],
+            processes: [{ id: "p-fbv", operator: { package: "@hypit.motion/motion-fine", symbol: "trail-feedback" }, enabled: true, parameters: { decay: 0.85, mixMode: "blend", prerollSeconds: 1 } }],
           })],
         }],
       });
@@ -1376,7 +1376,7 @@ export async function runSpacetimeDimension(ctx) {
                 id: "sig-feed", enabled: true,
                 items: [{
                   id: "feed", kind: "present", source: "component",
-                  component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+                  component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
                   start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2),
                   parameters: { kind: "rectangle", fill: { color: feedColor, opacity: 1 } },
                   picture: { frame: { width: 160, height: 180, fit: "fill" } },

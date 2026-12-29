@@ -5,6 +5,15 @@ export {
   type AdoptedExecutionAssetItem,
 } from "./adopt-execution.js";
 export {
+  type ProjectComponentInspector,
+  type ProjectComponentInspectorInput,
+  type ProjectComponentInspectorResult,
+  type ProjectedAnimatablePath,
+  type ProjectedAssetSlot,
+  type ProjectedComponentOffering,
+  type ProjectedComponentReconstruction,
+} from "./project-inspect.js";
+export {
   createNodeApplicationProjectProvider,
   type NodeApplicationProjectMediaRuntime,
   type NodeApplicationProjectProviderOptions,
@@ -25,13 +34,10 @@ export {
   type CreateCdnChannelSyncerOptions,
 } from "./cdn-channel.js";
 export {
-  compareSemver,
   copyPackComponentIntoProject,
   defaultOfficialPacksCatalogUrl,
   extractZipSafely,
   isEngineVersionSatisfied,
-  isProtectedCdnUrl,
-  loadDefaultHypitPackManifest,
   openNodeApplicationPacks,
   packComponentBrowserEntryCandidates,
   packComponentEntryCandidates,
@@ -39,16 +45,20 @@ export {
   parsePacksIndex,
   resolveInsideDirectory,
   resolvePackComponentEntry,
+  seedBundledPacks,
   sha256Hex,
+  type BundledPackComponent,
+  type BundledPackSpec,
   type CopyPackComponentIntoProjectRequest,
   type CopyPackComponentIntoProjectResult,
   type ExternalPackComponentReference,
   type NodeApplicationPacksService,
   type OpenNodeApplicationPacksOptions,
+  type PackAdoptedPackageInspection,
+  type PackAdoptedPackageInspector,
   type PackContentGrantResolver,
   type PackGrantedObject,
   type ParsePackOptions,
-  type SeedCorePackPackage,
 } from "./packs/index.js";
 export {
   openNodeApplicationStateStore,

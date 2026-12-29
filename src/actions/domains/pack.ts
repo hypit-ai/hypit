@@ -4,7 +4,6 @@ import {
   resolvePackText,
   type AdoptPackItemsResult,
   type InstallPackResult,
-  type LinkPackResult,
   type NewProjectFromPackResult,
   type PackAdoptItem,
   type PacksProjection,
@@ -19,7 +18,6 @@ import {
   defineAction,
   DESTRUCTIVE_LOCAL_IDEMPOTENT,
   READ_OPEN,
-  WRITE_LOCAL_IDEMPOTENT,
   WRITE_OPEN_IDEMPOTENT,
   type ActionDefinition,
 } from "../types.js";
@@ -74,14 +72,14 @@ export const packActions: readonly ActionDefinition[] = [
     mcpName: "pack_list",
     title: "List Local and Remote Packs",
     description:
-      "List installed local Packs (<HYPIT_DATA_ROOT>/packs/, including pre-seeded `hypit.core`, personal `my.*`, and linked Packs) merged with the remote cdn.hypit.ai/packs/v1 catalog.",
+      "List locally cached Packs (<HYPIT_DATA_ROOT>/packs/, including bundled official Packs) merged with the remote cdn.hypit.ai/packs/v1 catalog.",
     domain: "pack",
     tier: "core",
     annotations: READ_OPEN,
     cli: { group: "pack", action: "list", positional: "query" },
     inputSchema: s.object({
       query: s.string({ description: "Optional search keyword matching Pack ID, title, or description." }),
-      state: s.enum(["all", "ready", "available"], "Filter Packs by installation state (default all)."),
+      state: s.enum(["all", "ready", "available"], "Filter Packs by local cache state (default all)."),
       refresh: s.boolean("Force refresh of the remote packs/v1 catalog from CDN."),
     }),
     async execute(ctx, input) {
@@ -109,9 +107,8 @@ export const packActions: readonly ActionDefinition[] = [
         for (const pack of packs) {
           const flags = [
             pack.state,
-            ...(pack.linked ? ["linked"] : []),
-            ...(pack.pinned ? ["pinned"] : []),
-            ...(pack.updateAvailable ? [`update->${pack.remoteVersion}`] : []),
+            ...(pack.bundled ? ["bundled"] : []),
+            ...(pack.incompatible ? ["incompatible"] : []),
           ].join(",");
           const sizeStr = formatBytes(pack.bytes);
           const title = resolvePackText(pack.title) || pack.id;
@@ -123,7 +120,7 @@ export const packActions: readonly ActionDefinition[] = [
             ...(pack.slots.hasScripts ? ["scripts"] : []),
           ].join("/");
           lines.push(
-            `  ${pack.id.padEnd(28)} ${pack.version.padEnd(9)} ${flags.padEnd(18)} ${(sizeStr || "-").padEnd(9)} ${summary.padEnd(24)} ${title}`,
+            `  ${pack.id.padEnd(28)} ${flags.padEnd(20)} ${(sizeStr || "-").padEnd(9)} ${summary.padEnd(24)} ${title}`,
           );
         }
       }
@@ -145,13 +142,13 @@ export const packActions: readonly ActionDefinition[] = [
     mcpName: "pack_inspect",
     title: "Inspect Pack",
     description:
-      "Inspect a single Pack's identity metadata, local directory, SKILL.md path, components, and assets.",
+      "Inspect a single Pack's identity metadata, local cache directory, SKILL.md path, components, and assets.",
     domain: "pack",
     tier: "core",
     annotations: READ_OPEN,
     cli: { group: "pack", action: "inspect", positional: "packId" },
     inputSchema: s.object({
-      packId: s.id("Pack ID (e.g. hypit.core, hypit.mrbeast-style, my.vault)."),
+      packId: s.id("Pack ID (e.g. hypit.text, hypit.mrbeast-style)."),
       refresh: s.boolean("Force refresh of the remote packs/v1 catalog."),
     }, { required: ["packId"] }),
     async execute(ctx, input) {
@@ -162,8 +159,9 @@ export const packActions: readonly ActionDefinition[] = [
       const skillPath = pack.directory !== undefined && existsSync(join(pack.directory, "SKILL.md"))
         ? join(pack.directory, "SKILL.md")
         : undefined;
+      const tags = [pack.state, ...(pack.bundled ? ["bundled"] : []), ...(pack.incompatible ? ["incompatible"] : [])].join(", ");
       const lines = [
-        `${pack.id}@${pack.version} (${pack.state}${pack.linked ? ", linked" : ""}) — ${resolvePackText(pack.title)}`,
+        `${pack.id} (${tags}) — ${resolvePackText(pack.title)}`,
         ...(pack.description ? [resolvePackText(pack.description)] : []),
         ...(pack.directory ? [`directory: ${pack.directory}`] : []),
         ...(skillPath ? [`skill: ${skillPath}`] : []),
@@ -184,7 +182,7 @@ export const packActions: readonly ActionDefinition[] = [
   defineAction({
     id: "pack.install",
     mcpName: "pack_install",
-    title: "Install or Update Pack Globally",
+    title: "Download and Cache Pack Locally",
     description:
       "Download, verify, and atomically extract a Pack archive into <HYPIT_DATA_ROOT>/packs/<packId>/ (streaming progress via ApplicationHost jobs) without modifying any project. Returns its directory and SKILL.md path.",
     domain: "pack",
@@ -193,8 +191,7 @@ export const packActions: readonly ActionDefinition[] = [
     cli: { group: "pack", action: "install", positional: "packId" },
     inputSchema: s.object({
       packId: s.id("Pack ID from pack_list."),
-      update: s.boolean("Download and atomically replace if a newer version is published."),
-      force: s.boolean("Force re-download even if the current version is already installed."),
+      force: s.boolean("Re-download and atomically replace the local cache directory even if already ready."),
       claimCode: s.string({ minLength: 1, description: "Optional claim/invite code for gated Packs." }),
     }, { required: ["packId"] }),
     async execute(ctx, input) {
@@ -204,16 +201,15 @@ export const packActions: readonly ActionDefinition[] = [
         method: "POST",
         body: {
           packId,
-          ...(input.update === true ? { update: true } : {}),
           ...(input.force === true ? { force: true } : {}),
           ...(typeof input.claimCode === "string" && input.claimCode.trim().length > 0 ? { claimCode: input.claimCode.trim() } : {}),
         },
         signal: ctx.signal,
       });
       const skillPath = existsSync(join(result.directory, "SKILL.md")) ? join(result.directory, "SKILL.md") : undefined;
-      const status = result.downloaded ? (result.updated ? "Updated" : "Installed") : "Ready";
+      const status = result.downloaded ? "Installed" : "Ready";
       const lines = [
-        `${status} ${result.packId}@${result.version}${result.bytes ? ` (${formatBytes(result.bytes)})` : ""}`,
+        `${status} ${result.packId}${result.bytes ? ` (${formatBytes(result.bytes)})` : ""}`,
         `directory: ${result.directory}`,
         ...(skillPath ? [`skill: ${skillPath}`] : []),
       ];
@@ -227,9 +223,9 @@ export const packActions: readonly ActionDefinition[] = [
   defineAction({
     id: "pack.remove",
     mcpName: "pack_remove",
-    title: "Remove Installed Pack",
+    title: "Remove Cached Pack",
     description:
-      "Uninstall a Pack from <HYPIT_DATA_ROOT>/packs/<packId>/ (or unlink a linked Pack without deleting its source directory). Projects that already adopted files remain unaffected.",
+      "Remove a Pack from the local cache <HYPIT_DATA_ROOT>/packs/<packId>/. Projects that already adopted files remain unaffected.",
     domain: "pack",
     tier: "destructive",
     annotations: DESTRUCTIVE_LOCAL_IDEMPOTENT,
@@ -244,67 +240,8 @@ export const packActions: readonly ActionDefinition[] = [
         method: "DELETE",
         signal: ctx.signal,
       });
-      const text = !result.removed
-        ? `Pack ${packId} is not installed.`
-        : result.unlinked
-          ? `Unlinked Pack ${packId}.`
-          : `Removed Pack ${packId}.`;
+      const text = result.removed ? `Removed Pack ${packId}.` : `Pack ${packId} is not installed.`;
       return { value: result, text };
-    },
-  }),
-
-  defineAction({
-    id: "pack.link",
-    mcpName: "pack_link",
-    title: "Link Local Pack Directory",
-    description:
-      "Mount a local Pack source directory (containing pack.json) into <HYPIT_DATA_ROOT>/packs/<packId> via symlink/junction for live authoring.",
-    domain: "pack",
-    tier: "code",
-    annotations: WRITE_LOCAL_IDEMPOTENT,
-    cli: { group: "pack", action: "link", positional: "path" },
-    inputSchema: s.object({
-      path: s.string({ minLength: 1, description: "Local Pack directory path containing pack.json." }),
-    }, { required: ["path"] }),
-    async execute(ctx, input) {
-      const host = await ctx.connectHost();
-      const absPath = resolve(String(input.path));
-      const result = await host.request<LinkPackResult>("/api/packs/link", {
-        method: "POST",
-        body: { path: absPath },
-        signal: ctx.signal,
-      });
-      return {
-        value: result,
-        text: `Linked ${result.packId}@${result.version}\n  ${result.directory} -> ${result.target}`,
-      };
-    },
-  }),
-
-  defineAction({
-    id: "pack.unlink",
-    mcpName: "pack_unlink",
-    title: "Unlink Mounted Pack",
-    description:
-      "Remove a linked Pack symlink/junction from <HYPIT_DATA_ROOT>/packs/<packId> without touching the source directory.",
-    domain: "pack",
-    tier: "code",
-    annotations: DESTRUCTIVE_LOCAL_IDEMPOTENT,
-    cli: { group: "pack", action: "unlink", positional: "packId" },
-    inputSchema: s.object({
-      packId: s.id("Linked Pack ID to unlink."),
-    }, { required: ["packId"] }),
-    async execute(ctx, input) {
-      const host = await ctx.connectHost();
-      const packId = String(input.packId).trim();
-      const result = await host.request<RemovePackResult>(`/api/packs/${encodeURIComponent(packId)}/link`, {
-        method: "DELETE",
-        signal: ctx.signal,
-      });
-      return {
-        value: result,
-        text: result.unlinked ? `Unlinked ${packId}.` : `Pack ${packId} is not linked.`,
-      };
     },
   }),
 
@@ -313,15 +250,16 @@ export const packActions: readonly ActionDefinition[] = [
     mcpName: "pack_adopt",
     title: "Adopt Pack Components and Assets into Project",
     description:
-      "Idempotently copy one or more installed Pack components (into <project>/components/packs/<packId>/<slug>, automatically closing declared defaultAsset companions) and/or Pack assets (into <project>/assets/packs/<packId>/<relPath>) with a single environment/asset refresh. Fails with pack-not-installed if any Pack is missing unless install=true.",
+      "Idempotently copy one or more cached Pack components (into <project>/components/packs/<packId>/<slug>, closing required companion assets and dependencies at Offering granularity when specified) and/or Pack assets (into <project>/assets/packs/<packId>/<relPath>) without overwriting existing project files. Fails with pack-not-installed if any Pack is missing unless install=true.",
     domain: "pack",
     tier: "core",
     annotations: WRITE_OPEN_IDEMPOTENT,
     cli: { group: "pack", action: "adopt", positional: "packId" },
     inputSchema: s.object({
-      packId: s.id("Source Pack ID when using component or asset shorthand (e.g. hypit.core, my.vault)."),
+      packId: s.id("Source Pack ID when using component or asset shorthand (e.g. hypit.text, hypit.motion)."),
       project: s.string({ minLength: 1, description: "Target project directory path (defaults to nearest ancestor project)." }),
       component: s.string({ minLength: 1, description: "Component slug to adopt from packId (e.g. text-fine, challenge-kit)." }),
+      offering: s.string({ minLength: 1, description: "Optional Offering ID within component to scope companion asset and dependency adoption." }),
       asset: s.string({ minLength: 1, description: "Pack-relative asset path under assets/ to adopt from packId (e.g. sfx/whoosh.wav)." }),
       items: s.array(
         s.anyOf([
@@ -329,6 +267,7 @@ export const packActions: readonly ActionDefinition[] = [
             kind: s.literal("component"),
             packId: s.id("Source Pack ID."),
             slug: s.id("Component slug."),
+            offering: s.string({ minLength: 1, description: "Optional Offering ID within the component." }),
           }, { required: ["kind", "packId", "slug"] }),
           s.object({
             kind: s.literal("asset"),
@@ -338,7 +277,6 @@ export const packActions: readonly ActionDefinition[] = [
         ]),
         { minItems: 1, description: "Batch of components and/or assets to adopt together." },
       ),
-      overwrite: s.boolean("Overwrite existing adopted files/directories in the project (default false, reuses existing copies)."),
       install: s.boolean("Explicitly install missing Pack(s) first via pack.install before adopting."),
       claimCode: s.string({ minLength: 1, description: "Optional claim code when install=true." }),
     }),
@@ -346,6 +284,7 @@ export const packActions: readonly ActionDefinition[] = [
       const host = await ctx.connectHost();
       const packId = typeof input.packId === "string" && input.packId.trim().length > 0 ? input.packId.trim() : undefined;
       const component = typeof input.component === "string" && input.component.trim().length > 0 ? input.component.trim() : undefined;
+      const offering = typeof input.offering === "string" && input.offering.trim().length > 0 ? input.offering.trim() : undefined;
       const asset = typeof input.asset === "string" && input.asset.trim().length > 0 ? input.asset.trim() : undefined;
 
       const items: PackAdoptItem[] = [];
@@ -354,7 +293,15 @@ export const packActions: readonly ActionDefinition[] = [
           if (entry !== null && typeof entry === "object" && !Array.isArray(entry)) {
             const rec = entry as Record<string, unknown>;
             if (rec.kind === "component" && typeof rec.packId === "string" && typeof rec.slug === "string") {
-              items.push({ kind: "component", packId: rec.packId.trim(), slug: rec.slug.trim() });
+              const itemOffering = typeof rec.offering === "string" && rec.offering.trim().length > 0
+                ? rec.offering.trim()
+                : undefined;
+              items.push({
+                kind: "component",
+                packId: rec.packId.trim(),
+                slug: rec.slug.trim(),
+                ...(itemOffering === undefined ? {} : { offering: itemOffering }),
+              });
             } else if (rec.kind === "asset" && typeof rec.packId === "string" && typeof rec.path === "string") {
               items.push({ kind: "asset", packId: rec.packId.trim(), path: rec.path.trim() });
             }
@@ -365,7 +312,12 @@ export const packActions: readonly ActionDefinition[] = [
         if (packId === undefined) {
           throw new HypitError("invalid-request", "invalid-adopt-target", "pack.adopt with component requires packId.");
         }
-        items.push({ kind: "component", packId, slug: component });
+        items.push({
+          kind: "component",
+          packId,
+          slug: component,
+          ...(offering === undefined ? {} : { offering }),
+        });
       }
       if (asset !== undefined) {
         if (packId === undefined) {
@@ -389,7 +341,6 @@ export const packActions: readonly ActionDefinition[] = [
           const body = {
             projectId: project.id,
             items,
-            ...(input.overwrite === true ? { overwrite: true } : {}),
           };
           const claimCode = typeof input.claimCode === "string" && input.claimCode.trim().length > 0
             ? input.claimCode.trim()
@@ -419,7 +370,7 @@ export const packActions: readonly ActionDefinition[] = [
             ),
             ...adopted.assets.map(item =>
               `Adopted asset ${item.packId}/${item.relPath} -> ${item.adoptedPath}`
-              + `${item.companionOf ? ` (default companion of ${item.companionOf})` : ""}`
+              + `${item.companionOf ? ` (companion of ${item.companionOf})` : ""}`
               + `${item.reused ? " (reused)" : ""}`,
             ),
           ];
@@ -437,7 +388,7 @@ export const packActions: readonly ActionDefinition[] = [
     mcpName: "pack_new_project",
     title: "Create New Project From Pack",
     description:
-      "Create a self-contained Hypit project from an installed Pack (copying timeline.svml, canvas.json, assets/, components/, and referenced external Pack components) and register it in ApplicationHost. Fails with pack-not-installed if target or referenced Packs are missing unless install=true.",
+      "Create a self-contained Hypit project from a cached Pack (copying timeline.svml, canvas.json, assets/, components/, and referenced bundled official Pack components) and register it in ApplicationHost. Fails with pack-not-installed if the Pack is missing unless install=true.",
     domain: "pack",
     tier: "core",
     annotations: WRITE_OPEN_IDEMPOTENT,
@@ -448,7 +399,7 @@ export const packActions: readonly ActionDefinition[] = [
       dir: s.string({ minLength: 1, description: "Optional parent directory for the new project." }),
       root: s.string({ minLength: 1, description: "Optional explicit destination project directory path." }),
       overwrite: s.boolean("Allow overwriting an existing project directory at root."),
-      install: s.boolean("Explicitly install missing Pack(s) first via pack.install before creating the project."),
+      install: s.boolean("Explicitly install the Pack first via pack.install before creating the project."),
       claimCode: s.string({ minLength: 1, description: "Optional claim code when install=true." }),
     }, { required: ["packId"] }),
     async execute(ctx, input) {
@@ -466,23 +417,25 @@ export const packActions: readonly ActionDefinition[] = [
         : undefined;
 
       let result: NewProjectFromPackResult & { readonly project: { readonly id: string } };
-      for (let attempt = 0; ; attempt += 1) {
-        try {
-          result = await host.request<NewProjectFromPackResult & { readonly project: { readonly id: string } }>(path, {
-            method: "POST",
-            body,
-            signal: ctx.signal,
-          });
-          break;
-        } catch (error) {
-          const missing = input.install === true && attempt < 2 ? extractMissingPackIds(error) : undefined;
-          if (missing === undefined) throw error;
-          await installMissingPacks(host, missing, claimCode, ctx.signal);
-        }
+      try {
+        result = await host.request<NewProjectFromPackResult & { readonly project: { readonly id: string } }>(path, {
+          method: "POST",
+          body,
+          signal: ctx.signal,
+        });
+      } catch (error) {
+        const missing = input.install === true ? extractMissingPackIds(error) : undefined;
+        if (missing === undefined) throw error;
+        await installMissingPacks(host, missing, claimCode, ctx.signal);
+        result = await host.request<NewProjectFromPackResult & { readonly project: { readonly id: string } }>(path, {
+          method: "POST",
+          body,
+          signal: ctx.signal,
+        });
       }
 
       const lines = [
-        `Created project ${result.project.id} (${result.name}) from ${result.packId}@${result.version}`,
+        `Created project ${result.project.id} (${result.name}) from ${result.packId}`,
         `root: ${result.projectRoot}`,
         ...(result.copiedComponents.length > 0 ? [`components: ${result.copiedComponents.join(", ")}`] : []),
         ...(result.skillPath ? [`skill: ${result.skillPath}`] : []),

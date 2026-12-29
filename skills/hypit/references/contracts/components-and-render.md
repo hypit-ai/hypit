@@ -9,22 +9,22 @@ is ordinary video production. `ProjectComponentService` discovers, bundles (via 
 ## 1. Reuse Core & Installed Packs First
 
 Before writing custom code, inspect what is already available. Under Hypit's copy-into-project rule,
-even components from the pre-seeded `hypit.core` Pack must be adopted into a fresh project
-(`hypit pack adopt hypit.core --component audio-fine` or `hypit pack adopt hypit.core --component color-fine --asset luts/warm.cube`) before
+even components from bundled official Packs must be adopted into a fresh project
+(`hypit pack adopt hypit.audio --component audio-fine` or `hypit pack adopt hypit.color --component color-fine`) before
 materializing their offerings via `hypit nle place` / `hypit nle effects`:
 
-- **Pre-seeded `hypit.core` Pack (`@hypit.core/*`)**:
-  - `@hypit.core/text-fine` — flow/point/path text (`fine`, `timeline: "text"`) and timed highlighted captions
+- **Bundled official domain Packs**:
+  - `@hypit.text/text-fine` (`hypit.text`) — flow/point/path text (`fine`, `timeline: "text"`) and timed highlighted captions
     (`caption`, `timeline: "text"`, static GPU sprite atlas + shared `<parameter-record>` style)
-  - `@hypit.core/picture-elements` — Hypit Logo sticker and parametric shapes (`timeline: "stamp"`, `path` morphing,
+  - `@hypit.elements/picture-elements` (`hypit.elements`) — Hypit Logo sticker and parametric shapes (`timeline: "stamp"`, `path` morphing,
     `Trim Paths`, `Repeater`)
-  - `@hypit.core/color-fine` — 8-section GPU color grading (`grade`, `process` with `scopes: ["item", "adjust"]`) with `p.asset`
+  - `@hypit.color/color-fine` (`hypit.color`) — 8-section GPU color grading (`grade`, `process` with `scopes: ["item", "adjust"]`) with `p.asset`
     `.cube` LUT slot
-  - `@hypit.core/motion-fine` — spatial styles (`rounding`, `border`, `shadow`, vector `mask`,
+  - `@hypit.motion/motion-fine` (`hypit.motion`) — spatial styles (`rounding`, `border`, `shadow`, vector `mask`,
     `media-matte` via `p.picture()`), edge-driven enter/exit animations (`wipe`,
     `perspective-flight`, etc.), Picture `process` effects supporting `scopes: ["item", "adjust"]` (`blur`, `chromatic`, `pixelate`, `echo`), and
     Picture `transition` operators
-  - `@hypit.core/audio-fine` — audio DSP (`audio-gain`, `audio-highpass`/`lowpass`/`telephone`,
+  - `@hypit.audio/audio-fine` (`hypit.audio`) — audio DSP (`audio-gain`, `audio-highpass`/`lowpass`/`telephone`,
     `audio-eq-*`, `audio-compressor-*`, `audio-limiter-*`, `audio-deesser-*`, `audio-reverb-*`,
     `audio-delay-*`, `audio-pitch-*`, `audio-denoise-*`, `audio-loudness-*`, bus sidechain
     `audio-duck`)

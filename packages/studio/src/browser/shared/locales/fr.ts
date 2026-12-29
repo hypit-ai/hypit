@@ -64,6 +64,10 @@ const fr: StudioMessages = {
   "discover.retry": "Réessayer",
   "discover.copiedPrompt": "Prompt copié dans le presse-papiers.",
   "discover.defaultProjectName": "Projet sans titre",
+  "discover.packError.signIn": "Connectez-vous à Hypit pour télécharger ce pack.",
+  "discover.packError.signInAction": "Se connecter",
+  "discover.packError.unlock": "Ce pack nécessite une mise à niveau ou une activation pour être téléchargé.",
+  "discover.packError.unlockAction": "Débloquer",
 
   "home.projects.heading": "Projets",
   "home.projects.emptySearch": "Aucun projet correspondant.",

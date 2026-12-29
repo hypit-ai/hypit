@@ -348,8 +348,6 @@ export async function importProjectAssetFile(
   return { reference: adopted.reference, kind: entry?.state !== "invalid" ? entry?.kind : undefined, entry };
 }
 
-type OfferingKind = "component" | "process" | "transition" | "other";
-
 export type ProjectedAssetSlot = {
   readonly slot: string;
   readonly kinds?: readonly string[];
@@ -361,22 +359,12 @@ export type ProjectedAnimatablePath = {
   readonly type: string;
 };
 
-export type OfferingDetails = (packages: NodeProjectHost["packages"]) =>
-  (packageName: string, offering: string, detailed: boolean) => {
-    readonly uses: readonly { readonly kind: string; readonly timeline?: string; readonly medium?: string; readonly scopes?: readonly string[] }[];
-    readonly edgeTimed?: boolean;
-    readonly timing?: unknown;
-    readonly picturePorts?: readonly string[];
-    readonly busInputs?: readonly string[];
-    readonly parameterSchema?: unknown;
-  };
-
 export type ProjectedComponentOffering = {
   readonly package: string;
   readonly id: string;
   readonly symbol: string;
   readonly key: string;
-  readonly kind: OfferingKind;
+  readonly kind: string;
   readonly timeline?: "card" | "text" | "stamp";
   readonly scope: "local" | "official";
   readonly title: string;
@@ -392,296 +380,85 @@ export type ProjectedComponentOffering = {
   readonly assetSlots?: readonly ProjectedAssetSlot[];
   readonly animatablePaths?: readonly ProjectedAnimatablePath[];
   readonly inspector?: unknown;
+  readonly inspectorError?: string;
+  readonly uses?: readonly { readonly kind: string; readonly timeline?: string; readonly medium?: string; readonly scopes?: readonly string[] }[];
+  readonly usesError?: string;
   readonly parameterSchema?: unknown;
 };
 
-function normalizeOfferingKind(rawKind: string): OfferingKind {
-  switch (rawKind) {
-    case "hypit.nle-component": return "component";
-    case "hypit.nle-process": return "process";
-    case "hypit.nle-transition": return "transition";
-    default: return "other";
-  }
-}
+export type ProjectedComponentReconstruction = {
+  readonly package: string;
+  readonly symbol: string;
+  readonly key: string;
+  readonly scope: "local" | "official";
+};
 
-function offeringSymbol(kind: OfferingKind, value: Record<string, unknown>, fallbackId: string): string {
-  if (kind === "component") {
-    const ref = value.component as { readonly symbol?: unknown } | undefined;
-    if (typeof ref?.symbol === "string") return ref.symbol;
-  }
-  if (kind === "process" || kind === "transition") {
-    const ref = (value.operator ?? value.transition) as { readonly symbol?: unknown } | undefined;
-    if (typeof ref?.symbol === "string") return ref.symbol;
-  }
-  return fallbackId;
-}
+export type ProjectComponentInspectorInput = {
+  readonly packages: NodeProjectHost["packages"];
+  readonly kind?: string;
+  readonly scope?: "all" | "local" | "official";
+  readonly query?: string;
+  readonly locale: string;
+};
 
-function offeringParameters(value: Record<string, unknown>): Readonly<Record<string, unknown>> {
-  const direct = value.parameters;
-  if (direct !== null && typeof direct === "object" && !Array.isArray(direct)) {
-    return direct as Readonly<Record<string, unknown>>;
-  }
-  return {};
-}
+export type ProjectComponentInspectorResult = {
+  readonly offerings: readonly ProjectedComponentOffering[];
+  readonly reconstructions: readonly ProjectedComponentReconstruction[];
+};
 
-function collectComponentTimelines(host: ProjectHost): ReadonlyMap<string, "card" | "text" | "stamp"> {
-  const timelines = new Map<string, "card" | "text" | "stamp">();
-  for (const contribution of host.packages.contributions("hypit.nle-component-definition")) {
-    const value = contribution.value as {
-      readonly components?: readonly { readonly component?: { readonly package?: string; readonly symbol?: string }; readonly timeline?: string }[];
-    } | undefined;
-    for (const def of value?.components ?? []) {
-      if (typeof def.component?.package === "string" && typeof def.component?.symbol === "string"
-        && (def.timeline === "card" || def.timeline === "text" || def.timeline === "stamp")) {
-        timelines.set(`${def.component.package}#${def.component.symbol}`, def.timeline);
-      }
-    }
-  }
-  return timelines;
-}
+export type ProjectComponentInspector = (
+  input: ProjectComponentInspectorInput,
+) => ProjectComponentInspectorResult;
 
-function collectInspectorAssetSlots(inspector: unknown): readonly ProjectedAssetSlot[] {
-  const slots = new Map<string, ProjectedAssetSlot>();
-  const scanFields = (fields: unknown) => {
-    if (!Array.isArray(fields)) return;
-    for (const raw of fields) {
-      if (raw === null || typeof raw !== "object") continue;
-      const field = raw as { readonly control?: unknown; readonly assetSlot?: unknown; readonly assetKinds?: unknown; readonly label?: unknown };
-      if (field.control !== "asset-input" || typeof field.assetSlot !== "string" || field.assetSlot.length === 0) continue;
-      if (slots.has(field.assetSlot)) continue;
-      const kinds = Array.isArray(field.assetKinds) && field.assetKinds.every(k => typeof k === "string")
-        ? field.assetKinds as readonly string[]
-        : undefined;
-      const label = typeof field.label === "string" && field.label.length > 0 ? field.label : undefined;
-      slots.set(field.assetSlot, {
-        slot: field.assetSlot,
-        ...(kinds === undefined ? {} : { kinds }),
-        ...(label === undefined ? {} : { label }),
-      });
-    }
-  };
-  const scanForm = (form: unknown) => {
-    if (Array.isArray(form)) {
-      for (const item of form) scanForm(item);
-      return;
-    }
-    if (form === null || typeof form !== "object") return;
-    const obj = form as {
-      readonly fields?: unknown;
-      readonly subSections?: unknown;
-      readonly collections?: unknown;
+function neutralInspectProjectComponents(
+  input: ProjectComponentInspectorInput,
+): ProjectComponentInspectorResult {
+  let offerings: ProjectedComponentOffering[] = input.packages.catalog().map(item => {
+    const value = (item.value !== null && typeof item.value === "object" && !Array.isArray(item.value)
+      ? item.value
+      : {}) as Record<string, unknown>;
+    const parameters = value.parameters !== null && typeof value.parameters === "object" && !Array.isArray(value.parameters)
+      ? value.parameters as Readonly<Record<string, unknown>>
+      : {};
+    const scope = isLocalComponentPackage(item.package) ? "local" as const : "official" as const;
+    const title = item.titleMessage !== undefined
+      ? input.packages.message(item.package, input.locale, item.titleMessage, item.title)
+      : item.title;
+    return {
+      package: item.package,
+      id: item.id,
+      symbol: item.id,
+      key: `${item.package}#${item.id}`,
+      kind: item.kind,
+      scope,
+      title,
+      parameters,
+      ...(value.duration === undefined ? {} : { duration: value.duration }),
     };
-    scanFields(obj.fields);
-    if (Array.isArray(obj.subSections)) {
-      for (const section of obj.subSections) scanForm(section);
-    }
-    if (Array.isArray(obj.collections)) {
-      for (const collection of obj.collections) {
-        if (collection === null || typeof collection !== "object") continue;
-        const rows = (collection as { readonly rows?: unknown }).rows;
-        if (!Array.isArray(rows)) continue;
-        for (const row of rows) {
-          if (row !== null && typeof row === "object") {
-            scanFields((row as { readonly fields?: unknown }).fields);
-          }
-        }
-      }
-    }
-  };
-  scanForm(inspector);
-  return [...slots.values()];
-}
-
-function collectAuthoringAssetSlots(
-  host: ProjectHost,
-  offering: ProjectedComponentOffering,
-): readonly string[] {
-  if (offering.kind !== "component") return [];
-  for (const contribution of host.packages.contributions("hypit.nle-authoring")) {
-    if (contribution.package !== offering.package) continue;
-    const value = contribution.value as {
-      readonly components?: readonly {
-        readonly component?: { readonly package?: string; readonly symbol?: string };
-        readonly assetSlots?: (ctx: unknown) => readonly string[];
-      }[];
-    } | undefined;
-    const entry = value?.components?.find(item => item.component?.package === offering.package && item.component?.symbol === offering.symbol);
-    if (entry?.assetSlots !== undefined) {
-      try {
-        const result = entry.assetSlots({
-          item: {
-            id: "inspect-preview",
-            kind: "present",
-            source: "component",
-            component: { package: offering.package, symbol: offering.symbol },
-            parameters: offering.parameters,
-            start: { ticks: "0", timeBase: { numerator: 1, denominator: 1 } },
-            duration: { ticks: "5", timeBase: { numerator: 1, denominator: 1 } },
-            enabled: true,
-          },
-        });
-        if (Array.isArray(result)) return result.filter((s): s is string => typeof s === "string" && s.length > 0);
-      } catch {
-        return [];
-      }
-    }
+  });
+  if (input.scope && input.scope !== "all") {
+    offerings = offerings.filter(item => item.scope === input.scope);
   }
-  return [];
-}
-
-function normalizeAnimatablePaths(raw: unknown): readonly ProjectedAnimatablePath[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const entries = raw.filter((item): item is ProjectedAnimatablePath =>
-    item !== null && typeof item === "object"
-    && typeof (item as { path?: unknown }).path === "string"
-    && typeof (item as { type?: unknown }).type === "string");
-  return entries.length > 0 ? entries : undefined;
-}
-
-function normalizePortNames(raw: unknown): readonly string[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const names = raw.flatMap(item =>
-    item !== null && typeof item === "object" && typeof (item as { name?: unknown }).name === "string"
-      ? [(item as { name: string }).name]
-      : []);
-  return names.length > 0 ? names : undefined;
-}
-
-function inspectOfferingMetadata(
-  host: ProjectHost,
-  offering: ProjectedComponentOffering,
-  locale = "en",
-): {
-  readonly inspector?: unknown;
-  readonly inspectorError?: string;
-  readonly animatablePaths?: readonly ProjectedAnimatablePath[];
-  readonly assetSlots?: readonly ProjectedAssetSlot[];
-  readonly picturePorts?: readonly string[];
-  readonly busInputs?: readonly string[];
-} {
-  const text = Object.assign(
-    (key: string, fallback: string) => host.packages.message(offering.package, locale, key, fallback),
-    { locale },
-  );
-  let inspector: unknown;
-  let inspectorError: string | undefined;
-  let animatablePaths: readonly ProjectedAnimatablePath[] | undefined;
-  let picturePorts: readonly string[] | undefined;
-  let busInputs: readonly string[] | undefined;
-  for (const contribution of host.packages.contributions("hypit.nle-inspector-presentation")) {
-    if (contribution.package !== offering.package) continue;
-    const value = contribution.value as {
-      readonly components?: readonly {
-        readonly component?: { readonly package?: string; readonly symbol?: string };
-        readonly animatablePaths?: unknown;
-        readonly pictureInputs?: unknown;
-        readonly project?: (ctx: unknown, text: unknown) => unknown;
-      }[];
-      readonly operators?: readonly {
-        readonly operator?: { readonly package?: string; readonly symbol?: string };
-        readonly animatablePaths?: unknown;
-        readonly pictureInputs?: unknown;
-        readonly busInputs?: unknown;
-        readonly project?: (ctx: unknown, text: unknown) => unknown;
-      }[];
-      readonly transitions?: readonly {
-        readonly operator?: { readonly package?: string; readonly symbol?: string };
-        readonly animatablePaths?: unknown;
-        readonly pictureInputs?: unknown;
-        readonly project?: (ctx: unknown, text: unknown) => unknown;
-      }[];
-    } | undefined;
-    if (offering.kind === "component") {
-      const entry = value?.components?.find(item => item.component?.package === offering.package && item.component?.symbol === offering.symbol);
-      if (entry !== undefined) {
-        animatablePaths = normalizeAnimatablePaths(entry.animatablePaths);
-        picturePorts = normalizePortNames(entry.pictureInputs);
-        if (entry.project !== undefined) {
-          try {
-            inspector = entry.project({
-              item: {
-                id: "inspect-preview",
-                kind: "present",
-                source: "component",
-                component: { package: offering.package, symbol: offering.symbol },
-                parameters: offering.parameters,
-                start: { ticks: "0", timeBase: { numerator: 1, denominator: 1 } },
-                duration: { ticks: "5", timeBase: { numerator: 1, denominator: 1 } },
-                enabled: true,
-              },
-            }, text);
-          } catch (error) {
-            inspectorError = error instanceof Error ? error.message : String(error);
-          }
-        }
-        break;
-      }
-    } else if (offering.kind === "process") {
-      const entry = value?.operators?.find(item => item.operator?.package === offering.package && item.operator?.symbol === offering.symbol);
-      if (entry !== undefined) {
-        animatablePaths = normalizeAnimatablePaths(entry.animatablePaths);
-        picturePorts = normalizePortNames(entry.pictureInputs);
-        busInputs = normalizePortNames(entry.busInputs);
-        if (entry.project !== undefined) {
-          try {
-            inspector = entry.project({
-              parameters: offering.parameters,
-              process: {
-                id: "inspect-preview",
-                operator: { package: offering.package, symbol: offering.symbol },
-                parameters: offering.parameters,
-                enabled: true,
-              },
-            }, text);
-          } catch (error) {
-            inspectorError = error instanceof Error ? error.message : String(error);
-          }
-        }
-        break;
-      }
-    } else if (offering.kind === "transition") {
-      const entry = value?.transitions?.find(item => item.operator?.package === offering.package && item.operator?.symbol === offering.symbol);
-      if (entry !== undefined) {
-        animatablePaths = normalizeAnimatablePaths(entry.animatablePaths);
-        picturePorts = normalizePortNames(entry.pictureInputs);
-        if (entry.project !== undefined) {
-          try {
-            inspector = entry.project({
-              transition: {
-                id: "inspect-preview",
-                operator: { package: offering.package, symbol: offering.symbol },
-                parameters: offering.parameters,
-              },
-            }, text);
-          } catch (error) {
-            inspectorError = error instanceof Error ? error.message : String(error);
-          }
-        }
-        break;
-      }
-    }
+  if (input.kind) {
+    offerings = offerings.filter(item => item.kind === input.kind);
   }
-  const slotMap = new Map<string, ProjectedAssetSlot>();
-  for (const slot of collectInspectorAssetSlots(inspector)) slotMap.set(slot.slot, slot);
-  for (const slotName of collectAuthoringAssetSlots(host, offering)) {
-    if (!slotMap.has(slotName)) slotMap.set(slotName, { slot: slotName });
+  if (input.query) {
+    const q = input.query.trim();
+    const byId = offerings.filter(item => item.key === q);
+    offerings = byId.length > 0 ? byId : offerings.filter(item =>
+      `${item.package}#${item.symbol}` === q
+      || item.package === q
+      || (item.scope === "local" && item.package === `local/${q}`),
+    );
   }
-  const assetSlots = slotMap.size > 0 ? [...slotMap.values()] : undefined;
-  return {
-    ...(inspectorError === undefined ? {} : { inspectorError }),
-    ...(inspector === undefined ? {} : { inspector }),
-    ...(animatablePaths === undefined ? {} : { animatablePaths }),
-    ...(assetSlots === undefined ? {} : { assetSlots }),
-    ...(picturePorts === undefined ? {} : { picturePorts }),
-    ...(busInputs === undefined ? {} : { busInputs }),
-  };
+  return { offerings, reconstructions: [] };
 }
 
 export async function inspectProjectComponents(
   host: NodeProjectHost,
   options: {
     readonly refresh?: boolean;
-    readonly offeringDetails?: OfferingDetails;
+    readonly componentInspector?: ProjectComponentInspector;
     readonly kind?: string;
     readonly scope?: "all" | "local" | "official";
     readonly query?: string;
@@ -692,93 +469,14 @@ export async function inspectProjectComponents(
     await host.components.refresh();
   }
   const locale = options.locale ?? "en";
-  const componentTimelines = collectComponentTimelines(host);
-  const allOfferings: ProjectedComponentOffering[] = host.packages.catalog().map(item => {
-    const kind = normalizeOfferingKind(item.kind);
-    const value = (item.value !== null && typeof item.value === "object" && !Array.isArray(item.value)
-      ? item.value
-      : {}) as Record<string, unknown>;
-    const symbol = offeringSymbol(kind, value, item.id);
-    const timeline = kind === "component" ? (componentTimelines.get(`${item.package}#${symbol}`) ?? "card") : undefined;
-    const scope = isLocalComponentPackage(item.package) ? "local" as const : "official" as const;
-    const title = item.titleMessage !== undefined
-      ? host.packages.message(item.package, locale, item.titleMessage, item.title)
-      : item.title;
-    const medium = kind === "process" && (value.medium === "picture" || value.medium === "audio") ? value.medium : undefined;
-    const scopes = Array.isArray(value.scopes) && value.scopes.every(s => s === "item" || s === "adjust" || s === "track" || s === "bus")
-      ? value.scopes as readonly ("item" | "adjust" | "track" | "bus")[]
-      : undefined;
-    const temporal = typeof value.temporal === "boolean" ? value.temporal : undefined;
-    const timing = kind === "process" && value.timing !== undefined && value.timing !== null && typeof value.timing === "object"
-      ? value.timing
-      : undefined;
-    return {
-      package: item.package,
-      id: item.id,
-      symbol,
-      key: `${item.package}#${item.id}`,
-      kind,
-      ...(timeline === undefined ? {} : { timeline }),
-      scope,
-      title,
-      ...(medium === undefined ? {} : { medium }),
-      ...(scopes === undefined ? {} : { scopes }),
-      ...(temporal === undefined ? {} : { temporal }),
-      ...(timing === undefined ? {} : { edgeTimed: true, timing }),
-      parameters: offeringParameters(value),
-      ...(value.duration === undefined ? {} : { duration: value.duration }),
-    };
+  const inspect = options.componentInspector ?? neutralInspectProjectComponents;
+  const { offerings, reconstructions } = inspect({
+    packages: host.packages,
+    ...(options.kind === undefined ? {} : { kind: options.kind }),
+    ...(options.scope === undefined ? {} : { scope: options.scope }),
+    ...(options.query === undefined ? {} : { query: options.query }),
+    locale,
   });
-
-  let offerings = allOfferings;
-  if (options.scope && options.scope !== "all") {
-    offerings = offerings.filter(item => item.scope === options.scope);
-  }
-  if (options.kind) {
-    offerings = offerings.filter(item => item.kind === options.kind);
-  }
-  if (options.query) {
-    const q = options.query.trim();
-    const byId = offerings.filter(item => item.key === q);
-    const matches = byId.length ? byId : offerings.filter(item =>
-      `${item.package}#${item.symbol}` === q
-      || item.package === q
-      || (item.scope === "local" && item.package === `local/${q}`),
-    );
-    let details: ReturnType<OfferingDetails> | undefined;
-    let usesError: string | undefined;
-    try { details = options.offeringDetails?.(host.packages); }
-    catch (error) { usesError = error instanceof Error ? error.message : String(error); }
-    offerings = matches.map(item => ({
-      ...item,
-      ...details?.(item.package, item.id, matches.length === 1),
-      ...(usesError === undefined ? {} : { usesError }),
-      ...(matches.length === 1 ? inspectOfferingMetadata(host, item, locale) : {}),
-    }));
-  }
-
-  const reconstructions: {
-    readonly package: string;
-    readonly symbol: string;
-    readonly key: string;
-    readonly scope: "local" | "official";
-  }[] = [];
-  for (const contribution of host.packages.contributions("hypit.nle-render")) {
-    const value = contribution.value as {
-      readonly pictureReconstructions?: readonly { readonly symbol?: unknown }[];
-    } | undefined;
-    const scope = isLocalComponentPackage(contribution.package) ? "local" as const : "official" as const;
-    for (const entry of value?.pictureReconstructions ?? []) {
-      if (typeof entry?.symbol !== "string" || entry.symbol.length === 0) continue;
-      if (options.scope && options.scope !== "all" && scope !== options.scope) continue;
-      reconstructions.push({
-        package: contribution.package,
-        symbol: entry.symbol,
-        key: `${contribution.package}#${entry.symbol}`,
-        scope,
-      });
-    }
-  }
 
   return {
     root: host.boundary.root,
@@ -952,7 +650,7 @@ export async function writeProjectComponentFile(
   host: NodeProjectHost,
   rawPath: string,
   content: string,
-  offeringDetails?: OfferingDetails,
+  componentInspector?: ProjectComponentInspector,
 ) {
   const relPath = normalizeComponentRelPath(rawPath);
   const bytes = Buffer.byteLength(content, "utf8");
@@ -964,7 +662,7 @@ export async function writeProjectComponentFile(
   await writeFile(target, content, "utf8");
   const inspected = await inspectProjectComponents(host, {
     refresh: true,
-    ...(offeringDetails === undefined ? {} : { offeringDetails }),
+    ...(componentInspector === undefined ? {} : { componentInspector }),
   });
   return {
     path: relPath,

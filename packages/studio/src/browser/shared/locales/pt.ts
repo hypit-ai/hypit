@@ -64,6 +64,10 @@ const pt: StudioMessages = {
   "discover.retry": "Tentar novamente",
   "discover.copiedPrompt": "Prompt copiado para a área de transferência.",
   "discover.defaultProjectName": "Projeto sem título",
+  "discover.packError.signIn": "Entre no Hypit para baixar este pacote.",
+  "discover.packError.signInAction": "Entrar",
+  "discover.packError.unlock": "Este pacote requer um upgrade ou resgate para download.",
+  "discover.packError.unlockAction": "Desbloquear",
 
   "home.projects.heading": "Projetos",
   "home.projects.emptySearch": "Nenhum projeto correspondente.",

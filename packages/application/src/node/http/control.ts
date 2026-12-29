@@ -6,7 +6,6 @@ import {
   applicationProtocolVersion,
   defaultWorkspaceMode,
   isValidExecutionConcurrency,
-  isValidPackId,
   MAX_EXECUTION_CONCURRENCY,
   MIN_EXECUTION_CONCURRENCY,
   workspaceRoute,
@@ -328,14 +327,6 @@ export async function handleControlRoutes(
         defaultModels[key] = value;
       }
     }
-    let pinnedPacks: readonly string[] | undefined;
-    if (body.pinnedPacks !== undefined) {
-      if (!Array.isArray(body.pinnedPacks) || !body.pinnedPacks.every(item => typeof item === "string" && isValidPackId(item.trim()))) {
-        fail(response, "invalid-request", "invalid-pinned-packs", "Application pinnedPacks must be an array of valid Pack ids.");
-        return true;
-      }
-      pinnedPacks = body.pinnedPacks.map(item => item.trim());
-    }
     const updated = await ctx.application.updateSettings({
       ...(typeof body.defaultProjectsDir === "string" ? { defaultProjectsDir: body.defaultProjectsDir } : {}),
       ...(typeof body.preferredPort === "number" ? { preferredPort: body.preferredPort } : {}),
@@ -345,7 +336,6 @@ export async function handleControlRoutes(
       ...(body.previewQuality !== undefined ? { previewQuality: body.previewQuality } : {}),
       ...(body.previewTransport !== undefined ? { previewTransport: body.previewTransport } : {}),
       ...(typeof body.executionConcurrency === "number" ? { executionConcurrency: body.executionConcurrency } : {}),
-      ...(pinnedPacks !== undefined ? { pinnedPacks } : {}),
       ...(body.defaultModels !== undefined ? { defaultModels } : {}),
     });
     sendJson(response, 200, updated);

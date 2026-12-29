@@ -74,7 +74,7 @@ export async function runGeometryDimension(ctx) {
           id: "stk1", kind: "picture", enabled: true,
           items: [{
             id: "logo1", kind: "present", source: "component",
-            component: { package: "@hypit.core/picture-elements", symbol: "hypit-logo" },
+            component: { package: "@hypit.elements/picture-elements", symbol: "hypit-logo" },
             start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
             parameters: { variant: "lockup", color: "#ffffff", accent: "#e4434d" },
             picture: { frame: { width: 300, height: 95, fit: "contain" }, transform: { x: 40, y: 580 } },
@@ -84,7 +84,7 @@ export async function runGeometryDimension(ctx) {
           id: "shp1", kind: "picture", enabled: true,
           items: [{
             id: "shape1", kind: "present", source: "component",
-            component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
             start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
             parameters: { kind: "capsule", fill: "#2244aa", stroke: "#ffffff", strokeWidth: 3 },
             picture: { frame: { width: 260, height: 80, fit: "contain" }, transform: { x: 960, y: 590 } },
@@ -94,7 +94,7 @@ export async function runGeometryDimension(ctx) {
           id: "txt1", kind: "picture", enabled: true,
           items: [{
             id: "text1", kind: "present", source: "component",
-            component: { package: "@hypit.core/text-fine", symbol: "fine" },
+            component: { package: "@hypit.text/text-fine", symbol: "fine" },
             start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
             parameters: {
               style: {
@@ -373,7 +373,7 @@ export async function runGeometryDimension(ctx) {
         id: "v-cap", kind: "picture", enabled: true,
         items: [{
           id: "ntsc-cap", kind: "present", source: "component",
-          component: { package: "@hypit.core/text-fine", symbol: "caption" },
+          component: { package: "@hypit.text/text-fine", symbol: "caption" },
           start: sec(0), duration: capDur, enabled: true,
           sourceTime: { pieces: [{ target: { start: sec(0), end: capDur }, sourceAtStart: sec(0), rate: { numerator: 1, denominator: 1 } }] },
           parameters: {
@@ -556,7 +556,7 @@ export async function runGeometryDimension(ctx) {
         pictureTracks: [{
           id: "stk-bokeh", kind: "stack", isolate: true, enabled: true,
           processes: [{
-            id: "p-bokeh", operator: { package: "@hypit.core/motion-fine", symbol: "bokeh-blur" }, enabled: true,
+            id: "p-bokeh", operator: { package: "@hypit.motion/motion-fine", symbol: "bokeh-blur" }, enabled: true,
             parameters: { focusDistance: 800, focusRange: 140, maxRadius: 16, highlightBoost: 0.3, samples: 40 },
             animations: { focusDistance: { keyframes: [{ at: sec(0), value: 800 }, { at: sec(1), value: 2000 }] } },
           }],
@@ -593,7 +593,7 @@ export async function runGeometryDimension(ctx) {
             picture: {
               frame: { width: w, height: h, fit: "fill" },
               processes: [{
-                id: "b2d", operator: { package: "@hypit.core/motion-fine", symbol: "bokeh-blur" }, enabled: true,
+                id: "b2d", operator: { package: "@hypit.motion/motion-fine", symbol: "bokeh-blur" }, enabled: true,
                 parameters: { focusDistance: 800, focusRange: 100, maxRadius: 16, highlightBoost: 0, samples: 36 },
               }],
             },
@@ -609,7 +609,7 @@ export async function runGeometryDimension(ctx) {
         pictureTracks: [{
           id: "stk-t", kind: "stack", isolate: true, enabled: true,
           processes: [{
-            id: "pb", operator: { package: "@hypit.core/motion-fine", symbol: "bokeh-blur" }, enabled: true,
+            id: "pb", operator: { package: "@hypit.motion/motion-fine", symbol: "bokeh-blur" }, enabled: true,
             parameters: { focusDistance: 1200, focusRange: 100, maxRadius: 16, highlightBoost: 0, samples: 36 },
           }],
           tracks: [{
@@ -628,7 +628,7 @@ export async function runGeometryDimension(ctx) {
                 id: "glass", kind: "picture", enabled: true,
                 items: [{
                   id: "cyan-glass", kind: "present", source: "component",
-                  component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+                  component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
                   start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
                   parameters: { kind: "rectangle", fill: { color: "#22d3ee", opacity: 1 }, stroke: { width: 0 } },
                   picture: { frame: { width: 140, height: 140, fit: "fill" }, transform: { x: 90, y: 20, z: 500 }, opacity: 0.25 },
@@ -699,7 +699,7 @@ export async function runGeometryDimension(ctx) {
         pictureTracks: [{
           id: "stk", kind: "stack", isolate: true, enabled: true,
           processes: [{
-            id: "mt", operator: { package: "@hypit.core/motion-fine", symbol: "motion-tile" }, enabled: true,
+            id: "mt", operator: { package: "@hypit.motion/motion-fine", symbol: "motion-tile" }, enabled: true,
             parameters: { tileWidth: 50, tileHeight: 100, offsetX: 0, offsetY: 0, edgeMode: mode },
           }],
           tracks: [
@@ -707,7 +707,7 @@ export async function runGeometryDimension(ctx) {
               id: "v-l", kind: "picture", enabled: true,
               items: [{
                 id: "l", kind: "present", source: "component",
-                component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+                component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
                 start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
                 parameters: { kind: "rectangle", fill: { color: "#f02020", opacity: 1 }, stroke: { width: 0 } },
                 picture: { frame: { width: 160, height: h, fit: "fill" } },
@@ -717,7 +717,7 @@ export async function runGeometryDimension(ctx) {
               id: "v-r", kind: "picture", enabled: true,
               items: [{
                 id: "r", kind: "present", source: "component",
-                component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+                component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
                 start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
                 parameters: { kind: "rectangle", fill: { color: "#2050f0", opacity: 1 }, stroke: { width: 0 } },
                 picture: { frame: { width: 160, height: h, fit: "fill" }, transform: { x: 160, y: 0 } },
@@ -747,12 +747,12 @@ export async function runGeometryDimension(ctx) {
       id: "geom-radial", name: "geom-radial", width: w, height: h,
       pictureTracks: [{
         id: "stk", kind: "stack", isolate: true, enabled: true,
-        processes: [{ id: "rb", operator: { package: "@hypit.core/motion-fine", symbol: "radial-blur" }, enabled: true, parameters: { mode: "zoom", amount: 70, centerX: 50, centerY: 50, samples: 17 } }],
+        processes: [{ id: "rb", operator: { package: "@hypit.motion/motion-fine", symbol: "radial-blur" }, enabled: true, parameters: { mode: "zoom", amount: 70, centerX: 50, centerY: 50, samples: 17 } }],
         tracks: [{
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "sq", kind: "present", source: "component",
-            component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
             parameters: { kind: "rectangle", fill: { color: "#ffffff", opacity: 1 }, stroke: { width: 0 } },
             picture: { frame: { width: 32, height: 32, fit: "fill" }, transform: { x: 144, y: 74 } },
@@ -806,7 +806,7 @@ export async function runGeometryDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "s", kind: "present", source: "component",
-            component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
             parameters: { kind: "rectangle", fill: { color: "#ffffff", opacity: 1 } },
             picture: {
@@ -847,7 +847,7 @@ export async function runGeometryDimension(ctx) {
             id: "v1", kind: "picture", enabled: true,
             items: [{
               id: "mv-sp", kind: "present", source: "component",
-              component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+              component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
               start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
               parameters: { kind: "rectangle", fill: { color: "#ffffff", opacity: 1 } },
               picture: {
@@ -876,7 +876,7 @@ export async function runGeometryDimension(ctx) {
               id: "bg", kind: "picture", enabled: true,
               items: [{
                 id: "gbg", kind: "present", source: "component",
-                component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+                component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
                 start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
                 parameters: { kind: "rectangle", fill: { color: "#18f060", opacity: 1 } },
                 picture: { frame: { width: w, height: h, fit: "fill" } },
@@ -886,7 +886,7 @@ export async function runGeometryDimension(ctx) {
               id: "in", kind: "picture", enabled: true,
               items: [{
                 id: "blk", kind: "present", source: "component",
-                component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+                component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
                 start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
                 parameters: { kind: "rectangle", fill: { color: "#000000", opacity: 1 } },
                 picture: { frame: { width: 160, height: 90, fit: "fill" }, transform: { x: 80, y: 45 } },
@@ -906,7 +906,7 @@ export async function runGeometryDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "cs", kind: "present", source: "component",
-            component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
             parameters: { kind: "rectangle", fill: { color: "#ffffff", opacity: 1 } },
             picture: {
@@ -933,8 +933,8 @@ export async function runGeometryDimension(ctx) {
             picture: {
               frame: { width: w, height: h, fit: "fill" },
               processes: [
-                { id: "g", operator: { package: "@hypit.core/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 0.05 } } },
-                { id: "b", operator: { package: "@hypit.core/motion-fine", symbol: "blur" }, enabled: true, parameters: { radius: 2 } },
+                { id: "g", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 0.05 } } },
+                { id: "b", operator: { package: "@hypit.motion/motion-fine", symbol: "blur" }, enabled: true, parameters: { radius: 2 } },
               ],
             },
           }],
@@ -951,7 +951,7 @@ export async function runGeometryDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "w-it", kind: "present", source: "component",
-            component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
             parameters: { kind: "rectangle", fill: { color: "#4488cc", opacity: 1 } },
             picture: {
@@ -1057,31 +1057,31 @@ export async function runGeometryDimension(ctx) {
         items: [
           {
             id: "d-a", kind: "present", source: "component",
-            component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
             start: sec(0), duration: sec(6, 30), enabled: true, sourceTime: linearMap(6, 30),
             parameters: { kind: "rectangle", fill: { color: "#f03020", opacity: 1 } },
             picture: {
               frame: { width: 160, height: 160, fit: "fill" }, transform: { x: 80, y: 10 },
               processes: [
-                { id: "p-mt", operator: { package: "@hypit.core/motion-fine", symbol: "motion-tile" }, enabled: true, parameters: { tileWidth: 100, tileHeight: 100, offsetX: 0, offsetY: 0, edgeMode: "mirror-repeat" }, animations: { offsetX: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 60 }] } } },
-                { id: "p-rb", operator: { package: "@hypit.core/motion-fine", symbol: "radial-blur" }, enabled: true, parameters: { mode: "zoom", amount: 25, centerX: 20, centerY: 50, samples: 9 }, animations: { centerX: { keyframes: [{ at: sec(0), value: 20 }, { at: sec(6, 30), value: 80 }] } } },
-                { id: "p-ch", operator: { package: "@hypit.core/motion-fine", symbol: "chromatic" }, enabled: true, parameters: { offset: 0, angle: 0, intensity: 100 }, animations: { offset: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 20 }] }, angle: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 90 }] } } },
-                { id: "p-hl", operator: { package: "@hypit.core/color-fine", symbol: "halation" }, enabled: true, parameters: { intensity: 1.0, threshold: 0.5, radius: 14, redShift: 0 }, animations: { redShift: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 1 }] } } },
-                { id: "p-rd", operator: { package: "@hypit.core/motion-fine", symbol: "rounding" }, enabled: true, parameters: { radius: 0 }, animations: { radius: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(4, 30), value: 56 }] } } },
+                { id: "p-mt", operator: { package: "@hypit.motion/motion-fine", symbol: "motion-tile" }, enabled: true, parameters: { tileWidth: 100, tileHeight: 100, offsetX: 0, offsetY: 0, edgeMode: "mirror-repeat" }, animations: { offsetX: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 60 }] } } },
+                { id: "p-rb", operator: { package: "@hypit.motion/motion-fine", symbol: "radial-blur" }, enabled: true, parameters: { mode: "zoom", amount: 25, centerX: 20, centerY: 50, samples: 9 }, animations: { centerX: { keyframes: [{ at: sec(0), value: 20 }, { at: sec(6, 30), value: 80 }] } } },
+                { id: "p-ch", operator: { package: "@hypit.motion/motion-fine", symbol: "chromatic" }, enabled: true, parameters: { offset: 0, angle: 0, intensity: 100 }, animations: { offset: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 20 }] }, angle: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 90 }] } } },
+                { id: "p-hl", operator: { package: "@hypit.color/color-fine", symbol: "halation" }, enabled: true, parameters: { intensity: 1.0, threshold: 0.5, radius: 14, redShift: 0 }, animations: { redShift: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 1 }] } } },
+                { id: "p-rd", operator: { package: "@hypit.motion/motion-fine", symbol: "rounding" }, enabled: true, parameters: { radius: 0 }, animations: { radius: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(4, 30), value: 56 }] } } },
               ],
             },
           },
           {
             id: "d-b", kind: "present", source: "component",
-            component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
             start: sec(6, 30), duration: sec(6, 30), enabled: true, sourceTime: linearMap(6, 30),
             parameters: { kind: "rectangle", fill: { color: "#2040e0", opacity: 1 } },
             picture: {
               frame: { width: w, height: h, fit: "fill" },
               processes: [
-                { id: "p-matte", operator: { package: "@hypit.core/motion-fine", symbol: "media-matte" }, enabled: true, parameters: { channel: "luma", invert: false, feather: 0, opacity: 100 } },
-                { id: "p-pf", operator: { package: "@hypit.core/motion-fine", symbol: "perspective-flight" }, enabled: true, parameters: {} },
-                { id: "p-bk", operator: { package: "@hypit.core/motion-fine", symbol: "bokeh-blur" }, enabled: true, parameters: { focusDistance: 1000, focusRange: 200, maxRadius: 8, highlightBoost: 0, samples: 16 } },
+                { id: "p-matte", operator: { package: "@hypit.motion/motion-fine", symbol: "media-matte" }, enabled: true, parameters: { channel: "luma", invert: false, feather: 0, opacity: 100 } },
+                { id: "p-pf", operator: { package: "@hypit.motion/motion-fine", symbol: "perspective-flight" }, enabled: true, parameters: {} },
+                { id: "p-bk", operator: { package: "@hypit.motion/motion-fine", symbol: "bokeh-blur" }, enabled: true, parameters: { focusDistance: 1000, focusRange: 200, maxRadius: 8, highlightBoost: 0, samples: 16 } },
               ],
             },
           },
@@ -1089,7 +1089,7 @@ export async function runGeometryDimension(ctx) {
       }],
       transitions: [{
         id: "tr-w", outgoing: "d-a", incoming: "d-b", duration: sec(4, 30),
-        operator: { package: "@hypit.core/motion-fine", symbol: "wipe" }, parameters: { direction: "right", softness: 5, easing: "linear" },
+        operator: { package: "@hypit.motion/motion-fine", symbol: "wipe" }, parameters: { direction: "right", softness: 5, easing: "linear" },
       }],
     });
     const declPrep = await ctx.prepareProject(declProj, { pictureOnly: true });
@@ -1117,7 +1117,7 @@ export async function runGeometryDimension(ctx) {
           id: "v-bg", kind: "picture", enabled: true,
           items: [{
             id: "bg", kind: "present", source: "component",
-            component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
             start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2),
             parameters: { kind: "rectangle", fill: { color: "#103090", opacity: 1 } },
             picture: { frame: { width: w, height: h, fit: "fill" } },
@@ -1135,7 +1135,7 @@ export async function runGeometryDimension(ctx) {
                   frame: { width: 120, height: 120, fit: "fill" },
                   transform: { x: 100, y: 30, rotationY: 36, perspective: 500 },
                   opacity: 0.5, blendMode: "screen",
-                  processes: [{ id: "g-sub", operator: { package: "@hypit.core/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 1.0 } } }],
+                  processes: [{ id: "g-sub", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 1.0 } } }],
                 },
               }],
             },
@@ -1143,12 +1143,12 @@ export async function runGeometryDimension(ctx) {
               id: "v-inc", kind: "picture", enabled: true,
               items: [{
                 id: "inc-card", kind: "present", source: "component",
-                component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+                component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
                 start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2),
                 parameters: { kind: "rectangle", fill: { color: "#202020", opacity: 1 } },
                 picture: {
                   frame: { width: 20, height: 20, fit: "fill" }, transform: { x: 290, y: 150 },
-                  processes: [{ id: "g-inc", operator: { package: "@hypit.core/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 0.4 } } }],
+                  processes: [{ id: "g-inc", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 0.4 } } }],
                 },
               }],
             },
@@ -1163,7 +1163,7 @@ export async function runGeometryDimension(ctx) {
             id: "sv1", kind: "picture", enabled: true,
             items: [{
               id: "s-red", kind: "present", source: "component",
-              component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+              component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
               start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2),
               parameters: { kind: "rectangle", fill: { color: "#a02020", opacity: 1 } },
               picture: { frame: { width: 120, height: 120, fit: "fill" } },
@@ -1186,7 +1186,7 @@ export async function runGeometryDimension(ctx) {
         kind: "picture-process.replace",
         composition: fusionProj.compositions[0].id,
         item: "inc-card",
-        process: { id: "g-inc", operator: { package: "@hypit.core/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 1.4 } } },
+        process: { id: "g-inc", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 1.4 } } },
       }],
     });
     const prepB = await ctx.prepareProject(txRes, { pictureOnly: true, cache });
@@ -1218,14 +1218,14 @@ export async function runGeometryDimension(ctx) {
       pictureTracks: [{
         id: "stk-r", kind: "stack", isolate: true, enabled: true,
         processes: [{
-          id: "g-rng", operator: { package: "@hypit.core/color-fine", symbol: "grade" }, enabled: true,
+          id: "g-rng", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true,
           activeRange: { start: sec(2, 10), end: sec(4, 10) }, parameters: { grade: { exposure: 2.0 } },
         }],
         tracks: [{
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "gray", kind: "present", source: "component",
-            component: { package: "@hypit.core/picture-elements", symbol: "shape" },
+            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
             start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2),
             parameters: { kind: "rectangle", fill: { color: "#404040", opacity: 1 } },
             picture: { frame: { width: w, height: h, fit: "fill" } },
@@ -1290,7 +1290,7 @@ export async function runGeometryDimension(ctx) {
       const timingSec = insp.value.sections?.find(s => s.id === "nle-picture-timing");
       const reconField = timingSec?.fields?.find(f => f.id === "reconstruction");
       const optVals = (reconField?.options ?? []).map(o => o.value);
-      assert(optVals.includes("@hypit.core/motion-fine#frame-blend") && optVals.includes("@hypit.core/motion-fine#optical-flow"),
+      assert(optVals.includes("@hypit.motion/motion-fine#frame-blend") && optVals.includes("@hypit.motion/motion-fine#optical-flow"),
         `geometry.inspector-recon: expected frame-blend & optical-flow, got ${JSON.stringify(optVals)}`);
     } finally {
       await sessInsp.close?.();

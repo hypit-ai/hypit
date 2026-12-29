@@ -37,7 +37,7 @@ through `NleProjectService` (single-writer, revisioned, undoable, and pushed liv
     `NleComponentSceneLayer`; shutter sample count scales deterministically with delivery `quality`
     (`draft` / `standard` / `high`), and static items fold to zero overhead.
 - **Zero implicit ghost processes**: clips carry no automatic default color grade or audio filter.
-  Apply `@hypit.core/color-fine`, `@hypit.core/motion-fine`, or `@hypit.core/audio-fine` explicitly.
+  Apply `@hypit.color/color-fine`, `@hypit.motion/motion-fine`, or `@hypit.audio/audio-fine` explicitly.
 - **Picture routing, mattes, and masks (zero cross-item visual ID coupling)**:
   - Layer clipping / knockout / one-matte-many-layers use `blend-mode` (`source-atop`,
     `stencil-alpha`, `silhouette-alpha`, `stencil-luma`, `silhouette-luma`, plus standard & HSL
@@ -45,8 +45,8 @@ through `NleProjectService` (single-writer, revisioned, undoable, and pushed liv
   - Named live Picture inputs (`<picture-input name="..." source="signal|media|composition">`)
     attach to any Picture `<process>`, `<adjust>`, `<component>`, or `<transition>`. Use an
     offscreen `<signal>` track when feeding a timed track, clip, or component into a matte or
-    shader port (e.g. `@hypit.core/motion-fine#media-matte`).
-  - Ordered layer clipping uses `<process>` (`@hypit.core/motion-fine#mask` or `media-matte`) so you
+    shader port (e.g. `@hypit.motion/motion-fine#media-matte`).
+  - Ordered layer clipping uses `<process>` (`@hypit.motion/motion-fine#mask` or `media-matte`) so you
     control stacking order relative to `border`, `shadow`, and `blur`.
   - Localized effect selection (Power Window / frosted glass card / selective grade) uses a
     self-contained `<mask kind="path|picture">` child directly on Picture `<process>`, `<adjust>`,
@@ -178,9 +178,9 @@ hypit nle effects --schema
 ### Example Atomic Batches (Place Clip, Grade, Sidechain Music Bus)
 
 ```sh
-# Adopt needed core Pack components into <project>/components/packs/hypit.core/ once per project:
-hypit pack adopt hypit.core --component color-fine
-hypit pack adopt hypit.core --component audio-fine
+# Adopt needed core Pack components into <project>/components/packs/<packId>/ once per project:
+hypit pack adopt hypit.color --component color-fine
+hypit pack adopt hypit.audio --component audio-fine
 
 hypit nle place --input - <<'EOF'
 [{ "kind": "media.materialize", "id": "shot-1", "media": "assets/takes/take-1.mp4", "at": 0 }]
@@ -196,10 +196,10 @@ EOF
 
 hypit nle effects --dry-run --input - <<'EOF'
 [
-  { "kind": "process.materialize", "id": "grade-1", "package": "@hypit.core/color-fine", "offering": "grade",
+  { "kind": "process.materialize", "id": "grade-1", "package": "@hypit.color/color-fine", "offering": "grade",
     "target": { "kind": "items", "items": ["shot-1"] }, "parameters": { "exposure": 0.15, "contrast": 0.1 } },
   { "kind": "process.materialize", "id": "duck-1", "target": { "kind": "audio-bus", "bus": "music" },
-    "package": "@hypit.core/audio-fine", "offering": "audio-duck",
+    "package": "@hypit.audio/audio-fine", "offering": "audio-duck",
     "parameters": { "thresholdDb": -32, "ratio": 8, "attackMs": 25, "releaseMs": 450 },
     "busInputs": { "sidechain": "dialogue" } }
 ]
@@ -237,7 +237,7 @@ For large structured edits (dozens of word-timed subtitles from `transcription.v
 cuts, or data-driven lower thirds), create the shared record via `hypit nle mix-and-shared` and
 pipe the generated cue operations array straight into `hypit nle place --input -`.
 
-Caption contract for `@hypit.core/text-fine` (`symbol: "caption"`, offerings `caption`, `caption-outline`,
+Caption contract for `@hypit.text/text-fine` (`symbol: "caption"`, offerings `caption`, `caption-outline`,
 `caption-pill`, `caption-pop`, `caption-wipe`):
 - `parameters.caption` accepts **only** `{ "parts": [...], "timings": { ... } }`; each part may carry optional `"attributes": [{ "name": "...", "value": ... }]` matched by `style.attributeFaces` for per-word typography overrides.
 - Any part carrying `"segment"` **must not contain whitespace** — put spaces in separate plain
@@ -248,14 +248,14 @@ Caption contract for `@hypit.core/text-fine` (`symbol: "caption"`, offerings `ca
   `parameters`.
 
 ```sh
-hypit pack adopt hypit.core --component text-fine
+hypit pack adopt hypit.text --component text-fine
 
 hypit nle mix-and-shared --input - <<'EOF'
 [{
   "kind": "parameter-record.create",
   "id": "caption-style",
   "name": "Main Captions",
-  "component": { "package": "@hypit.core/text-fine", "symbol": "caption" },
+  "component": { "package": "@hypit.text/text-fine", "symbol": "caption" },
   "group": "style",
   "parameters": {
     "style": {
@@ -274,7 +274,7 @@ hypit nle place --dry-run --input - <<'EOF'
 [{
   "kind": "component.materialize",
   "id": "sub-1",
-  "package": "@hypit.core/text-fine",
+  "package": "@hypit.text/text-fine",
   "offering": "caption-outline",
   "at": 0.4,
   "duration": 1.8,

@@ -64,6 +64,10 @@ const es: StudioMessages = {
   "discover.retry": "Reintentar",
   "discover.copiedPrompt": "Prompt copiado al portapapeles.",
   "discover.defaultProjectName": "Proyecto sin título",
+  "discover.packError.signIn": "Inicia sesión en Hypit para descargar este paquete.",
+  "discover.packError.signInAction": "Iniciar sesión",
+  "discover.packError.unlock": "Este paquete requiere una mejora o activación para descargarlo.",
+  "discover.packError.unlockAction": "Desbloquear",
 
   "home.projects.heading": "Proyectos",
   "home.projects.emptySearch": "No hay proyectos que coincidan.",

@@ -913,6 +913,7 @@ export function Studio({
                         shelf={catalogCtrl.shelf}
                         ensuringKey={catalogCtrl.ensuringKey}
                         installingPacks={catalogCtrl.installingPacks}
+                        installingPackJobs={catalogCtrl.installingPackJobs}
                         usedMedia={session.project.usedMedia}
                         disabled={false}
                         folderDrop={catalogCtrl.assetDrag.drag?.folder}
@@ -935,6 +936,7 @@ export function Studio({
                         onAdoptShelfOffering={catalogCtrl.adoptShelfOffering}
                         onAdoptShelfAsset={catalogCtrl.adoptShelfAsset}
                         onDownloadShelfCard={catalogCtrl.downloadShelfCard}
+                        onCancelPackInstall={catalogCtrl.cancelPackInstall}
                         onPreviewMedia={previewAsset}
                         onPreviewPackAsset={previewPackAsset}
                         onOpenMediaFolder={showProgramme}

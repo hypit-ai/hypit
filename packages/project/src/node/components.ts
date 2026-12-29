@@ -8,6 +8,11 @@ import {
   createProjectPackageEnvironment,
   defineHypitPackage,
   isLocalComponentPackage,
+  isValidPackComponentSlug,
+  isValidPackId,
+  packComponentBrowserEntryCandidates,
+  packComponentEntryCandidates,
+  packComponentPackageName,
   type HypitPackageModule,
   type ProjectComponentChange,
   type ProjectComponentDiagnostic,
@@ -26,54 +31,6 @@ import {
 const codeExtensions = [".tsx", ".ts", ".mjs", ".js"] as const;
 const entryBasenames = ["index.tsx", "index.ts", "index.mjs", "index.js"] as const;
 const browserEntryBasenames = ["scene.tsx", "scene.ts", "scene.mjs", "scene.js", "client.tsx", "client.ts", "client.mjs", "client.js"] as const;
-const scopedComponentEntryCandidates = [
-  "src/hypit.tsx",
-  "src/hypit.ts",
-  "hypit.tsx",
-  "hypit.ts",
-  "dist/hypit.js",
-  "dist/hypit.mjs",
-  "hypit.js",
-  "hypit.mjs",
-  "index.tsx",
-  "index.ts",
-  "index.mjs",
-  "index.js",
-] as const;
-const scopedComponentBrowserEntryCandidates = [
-  "src/scene.tsx",
-  "src/scene.ts",
-  "scene.tsx",
-  "scene.ts",
-  "scene.mjs",
-  "scene.js",
-  "src/client.tsx",
-  "src/client.ts",
-  "dist/client.mjs",
-  "dist/client.js",
-  "client.tsx",
-  "client.ts",
-  "client.mjs",
-  "client.js",
-] as const;
-
-const scopedNamespacePattern = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])$/u;
-const scopedDirSlugPattern = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])$/u;
-const scopedComponentSlugPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
-
-function isValidScopedNamespaceDir(value: string): boolean {
-  if (value.length === 0 || value.length > 64) return false;
-  const dot = value.indexOf(".");
-  if (dot <= 0 || dot !== value.lastIndexOf(".")) return false;
-  const ns = value.slice(0, dot);
-  const slug = value.slice(dot + 1);
-  if (!scopedNamespacePattern.test(ns) || !scopedDirSlugPattern.test(slug)) return false;
-  return !ns.includes("--") && !slug.includes("--");
-}
-
-function isValidScopedComponentSlug(value: string): boolean {
-  return scopedComponentSlugPattern.test(value);
-}
 
 function resolveInsideDirectory(dirReal: string, relPath: string): string | undefined {
   const candidate = resolve(dirReal, relPath);
@@ -114,7 +71,7 @@ function resolveLocalComponentEntry(dirReal: string): string | undefined {
       }
     }
   }
-  for (const rel of scopedComponentEntryCandidates) {
+  for (const rel of packComponentEntryCandidates) {
     const found = resolveInsideDirectory(dirReal, rel);
     if (found !== undefined) return found;
   }
@@ -705,7 +662,7 @@ async function scanAndLoadComponents(options: {
       if (!scopeEntry.isDirectory() || scopeEntry.name.startsWith(".") || scopeEntry.name.startsWith("_")) continue;
       const scopeId = scopeEntry.name;
       const scopeDirPath = join(scopedRoot, scopeId);
-      if (!isValidScopedNamespaceDir(scopeId)) {
+      if (!isValidPackId(scopeId)) {
         diagnostics.push({
           id: scopeId,
           package: `@${scopeId}`,
@@ -724,7 +681,7 @@ async function scanAndLoadComponents(options: {
           if (!(codeExtensions as readonly string[]).includes(ext)) continue;
           const slug = basename(entry.name, ext);
           const relativePath = `components/packs/${scopeId}/${entry.name}`;
-          if (!isValidScopedComponentSlug(slug)) {
+          if (!isValidPackComponentSlug(slug)) {
             diagnostics.push({
               id: `${scopeId}/${slug}`,
               package: `@${scopeId}/${slug}`,
@@ -733,7 +690,7 @@ async function scanAndLoadComponents(options: {
             });
             continue;
           }
-          const packageName = `@${scopeId}/${slug}`;
+          const packageName = packComponentPackageName(scopeId, slug);
           if (loadedPackageNames.has(packageName)) {
             diagnostics.push({
               id: `${scopeId}/${slug}`,
@@ -777,7 +734,7 @@ async function scanAndLoadComponents(options: {
           const slug = entry.name;
           const dirPath = join(scopeDirPath, slug);
           const relativePath = `components/packs/${scopeId}/${slug}`;
-          if (!isValidScopedComponentSlug(slug)) {
+          if (!isValidPackComponentSlug(slug)) {
             diagnostics.push({
               id: `${scopeId}/${slug}`,
               package: `@${scopeId}/${slug}`,
@@ -786,7 +743,7 @@ async function scanAndLoadComponents(options: {
             });
             continue;
           }
-          const packageName = `@${scopeId}/${slug}`;
+          const packageName = packComponentPackageName(scopeId, slug);
           if (loadedPackageNames.has(packageName)) {
             diagnostics.push({
               id: `${scopeId}/${slug}`,
@@ -808,7 +765,7 @@ async function scanAndLoadComponents(options: {
               });
               continue;
             }
-            const browserEntry = scopedComponentBrowserEntryCandidates
+            const browserEntry = packComponentBrowserEntryCandidates
               .map(rel => resolveInsideDirectory(dirReal, rel))
               .find((found): found is string => found !== undefined);
             const { module, clientBundlePath } = await loadCachedOrCompile({

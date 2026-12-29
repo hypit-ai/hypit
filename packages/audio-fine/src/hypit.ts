@@ -554,7 +554,7 @@ const audioPitch = defineProcess({
 });
 
 export const hypitPackage = definePackage({
-  package: "@hypit.core/audio-fine",
+  package: "@hypit.audio/audio-fine",
   localization: audioFineLocalization,
   entries: [
     audioGain,

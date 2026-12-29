@@ -20,6 +20,7 @@ import {
   openNodeApplicationPacks,
   openNodeApplicationServer,
   openNodeApplicationStateStore,
+  type BundledPackSpec,
   type ExternalPackComponentReference,
   type NodeApplicationExecutionAdapter,
   type NodeApplicationPacksService,
@@ -27,7 +28,6 @@ import {
   type NodeApplicationRenderStageAdapter,
   type NodeApplicationRenderWorkerAdapter,
   type NodeApplicationServer,
-  type SeedCorePackPackage,
 } from "@hypit/application/node";
 import { createStudioAppNodeAdapter } from "@hypit/studio/node";
 import { ensureNodeCanvas, openNodeCanvas, type NodeCanvas } from "@hypit/canvas/node";
@@ -48,8 +48,9 @@ import {
 } from "@hypit/nle/session";
 import {
   createNleShelfCatalog,
+  extractNleAdoptedPackageDependencies,
+  inspectNleProjectComponents,
   nleStudioNodeProductAdapter,
-  nleOfferingDetails,
 } from "@hypit/nle/session/node";
 import type { NleShelfCatalog } from "@hypit/nle/session/protocol";
 import { prepareNodeProjectFile } from "@hypit/project/node";
@@ -192,14 +193,59 @@ async function ensureCanonicalDocument(project: ProjectHost, product: string, do
   }
 }
 
-function coreHypitPackPackages(): readonly SeedCorePackPackage[] {
+function bundledHypitPacks(): readonly BundledPackSpec[] {
   const resolveDir = (specifier: string) => dirname(dirname(fileURLToPath(import.meta.resolve(specifier))));
   return [
-    { slug: "text-fine", directory: resolveDir("@hypit/text-fine/hypit") },
-    { slug: "picture-elements", directory: resolveDir("@hypit/picture-elements/hypit") },
-    { slug: "color-fine", directory: resolveDir("@hypit/color-fine/hypit") },
-    { slug: "motion-fine", directory: resolveDir("@hypit/motion-fine/hypit") },
-    { slug: "audio-fine", directory: resolveDir("@hypit/audio-fine/hypit") },
+    {
+      manifest: {
+        format: "hypit.pack.v1",
+        id: "hypit.text",
+        title: { en: "Hypit Text", "zh-CN": "Hypit 文本", "zh-TW": "Hypit 文字", ja: "Hypit テキスト", ko: "Hypit 텍스트" },
+        description: { en: "Built-in typography and caption components." },
+        minEngineVersion: "0.1.0",
+      },
+      packages: [{ slug: "text-fine", directory: resolveDir("@hypit/text-fine/hypit") }],
+    },
+    {
+      manifest: {
+        format: "hypit.pack.v1",
+        id: "hypit.elements",
+        title: { en: "Hypit Elements", "zh-CN": "Hypit 图形元素", "zh-TW": "Hypit 圖形元素", ja: "Hypit エレメント", ko: "Hypit 요소" },
+        description: { en: "Built-in vector shapes and brand elements." },
+        minEngineVersion: "0.1.0",
+      },
+      packages: [{ slug: "picture-elements", directory: resolveDir("@hypit/picture-elements/hypit") }],
+    },
+    {
+      manifest: {
+        format: "hypit.pack.v1",
+        id: "hypit.color",
+        title: { en: "Hypit Color", "zh-CN": "Hypit 调色", "zh-TW": "Hypit 調色", ja: "Hypit カラー", ko: "Hypit 컬러" },
+        description: { en: "Built-in color grading, optical bloom, and film halation." },
+        minEngineVersion: "0.1.0",
+      },
+      packages: [{ slug: "color-fine", directory: resolveDir("@hypit/color-fine/hypit") }],
+    },
+    {
+      manifest: {
+        format: "hypit.pack.v1",
+        id: "hypit.motion",
+        title: { en: "Hypit Motion", "zh-CN": "Hypit 动效与转场", "zh-TW": "Hypit 動效與轉場", ja: "Hypit モーション", ko: "Hypit 모션" },
+        description: { en: "Built-in animations, visual effects, masks, and transitions." },
+        minEngineVersion: "0.1.0",
+      },
+      packages: [{ slug: "motion-fine", directory: resolveDir("@hypit/motion-fine/hypit") }],
+    },
+    {
+      manifest: {
+        format: "hypit.pack.v1",
+        id: "hypit.audio",
+        title: { en: "Hypit Audio", "zh-CN": "Hypit 音频处理", "zh-TW": "Hypit 音訊處理", ja: "Hypit オーディオ", ko: "Hypit 오디오" },
+        description: { en: "Built-in audio mixing and signal processing operators." },
+        minEngineVersion: "0.1.0",
+      },
+      packages: [{ slug: "audio-fine", directory: resolveDir("@hypit/audio-fine/hypit") }],
+    },
   ];
 }
 
@@ -258,18 +304,18 @@ export function openNodeHypitApplication(
     defaultProjectsDir: nodeHypitDefaultProjectsDir(),
   });
   const jobs = options.jobs ?? createApplicationJobTracker();
-  const corePackages = coreHypitPackPackages();
+  const bundledPacks = bundledHypitPacks();
   const ownsPacks = options.packs === undefined;
   const packs = options.packs ?? openNodeApplicationPacks({
     dataRoot,
     cacheRoot,
-    corePackages,
+    bundledPacks,
     engineVersion: hypitRelease,
     jobs,
-    pinnedPacks: () => state.settings().pinnedPacks ?? [],
     resolveGrant: createNodePackContentGrantResolver(
       options.credential === undefined ? {} : { credential: options.credential },
     ),
+    inspectAdoptedPackage: extractNleAdoptedPackageDependencies,
     collectExternalPackComponents,
   });
   const ownsShelf = options.shelf === undefined;
@@ -410,6 +456,7 @@ export function openNodeHypitApplication(
       removeAssets: true,
       shelf,
       closeShelf: ownsShelf,
+      allowedDependencyPackIds: packs.bundledPackIds,
       ...(options.localPictureVideo === undefined ? {} : { mediaTools: options.localPictureVideo }),
     }), createCanvasStudioProductProvider({
       subscribeCatalogChanged: listener => host.subscribe(event => {
@@ -494,7 +541,12 @@ export function openNodeHypitApplicationServer(
     home,
     assertMediaUnused: assertProjectMediaUnused,
     rewriteAssetPaths: rewriteProjectAssetPaths,
-    offeringDetails: nleOfferingDetails,
+    componentInspector: input => inspectNleProjectComponents(
+      input,
+      application.packs?.bundledPackIds === undefined
+        ? {}
+        : { allowedDependencyPackIds: application.packs.bundledPackIds },
+    ),
     release: hypitRelease,
     products: [nleStudioNodeProductAdapter, canvasStudioNodeProductAdapter, ...(options.productAdapters ?? [])],
     ...(options.executionAdapter === undefined ? {} : { executionAdapter: options.executionAdapter }),

@@ -1,3 +1,4 @@
+import { isValidRemotePackId } from "@hypit/project";
 import type { WorkspaceMode } from "./api.js";
 import type { ResolvedStudioTheme } from "./shared/theme.js";
 
@@ -43,9 +44,9 @@ export type DiscoverThemeTransition = {
 
 export type DiscoverPackState = {
   readonly id: string;
-  readonly version: string;
   readonly state: "available" | "ready";
-  readonly updateAvailable?: boolean;
+  readonly bundled?: boolean;
+  readonly incompatible?: boolean;
 };
 
 export type ShellToDiscoverMessage =
@@ -70,6 +71,7 @@ export type ShellToDiscoverMessage =
     readonly type: "hypit:packs-state";
     readonly packs: readonly DiscoverPackState[];
     readonly installingPackIds: readonly string[];
+    readonly installingProgress?: Readonly<Record<string, number>>;
   };
 
 export type DiscoverAction =
@@ -279,13 +281,6 @@ export function writeCachedDiscoverTabs(origin: string, tabs: readonly DiscoverT
   }
 }
 
-function isValidPackIdSyntax(raw: unknown): raw is string {
-  return typeof raw === "string"
-    && raw.trim().length > 0
-    && raw.trim().length <= 64
-    && /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/u.test(raw.trim());
-}
-
 export function parseDiscoverMessage(raw: unknown): DiscoverToShellMessage | undefined {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const record = raw as Record<string, unknown>;
@@ -340,7 +335,7 @@ export function parseDiscoverMessage(raw: unknown): DiscoverToShellMessage | und
           };
         }
         case "installPack": {
-          if (!isValidPackIdSyntax(record.packId)) return undefined;
+          if (typeof record.packId !== "string" || !isValidRemotePackId(record.packId.trim())) return undefined;
           const claimCode = typeof record.claimCode === "string" && record.claimCode.trim().length > 0
             ? record.claimCode.trim()
             : undefined;
@@ -352,7 +347,7 @@ export function parseDiscoverMessage(raw: unknown): DiscoverToShellMessage | und
           };
         }
         case "newProjectFromPack": {
-          if (!isValidPackIdSyntax(record.packId)) return undefined;
+          if (typeof record.packId !== "string" || !isValidRemotePackId(record.packId.trim())) return undefined;
           const name = typeof record.name === "string" && record.name.trim().length > 0
             ? record.name.trim()
             : undefined;

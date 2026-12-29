@@ -15,15 +15,23 @@ import { resolvePackComponentEntry } from "../packages/application/src/node/pack
 import {
   assertPackId,
   assertRemotePackId,
-  corePackId,
-  isLocalOnlyPackId,
   isValidPackId,
   isValidRemotePackId,
   maxPackIdLength,
+  normalizePackAssetRelPath,
+  packAssetAdoptedPath,
+  packCardKey,
+  packComponentAdoptedPath,
   packComponentPackageName,
+  packDisplayFormat,
+  parsePackAudioPreview,
+  parsePackCard,
+  parsePackDisplay,
   parsePackId,
   parsePackPackageName,
+  parsePackVisualPreview,
   reservedPackNamespaces,
+  resolvePackText,
 } from "../packages/application/src/packs.ts";
 import { createProjectPackageEnvironment } from "../packages/project/src/package-environment.ts";
 import {
@@ -33,27 +41,35 @@ import {
 import { readNleProject } from "../packages/nle/src/project.ts";
 import { collectNleProjectPackageSymbols } from "../packages/nle/src/references.ts";
 import { classifyProjectAssetFile } from "../packages/media/src/media-types.ts";
-import { corePackOfferings } from "virtual:core-pack-offerings";
+import { bundledPackIds, bundledPackOfferings } from "virtual:bundled-pack-offerings";
 
 export {
   assertPackId,
   assertRemotePackId,
+  bundledPackIds,
+  bundledPackOfferings,
   classifyProjectAssetFile,
   collectNleProjectPackageSymbols,
-  corePackId,
-  corePackOfferings,
   createNleStudioPackageBridge,
   createProjectPackageEnvironment,
   isCapabilityId,
   isCapabilityProtocolId,
-  isLocalOnlyPackId,
   isValidPackId,
   isValidRemotePackId,
   maxPackIdLength,
+  normalizePackAssetRelPath,
+  packAssetAdoptedPath,
+  packCardKey,
+  packComponentAdoptedPath,
   packComponentPackageName,
+  packDisplayFormat,
+  parsePackAudioPreview,
+  parsePackCard,
+  parsePackDisplay,
   parsePackId,
   parsePackManifest,
   parsePackPackageName,
+  parsePackVisualPreview,
   parsePacksIndex,
   parseProjectManifest,
   parseShelfSnapshot,
@@ -61,6 +77,7 @@ export {
   readNleProject,
   reservedPackNamespaces,
   resolvePackComponentEntry,
+  resolvePackText,
 };
 
 export const cdnPointerFormat = "hypit.cdn-pointer.v1";
@@ -363,6 +380,67 @@ export function validateShelfSnapshot(value, baseUrl = "https://cdn.hypit.ai/she
 }
 
 /**
+ * Strictly validate a Pack display catalog (`hypit.pack-display.v1`, e.g. `display.json`)
+ * reusing `@hypit/project`'s neutral `PackCard` parser and verifying public blob paths and cross-references.
+ */
+export function validatePackDisplay(value, options = {}) {
+  const display = parsePackDisplay(value, options.baseUrl, { strict: true });
+  const requirePublicBlobPaths = options.requirePublicBlobPaths !== false;
+  const expectedPackId = options.packId;
+  const packAssets = options.packAssets instanceof Set
+    ? options.packAssets
+    : options.packAssets !== undefined
+      ? new Set(options.packAssets)
+      : undefined;
+  const offeringsByPackage = options.offeringsByPackage === undefined
+    ? undefined
+    : options.offeringsByPackage instanceof Map
+      ? options.offeringsByPackage
+      : new Map(
+          Object.entries(options.offeringsByPackage).map(([pkg, ids]) => [
+            pkg,
+            ids instanceof Set ? ids : new Set(Array.isArray(ids) ? ids : Object.keys(ids)),
+          ]),
+        );
+
+  if (expectedPackId !== undefined && display.packId !== expectedPackId) {
+    throw new Error(`Pack display packId "${display.packId}" does not match expected Pack "${expectedPackId}".`);
+  }
+  if (requirePublicBlobPaths) {
+    if (display.cover?.poster !== undefined) validatePublicBlobPath(display.cover.poster, `Pack display "${display.packId}".cover.poster`);
+    if (display.cover?.motion !== undefined) validatePublicBlobPath(display.cover.motion, `Pack display "${display.packId}".cover.motion`);
+  }
+  for (const card of display.cards) {
+    if (card.packId !== display.packId) {
+      throw new Error(`Pack display "${display.packId}" card "${card.id}" must belong to "${display.packId}", found "${card.packId}".`);
+    }
+    if (card.kind === "asset") {
+      if (packAssets !== undefined && !packAssets.has(card.asset)) {
+        throw new Error(`Pack display "${display.packId}" asset card "${card.id}" references missing asset "${card.asset}".`);
+      }
+      if (requirePublicBlobPaths && card.preview !== undefined) {
+        if (card.assetKind === "audio") {
+          if (card.preview.audio !== undefined) validatePublicBlobPath(card.preview.audio, `Pack display card "${card.id}".preview.audio`);
+        } else {
+          if (card.preview.poster !== undefined) validatePublicBlobPath(card.preview.poster, `Pack display card "${card.id}".preview.poster`);
+          if (card.preview.motion !== undefined) validatePublicBlobPath(card.preview.motion, `Pack display card "${card.id}".preview.motion`);
+        }
+      }
+    } else {
+      if (requirePublicBlobPaths && card.preview !== undefined) {
+        if (card.preview.poster !== undefined) validatePublicBlobPath(card.preview.poster, `Pack display card "${card.id}".preview.poster`);
+        if (card.preview.motion !== undefined) validatePublicBlobPath(card.preview.motion, `Pack display card "${card.id}".preview.motion`);
+      }
+      const pkgOfferings = offeringsByPackage?.get(card.package);
+      if (pkgOfferings !== undefined && !pkgOfferings.has(card.offering)) {
+        throw new Error(`Pack display "${display.packId}" card "${card.id}" references unknown offering "${card.offering}" on "${card.package}".`);
+      }
+    }
+  }
+  return display;
+}
+
+/**
  * Strictly validate a private `manifests/packs/<rev>.json` grant manifest (`hypit.packs-grant-manifest.v1`).
  * When `options.expectedIndex` is supplied, enforces 1:1 parity against the public `packs/v1` snapshot.
  */
@@ -616,10 +694,10 @@ export function validateShelfCrossReferences(rawOrSnapshot, options = {}) {
   const requirePublicBlobPaths = options.requirePublicBlobPaths !== false;
   const knownPackIds = options.knownPackIds === undefined
     ? undefined
-    : new Set([corePackId, ...options.knownPackIds]);
+    : new Set([...bundledPackIds, ...options.knownPackIds]);
   const packAssetsByPackId = options.packAssetsByPackId;
   const offeringsByPackage = new Map(
-    Object.entries(corePackOfferings).map(([pkg, ids]) => [pkg, new Set(ids)]),
+    Object.entries(bundledPackOfferings).map(([pkg, ids]) => [pkg, new Set(ids)]),
   );
   if (options.offeringsByPackage !== undefined) {
     const entries = options.offeringsByPackage instanceof Map
@@ -713,14 +791,12 @@ function collectStaticDefaultAssets(code) {
  * `files` is an array of `{ relPath: string, content?: string }` (text files populate `content`).
  */
 export function validatePackSources(packId, files, options = {}) {
-  if (options.allowLocalNamespace === true) {
-    assertPackId(packId, "Pack id");
-  } else {
-    assertRemotePackId(packId, "Pack id");
-  }
+  assertRemotePackId(packId, "Pack id");
+  const allowedBasePackIds = new Set(bundledPackIds);
   let sawManifest = false;
   let manifest;
   let mediaLock;
+  let displayRaw;
   const assetRelPaths = new Set();
   const componentFiles = [];
 
@@ -733,6 +809,10 @@ export function validatePackSources(packId, files, options = {}) {
         throw new Error(`Pack "${packId}" pack.json declares id "${manifest.id}".`);
       }
       sawManifest = true;
+    }
+    if (rel === "display.json") {
+      if (typeof file.content !== "string") throw new Error(`Pack "${packId}" missing display.json content.`);
+      displayRaw = JSON.parse(file.content);
     }
     if (rel === "media.lock.json") {
       if (typeof file.content !== "string") throw new Error(`Pack "${packId}" missing media.lock.json content.`);
@@ -767,14 +847,12 @@ export function validatePackSources(packId, files, options = {}) {
     if (rel === "timeline.svml") {
       if (typeof file.content !== "string") throw new Error(`Pack "${packId}" missing timeline.svml content.`);
       const project = readNleProject(file.content);
-      if (options.allowCrossPackDependencies !== true) {
-        for (const sym of collectNleProjectPackageSymbols(project)) {
-          const parsed = parsePackPackageName(sym.package);
-          if (parsed !== undefined && parsed.packId !== packId && parsed.packId !== corePackId) {
-            throw new Error(
-              `Pack "${packId}" timeline.svml violates zero cross-Pack dependency rule: references "${sym.package}" (only "@${packId}/*" and "@${corePackId}/*" allowed).`,
-            );
-          }
+      for (const sym of collectNleProjectPackageSymbols(project)) {
+        const parsed = parsePackPackageName(sym.package);
+        if (parsed !== undefined && parsed.packId !== packId && !allowedBasePackIds.has(parsed.packId)) {
+          throw new Error(
+            `Pack "${packId}" timeline.svml violates zero cross-Pack dependency rule: references "${sym.package}" (only "@${packId}/*" and bundled official Packs allowed).`,
+          );
         }
       }
     }
@@ -800,8 +878,22 @@ export function validatePackSources(packId, files, options = {}) {
     }
   }
 
+  let display;
+  if (displayRaw !== undefined) {
+    display = validatePackDisplay(displayRaw, {
+      packId,
+      packAssets: assetRelPaths,
+      requirePublicBlobPaths: options.requirePublicBlobPaths !== false,
+    });
+  }
+
   if (!sawManifest) {
     throw new Error(`Pack "${packId}" is missing required pack.json.`);
   }
-  return { manifest, ...(mediaLock === undefined ? {} : { mediaLock }), assetRelPaths };
+  return {
+    manifest,
+    ...(mediaLock === undefined ? {} : { mediaLock }),
+    ...(display === undefined ? {} : { display }),
+    assetRelPaths,
+  };
 }

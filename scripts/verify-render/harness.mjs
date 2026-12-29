@@ -538,14 +538,16 @@ export async function openVerifyHarness({ requireHw = false, backend = "auto", c
   const lease = await app.openProject({ id: reg.id });
   const host = lease.host;
 
-  // Adopt core `hypit.core` Pack components into `<project>/components/packs/hypit.core/`.
+  // Adopt bundled official domain Pack components into `<project>/components/packs/<packId>/<slug>/`.
   await app.packs.adopt({
     project: host,
-    items: ["text-fine", "picture-elements", "color-fine", "motion-fine", "audio-fine"].map(slug => ({
-      kind: "component",
-      packId: "hypit.core",
-      slug,
-    })),
+    items: [
+      { kind: "component", packId: "hypit.text", slug: "text-fine" },
+      { kind: "component", packId: "hypit.elements", slug: "picture-elements" },
+      { kind: "component", packId: "hypit.color", slug: "color-fine" },
+      { kind: "component", packId: "hypit.motion", slug: "motion-fine" },
+      { kind: "component", packId: "hypit.audio", slug: "audio-fine" },
+    ],
   });
 
   const delivery = pkgs.openNleDeliveryService({ host, executor: renderRuntime.video });

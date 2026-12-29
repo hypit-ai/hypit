@@ -8,8 +8,19 @@ import type { PictureClientDownloadPlan, PictureVideoDeliveryProfile } from "@hy
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
 import type { MediaAssetReference } from "@hypit/media/asset";
 import type { ProjectAssetEdit, ProjectAssetEditResult } from "@hypit/media/asset/service";
-import { editProjectMediaAsset, importProjectMediaFile } from "../api.js";
-import { getTabSurfaceId } from "../api.js";
+import {
+  packCardKey,
+  resolvePackText,
+} from "@hypit/project";
+import {
+  adoptPackItems,
+  editProjectMediaAsset,
+  getTabSurfaceId,
+  importProjectMediaFile,
+  installHostPack,
+  packAssetMediaUrl,
+  PackInstallError,
+} from "../api.js";
 import { getActiveLocale } from "../shared/i18n.js";
 import { nleT } from "./i18n.js";
 import type {
@@ -51,31 +62,6 @@ function normalizeStudioBase(base: string): string {
 }
 
 export type StudioPackLocalizedText = PackLocalizedText;
-
-export function resolvePackText(
-  value: StudioPackLocalizedText | undefined,
-  locale?: string,
-): string {
-  if (value === undefined) return "";
-  if (typeof value === "string") return value;
-  const requested = locale?.trim();
-  if (requested) {
-    const exact = value[requested];
-    if (typeof exact === "string" && exact.length > 0) return exact;
-    const base = requested.split(/[-_]/u)[0]?.toLowerCase();
-    if (base) {
-      for (const [key, text] of Object.entries(value)) {
-        if (key.toLowerCase() === base || key.toLowerCase().startsWith(`${base}-`)) {
-          if (typeof text === "string" && text.length > 0) return text;
-        }
-      }
-    }
-  }
-  if (typeof value.en === "string" && value.en.length > 0) return value.en;
-  const first = Object.values(value).find(entry => typeof entry === "string" && entry.length > 0);
-  return first ?? "";
-}
-
 export type StudioShelfCategory = ShelfCardCategory;
 export type StudioShelfAssetKind = ShelfAssetKind;
 export type StudioShelfSubcategory = ShelfSubcategoryEntry;
@@ -86,94 +72,14 @@ export type StudioShelfProjection = NleShelfProjection;
 export type StudioPackAdoptItem = PackAdoptItem;
 export type StudioAdoptPackItemsResult = AdoptPackItemsResult;
 
-export function packCardKey(packId: string, cardId: string): string {
-  return `${packId}:${cardId}`;
-}
-
-export function packAssetMediaUrl(packId: string, relPath: string): string {
-  const encodedRel = relPath
-    .replace(/^\/+/u, "")
-    .split("/")
-    .map(segment => encodeURIComponent(segment))
-    .join("/");
-  return `/api/packs/${encodeURIComponent(packId)}/assets/${encodedRel}`;
-}
-
-export class PackInstallError extends Error {
-  readonly status: number;
-  readonly code?: string | undefined;
-  readonly unlockUrl?: string | undefined;
-
-  constructor(
-    message: string,
-    options: {
-      readonly status: number;
-      readonly code?: string | undefined;
-      readonly unlockUrl?: string | undefined;
-    },
-  ) {
-    super(message);
-    this.name = "PackInstallError";
-    this.status = options.status;
-    this.code = options.code;
-    this.unlockUrl = options.unlockUrl;
-  }
-}
-
-export async function installPack(input: {
-  readonly packId: string;
-  readonly update?: boolean;
-  readonly force?: boolean;
-  readonly claimCode?: string;
-}): Promise<{
-  readonly packId: string;
-  readonly version: string;
-  readonly directory: string;
-  readonly downloaded: boolean;
-  readonly updated: boolean;
-  readonly bytes?: number;
-}> {
-  const response = await fetch("/api/packs/install", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  const data = await response.json().catch(() => ({})) as {
-    readonly packId: string;
-    readonly version: string;
-    readonly directory: string;
-    readonly downloaded: boolean;
-    readonly updated: boolean;
-    readonly bytes?: number;
-    readonly error?: string;
-    readonly message?: string;
-    readonly code?: string;
-    readonly unlockUrl?: string;
-  };
-  if (!response.ok) {
-    throw new PackInstallError(data.error ?? data.message ?? `Pack install failed (${response.status}).`, {
-      status: response.status,
-      ...(typeof data.code === "string" ? { code: data.code } : {}),
-      ...(typeof data.unlockUrl === "string" ? { unlockUrl: data.unlockUrl } : {}),
-    });
-  }
-  return data;
-}
-
-export async function adoptPackItems(input: {
-  readonly projectId: string;
-  readonly items: readonly StudioPackAdoptItem[];
-  readonly overwrite?: boolean;
-}): Promise<StudioAdoptPackItemsResult> {
-  const response = await fetch("/api/packs/adopt", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  const data = await response.json() as StudioAdoptPackItemsResult & { readonly error?: string };
-  if (!response.ok) throw new Error(data.error ?? `Pack adopt failed (${response.status}).`);
-  return data;
-}
+export {
+  adoptPackItems,
+  installHostPack as installPack,
+  packAssetMediaUrl,
+  packCardKey,
+  PackInstallError,
+  resolvePackText,
+};
 
 export type StudioApplicationHardwareProfile = {
   readonly platform?: string;

@@ -161,7 +161,7 @@ const TS_EXTS = new Set([".ts", ".tsx", ".mts"]);
 // ---------------------------------------------------------------------------
 {
   const corePackages = ["temporal", "media", "project", "picture-program", "render-local", "nle"];
-  const finePkgRe = /@(?:hypit|hypit\.core)\/(?:color-fine|motion-fine|text-fine|audio-fine|picture-elements|ranking-board)\b/;
+  const finePkgRe = /@(?:hypit|hypit\.[a-z0-9-]+)\/(?:color-fine|motion-fine|text-fine|audio-fine|picture-elements|ranking-board)\b/;
   for (const pkg of corePackages) {
     for (const file of walkFiles(join(ROOT, "packages", pkg, "src"), TS_EXTS)) {
       const sf = parseTs(file);
@@ -497,7 +497,7 @@ assertNoRuntimeImportCycles("render-local-no-cycles", join(ROOT, "packages/rende
 // 10. application-product-agnostic: @hypit/application stays product-neutral
 // ---------------------------------------------------------------------------
 {
-  const productLeakRe = /^(?:hypit\.nle-studio|hypit\.canvas-studio|\/api\/shelf)$/;
+  const productLeakRe = /^(?:hypit\.(?:nle|canvas)-|\/api\/shelf)/;
   for (const file of walkFiles(join(ROOT, "packages/application/src"), TS_EXTS)) {
     const sf = parseTs(file);
     for (const text of collectStringTexts(sf)) {
