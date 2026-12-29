@@ -491,7 +491,25 @@ export async function runColorDimension(ctx) {
       const sessCsc = await openNleStudioProductSession({ project: host, document: "timeline-opt-csc-srgb.svml", frameExecutor: renderRuntime.video, delivery });
       try {
         const prog = (await sessCsc.observe({ kind: "preview" })).value.programme;
-        await sessCsc.programme.state(prog.generation, 0);
+        const st = await sessCsc.programme.state(prog.generation, 0);
+        // Stateless update.json: LRU hit returns incremental diff; missing/evicted baseline returns full replace.
+        const diffRes = await sessCsc.programme.update(prog.generation, prog.generation, 0, st.presentation.window, 0);
+        assert(diffRes.update.replace !== true && diffRes.update.baseRevision === 0 && diffRes.update.revision === 1,
+          `color.stateless-diff: expected incremental diff on LRU hit (got ${JSON.stringify(diffRes.update)})`);
+        const replaceRes = await sessCsc.programme.update(
+          prog.generation,
+          "00000000-0000-0000-0000-000000000000",
+          1,
+          "999-1000",
+          0,
+        );
+        assert(
+          replaceRes.update.replace === true
+            && replaceRes.update.baseRevision === 1
+            && replaceRes.update.revision === 2
+            && replaceRes.update.state.frameCount === st.state.frameCount,
+          `color.stateless-replace: expected replace fallback on evicted baseline`,
+        );
         const insp = (await sessCsc.observe({ kind: "inspector", item: "card" })).value;
         const bloomProc = insp.processes.find(p => p.id === "pb");
         const bloomSec = bloomProc?.sections.find(s => s.fields?.some(f => f.id === "intensity")) ?? bloomProc?.sections[0];
