@@ -210,11 +210,10 @@ export function createCompositorPresentation(
     const screenTarget = gpu.acquireScreenTarget(pixelW, pixelH)!;
     const canvasRegion: PictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
     gpu.clearTarget(screenTarget, [0, 0, 0, 0]);
-    const canImportExt = gpu.supportsZeroCopyExternalVideo
-      && typeof VideoFrame === "function"
+    const isOpaqueFrame = typeof VideoFrame === "function"
       && source instanceof VideoFrame
       && isOpaqueVideoSource(source);
-    if (canImportExt) {
+    if (isOpaqueFrame && gpu.supportsZeroCopyExternalVideo) {
       gpu.drawQuad(screenTarget, canvasRegion, pixelW, pixelH, null, canvasRegion, mat4Identity(), 1, null, 0, "none", null, 0, source);
       gpu.flush();
       gpu.commitScreenPresentation();
@@ -233,7 +232,7 @@ export function createCompositorPresentation(
       externalUploadTex.ledger.setPinned(true);
       try {
         gpu.uploadImage(externalUploadTex, source as VideoSourceLike, { opaque: isOpaqueVideoSource(source) });
-        gpu.drawQuad(screenTarget, canvasRegion, pixelW, pixelH, externalUploadTex.view, canvasRegion, mat4Identity(), 1, null, 0, "none");
+        gpu.drawQuad(screenTarget, canvasRegion, pixelW, pixelH, externalUploadTex.view, canvasRegion, mat4Identity(), 1, null, 0, "none", null, 0, null, isOpaqueFrame ? "linear" : "mip");
         gpu.flush();
         gpu.commitScreenPresentation();
       } finally {

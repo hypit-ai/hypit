@@ -31,6 +31,8 @@ export type { CompositorBackendKind, CompositorBackendPreference, HostGpuDriverI
 
 export type BackendTextureFormat = LedgerTextureFormat;
 export type BlitBlendMode = "over" | "add" | "max" | "none";
+/** `drawQuad` source filter; `mip` is trilinear with anisotropy. */
+export type BlitFilter = "mip" | "linear" | "nearest";
 
 export type VideoColorRemap = {
   readonly matrix: Float32Array;
@@ -316,7 +318,8 @@ export type CompositorBackend = {
     uvRect?: readonly [number, number, number, number] | null,
     uvRot?: number,
     externalSource?: VideoFrame | null,
-    nearest?: boolean,
+    /** Ignored for `externalSource`, which is always sampled linearly. */
+    filter?: BlitFilter,
   ): void;
 
   // 4. Screen targets, RGBA8 readback primitive & Sink B packed readback

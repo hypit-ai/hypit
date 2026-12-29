@@ -7,6 +7,7 @@ import type {
   BackendPoly3dProgram,
   BackendTextureView,
   BlitBlendMode,
+  BlitFilter,
   DrawPoly3dInput,
   FragmentProgramSpec,
   FragmentSamplerBindingSpec,
@@ -87,7 +88,7 @@ export type WebGl2Pipelines = {
     uvRect?: readonly [number, number, number, number] | null,
     uvRot?: number,
     externalSource?: VideoFrame | null,
-    nearest?: boolean,
+    filter?: BlitFilter,
   ): void;
   dispose(): void;
 };
@@ -583,7 +584,7 @@ export function createWebGl2Pipelines(deps: {
     uvRect: readonly [number, number, number, number] | null = null,
     uvRot = 0,
     externalSource: VideoFrame | null = null,
-    nearest = false,
+    filter: BlitFilter = "mip",
   ): void {
     if (externalSource !== null) throw createFatalGpuRenderError(EXTERNAL_VIDEO_UNSUPPORTED);
     packBlitQuadUniforms(blitU, {
@@ -607,7 +608,7 @@ export function createWebGl2Pipelines(deps: {
     const compiled = getBlitPipeline(blendMode);
     drawTexMap.clear();
     drawTexMap.set(2, srcHandle);
-    const chosenSampler = resources.getGlSampler(nearest ? "nearest" : "mip");
+    const chosenSampler = resources.getGlSampler(filter);
     drawCompiled(
       compiled,
       dstHandle,
