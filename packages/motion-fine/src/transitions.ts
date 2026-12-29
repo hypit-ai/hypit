@@ -47,6 +47,9 @@ const opticalMorphFragment = `
 struct Params {
   u_progress: f32,
   u_useCutFallback: f32,
+  u_warpStrength: f32,
+  u_cutSensitivity: f32,
+  u_occlusionFeather: f32,
 };
 
 fn morphToPerceptual(c: vec4<f32>) -> vec4<f32> {
@@ -73,8 +76,18 @@ fn morphEvalCandidate(uv: vec2<f32>, v: vec2<f32>, alpha: f32, flowDims: vec2<f3
   if (alpha <= 0.0005) { return textureSampleLevel(u_outgoing, samp, uv, 0.0); }
   if (alpha >= 0.9995) { return textureSampleLevel(u_incoming, samp, uv, 0.0); }
 
+  let warpStrength = clamp(u.u_warpStrength, 0.0, 1.5);
+  if (warpStrength <= 0.001) {
+    let rawOut = textureSampleLevel(u_outgoing, samp, uv, 0.0);
+    let rawIn = textureSampleLevel(u_incoming, samp, uv, 0.0);
+    return mix(rawOut, rawIn, alpha);
+  }
+
   let cutInfo = textureSampleLevel(u_cut, samp, vec2<f32>(0.5), 0.0);
-  let cutFallback = select(0.0, smoothstep(0.25, 0.75, cutInfo.x), u.u_useCutFallback > 0.5);
+  let cutCenter = mix(0.85, 0.15, clamp(u.u_cutSensitivity, 0.0, 1.0));
+  let cutLo = max(0.02, cutCenter - 0.25);
+  let cutHi = min(0.98, cutCenter + 0.25);
+  let cutFallback = select(0.0, smoothstep(cutLo, cutHi, cutInfo.x), u.u_useCutFallback > 0.5);
   if (cutFallback >= 0.999) {
     let rawOut = textureSampleLevel(u_outgoing, samp, uv, 0.0);
     let rawIn = textureSampleLevel(u_incoming, samp, uv, 0.0);
@@ -109,8 +122,9 @@ fn morphEvalCandidate(uv: vec2<f32>, v: vec2<f32>, alpha: f32, flowDims: vec2<f3
   let e6 = morphEvalCandidate(uv, v6, alpha, flowDims);
   if (e6 < bestErr) { bestErr = e6; bestV = v6; }
 
-  let p0 = clamp(uv - alpha * bestV, vec2<f32>(0.0), vec2<f32>(1.0));
-  let p1 = clamp(uv + (1.0 - alpha) * bestV, vec2<f32>(0.0), vec2<f32>(1.0));
+  let effV = bestV * warpStrength;
+  let p0 = clamp(uv - alpha * effV, vec2<f32>(0.0), vec2<f32>(1.0));
+  let p1 = clamp(uv + (1.0 - alpha) * effV, vec2<f32>(0.0), vec2<f32>(1.0));
   let c0 = textureSampleLevel(u_outgoing, samp, p0, 0.0);
   let c1 = textureSampleLevel(u_incoming, samp, p1, 0.0);
 
@@ -118,16 +132,20 @@ fn morphEvalCandidate(uv: vec2<f32>, v: vec2<f32>, alpha: f32, flowDims: vec2<f3
   let bAt0 = textureSampleLevel(u_flow, samp, clamp(p0 + f0, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).zw;
   let f0Px = f0 * flowDims;
   let bAt0Px = bAt0 * flowDims;
-  let occ0 = smoothstep(0.35, 1.15, length(f0Px + bAt0Px) / max(length(f0Px), 2.0));
+  let occFeather = clamp(u.u_occlusionFeather, 0.0, 1.0);
+  let occLo = mix(0.20, 0.50, occFeather);
+  let occHi = mix(0.75, 1.55, occFeather);
+  let occ0 = smoothstep(occLo, occHi, length(f0Px + bAt0Px) / max(length(f0Px), 2.0));
 
   let b1 = textureSampleLevel(u_flow, samp, p1, 0.0).zw;
   let fAt1 = textureSampleLevel(u_flow, samp, clamp(p1 + b1, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).xy;
   let b1Px = b1 * flowDims;
   let fAt1Px = fAt1 * flowDims;
-  let occ1 = smoothstep(0.35, 1.15, length(b1Px + fAt1Px) / max(length(b1Px), 2.0));
+  let occ1 = smoothstep(occLo, occHi, length(b1Px + fAt1Px) / max(length(b1Px), 2.0));
 
-  let w0 = (1.0 - alpha) * (1.0 - occ0 * 0.92);
-  let w1 = alpha * (1.0 - occ1 * 0.92);
+  let occPenalty = mix(0.96, 0.88, occFeather);
+  let w0 = (1.0 - alpha) * (1.0 - occ0 * occPenalty);
+  let w1 = alpha * (1.0 - occ1 * occPenalty);
   let morphed = (c0 * w0 + c1 * w1) / max(w0 + w1, 1e-5);
   if (cutFallback <= 0.001) { return morphed; }
   let rawOut = textureSampleLevel(u_outgoing, samp, uv, 0.0);
@@ -195,6 +213,15 @@ export const opticalMorphTransition = defineTransition({
   duration: { ticks: "1", timeBase: { numerator: 1, denominator: 2 } },
   props: {
     easing: easingField,
+    warpStrength: p.number({
+      label: msg("transition.opticalMorph.warpStrength", "Warp strength"),
+      default: 100,
+      min: 0,
+      max: 150,
+      step: 1,
+      unit: "%",
+      slider: true,
+    }),
     cutFallback: p.select({
       label: msg("transition.opticalMorph.cutFallback", "Scene cut fallback"),
       default: "dissolve",
@@ -202,6 +229,24 @@ export const opticalMorphTransition = defineTransition({
         { value: "dissolve", label: msg("transition.opticalMorph.cutFallback.dissolve", "Smooth dissolve") },
         { value: "off", label: msg("transition.opticalMorph.cutFallback.off", "Force warp") },
       ],
+    }),
+    cutSensitivity: p.number({
+      label: msg("transition.opticalMorph.cutSensitivity", "Cut sensitivity"),
+      default: 50,
+      min: 0,
+      max: 100,
+      step: 1,
+      unit: "%",
+      slider: true,
+    }),
+    occlusionFeather: p.number({
+      label: msg("transition.opticalMorph.occlusionFeather", "Occlusion feather"),
+      default: 50,
+      min: 0,
+      max: 100,
+      step: 1,
+      unit: "%",
+      slider: true,
     }),
   },
   render: ({ props, domain }) => {
@@ -227,6 +272,9 @@ export const opticalMorphTransition = defineTransition({
         uniforms: {
           u_progress: 0,
           u_useCutFallback: useCutFallback,
+          u_warpStrength: props.warpStrength / 100,
+          u_cutSensitivity: props.cutSensitivity / 100,
+          u_occlusionFeather: props.occlusionFeather / 100,
         },
         uniformBindings: {
           u_progress: {

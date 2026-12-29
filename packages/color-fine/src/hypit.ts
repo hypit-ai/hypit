@@ -12,7 +12,8 @@ import {
 import { renderColorFine } from "./render.js";
 import { colorFineParameterGroup, editColorFine, projectColorFine } from "./inspector.js";
 import { colorFineLocalization } from "./localization.js";
-import { bloomEffect, halationEffect } from "./optics.js";
+import { anamorphicFlareEffect, bloomEffect, halationEffect } from "./optics.js";
+import { depthFogEffect, depthGradeEffect } from "./depth.js";
 
 const packageName = "@hypit.color/color-fine";
 const duration = { ticks: "5", timeBase: { numerator: 1, denominator: 1 } };
@@ -20,7 +21,7 @@ const gradeSymbol = { package: packageName, symbol: "grade" };
 
 const opticsPack = definePackage({
   package: packageName,
-  entries: [bloomEffect, halationEffect],
+  entries: [bloomEffect, halationEffect, anamorphicFlareEffect, depthFogEffect, depthGradeEffect],
 });
 const opticsAuthoring = opticsPack.contributions.find(
   (c): c is { readonly kind: "hypit.nle-authoring"; readonly value: NleAuthoringContribution } => c.kind === "hypit.nle-authoring",

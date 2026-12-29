@@ -12,6 +12,7 @@ import { join } from "node:path";
 import {
   assert,
   decodeFrameRgb24,
+  encodeRgbMp4,
   ffmpeg,
   fullFrame,
   isValidBt709ColorRange,
@@ -22,6 +23,7 @@ import {
   probeMedia,
   regionMeanRgb,
   sec,
+  writeRgbSequence,
 } from "./harness.mjs";
 
 export const DIMENSION = {
@@ -32,6 +34,7 @@ export const DIMENSION = {
     "display-transform-dither-and-grade",
     "linear-optics-and-container-csc",
     "gamut-lut-data-and-transfer",
+    "cinema-optics-and-signal-depth",
   ],
 };
 
@@ -757,5 +760,417 @@ export async function runColorDimension(ctx) {
     const wallMs = Math.round(performance.now() - t0);
     console.log(`  PASS color.gamut-lut-data-and-transfer | lutCarry + dataPort/matte + displayP3 + fusedHdr + linearTrc | ${(wallMs / 1000).toFixed(2)}s`);
     ctx.recordResult("color.gamut-lut-data-and-transfer", wallMs, { frames: 7 });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5. cinema-optics-and-signal-depth (R5.2):
+  //    R5.2a: directional-blur, zoom-blur, anisotropic-bokeh, lens-distortion, anamorphic-flare
+  //    R5.2b: film-gate-weave (pure temporal + deterministic seek), enhanced optical-morph
+  //    R5.2c: <signal> inferno-encoded depth video (`asset.adopt` -> offline render + `inspect --at`)
+  //           driving depth-fog, depth-grade (with 1px impulse despike), and anisotropic-bokeh rack focus
+  // ---------------------------------------------------------------------------
+  if (ctx.shouldRunCheck("color", "cinema-optics-and-signal-depth")) {
+    const t0 = performance.now();
+    const { unlink } = await import("node:fs/promises");
+
+    const meanHorizGradBox = (rgb, width, x0, y0, x1, y1) => {
+      let sum = 0;
+      let count = 0;
+      for (let y = y0; y < y1; y += 1) {
+        for (let x = x0 + 1; x < x1; x += 1) {
+          const p0 = (y * width + (x - 1)) * 3;
+          const p1 = (y * width + x) * 3;
+          sum += Math.abs(rgb[p1] - rgb[p0]) + Math.abs(rgb[p1 + 1] - rgb[p0 + 1]) + Math.abs(rgb[p1 + 2] - rgb[p0 + 2]);
+          count += 3;
+        }
+      }
+      return sum / Math.max(count, 1);
+    };
+
+    const docs5 = [
+      "timeline-r52-flare.svml", "timeline-r52-flare-zero.svml",
+      "timeline-r52-dirblur.svml", "timeline-r52-dirblur-zero.svml",
+      "timeline-r52-zoom.svml", "timeline-r52-lens.svml", "timeline-r52-lens-pass.svml",
+      "timeline-r52-aniso2d.svml", "timeline-r52-weave.svml", "timeline-r52-weave-zero.svml",
+      "timeline-r52-morph-zero.svml", "timeline-r52-morph-dissolve.svml",
+      "timeline-r52-depth-fog.svml", "timeline-r52-depth-grade.svml", "timeline-r52-depth-bokeh.svml",
+    ];
+
+    // Synthesize 12-frame scene clip (foreground striped subject at left x=40..130, background striped building at right x=190..280)
+    // and matching matplotlib inferno-encoded depth clip (matching measured `lucataco/depth-anything-video` output + deliberate 1px edge spike).
+    const sceneRaw = join(mediaDir, "r52-scene.rgb");
+    const sceneMp4 = join(mediaDir, "r52-scene.mp4");
+    const depthRaw = join(mediaDir, "r52-depth-inferno.rgb");
+    const depthMp4 = join(mediaDir, "r52-depth-inferno.mp4");
+    const dotPng = join(mediaDir, "r52-dot.png");
+    const stripePng = join(mediaDir, "r52-vstripe.png");
+    const checkerPng = join(mediaDir, "r52-checker.png");
+
+    await Promise.all([
+      (async () => {
+        await writeRgbSequence(sceneRaw, w, h, 12, (f, x, y) => {
+          const shift = f * 2;
+          // Foreground object (left): high-frequency vertical stripes so rack focus gradient is unmistakable
+          if (x >= 40 + shift && x <= 128 + shift && y >= 40 && y <= 148) {
+            const band = ((x - shift) >> 2) & 1;
+            return band === 0 ? [220, 96, 64] : [132, 44, 28];
+          }
+          // Mid/far object (right): high-frequency stripes in neutral slate
+          if (x >= 196 && x <= 284 && y >= 36 && y <= 144) {
+            const band = (x >> 2) & 1;
+            return band === 0 ? [185, 190, 198] : [72, 78, 88];
+          }
+          // Far sky/backdrop
+          return [48, 72, 108];
+        });
+        await encodeRgbMp4({ rawPath: sceneRaw, outPath: sceneMp4, width: w, height: h, fps: 24, gop: 12, bframes: 0 });
+      })(),
+      (async () => {
+        await writeRgbSequence(depthRaw, w, h, 12, (f, x, y) => {
+          const shift = f * 2;
+          // Foreground: inferno(0.85) ~ (247, 200, 48)
+          if (x >= 40 + shift && x <= 128 + shift && y >= 40 && y <= 148) {
+            return [247, 200, 48];
+          }
+          // Deliberate 1px upstream wrap-around impulse spike right above right building (y=35)
+          if (y === 35 && x >= 196 && x <= 284) {
+            return [247, 245, 216];
+          }
+          // Mid/far building: inferno(0.22) ~ (64, 10, 104)
+          if (x >= 196 && x <= 284 && y >= 36 && y <= 144) {
+            return [64, 10, 104];
+          }
+          // Far sky: inferno(0.0) ~ (0, 0, 4)
+          return [0, 0, 4];
+        });
+        await encodeRgbMp4({ rawPath: depthRaw, outPath: depthMp4, width: w, height: h, fps: 24, gop: 12, bframes: 0 });
+      })(),
+      ffmpeg([
+        "-f", "lavfi", "-i", `color=c=black:s=${w}x${h}:d=1,format=rgb24,geq=r='if(lt(hypot(X-160,Y-90),7),255,0)':g='if(lt(hypot(X-160,Y-90),7),255,0)':b='if(lt(hypot(X-160,Y-90),7),255,0)'`,
+        "-frames:v", "1", dotPng,
+      ]),
+      ffmpeg([
+        "-f", "lavfi", "-i", `color=c=black:s=${w}x${h}:d=1,format=rgb24,geq=r='if(between(X,154,166)*between(Y,40,140),240,16)':g='if(between(X,154,166)*between(Y,40,140),240,16)':b='if(between(X,154,166)*between(Y,40,140),240,16)'`,
+        "-frames:v", "1", stripePng,
+      ]),
+      ffmpeg([
+        "-f", "lavfi", "-i", `color=c=black:s=${w}x${h}:d=1,format=rgb24,geq=r='if(eq(mod(floor(X/16)+floor(Y/16),2),0),235,28)':g='if(eq(mod(floor(X/16)+floor(Y/16),2),0),235,28)':b='if(eq(mod(floor(X/16)+floor(Y/16),2),0),235,28)'`,
+        "-frames:v", "1", checkerPng,
+      ]),
+    ]);
+
+    const [sceneAsset, depthAsset, dotAsset, stripeAsset, checkerAsset] = await Promise.all([
+      ctx.adopt(sceneMp4, "video/mp4"),
+      ctx.adopt(depthMp4, "video/mp4"),
+      ctx.adopt(dotPng, "image/png"),
+      ctx.adopt(stripePng, "image/png"),
+      ctx.adopt(checkerPng, "image/png"),
+    ]);
+
+    try {
+      // 5a. Anamorphic Flare (horizontal blue streak + outset + bypassWhen at intensity=0)
+      await ctx.writeTimeline("timeline-r52-flare.svml", {
+        id: "r52-flare", name: "r52-flare", width: w, height: h, colorSpace: "linear-srgb", displayTransform: "agx",
+        pictureTracks: [{
+          id: "v1", kind: "picture", enabled: true,
+          items: [mediaItem("dot", dotAsset, 0, sec(1, 10), {
+            frame: { width: 80, height: 80, fit: "fill" }, transform: { x: 120, y: 50 },
+            processes: [
+              { id: "ex", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 2.5 } } },
+              { id: "af", operator: { package: "@hypit.color/color-fine", symbol: "anamorphic-flare" }, enabled: true, parameters: { intensity: 2.2, threshold: 0.8, knee: 0.2, stretch: 180, verticalSpread: 2, angle: 0, tint: "#3388ff" } },
+            ],
+          })],
+        }],
+      });
+      await ctx.writeTimeline("timeline-r52-flare-zero.svml", {
+        id: "r52-flare-z", name: "r52-flare-z", width: w, height: h, colorSpace: "linear-srgb", displayTransform: "agx",
+        pictureTracks: [{
+          id: "v1", kind: "picture", enabled: true,
+          items: [mediaItem("dot", dotAsset, 0, sec(1, 10), {
+            frame: { width: 80, height: 80, fit: "fill" }, transform: { x: 120, y: 50 },
+            processes: [
+              { id: "ex", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 2.5 } } },
+              { id: "af0", operator: { package: "@hypit.color/color-fine", symbol: "anamorphic-flare" }, enabled: true, parameters: { intensity: 0, threshold: 0.8, knee: 0.2, stretch: 180, verticalSpread: 2, angle: 0, tint: "#3388ff" } },
+            ],
+          })],
+        }],
+      });
+      const [flareSt, flareZeroSt] = await Promise.all([
+        ctx.renderStill({ document: "timeline-r52-flare.svml", destination: "exports/r52-flare.png", frames: [0] }),
+        ctx.renderStill({ document: "timeline-r52-flare-zero.svml", destination: "exports/r52-flare-zero.png", frames: [0] }),
+      ]);
+      // Outside the 80x80 item box horizontally (x=235, y=90) must carry blue anamorphic streak via outset, while far vertically (x=160, y=22) stays dark
+      const flareOutH = pixelAt(flareSt.pixels, w, 235, 90);
+      const flareOutV = pixelAt(flareSt.pixels, w, 160, 22);
+      const flareZeroOutH = pixelAt(flareZeroSt.pixels, w, 235, 90);
+      assert(flareOutH[2] > 28 && flareOutH[2] > flareOutH[0] + 10 && flareOutV[2] < 10 && flareZeroOutH[2] === 0,
+        `r52.anamorphic-flare: outH=${flareOutH} outV=${flareOutV} zeroOutH=${flareZeroOutH}`);
+
+      // 5b. Directional Blur (horizontal smear + bypassWhen at length=0)
+      await ctx.writeTimeline("timeline-r52-dirblur.svml", {
+        id: "r52-dirblur", name: "r52-dirblur", width: w, height: h,
+        pictureTracks: [{
+          id: "v1", kind: "picture", enabled: true,
+          items: [mediaItem("st", stripeAsset, 0, sec(1, 10), {
+            frame: fullFrame(w, h),
+            processes: [{ id: "db", operator: { package: "@hypit.motion/motion-fine", symbol: "directional-blur" }, enabled: true, parameters: { length: 48, angle: 0, samples: 21, edgeMode: "clamp-to-edge" } }],
+          })],
+        }],
+      });
+      await ctx.writeTimeline("timeline-r52-dirblur-zero.svml", {
+        id: "r52-dirblur-z", name: "r52-dirblur-z", width: w, height: h,
+        pictureTracks: [{
+          id: "v1", kind: "picture", enabled: true,
+          items: [mediaItem("st", stripeAsset, 0, sec(1, 10), {
+            frame: fullFrame(w, h),
+            processes: [{ id: "db0", operator: { package: "@hypit.motion/motion-fine", symbol: "directional-blur" }, enabled: true, parameters: { length: 0, angle: 0, samples: 21, edgeMode: "clamp-to-edge" } }],
+          })],
+        }],
+      });
+      const [dirSt, dirZeroSt] = await Promise.all([
+        ctx.renderStill({ document: "timeline-r52-dirblur.svml", destination: "exports/r52-dirblur.png", frames: [0] }),
+        ctx.renderStill({ document: "timeline-r52-dirblur-zero.svml", destination: "exports/r52-dirblur-zero.png", frames: [0] }),
+      ]);
+      const dirSide = pixelAt(dirSt.pixels, w, 178, 90);
+      const dirAbove = pixelAt(dirSt.pixels, w, 160, 22);
+      const dirZeroSide = pixelAt(dirZeroSt.pixels, w, 178, 90);
+      assert(dirSide[0] > 45 && dirAbove[0] < 24 && dirZeroSide[0] < 24,
+        `r52.directional-blur: side=${dirSide} above=${dirAbove} zeroSide=${dirZeroSide}`);
+
+      // 5c. Zoom Blur (protected focal center stays sharper than streaked outer ring)
+      await ctx.writeTimeline("timeline-r52-zoom.svml", {
+        id: "r52-zoom", name: "r52-zoom", width: w, height: h,
+        pictureTracks: [{
+          id: "v1", kind: "picture", enabled: true,
+          items: [mediaItem("chk", checkerAsset, 0, sec(1, 10), {
+            frame: fullFrame(w, h),
+            processes: [{ id: "zb", operator: { package: "@hypit.motion/motion-fine", symbol: "zoom-blur" }, enabled: true, parameters: { amount: 75, centerX: 50, centerY: 50, focusRadius: 25, direction: "outward", samples: 21 } }],
+          })],
+        }],
+      });
+      const zoomSt = await ctx.renderStill({ document: "timeline-r52-zoom.svml", destination: "exports/r52-zoom.png", frames: [0] });
+      const gZoomCenter = meanHorizGradBox(zoomSt.pixels, w, 144, 74, 176, 106);
+      const gZoomEdge = meanHorizGradBox(zoomSt.pixels, w, 16, 74, 64, 106);
+      assert(gZoomCenter > gZoomEdge * 1.45, `r52.zoom-blur: expected sharp center vs blurred edge (center=${gZoomCenter.toFixed(1)} edge=${gZoomEdge.toFixed(1)})`);
+
+      // 5d. Lens Distortion (barrel curvature pulls corners inward leaving dark corners; static zero emits zero shaders)
+      await ctx.writeTimeline("timeline-r52-lens.svml", {
+        id: "r52-lens", name: "r52-lens", width: w, height: h,
+        pictureTracks: [{
+          id: "v1", kind: "picture", enabled: true,
+          items: [{
+            id: "card", kind: "present", source: "component",
+            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
+            parameters: { kind: "rectangle", fill: { color: "#e88838", opacity: 1 } },
+            picture: {
+              frame: fullFrame(w, h),
+              processes: [{ id: "ld", operator: { package: "@hypit.motion/motion-fine", symbol: "lens-distortion" }, enabled: true, parameters: { curvature: -70, edgeCurvature: 0, scale: 100, dispersion: 20, edgeMode: "transparent-border" } }],
+            },
+          }],
+        }],
+      });
+      const lensPassProj = await ctx.writeTimeline("timeline-r52-lens-pass.svml", {
+        id: "r52-lens-pass", name: "r52-lens-pass", width: w, height: h,
+        pictureTracks: [{
+          id: "v1", kind: "picture", enabled: true,
+          items: [{
+            id: "card", kind: "present", source: "component",
+            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
+            parameters: { kind: "rectangle", fill: { color: "#e88838", opacity: 1 } },
+            picture: {
+              frame: fullFrame(w, h),
+              processes: [{ id: "ld0", operator: { package: "@hypit.motion/motion-fine", symbol: "lens-distortion" }, enabled: true, parameters: { curvature: 0, edgeCurvature: 0, scale: 100, dispersion: 0, edgeMode: "transparent-border" } }],
+            },
+          }],
+        }],
+      });
+      const lensPassComp = (await ctx.prepareProject(lensPassProj, { pictureOnly: true }))
+        .compilePicture({ frameRate: { numerator: 30, denominator: 1 }, canvas: { width: w, height: h, background: "#000000" } }).document.compositor;
+      assert(Object.values(lensPassComp.nodes).every(n => n.kind !== "shader"),
+        `r52.lens-distortion: static identity must passthrough with zero shader nodes`);
+      const lensSt = await ctx.renderStill({ document: "timeline-r52-lens.svml", destination: "exports/r52-lens.png", frames: [0] });
+      const lensCorner = pixelAt(lensSt.pixels, w, 4, 4);
+      const lensCenter = pixelAt(lensSt.pixels, w, 160, 90);
+      assert(lensCorner[0] < 10 && lensCenter[0] > 200, `r52.lens-distortion: corner=${lensCorner} center=${lensCenter}`);
+
+      // 5e. Anisotropic Bokeh 2D uniform oval shape (squeeze=3.0 => tall vertical oval on dot)
+      await ctx.writeTimeline("timeline-r52-aniso2d.svml", {
+        id: "r52-aniso2d", name: "r52-aniso2d", width: w, height: h,
+        pictureTracks: [{
+          id: "v1", kind: "picture", enabled: true,
+          items: [mediaItem("dot2", dotAsset, 0, sec(1, 10), {
+            frame: fullFrame(w, h),
+            processes: [{ id: "ab2", operator: { package: "@hypit.motion/motion-fine", symbol: "anisotropic-bokeh" }, enabled: true, parameters: { maxRadius: 20, squeeze: 3.0, bladeAngle: 0, blades: 6, highlightBoost: 1.0, samples: 48 } }],
+          })],
+        }],
+      });
+      const aniso2dSt = await ctx.renderStill({ document: "timeline-r52-aniso2d.svml", destination: "exports/r52-aniso2d.png", frames: [0] });
+      const anisoVert = pixelAt(aniso2dSt.pixels, w, 160, 112);
+      const anisoHoriz = pixelAt(aniso2dSt.pixels, w, 182, 90);
+      assert(anisoVert[0] > 18 && anisoVert[0] > anisoHoriz[0] + 15,
+        `r52.anisotropic-bokeh(2d): expected vertical oval > horizontal (v=${anisoVert} h=${anisoHoriz})`);
+
+      // 5f. Film Gate Weave (deterministic pure-temporal frame displacement + zero-intensity bypass)
+      await ctx.writeTimeline("timeline-r52-weave.svml", {
+        id: "r52-weave", name: "r52-weave", width: w, height: h,
+        pictureTracks: [{
+          id: "v1", kind: "picture", enabled: true,
+          items: [mediaItem("chk-w", checkerAsset, 0, sec(1), {
+            frame: fullFrame(w, h),
+            processes: [{ id: "fw", operator: { package: "@hypit.motion/motion-fine", symbol: "film-gate-weave" }, enabled: true, parameters: { intensity: 100, amount: 8, rotation: 1.2, speed: 1.8, overscan: 2, seed: 42 } }],
+          })],
+        }],
+      });
+      await ctx.writeTimeline("timeline-r52-weave-zero.svml", {
+        id: "r52-weave-z", name: "r52-weave-z", width: w, height: h,
+        pictureTracks: [{
+          id: "v1", kind: "picture", enabled: true,
+          items: [mediaItem("chk-w0", checkerAsset, 0, sec(1), {
+            frame: fullFrame(w, h),
+            processes: [{ id: "fw0", operator: { package: "@hypit.motion/motion-fine", symbol: "film-gate-weave" }, enabled: true, parameters: { intensity: 0, amount: 8, rotation: 1.2, speed: 1.8, overscan: 2, seed: 42 } }],
+          })],
+        }],
+      });
+      const [wF0, wF12a, wF12b, wZero] = await Promise.all([
+        ctx.renderStill({ document: "timeline-r52-weave.svml", destination: "exports/r52-weave-f0.png", frames: [0] }),
+        ctx.renderStill({ document: "timeline-r52-weave.svml", destination: "exports/r52-weave-f12a.png", frames: [12] }),
+        ctx.renderStill({ document: "timeline-r52-weave.svml", destination: "exports/r52-weave-f12b.png", frames: [12] }),
+        ctx.renderStill({ document: "timeline-r52-weave-zero.svml", destination: "exports/r52-weave-zero.png", frames: [12] }),
+      ]);
+      const weaveDiff = meanAbsRgbDiff(wF0.pixels, wF12a.pixels);
+      const weaveRepeat = meanAbsRgbDiff(wF12a.pixels, wF12b.pixels);
+      const weaveBypassDiff = meanAbsRgbDiff(wZero.pixels, await decodeFrameRgb24(checkerPng, 0));
+      assert(weaveDiff > 5 && weaveRepeat === 0 && weaveBypassDiff < 1.0,
+        `r52.film-gate-weave: f0-vs-f12=${weaveDiff.toFixed(2)} repeat=${weaveRepeat.toFixed(3)} bypass=${weaveBypassDiff.toFixed(2)}`);
+
+      // 5g. Optical Morph enhancement (warpStrength=0 degrades cleanly to linear cross-dissolve)
+      const mkMorphItems = () => [{
+        id: "v1", kind: "picture", enabled: true,
+        items: [
+          mediaItem("m-a", stripeAsset, 0, sec(10, 30), { frame: fullFrame(w, h) }),
+          mediaItem("m-b", checkerAsset, sec(10, 30), sec(10, 30), { frame: fullFrame(w, h) }),
+        ],
+      }];
+      await ctx.writeTimeline("timeline-r52-morph-zero.svml", {
+        id: "r52-morph-0", name: "r52-morph-0", width: w, height: h, colorSpace: "linear-srgb",
+        pictureTracks: mkMorphItems(),
+        transitions: [{
+          id: "tr-m0", outgoing: "m-a", incoming: "m-b", duration: sec(8, 30),
+          operator: { package: "@hypit.motion/motion-fine", symbol: "optical-morph" },
+          parameters: { easing: "linear", warpStrength: 0, cutFallback: "off", cutSensitivity: 50, occlusionFeather: 50 },
+        }],
+      });
+      await ctx.writeTimeline("timeline-r52-morph-dissolve.svml", {
+        id: "r52-morph-dis", name: "r52-morph-dis", width: w, height: h, colorSpace: "linear-srgb",
+        pictureTracks: mkMorphItems(),
+        transitions: [{
+          id: "tr-dis", outgoing: "m-a", incoming: "m-b", duration: sec(8, 30),
+          operator: { package: "@hypit.motion/motion-fine", symbol: "dissolve" },
+          parameters: { easing: "linear" },
+        }],
+      });
+      const [mZeroSt, mDisSt] = await Promise.all([
+        ctx.renderStill({ document: "timeline-r52-morph-zero.svml", destination: "exports/r52-morph-0.png", frames: [10] }),
+        ctx.renderStill({ document: "timeline-r52-morph-dissolve.svml", destination: "exports/r52-morph-dis.png", frames: [10] }),
+      ]);
+      const morphZeroMad = meanAbsRgbDiff(mZeroSt.pixels, mDisSt.pixels);
+      assert(morphZeroMad < 1.5, `r52.optical-morph(warpStrength=0): expected dissolve parity MAD<1.5, got ${morphZeroMad.toFixed(2)}`);
+
+      // 5h. <signal> inferno-encoded depth video (`asset.adopt` -> offline full render + `nle inspect --at`)
+      const mkDepthTimeline = (id, proc) => ({
+        id, name: id, width: w, height: h, colorSpace: "linear-srgb",
+        signals: [{
+          id: "sig-depth", enabled: true,
+          items: [mediaItem("depth-clip", depthAsset, 0, sec(12, 24), { frame: fullFrame(w, h), sourceTime: linearMap(12, 24) })],
+        }],
+        pictureTracks: [{
+          id: "v1", kind: "picture", enabled: true,
+          items: [mediaItem("main-clip", sceneAsset, 0, sec(12, 24), { frame: fullFrame(w, h), sourceTime: linearMap(12, 24), processes: [proc] })],
+        }],
+      });
+
+      const fogProj = await ctx.writeTimeline("timeline-r52-depth-fog.svml", mkDepthTimeline("r52-depth-fog", {
+        id: "p-dfog", operator: { package: "@hypit.color/color-fine", symbol: "depth-fog" }, enabled: true,
+        parameters: { depthEncoding: "auto", invertDepth: false, density: 85, startDepth: 25, endDepth: 95, falloff: "exponential", color: "#c8e0ff", heightFalloff: 0 },
+        pictureInputs: { depthMap: { source: "signal", signal: "sig-depth" } },
+      }));
+      const gradeProj = await ctx.writeTimeline("timeline-r52-depth-grade.svml", mkDepthTimeline("r52-depth-grade", {
+        id: "p-dgrade", operator: { package: "@hypit.color/color-fine", symbol: "depth-grade" }, enabled: true,
+        parameters: {
+          depthEncoding: "auto", invertDepth: false, splitDepth: 45, feather: 14, amount: 100,
+          foreground: { exposure: 0.45, contrast: 0, saturation: 0, warmth: 35 },
+          background: { exposure: -1.6, contrast: 0, saturation: -70, warmth: -45 },
+        },
+        pictureInputs: { depthMap: { source: "signal", signal: "sig-depth" } },
+      }));
+      const bokehProj = await ctx.writeTimeline("timeline-r52-depth-bokeh.svml", mkDepthTimeline("r52-depth-bokeh", {
+        id: "p-dbokeh", operator: { package: "@hypit.motion/motion-fine", symbol: "anisotropic-bokeh" }, enabled: true,
+        parameters: { depthEncoding: "auto", invertDepth: false, focusDepth: 85, focusRange: 14, maxRadius: 16, squeeze: 2.0, bladeAngle: 0, blades: 6, highlightBoost: 0.4, samples: 40 },
+        animations: { focusDepth: { keyframes: [{ at: sec(0), value: 85 }, { at: sec(11, 24), value: 20 }] } },
+        pictureInputs: { depthMap: { source: "signal", signal: "sig-depth" } },
+      }));
+
+      // Assert zero JS evaluators and raw `data` encoding (zero CSC wrapping on depthMap) across all three `<signal>` depth operators
+      for (const [label, proj] of [["depth-fog", fogProj], ["depth-grade", gradeProj], ["anisotropic-bokeh", bokehProj]]) {
+        const comp = (await ctx.prepareProject(proj, { pictureOnly: true }))
+          .compilePicture({ frameRate: { numerator: 24, denominator: 1 }, canvas: { width: w, height: h, background: "#000000" } }).document.compositor;
+        assert(comp.evaluators.length === 0, `r52.${label}: expected 0 JS evaluators, got ${comp.evaluators.length}`);
+        const shaderNode = Object.values(comp.nodes).find(n => n.kind === "shader" && n.inputEncodings?.depthMap === "data");
+        assert(shaderNode !== undefined && comp.nodes[shaderNode.inputs.depthMap]?.kind !== "color-space-convert",
+          `r52.${label}: depthMap must remain raw data without CSC`);
+      }
+
+      // Full deterministic offline MP4 export on depth-fog + still captures on depth-grade & animated depth-bokeh
+      const fogMp4 = await ctx.awaitDelivery(await delivery.start({
+        document: "timeline-r52-depth-fog.svml", destination: "exports/r52-depth-fog.mp4",
+        profile: { picture: { width: w, height: h, frameRate: { numerator: 24, denominator: 1 }, background: "#000000", quality: "high" } },
+      }), "r52.depth-fog-mp4");
+      const [fogF6, gradeSt, bokehF0, bokehF11] = await Promise.all([
+        decodeFrameRgb24(fogMp4.resource.address, 6),
+        ctx.renderStill({ document: "timeline-r52-depth-grade.svml", destination: "exports/r52-depth-grade.png", frames: [6] }),
+        ctx.renderStill({ document: "timeline-r52-depth-bokeh.svml", destination: "exports/r52-depth-bokeh-f0.png", frames: [0] }),
+        ctx.renderStill({ document: "timeline-r52-depth-bokeh.svml", destination: "exports/r52-depth-bokeh-f11.png", frames: [11] }),
+      ]);
+
+      // depth-fog: far sky (160, 16) takes bright blue fog while foreground (96, 94 at f=6) stays warm red-orange
+      const fogSky = pixelAt(fogF6, w, 160, 16);
+      const fogFg = pixelAt(fogF6, w, 96, 94);
+      assert(fogSky[2] > 185 && fogSky[0] > 140 && fogFg[0] > fogFg[2] + 55,
+        `r52.depth-fog: sky=${fogSky} fg=${fogFg}`);
+
+      // depth-grade: foreground stays bright warm, background dims sharply, AND 1px edge spike at y=35 above building is despiked (not bright foreground!)
+      const grFg = regionMeanRgb(gradeSt.pixels, w, 68, 60, 118, 128);
+      const grBg = regionMeanRgb(gradeSt.pixels, w, 210, 56, 268, 124);
+      const grSpikeRow = regionMeanRgb(gradeSt.pixels, w, 206, 35, 274, 36);
+      assert(grFg[0] > 165 && grBg[0] < 95 && grFg[0] > grBg[0] + 75 && grSpikeRow[0] < 75,
+        `r52.depth-grade: fg=${grFg.map(v => v.toFixed(0))} bg=${grBg.map(v => v.toFixed(0))} spikeRow=${grSpikeRow.map(v => v.toFixed(0))}`);
+
+      // anisotropic-bokeh rack focus on <signal> inferno depth track: f=0 sharp foreground / blurred background, f=11 sharp background / blurred foreground
+      const abFg0 = meanHorizGradBox(bokehF0.pixels, w, 46, 52, 122, 136);
+      const abBg0 = meanHorizGradBox(bokehF0.pixels, w, 204, 48, 276, 132);
+      const abFg11 = meanHorizGradBox(bokehF11.pixels, w, 68, 52, 144, 136);
+      const abBg11 = meanHorizGradBox(bokehF11.pixels, w, 204, 48, 276, 132);
+      assert(abFg0 > 12 && abBg0 < 5 && abFg0 > abBg0 * 4 && abBg11 > 18 && abFg11 < 5 && abBg11 > abFg11 * 4,
+        `r52.depth-bokeh: f0(fg=${abFg0.toFixed(1)} bg=${abBg0.toFixed(1)}) f11(fg=${abFg11.toFixed(1)} bg=${abBg11.toFixed(1)})`);
+
+      // nle inspect --at geometric alignment on adopted <signal> depth timeline
+      const sessDepth = await openNleStudioProductSession({ project: host, document: "timeline-r52-depth-fog.svml", frameExecutor: renderRuntime.video, delivery });
+      try {
+        const det = await sessDepth.inspectDetailed({ mode: "at", at: sec(6, 24) });
+        const sb = det.picture.find(item => item.itemId === "main-clip")?.screenBounds;
+        assert(sb !== undefined && Math.abs(sb.x) <= 1 && Math.abs(sb.y) <= 1 && Math.abs(sb.width - w) <= 1 && Math.abs(sb.height - h) <= 1,
+          `r52.inspect-at: unexpected screenBounds=${JSON.stringify(sb)}`);
+      } finally {
+        await sessDepth.close?.();
+      }
+    } finally {
+      for (const d of docs5) await unlink(join(ctx.projRoot, d)).catch(() => undefined);
+    }
+
+    const wallMs = Math.round(performance.now() - t0);
+    console.log(`  PASS color.cinema-optics-and-signal-depth | flare+dirBlur+zoom+lens+anisoBokeh+weave+morph + infernoSignalDepth(fog+grade+rackFocus+inspectAt) | ${(wallMs / 1000).toFixed(2)}s`);
+    ctx.recordResult("color.cinema-optics-and-signal-depth", wallMs, { frames: 26 });
   }
 }

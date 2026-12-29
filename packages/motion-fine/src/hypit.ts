@@ -1,5 +1,6 @@
 import { definePackage } from "@hypit/nle/sdk";
 import { animationEntries } from "./animations.js";
+import { cinemaEffectEntries } from "./cinema-effects.js";
 import { effectEntries } from "./effects.js";
 import { motionFineLocalization } from "./localization.js";
 import { maskEntries } from "./masks.js";
@@ -14,6 +15,7 @@ export const hypitPackage = definePackage({
     ...maskEntries,
     ...animationEntries,
     ...effectEntries,
+    ...cinemaEffectEntries,
     ...transitionEntries,
   ],
 });

@@ -904,6 +904,7 @@ export async function openVerifyHarness({ requireHw = false, backend = "auto", c
     crossfades = [],
     groups = [],
     values,
+    signals,
     extraCompositions = [],
   }) {
     const project = pkgs.createNleProject({ id, name, canvas: { width, height } });
@@ -916,6 +917,7 @@ export async function openVerifyHarness({ requireHw = false, backend = "auto", c
           canvas: { width, height },
           ...(colorSpace === undefined ? {} : { colorSpace }),
           ...(displayTransform === undefined ? {} : { displayTransform }),
+          ...(signals === undefined ? {} : { signals }),
           tracks: pictureTracks,
           transitions,
         },

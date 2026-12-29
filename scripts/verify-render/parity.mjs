@@ -13,6 +13,7 @@
  *   7. `canvas-leaf` with live `context.input(name)` GPU-to-Canvas2D handoff (async PBO on WebGL 2)
  *   8. `directFastPath` multi-layer video + shape Sink A (`encoded-h264` MP4) verifying mid-frame `flush()` never leaks partial frames
  *   9. 4K (`3840x2160`) 16-bit ProRes 422 HQ verifying 8 B/px `RGBA32UI` WebGL 2 readback stays within the 320 MiB constrained 4K ledger cap
+ *  10. R5.2 cinema optics & `<signal>` inferno depth suite (`directional-blur`, `zoom-blur`, `lens-distortion`, `film-gate-weave`, `anamorphic-flare`, `anisotropic-bokeh`, `depth-fog`, `depth-grade`)
  */
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -199,7 +200,7 @@ export async function runDualBackendParity() {
     ]);
 
     // Case 1: 2D compositing + semi-transparent PNG + rotation + blur + multiply blend
-    console.log("\n[parity] 1/9: 2D + semi-transparent PNG + rotation + blur + blend");
+    console.log("\n[parity] 1/10: 2D + semi-transparent PNG + rotation + blur + blend");
     await writeTimeline("parity-2d.svml", {
       id: "parity-2d", name: "parity-2d", width: w, height: h,
       pictureTracks: [
@@ -239,7 +240,7 @@ export async function runDualBackendParity() {
     assert(p1Psnr >= 45 && p1Mad <= 1.0, `parity.2d diverged: PSNR=${p1Psnr} MAD=${p1Mad}`);
 
     // Case 2: 3D BSP intersecting planes + custom WGSL fragment shader (depth AOV)
-    console.log("[parity] 2/9: 3D BSP intersecting planes + custom WGSL fragment depth AOV");
+    console.log("[parity] 2/10: 3D BSP intersecting planes + custom WGSL fragment depth AOV");
     const compDir = join(projRoot, "components", "parity-depth-op");
     await mkdir(compDir, { recursive: true });
     await writeFile(join(compDir, "index.ts"), [
@@ -315,7 +316,7 @@ export async function runDualBackendParity() {
     assert(p2Psnr >= 42 && p2Mad <= 1.5, `parity.3d-depth diverged: PSNR=${p2Psnr} MAD=${p2Mad}`);
 
     // Case 3: 10-bit YUV + 16-bit PNG + linear-srgb grade + 16-bit ProRes 422 HQ (`rgbaPack16`)
-    console.log("[parity] 3/9: 10-bit YUV + 16-bit PNG + linear-srgb grade + 16-bit ProRes 422 HQ");
+    console.log("[parity] 3/10: 10-bit YUV + 16-bit PNG + linear-srgb grade + 16-bit ProRes 422 HQ");
     await writeTimeline("parity-16bit.svml", {
       id: "parity-16bit", name: "parity-16bit", width: w, height: h, colorSpace: "linear-srgb",
       pictureTracks: [
@@ -358,7 +359,7 @@ export async function runDualBackendParity() {
     assert(p3Mad16 <= 128, `parity.16bit-prores diverged: 16-bit MAD=${p3Mad16}`);
 
     // Case 4: Optical-flow 0.5x slow-motion interpolation + pixel motion blur
-    console.log("[parity] 4/9: Optical-flow interpolation + pixel motion blur");
+    console.log("[parity] 4/10: Optical-flow interpolation + pixel motion blur");
     await writeTimeline("parity-flow.svml", {
       id: "parity-flow", name: "parity-flow", width: w, height: h,
       pictureTracks: [{
@@ -387,7 +388,7 @@ export async function runDualBackendParity() {
     assert(p4Psnr >= 38 && p4Mad <= 2.0, `parity.optical-flow diverged: PSNR=${p4Psnr} MAD=${p4Mad}`);
 
     // Case 5: Single-surface 3D video perspective minification (verifies WebGL 2 single-surface mipmap parity)
-    console.log("[parity] 5/9: Single-surface 3D video perspective minification + mipmap");
+    console.log("[parity] 5/10: Single-surface 3D video perspective minification + mipmap");
     await writeTimeline("parity-3d-video-mip.svml", {
       id: "parity-3d-video-mip", name: "parity-3d-video-mip", width: w, height: h,
       pictureTracks: [{
@@ -417,7 +418,7 @@ export async function runDualBackendParity() {
     assert(p5Psnr >= 42 && p5Mad <= 1.5, `parity.3d-video-mip diverged: PSNR=${p5Psnr} MAD=${p5Mad}`);
 
     // Case 6: linear-srgb + AgX & Filmic display transforms + persistent rgba16f trail feedback
-    console.log("[parity] 6/9: linear-srgb + AgX/Filmic + persistent rgba16f feedback");
+    console.log("[parity] 6/10: linear-srgb + AgX/Filmic + persistent rgba16f feedback");
     const mkFeedbackTracks = () => [{
       id: "stk-fb", kind: "stack", isolate: true, enabled: true,
       processes: [
@@ -474,7 +475,7 @@ export async function runDualBackendParity() {
     assert(p6FilPsnr >= 42 && p6FilMad <= 1.5, `parity.filmic-feedback diverged: PSNR=${p6FilPsnr} MAD=${p6FilMad}`);
 
     // Case 7: canvas-leaf with live GPU input handoff (`context.input(name)` async PBO path on WebGL 2)
-    console.log("[parity] 7/9: canvas-leaf live context.input() GPU->Canvas2D handoff");
+    console.log("[parity] 7/10: canvas-leaf live context.input() GPU->Canvas2D handoff");
     const leafDir = join(projRoot, "components", "parity-canvas-input");
     await mkdir(leafDir, { recursive: true });
     await writeFile(join(leafDir, "scene.ts"), [
@@ -543,7 +544,7 @@ export async function runDualBackendParity() {
     assert(p7Psnr >= 42 && p7Mad <= 1.5, `parity.canvas-leaf-input diverged: PSNR=${p7Psnr} MAD=${p7Mad}`);
 
     // Case 8: directFastPath (`encoded-h264` MP4) with multi-layer video upload (mid-frame `gpu.flush()`) + foreground overlay
-    console.log("[parity] 8/9: directFastPath Sink A MP4 with mid-frame video flush + overlay");
+    console.log("[parity] 8/10: directFastPath Sink A MP4 with mid-frame video flush + overlay");
     await writeTimeline("parity-direct-fastpath.svml", {
       id: "parity-direct-fastpath", name: "parity-direct-fastpath", width: w, height: h,
       pictureTracks: [
@@ -583,7 +584,7 @@ export async function runDualBackendParity() {
     assert(p8Psnr >= 35 && p8Mad <= 3.0, `parity.direct-fastpath diverged: PSNR=${p8Psnr} MAD=${p8Mad}`);
 
     // Case 9: 4K (`3840x2160`) 16-bit ProRes 422 HQ verifying 8 B/px `RGBA32UI` WebGL 2 PBO ledger bound (<= 320 MiB constrained cap)
-    console.log("[parity] 9/9: 4K 16-bit ProRes 422 HQ WebGL 2 8 B/px RGBA32UI ledger bound");
+    console.log("[parity] 9/10: 4K 16-bit ProRes 422 HQ WebGL 2 8 B/px RGBA32UI ledger bound");
     const w4k = 3840;
     const h4k = 2160;
     await writeTimeline("parity-4k-16bit.svml", {
@@ -623,9 +624,59 @@ export async function runDualBackendParity() {
     );
     assert(p9Mad16 <= 128, `parity.4k-16bit-ledger diverged: 16-bit MAD=${p9Mad16}`);
 
+    // Case 10: R5.2 cinema optics + film gate weave + <signal> inferno depth suite parity (WebGPU vs WebGL 2)
+    console.log("[parity] 10/10: R5.2 cinema optics + film gate weave + <signal> inferno depth suite");
+    const r52DepthRaw = join(mediaDir, "parity-r52-depth.rgb");
+    const r52DepthMp4 = join(mediaDir, "parity-r52-depth.mp4");
+    await writeRgbSequence(r52DepthRaw, w, h, 8, (_f, x, y) => {
+      if (x >= 44 && x <= 140 && y >= 36 && y <= 144) return [247, 200, 48]; // inferno near (~0.85)
+      if (x >= 188 && x <= 284 && y >= 36 && y <= 144) return [64, 10, 104]; // inferno mid (~0.22)
+      return [0, 0, 4]; // inferno far (0.0)
+    });
+    await encodeRgbMp4({ rawPath: r52DepthRaw, outPath: r52DepthMp4, width: w, height: h, fps: 30, gop: 8, bframes: 0 });
+    const r52DepthAsset = await adopt(r52DepthMp4, "video/mp4");
+
+    await writeTimeline("parity-r52-cinema.svml", {
+      id: "parity-r52-cinema", name: "parity-r52-cinema", width: w, height: h, colorSpace: "linear-srgb", displayTransform: "agx",
+      signals: [{
+        id: "sig-r52-depth", enabled: true,
+        items: [mediaItem("r52-d", r52DepthAsset, 0, sec(8, 30), { frame: fullFrame(w, h), sourceTime: linearMap(8, 30) })],
+      }],
+      pictureTracks: [
+        {
+          id: "v1", kind: "picture", enabled: true,
+          items: [mediaItem("r52-bg", boxAsset, 0, sec(8, 30), {
+            frame: fullFrame(w, h),
+            processes: [
+              { id: "p-dir", operator: { package: "@hypit.motion/motion-fine", symbol: "directional-blur" }, enabled: true, parameters: { length: 14, angle: 25, samples: 13, edgeMode: "clamp-to-edge" } },
+              { id: "p-zm", operator: { package: "@hypit.motion/motion-fine", symbol: "zoom-blur" }, enabled: true, parameters: { amount: 22, centerX: 50, centerY: 50, focusRadius: 20, direction: "outward", samples: 13 } },
+              { id: "p-ld", operator: { package: "@hypit.motion/motion-fine", symbol: "lens-distortion" }, enabled: true, parameters: { curvature: -20, edgeCurvature: 4, scale: 105, dispersion: 15, edgeMode: "clamp-to-edge" } },
+              { id: "p-fw", operator: { package: "@hypit.motion/motion-fine", symbol: "film-gate-weave" }, enabled: true, parameters: { intensity: 100, amount: 3, rotation: 0.4, speed: 1.5, overscan: 2, seed: 17 } },
+              { id: "p-ab", operator: { package: "@hypit.motion/motion-fine", symbol: "anisotropic-bokeh" }, enabled: true, parameters: { depthEncoding: "auto", focusDepth: 82, focusRange: 16, maxRadius: 10, squeeze: 2.0, bladeAngle: 15, blades: 6, highlightBoost: 0.5, samples: 32 }, pictureInputs: { depthMap: { source: "signal", signal: "sig-r52-depth" } } },
+              { id: "p-dg", operator: { package: "@hypit.color/color-fine", symbol: "depth-grade" }, enabled: true, parameters: { depthEncoding: "auto", splitDepth: 45, feather: 18, amount: 100, foreground: { exposure: 0.35, contrast: 10, saturation: 10, warmth: 25 }, background: { exposure: -0.75, contrast: -5, saturation: -40, warmth: -25 } }, pictureInputs: { depthMap: { source: "signal", signal: "sig-r52-depth" } } },
+              { id: "p-df", operator: { package: "@hypit.color/color-fine", symbol: "depth-fog" }, enabled: true, parameters: { depthEncoding: "auto", density: 50, startDepth: 30, endDepth: 95, falloff: "exponential", color: "#9eb8d8", heightFalloff: 15 }, pictureInputs: { depthMap: { source: "signal", signal: "sig-r52-depth" } } },
+              { id: "p-af", operator: { package: "@hypit.color/color-fine", symbol: "anamorphic-flare" }, enabled: true, parameters: { intensity: 1.1, threshold: 0.55, knee: 0.25, stretch: 96, verticalSpread: 3, angle: 0, tint: "#4da6ff" } },
+            ],
+          })],
+        },
+      ],
+    });
+    const p10 = await runOnBoth(
+      "parity.r52-cinema",
+      "parity-r52-cinema.svml",
+      { picture: { width: w, height: h, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", format: "png", frames: [4] } },
+      "exports/parity-r52-cinema.png",
+    );
+    const p10Gpu = await decodeFrameRgb24(p10.webgpu.resource.address, 0);
+    const p10Gl2 = await decodeFrameRgb24(p10.webgl2.resource.address, 0);
+    const p10Psnr = computeRgbPsnr(p10Gpu, p10Gl2);
+    const p10Mad = meanAbsRgbDiff(p10Gpu, p10Gl2);
+    console.log(`  PASS parity.r52-cinema | PSNR=${p10Psnr}dB MAD=${p10Mad.toFixed(3)}`);
+    assert(p10Psnr >= 40 && p10Mad <= 1.5, `parity.r52-cinema diverged: PSNR=${p10Psnr} MAD=${p10Mad}`);
+
     delWebGpu.close();
     delWebGl2.close();
-    console.log("\nALL 9 DUAL-BACKEND PIXEL-PARITY CHECKS PASSED (WebGPU vs WebGL 2)!");
+    console.log("\nALL 10 DUAL-BACKEND PIXEL-PARITY CHECKS PASSED (WebGPU vs WebGL 2)!");
   } finally {
     await lease.close().catch(() => undefined);
     await app.close().catch(() => undefined);

@@ -337,15 +337,23 @@ const expectedOfficialShaderOps = [
   "@hypit.motion/motion-fine#radial-blur",
   "@hypit.motion/motion-fine#trail-feedback",
   "@hypit.motion/motion-fine#bokeh-blur",
+  "@hypit.motion/motion-fine#directional-blur",
+  "@hypit.motion/motion-fine#zoom-blur",
+  "@hypit.motion/motion-fine#anisotropic-bokeh",
+  "@hypit.motion/motion-fine#lens-distortion",
+  "@hypit.motion/motion-fine#film-gate-weave",
   "@hypit.motion/motion-fine#wipe",
   "@hypit.motion/motion-fine#optical-morph",
   "@hypit.color/color-fine#bloom",
   "@hypit.color/color-fine#halation",
+  "@hypit.color/color-fine#anamorphic-flare",
+  "@hypit.color/color-fine#depth-fog",
+  "@hypit.color/color-fine#depth-grade",
 ];
 for (const op of expectedOfficialShaderOps) {
   assert(verifiedShaderOps.has(op), `Official shader operator was not exercised via real render(): ${op}`);
 }
-assert(packageShaderCount >= 23, `Expected >= 23 official shader passes from motion-fine/color-fine, found ${packageShaderCount}`);
+assert(packageShaderCount >= 38, `Expected >= 38 official shader passes from motion-fine/color-fine, found ${packageShaderCount}`);
 
 // Synthetic R5.2 shader covering all std140 Param types, WGSL_NOISE_HELPERS, custom samplers,
 // pass.uniforms, bypassWhen, and optionalInputs
