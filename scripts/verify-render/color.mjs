@@ -491,8 +491,7 @@ export async function runColorDimension(ctx) {
       const sessCsc = await openNleStudioProductSession({ project: host, document: "timeline-opt-csc-srgb.svml", frameExecutor: renderRuntime.video, delivery });
       try {
         const prog = (await sessCsc.observe({ kind: "preview" })).value.programme;
-        const st = await sessCsc.programme.state(prog.generation, 0);
-        sessCsc.programme.installed(prog.generation, st.presentation.window);
+        await sessCsc.programme.state(prog.generation, 0);
         const insp = (await sessCsc.observe({ kind: "inspector", item: "card" })).value;
         const bloomProc = insp.processes.find(p => p.id === "pb");
         const bloomSec = bloomProc?.sections.find(s => s.fields?.some(f => f.id === "intensity")) ?? bloomProc?.sections[0];

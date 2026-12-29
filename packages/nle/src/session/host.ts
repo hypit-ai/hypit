@@ -1571,9 +1571,9 @@ export class NleStudioProductSession {
     const accepted = this.#projectLease.service.snapshot();
     const rawDraft = this.#surface.draftSnapshot();
     if (rawDraft !== undefined && rawDraft.id === this.#liveOverrideDraftId) {
-      const installed = this.programme.installedProjection();
-      if (installed !== undefined && installed.composition === this.#editing.activeComposition) {
-        return { state: "available", programme: installed };
+      const liveOverride = this.programme.liveOverrideProjection();
+      if (liveOverride !== undefined && liveOverride.composition === this.#editing.activeComposition) {
+        return { state: "available", programme: liveOverride };
       }
     }
     const draft = rawDraft !== undefined && rawDraft.id === this.#liveOverrideDraftId ? undefined : rawDraft;
@@ -1866,10 +1866,10 @@ export class NleStudioProductSession {
           const wasLiveOverride = this.#liveOverrideDraftId === request.id;
           this.#liveOverrideDraftId = undefined;
           this.#surface.cancelDraft(request.id);
-          const installed = this.programme?.installedProjection();
-          if (wasLiveOverride && installed !== undefined && installed.draft === undefined
-            && installed.composition === this.#editing.activeComposition) {
-            liveOverrides = { generation: installed.generation, overrides: [] };
+          const liveOverride = this.programme?.liveOverrideProjection();
+          if (wasLiveOverride && liveOverride !== undefined && liveOverride.draft === undefined
+            && liveOverride.composition === this.#editing.activeComposition) {
+            liveOverrides = { generation: liveOverride.generation, overrides: [] };
           } else {
             notify = true;
           }

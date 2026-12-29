@@ -340,8 +340,7 @@ export async function runAudioDimension(ctx) {
       const plan = await sessInc.programme.audioPlan(prog.generation, new AbortController().signal);
       assert(plan.kind === "webaudio" && Math.abs(plan.cues[0].gain - expectedGain) < 1e-3,
         `audio.webaudio-staticGain: expected ${expectedGain.toFixed(4)}, got ${JSON.stringify(plan)}`);
-      const st = await sessInc.programme.state(prog.generation, 0);
-      sessInc.programme.installed(prog.generation, st.presentation.window);
+      await sessInc.programme.state(prog.generation, 0);
       const insp = (await sessInc.observe({ kind: "inspector", item: "card" })).value;
       const gradeProc = insp.processes.find(p => p.id === "gr");
       assert(gradeProc !== undefined, `audio.tier0: missing grade process in inspector`);

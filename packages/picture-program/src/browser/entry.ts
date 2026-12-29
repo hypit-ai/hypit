@@ -744,9 +744,14 @@ function createPictureRuntime(input: {
     if (typeof nextBaseUrl === "string" && nextBaseUrl.length > 0) baseUrl = nextBaseUrl;
     releaseInteractiveFrame();
     clearCapturePrefetch();
-    const nodeSpans: Record<string, readonly PictureFrameSpan[]> = { ...state.document.spans, ...update.spans.upsert };
+    const replaceAll = update.replace === true;
+    const nodeSpans: Record<string, readonly PictureFrameSpan[]> = replaceAll
+      ? { ...update.spans.upsert }
+      : { ...state.document.spans, ...update.spans.upsert };
     for (const id of update.spans.remove) delete nodeSpans[id];
-    const transfers = state.document.transfers.slice(0, update.transfers.length) as Record<string, unknown>[];
+    const transfers = replaceAll
+      ? Array.from({ length: update.transfers.length }, () => ({} as Record<string, unknown>))
+      : state.document.transfers.slice(0, update.transfers.length) as Record<string, unknown>[];
     for (const change of update.transfers.changes) {
       if (!Number.isSafeInteger(change.index) || change.index < 0 || change.index >= update.transfers.length) {
         throw new Error("Invalid RGB transfer index.");
@@ -761,7 +766,8 @@ function createPictureRuntime(input: {
     const typedTransfers = transfers as unknown as PictureProgramState["document"]["transfers"];
     const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
     const fontsChanged = update.document.fonts !== undefined && !same(state.document.fonts, update.document.fonts);
-    const transfersChanged = update.transfers.changes.length > 0
+    const transfersChanged = replaceAll
+      || update.transfers.changes.length > 0
       || update.transfers.length !== state.document.transfers.length;
 
     const canFastPathCompositor = (): boolean => {
@@ -783,7 +789,8 @@ function createPictureRuntime(input: {
     };
 
     if (
-      Object.keys(update.state).length === 0
+      !replaceAll
+      && Object.keys(update.state).length === 0
       && Object.keys(update.spans.upsert).length === 0
       && update.spans.remove.length === 0
       && Object.keys(update.document).every(key => key === "lutTables" || key === "compositor" || key === "segments" || key === "fonts")
@@ -822,11 +829,20 @@ function createPictureRuntime(input: {
       return update.revision;
     }
 
-    const next: PictureProgramState = {
-      ...state,
-      ...update.state,
-      document: { ...state.document, ...update.document, spans: nodeSpans, transfers: typedTransfers },
-    };
+    const next: PictureProgramState = replaceAll
+      ? {
+          ...(update.state as Omit<PictureProgramState, "document">),
+          document: {
+            ...(update.document as Omit<PictureProgramState["document"], "spans" | "transfers">),
+            spans: nodeSpans,
+            transfers: typedTransfers,
+          },
+        }
+      : {
+          ...state,
+          ...update.state,
+          document: { ...state.document, ...update.document, spans: nodeSpans, transfers: typedTransfers },
+        };
     const liveCompIds = new Set(Object.keys(next.document.compositor.nodes));
     const oldEntries = new Map(entries.map(entry => [entry.id, entry]));
     const resetEntries = new Set<string>();

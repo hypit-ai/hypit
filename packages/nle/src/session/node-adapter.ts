@@ -1,4 +1,7 @@
-export { nleOfferingDetails } from "./packages.js";
+export {
+  extractNleAdoptedPackageDependencies,
+  inspectNleProjectComponents,
+} from "./packages.js";
 export {
   createNleShelfCatalog,
   defaultOfficialShelfCatalogUrl,
@@ -656,12 +659,6 @@ async function sendProgramme(
     response.setHeader("access-control-allow-origin", "*");
     await programme.prepareWindow(generation, Number(url.searchParams.get("frame")), clientId);
     response.writeHead(204, { "cache-control": "no-store" }).end();
-    return true;
-  }
-  if (request.method === "POST" && route === "installed") {
-    response.setHeader("access-control-allow-origin", "*");
-    programme.installed(generation, url.searchParams.get("window") ?? "");
-    response.writeHead(204).end();
     return true;
   }
   if (request.method === "GET" && route === "transition-pictures.json") {

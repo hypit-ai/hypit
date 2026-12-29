@@ -211,6 +211,7 @@ export type PictureProgramState = {
 export type PictureProgramUpdate = {
   readonly baseRevision: number;
   readonly revision: number;
+  readonly replace?: boolean;
   readonly state: Partial<Omit<PictureProgramState, "document">>;
   readonly document: Partial<Omit<PictureDocument, "spans" | "transfers">>;
   readonly transfers: {
@@ -266,6 +267,47 @@ export function diffPictureProgramState(previous: PictureProgramState, next: Pic
     spans: {
       upsert: Object.fromEntries(Object.entries(next.document.spans).filter(([id, value]) => changed(previous.document.spans[id], value))),
       remove: Object.keys(previous.document.spans).filter(id => next.document.spans[id] === undefined),
+    },
+  };
+}
+
+/**
+ * Construct a self-contained full-replacement `PictureProgramUpdate` when the server's bounded
+ * preview LRU no longer holds the client's baseline window. Preserves the live Worker GPU device,
+ * OffscreenCanvas, and compiled shader cache while advancing revisions atomically.
+ */
+export function replacePictureProgramState(
+  next: PictureProgramState,
+  baseRevision: number,
+  revision: number,
+): PictureProgramUpdate {
+  if (!Number.isSafeInteger(baseRevision) || !Number.isSafeInteger(revision) || revision <= baseRevision) {
+    throw new Error("Picture Programme update revisions are invalid.");
+  }
+  return {
+    baseRevision,
+    revision,
+    replace: true,
+    state: {
+      frameRate: next.frameRate,
+      frameCount: next.frameCount,
+      canvas: next.canvas,
+      sources: next.sources,
+    },
+    document: Object.fromEntries(
+      Object.entries(next.document).filter(([key]) => key !== "spans" && key !== "transfers"),
+    ),
+    transfers: {
+      length: next.document.transfers.length,
+      changes: next.document.transfers.map((value, index) => ({
+        index,
+        set: value,
+        remove: [],
+      })),
+    },
+    spans: {
+      upsert: next.document.spans,
+      remove: [],
     },
   };
 }

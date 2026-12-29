@@ -35,7 +35,7 @@ type UpdateRequest = Extract<ParentToProgrammeMessage, { readonly kind: "program
 type ActiveOp =
   | {
       readonly kind: "update";
-      phase: "fetch" | "commit" | "confirm";
+      phase: "fetch" | "commit";
       readonly target: UpdateRequest;
       readonly controller: AbortController;
     }
@@ -126,7 +126,6 @@ export function createProgrammeWorkerHost(input: {
   let lastWasPlaying = false;
   let pendingOverride: OverrideRequest | undefined;
   let overrideRaf: number | undefined;
-  let installationConfirmed = false;
   let lastAbortRetrySequence = -1;
 
   function isAbortLikeError(error: unknown): boolean {
@@ -491,16 +490,6 @@ export function createProgrammeWorkerHost(input: {
     });
   }
 
-  async function confirmInstallation(signal: AbortSignal): Promise<void> {
-    if (installationConfirmed) return;
-    const response = await fetch(`${base}installed?window=${encodeURIComponent(coverage.key)}`, { method: "POST", signal });
-    if (!response.ok) {
-      const issue = await response.json().catch(() => undefined) as { error?: string } | undefined;
-      throw new Error(issue?.error ?? "Unable to confirm preview window.");
-    }
-    installationConfirmed = true;
-  }
-
   async function install(
     targetBase: string,
     frame: number,
@@ -510,8 +499,7 @@ export function createProgrammeWorkerHost(input: {
       readonly onAfterCommit: () => void;
     },
   ): Promise<void> {
-    // Phase 1 (abortable): ensure prior window confirmation and fetch update payload.
-    await confirmInstallation(signal);
+    // Phase 1 (abortable): fetch stateless update payload keyed by client baseline `(base, window)`.
     const activeClientId = gpuLease.getActiveBridgeClientId();
     const query = new URLSearchParams({
       base: generation,
@@ -548,7 +536,6 @@ export function createProgrammeWorkerHost(input: {
       base = targetBase;
       pendingOverride = undefined;
       applyPresentation(next.presentation, generationChanged);
-      installationConfirmed = false;
       if (generationChanged) {
         if (pending !== undefined && pending.generation !== generation) pending = undefined;
         if (deferredSeek !== undefined && deferredSeek.generation !== generation) deferredSeek = undefined;
@@ -556,17 +543,6 @@ export function createProgrammeWorkerHost(input: {
       }
     } finally {
       hooks.onAfterCommit();
-    }
-
-    // Phase 3 (best-effort confirmation): release server pendingInstallation promptly
-    // without ever rolling back or hiding an already-committed Worker revision.
-    const superseded = desiredUpdate !== undefined && desiredUpdate.generation !== generation;
-    if (!superseded && !signal.aborted && !disposed) {
-      try {
-        await confirmInstallation(signal);
-      } catch {
-        // Leave installationConfirmed = false so the next install or frame request retries cleanly.
-      }
     }
   }
 
@@ -707,9 +683,7 @@ export function createProgrammeWorkerHost(input: {
               }
               op.phase = "commit";
             },
-            onAfterCommit: () => {
-              op.phase = "confirm";
-            },
+            onAfterCommit: () => {},
           });
           if (desiredUpdate?.generation === next.generation) {
             desiredUpdate = undefined;
@@ -746,7 +720,6 @@ export function createProgrammeWorkerHost(input: {
     active = frameOp;
     const releaseBackgroundPause = gpuLease.acquireBackgroundPrerenderPause();
     try {
-      await confirmInstallation(controller.signal);
       const frame = Math.max(0, Math.min(request.frame, coverage.frameCount - 1));
       lastWasPlaying = request.kind === "programme-play";
       let presentedBySegment = false;
