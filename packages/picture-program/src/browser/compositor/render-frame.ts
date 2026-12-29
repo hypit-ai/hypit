@@ -1690,7 +1690,7 @@ export function createFrameRenderer(
     const workingBgRgba = rootIsLinear ? srgbToLinearRgba(bgRgba) : bgRgba;
     const rootFormat: OffscreenSurfaceFormat = rootIsLinear ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
     const canvasRegion: PictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
-    const directFastPath = !rootIsLinear && presentToScreen && packOutput === null && gpu.canRenderDirectToScreen && comp.canRenderDirectToScreen === true;
+    const directFastPath = !rootIsLinear && presentToScreen && packOutput === null && !gpu.requiresCpuReadbackPresentation && comp.canRenderDirectToScreen === true;
 
     if (directFastPath && policy?.holdOnProvisional) {
       const isSlotReady = (hit: {

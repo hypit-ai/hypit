@@ -1,8 +1,3 @@
-import {
-  needsUndoBt709Apple,
-  type BackendPolicyPlatform,
-  type CompositorBackendKind,
-} from "../../backend-policy.js";
 import type { PictureRect } from "../../picture-space.js";
 import { mat4Multiply, mat4Ortho, type Mat4 } from "../../space-math.js";
 import type { BlitBlendMode } from "./backend-contract.js";
@@ -27,9 +22,7 @@ export type PackBlitQuadInput = {
   readonly blendMode: BlitBlendMode;
   readonly uvRect: readonly [number, number, number, number] | null;
   readonly uvRot: number;
-  readonly externalSource: VideoFrame | null;
-  readonly backendKind: CompositorBackendKind;
-  readonly platform: BackendPolicyPlatform;
+  readonly undoBt709Apple?: boolean;
 };
 
 /** Pack the 36-float `BlitUniforms` buffer (MVP, quad/UV/clip rects, Apple BT.709 undo, Jacobian edge-AA padding). */
@@ -46,9 +39,7 @@ export function packBlitQuadUniforms(out: Float32Array, input: PackBlitQuadInput
     blendMode,
     uvRect,
     uvRot,
-    externalSource,
-    backendKind,
-    platform,
+    undoBt709Apple,
   } = input;
 
   const ortho = mat4Ortho(targetRegion.x, targetRegion.y, targetRegion.width, targetRegion.height);
@@ -83,7 +74,7 @@ export function packBlitQuadUniforms(out: Float32Array, input: PackBlitQuadInput
   out[28] = opacity;
   out[29] = uvRot || 0;
   out[30] = clipRect ? 1 : 0;
-  out[31] = externalSource !== null && needsUndoBt709Apple(externalSource, backendKind, platform) ? 1 : 0;
+  out[31] = undoBt709Apple ? 1 : 0;
 
   const isAxisAlignedOrFlip = Math.abs(worldMatrix[1]!) < 1e-6 && Math.abs(worldMatrix[2]!) < 1e-6 && Math.abs(worldMatrix[3]!) < 1e-6
     && Math.abs(worldMatrix[4]!) < 1e-6 && Math.abs(worldMatrix[6]!) < 1e-6 && Math.abs(worldMatrix[7]!) < 1e-6

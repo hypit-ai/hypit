@@ -302,6 +302,8 @@ export type GpuLedgerStats = {
   readonly totalBytes: number;
   readonly budgetBytes: number;
   readonly peakBytes: number;
+  readonly pinnedBytes: number;
+  readonly availableBytes: number;
 };
 
 export type CompositorRenderStats = {

@@ -46,6 +46,8 @@ export type GpuTextureLedger = {
   readonly totalBytes: number;
   readonly budgetBytes: number;
   readonly peakBytes: number;
+  readonly pinnedBytes: number;
+  readonly availableBytes: number;
   nextAccessSeq(): number;
   register(input: {
     readonly bytes: number;
@@ -150,6 +152,16 @@ export function createTextureLedgerController(deps: {
     ledgerTotalBytes = Math.max(0, ledgerTotalBytes - entry.bytes);
   }
 
+  function computePinnedBytes(): number {
+    let bytes = 0;
+    for (const entry of ledgerEntries) {
+      if (entry.pinned || framePinnedEntries.has(entry)) {
+        bytes += entry.bytes;
+      }
+    }
+    return bytes;
+  }
+
   const textureLedger: GpuTextureLedger = {
     get totalBytes(): number {
       return ledgerTotalBytes;
@@ -159,6 +171,12 @@ export function createTextureLedgerController(deps: {
     },
     get peakBytes(): number {
       return ledgerPeakBytes;
+    },
+    get pinnedBytes(): number {
+      return computePinnedBytes();
+    },
+    get availableBytes(): number {
+      return Math.max(0, getBudgetBytes() - computePinnedBytes());
     },
     nextAccessSeq(): number {
       return ++ledgerAccessSeq;

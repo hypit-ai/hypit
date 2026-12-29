@@ -101,7 +101,6 @@ async function mountDriverWithLayer2Pool(
     maxCubeSize: driver.maxCubeSize,
     hasFloat16Render: driver.hasFloat16Render,
     formatSpecificPrograms: driver.formatSpecificPrograms,
-    canRenderDirectToScreen: driver.canRenderDirectToScreen,
     supportsZeroCopyExternalVideo: driver.supportsZeroCopyExternalVideo,
     requiresCpuReadbackPresentation: driver.requiresCpuReadbackPresentation,
     textureLedger: ledgerCtrl.textureLedger,

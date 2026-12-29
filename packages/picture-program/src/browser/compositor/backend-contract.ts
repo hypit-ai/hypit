@@ -241,7 +241,6 @@ export type CompositorBackend = {
   readonly maxCubeSize: number;
   readonly hasFloat16Render: boolean;
   readonly formatSpecificPrograms: boolean;
-  readonly canRenderDirectToScreen: boolean;
   readonly supportsZeroCopyExternalVideo: boolean;
   readonly requiresCpuReadbackPresentation: boolean;
   readonly textureLedger: GpuTextureLedger;

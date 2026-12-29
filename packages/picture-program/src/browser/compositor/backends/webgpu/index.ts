@@ -282,7 +282,6 @@ export async function createWebGpuBackend(
       maxCubeSize: resources.maxCubeSize,
       hasFloat16Render: true,
       formatSpecificPrograms: true,
-      canRenderDirectToScreen: !requiresCpuReadbackPresentation,
       supportsZeroCopyExternalVideo: true,
       requiresCpuReadbackPresentation,
       empty2dView: resources.empty2dView,

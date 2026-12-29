@@ -1,4 +1,7 @@
-import type { BackendPolicyPlatform } from "../../../../backend-policy.js";
+import {
+  needsUndoBt709Apple,
+  type BackendPolicyPlatform,
+} from "../../../../backend-policy.js";
 import {
   wgslBlit2dSource,
   wgslRgbaPack16Source,
@@ -632,9 +635,7 @@ export function createWebGl2Pipelines(deps: {
       blendMode,
       uvRect,
       uvRot,
-      externalSource,
-      backendKind: "webgl2",
-      platform,
+      undoBt709Apple: externalSource !== null && needsUndoBt709Apple(externalSource, "webgl2", platform),
     });
 
     let srcHandle: WebGl2BackendTexture;

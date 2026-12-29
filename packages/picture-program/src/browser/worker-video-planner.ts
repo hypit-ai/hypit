@@ -20,6 +20,7 @@ import type {
 } from "../temporal-footprint.js";
 import { isFrameInUsage, nextFrameInUsage } from "../time-map.js";
 import type { PictureWorkerPresentOptions } from "../worker-protocol.js";
+import { computeMipLevelCount, estimateTextureBytes } from "./compositor/gpu-ledger.js";
 import type { PictureCompositor, RuntimeVideoEntry, VideoSourceLike } from "./compositor/index.js";
 import { videoSlotKey, type PlanarYuvFrame, type VideoFrameSlot } from "./compositor/types.js";
 import { maybeExtractPlanarYuvFrame } from "./png16-decoder.js";
@@ -479,11 +480,27 @@ export function createWorkerVideoPlanner(deps: WorkerVideoPlannerDeps): WorkerVi
 
         if (isReverse && canBakeL2) {
           const dims = videoPool.getTrackDimensions(rendition.url);
-          const srcPixels = dims ? dims.width * dims.height : (state.canvas.width * state.canvas.height);
+          const srcW = dims ? dims.width : state.canvas.width;
+          const srcH = dims ? dims.height : state.canvas.height;
+          const srcPixels = srcW * srcH;
           const anyLinear = colorSpacesUsed.has(true);
           const baseMaxBlock = srcPixels > 2560 * 1440 ? (anyLinear ? 3 : 6) : (anyLinear ? 8 : 16);
-          const isConstrained = deps.getCompositor()?.getGpuInfo().constrainedGpu === true;
-          const maxBlock = isConstrained ? Math.max(2, Math.floor(baseMaxBlock / 2)) : baseMaxBlock;
+          const comp = deps.getCompositor();
+          const isConstrained = comp?.getGpuInfo().constrainedGpu === true;
+          const ceilingBlock = isConstrained ? Math.max(2, Math.floor(baseMaxBlock / 2)) : baseMaxBlock;
+          const ledgerStats = comp?.getLedgerStats?.();
+          let maxBlock = ceilingBlock;
+          if (ledgerStats !== undefined) {
+            const perFrameBytes = estimateTextureBytes(
+              srcW,
+              srcH,
+              anyLinear ? "rgba16float" : "rgba8unorm",
+              computeMipLevelCount(srcW, srcH),
+            );
+            const prefillBudgetBytes = ledgerStats.availableBytes * 0.5;
+            const dynamicMax = Math.floor(prefillBudgetBytes / Math.max(1, perFrameBytes));
+            maxBlock = Math.max(2, Math.min(ceilingBlock, dynamicMax));
+          }
           const blockByDecodeIndex = new Map<number, { ptsUs: number; maxDelta: number; colorSpaces: Set<boolean> }>();
           for (const [idx, miss] of uncachedByDecodeIndex) {
             blockByDecodeIndex.set(idx, { ptsUs: miss.ptsUs, maxDelta: 0, colorSpaces: new Set(miss.colorSpaces) });

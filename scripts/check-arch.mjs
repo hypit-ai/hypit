@@ -660,6 +660,21 @@ assertNoRuntimeImportCycles("render-local-no-cycles", join(ROOT, "packages/rende
     let hit = false;
     walkAst(sf, node => {
       if (hit) return;
+      if (ts.isIdentifier(node) && node.text === "needsUndoBt709Apple") {
+        hit = true;
+        fail("no-layer2-backend-kind-branch", file, "Layer 2 must not call needsUndoBt709Apple directly; use gpu.needsExternalVideoBt709AppleUndo()");
+        return;
+      }
+      if (
+        ts.isPropertyAccessExpression(node)
+        && node.name.text === "kind"
+        && ts.isIdentifier(unwrapExpr(node.expression))
+        && unwrapExpr(node.expression).text === "gpu"
+      ) {
+        hit = true;
+        fail("no-layer2-backend-kind-branch", file, "Layer 2 must not read gpu.kind; use explicit orthogonal capability properties/methods on CompositorBackend");
+        return;
+      }
       if (ts.isBinaryExpression(node) && equalityOps.has(node.operatorToken.kind)) {
         if (
           (isBackendSelectorPropAccess(node.left, checkBackendProp) && isBackendKindLiteral(node.right))

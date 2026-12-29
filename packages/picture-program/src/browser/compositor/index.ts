@@ -142,6 +142,8 @@ export async function createPictureCompositor(
       totalBytes: gpu.textureLedger.totalBytes,
       budgetBytes: gpu.textureLedger.budgetBytes,
       peakBytes: gpu.textureLedger.peakBytes,
+      pinnedBytes: gpu.textureLedger.pinnedBytes,
+      availableBytes: gpu.textureLedger.availableBytes,
     }),
     staticSignatureAt: frame => frameRenderer.staticSignatureAt(frame),
     presentExternalSource: (source, outputDensity) => presentation.presentExternalSource(source, outputDensity),

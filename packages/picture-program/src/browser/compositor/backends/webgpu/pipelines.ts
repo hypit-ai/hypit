@@ -1,4 +1,7 @@
-import type { BackendPolicyPlatform } from "../../../../backend-policy.js";
+import {
+  needsUndoBt709Apple,
+  type BackendPolicyPlatform,
+} from "../../../../backend-policy.js";
 import {
   wgslBlit2dSource,
   wgslBlitExternalSource,
@@ -679,9 +682,7 @@ export function createWebGpuPipelines(deps: {
       blendMode,
       uvRect,
       uvRot,
-      externalSource,
-      backendKind: "webgpu",
-      platform,
+      undoBt709Apple: externalSource !== null && needsUndoBt709Apple(externalSource, "webgpu", platform),
     });
 
     const rawSrcView = srcView ? unwrapView(srcView) : null;
