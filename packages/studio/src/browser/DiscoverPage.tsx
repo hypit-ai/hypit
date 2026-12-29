@@ -385,7 +385,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
                 if (ok) showNotice(t("discover.copiedPrompt"), "success");
                 else showNotice("Clipboard access was denied.", "error");
               };
-              if (desktopBridge) void desktopBridge.insertPrompt(message.text).catch(copyPrompt);
+              if (desktopBridge) void desktopBridge.submitPrompt({ action: message.send ? "send" : "draft", text: message.text }).catch(copyPrompt);
               else void copyPrompt();
               break;
             }
