@@ -14,6 +14,7 @@ import {
 } from "../../gpu-ledger.js";
 import { createPendingClears, type PendingClears } from "../../pending-clears.js";
 import { createSamplerCache, type SamplerRequest } from "../../sampler-cache.js";
+import { createYuvScratchRing, type YuvPlaneViews } from "../../yuv-scratch.js";
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
@@ -98,11 +99,7 @@ export type WebGl2Resources = {
   presentScreenBackbuffer(): void;
   flush(): void;
   discardPendingWork(): void;
-  uploadPlanarYuv(yuv: PlanarYuvFrame): {
-    readonly yView: BackendTextureView;
-    readonly uView: BackendTextureView;
-    readonly vView: BackendTextureView;
-  };
+  uploadPlanarYuv(yuv: PlanarYuvFrame): YuvPlaneViews;
   uploadImage(
     tex: BackendTexture,
     source: VideoSourceLike,
@@ -567,132 +564,44 @@ export function createWebGl2Resources(deps: {
     }
   }
 
-  // 3-slot YUV scratch ring (native WebGL 2 integer textures)
-  type YuvScratchSlot = {
-    y: WebGl2BackendTexture | null;
-    u: WebGl2BackendTexture | null;
-    v: WebGl2BackendTexture | null;
-  };
-  const YUV_SCRATCH_RING_SIZE = 3;
-  const yuvScratchRing: YuvScratchSlot[] = Array.from({ length: YUV_SCRATCH_RING_SIZE }, () => ({
-    y: null,
-    u: null,
-    v: null,
-  }));
-  let yuvScratchNextSlot = 0;
   let yuvUnalignedScratch: Uint16Array | null = null;
-
-  function ensureYuvScratchPlane(
-    slot: YuvScratchSlot,
-    plane: "y" | "u" | "v",
-    width: number,
-    height: number,
-    format: BackendTextureFormat,
-  ): WebGl2BackendTexture {
-    const current = slot[plane];
-    if (current && !current.destroyed && current.width === width && current.height === height && current.format === format) {
-      current.ledger.touch();
-      textureLedger.pinForFrame(current.ledger);
-      return current;
-    }
-    if (current) {
-      current.destroy();
-      slot[plane] = null;
-    }
-    const created = makeTrackedTexture({
-      width,
-      height,
-      format,
-      evict: () => {
-        if (slot[plane] === created) {
-          slot[plane] = null;
-          created.destroy();
-        }
-      },
-    });
-    textureLedger.pinForFrame(created.ledger);
-    slot[plane] = created;
-    return created;
-  }
-
-  function uploadYuvPlaneToGl(
-    tex: WebGl2BackendTexture,
-    buffer: Uint8Array,
-    offset: number,
-    stride: number,
-    width: number,
-    height: number,
-    bytesPerSample: 1 | 2,
-    biplanar: boolean,
-  ): void {
-    const glFormat = biplanar ? gl.RG_INTEGER : gl.RED_INTEGER;
-    const glType = bytesPerSample === 2 ? gl.UNSIGNED_SHORT : gl.UNSIGNED_BYTE;
-    const pixelBytes = bytesPerSample * (biplanar ? 2 : 1);
-    const rowLength = Math.floor(stride / pixelBytes);
-    const totalBytes = stride * height;
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, tex.raw);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, rowLength);
-    try {
-      if (bytesPerSample === 1) {
-        const view = buffer.subarray(offset, offset + totalBytes);
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, glFormat, glType, view);
-      } else {
-        const byteOff = buffer.byteOffset + offset;
-        const count = totalBytes >> 1;
-        let u16: Uint16Array;
-        if ((byteOff & 1) === 0) {
-          u16 = new Uint16Array(buffer.buffer, byteOff, count);
+  const yuvScratch = createYuvScratchRing<WebGl2BackendTexture>({
+    textureLedger,
+    emptyView: emptyU16Tex.view,
+    createTexture: makeTrackedTexture,
+    copyPlane(tex, { buffer, offset, stride, width, height, bytesPerSample, channels }): void {
+      const glFormat = channels === 2 ? gl.RG_INTEGER : gl.RED_INTEGER;
+      const totalBytes = stride * height;
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex.raw);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, Math.floor(stride / (bytesPerSample * channels)));
+      try {
+        if (bytesPerSample === 1) {
+          const view = buffer.subarray(offset, offset + totalBytes);
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, glFormat, gl.UNSIGNED_BYTE, view);
         } else {
-          if (!yuvUnalignedScratch || yuvUnalignedScratch.length < count) {
-            yuvUnalignedScratch = new Uint16Array(count);
+          const byteOff = buffer.byteOffset + offset;
+          const count = totalBytes >> 1;
+          let u16: Uint16Array;
+          if ((byteOff & 1) === 0) {
+            u16 = new Uint16Array(buffer.buffer, byteOff, count);
+          } else {
+            if (!yuvUnalignedScratch || yuvUnalignedScratch.length < count) {
+              yuvUnalignedScratch = new Uint16Array(count);
+            }
+            new Uint8Array(yuvUnalignedScratch.buffer, 0, count * 2).set(buffer.subarray(offset, offset + count * 2));
+            u16 = yuvUnalignedScratch.subarray(0, count);
           }
-          new Uint8Array(yuvUnalignedScratch.buffer, 0, count * 2).set(buffer.subarray(offset, offset + count * 2));
-          u16 = yuvUnalignedScratch.subarray(0, count);
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, glFormat, gl.UNSIGNED_SHORT, u16);
         }
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, glFormat, glType, u16);
+      } finally {
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+        gl.bindTexture(gl.TEXTURE_2D, null);
       }
-    } finally {
-      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-      gl.bindTexture(gl.TEXTURE_2D, null);
-    }
-  }
-
-  function uploadPlanarYuv(yuv: PlanarYuvFrame): {
-    readonly yView: BackendTextureView;
-    readonly uView: BackendTextureView;
-    readonly vView: BackendTextureView;
-  } {
-    const planeY = yuv.planes[0];
-    const planeU = yuv.planes[1];
-    if (!planeY || !planeU) {
-      return { yView: emptyU16Tex.view, uView: emptyU16Tex.view, vView: emptyU16Tex.view };
-    }
-    const yFmt: BackendTextureFormat = yuv.bytesPerSample === 2 ? "r16uint" : "r8uint";
-    const uFmt: BackendTextureFormat = yuv.biplanar
-      ? (yuv.bytesPerSample === 2 ? "rg16uint" : "rg8uint")
-      : (yuv.bytesPerSample === 2 ? "r16uint" : "r8uint");
-    const slot = yuvScratchRing[yuvScratchNextSlot % YUV_SCRATCH_RING_SIZE]!;
-    yuvScratchNextSlot = (yuvScratchNextSlot + 1) % YUV_SCRATCH_RING_SIZE;
-
-    const planeTexY = ensureYuvScratchPlane(slot, "y", yuv.width, yuv.height, yFmt);
-    const planeTexU = ensureYuvScratchPlane(slot, "u", yuv.chromaWidth, yuv.chromaHeight, uFmt);
-    uploadYuvPlaneToGl(planeTexY, yuv.buffer, planeY.offset, planeY.stride, yuv.width, yuv.height, yuv.bytesPerSample, false);
-    uploadYuvPlaneToGl(planeTexU, yuv.buffer, planeU.offset, planeU.stride, yuv.chromaWidth, yuv.chromaHeight, yuv.bytesPerSample, yuv.biplanar);
-
-    let vView = emptyU16Tex.view;
-    if (!yuv.biplanar) {
-      const planeV = yuv.planes[2];
-      if (planeV) {
-        const planeTexV = ensureYuvScratchPlane(slot, "v", yuv.chromaWidth, yuv.chromaHeight, yFmt);
-        uploadYuvPlaneToGl(planeTexV, yuv.buffer, planeV.offset, planeV.stride, yuv.chromaWidth, yuv.chromaHeight, yuv.bytesPerSample, false);
-        vView = planeTexV.view;
-      }
-    }
-    return { yView: planeTexY.view, uView: planeTexU.view, vView };
-  }
+    },
+  });
 
   function uploadFloatData(tex: BackendTexture, data: Float32Array): void {
     const texHandle = unwrapTex(tex);
@@ -798,11 +707,7 @@ export function createWebGl2Resources(deps: {
   function dispose(): void {
     pendingClears.discardAll();
     if (screenBackbuffer) { screenBackbuffer.destroy(); screenBackbuffer = null; }
-    for (const slot of yuvScratchRing) {
-      if (slot.y) { slot.y.destroy(); slot.y = null; }
-      if (slot.u) { slot.u.destroy(); slot.u = null; }
-      if (slot.v) { slot.v.destroy(); slot.v = null; }
-    }
+    yuvScratch.dispose();
     emptyLutTex.destroy();
     empty2dTex.destroy();
     emptyU16Tex.destroy();
@@ -849,7 +754,7 @@ export function createWebGl2Resources(deps: {
     presentScreenBackbuffer,
     flush,
     discardPendingWork,
-    uploadPlanarYuv,
+    uploadPlanarYuv: yuvScratch.upload,
     uploadImage,
     uploadFloatData,
     uploadRgba16Data,

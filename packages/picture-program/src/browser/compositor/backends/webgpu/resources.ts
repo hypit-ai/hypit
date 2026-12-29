@@ -27,6 +27,7 @@ import {
 } from "../../gpu-ledger.js";
 import { createPendingClears, type PendingClears } from "../../pending-clears.js";
 import { createSamplerCache, type SamplerRequest } from "../../sampler-cache.js";
+import { createYuvScratchRing, type YuvPlaneViews } from "../../yuv-scratch.js";
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
@@ -64,19 +65,6 @@ type UniformChunk = {
   readonly cpu: Uint8Array;
   offset: number;
   idleFrames: number;
-};
-
-type YuvPlaneScratch = {
-  readonly tex: WebGpuBackendTexture;
-  readonly width: number;
-  readonly height: number;
-  readonly format: BackendTextureFormat;
-};
-
-type YuvScratchSlot = {
-  y: YuvPlaneScratch | null;
-  u: YuvPlaneScratch | null;
-  v: YuvPlaneScratch | null;
 };
 
 export function wrapView(view: GpuTextureView): BackendTextureView {
@@ -139,11 +127,7 @@ export type WebGpuResources = {
   flush(): void;
   discardPendingWork(): void;
 
-  uploadPlanarYuv(yuv: PlanarYuvFrame): {
-    readonly yView: BackendTextureView;
-    readonly uView: BackendTextureView;
-    readonly vView: BackendTextureView;
-  };
+  uploadPlanarYuv(yuv: PlanarYuvFrame): YuvPlaneViews;
   uploadImage(
     tex: BackendTexture,
     source: VideoSourceLike,
@@ -462,14 +446,6 @@ export function createWebGpuResources(deps: {
     pendingClears.record(rawView, rgba);
   }
 
-  const YUV_SCRATCH_RING_SIZE = 3;
-  const yuvScratchRing: YuvScratchSlot[] = Array.from({ length: YUV_SCRATCH_RING_SIZE }, () => ({
-    y: null,
-    u: null,
-    v: null,
-  }));
-  let yuvScratchNextSlot = 0;
-
   function flush(): void {
     pendingClears.flushAll();
     endActivePass();
@@ -494,7 +470,7 @@ export function createWebGpuResources(deps: {
       currentEncoder = null;
       device.queue.submit([cmd]);
     }
-    yuvScratchNextSlot = 0;
+    yuvScratch.restart();
     if (pendingDestroy.length > 0) {
       const list = pendingDestroy.splice(0);
       for (const res of list) { try { res.destroy(); } catch {} }
@@ -504,7 +480,7 @@ export function createWebGpuResources(deps: {
   function discardPendingWork(): void {
     pendingClears.discardAll();
     endActivePass();
-    yuvScratchNextSlot = 0;
+    yuvScratch.restart();
     if (currentEncoder) {
       currentEncoder = null;
       for (let i = 0; i <= activeChunkIdx && i < uniformChunks.length; i++) uniformChunks[i]!.offset = 0;
@@ -545,90 +521,24 @@ export function createWebGpuResources(deps: {
   });
   device.queue.writeTexture({ texture: emptyU16Tex.raw }, new Uint16Array([0]), { bytesPerRow: 2, rowsPerImage: 1 }, [1, 1, 1]);
 
-  function ensureYuvScratchPlane(
-    slot: YuvScratchSlot,
-    plane: "y" | "u" | "v",
-    width: number,
-    height: number,
-    format: BackendTextureFormat,
-  ): YuvPlaneScratch {
-    const current = slot[plane];
-    if (current && current.width === width && current.height === height && current.format === format) {
-      current.tex.ledger.touch();
-      textureLedger.pinForFrame(current.tex.ledger);
-      return current;
-    }
-    if (current) {
-      current.tex.destroy();
-      slot[plane] = null;
-    }
-    const createdTex = createTrackedTexture({
-      width,
-      height,
-      format,
+  const yuvScratch = createYuvScratchRing<WebGpuBackendTexture>({
+    textureLedger,
+    emptyView: emptyU16Tex.view,
+    createTexture: input => createTrackedTexture({
+      ...input,
       usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST,
-      evict: () => {
-        if (slot[plane]?.tex === createdTex) {
-          slot[plane] = null;
-          createdTex.destroy();
-        }
-      },
-    });
-    textureLedger.pinForFrame(createdTex.ledger);
-    const created: YuvPlaneScratch = { tex: createdTex, width, height, format };
-    slot[plane] = created;
-    return created;
-  }
-
-  function uploadPlanarYuv(yuv: PlanarYuvFrame): {
-    readonly yView: BackendTextureView;
-    readonly uView: BackendTextureView;
-    readonly vView: BackendTextureView;
-  } {
-    const planeY = yuv.planes[0];
-    const planeU = yuv.planes[1];
-    if (!planeY || !planeU) {
-      return { yView: emptyU16Tex.view, uView: emptyU16Tex.view, vView: emptyU16Tex.view };
-    }
-    const yFmt: BackendTextureFormat = yuv.bytesPerSample === 2 ? "r16uint" : "r8uint";
-    const uFmt: BackendTextureFormat = yuv.biplanar
-      ? (yuv.bytesPerSample === 2 ? "rg16uint" : "rg8uint")
-      : (yuv.bytesPerSample === 2 ? "r16uint" : "r8uint");
-    if (yuvScratchNextSlot >= YUV_SCRATCH_RING_SIZE) {
-      flush();
-    }
-    const scratchSlot = yuvScratchRing[yuvScratchNextSlot]!;
-    yuvScratchNextSlot += 1;
-    const planeTexY = ensureYuvScratchPlane(scratchSlot, "y", yuv.width, yuv.height, yFmt);
-    const planeTexU = ensureYuvScratchPlane(scratchSlot, "u", yuv.chromaWidth, yuv.chromaHeight, uFmt);
-    device.queue.writeTexture(
-      { texture: planeTexY.tex.raw },
-      yuv.buffer,
-      { offset: planeY.offset, bytesPerRow: planeY.stride, rowsPerImage: yuv.height },
-      [yuv.width, yuv.height, 1],
-    );
-    device.queue.writeTexture(
-      { texture: planeTexU.tex.raw },
-      yuv.buffer,
-      { offset: planeU.offset, bytesPerRow: planeU.stride, rowsPerImage: yuv.chromaHeight },
-      [yuv.chromaWidth, yuv.chromaHeight, 1],
-    );
-    let vView = emptyU16Tex.view;
-    if (!yuv.biplanar) {
-      const planeV = yuv.planes[2];
-      if (planeV) {
-        const planeTexV = ensureYuvScratchPlane(scratchSlot, "v", yuv.chromaWidth, yuv.chromaHeight, yFmt);
-        device.queue.writeTexture(
-          { texture: planeTexV.tex.raw },
-          yuv.buffer,
-          { offset: planeV.offset, bytesPerRow: planeV.stride, rowsPerImage: yuv.chromaHeight },
-          [yuv.chromaWidth, yuv.chromaHeight, 1],
-        );
-        vView = planeTexV.tex.view;
-      }
-    }
-    return { yView: planeTexY.tex.view, uView: planeTexU.tex.view, vView };
-  }
+    }),
+    copyPlane(tex, plane): void {
+      device.queue.writeTexture(
+        { texture: tex.raw },
+        plane.buffer,
+        { offset: plane.offset, bytesPerRow: plane.stride, rowsPerImage: plane.height },
+        [plane.width, plane.height, 1],
+      );
+    },
+    // `queue.writeTexture` lands before encoded draws are submitted, so earlier uses must go first.
+    onRingFull: flush,
+  });
 
   let uploadScratchCanvas: OffscreenCanvas | null = null;
   let uploadScratchCtx: OffscreenCanvasRenderingContext2D | null = null;
@@ -819,12 +729,7 @@ export function createWebGpuResources(deps: {
     emptyLutTex.destroy(true);
     empty2dTex.destroy(true);
     emptyU16Tex.destroy(true);
-    for (const slot of yuvScratchRing) {
-      if (slot.y) { slot.y.tex.destroy(true); slot.y = null; }
-      if (slot.u) { slot.u.tex.destroy(true); slot.u = null; }
-      if (slot.v) { slot.v.tex.destroy(true); slot.v = null; }
-    }
-    yuvScratchNextSlot = 0;
+    yuvScratch.dispose();
     uploadScratchCanvas = null;
     uploadScratchCtx = null;
     rgbaUploadScratch = null;
@@ -868,7 +773,7 @@ export function createWebGpuResources(deps: {
     flush,
     discardPendingWork,
 
-    uploadPlanarYuv,
+    uploadPlanarYuv: yuvScratch.upload,
     uploadImage,
     uploadFloatData,
     uploadRgba16Data,
