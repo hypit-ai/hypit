@@ -1,4 +1,4 @@
-import type { PictureSamplerSpec } from "../../../../gpu-compositor.js";
+import { normalizePictureSampler, type PictureSamplerSpec } from "../../../../gpu-compositor.js";
 import {
   GPU_BUFFER_USAGE,
   GPU_TEXTURE_USAGE,
@@ -172,81 +172,28 @@ export function createWebGpuResources(deps: {
   const maxCubeSize = Math.min(256, device.limits?.maxTextureDimension3D || 64);
   const uniformAlign = Math.max(256, device.limits?.minUniformBufferOffsetAlignment || 256);
 
-  const linearSampler = device.createSampler({
-    magFilter: "linear",
-    minFilter: "linear",
-    addressModeU: "clamp-to-edge",
-    addressModeV: "clamp-to-edge",
-    addressModeW: "clamp-to-edge",
-  });
-  const mipSampler = device.createSampler({
-    magFilter: "linear",
-    minFilter: "linear",
-    mipmapFilter: "linear",
-    addressModeU: "clamp-to-edge",
-    addressModeV: "clamp-to-edge",
-    addressModeW: "clamp-to-edge",
-    maxAnisotropy: 8,
-  });
-  const nearestSampler = device.createSampler({
-    magFilter: "nearest",
-    minFilter: "nearest",
-    mipmapFilter: "nearest",
-    addressModeU: "clamp-to-edge",
-    addressModeV: "clamp-to-edge",
-    addressModeW: "clamp-to-edge",
-  });
-
-  const customSamplerCache = new Map<string, GpuSampler>();
+  const samplerCache = new Map<string, GpuSampler>();
   function resolveSampler(spec: PictureSamplerSpec | "linear" | "nearest" | "mip"): GpuSampler {
-    if (spec === "linear") return linearSampler;
-    if (spec === "nearest") return nearestSampler;
-    if (spec === "mip") return mipSampler;
-    const rawU = spec.addressModeU ?? spec.addressMode ?? "clamp-to-edge";
-    const rawV = spec.addressModeV ?? spec.addressMode ?? "clamp-to-edge";
-    const addressModeU = rawU === "transparent-border" ? "clamp-to-edge" : rawU;
-    const addressModeV = rawV === "transparent-border" ? "clamp-to-edge" : rawV;
-    const filter = spec.filter ?? "linear";
-    if (addressModeU === "clamp-to-edge" && addressModeV === "clamp-to-edge") {
-      if (filter === "linear") return linearSampler;
-      if (filter === "mipmap-linear") return mipSampler;
-      if (filter === "nearest") return nearestSampler;
-    }
-    const key = `${addressModeU}|${addressModeV}|${filter}`;
-    let sampler = customSamplerCache.get(key);
+    const { key, addressModeU, addressModeV, filter } = normalizePictureSampler(spec);
+    let sampler = samplerCache.get(key);
     if (!sampler) {
-      sampler = device.createSampler(
-        filter === "nearest"
-          ? {
-              magFilter: "nearest",
-              minFilter: "nearest",
-              mipmapFilter: "nearest",
-              addressModeU,
-              addressModeV,
-              addressModeW: "clamp-to-edge",
-            }
-          : filter === "mipmap-linear"
-            ? {
-                magFilter: "linear",
-                minFilter: "linear",
-                mipmapFilter: "linear",
-                addressModeU,
-                addressModeV,
-                addressModeW: "clamp-to-edge",
-                maxAnisotropy: 8,
-              }
-            : {
-                magFilter: "linear",
-                minFilter: "linear",
-                addressModeU,
-                addressModeV,
-                addressModeW: "clamp-to-edge",
-              },
-      );
-      customSamplerCache.set(key, sampler);
+      const base = filter === "nearest" ? "nearest" as const : "linear" as const;
+      sampler = device.createSampler({
+        magFilter: base,
+        minFilter: base,
+        ...(filter === "linear" ? {} : { mipmapFilter: base }),
+        addressModeU,
+        addressModeV,
+        addressModeW: "clamp-to-edge",
+        ...(filter === "mipmap-linear" ? { maxAnisotropy: 8 } : {}),
+      });
+      samplerCache.set(key, sampler);
     }
     return sampler;
   }
+  const linearSampler = resolveSampler("linear");
+  const mipSampler = resolveSampler("mip");
+  const nearestSampler = resolveSampler("nearest");
 
   const pendingDestroy: GpuDestroyable[] = [];
   const pendingClears = new Map<GpuTextureView, readonly [number, number, number, number]>();

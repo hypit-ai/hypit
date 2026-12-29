@@ -1,4 +1,4 @@
-import type { PictureSamplerSpec } from "../../../../gpu-compositor.js";
+import { normalizePictureSampler, type PictureSamplerSpec } from "../../../../gpu-compositor.js";
 import { createFatalGpuRenderError } from "../../../../wgsl-params.js";
 import {
   isOpaqueVideoSource,
@@ -199,21 +199,7 @@ export function createWebGl2Resources(deps: {
   // Cached WebGLSampler objects keyed by address modes + filter
   const glSamplerCache = new Map<string, WebGLSampler>();
   function getGlSampler(spec: PictureSamplerSpec | "linear" | "nearest" | "mip"): WebGLSampler {
-    let addressModeU = "clamp-to-edge";
-    let addressModeV = "clamp-to-edge";
-    let filter: "linear" | "nearest" | "mipmap-linear" = "linear";
-    if (spec === "nearest") {
-      filter = "nearest";
-    } else if (spec === "mip") {
-      filter = "mipmap-linear";
-    } else if (spec !== "linear") {
-      const rawU = spec.addressModeU ?? spec.addressMode ?? "clamp-to-edge";
-      const rawV = spec.addressModeV ?? spec.addressMode ?? "clamp-to-edge";
-      addressModeU = rawU === "transparent-border" ? "clamp-to-edge" : rawU;
-      addressModeV = rawV === "transparent-border" ? "clamp-to-edge" : rawV;
-      filter = spec.filter ?? "linear";
-    }
-    const key = `${addressModeU}|${addressModeV}|${filter}`;
+    const { key, addressModeU, addressModeV, filter } = normalizePictureSampler(spec);
     let sampler = glSamplerCache.get(key);
     if (!sampler) {
       sampler = gl.createSampler()!;

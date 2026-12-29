@@ -206,33 +206,7 @@ for (const [key, val] of Object.entries(flowMod)) {
   }
 }
 
-function wrapCustomFragmentWgsl(body, inputNames, samplersByName = undefined, hasParams = true) {
-  const sortedInputs = [...inputNames].sort();
-  const sortedSamplers = samplersByName ? Object.keys(samplersByName).sort() : [];
-  const texDecls = sortedInputs.map((n, i) => `@group(0) @binding(${2 + i}) var ${n}: texture_2d<f32>;`).join("\n");
-  const samplerDecls = sortedSamplers.map((n, i) => {
-    const s = samplersByName[n];
-    const u = s.addressModeU ?? s.addressMode ?? "clamp-to-edge";
-    const v = s.addressModeV ?? s.addressMode ?? "clamp-to-edge";
-    const bIdx = 2 + sortedInputs.length + i;
-    const decl = `@group(0) @binding(${bIdx}) var samp_${n}: sampler;`;
-    const conds = [];
-    if (u === "transparent-border") conds.push("uv.x >= 0.0 && uv.x <= 1.0");
-    if (v === "transparent-border") conds.push("uv.y >= 0.0 && uv.y <= 1.0");
-    const helper = conds.length > 0
-      ? `fn sample_${n}(uv: vec2<f32>, lod: f32) -> vec4<f32> { let c = textureSampleLevel(${n}, samp_${n}, uv, lod); return select(vec4<f32>(0.0), c, ${conds.join(" && ")}); }`
-      : `fn sample_${n}(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLevel(${n}, samp_${n}, uv, lod); }`;
-    return `${decl}\n${helper}`;
-  }).join("\n");
-  const paramsDecl = hasParams ? "\n@group(1) @binding(0) var<uniform> u: Params;\n" : "\n";
-  return shadersMod.wgslCustomShaderHeader
-    + commonMod.wgslCommonPreludeForSource(body)
-    + texDecls
-    + (samplerDecls ? "\n" + samplerDecls : "")
-    + paramsDecl
-    + body;
-}
-
+const { buildCustomFragmentWgsl } = await import(pathToFileURL(join(picPkgRoot, "dist/custom-shader-source.js")).href);
 const policyMod = await import(pathToFileURL(join(picPkgRoot, "dist/index.js")).href);
 const compGraphMod = await import(pathToFileURL(join(picPkgRoot, "dist/compositor-graph.js")).href);
 const motionFineMod = await import(pathToFileURL(join(repoRoot, "packages/motion-fine/dist/hypit.js")).href);
@@ -258,13 +232,13 @@ function verifyShaderProgram(opLabel, shader, availableInputs) {
   for (let i = 0; i < shader.passes.length; i += 1) {
     const pass = shader.passes[i];
     const passInfo = validated.passes[i];
-    const full = wrapCustomFragmentWgsl(
-      pass.fragment,
-      Object.keys(pass.inputs),
-      pass.samplers,
-      passInfo.layout !== null,
-    );
-    verifyWgslPair(`${opLabel}:${pass.id}`, full, "vs_full", "main");
+    const { code } = buildCustomFragmentWgsl({
+      source: pass.fragment,
+      inputNames: Object.keys(pass.inputs),
+      samplers: pass.samplers,
+      hasParams: passInfo.layout !== null,
+    });
+    verifyWgslPair(`${opLabel}:${pass.id}`, code, "vs_full", "main");
     translatedCount += 1;
     packageShaderCount += 1;
   }
