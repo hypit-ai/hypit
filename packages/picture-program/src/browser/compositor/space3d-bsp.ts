@@ -1,5 +1,6 @@
 import type { PictureBlendMode, PictureCompositorNode } from "../../gpu-compositor.js";
 import type { PictureRect } from "../../picture-space.js";
+import { createFatalGpuRenderError } from "../../wgsl-params.js";
 import { mat4Identity, mat4Multiply } from "../../space-math.js";
 import type { SampleInstant } from "../../temporal-footprint.js";
 import { wgslPoly3dDepthSource, wgslPoly3dSource } from "../../builtin-shaders.js";
@@ -747,6 +748,11 @@ export async function renderSpace3dNode(params: {
   readonly onDepthSurface?: (depthSurf: CompositorSurface) => void;
 }): Promise<CompositorSurface> {
   const { gpu, metrics, passes, nodeId, node, ev, qFull, nodeFmt, isLinear = false, density, instant, bspCache, evalChildSurface, materializeExternalSurface, onDepthSurface } = params;
+  if (onDepthSurface && !gpu.hasFloat16Render) {
+    throw createFatalGpuRenderError(
+      "3D space depth AOV requires float16 render target support (EXT_color_buffer_float or EXT_color_buffer_half_float), which is unavailable on this GPU context.",
+    );
+  }
   const outSurf = gpu.acquireSurface(qFull.width, qFull.height, qFull.region, nodeFmt);
   const outTarget = surfTarget(outSurf);
   gpu.clearTarget(outTarget, [0, 0, 0, 0]);

@@ -8,11 +8,13 @@ import {
 import { compositorChildIds } from "../../compositor-graph.js";
 import {
   DEFAULT_MOTION_AOV_DIRECTION,
+  resolveShaderBypassInputId,
   shaderFeedbackPrerollFrames,
   type PictureCompositorDocument,
   type PictureSpatialEvaluation,
   type PictureUniformValue,
 } from "../../gpu-compositor.js";
+import { createFatalGpuRenderError } from "../../wgsl-params.js";
 import type { PictureRect } from "../../picture-space.js";
 import {
   mat4Identity,
@@ -179,22 +181,9 @@ export async function evalShaderNode(
   const rootEv = evalDynamic(nodeId, node, effInst) as ShaderDynamicResult | null;
   const rootSp = rootEv?.spatial ?? {};
   // Declarative zero-strength bypass: forward upstream input zero-copy without allocating AOVs or running passes.
-  if (!hasFeedback && node.bypassWhen !== undefined && node.bypassWhen.length > 0) {
-    const hasSpatialClip = rootSp.clip !== undefined || rootSp.clipInset !== undefined;
-    if (!hasSpatialClip) {
-      for (const cond of node.bypassWhen) {
-        const raw = rootEv?.uniforms?.[cond.uniform];
-        const scalar = typeof raw === "number" ? raw : (Array.isArray(raw) && typeof raw[0] === "number" ? raw[0] : Number.NaN);
-        const threshold = cond.threshold ?? 1e-4;
-        if (Number.isFinite(scalar) && scalar <= threshold) {
-          const forwardKey = cond.input ?? "signal";
-          const forwardId = node.inputs[forwardKey];
-          if (forwardId !== undefined) {
-            return await evalToSurface(forwardId, density, requestedRegion, effInst, false, mipmapped);
-          }
-        }
-      }
-    }
+  const bypassForwardId = resolveShaderBypassInputId(node, rootEv?.uniforms, rootSp);
+  if (bypassForwardId !== null) {
+    return await evalToSurface(bypassForwardId, density, requestedRegion, effInst, false, mipmapped);
   }
   const inputIds = Object.values(node.inputs);
   const contentInputIds = node.inputEncodings === undefined
@@ -486,6 +475,11 @@ export async function evalShaderNode(
         const unitRect: PictureRect = { x: 0, y: 0, width: 1, height: 1 };
         for (const [aovName, aov] of aovEntries) {
           if (aov.kind === "depth") {
+            if (!gpu.hasFloat16Render) {
+              throw createFatalGpuRenderError(
+                `Shader "${nodeId}" depth AOV "${aovName}" requires float16 render target support (EXT_color_buffer_float or EXT_color_buffer_half_float), which is unavailable on this GPU context.`,
+              );
+            }
             const space3dId = depthSpaceByAovName.get(aovName) ?? null;
             if (space3dId === null) {
               buffers.set(aovName, makeEmptyAovSurface(qWork.region));
@@ -709,6 +703,13 @@ export async function evalShaderNode(
         const passW = Math.max(1, Math.min(gpu.maxTexSize, Math.round(qWork.width * passScale)));
         const passH = Math.max(1, Math.min(gpu.maxTexSize, Math.round(qWork.height * passScale)));
         const fbFmt = feedbackSourcePrec.get(pass.id);
+        const explicitlyRequiresFloat16 = pass.precision === "rgba16f"
+          || (pass.precision === undefined && (fbFmt === FLOAT16_FORMAT || node.precision === "rgba16f"));
+        if (explicitlyRequiresFloat16 && !gpu.hasFloat16Render) {
+          throw createFatalGpuRenderError(
+            `Shader "${nodeId}" pass "${pass.id}" requires float16 render target support (EXT_color_buffer_float or EXT_color_buffer_half_float), which is unavailable on this GPU context.`,
+          );
+        }
         const passFmt: OffscreenSurfaceFormat = pass.precision === "rgba16f"
           ? FLOAT16_FORMAT
           : pass.precision === "rgba8"
@@ -873,6 +874,11 @@ export async function evalShaderNode(
     const bw = Math.max(1, Math.min(gpu.maxTexSize, Math.round(qWork.width * passScale)));
     const bh = Math.max(1, Math.min(gpu.maxTexSize, Math.round(qWork.height * passScale)));
     const format: OffscreenSurfaceFormat = bufSpec.precision === "rgba8" ? OFFSCREEN_FORMAT : FLOAT16_FORMAT;
+    if (format === FLOAT16_FORMAT && !gpu.hasFloat16Render) {
+      throw createFatalGpuRenderError(
+        `Shader "${nodeId}" feedback buffer "${bufName}" requires float16 render target support (EXT_color_buffer_float or EXT_color_buffer_half_float), which is unavailable on this GPU context.`,
+      );
+    }
     return { name: bufName, width: bw, height: bh, format, mipmapped: mipmappedSources.has(bufName) };
   });
 

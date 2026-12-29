@@ -21,6 +21,7 @@ export type LedgerTextureFormat =
   | "bgra8unorm"
   | "rgba16float"
   | "rgba16uint"
+  | "rgba32uint"
   | "rgba32float"
   | "r32float"
   | "rg32float"
@@ -100,6 +101,7 @@ export function estimateTextureBytes(
       bpp = 8;
       break;
     case "rgba32float":
+    case "rgba32uint":
       bpp = 16;
       break;
     default:

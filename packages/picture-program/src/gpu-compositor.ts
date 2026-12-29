@@ -501,6 +501,47 @@ export type PictureCompositorShaderPass = PictureCompositorShaderPassBase & {
   readonly kind?: "fragment";
 };
 
+/**
+ * Pure single-source-of-truth declarative zero-strength bypass evaluator for `shader` nodes.
+ * Shared across `temporal-footprint.ts` (neighbor decoding), `render-frame.ts` (pre-transform
+ * support / `outset`), and `eval-shader.ts` (runtime execution) so bypassed shaders never
+ * inflate bounding regions or decode unused neighbor frames.
+ */
+export function resolveShaderBypassInputId(
+  node: {
+    readonly inputs: Readonly<Record<string, string>>;
+    readonly feedback?: PictureShaderFeedback;
+    readonly bypassWhen?: readonly PictureShaderBypassCondition[];
+    readonly spatial?: PictureSpatialEffect;
+  },
+  uniforms: Readonly<Record<string, PictureUniformValue>> | null | undefined,
+  spatial?: PictureSpatialEvaluation | null,
+): string | null {
+  if (node.feedback !== undefined || node.bypassWhen === undefined || node.bypassWhen.length === 0) {
+    return null;
+  }
+  const effSpatial = spatial ?? (node.spatial !== undefined && node.spatial !== "render" ? node.spatial : undefined);
+  if (
+    effSpatial !== undefined
+    && (effSpatial.clip !== undefined || ("clipInset" in effSpatial && effSpatial.clipInset !== undefined))
+  ) {
+    return null;
+  }
+  for (const cond of node.bypassWhen) {
+    const raw = uniforms?.[cond.uniform];
+    const scalar = typeof raw === "number"
+      ? raw
+      : (Array.isArray(raw) && typeof raw[0] === "number" ? raw[0] : Number.NaN);
+    const threshold = cond.threshold ?? 1e-4;
+    if (Number.isFinite(scalar) && scalar <= threshold) {
+      const forwardKey = cond.input ?? "signal";
+      const forwardId = node.inputs[forwardKey];
+      if (forwardId !== undefined) return forwardId;
+    }
+  }
+  return null;
+}
+
 export type PictureShaderProgram = {
   readonly passes: readonly PictureShaderPass[];
   /** Optional declarative temporal taps sampling upstream inputs at orthogonal frame or physical-time offsets. */

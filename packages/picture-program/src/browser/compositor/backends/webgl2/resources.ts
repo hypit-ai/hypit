@@ -165,6 +165,8 @@ function mapGlFormat(gl: WebGL2RenderingContext, fmt: BackendTextureFormat): GlF
       return { internalFormat: gl.RG16UI, format: gl.RG_INTEGER, type: gl.UNSIGNED_SHORT, filterable: false, unpackAlignment: 2 };
     case "rgba16uint":
       return { internalFormat: gl.RGBA16UI, format: gl.RGBA_INTEGER, type: gl.UNSIGNED_SHORT, filterable: false, unpackAlignment: 2 };
+    case "rgba32uint":
+      return { internalFormat: gl.RGBA32UI, format: gl.RGBA_INTEGER, type: gl.UNSIGNED_INT, filterable: false, unpackAlignment: 4 };
     case "rgba8unorm":
     default:
       return { internalFormat: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE, filterable: true, unpackAlignment: 4 };
@@ -518,7 +520,7 @@ export function createWebGl2Resources(deps: {
     }
   }
 
-  // Top-down screen backbuffer FBO (Y-flipped to default GL backbuffer on present/flush)
+  // Top-down screen backbuffer FBO (Y-flipped to default GL backbuffer strictly on commitScreenPresentation)
   let screenBackbuffer: WebGl2BackendTexture | null = null;
   let screenDirty = false;
 
@@ -549,6 +551,7 @@ export function createWebGl2Resources(deps: {
 
   function presentScreenBackbuffer(): void {
     if (!screenDirty || !screenBackbuffer || screenBackbuffer.destroyed) return;
+    flushAllPendingClears();
     screenDirty = false;
     const w = screenBackbuffer.width;
     const h = screenBackbuffer.height;
@@ -558,11 +561,11 @@ export function createWebGl2Resources(deps: {
     gl.disable(gl.SCISSOR_TEST);
     gl.blitFramebuffer(0, h, w, 0, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.flush();
   }
 
   function flush(): void {
     flushAllPendingClears();
-    presentScreenBackbuffer();
     gl.flush();
   }
 

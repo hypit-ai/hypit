@@ -1,3 +1,4 @@
+import { createFatalGpuRenderError } from "../../wgsl-params.js";
 import type { PictureRect } from "../../picture-space.js";
 import {
   wgslCutCombineSource,
@@ -186,7 +187,16 @@ export function createOpticalFlowEngine(gpu: CompositorBackend): OpticalFlowEngi
     return flowProgramSpec("flow-interp:" + fmt, wgslOpticalFlowInterpSource, "fs_flow_interp", 4, { format: fmt });
   }
 
+  function assertFloat16RenderSupport(stage: string): void {
+    if (!gpu.hasFloat16Render) {
+      throw createFatalGpuRenderError(
+        `Optical flow (${stage}) requires float16 render target support (EXT_color_buffer_float or EXT_color_buffer_half_float), which is unavailable on this GPU context.`,
+      );
+    }
+  }
+
   async function precompile(formats: readonly OffscreenSurfaceFormat[] = [OFFSCREEN_FORMAT]): Promise<void> {
+    assertFloat16RenderSupport("precompile");
     if (!gpu.isAlive()) return;
     if (progs === null) {
       if (precompilePromise === null) {
@@ -247,6 +257,7 @@ export function createOpticalFlowEngine(gpu: CompositorBackend): OpticalFlowEngi
   }
 
   function ensureProgs(): FlowProgramSet {
+    assertFloat16RenderSupport("execute");
     if (progs !== null) return progs;
     progs = {
       feat: gpu.compileFragmentProgram(flowSpecs.feat),
@@ -336,6 +347,7 @@ export function createOpticalFlowEngine(gpu: CompositorBackend): OpticalFlowEngi
     readonly flowH: number;
     readonly release: () => void;
   } {
+    assertFloat16RenderSupport("bidirectional-flow");
     if (cacheKey !== null) {
       const hit = flowCache.get(cacheKey);
       if (hit !== undefined) {

@@ -213,7 +213,6 @@ export function createMediaSurfaces(
       // Preserve full float16 precision for 16-bit PNGs even when `outputLinear === false` (e.g. raw 16-bit depth/data maps).
       const dstFmt: OffscreenSurfaceFormat = outputLinear || loaded.kind === "rgba16" ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
       let built: BackendTexture;
-      let builtFmt: OffscreenSurfaceFormat = dstFmt;
       if (loaded.kind === "rgba16") {
         let upload16 = loaded.image16;
         if (needsClamp) {
@@ -233,7 +232,6 @@ export function createMediaSurfaces(
           }
           upload16 = { width: texW, height: texH, data: dst };
         }
-        if (dstFmt === FLOAT16_FORMAT) metrics.stats.float16Surfaces += 1;
         built = gpu.createPersistentTexture({
           width: texW,
           height: texH,
@@ -243,9 +241,11 @@ export function createMediaSurfaces(
           pinned: true,
           evict: () => deleteImageTextureKey(key),
         });
+        const builtActualFmt: OffscreenSurfaceFormat = built.format === FLOAT16_FORMAT ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+        if (builtActualFmt === FLOAT16_FORMAT) metrics.stats.float16Surfaces += 1;
         try {
           passes.runImageNorm16(
-            { target: texTarget(built), width: texW, height: texH, format: dstFmt },
+            { target: texTarget(built), width: texW, height: texH, format: builtActualFmt },
             upload16,
             cst,
             opaque,
@@ -288,10 +288,12 @@ export function createMediaSurfaces(
             pinned: true,
             evict: () => deleteImageTextureKey(key),
           });
+          const builtActualFmt: OffscreenSurfaceFormat = built.format === FLOAT16_FORMAT ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+          if (builtActualFmt === FLOAT16_FORMAT) metrics.stats.float16Surfaces += 1;
           try {
             gpu.uploadImage(raw, uploadSource, { opaque, premultiplied });
             passes.runVideoNorm(
-              { target: texTarget(built), width: texW, height: texH, format: dstFmt },
+              { target: texTarget(built), width: texW, height: texH, format: builtActualFmt },
               { view: raw.view },
               0,
               null,
@@ -311,7 +313,6 @@ export function createMediaSurfaces(
             raw.destroy();
           }
         } else {
-          builtFmt = OFFSCREEN_FORMAT;
           built = gpu.createPersistentTexture({
             width: texW,
             height: texH,
@@ -658,7 +659,6 @@ export function createMediaSurfaces(
 
     const mipLevels = computeMipLevelCount(spec.outW, spec.outH);
 
-    if (spec.outFmt === FLOAT16_FORMAT) metrics.stats.float16Surfaces += 1;
     const tracked = gpu.createPersistentTexture({
       width: spec.outW,
       height: spec.outH,
@@ -668,6 +668,8 @@ export function createMediaSurfaces(
       pinned: true,
       evict: () => deleteVideoFrameCacheKey(input.key),
     });
+    const actualFmt: OffscreenSurfaceFormat = tracked.format === FLOAT16_FORMAT ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+    if (actualFmt === FLOAT16_FORMAT) metrics.stats.float16Surfaces += 1;
 
     try {
       let uploadView: BackendTextureView | undefined;
@@ -702,7 +704,7 @@ export function createMediaSurfaces(
       key: input.key,
       url: input.url,
       tracked,
-      format: spec.outFmt,
+      format: actualFmt,
       pinCount: 0,
     };
     videoFrameCache.set(input.key, created);
@@ -739,7 +741,7 @@ export function createMediaSurfaces(
     if (!cacheKey) return null;
     const entry = videoFrameCache.get(cacheKey);
     if (!entry) return null;
-    const expectedFmt: OffscreenSurfaceFormat = outputLinear ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+    const expectedFmt: OffscreenSurfaceFormat = outputLinear && gpu.hasFloat16Render ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
     if (entry.format !== expectedFmt) return null;
     entry.tracked.ledger.touch();
     gpu.textureLedger.pinForFrame(entry.tracked.ledger);

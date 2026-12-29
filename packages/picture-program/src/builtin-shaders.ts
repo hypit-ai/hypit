@@ -568,7 +568,10 @@ struct PackUniforms {
 `;
 
 /**
- * 16-bit integer FBO Sink B pack wrapper (`RGBA16UI` -> `rgba64le`) for WebGL 2 readback.
+ * 16-bit integer FBO Sink B pack wrapper (`RGBA32UI` 2-pixel packed -> `rgba64le`) for WebGL 2 readback.
+ * Packs 2 adjacent 16-bit RGBA output pixels (`2 * 64 bit = 128 bit = 1 uvec4`) per texel into a
+ * `ceil(width / 2) x height` `RGBA32UI` render target so `gl.readPixels(RGBA_INTEGER, UNSIGNED_INT)`
+ * transfers at 8 B/px (matching WebGPU `cs_pack_buffer`) instead of 16 B/px.
  * Shares `finishPackedRgba` verbatim with `wgslRgbaPackSource` and `wgslPackBufferComputeSource`.
  */
 export const wgslRgbaPack16Source = `${wgslFullscreenVertex}${WGSL_OUTPUT_FINISH_HELPERS}
@@ -579,23 +582,35 @@ struct PackUniforms {
 @group(0) @binding(0) var<uniform> u: PackUniforms;
 @group(0) @binding(1) var u_tex: texture_2d<f32>;
 
-@fragment fn fs_pack16(in: FullOut) -> @location(0) vec4<u32> {
-  let fg = textureLoad(u_tex, vec2<i32>(in.pos.xy), 0);
+fn packPixel16(px: i32, py: i32) -> vec2<u32> {
+  let fg = textureLoad(u_tex, vec2<i32>(px, py), 0);
   let outRgba = finishPackedRgba(
     fg,
     u.bgRgba,
     i32(round(u.params.x)),
     u.params.y > 0.5,
     i32(round(u.params.z)),
-    in.pos.xy,
+    vec2<f32>(f32(px) + 0.5, f32(py) + 0.5),
     u.params.w,
   );
-  return vec4<u32>(
-    u32(round(clamp(outRgba.r, 0.0, 1.0) * 65535.0)),
-    u32(round(clamp(outRgba.g, 0.0, 1.0) * 65535.0)),
-    u32(round(clamp(outRgba.b, 0.0, 1.0) * 65535.0)),
-    u32(round(clamp(outRgba.a, 0.0, 1.0) * 65535.0)),
-  );
+  let r = u32(round(clamp(outRgba.r, 0.0, 1.0) * 65535.0));
+  let g = u32(round(clamp(outRgba.g, 0.0, 1.0) * 65535.0));
+  let b = u32(round(clamp(outRgba.b, 0.0, 1.0) * 65535.0));
+  let a = u32(round(clamp(outRgba.a, 0.0, 1.0) * 65535.0));
+  return vec2<u32>((r & 0xffffu) | ((g & 0xffffu) << 16u), (b & 0xffffu) | ((a & 0xffffu) << 16u));
+}
+
+@fragment fn fs_pack16(in: FullOut) -> @location(0) vec4<u32> {
+  let dims = vec2<i32>(textureDimensions(u_tex, 0));
+  let py = min(i32(in.pos.y), dims.y - 1);
+  let x0 = min(i32(in.pos.x) * 2, dims.x - 1);
+  let p0 = packPixel16(x0, py);
+  let x1 = x0 + 1;
+  if (x1 < dims.x) {
+    let p1 = packPixel16(x1, py);
+    return vec4<u32>(p0.x, p0.y, p1.x, p1.y);
+  }
+  return vec4<u32>(p0.x, p0.y, 0u, 0u);
 }
 `;
 

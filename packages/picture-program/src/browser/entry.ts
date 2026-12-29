@@ -4,7 +4,12 @@ import {
   rationalToNumber,
   type ExactTemporalValue,
 } from "@hypit/temporal/algebra";
-import { PICTURE_MOTION_BLUR_SAMPLES } from "../gpu-compositor.js";
+import {
+  PICTURE_MOTION_BLUR_SAMPLES,
+  resolveShaderBypassInputId,
+  type PictureUniformValue,
+} from "../gpu-compositor.js";
+import { evalUniformBindings } from "./animation-eval.js";
 import type { CompositorBackendPreference, HostGpuDriverInfo } from "../backend-policy.js";
 import type { PictureProgramState, PictureProgramUpdate, PictureProgramVideoSourceState } from "../program.js";
 import {
@@ -199,6 +204,13 @@ function createPictureRuntime(input: {
     const policy: CompositorPolicy | null = options?.nodeOverrides?.length
       ? { nodeOverrides: options.nodeOverrides }
       : null;
+    const shaderUniformOverrides = options?.nodeOverrides?.length
+      ? new Map(
+          options.nodeOverrides
+            .filter((ov): ov is Extract<typeof ov, { readonly kind: "shader" }> => ov.kind === "shader" && ov.uniforms !== undefined)
+            .map(ov => [ov.node, ov.uniforms!] as const),
+        )
+      : null;
     const density = gpuDevice.getEffectiveDensity(options?.density ?? 1);
     return collectFrameTemporalFootprint({
       compositor: comp,
@@ -210,6 +222,23 @@ function createPictureRuntime(input: {
       frameCount: state.frameCount,
       clock: sampleClock(),
       ...(cap === undefined ? {} : { motionBlurSamplesCap: cap }),
+      resolveShaderBypass: (nodeId, shaderNode, sInst) => {
+        if (
+          shaderNode.feedback !== undefined
+          || shaderNode.bypassWhen === undefined
+          || shaderNode.bypassWhen.length === 0
+          || shaderNode.evaluate !== undefined
+          || shaderNode.spatial === "render"
+        ) {
+          return null;
+        }
+        const bound = evalUniformBindings(timeEval, shaderNode, sInst);
+        const ovUniforms = shaderUniformOverrides?.get(nodeId);
+        const uniforms: Readonly<Record<string, PictureUniformValue>> | undefined = (bound !== null || ovUniforms !== undefined)
+          ? { ...(shaderNode.uniforms ?? {}), ...(bound ?? {}), ...(ovUniforms ?? {}) }
+          : shaderNode.uniforms;
+        return resolveShaderBypassInputId(shaderNode, uniforms);
+      },
       ...(liveComp
         ? {
             getFeedbackPrerollStart: (nodeId, targetPf, prerollFrames, clipOriginPf) =>

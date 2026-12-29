@@ -9,6 +9,7 @@ import {
 } from "../../node-descriptors.js";
 import {
   PICTURE_GAUSSIAN_BLUR,
+  resolveShaderBypassInputId,
   type PictureSpatialEvaluation,
   type PictureUniformValue,
   type PictureCompositorNode,
@@ -479,6 +480,12 @@ export function createFrameRenderer(
           },
           getCanvasLeafPrerollStart: (leafNodeId, targetPf, prerollFrames, clipOriginPf) =>
             leaves.planPrerollStart(leafNodeId, targetPf, prerollFrames, clipOriginPf, getSubtreeOverrideSig(leafNodeId), rootDensity),
+          resolveShaderBypass: (shaderNodeId, shaderNode, sInst) => {
+            const rtNode = compNodes[shaderNodeId];
+            if (!rtNode || rtNode.kind !== "shader") return null;
+            const ev = evalDynamic(shaderNodeId, rtNode, sInst) as ShaderDynamicResult | null;
+            return resolveShaderBypassInputId(shaderNode, ev?.uniforms, ev?.spatial);
+          },
         }).dagUseCounts;
       }
       const key = `${nodeId}|${inst.key}|${inst.shutterHost?.key ?? ""}`;
@@ -725,6 +732,10 @@ export function createFrameRenderer(
     ): PictureRect {
       const ev = evalDynamic(nodeId, node, inst) as ShaderDynamicResult | null;
       const sp = ev?.spatial ?? {};
+      const bypassId = resolveShaderBypassInputId(node, ev?.uniforms, sp);
+      if (bypassId !== null) {
+        return nodeSupport(bypassId, inst);
+      }
       let rect: PictureRect;
       if (node.feedback !== undefined) {
         // Persistent feedback buffers anchor on the temporally invariant reference domain so moving subjects never resize or reset state.
@@ -1747,9 +1758,10 @@ export function createFrameRenderer(
       if (screenTarget !== null) {
         gpu.clearTarget(screenTarget, bgRgba);
         await renderIntoTarget(comp.root, screenTarget, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, 0, rootDensity);
-        gpu.flush();
         signal?.throwIfAborted();
         gpu.assertAlive("renderFrame-direct-commit");
+        gpu.commitScreenPresentation();
+        gpu.flush();
       } else {
         const rootSurf = gpu.acquireSurface(pixelW, pixelH, canvasRegion, rootFormat);
         try {

@@ -26,6 +26,7 @@ type ReadbackSlot = {
   pbo: TrackedGlPbo | null;
   sync: WebGLSync | null;
   width: number;
+  packWidth: number;
   height: number;
   bitDepth: 8 | 16;
   pending: boolean;
@@ -64,24 +65,24 @@ export function createWebGl2ReadbackController(deps: {
 
   let packSurf8: WebGl2BackendTexture | null = null;
   let packSurf16: WebGl2BackendTexture | null = null;
-  let readbackU32Scratch: Uint32Array | null = null;
+  let readbackOddRowScratch: Uint8Array | null = null;
   const readbackSlots: [ReadbackSlot, ReadbackSlot] = [
-    { pbo: null, sync: null, width: 0, height: 0, bitDepth: 8, pending: false },
-    { pbo: null, sync: null, width: 0, height: 0, bitDepth: 8, pending: false },
+    { pbo: null, sync: null, width: 0, packWidth: 0, height: 0, bitDepth: 8, pending: false },
+    { pbo: null, sync: null, width: 0, packWidth: 0, height: 0, bitDepth: 8, pending: false },
   ];
 
-  function ensurePackSurf(width: number, height: number, bitDepth: 8 | 16): WebGl2BackendTexture {
+  function ensurePackSurf(packWidth: number, height: number, bitDepth: 8 | 16): WebGl2BackendTexture {
     const cur = bitDepth === 16 ? packSurf16 : packSurf8;
-    if (cur && !cur.destroyed && cur.width === width && cur.height === height) {
+    if (cur && !cur.destroyed && cur.width === packWidth && cur.height === height) {
       cur.ledger.touch();
       textureLedger.pinForFrame(cur.ledger);
       return cur;
     }
     if (cur) cur.destroy();
     const created = resources.makeTrackedTexture({
-      width,
+      width: packWidth,
       height,
-      format: bitDepth === 16 ? "rgba16uint" : OFFSCREEN_FORMAT,
+      format: bitDepth === 16 ? "rgba32uint" : OFFSCREEN_FORMAT,
       renderable: true,
       evict: () => {
         if (bitDepth === 16 && packSurf16 === created) {
@@ -166,10 +167,13 @@ export function createWebGl2ReadbackController(deps: {
     if (!slot) throw new Error("Invalid readback slot " + slotIndex);
     discardPackedSlot(slotIndex);
     const { width, height, bgRgba, alphaMode, encodeSrgb, displayTransform, bitDepth, ditherStep } = params;
-    const packDst = ensurePackSurf(width, height, bitDepth);
+    // 16-bit packs 2 adjacent RGBA16 pixels (128 bits = 1 uvec4) per `RGBA32UI` texel at `ceil(width / 2) x height`
+    // so `gl.readPixels(RGBA_INTEGER, UNSIGNED_INT)` transfers at 8 B/px instead of 16 B/px.
+    const packWidth = bitDepth === 16 ? ((width + 1) >>> 1) : width;
+    const packDst = ensurePackSurf(packWidth, height, bitDepth);
     pipelines.runInternalPack(
       packDst,
-      width,
+      packWidth,
       height,
       unwrapView(srcView).tex,
       bgRgba,
@@ -179,8 +183,7 @@ export function createWebGl2ReadbackController(deps: {
       ditherStep,
       bitDepth,
     );
-    // OpenGL ES 3.0 / WebGL 2 guarantees `(RGBA_INTEGER, UNSIGNED_INT)` (16 B/px) for integer FBO readPixels.
-    const pboBytes = bitDepth === 16 ? width * height * 16 : width * height * 4;
+    const pboBytes = bitDepth === 16 ? packWidth * height * 16 : width * height * 4;
     if (!slot.pbo || slot.pbo.byteLength < pboBytes) {
       if (slot.pbo) {
         slot.pbo.destroy();
@@ -199,6 +202,7 @@ export function createWebGl2ReadbackController(deps: {
     }
     textureLedger.pinForFrame(slot.pbo.ledger);
     slot.width = width;
+    slot.packWidth = packWidth;
     slot.height = height;
     slot.bitDepth = bitDepth;
     resources.flushAllPendingClears();
@@ -208,7 +212,7 @@ export function createWebGl2ReadbackController(deps: {
     gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
     gl.pixelStorei(gl.PACK_ROW_LENGTH, 0);
     if (bitDepth === 16) {
-      gl.readPixels(0, 0, width, height, gl.RGBA_INTEGER, gl.UNSIGNED_INT, 0);
+      gl.readPixels(0, 0, packWidth, height, gl.RGBA_INTEGER, gl.UNSIGNED_INT, 0);
     } else {
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
     }
@@ -232,34 +236,24 @@ export function createWebGl2ReadbackController(deps: {
       }
       assertAlive("readPackedSlot");
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.pbo.buffer);
-      if (slot.bitDepth === 16) {
-        // Stream 16-bit readback in bounded row chunks (~15 MiB peak scratch at 4K instead of ~132 MiB full-frame copy).
+      if (slot.bitDepth === 16 && slot.packWidth * 2 !== slot.width) {
+        // Odd output width has 1 trailing padding pixel (8 bytes) per packed `RGBA32UI` row; strip per row in bounded chunks.
+        const srcRowBytes = slot.packWidth * 16;
+        const dstRowBytes = slot.width * 8;
         const rowsPerChunk = Math.max(1, Math.min(slot.height, 256));
-        const maxChunkElems = slot.width * rowsPerChunk * 4;
-        if (!readbackU32Scratch || readbackU32Scratch.length < maxChunkElems) {
-          readbackU32Scratch = new Uint32Array(maxChunkElems);
+        const maxChunkBytes = srcRowBytes * rowsPerChunk;
+        if (!readbackOddRowScratch || readbackOddRowScratch.byteLength < maxChunkBytes) {
+          readbackOddRowScratch = new Uint8Array(maxChunkBytes);
         }
-        const alignedU16 = (dst.byteOffset & 1) === 0;
-        const dstU16 = alignedU16 ? new Uint16Array(dst.buffer, dst.byteOffset, slot.width * slot.height * 4) : null;
-        const dstView = alignedU16 ? null : new DataView(dst.buffer, dst.byteOffset, packedBytes);
         let row = 0;
-        let dstElemCursor = 0;
         while (row < slot.height) {
           const chunkRows = Math.min(rowsPerChunk, slot.height - row);
-          const chunkElems = slot.width * chunkRows * 4;
-          const srcByteOffset = row * slot.width * 16;
-          const u32 = readbackU32Scratch.subarray(0, chunkElems);
-          gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, srcByteOffset, u32, 0, chunkElems);
-          if (dstU16 !== null) {
-            for (let i = 0; i < chunkElems; i += 1) {
-              dstU16[dstElemCursor + i] = u32[i]!;
-            }
-          } else {
-            for (let i = 0; i < chunkElems; i += 1) {
-              dstView!.setUint16((dstElemCursor + i) * 2, u32[i]! & 0xffff, true);
-            }
+          const chunkBytes = srcRowBytes * chunkRows;
+          gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, row * srcRowBytes, readbackOddRowScratch, 0, chunkBytes);
+          for (let r = 0; r < chunkRows; r += 1) {
+            const srcOff = r * srcRowBytes;
+            dst.set(readbackOddRowScratch.subarray(srcOff, srcOff + dstRowBytes), (row + r) * dstRowBytes);
           }
-          dstElemCursor += chunkElems;
           row += chunkRows;
         }
       } else {
@@ -416,7 +410,7 @@ export function createWebGl2ReadbackController(deps: {
     readbackCanvas = null;
     readbackCtx = null;
     readbackImageData = null;
-    readbackU32Scratch = null;
+    readbackOddRowScratch = null;
   }
 
   return {

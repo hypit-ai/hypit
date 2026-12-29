@@ -16,6 +16,7 @@ import {
   canvasSequentialPrerollFrames,
   composeTemporalSupport,
   joinTemporalSupport,
+  resolveShaderBypassInputId,
   shaderFeedbackPrerollFrames,
   shaderNodeTemporalSupport,
   shutterMidpoint,
@@ -332,6 +333,12 @@ export function collectFrameTemporalFootprint(input: {
   readonly getFeedbackPrerollStart?: (nodeId: string, targetFrame: number, prerollFrames: number, clipOriginFrame: number) => number;
   /** Optional resolver returning the first ProgrammeFrame that a sequential canvas-leaf will preroll from. */
   readonly getCanvasLeafPrerollStart?: (nodeId: string, targetFrame: number, prerollFrames: number, clipOriginFrame: number) => number;
+  /** Optional resolver returning the forwarded input node ID when a shader node is bypassed via `bypassWhen` at `instant`. */
+  readonly resolveShaderBypass?: (
+    nodeId: string,
+    node: Extract<PictureCompositorNode, { readonly kind: "shader" }>,
+    instant: SampleInstant,
+  ) => string | null;
 }): FrameTemporalFootprint {
   const {
     compositor,
@@ -465,6 +472,18 @@ export function collectFrameTemporalFootprint(input: {
         }
       }
       return;
+    }
+
+    if (node.kind === "shader") {
+      const bypassId = input.resolveShaderBypass
+        ? input.resolveShaderBypass(nodeId, node, instant)
+        : (node.evaluate === undefined && node.uniformBindings === undefined && node.spatial !== "render"
+          ? resolveShaderBypassInputId(node, node.uniforms)
+          : null);
+      if (bypassId !== null) {
+        walk(bypassId, instant, countUse);
+        return;
+      }
     }
 
     if (node.kind === "shader" && (node.feedback !== undefined || node.temporalInputs !== undefined || node.aovInputs !== undefined)) {
