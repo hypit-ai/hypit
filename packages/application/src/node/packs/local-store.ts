@@ -27,25 +27,19 @@ export type LocalInstalledPack = {
   readonly slots: PackSlotsSummary;
   readonly components: readonly PackLocalComponent[];
   readonly assets: readonly PackLocalAsset[];
-  readonly hasSharedComponents: boolean;
 };
 
 async function scanPackComponents(
   packId: string,
   packDir: string,
-): Promise<{ readonly components: readonly PackLocalComponent[]; readonly hasShared: boolean }> {
+): Promise<readonly PackLocalComponent[]> {
   const compDir = join(packDir, "components");
   const info = await stat(compDir).catch(() => undefined);
-  if (info?.isDirectory() !== true) return { components: [], hasShared: false };
+  if (info?.isDirectory() !== true) return [];
   const entries = (await readdir(compDir, { withFileTypes: true }))
     .sort((a, b) => a.name.localeCompare(b.name));
   const components: PackLocalComponent[] = [];
-  let hasShared = false;
   for (const entry of entries) {
-    if (entry.name === "_shared" && entry.isDirectory()) {
-      hasShared = true;
-      continue;
-    }
     if (entry.name.startsWith(".") || entry.name.startsWith("_")) continue;
     if (entry.isFile()) {
       if (entry.name.endsWith(".d.ts")) continue;
@@ -72,7 +66,7 @@ async function scanPackComponents(
       });
     }
   }
-  return { components, hasShared };
+  return components;
 }
 
 async function scanPackAssets(packDir: string): Promise<readonly PackLocalAsset[]> {
@@ -123,7 +117,7 @@ export async function readLocalPackDirectory(packDir: string, expectedPackId?: s
   }
   const realDir = realpathSync(packDir);
 
-  const [{ components, hasShared }, assets] = await Promise.all([
+  const [components, assets] = await Promise.all([
     scanPackComponents(manifest.id, realDir),
     scanPackAssets(realDir),
   ]);
@@ -139,7 +133,6 @@ export async function readLocalPackDirectory(packDir: string, expectedPackId?: s
     manifest,
     components,
     assets,
-    hasSharedComponents: hasShared,
     slots: {
       hasSkill,
       hasComponents: components.length > 0,
