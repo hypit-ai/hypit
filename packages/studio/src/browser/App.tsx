@@ -21,6 +21,7 @@ import { ProjectWorkspace } from "./ProjectWorkspace.js";
 import { SettingsPage } from "./SettingsPage.js";
 import { I18nProvider, useI18n } from "./shared/i18n.js";
 import { applyStudioTheme, type ResolvedStudioTheme } from "./shared/theme.js";
+import { GpuLeaseProvider, useGpuLeaseCoordinator } from "./gpu-lease-coordinator.js";
 import { startStudioRenderWorkerHost } from "./render-worker-host.js";
 import { SurfaceBridgeProvider, useSurfaceBridge } from "./surface-bridge.js";
 import { useDisableBrowserZoom } from "./useDisableBrowserZoom.js";
@@ -221,6 +222,7 @@ function AppContent({
 function StudioAppShell() {
   useDisableBrowserZoom();
   const bridge = useSurfaceBridge();
+  const gpuLease = useGpuLeaseCoordinator();
   const [pathname, setPathname] = useState(() => location.pathname);
   const [app, setApp] = useState<ApplicationProjection>();
   const [loadError, setLoadError] = useState<string>();
@@ -280,12 +282,12 @@ function StudioAppShell() {
   useEffect(() => {
     if (!app) return;
     const unsub = subscribeApplicationEvents(() => { void reload(); });
-    const workerHost = startStudioRenderWorkerHost();
+    const workerHost = startStudioRenderWorkerHost({ coordinator: gpuLease });
     return () => {
       unsub();
       workerHost.dispose();
     };
-  }, [app !== undefined, reload]);
+  }, [app !== undefined, reload, gpuLease]);
 
   useEffect(() => {
     const onPopState = () => setPathname(location.pathname);
@@ -402,7 +404,9 @@ function StudioAppShell() {
 export function App() {
   return (
     <SurfaceBridgeProvider>
-      <StudioAppShell />
+      <GpuLeaseProvider>
+        <StudioAppShell />
+      </GpuLeaseProvider>
     </SurfaceBridgeProvider>
   );
 }

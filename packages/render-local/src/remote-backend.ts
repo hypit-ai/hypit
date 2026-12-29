@@ -104,6 +104,7 @@ function parseRemoteProfile(
   return {
     clientId,
     locality,
+    capabilityStage: raw.capabilityStage === "verified" ? "verified" : "probed",
     ...(typeof raw.platform === "string" ? { platform: raw.platform } : {}),
     ...(typeof raw.arch === "string" ? { arch: raw.arch } : {}),
     ...(raw.gpuBackend === "webgpu" || raw.gpuBackend === "webgl2" ? { gpuBackend: raw.gpuBackend } : {}),
@@ -617,6 +618,31 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
       switch (msg.type) {
         case "pong":
           return;
+        case "client.profile.update": {
+          if (msg.profile === undefined || typeof msg.profile !== "object") return;
+          const updated = parseRemoteProfile(
+            { ...msg.profile, clientId: client.profile.clientId },
+            client.profile.locality,
+          );
+          // Never downgrade an already Worker-verified profile back to an unverified main-thread probe.
+          if (client.profile.capabilityStage === "verified" && updated.capabilityStage !== "verified") {
+            return;
+          }
+          client.profile = updated;
+          if (updated.gpuRenderer !== undefined) {
+            const info: GpuRendererInfo = {
+              ...(updated.gpuBackend === undefined ? {} : { backend: updated.gpuBackend }),
+              ...(updated.gpuBackendReason === undefined ? {} : { backendReason: updated.gpuBackendReason }),
+              vendor: updated.gpuVendor ?? "",
+              renderer: updated.gpuRenderer,
+              hardwareAccelerated: updated.hardwareGpu ?? true,
+            };
+            client.gpuInfo = info;
+            this.#onGpuObserved?.(info);
+          }
+          this.#notifyTopologyChanged();
+          return;
+        }
         case "worker.opened": {
           if (typeof msg.requestId !== "string" || typeof msg.workerId !== "string") return;
           const pending = client.pending.get(msg.requestId);
@@ -634,6 +660,7 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
             client.gpuInfo = info;
             client.profile = {
               ...client.profile,
+              capabilityStage: "verified",
               ...(info.backend === undefined ? {} : { gpuBackend: info.backend }),
               ...(info.backendReason === undefined ? {} : { gpuBackendReason: info.backendReason }),
               gpuVendor: info.vendor,

@@ -10,10 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import type { NleStudioActionObservation, NleStudioDeliveryActionObservation, NleStudioOpenProjection } from "@hypit/nle/session/protocol";
 import { useNleClient } from "./api.js";
 import { revealProjectPath } from "../api.js";
-import {
-  acquireLocalExportGpuLease,
-  getActiveStudioRenderClientId,
-} from "../render-worker-host.js";
+import { useGpuLeaseCoordinator } from "../gpu-lease-coordinator.js";
 import {
   executeClientLocalDownload,
   pickLocalMp4FileHandle,
@@ -199,6 +196,7 @@ export function ExportVideo({
 }) {
   const t = useNleT();
   const client = useNleClient();
+  const gpuLease = useGpuLeaseCoordinator();
   const [action, setAction] = useState<NleStudioDeliveryActionObservation>();
   const [starting, setStarting] = useState(false);
   const [failure, setFailure] = useState("");
@@ -517,7 +515,7 @@ export function ExportVideo({
     setLocalDownloadProgress({ phase: "prepare", completedFrames: 0, totalFrames: 0 });
     setAction(undefined);
     setFailure("");
-    const releaseGpuLease = await acquireLocalExportGpuLease("Local browser video export.");
+    const releaseGpuLease = await gpuLease.acquireLocalExportGpuLease("Local browser video export.");
     let sessionId: string | undefined;
     try {
       const profile: PictureVideoDeliveryProfile = {
@@ -531,7 +529,7 @@ export function ExportVideo({
         },
         ...(effectiveIncludeAudio ? { audio: { channels: 2, sampleRate: AUDIO_SAMPLE_RATE } } : {}),
       };
-      const activeClientId = getActiveStudioRenderClientId();
+      const activeClientId = gpuLease.getActiveBridgeClientId();
       const plan = await client.prepareClientDownload({
         expectedRevision: session.status.revision,
         profile,

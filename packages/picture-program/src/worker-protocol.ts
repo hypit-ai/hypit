@@ -249,8 +249,16 @@ export type PictureWorkerRpcMessage =
 
 export const RENDER_WORKER_BRIDGE_PROTOCOL_VERSION = 1 as const;
 
+/**
+ * Capability truth stage for a browser render client profile:
+ * - `"probed"`: main-thread WebGL 2 / pre-WebGPU policy estimate before any Worker initialized a GPU backend.
+ * - `"verified"`: authoritative `GpuInfo` observed from a live Dedicated Worker after `createCompositorBackend()`.
+ */
+export type GpuCapabilityStage = "probed" | "verified";
+
 export type RemoteRenderClientProfileWire = {
   readonly clientId: string;
+  readonly capabilityStage?: GpuCapabilityStage;
   readonly platform?: string;
   readonly arch?: string;
   readonly gpuBackend?: CompositorBackendKind;
@@ -272,8 +280,10 @@ export type RemoteWorkerGpuInfoWire = {
   readonly backend?: CompositorBackendKind;
   readonly backendReason?: string;
   readonly vendor: string;
+  readonly architecture?: string;
   readonly renderer: string;
   readonly hardwareAccelerated: boolean;
+  readonly isFallbackAdapter?: boolean;
 };
 
 export type RenderWorkerBytesWire = {
@@ -304,6 +314,10 @@ export type RenderWorkerClientMessage =
   | {
       readonly type: "hello";
       readonly protocolVersion: typeof RENDER_WORKER_BRIDGE_PROTOCOL_VERSION;
+      readonly profile: RemoteRenderClientProfileWire;
+    }
+  | {
+      readonly type: "client.profile.update";
       readonly profile: RemoteRenderClientProfileWire;
     }
   | {

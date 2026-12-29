@@ -40,6 +40,7 @@ import { LanguageMenu } from "./shared/LanguageMenu.js";
 import {
   copyRenderDiagnosticsSnapshot,
   probeBrowserGraphicsCapabilities,
+  subscribeVerifiedWorkerGpuInfo,
   type BrowserGraphicsCapabilities,
 } from "./shared/render-diagnostics.js";
 import { StudioDialog } from "./shared/StudioDialog.js";
@@ -149,10 +150,17 @@ export function SettingsPage(props: SettingsPageProps) {
   useEffect(() => {
     if (activePane !== "general") return;
     let cancelled = false;
-    void probeBrowserGraphicsCapabilities().then((caps) => {
-      if (!cancelled) setGpuCaps(caps);
-    });
-    return () => { cancelled = true; };
+    const syncCaps = () => {
+      void probeBrowserGraphicsCapabilities().then((caps) => {
+        if (!cancelled) setGpuCaps(caps);
+      });
+    };
+    syncCaps();
+    const unsub = subscribeVerifiedWorkerGpuInfo(syncCaps);
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, [activePane]);
   useEffect(() => () => {
     if (diagCopyTimerRef.current !== undefined) window.clearTimeout(diagCopyTimerRef.current);

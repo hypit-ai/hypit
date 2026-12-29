@@ -14,11 +14,7 @@ import type {
   ParentToProgrammeMessage,
   ProgrammeToParentMessage,
 } from "@hypit/nle/session/protocol";
-import {
-  acquireBackgroundPrerenderPause,
-  getGpuHibernationState,
-  subscribeGpuHibernationState,
-} from "../render-worker-host.js";
+import { useGpuLeaseCoordinator } from "../gpu-lease-coordinator.js";
 import { notifyGpuContextRestored } from "../shared/gpu-context-recovery.js";
 import { useNleClient } from "./api.js";
 import { nleT } from "./i18n.js";
@@ -126,7 +122,8 @@ export function useProgrammePreview(
     failureKind?: "secure-context" | "adapter-unavailable" | "device-lost" | "unknown";
   }>();
   const [gpuBusy, setGpuBusy] = useState<{ generation: string; mountRevision: number }>();
-  const [hibernated, setHibernated] = useState<boolean>(() => getGpuHibernationState().hibernated);
+  const gpuLease = useGpuLeaseCoordinator();
+  const [hibernated, setHibernated] = useState<boolean>(() => gpuLease.getHibernationState().hibernated);
   const mounted = useRef<Mounted>(undefined);
   const compositionSamples = useRef<{ readonly composition: string; readonly samples: ReadonlyMap<string, NlePictureExtent> }>(undefined);
   const sequence = useRef(0);
@@ -582,13 +579,13 @@ export function useProgrammePreview(
     lastPlayheadLeaseAt.current = performance.now();
     client.reportPreviewPlayhead({ playheadFrame: current.current.target });
     if (!isPlaying) return;
-    const releasePause = acquireBackgroundPrerenderPause();
+    const releasePause = gpuLease.acquireBackgroundPrerenderPause();
     return () => {
       releasePause();
       lastPlayheadLeaseAt.current = performance.now();
       client.reportPreviewPlayhead({ playheadFrame: current.current.target });
     };
-  }, [client, programme?.generation, isPlaying]);
+  }, [client, gpuLease, programme?.generation, isPlaying]);
 
   useEffect(() => {
     if (programme === undefined || isPlaying) return;
@@ -784,9 +781,9 @@ export function useProgrammePreview(
         callbacks.current.onEnd();
       }
     };
-    sync(getGpuHibernationState());
-    return subscribeGpuHibernationState(sync);
-  }, []);
+    sync(gpuLease.getHibernationState());
+    return gpuLease.subscribeHibernationState(sync);
+  }, [gpuLease]);
   useEffect(() => {
     if (!waiting || generation === undefined) return;
     const timer = window.setTimeout(() => setError({ generation, frame: target, message: nleT("error.previewPrepTimeout") }), 15_000);

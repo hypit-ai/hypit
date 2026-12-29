@@ -17,15 +17,12 @@ import type {
   ParentToProgrammeMessage,
   ProgrammeToParentMessage,
 } from "@hypit/nle/session/protocol";
-import {
-  acquireBackgroundPrerenderPause,
-  getActiveStudioRenderClientId,
-  registerForegroundPreviewHibernator,
-} from "../render-worker-host.js";
+import type { GpuLeaseCoordinator } from "../gpu-lease-coordinator.js";
 import { createPictureWorkerRpcClient } from "../picture-worker-rpc.js";
 import {
   fetchPictureRuntimeConfig,
   recordStudioRenderDiagnostic,
+  recordVerifiedWorkerGpuInfo,
   registerPreviewDiagnosticsProvider,
 } from "../shared/render-diagnostics.js";
 
@@ -67,9 +64,11 @@ export function createProgrammeWorkerHost(input: {
   readonly stateUrl: string;
   readonly workerUrl: string;
   readonly initialGeneration: string;
+  readonly gpuLease: GpuLeaseCoordinator;
   readonly onMessage: (message: ProgrammeToParentMessage) => void;
   readonly onReady: (host: ProgrammeWorkerHost) => void;
 }): ProgrammeWorkerHost {
+  const { gpuLease } = input;
   const canvas = document.createElement("canvas");
   canvas.setAttribute("aria-label", input.title);
   canvas.tabIndex = -1;
@@ -253,6 +252,15 @@ export function createProgrammeWorkerHost(input: {
     }
     if (detail.state === "ready") {
       deviceFailureMessage = undefined;
+      recordVerifiedWorkerGpuInfo({
+        ...(detail.gpuBackend === undefined ? {} : { backend: detail.gpuBackend }),
+        ...(detail.gpuBackendReason === undefined ? {} : { backendReason: detail.gpuBackendReason }),
+        ...(detail.gpuVendor === undefined ? {} : { vendor: detail.gpuVendor }),
+        ...(detail.gpuArchitecture === undefined ? {} : { architecture: detail.gpuArchitecture }),
+        ...(detail.gpuRenderer === undefined ? {} : { renderer: detail.gpuRenderer }),
+        ...(typeof detail.hardwareGpu === "boolean" ? { hardwareAccelerated: detail.hardwareGpu } : {}),
+        ...(typeof detail.isFallbackAdapter === "boolean" ? { isFallbackAdapter: detail.isFallbackAdapter } : {}),
+      });
       recordStudioRenderDiagnostic("preview-device-ready", detail.gpuRenderer, {
         epoch: detail.epoch,
         ...(detail.gpuBackend === undefined ? {} : { backend: detail.gpuBackend }),
@@ -398,7 +406,7 @@ export function createProgrammeWorkerHost(input: {
     if (
       seg.location?.kind === "client-opfs"
       && seg.location.opfsUrl.startsWith("hypit-opfs://")
-      && seg.location.clientId === getActiveStudioRenderClientId()
+      && seg.location.clientId === gpuLease.getActiveBridgeClientId()
     ) {
       return seg.location.opfsUrl;
     }
@@ -504,7 +512,7 @@ export function createProgrammeWorkerHost(input: {
   ): Promise<void> {
     // Phase 1 (abortable): ensure prior window confirmation and fetch update payload.
     await confirmInstallation(signal);
-    const activeClientId = getActiveStudioRenderClientId();
+    const activeClientId = gpuLease.getActiveBridgeClientId();
     const query = new URLSearchParams({
       base: generation,
       revision: String(workerRevision),
@@ -577,7 +585,7 @@ export function createProgrammeWorkerHost(input: {
     } catch { /* ignore transient rendition refresh failures */ }
   }
 
-  const unregisterHibernator = registerForegroundPreviewHibernator({
+  const unregisterHibernator = gpuLease.registerForegroundPreviewHibernator({
     async setHibernated(nextHibernated: boolean, reason?: string): Promise<void> {
       if (disposed) return;
       if (nextHibernated) {
@@ -736,7 +744,7 @@ export function createProgrammeWorkerHost(input: {
     const controller = new AbortController();
     const frameOp: ActiveOp = { kind: "frame", phase: "run", request, controller };
     active = frameOp;
-    const releaseBackgroundPause = acquireBackgroundPrerenderPause();
+    const releaseBackgroundPause = gpuLease.acquireBackgroundPrerenderPause();
     try {
       await confirmInstallation(controller.signal);
       const frame = Math.max(0, Math.min(request.frame, coverage.frameCount - 1));
@@ -864,7 +872,7 @@ export function createProgrammeWorkerHost(input: {
         prefetched = coverage.end;
         prefetchController = new AbortController();
         const target = prefetched;
-        const activeClientId = getActiveStudioRenderClientId();
+        const activeClientId = gpuLease.getActiveBridgeClientId();
         const prefetchQuery = new URLSearchParams({
           frame: String(target),
           ...(activeClientId === undefined ? {} : { clientId: activeClientId }),
@@ -1048,7 +1056,7 @@ export function createProgrammeWorkerHost(input: {
   void (async () => {
     try {
       const initialUrl = new URL(input.stateUrl, window.location.href);
-      const activeClientId = getActiveStudioRenderClientId();
+      const activeClientId = gpuLease.getActiveBridgeClientId();
       if (activeClientId !== undefined) initialUrl.searchParams.set("clientId", activeClientId);
       const configUrl = new URL("./runtime-config.json", new URL(input.workerUrl, window.location.href)).href;
       const [response, runtimeConfig] = await Promise.all([

@@ -8,6 +8,7 @@ import {
   isSoftwareGpuText,
   type CompositorBackendKind,
   type CompositorBackendPreference,
+  type GpuCapabilityStage,
   type HostGpuAdapterInfo,
   type HostGpuDriverInfo,
   type PictureFrameRate,
@@ -165,6 +166,7 @@ export type HostMediaProfile = {
 export type RenderClientProfile = {
   readonly clientId: string;
   readonly locality: "loopback" | "remote";
+  readonly capabilityStage?: GpuCapabilityStage;
   readonly platform?: string;
   readonly arch?: string;
   readonly gpuBackend?: CompositorBackendKind;
@@ -464,6 +466,7 @@ export function enrichRenderClientProfile(
     ? client
     : {
         ...client,
+        capabilityStage: "verified",
         ...(observedGpu.backend === undefined ? {} : { gpuBackend: observedGpu.backend }),
         ...(observedGpu.backendReason === undefined ? {} : { gpuBackendReason: observedGpu.backendReason }),
         gpuVendor: observedGpu.vendor,
@@ -477,6 +480,7 @@ export function localRenderClientProfile(gpuInfo?: GpuRendererInfo, clientId = "
   return {
     clientId,
     locality: "loopback",
+    capabilityStage: gpuInfo !== undefined ? "verified" : "probed",
     platform: process.platform,
     arch: process.arch,
     hardwareConcurrency: availableParallelism(),

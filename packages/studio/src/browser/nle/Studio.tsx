@@ -51,6 +51,7 @@ import { useEditorPosition } from "./useEditorPosition.js";
 import { useInspectorController } from "./useInspectorController.js";
 import { useNleSessionSync } from "./useNleSessionSync.js";
 import { useProgrammePreview } from "./useProgrammePreview.js";
+import { useGpuLeaseCoordinator } from "../gpu-lease-coordinator.js";
 import { createProgrammeWorkerHost, type ProgrammeWorkerHost } from "./programme-worker-host.js";
 import { useReviewController } from "./useReviewController.js";
 import { useStudioShortcuts, type StudioShortcutsInput } from "./useStudioShortcuts.js";
@@ -113,6 +114,7 @@ function ProgrammePreviewCanvas({
   readonly onReady: (entry: NleStudioProgrammeProjection, host: ProgrammeWorkerHost) => void;
   readonly onMessage: (host: ProgrammeWorkerHost, message: ProgrammeToParentMessage) => void;
 }) {
+  const gpuLease = useGpuLeaseCoordinator();
   const containerRef = useRef<HTMLDivElement>(null);
   const callbacksRef = useRef({ onReady, onMessage, title });
   callbacksRef.current = { onReady, onMessage, title };
@@ -130,13 +132,14 @@ function ProgrammePreviewCanvas({
       stateUrl: entry.document,
       workerUrl,
       initialGeneration: entry.generation,
+      gpuLease,
       onMessage: (message) => callbacksRef.current.onMessage(host, message),
       onReady: (readyHost) => callbacksRef.current.onReady(entry, readyHost),
     });
     return () => {
       host.dispose();
     };
-  }, [entry, workerUrl]);
+  }, [entry, workerUrl, gpuLease]);
   return (
     <div
       ref={containerRef}
