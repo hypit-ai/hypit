@@ -38,6 +38,8 @@ import {
   type RuntimeVideoEntry,
   type UploadTextureEntry,
   type VideoSourceLike,
+  yuvLumaWeights,
+  type YuvColorMatrix,
 } from "./types.js";
 
 /** Image, video, color-space normalization, and zero-readback GPU-to-Canvas input surfaces. */
@@ -355,9 +357,8 @@ export function createMediaSurfaces(
     };
   }
 
-  function yuvColorParams(matrix: "bt601" | "bt709" | "bt2020nc", fullRange: boolean) {
-    const kr = matrix === "bt601" ? 0.299 : matrix === "bt2020nc" ? 0.2627 : 0.2126;
-    const kb = matrix === "bt601" ? 0.114 : matrix === "bt2020nc" ? 0.0593 : 0.0722;
+  function yuvColorParams(matrix: YuvColorMatrix, fullRange: boolean) {
+    const { kr, kb } = yuvLumaWeights(matrix);
     const kg = 1 - kr - kb;
     const sY = fullRange ? 1 : 219 / 255;
     const oY = fullRange ? 0 : 16 / 255;
@@ -371,11 +372,11 @@ export function createMediaSurfaces(
     expectedPicture: PictureInterpretation | undefined,
   ): VideoColorRemap | null {
     if (!expectedPicture || expectedPicture.colorMatrix === "rgb") return null;
-    const expectedMatrix: "bt601" | "bt709" | "bt2020nc" = expectedPicture.colorMatrix === "bt601"
+    const expectedMatrix: YuvColorMatrix = expectedPicture.colorMatrix === "bt601"
       ? "bt601"
       : expectedPicture.colorMatrix === "bt2020nc" ? "bt2020nc" : "bt709";
     const rawMat = srcColorSpace?.matrix;
-    const actualMatrix: "rgb" | "bt601" | "bt709" | "bt2020nc" = (rawMat === "smpte170m" || rawMat === "bt470bg")
+    const actualMatrix: "rgb" | YuvColorMatrix = (rawMat === "smpte170m" || rawMat === "bt470bg")
       ? "bt601"
       : (rawMat === "bt2020-ncl" || rawMat === "bt2020nc")
         ? "bt2020nc"
@@ -423,7 +424,7 @@ export function createMediaSurfaces(
     return cached;
   }
 
-  function yuvColorMatrixFor(picture: PictureInterpretation | undefined): "bt601" | "bt709" | "bt2020nc" {
+  function yuvColorMatrixFor(picture: PictureInterpretation | undefined): YuvColorMatrix {
     if (picture?.colorMatrix === "bt601") return "bt601";
     if (picture?.colorMatrix === "bt2020nc") return "bt2020nc";
     return "bt709";
