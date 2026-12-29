@@ -803,9 +803,8 @@ assert(parsedInvalidLegacy.preferredBackend === undefined && parsedInvalidLegacy
 
 // Apple VideoToolbox BT.709 transfer quirk (WebGPU macOS NV12 only)
 const nv12Bt709 = { format: "NV12", colorSpace: { transfer: "bt709", matrix: "bt709" } };
-assert(needsUndoBt709Apple(nv12Bt709, "webgpu", "darwin") === true, "macOS WebGPU NV12 bt709 must undo BT709_APPLE");
-assert(needsUndoBt709Apple(nv12Bt709, "webgl2", "darwin") === false, "macOS WebGL 2 must not undo BT709_APPLE");
-assert(needsUndoBt709Apple(nv12Bt709, "webgpu", "win32") === false, "Windows WebGPU must not undo BT709_APPLE");
+assert(needsUndoBt709Apple(nv12Bt709, "darwin") === true, "macOS WebGPU NV12 bt709 must undo BT709_APPLE");
+assert(needsUndoBt709Apple(nv12Bt709, "win32") === false, "Windows WebGPU must not undo BT709_APPLE");
 
 // Windows software-only VM classifier for WARP launch flags
 assert(isSoftwareOnlyHostGpu({ adapters: [{ vendor: "Microsoft", renderer: "Microsoft Hyper-V Video" }] }) === true,
@@ -842,5 +841,5 @@ assert(computeGpuCacheBudgetBytes({ width: 1920, height: 1080, linear: false, co
 assert(computeGpuCacheBudgetBytes({ width: 3840, height: 2160, linear: false, constrainedGpu: false }) === 384 * MiB, "Normal 4K budget must be 384 MiB");
 assert(computeGpuCacheBudgetBytes({ width: 3840, height: 2160, linear: true, constrainedGpu: false }) === 512 * MiB, "Normal 4K linear budget must be 512 MiB");
 
-console.log(`  PASS policy, runtime-config, WARP & VRAM budget matrix (${preCases.length} pre-WebGPU + ${fullCases.length} full decision + 8 driver + 19 schema/quirk/WARP/budget assertions)`);
+console.log(`  PASS policy, runtime-config, WARP & VRAM budget matrix (${preCases.length} pre-WebGPU + ${fullCases.length} full decision + 8 driver + 18 schema/quirk/WARP/budget assertions)`);
 console.log("\nALL WEBGL 2 CONTRACT & SINGLE-OWNER ISOLATION CHECKS PASSED!");

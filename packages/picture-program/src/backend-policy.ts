@@ -239,15 +239,14 @@ export function computeGpuCacheBudgetBytes(input: {
 
 /**
  * Apple VideoToolbox NV12 BT.709 transfer workaround (single owner).
- * Applies strictly to WebGPU `importExternalTexture` on macOS (WebGL 2 `texSubImage2D`
- * does not apply CoreVideo's gamma 1.961 transfer curve).
+ * Applies to frames sampled through WebGPU `importExternalTexture` on macOS, where CoreVideo's
+ * gamma 1.961 transfer curve is applied; uploaded textures are unaffected.
  */
 export function needsUndoBt709Apple(
   source: unknown,
-  backendKind: CompositorBackendKind,
   platform: BackendPolicyPlatform = detectWorkerPlatform(),
 ): boolean {
-  if (backendKind !== "webgpu" || platform !== "darwin" || !source || typeof source !== "object") return false;
+  if (platform !== "darwin" || !source || typeof source !== "object") return false;
   const s = source as { readonly format?: string; readonly colorSpace?: { readonly transfer?: string; readonly matrix?: string } };
   if (s.format !== "NV12") return false;
   const tr = s.colorSpace?.transfer;

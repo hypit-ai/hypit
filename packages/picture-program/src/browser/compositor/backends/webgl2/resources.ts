@@ -1,13 +1,12 @@
 import { normalizePictureSampler, type PictureSamplerSpec } from "../../../../gpu-compositor.js";
 import { createFatalGpuRenderError } from "../../../../wgsl-params.js";
-import {
-  isOpaqueVideoSource,
-  type BackendRuntimeDeps,
-  type BackendTexture,
-  type BackendTextureFormat,
-  type BackendTextureView,
-  type CreatePersistentTextureInput,
-  type CreateSurfaceTextureInput,
+import type {
+  BackendRuntimeDeps,
+  BackendTexture,
+  BackendTextureFormat,
+  BackendTextureView,
+  CreatePersistentTextureInput,
+  CreateSurfaceTextureInput,
 } from "../../backend-contract.js";
 import {
   estimateTextureBytes,
@@ -82,7 +81,6 @@ export type WebGl2Resources = {
   createSurfaceTexture(input: CreateSurfaceTextureInput): BackendTexture;
   onBeforeSurfaceRelease(surface: CompositorSurface): void;
   onBeforeSurfacePoolClear(): void;
-  onDriverEndFrame(): void;
   getActiveFramebufferCount(): number;
   getGlSampler(spec: PictureSamplerSpec | "linear" | "nearest" | "mip"): WebGLSampler;
   makeTrackedTexture(input: WebGl2MakeTextureInput): WebGl2BackendTexture;
@@ -102,7 +100,6 @@ export type WebGl2Resources = {
   presentScreenBackbuffer(): void;
   flush(): void;
   discardPendingWork(): void;
-  uploadExternalVideoToScratch(vf: VideoFrame): WebGl2BackendTexture;
   uploadPlanarYuv(yuv: PlanarYuvFrame): {
     readonly yView: BackendTextureView;
     readonly uView: BackendTextureView;
@@ -573,11 +570,6 @@ export function createWebGl2Resources(deps: {
     pinned: true,
   });
 
-  // Pooled 2D scratch texture for uploading VideoFrame passed as `{ externalVideo }` with 1-slot intra-frame cache.
-  let externalVideoScratch: WebGl2BackendTexture | null = null;
-  let lastExtVideoRef: VideoFrame | null = null;
-  let lastExtVideoTs: number | null = null;
-
   function uploadImage(
     tex: BackendTexture,
     source: VideoSourceLike,
@@ -613,50 +605,6 @@ export function createWebGl2Resources(deps: {
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
       gl.bindTexture(gl.TEXTURE_2D, null);
     }
-  }
-
-  function uploadExternalVideoToScratch(vf: VideoFrame): WebGl2BackendTexture {
-    const w = Math.max(1, vf.displayWidth || vf.codedWidth || 1);
-    const h = Math.max(1, vf.displayHeight || vf.codedHeight || 1);
-    const ts = typeof vf.timestamp === "number" ? vf.timestamp : null;
-    if (
-      externalVideoScratch
-      && !externalVideoScratch.destroyed
-      && externalVideoScratch.width === w
-      && externalVideoScratch.height === h
-      && lastExtVideoRef === vf
-      && lastExtVideoTs === ts
-    ) {
-      externalVideoScratch.ledger.touch();
-      textureLedger.pinForFrame(externalVideoScratch.ledger);
-      return externalVideoScratch;
-    }
-    if (!externalVideoScratch || externalVideoScratch.width !== w || externalVideoScratch.height !== h || externalVideoScratch.destroyed) {
-      if (externalVideoScratch) externalVideoScratch.destroy();
-      lastExtVideoRef = null;
-      lastExtVideoTs = null;
-      externalVideoScratch = makeTrackedTexture({
-        width: w,
-        height: h,
-        format: OFFSCREEN_FORMAT,
-        evict: () => {
-          lastExtVideoRef = null;
-          lastExtVideoTs = null;
-          if (externalVideoScratch) {
-            const old = externalVideoScratch;
-            externalVideoScratch = null;
-            old.destroy();
-          }
-        },
-      });
-    } else {
-      externalVideoScratch.ledger.touch();
-    }
-    textureLedger.pinForFrame(externalVideoScratch.ledger);
-    uploadImage(externalVideoScratch, vf, { opaque: isOpaqueVideoSource(vf) });
-    lastExtVideoRef = vf;
-    lastExtVideoTs = ts;
-    return externalVideoScratch;
   }
 
   // 3-slot YUV scratch ring (native WebGL 2 integer textures)
@@ -887,15 +835,9 @@ export function createWebGl2Resources(deps: {
     pendingClears.clear();
   }
 
-  function onDriverEndFrame(): void {
-    lastExtVideoRef = null;
-    lastExtVideoTs = null;
-  }
-
   function dispose(): void {
     pendingClears.clear();
     if (screenBackbuffer) { screenBackbuffer.destroy(); screenBackbuffer = null; }
-    if (externalVideoScratch) { externalVideoScratch.destroy(); externalVideoScratch = null; }
     for (const slot of yuvScratchRing) {
       if (slot.y) { slot.y.destroy(); slot.y = null; }
       if (slot.u) { slot.u.destroy(); slot.u = null; }
@@ -908,8 +850,6 @@ export function createWebGl2Resources(deps: {
       try { gl.deleteSampler(samp); } catch {}
     }
     glSamplerCache.clear();
-    lastExtVideoRef = null;
-    lastExtVideoTs = null;
     if (poly3dVbo) {
       poly3dVboLedger?.remove();
       poly3dVboLedger = null;
@@ -934,7 +874,6 @@ export function createWebGl2Resources(deps: {
     createSurfaceTexture,
     onBeforeSurfaceRelease,
     onBeforeSurfacePoolClear,
-    onDriverEndFrame,
     getActiveFramebufferCount: () => activeFramebufferCount,
     getGlSampler,
     makeTrackedTexture,
@@ -954,7 +893,6 @@ export function createWebGl2Resources(deps: {
     presentScreenBackbuffer,
     flush,
     discardPendingWork,
-    uploadExternalVideoToScratch,
     uploadPlanarYuv,
     uploadImage,
     uploadFloatData,

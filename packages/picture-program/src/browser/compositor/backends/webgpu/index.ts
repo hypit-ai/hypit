@@ -273,7 +273,7 @@ export async function createWebGpuBackend(
 
       isAlive,
       assertAlive,
-      needsExternalVideoBt709AppleUndo: source => needsUndoBt709Apple(source, "webgpu", platform),
+      needsExternalVideoBt709AppleUndo: source => needsUndoBt709Apple(source, platform),
       reportGpuError,
       consumeGpuError,
       runValidatedGpuWork,

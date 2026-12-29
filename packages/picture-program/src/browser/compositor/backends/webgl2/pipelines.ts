@@ -1,8 +1,4 @@
 import {
-  needsUndoBt709Apple,
-  type BackendPolicyPlatform,
-} from "../../../../backend-policy.js";
-import {
   wgslBlit2dSource,
   wgslRgbaPack16Source,
   wgslRgbaPackSource,
@@ -30,6 +26,8 @@ import { translateWgslToGlsl300, type TranslatedGlslProgram } from "./wgsl-to-gl
  * WebGL 2 shader compilation (WGSL -> GLSL ES 3.00 via `naga-wasm`), VAO/program lifecycle,
  * and drawing primitives (`runFragmentPass`, `drawPoly3d`, `drawQuad`, internal pack for Sink B).
  */
+
+const EXTERNAL_VIDEO_UNSUPPORTED = "WebGL 2 cannot bind an external VideoFrame; upload it to a texture first (supportsZeroCopyExternalVideo is false).";
 
 type CompiledUniformBinding = {
   readonly name: string;
@@ -120,12 +118,11 @@ function vertexAttributeComponentCount(format: Poly3dProgramSpec["attributes"][n
 
 export function createWebGl2Pipelines(deps: {
   readonly gl: WebGL2RenderingContext;
-  readonly platform: BackendPolicyPlatform;
   readonly resources: WebGl2Resources;
   readonly isAlive: () => boolean;
   readonly assertAlive: (stage?: string) => void;
 }): WebGl2Pipelines {
-  const { gl, platform, resources, isAlive, assertAlive } = deps;
+  const { gl, resources, isAlive, assertAlive } = deps;
 
   // Empty VAO for attribute-less fullscreen & quad draws
   const emptyVao = gl.createVertexArray();
@@ -495,13 +492,11 @@ export function createWebGl2Pipelines(deps: {
     drawTexMap.clear();
     for (const tb of input.textures) {
       if ("externalVideo" in tb) {
-        const scratch = resources.uploadExternalVideoToScratch(tb.externalVideo);
-        drawTexMap.set(tb.binding, scratch);
-      } else {
-        const th = unwrapView(tb.view).tex;
-        resources.flushPendingClearHandle(th);
-        drawTexMap.set(tb.binding, th);
+        throw createFatalGpuRenderError(EXTERNAL_VIDEO_UNSUPPORTED);
       }
+      const th = unwrapView(tb.view).tex;
+      resources.flushPendingClearHandle(th);
+      drawTexMap.set(tb.binding, th);
     }
     const u0 = prog.spec.hasUniform0 ? (input.uniforms0 ?? new Float32Array(4)) : null;
     const u1 = prog.spec.hasUniform1 ? (input.uniforms1 ?? new Uint8Array(16)) : null;
@@ -622,7 +617,7 @@ export function createWebGl2Pipelines(deps: {
     externalSource: VideoFrame | null = null,
     nearest = false,
   ): void {
-    const isExternal = externalSource !== null;
+    if (externalSource !== null) throw createFatalGpuRenderError(EXTERNAL_VIDEO_UNSUPPORTED);
     packBlitQuadUniforms(blitU, {
       targetRegion,
       targetW,
@@ -635,24 +630,16 @@ export function createWebGl2Pipelines(deps: {
       blendMode,
       uvRect,
       uvRot,
-      undoBt709Apple: externalSource !== null && needsUndoBt709Apple(externalSource, "webgl2", platform),
     });
 
-    let srcHandle: WebGl2BackendTexture;
-    if (isExternal) {
-      srcHandle = resources.uploadExternalVideoToScratch(externalSource);
-    } else {
-      srcHandle = unwrapView(srcView!).tex;
-      resources.flushPendingClearHandle(srcHandle);
-    }
+    const srcHandle = unwrapView(srcView!).tex;
+    resources.flushPendingClearHandle(srcHandle);
     const dstHandle = unwrapView(target.view).tex;
     const clearColor = resources.consumePendingClear(dstHandle) ?? false;
     const compiled = getBlitPipeline(blendMode);
     drawTexMap.clear();
     drawTexMap.set(2, srcHandle);
-    const chosenSampler = nearest
-      ? resources.getGlSampler("nearest")
-      : (isExternal ? resources.getGlSampler("linear") : resources.getGlSampler("mip"));
+    const chosenSampler = resources.getGlSampler(nearest ? "nearest" : "mip");
     drawCompiled(
       compiled,
       dstHandle,

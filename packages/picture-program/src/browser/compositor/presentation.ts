@@ -260,7 +260,8 @@ export function createCompositorPresentation(
     const screenTarget = gpu.acquireScreenTarget(pixelW, pixelH)!;
     const canvasRegion: PictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
     gpu.clearTarget(screenTarget, [0, 0, 0, 0]);
-    const canImportExt = typeof VideoFrame === "function"
+    const canImportExt = gpu.supportsZeroCopyExternalVideo
+      && typeof VideoFrame === "function"
       && source instanceof VideoFrame
       && isOpaqueVideoSource(source);
     if (canImportExt) {

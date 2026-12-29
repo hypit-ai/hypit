@@ -682,7 +682,7 @@ export function createWebGpuPipelines(deps: {
       blendMode,
       uvRect,
       uvRot,
-      undoBt709Apple: externalSource !== null && needsUndoBt709Apple(externalSource, "webgpu", platform),
+      undoBt709Apple: externalSource !== null && needsUndoBt709Apple(externalSource, platform),
     });
 
     const rawSrcView = srcView ? unwrapView(srcView) : null;
