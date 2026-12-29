@@ -8,7 +8,7 @@ import {
   type HostGpuDriverInfo,
 } from "../../backend-policy.js";
 import { probeBrowserWebGl2Identity } from "../webgl2-probe.js";
-import { getNavigatorGpu } from "../webgpu-types.js";
+import { getNavigatorGpu, type GpuAdapter } from "../webgpu-types.js";
 import type {
   BackendRuntimeDeps,
   BackendTexture,
@@ -191,11 +191,20 @@ async function instantiateWebGpu(
   canvas: OffscreenCanvas,
   onDeviceLost: ((reason: string) => void) | null,
   hooks: CompositorBackendRuntimeHooks,
-  options?: CreateWebGpuBackendOptions,
+  options: CreateWebGpuBackendOptions,
 ): Promise<CompositorBackend> {
   return mountDriverWithLayer2Pool(hooks, runtime =>
     createWebGpuBackend(canvas, onDeviceLost, runtime, options),
   );
+}
+
+/** Sole WebGPU adapter request sequence: high-performance hardware first, then the software fallback adapter. */
+async function requestWebGpuAdapter(
+  request: (options: { readonly powerPreference?: string; readonly forceFallbackAdapter?: boolean }) => Promise<GpuAdapter | null>,
+): Promise<{ readonly adapter: GpuAdapter | null; readonly usedFallbackRequest: boolean }> {
+  const preferred = await request({ powerPreference: "high-performance" });
+  if (preferred) return { adapter: preferred, usedFallbackRequest: false };
+  return { adapter: await request({ forceFallbackAdapter: true }), usedFallbackRequest: true };
 }
 
 export async function createCompositorBackend(
@@ -208,17 +217,7 @@ export async function createCompositorBackend(
   const hostGpuDriverInfo = options?.hostGpuDriverInfo ?? null;
   const platform = detectWorkerPlatform();
 
-  // Fast path: explicit webgl2 NEVER touches navigator.gpu
-  if (preferredBackend === "webgl2") {
-    return instantiateWebGl2(canvas, onDeviceLost, runtime, "explicit-webgl2");
-  }
-
-  // Fast path: explicit webgpu NEVER touches WebGL2 or naga-wasm
-  if (preferredBackend === "webgpu") {
-    return instantiateWebGpu(canvas, onDeviceLost, runtime, { backendReason: "explicit-webgpu" });
-  }
-
-  // Auto mode: on Windows, probe WebGL 2 renderer BEFORE touching navigator.gpu so single-GPU
+  // On Windows in auto mode, probe the WebGL 2 renderer BEFORE touching navigator.gpu so single-GPU
   // Intel iGPUs and Intel-bound dual-GPU laptops route straight to WebGL 2 without loading igd12*.dll.
   let webglIdentity: { readonly vendor: string | null; readonly renderer: string | null } = {
     vendor: null,
@@ -233,7 +232,7 @@ export async function createCompositorBackend(
     }
     return webglIdentity;
   };
-  if (platform === "win32") {
+  if (preferredBackend === "auto" && platform === "win32") {
     ensureWebGl2Identity();
   }
 
@@ -250,7 +249,13 @@ export async function createCompositorBackend(
     return instantiateWebGl2(canvas, onDeviceLost, runtime, early.reason);
   }
   if (early?.backend === "webgpu") {
-    return instantiateWebGpu(canvas, onDeviceLost, runtime, { backendReason: early.reason });
+    const gpu = getNavigatorGpu();
+    if (!gpu) {
+      throw new Error("WebGPU (navigator.gpu) is unavailable in this browser context (requires a Secure Context and WebGPU-capable browser).");
+    }
+    const { adapter, usedFallbackRequest } = await requestWebGpuAdapter(options => gpu.requestAdapter(options));
+    if (!adapter) throw new Error("Failed to acquire a WebGPU adapter.");
+    return instantiateWebGpu(canvas, onDeviceLost, runtime, { gpu, adapter, usedFallbackRequest, backendReason: early.reason });
   }
 
   // Only now touch navigator.gpu (guaranteed zero WebGPU access on any preselected WebGL 2 route)
@@ -259,12 +264,9 @@ export async function createCompositorBackend(
     return instantiateWebGl2(canvas, onDeviceLost, runtime, "no-navigator-gpu");
   }
 
-  let adapter = await gpu.requestAdapter({ powerPreference: "high-performance" }).catch(() => null);
-  let usedFallbackRequest = false;
-  if (!adapter) {
-    adapter = await gpu.requestAdapter({ forceFallbackAdapter: true }).catch(() => null);
-    usedFallbackRequest = true;
-  }
+  const { adapter, usedFallbackRequest } = await requestWebGpuAdapter(
+    options => gpu.requestAdapter(options).catch(() => null),
+  );
 
   const webGpuProbe: BackendPolicyWebGpuProbe | null = adapter
     ? {
@@ -290,13 +292,14 @@ export async function createCompositorBackend(
     webGpuProbe,
   });
 
-  if (decision.backend === "webgl2") {
+  if (decision.backend === "webgl2" || !adapter) {
     return instantiateWebGl2(canvas, onDeviceLost, runtime, decision.reason);
   }
 
   try {
     return await instantiateWebGpu(canvas, onDeviceLost, runtime, {
-      ...(adapter ? { adapter } : {}),
+      gpu,
+      adapter,
       usedFallbackRequest,
       backendReason: decision.reason,
     });
