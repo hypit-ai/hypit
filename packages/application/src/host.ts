@@ -15,6 +15,8 @@ import {
 } from "./execution.js";
 import type { InvocationObservation } from "@hypit/execution";
 import { ApplicationJobTracker, createApplicationJobTracker, type ApplicationJobHandle, type BeginApplicationJobInput } from "./jobs.js";
+import type { ApplicationCommunityService } from "./community.js";
+import type { ApplicationPackAuthoringService } from "./pack-authoring.js";
 import type { ApplicationPacksService } from "./packs.js";
 import type { ApplicationHardwareProfile, ApplicationMediaRuntime } from "./runtime.js";
 import {
@@ -118,6 +120,8 @@ export type OpenApplicationHostOptions = {
   readonly closeExecution?: boolean;
   readonly packs?: ApplicationPacksService;
   readonly closePacks?: boolean;
+  readonly packAuthoring?: ApplicationPackAuthoringService;
+  readonly community?: ApplicationCommunityService;
   readonly runtime?: ApplicationMediaRuntime;
   readonly closeRuntime?: boolean;
   readonly jobs?: ApplicationJobTracker;
@@ -332,6 +336,8 @@ export class ApplicationHost {
   readonly #closeExecution: boolean;
   readonly packs: ApplicationPacksService | undefined;
   readonly #closePacks: boolean;
+  readonly packAuthoring: ApplicationPackAuthoringService | undefined;
+  readonly community: ApplicationCommunityService | undefined;
   readonly runtime: ApplicationMediaRuntime | undefined;
   readonly #closeRuntime: boolean;
   readonly jobs: ApplicationJobTracker;
@@ -385,6 +391,8 @@ export class ApplicationHost {
     this.#closeExecution = options.execution === undefined || options.closeExecution === true;
     this.packs = options.packs;
     this.#closePacks = options.closePacks === true;
+    this.packAuthoring = options.packAuthoring;
+    this.community = options.community;
     this.runtime = options.runtime;
     this.#closeRuntime = options.closeRuntime === true;
     this.jobs = options.jobs ?? createApplicationJobTracker();
@@ -400,7 +408,6 @@ export class ApplicationHost {
       this.#emit({
         kind: "packs.changed",
         ...(event.packId === undefined ? {} : { packId: event.packId }),
-        ...(event.catalogUpdated === true ? { catalogUpdated: true } : {}),
         invalidated: ["application"],
       })) ?? (() => {});
     this.#unsubscribeJobs = this.jobs.subscribe(() =>

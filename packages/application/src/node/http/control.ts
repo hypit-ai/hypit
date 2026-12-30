@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isCapabilityProtocolId, type CapabilityProtocolId } from "@hypit/execution/model";
 import { HypitError, parseLocalePreference } from "@hypit/project";
 import {
   applicationProtocolVersion,
+  CommunityRequestError,
   defaultWorkspaceMode,
   isSemanticRoute,
   isValidExecutionConcurrency,
@@ -19,6 +21,7 @@ import {
   fail,
   jsonBody,
   pathPart,
+  readBody,
   record,
   sendJson,
   sendRedirect,
@@ -55,6 +58,53 @@ function buildTransientPresentationQuery(url: URL): string {
   }
   const qs = params.toString();
   return qs.length > 0 ? `?${qs}` : "";
+}
+
+const maxAvatarBytes = 2 * 1024 * 1024;
+
+/** An avatar as the multipart form HypiHub takes it in. */
+function avatarForm(image: Buffer): { readonly body: Buffer; readonly contentType: string } {
+  const boundary = `hypit-${randomUUID()}`;
+  return {
+    body: Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="avatar"\r\nContent-Type: application/octet-stream\r\n\r\n`),
+      image,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]),
+    contentType: `multipart/form-data; boundary=${boundary}`,
+  };
+}
+
+/** Changes the profile that the HypiHub account and the community page of the user share. */
+async function handleProfileEdit(
+  ctx: ControlRouteContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  target: "profile" | "avatar",
+): Promise<void> {
+  const { community } = ctx.application;
+  if (community === undefined) {
+    fail(response, "unavailable", "community-unavailable", "This Host is not connected to HypiHub.");
+    return;
+  }
+  const answer = target === "avatar"
+    ? await community.send("/v1/profile/avatar", { method: "POST", ...avatarForm(await readBody(request, maxAvatarBytes)) })
+    : await (async () => {
+        const { name, bio } = record(await jsonBody(request), "Profile edit");
+        if ((name !== undefined && typeof name !== "string") || (bio !== undefined && typeof bio !== "string")) {
+          throw new HypitError("invalid-request", "invalid-request", "Profile name and bio must be text.");
+        }
+        return await community.send("/v1/profile", {
+          method: "PATCH", contentType: "application/json", body: JSON.stringify({ name, bio }),
+        });
+      })();
+  if (!answer.ok) {
+    const error = await CommunityRequestError.of(answer);
+    sendJson(response, error.status, { error: error.message, category: error.category, code: error.code, owner: "account", message: error.message });
+    return;
+  }
+  await answer.body?.cancel().catch(() => undefined);
+  sendJson(response, 200, { account: await ctx.application.refreshAccount(AbortSignal.timeout(10_000), { force: true }) });
 }
 
 export async function handleDeepLinkOpen(
@@ -204,6 +254,16 @@ export async function handleControlRoutes(
       "x-content-type-options": "nosniff",
     });
     response.end(avatar.bytes);
+    return true;
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/application/account/avatar") {
+    await handleProfileEdit(ctx, request, response, "avatar");
+    return true;
+  }
+
+  if (request.method === "PATCH" && url.pathname === "/api/application/account/profile") {
+    await handleProfileEdit(ctx, request, response, "profile");
     return true;
   }
 

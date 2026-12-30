@@ -17,14 +17,16 @@ import { getActiveLocale, subscribeActiveLocale } from "../shared/i18n.js";
 import { Notice } from "../shared/Notice.js";
 import { copyRenderDiagnosticsSnapshot } from "../shared/render-diagnostics.js";
 import {
-  packAssetMediaUrl,
   packCardKey,
+  packFileUrl,
   resolvePackText,
   useNleClient,
-  type StudioShelfAssetCard,
+  type StudioPackAssetCard,
+  type StudioPackCardGroup,
 } from "./api.js";
 import { CanvasControls } from "./CanvasControls.js";
 import { findAdoptedPackAsset } from "./catalogDrag.js";
+import { ComponentConflictDialog } from "./ComponentConflictDialog.js";
 import { InspectorDraftContext } from "./draft-context.js";
 import { ExportVideo } from "./ExportVideo.js";
 import { nleT, useNleT } from "./i18n.js";
@@ -278,7 +280,6 @@ export function Studio({
   // 2. NLE Product Session sync, SSE coalescing, command queue, Undo/Redo, and clipboard
   const previewNodeOverridesRef = useRef<(generation: string, overrides: readonly PictureNodeOverride[]) => boolean>(() => false);
   const cancelTimelineInteractionRef = useRef<() => void>(() => {});
-  const refreshShelfRef = useRef<() => void>(() => {});
   const sync = useNleSessionSync({
     client,
     locale,
@@ -309,7 +310,6 @@ export function Studio({
     stopPlayback,
     previewNodeOverridesRef,
     onCancelTimelineInteraction: () => cancelTimelineInteractionRef.current(),
-    onShelfChanged: () => refreshShelfRef.current(),
     onFailure: setFailure,
   });
 
@@ -601,7 +601,6 @@ export function Studio({
     requestInspectorTab: inspectorCtrl.requestInspectorTab,
     onFailure: setFailure,
   });
-  refreshShelfRef.current = () => { void catalogCtrl.refreshShelf(); };
 
   const shortcutsRef = useRef<StudioShortcutsInput | undefined>(undefined);
   useStudioShortcuts(activeRef, sync.busyRef, shortcutsRef);
@@ -729,56 +728,12 @@ export function Studio({
       token: sourceTokenRef.current,
     });
   };
-  const previewPackAsset = (card: StudioShelfAssetCard) => {
+  const previewPackAsset = (pack: StudioPackCardGroup, card: StudioPackAssetCard) => {
     const adopted = findAdoptedPackAsset(sessionRef.current?.media.entries ?? [], card.packId, card.asset);
     if (adopted !== undefined && adopted.state === "available") {
       previewAsset(adopted);
       return;
     }
-    const title = resolvePackText(card.title, locale) || card.asset.split("/").at(-1) || card.asset;
-    if (card.ready) {
-      stopPlayback();
-      monitorIntentRef.current += 1;
-      sourceTokenRef.current += 1;
-      setDrawerSide("none");
-      const waveform = card.assetKind === "audio" ? card.preview?.waveform : undefined;
-      setSourcePreview({
-        kind: "pack-asset",
-        packId: card.packId,
-        cardId: card.id,
-        assetRelPath: card.asset,
-        mediaKind: card.assetKind,
-        title,
-        resource: packAssetMediaUrl(card.packId, card.asset),
-        ...(waveform === undefined ? {} : { waveform }),
-        ...(card.durationSeconds === undefined ? {} : { durationSeconds: card.durationSeconds }),
-        autoplay: card.assetKind === "audio",
-        token: sourceTokenRef.current,
-      });
-      return;
-    }
-    let mediaKind: "audio" | "video" | "image" | undefined;
-    let resource: string | undefined;
-    let waveform: readonly number[] | undefined;
-    if (card.assetKind === "audio") {
-      if (card.preview?.audio !== undefined) {
-        mediaKind = "audio";
-        resource = card.preview.audio;
-        waveform = card.preview.waveform;
-      }
-    } else if (card.assetKind === "video") {
-      if (card.preview?.motion !== undefined) {
-        mediaKind = "video";
-        resource = card.preview.motion;
-      } else if (card.preview?.poster !== undefined) {
-        mediaKind = "image";
-        resource = card.preview.poster;
-      }
-    } else if (card.preview?.poster !== undefined) {
-      mediaKind = "image";
-      resource = card.preview.poster;
-    }
-    if (mediaKind === undefined || resource === undefined) return;
     stopPlayback();
     monitorIntentRef.current += 1;
     sourceTokenRef.current += 1;
@@ -788,11 +743,12 @@ export function Studio({
       packId: card.packId,
       cardId: card.id,
       assetRelPath: card.asset,
-      mediaKind,
-      title,
-      resource,
-      ...(waveform === undefined ? {} : { waveform }),
-      autoplay: mediaKind === "audio" || mediaKind === "video",
+      mediaKind: card.assetKind,
+      title: resolvePackText(card.title, locale) || card.asset.split("/").at(-1) || card.asset,
+      resource: packFileUrl(pack, `assets/${card.asset}`),
+      ...(card.waveform === undefined ? {} : { waveform: card.waveform }),
+      ...(card.durationSeconds === undefined ? {} : { durationSeconds: card.durationSeconds }),
+      autoplay: card.assetKind === "audio",
       token: sourceTokenRef.current,
     });
   };
@@ -910,10 +866,8 @@ export function Studio({
                         tab={binTab}
                         catalog={session.catalog}
                         media={session.media}
-                        shelf={catalogCtrl.shelf}
+                        packs={catalogCtrl.packs}
                         ensuringKey={catalogCtrl.ensuringKey}
-                        installingPacks={catalogCtrl.installingPacks}
-                        installingPackJobs={catalogCtrl.installingPackJobs}
                         usedMedia={session.project.usedMedia}
                         disabled={false}
                         folderDrop={catalogCtrl.assetDrag.drag?.folder}
@@ -933,10 +887,8 @@ export function Studio({
                         onEditMedia={catalogCtrl.changeMediaAsset}
                         onPlaceMedia={catalogCtrl.addProjectMedia}
                         onActivate={catalogCtrl.activateCatalogEntry}
-                        onAdoptShelfOffering={catalogCtrl.adoptShelfOffering}
-                        onAdoptShelfAsset={catalogCtrl.adoptShelfAsset}
-                        onDownloadShelfCard={catalogCtrl.downloadShelfCard}
-                        onCancelPackInstall={catalogCtrl.cancelPackInstall}
+                        onAdoptPackOffering={catalogCtrl.adoptPackOffering}
+                        onAdoptPackAsset={catalogCtrl.adoptPackAsset}
                         onPreviewMedia={previewAsset}
                         onPreviewPackAsset={previewPackAsset}
                         onOpenMediaFolder={showProgramme}
@@ -1455,6 +1407,7 @@ export function Studio({
             )}
           </div>
         </div>
+        <ComponentConflictDialog conflict={catalogCtrl.componentConflict} onClose={catalogCtrl.closeComponentConflict}/>
       </InspectorDraftContext.Provider>
     </ProjectAssetsContext.Provider>
   );

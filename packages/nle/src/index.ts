@@ -181,6 +181,7 @@ export {
   rewriteNleAudioItemReferences,
   rewriteNleAudioTrackReferences,
   rewriteNleEffectMask,
+  rewriteNlePackages,
   rewriteNlePictureInput,
   rewriteNlePictureInputs,
   rewriteNlePictureItemReferences,

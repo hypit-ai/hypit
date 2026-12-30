@@ -1,7 +1,7 @@
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Check, ChevronDown, Monitor, ExternalLink, FolderKanban, LogIn, Moon, RefreshCw, Settings, Sun } from "lucide-react";
+import { Check, ChevronDown, Monitor, ExternalLink, FolderKanban, LogIn, Moon, RefreshCw, Settings, Sun, User } from "lucide-react";
 import {
   cancelAccountLogin,
   completeAccountLogin,
@@ -14,6 +14,7 @@ import {
   type ApplicationTheme,
   type WorkspaceMode,
 } from "./api.js";
+import { useCommunityWindows } from "./community/CommunityWindows.js";
 import type { DiscoverTab } from "./discover-bridge.js";
 import { HypitBrandMark, HypitGuestAvatar } from "./brand.js";
 import { COMMUNITY_LINKS } from "./shared/community.js";
@@ -254,6 +255,7 @@ function accountSummary(
 
 export function Topbar(props: TopbarProps) {
   const { t } = useI18n();
+  const { openMyPage } = useCommunityWindows();
   const summary = accountSummary(props.account, t);
   const pendingLogin = props.account.pendingLogin;
   const workspace = props.workspace;
@@ -696,6 +698,19 @@ export function Topbar(props: TopbarProps) {
                   <div className="dropdown-separator" aria-hidden="true" />
 
                   {!showProjects && projectLink}
+                  {summary.signedIn && (
+                    <button
+                      type="button"
+                      className="dropdown-item"
+                      onClick={() => {
+                        setAccountOpen(false);
+                        openMyPage();
+                      }}
+                    >
+                      <User size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>{t("account.myPage")}</span>
+                    </button>
+                  )}
                   <a
                     href="/settings"
                     className="dropdown-item"

@@ -15,11 +15,12 @@
   "files": [
     "src",
     "dist",
+    "pack",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json"
+    "build": "tsc -p tsconfig.build.json && node ../../scripts/build-pack-contents.mjs"
   },
   "dependencies": {
     "@hypit/nle": "workspace:^1.0.0",

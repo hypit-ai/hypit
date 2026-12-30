@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   createApplicationJobTracker,
   openApplicationHost,
@@ -20,7 +19,6 @@ import {
   openNodeApplicationPacks,
   openNodeApplicationServer,
   openNodeApplicationStateStore,
-  type BundledPackSpec,
   type ExternalPackComponentReference,
   type NodeApplicationExecutionAdapter,
   type NodeApplicationPacksService,
@@ -47,13 +45,13 @@ import {
   createNleStudioProductProvider,
 } from "@hypit/nle/session";
 import {
-  createNleShelfCatalog,
   extractNleAdoptedPackageDependencies,
   inspectNleProjectComponents,
+  inspectNleTimelinePackages,
   nleStudioNodeProductAdapter,
 } from "@hypit/nle/session/node";
-import type { NleShelfCatalog } from "@hypit/nle/session/protocol";
 import { prepareNodeProjectFile } from "@hypit/project/node";
+import { resolveLocalMediaToolchain } from "@hypit/render-local/media";
 import {
   openLocalRenderRuntime,
   type LocalRenderRuntimeOptions,
@@ -61,8 +59,11 @@ import {
   type PictureWorkerBackend,
 } from "@hypit/render-local";
 
-import { createNodePackContentGrantResolver } from "./content-grant-node.js";
+import { openNodeCommunity, openNodeHypiHubAccess } from "./community-node.js";
+import { createNodePackContentGrantResolver, nodeHypitCdnOrigin } from "./content-grant-node.js";
 import { nodeHypitCacheRoot, nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
+import { openPackAuthoring } from "./packs/authoring.js";
+import { bundledHypitPacks } from "./packs/bundled.js";
 import { hypitRelease } from "./release.js";
 import { assertProjectMediaUnused, rewriteProjectAssetPaths } from "./project-media.js";
 import { createProjectCoverCoordinator } from "./project-cover.js";
@@ -85,7 +86,6 @@ export type OpenNodeHypitApplicationOptions = {
   readonly account?: ApplicationAccountController;
   readonly credential?: HypiHubCredentialSource;
   readonly packs?: NodeApplicationPacksService;
-  readonly shelf?: NleShelfCatalog;
   readonly jobs?: ApplicationJobTracker;
   readonly execution?: ApplicationExecutionService;
   readonly closeExecution?: boolean;
@@ -193,62 +193,6 @@ async function ensureCanonicalDocument(project: ProjectHost, product: string, do
   }
 }
 
-function bundledHypitPacks(): readonly BundledPackSpec[] {
-  const resolveDir = (specifier: string) => dirname(dirname(fileURLToPath(import.meta.resolve(specifier))));
-  return [
-    {
-      manifest: {
-        format: "hypit.pack.v1",
-        id: "hypit.text",
-        title: { en: "Hypit Text", "zh-CN": "Hypit 文本", "zh-TW": "Hypit 文字", ja: "Hypit テキスト", ko: "Hypit 텍스트" },
-        description: { en: "Built-in typography and caption components." },
-        minEngineVersion: "0.1.0",
-      },
-      packages: [{ slug: "text-fine", directory: resolveDir("@hypit/text-fine/hypit") }],
-    },
-    {
-      manifest: {
-        format: "hypit.pack.v1",
-        id: "hypit.elements",
-        title: { en: "Hypit Elements", "zh-CN": "Hypit 图形元素", "zh-TW": "Hypit 圖形元素", ja: "Hypit エレメント", ko: "Hypit 요소" },
-        description: { en: "Built-in vector shapes and brand elements." },
-        minEngineVersion: "0.1.0",
-      },
-      packages: [{ slug: "picture-elements", directory: resolveDir("@hypit/picture-elements/hypit") }],
-    },
-    {
-      manifest: {
-        format: "hypit.pack.v1",
-        id: "hypit.color",
-        title: { en: "Hypit Color", "zh-CN": "Hypit 调色", "zh-TW": "Hypit 調色", ja: "Hypit カラー", ko: "Hypit 컬러" },
-        description: { en: "Built-in color grading, optical bloom, and film halation." },
-        minEngineVersion: "0.1.0",
-      },
-      packages: [{ slug: "color-fine", directory: resolveDir("@hypit/color-fine/hypit") }],
-    },
-    {
-      manifest: {
-        format: "hypit.pack.v1",
-        id: "hypit.motion",
-        title: { en: "Hypit Motion", "zh-CN": "Hypit 动效与转场", "zh-TW": "Hypit 動效與轉場", ja: "Hypit モーション", ko: "Hypit 모션" },
-        description: { en: "Built-in animations, visual effects, masks, and transitions." },
-        minEngineVersion: "0.1.0",
-      },
-      packages: [{ slug: "motion-fine", directory: resolveDir("@hypit/motion-fine/hypit") }],
-    },
-    {
-      manifest: {
-        format: "hypit.pack.v1",
-        id: "hypit.audio",
-        title: { en: "Hypit Audio", "zh-CN": "Hypit 音频处理", "zh-TW": "Hypit 音訊處理", ja: "Hypit オーディオ", ko: "Hypit 오디오" },
-        description: { en: "Built-in audio mixing and signal processing operators." },
-        minEngineVersion: "0.1.0",
-      },
-      packages: [{ slug: "audio-fine", directory: resolveDir("@hypit/audio-fine/hypit") }],
-    },
-  ];
-}
-
 function collectExternalPackComponents(input: {
   readonly svmlText?: string;
   readonly canvasText?: string;
@@ -305,24 +249,30 @@ export function openNodeHypitApplication(
   });
   const jobs = options.jobs ?? createApplicationJobTracker();
   const bundledPacks = bundledHypitPacks();
+  const access = openNodeHypiHubAccess(options.credential);
+  const community = openNodeCommunity(access);
+  const grants = createNodePackContentGrantResolver(access);
   const ownsPacks = options.packs === undefined;
   const packs = options.packs ?? openNodeApplicationPacks({
     dataRoot,
-    cacheRoot,
     bundledPacks,
     engineVersion: hypitRelease,
     jobs,
-    resolveGrant: createNodePackContentGrantResolver(
-      options.credential === undefined ? {} : { credential: options.credential },
-    ),
+    community,
+    resolveGrant: grants,
     inspectAdoptedPackage: extractNleAdoptedPackageDependencies,
+    inspectTimeline: inspectNleTimelinePackages,
     collectExternalPackComponents,
   });
-  const ownsShelf = options.shelf === undefined;
-  const shelf = options.shelf ?? createNleShelfCatalog({
-    dataRoot,
-    cacheRoot,
+  const packAuthoring = openPackAuthoring({
+    community,
     packs,
+    grants,
+    bundledPacks,
+    engineVersion: hypitRelease,
+    tools: resolveLocalMediaToolchain(options.localPictureVideo),
+    jobs,
+    checkoutParent: () => state.settings().defaultProjectsDir,
   });
   const ownsRenderRuntime = options.renderRuntime === undefined;
   const renderRuntime = options.renderRuntime ?? openLocalRenderRuntime({
@@ -366,6 +316,8 @@ export function openNodeHypitApplication(
     covers,
     packs,
     closePacks: ownsPacks,
+    packAuthoring,
+    community,
     runtime: renderRuntime,
     closeRuntime: ownsRenderRuntime,
     jobs,
@@ -447,8 +399,6 @@ export function openNodeHypitApplication(
         preferredBackend: renderRuntime.tools.preferredBackend,
       }),
       removeAssets: true,
-      shelf,
-      closeShelf: ownsShelf,
       allowedDependencyPackIds: packs.bundledPackIds,
       mediaTools: renderRuntime.mediaTools(),
       onPreviewActivity: (viewport, active) => renderRuntime.setPreviewActive(viewport, active),
@@ -487,9 +437,18 @@ export function openNodeHypitApplication(
   hostRef = host;
   let lastPrerender = state.settings().prerender;
   let lastPreviewQuality = state.settings().previewQuality;
+  let signedIn = false;
   host.subscribe((event) => {
-    if (event.kind === "packs.changed" && event.catalogUpdated === true) {
-      shelf.checkNow?.();
+    if (event.kind === "account.changed") {
+      // The Host reads the account when it starts, so this also covers the start.
+      const { status } = host.account();
+      const now = status === "signed-in" || status === "needs-refresh";
+      if (now && !signedIn) {
+        void packs.checkUpdates().catch(error => {
+          console.warn(`[hypit-packs] New versions could not be looked up: ${error instanceof Error ? error.message : String(error)}`);
+        });
+      }
+      signedIn = now;
       return;
     }
     if (event.kind !== "settings.changed") return;
@@ -525,7 +484,7 @@ export function openNodeHypitApplicationServer(
     ?? options.renderRuntime?.remoteBridge
     ?? applicationRenderWorkerAdapters.get(application);
   const home = createStudioAppNodeAdapter({
-    packOrigins: () => [process.env.HYPIT_PACKS_CATALOG_URL, process.env.HYPIT_SHELF_CATALOG_URL],
+    packOrigins: () => [nodeHypitCdnOrigin()],
     // Hypit Desktop owns the theme of its Studio tabs through `prefers-color-scheme`.
     theme: () => {
       const { managedHost, deployment } = application.capabilities();

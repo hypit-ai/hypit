@@ -82,7 +82,7 @@ const bundleMeta = await esbuild({
       setup(build) {
         build.onResolve({ filter: /^esbuild$/ }, () => ({ path: "esbuild", namespace: "hypit-stub" }));
         build.onLoad({ filter: /.*/, namespace: "hypit-stub" }, () => ({
-          contents: 'export function build() { throw new Error("esbuild runs inside ApplicationHost, not the MCP client."); }',
+          contents: 'export function build() { throw new Error("esbuild runs inside ApplicationHost, not the MCP client."); }\nexport const transform = build;',
           loader: "js",
         }));
       },
@@ -270,6 +270,7 @@ for (const rel of [
   "src/cli",
   "src/application-endpoint.ts",
   "src/application-node.ts",
+  "src/community-node.ts",
   "src/content-grant-node.ts",
   "src/execution-node.ts",
   "src/hypihub-auth-node.ts",
@@ -280,6 +281,7 @@ for (const rel of [
   "src/model-catalog-node.ts",
   "src/node-data-root.ts",
   "src/node-execution-binding.ts",
+  "src/packs",
   "src/project-cover.ts",
   "src/project-media.ts",
   "src/release.ts",

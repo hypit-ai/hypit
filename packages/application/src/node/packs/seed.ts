@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import type { PackManifest } from "@hypit/project";
+import { bundledPackFilesFolder, isBundledPackFilesFolder } from "./pack-component.js";
 import { parsePackManifest } from "./parse.js";
 
 export type BundledPackComponent = {
@@ -120,8 +121,15 @@ async function seedSingleBundledPack(
       if (!existsSync(src)) continue;
       await cp(src, join(stageDir, "components", pkg.slug), {
         recursive: true,
-        filter: candidate => shouldCopyBundledPackagePath(src, candidate),
+        filter: candidate => shouldCopyBundledPackagePath(src, candidate) && !isBundledPackFilesFolder(src, candidate),
       });
+      const packFiles = join(src, bundledPackFilesFolder);
+      if (isBundledPackFilesFolder(src, packFiles)) {
+        await cp(packFiles, stageDir, {
+          recursive: true,
+          filter: candidate => shouldCopyBundledPackagePath(packFiles, candidate),
+        });
+      }
     }
     const hadPrevious = existsSync(targetDir);
     if (hadPrevious) {

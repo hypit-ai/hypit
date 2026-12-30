@@ -1,23 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, WifiOff } from "lucide-react";
 import {
-  ApplicationApiError,
-  createProject,
-  createProjectFromPack,
   extractPackIdFromJob,
   fetchApplicationJobs,
   fetchPacks,
-  installHostPack,
-  isPackAuthError,
-  launchAccountLoginInNewTab,
   openExternalUrl,
-  packUnlockUrl,
   subscribeApplicationEvents,
   type ApplicationProjection,
   type ApplicationTheme,
-  type StudioPackInstallJob,
   type StudioPackStateEntry,
 } from "./api.js";
+import { forwardCommunityRequest } from "./community/api.js";
+import { useCommunityWindows } from "./community/CommunityWindows.js";
 import { desktopBridge } from "./desktop-bridge.js";
 import {
   buildDiscoverIframeUrl,
@@ -61,7 +55,6 @@ type DiscoverNotice = {
   readonly id: number;
   readonly message: string;
   readonly kind: "success" | "error";
-  readonly action?: { readonly label: string; readonly onClick: () => void };
 };
 
 const PACKS_EVENT_KINDS = new Set(["packs.changed"]);
@@ -105,64 +98,26 @@ export function DiscoverPage(props: DiscoverPageProps) {
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<DiscoverStatus>(initialStatus);
   const [topbarOverlayOpen, setTopbarOverlayOpen] = useState(false);
-  const [embedOverlayOpen, setEmbedOverlayOpen] = useState(false);
 
   const [tabs, setTabs] = useState<readonly DiscoverTab[]>(() => readCachedDiscoverTabs(target.origin));
   const [activeTab, setActiveTab] = useState<string | null>(() =>
     typeof window !== "undefined" ? (readDiscoverTabFromSearch(window.location.search) ?? "explore") : "explore",
   );
   const [packsState, setPacksState] = useState<readonly StudioPackStateEntry[]>([]);
-  const [localInstallingPackIds, setLocalInstallingPackIds] = useState<readonly string[]>([]);
-  const [hostPackJobs, setHostPackJobs] = useState<ReadonlyMap<string, StudioPackInstallJob>>(() => new Map());
+  const [installingPackIds, setInstallingPackIds] = useState<readonly string[]>([]);
   const [notice, setNotice] = useState<DiscoverNotice>();
   const noticeIdRef = useRef(0);
-  const showNotice = useCallback((
-    message: string,
-    kind: DiscoverNotice["kind"],
-    action?: DiscoverNotice["action"],
-  ) => {
+  const showNotice = useCallback((message: string, kind: DiscoverNotice["kind"]) => {
     noticeIdRef.current += 1;
-    setNotice({ id: noticeIdRef.current, message, kind, ...(action === undefined ? {} : { action }) });
+    setNotice({ id: noticeIdRef.current, message, kind });
   }, []);
-
-  const handlePackError = useCallback((error: unknown) => {
-    if (isPackAuthError(error)) {
-      showNotice(t("discover.packError.signIn"), "error", {
-        label: t("discover.packError.signInAction"),
-        onClick: () => {
-          setNotice(undefined);
-          void launchAccountLoginInNewTab().catch((loginError) => {
-            showNotice(loginError instanceof Error ? loginError.message : String(loginError), "error");
-          });
-        },
-      });
-      return;
-    }
-    if (error instanceof ApplicationApiError && error.code === "entitlement_required") {
-      const unlockUrl = packUnlockUrl(error);
-      showNotice(
-        unlockUrl !== undefined ? t("discover.packError.unlock") : error.message,
-        "error",
-        unlockUrl === undefined ? undefined : {
-          label: t("discover.packError.unlockAction"),
-          onClick: () => {
-            setNotice(undefined);
-            openExternalUrl(unlockUrl);
-          },
-        },
-      );
-      return;
-    }
-    showNotice(error instanceof Error ? error.message : String(error), "error");
-  }, [showNotice, t]);
+  const windows = useCommunityWindows();
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const initialTabRef = useRef<string | null>(activeTab);
   const initialRouteRef = useRef<string>(
     typeof window !== "undefined" ? readDiscoverRouteFromSearch(window.location.search) : "",
   );
-  const pendingTabRef = useRef<string | null | undefined>(undefined);
-  const creatingProjectRef = useRef(false);
   const readySyncedRef = useRef(false);
   const lastPostedThemeRef = useRef<ResolvedStudioTheme>(props.resolvedTheme);
   const latestContextRef = useRef<{
@@ -203,27 +158,19 @@ export function DiscoverPage(props: DiscoverPageProps) {
     }
   }, []);
 
+  const submittingRef = useRef(false);
   const refreshHostJobs = useCallback(async () => {
     try {
       const jobs = await fetchApplicationJobs();
-      const next = new Map<string, StudioPackInstallJob>();
-      for (const job of jobs) {
-        const packId = extractPackIdFromJob(job);
-        if (packId === undefined) continue;
-        next.set(packId, {
-          id: job.id,
-          packId,
-          title: job.title,
-          status: job.status,
-          ...(job.progress === undefined ? {} : { progress: job.progress }),
-          cancellable: job.cancellable,
-        });
-      }
-      setHostPackJobs(next);
+      setInstallingPackIds(jobs.flatMap(job => extractPackIdFromJob(job) ?? []));
+      // An Agent or the command line can also hand in a Pack while the page is open.
+      const submitting = jobs.some(job => job.id.startsWith("pack.submit:"));
+      if (submittingRef.current && !submitting) postToEmbed({ type: "hypit:community-changed" });
+      submittingRef.current = submitting;
     } catch {
       // Ignore transient local host job polling failures.
     }
-  }, []);
+  }, [postToEmbed]);
 
   useEffect(() => {
     void refreshHostPacks();
@@ -243,29 +190,23 @@ export function DiscoverPage(props: DiscoverPageProps) {
     };
   }, [refreshHostPacks, refreshHostJobs]);
 
-  const installingPackIds = useMemo(() => {
-    const merged = new Set(localInstallingPackIds);
-    for (const packId of hostPackJobs.keys()) merged.add(packId);
-    return [...merged];
-  }, [localInstallingPackIds, hostPackJobs]);
-
-  const installingProgress = useMemo(() => {
-    const out: Record<string, number> = {};
-    for (const [packId, job] of hostPackJobs) {
-      if (job.progress !== undefined) out[packId] = job.progress;
-    }
-    return out;
-  }, [hostPackJobs]);
-
   useEffect(() => {
     if (status !== "ready") return;
-    postToEmbed({
-      type: "hypit:packs-state",
-      packs: packsState,
-      installingPackIds,
-      ...(Object.keys(installingProgress).length > 0 ? { installingProgress } : {}),
-    });
-  }, [status, packsState, installingPackIds, installingProgress, postToEmbed]);
+    // The page needs no more than this. The Host also reports folders on this computer.
+    const packs = packsState.map(({ id, state, version }) => ({ id, state, ...(version === undefined ? {} : { version }) }));
+    postToEmbed({ type: "hypit:packs-state", packs, installingPackIds });
+  }, [status, packsState, installingPackIds, postToEmbed]);
+
+  // The page asks who is signed in when it starts, and again after each of these changes.
+  const { account } = props.app;
+  const accountKey = JSON.stringify([account.status === "signed-in" || account.status === "needs-refresh", account.profile]);
+  const reportedAccountRef = useRef(accountKey);
+  useEffect(() => {
+    if (status !== "ready" || reportedAccountRef.current === accountKey) return;
+    reportedAccountRef.current = accountKey;
+    postToEmbed({ type: "hypit:community-changed" });
+  }, [status, accountKey, postToEmbed]);
+  useEffect(() => windows.subscribe(() => postToEmbed({ type: "hypit:community-changed" })), [windows, postToEmbed]);
 
   useEffect(() => {
     if (status !== "ready") return;
@@ -281,14 +222,9 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
   const handleRetry = useCallback(() => {
     setTopbarOverlayOpen(false);
-    setEmbedOverlayOpen(false);
     setStatus(initialStatus());
     setAttempt((value) => value + 1);
   }, []);
-
-  useEffect(() => {
-    if (status !== "ready") setEmbedOverlayOpen(false);
-  }, [status]);
 
   useEffect(() => {
     if (status === "ready") return;
@@ -315,15 +251,12 @@ export function DiscoverPage(props: DiscoverPageProps) {
     const animate = readySyncedRef.current && lastPostedThemeRef.current !== props.resolvedTheme;
     readySyncedRef.current = true;
     lastPostedThemeRef.current = props.resolvedTheme;
-    const topbarEl = document.querySelector<HTMLElement>(".home-shell > .studio-topbar");
-    const topInset = topbarEl ? Math.round(topbarEl.getBoundingClientRect().height) : 64;
     postToEmbed({
       type: "hypit:context",
       theme: props.resolvedTheme,
       locale,
       bg: resolveStudioBgHex(props.resolvedTheme),
       promptMode,
-      topInset,
       transition: {
         animate,
         durationMs: STUDIO_THEME_TRANSITION_MS,
@@ -334,8 +267,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
   useEffect(() => {
     if (!notice) return;
-    const ms = notice.action !== undefined ? 8000 : notice.kind === "success" ? 2400 : 4000;
-    const timer = window.setTimeout(() => setNotice(undefined), ms);
+    const timer = window.setTimeout(() => setNotice(undefined), notice.kind === "success" ? 2400 : 4000);
     return () => window.clearTimeout(timer);
   }, [notice]);
 
@@ -348,23 +280,18 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
       switch (message.type) {
         case "hypit:error":
-          setEmbedOverlayOpen(false);
           setStatus("error");
-          break;
-        case "hypit:overlay":
-          setEmbedOverlayOpen(message.open);
           break;
         case "hypit:ready": {
           setStatus("ready");
-          if (pendingTabRef.current !== undefined) {
-            postToEmbed({ type: "hypit:select-tab", tab: pendingTabRef.current });
-            pendingTabRef.current = undefined;
-          }
+          // A tab or the account menu can change the address while the page is still loading.
+          const route = readDiscoverRouteFromSearch(window.location.search);
+          if (route !== initialRouteRef.current) postToEmbed({ type: "hypit:navigate", route });
           break;
         }
         case "hypit:route": {
           initialRouteRef.current = message.route;
-          syncDiscoverRouteToUrl(message.route, { push: true });
+          syncDiscoverRouteToUrl(message.route, { push: !message.replace });
           break;
         }
         case "hypit:home-tabs": {
@@ -373,6 +300,18 @@ export function DiscoverPage(props: DiscoverPageProps) {
           setActiveTab(resolvedActive);
           initialTabRef.current = resolvedActive;
           writeCachedDiscoverTabs(target.origin, message.tabs);
+          break;
+        }
+        case "hypit:request": {
+          const { id, request } = message;
+          if (request === undefined) {
+            postToEmbed({ type: "hypit:response", id, status: 400, body: null });
+            break;
+          }
+          void forwardCommunityRequest(request).then((response) => {
+            postToEmbed({ type: "hypit:response", id, ...response });
+            if (response.status === 401 && request.signIn) windows.signIn();
+          });
           break;
         }
         case "hypit:action": {
@@ -393,80 +332,23 @@ export function DiscoverPage(props: DiscoverPageProps) {
               openExternalUrl(message.url);
               break;
             }
-            case "createProject": {
-              if (creatingProjectRef.current) return;
-              creatingProjectRef.current = true;
-              const name = message.name ?? t("discover.defaultProjectName");
-              const mode = message.mode ?? "comments";
-              void createProject({ name })
-                .then(async (created) => {
-                  await props.onRefresh();
-                  props.onNavigate(`/projects/${encodeURIComponent(created.id)}/${mode}`);
-                })
-                .catch((error) => {
-                  showNotice(error instanceof Error ? error.message : String(error), "error");
-                })
-                .finally(() => {
-                  creatingProjectRef.current = false;
-                });
-              break;
-            }
             case "installPack": {
-              const { packId, claimCode } = message;
-              setLocalInstallingPackIds((prev) => (prev.includes(packId) ? prev : [...prev, packId]));
-              void installHostPack({
-                packId,
-                ...(claimCode === undefined ? {} : { claimCode }),
-              })
-                .then(async (result) => {
-                  await refreshHostPacks();
-                  showNotice(result.packId, "success");
-                })
-                .catch((error) => {
-                  handlePackError(error);
-                })
-                .finally(() => {
-                  setLocalInstallingPackIds((prev) => prev.filter((id) => id !== packId));
-                });
+              windows.install({
+                packId: message.packId,
+                ...(message.version === undefined ? {} : { version: message.version }),
+              });
               break;
             }
             case "newProjectFromPack": {
-              if (creatingProjectRef.current) return;
-              creatingProjectRef.current = true;
-              const { packId, name, mode } = message;
-              const runCreate = async () => {
-                try {
-                  return await createProjectFromPack(packId, name === undefined ? {} : { name });
-                } catch (error) {
-                  if (error instanceof ApplicationApiError && error.code === "pack-not-installed") {
-                    setLocalInstallingPackIds((prev) => (prev.includes(packId) ? prev : [...prev, packId]));
-                    try {
-                      await installHostPack({ packId });
-                      await refreshHostPacks();
-                    } finally {
-                      setLocalInstallingPackIds((prev) => prev.filter((id) => id !== packId));
-                    }
-                    return await createProjectFromPack(packId, name === undefined ? {} : { name });
-                  }
-                  throw error;
-                }
-              };
-              void runCreate()
-                .then(async (created) => {
-                  await props.onRefresh();
-                  const targetMode = mode ?? (created.hasTimeline ? "timeline" : created.hasCanvas ? "canvas" : "comments");
-                  props.onNavigate(`/projects/${encodeURIComponent(created.project.id)}/${targetMode}`);
-                })
-                .catch((error) => {
-                  handlePackError(error);
-                })
-                .finally(() => {
-                  creatingProjectRef.current = false;
-                });
+              windows.install({ packId: message.packId, project: message.name === undefined ? {} : { name: message.name } });
               break;
             }
-            case "navigate": {
-              props.onNavigate(message.route);
+            case "openSubmit": {
+              windows.submit(message.packId);
+              break;
+            }
+            case "editProfile": {
+              windows.editProfile();
               break;
             }
           }
@@ -477,25 +359,20 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [target.origin, postToEmbed, props.onNavigate, props.onRefresh, refreshHostPacks, showNotice, handlePackError, t]);
+  }, [target.origin, postToEmbed, showNotice, windows, t]);
 
   const handleSelectTab = useCallback((tab: string | null) => {
     const resolved = tab === "community" ? "community" : "explore";
     setActiveTab(resolved);
     initialTabRef.current = resolved;
     syncDiscoverTabToUrl(resolved);
-    if (status === "ready") {
-      postToEmbed({ type: "hypit:select-tab", tab: resolved });
-    } else if (status === "loading") {
-      pendingTabRef.current = resolved;
-    }
+    if (status === "ready") postToEmbed({ type: "hypit:select-tab", tab: resolved });
   }, [status, postToEmbed]);
 
   const isFallback = status === "offline" || status === "error";
-  const isEmbedOverlay = !isFallback && embedOverlayOpen && status === "ready";
 
   return (
-    <div className={`home-shell${isEmbedOverlay ? " is-embed-overlay" : ""}`}>
+    <div className="home-shell">
       <Topbar
         surface={isFallback ? "projects" : "home"}
         themeSetting={props.themeSetting ?? props.app.settings.theme}
@@ -549,7 +426,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
           <iframe
             key={`${target.url}:${attempt}`}
             ref={iframeRef}
-            className={`discover-frame${status === "ready" ? " is-ready" : ""}${embedOverlayOpen && status === "ready" ? " is-embed-overlay" : ""}`}
+            className={`discover-frame${status === "ready" ? " is-ready" : ""}`}
             src={initialIframeSrc}
             title={t("discover.frameTitle")}
             allow="clipboard-write"
@@ -575,17 +452,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
         noticeKey={notice?.id}
         closeLabel={t("notice.dismiss")}
         onClose={() => setNotice(undefined)}
-      >
-        {notice?.action !== undefined && (
-          <button
-            type="button"
-            className="button primary"
-            onClick={notice.action.onClick}
-          >
-            {notice.action.label}
-          </button>
-        )}
-      </Notice>
+      />
     </div>
   );
 }

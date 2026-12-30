@@ -10,6 +10,8 @@ import type {
   InstallPackResult,
   NewProjectFromPackResult,
   PackAdoptItem,
+  PackCardsProjection,
+  ProjectedPack,
   SurfaceFocusTarget,
 } from "@hypit/application";
 import type { MediaAssetReference } from "@hypit/media/asset";
@@ -91,25 +93,27 @@ export class ApplicationApiError extends Error {
     readonly code?: string,
     readonly category?: string,
     readonly unlockUrl?: string,
+    /** Fields that only some errors carry, such as the components an adoption conflicts with. */
+    readonly details?: Readonly<Record<string, unknown>>,
   ) {
     super(message);
     this.name = "ApplicationApiError";
   }
 }
 
-export class PackInstallError extends ApplicationApiError {
-  constructor(
-    message: string,
-    options: {
-      readonly status: number;
-      readonly code?: string | undefined;
-      readonly category?: string | undefined;
-      readonly unlockUrl?: string | undefined;
-    },
-  ) {
-    super(message, options.status, options.code, options.category, options.unlockUrl);
-    this.name = "PackInstallError";
-  }
+/** Reads a Host error. The community routes pass HypiHub's answer through, which nests its code and message. */
+function toApiError(status: number, body: unknown): ApplicationApiError {
+  const record = body !== null && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {};
+  const nested = record.error !== null && typeof record.error === "object" ? record.error as Record<string, unknown> : undefined;
+  const text = (value: unknown) => (typeof value === "string" && value.length > 0 ? value : undefined);
+  return new ApplicationApiError(
+    text(nested === undefined ? record.error : nested.message) ?? text(record.message) ?? `Request failed (${status})`,
+    status,
+    text(nested?.code ?? record.code),
+    text(record.category),
+    text(nested?.unlockUrl ?? record.unlockUrl),
+    nested ?? record,
+  );
 }
 
 export function isPackAuthError(error: unknown): boolean {
@@ -185,7 +189,7 @@ export function getRenderClientId(): string {
   return `studio_${getTabSurfaceId()}`;
 }
 
-async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     ...init,
     headers: {
@@ -196,18 +200,8 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (response.status === 204) return undefined as T;
   const text = await response.text();
-  const data = text.length > 0
-    ? JSON.parse(text) as T & { error?: string; message?: string; code?: string; category?: string; unlockUrl?: string }
-    : undefined;
-  if (!response.ok) {
-    throw new ApplicationApiError(
-      data?.error ?? data?.message ?? `Request failed (${response.status})`,
-      response.status,
-      typeof data?.code === "string" ? data.code : undefined,
-      typeof data?.category === "string" ? data.category : undefined,
-      typeof data?.unlockUrl === "string" ? data.unlockUrl : undefined,
-    );
-  }
+  const data = text.length > 0 ? JSON.parse(text) as T : undefined;
+  if (!response.ok) throw toApiError(response.status, data);
   return data as T;
 }
 
@@ -277,21 +271,8 @@ export function createProject(input: { readonly name: string; readonly parentDir
   });
 }
 
-export type StudioPackStateEntry = {
-  readonly id: string;
-  readonly state: "available" | "ready";
-  readonly bundled?: boolean;
-  readonly incompatible?: boolean;
-};
-
-export type StudioPackInstallJob = {
-  readonly id: string;
-  readonly packId: string;
-  readonly title: string;
-  readonly status: "running" | "cancelling";
-  readonly progress?: number;
-  readonly cancellable: boolean;
-};
+export type StudioPackStateEntry = Pick<ProjectedPack,
+  "id" | "title" | "state" | "bundled" | "incompatible" | "version" | "latestVersion" | "removed" | "versionRemoved">;
 
 const PACK_INSTALL_JOB_PREFIX = "pack.install:";
 
@@ -306,26 +287,15 @@ export async function fetchApplicationJobs(): Promise<readonly ApplicationJobEnt
   return Array.isArray(data.jobs) ? data.jobs : [];
 }
 
-export async function cancelApplicationJob(jobId: string): Promise<boolean> {
-  try {
-    const data = await fetchJson<{ readonly cancelled?: boolean }>(
-      `/api/application/jobs/${encodeURIComponent(jobId)}/cancel`,
-      { method: "POST", body: JSON.stringify({}) },
-    );
-    return data.cancelled === true;
-  } catch (error) {
-    if (error instanceof ApplicationApiError && error.status === 404) return false;
-    throw error;
-  }
+/** Address of a file in an installed Pack, such as `media/title.webp`. Updating the Pack changes it. */
+export function packFileUrl(pack: { readonly id: string; readonly revision: string }, path: string): string {
+  const encoded = path.split("/").map(segment => encodeURIComponent(segment)).join("/");
+  return `/api/packs/${encodeURIComponent(pack.id)}/${encoded}?v=${encodeURIComponent(pack.revision)}`;
 }
 
-export function packAssetMediaUrl(packId: string, relPath: string): string {
-  const encodedRel = relPath
-    .replace(/^\/+/u, "")
-    .split("/")
-    .map(segment => encodeURIComponent(segment))
-    .join("/");
-  return `/api/packs/${encodeURIComponent(packId)}/assets/${encodedRel}`;
+/** Cards of every installed Pack. */
+export function fetchPackCards(): Promise<PackCardsProjection> {
+  return fetchJson<PackCardsProjection>("/api/packs/cards");
 }
 
 export async function fetchPacks(): Promise<readonly StudioPackStateEntry[]> {
@@ -333,32 +303,31 @@ export async function fetchPacks(): Promise<readonly StudioPackStateEntry[]> {
   return Array.isArray(data.packs) ? data.packs : [];
 }
 
-export async function installHostPack(input: {
+/** Downloads and installs a Pack. `force` replaces an installed one. Without `version` it is the current version. */
+export function installHostPack(input: {
   readonly packId: string;
+  readonly version?: number;
   readonly force?: boolean;
-  readonly claimCode?: string;
-}): Promise<InstallPackResult> {
-  try {
-    return await fetchJson<InstallPackResult>("/api/packs/install", {
-      method: "POST",
-      body: JSON.stringify(input),
-    });
-  } catch (error) {
-    if (error instanceof ApplicationApiError) {
-      throw new PackInstallError(error.message, {
-        status: error.status,
-        code: error.code,
-        category: error.category,
-        unlockUrl: error.unlockUrl,
-      });
-    }
-    throw error;
-  }
+}, signal?: AbortSignal): Promise<InstallPackResult> {
+  return fetchJson<InstallPackResult>("/api/packs/install", {
+    method: "POST",
+    body: JSON.stringify(input),
+    ...(signal === undefined ? {} : { signal }),
+  });
 }
 
+export function removeHostPack(packId: string): Promise<void> {
+  return fetchJson<void>(`/api/packs/${encodeURIComponent(packId)}`, { method: "DELETE" });
+}
+
+/**
+ * Copies Pack components and assets into a project. When the project already has a different copy of a component,
+ * the Host answers 409 `pack-component-exists` until `existing` says whether to keep or replace it.
+ */
 export function adoptPackItems(input: {
   readonly projectId: string;
   readonly items: readonly PackAdoptItem[];
+  readonly existing?: "keep" | "replace";
 }): Promise<AdoptPackItemsResult> {
   return fetchJson<AdoptPackItemsResult>("/api/packs/adopt", {
     method: "POST",

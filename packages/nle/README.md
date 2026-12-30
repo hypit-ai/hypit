@@ -3,7 +3,12 @@
 Internal workspace package owning NLE final composition (`timeline.svml`), exact rational edit transactions, Editing Surface & Inspector projections, unified authoring SDK (`defineComponent`/`defineProcess`/`defineTransition`/`definePictureReconstruction`/`clientModule`), Picture/Audio/Video delivery compilation, and the interactive NLE Product Session.
 
 - **SVML specification**: [SVML.md](SVML.md) (complete canonical element, attribute, `<val>` shared value channels, dynamic framing/anchor & 3D→2D point projection, `posterize` & `frame-blend`, `<picture color-space="linear-srgb">`, multi-process `<adjust>`, `<rig>`/`<xform>`, `<stack isolate="false|true">`, `<space>`/`<camera>`/`<shot>`, `<signal>`, `<picture-input>`, `<animate>`, 2.5D/3D pose, `<motion-blur />`, `<mask>`, `<audio>` bus/crossfade, and validation contract).
-- **Exports**: `.`, `./node`, `./surface`, `./sdk`, `./delivery`, `./timeline`, `./session`, `./session/operations`, `./session/protocol`, `./session/shared`, `./session/node`.
+- **Exports**: `.`, `./node`, `./surface`, `./sdk`, `./delivery`, `./timeline`, `./session`, `./session/operations`, `./session/protocol`, `./session/shared`, `./session/node`, `./pack/node`.
+
+[Loading Pack components](src/pack/index.ts) (`loadPackComponents`) compiles and runs the components of a Pack in a
+Worker with limited time and memory, opens the timeline of the Pack with them, and lists their Offerings and errors. The
+check of a Pack uses it. `inspectNleTimelinePackages` in `./session/node` tells what a timeline is missing with a set of
+packages, which decides whether a component of a project can be replaced.
 
 ## Picture timing and shutter
 

@@ -56,6 +56,11 @@
       "types": "./dist/session/node-adapter.d.ts",
       "import": "./dist/session/node-adapter.js"
     },
+    "./pack/node": {
+      "hypit-source": "./src/pack/index.ts",
+      "types": "./dist/pack/index.d.ts",
+      "import": "./dist/pack/index.js"
+    },
     "./timeline": {
       "hypit-source": "./src/timeline/mod.ts",
       "types": "./dist/timeline/mod.d.ts",
@@ -64,7 +69,6 @@
   },
   "files": [
     "dist",
-    "shelf",
     "README.md",
     "SVML.md",
     "LICENSE"

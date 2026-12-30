@@ -1,13 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
+import { HypitError } from "@hypit/project";
 import {
   assertPackComponentSlug,
   assertRemotePackId,
+  communityErrorCategory,
+  packAccessLevels,
+  PackComponentExistsError,
+  PackComponentIncompatibleError,
   PackItemMissingError,
   PackNotInstalledError,
   type ApplicationHost,
+  type ApplicationPackAuthoringService,
+  type CommunityPackQuery,
+  type PackAccess,
   type PackAdoptItem,
 } from "../../index.js";
 import {
@@ -24,32 +32,187 @@ export type PacksRoutesContext = {
   readonly security: ApplicationHttpSecurity;
 };
 
-function respondGrantError(response: ServerResponse, error: unknown): boolean {
-  if (error !== null && typeof error === "object" && "status" in error && "code" in error) {
-    const candidate = error as {
-      readonly status?: unknown;
-      readonly code?: unknown;
-      readonly message?: unknown;
-      readonly unlockUrl?: unknown;
-      readonly retryAfterSeconds?: unknown;
-      readonly requestId?: unknown;
-    };
-    if (typeof candidate.status === "number" && typeof candidate.code === "string"
-      && [400, 401, 403, 404, 409, 410, 429, 502, 503].includes(candidate.status)) {
-      const message = typeof candidate.message === "string" ? candidate.message : "Pack request failed.";
-      sendJson(response, candidate.status, {
-        error: message,
-        code: candidate.code,
-        owner: "packs",
-        message,
-        ...(typeof candidate.unlockUrl === "string" ? { unlockUrl: candidate.unlockUrl } : {}),
-        ...(typeof candidate.retryAfterSeconds === "number" ? { retryAfterSeconds: candidate.retryAfterSeconds } : {}),
-        ...(typeof candidate.requestId === "string" ? { requestId: candidate.requestId } : {}),
-      });
+function respondStatusError(response: ServerResponse, error: unknown): boolean {
+  if (error === null || typeof error !== "object" || !("status" in error) || !("code" in error)) return false;
+  const { status, code, message, details, unlockUrl, access, restricted, retryAfterSeconds, requestId } = error as Readonly<Record<string, unknown>>;
+  if (typeof status !== "number" || status < 400 || status > 599 || typeof code !== "string") return false;
+  const text = typeof message === "string" ? message : "Pack request failed.";
+  const facts = { ...(details as Readonly<Record<string, unknown>> | undefined), unlockUrl, access, restricted, retryAfterSeconds, requestId };
+  sendJson(response, status, {
+    error: text,
+    category: communityErrorCategory(status),
+    code,
+    owner: "packs",
+    message: text,
+    ...Object.fromEntries(Object.entries(facts).filter(([, value]) => value !== undefined)),
+  });
+  return true;
+}
+
+function invalid(message: string): HypitError {
+  return new HypitError("invalid-request", "invalid-request", message);
+}
+
+function text(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function requiredText(value: unknown, subject: string): string {
+  const found = text(value);
+  if (found === undefined) throw invalid(`${subject} must be a non-empty string.`);
+  return found;
+}
+
+function packIdOf(value: unknown, subject = "Pack id"): string {
+  const packId = requiredText(value, subject);
+  assertRemotePackId(packId, subject);
+  return packId;
+}
+
+function positiveInteger(value: unknown, subject: string): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) throw invalid(`${subject} must be a positive integer.`);
+  return value;
+}
+
+function directoryOf(value: unknown): string {
+  const directory = requiredText(value, "directory");
+  if (!isAbsolute(directory)) throw invalid("directory must be an absolute path.");
+  return resolve(directory);
+}
+
+function accessOf(value: unknown): PackAccess | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!(packAccessLevels as readonly unknown[]).includes(value)) throw invalid(`access must be one of ${packAccessLevels.join(", ")}.`);
+  return value as PackAccess;
+}
+
+function names(value: unknown, subject: string): readonly string[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.some(entry => text(entry) === undefined)) throw invalid(`${subject} must be a list of names.`);
+  return value as readonly string[];
+}
+
+function document(value: unknown, subject: string): Readonly<Record<string, unknown>> | undefined {
+  return value === undefined ? undefined : record(value, subject);
+}
+
+const communityQueryNames = ["q", "author", "category", "tag", "access", "sort", "cursor"] as const;
+
+function communityQuery(parameters: URLSearchParams): CommunityPackQuery | undefined {
+  if (!["1", "true"].includes(parameters.get("community") ?? "")) return undefined;
+  const limit = Number(parameters.get("limit") ?? Number.NaN);
+  return {
+    ...Object.fromEntries(communityQueryNames.flatMap(name => {
+      const value = parameters.get(name)?.trim();
+      return value ? [[name, value]] : [];
+    })),
+    ...(Number.isSafeInteger(limit) && limit > 0 ? { limit } : {}),
+  };
+}
+
+/** Requests that make and submit Packs. `path` is the part after `/api/packs/`. */
+async function handleAuthoringRoutes(input: {
+  readonly application: ApplicationHost;
+  readonly authoring: ApplicationPackAuthoringService;
+  readonly request: IncomingMessage;
+  readonly response: ServerResponse;
+  readonly url: URL;
+  readonly path: string;
+  readonly signal: AbortSignal;
+}): Promise<boolean> {
+  const { application, authoring, request, response, url, path, signal } = input;
+  switch (`${request.method} ${path}`) {
+    case "POST build": {
+      const body = record(await jsonBody(request), "Pack build request");
+      const only = names(body.only, "only");
+      const include = names(body.include, "include");
+      const lease = await application.openProject({ id: requiredText(body.projectId, "projectId") });
+      try {
+        sendJson(response, 200, await authoring.build({
+          project: lease.host,
+          id: requiredText(body.id, "id"),
+          ...(body.directory === undefined ? {} : { directory: directoryOf(body.directory) }),
+          ...(only === undefined ? {} : { only }),
+          ...(include === undefined ? {} : { include }),
+          signal,
+        }));
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
       return true;
     }
+    case "POST checkout": {
+      const body = record(await jsonBody(request), "Pack checkout request");
+      sendJson(response, 200, await authoring.checkout({
+        packId: packIdOf(body.packId),
+        ...(body.directory === undefined ? {} : { directory: directoryOf(body.directory) }),
+        signal,
+      }));
+      return true;
+    }
+    case "POST validate":
+    case "POST submit": {
+      const body = record(await jsonBody(request), "Pack request");
+      const access = accessOf(body.access);
+      const selected = { directory: directoryOf(body.directory), ...(access === undefined ? {} : { access }), signal };
+      sendJson(response, 200, await (path === "submit" ? authoring.submit(selected) : authoring.validate(selected)));
+      return true;
+    }
+    case "GET draft":
+      sendJson(response, 200, await authoring.readDraft(directoryOf(url.searchParams.get("directory"))));
+      return true;
+    case "PUT draft": {
+      const body = record(await jsonBody(request), "Pack draft");
+      const manifest = document(body.manifest, "manifest");
+      const display = document(body.display, "display");
+      const community = document(body.community, "community");
+      sendJson(response, 200, await authoring.writeDraft({
+        directory: directoryOf(body.directory),
+        ...(manifest === undefined ? {} : { manifest }),
+        ...(display === undefined ? {} : { display }),
+        ...(community === undefined ? {} : { community }),
+      }));
+      return true;
+    }
+    case "POST draft/media":
+      sendJson(response, 200, await authoring.writeDraftMedia({
+        directory: directoryOf(url.searchParams.get("directory")),
+        name: requiredText(url.searchParams.get("name"), "name"),
+        content: request,
+      }));
+      return true;
+    case "DELETE draft/media":
+      await authoring.deleteDraftMedia(directoryOf(url.searchParams.get("directory")), requiredText(url.searchParams.get("path"), "path"));
+      response.writeHead(204, { "cache-control": "no-store" });
+      response.end();
+      return true;
+    case "GET draft/file":
+    case "HEAD draft/file": {
+      const relPath = requiredText(url.searchParams.get("path"), "path");
+      const found = await authoring.resolveDraftFile(directoryOf(url.searchParams.get("directory")), relPath);
+      if (found === undefined) fail(response, "not-found", "pack-file-not-found", `The directory has no media file ${relPath}.`);
+      else await sendPackFile(request, response, found, "no-cache");
+      return true;
+    }
+    default:
+      return false;
   }
-  return false;
+}
+
+async function sendPackFile(
+  request: IncomingMessage,
+  response: ServerResponse,
+  file: { readonly absPath: string; readonly mediaType: string },
+  cacheControl: string,
+): Promise<void> {
+  const info = await stat(file.absPath);
+  await sendRangeMediaResponse(request, response, {
+    payload: { kind: "file", path: file.absPath, size: info.size },
+    mediaType: file.mediaType,
+    etagHeader: `"pack-${info.size}-${Math.trunc(info.mtimeMs)}"`,
+    cacheControl,
+  });
 }
 
 export async function handlePacksRoutes(
@@ -66,7 +229,7 @@ export async function handlePacksRoutes(
     fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
     return true;
   }
-  const packs = ctx.application.packs;
+  const { packs, packAuthoring } = ctx.application;
   if (packs === undefined) {
     fail(response, "unavailable", "packs-unavailable", "Packs service is unavailable on this Host.");
     return true;
@@ -78,120 +241,106 @@ export async function handlePacksRoutes(
   try {
     // GET /api/packs
     if (request.method === "GET" && url.pathname === "/api/packs") {
-      const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
-      const projection = await packs.observe({ refresh });
-      sendJson(response, 200, projection);
+      const community = communityQuery(url.searchParams);
+      sendJson(response, 200, await packs.observe(community === undefined ? {} : { community }));
+      return true;
+    }
+
+    // GET /api/packs/cards
+    if (request.method === "GET" && url.pathname === "/api/packs/cards") {
+      sendJson(response, 200, await packs.cards());
       return true;
     }
 
     // POST /api/packs/install
     if (request.method === "POST" && url.pathname === "/api/packs/install") {
       const body = record(await jsonBody(request), "Pack install request");
-      if (typeof body.packId !== "string" || body.packId.trim().length === 0) {
-        throw new Error("Pack install requires a non-empty packId.");
-      }
-      const packId = body.packId.trim();
-      assertRemotePackId(packId, "Pack id");
-      const result = await packs.install(packId, {
+      const version = positiveInteger(body.version, "Pack version");
+      sendJson(response, 200, await packs.install(packIdOf(body.packId), {
+        ...(version === undefined ? {} : { version }),
         ...(body.force === true ? { force: true } : {}),
-        ...(typeof body.claimCode === "string" && body.claimCode.trim().length > 0 ? { claimCode: body.claimCode.trim() } : {}),
         signal: disconnected.signal,
-      });
-      sendJson(response, 200, result);
+      }));
       return true;
     }
 
     // POST /api/packs/adopt
     if (request.method === "POST" && url.pathname === "/api/packs/adopt") {
       const body = record(await jsonBody(request), "Pack adopt request");
-      if (typeof body.projectId !== "string" || body.projectId.trim().length === 0) {
-        throw new Error("Pack adopt requires a non-empty projectId.");
-      }
+      const projectId = requiredText(body.projectId, "projectId");
       if (!Array.isArray(body.items) || body.items.length === 0) {
-        throw new Error("Pack adopt requires a non-empty items array.");
+        throw invalid("Pack adopt requires a non-empty items array.");
+      }
+      if (body.existing !== undefined && body.existing !== "keep" && body.existing !== "replace") {
+        throw invalid('existing must be "keep" or "replace".');
       }
       const items: PackAdoptItem[] = body.items.map((rawItem, index) => {
         const item = record(rawItem, `Pack adopt item ${index}`);
-        if (typeof item.packId !== "string" || item.packId.trim().length === 0) {
-          throw new Error(`Pack adopt item ${index} requires a non-empty packId.`);
-        }
-        const packId = item.packId.trim();
-        assertRemotePackId(packId, `Pack adopt item ${index} packId`);
+        const packId = packIdOf(item.packId, `Pack adopt item ${index} packId`);
         if (item.kind === "component") {
-          if (typeof item.slug !== "string" || item.slug.trim().length === 0) {
-            throw new Error(`Pack adopt item ${index} requires a non-empty slug.`);
-          }
-          const slug = item.slug.trim();
+          const slug = requiredText(item.slug, `Pack adopt item ${index} slug`);
           assertPackComponentSlug(slug, `Pack adopt item ${index} slug`);
-          const offering = typeof item.offering === "string" && item.offering.trim().length > 0
-            ? item.offering.trim()
-            : undefined;
-          return {
-            kind: "component",
-            packId,
-            slug,
-            ...(offering === undefined ? {} : { offering }),
-          };
+          const offering = text(item.offering);
+          return { kind: "component", packId, slug, ...(offering === undefined ? {} : { offering }) };
         }
         if (item.kind === "asset") {
-          if (typeof item.path !== "string" || item.path.trim().length === 0) {
-            throw new Error(`Pack adopt item ${index} requires a non-empty path.`);
-          }
-          return { kind: "asset", packId, path: item.path.trim() };
+          return { kind: "asset", packId, path: requiredText(item.path, `Pack adopt item ${index} path`) };
         }
-        throw new Error(`Pack adopt item ${index} kind must be "component" or "asset".`);
+        throw invalid(`Pack adopt item ${index} kind must be "component" or "asset".`);
       });
-      const projectId = body.projectId.trim();
       const lease = await ctx.application.openProject({ id: projectId });
       try {
-        const adopted = await packs.adopt({
+        sendJson(response, 200, await packs.adopt({
           project: lease.host,
           items,
-        });
-        sendJson(response, 200, adopted);
+          ...(body.existing === undefined ? {} : { existing: body.existing }),
+        }));
         return true;
       } finally {
         await lease.close().catch(() => undefined);
       }
     }
 
-    // GET/HEAD /api/packs/:packId/assets/*
-    const packAssetMatch = /^\/api\/packs\/([^/]+)\/assets\/(.+)$/u.exec(url.pathname);
-    if (packAssetMatch !== null && (request.method === "GET" || request.method === "HEAD")) {
-      const packId = decodeURIComponent(packAssetMatch[1]!).trim();
-      assertRemotePackId(packId, "Pack id");
-      const relPath = packAssetMatch[2]!.split("/").map(seg => decodeURIComponent(seg)).join("/");
-      const resolved = await packs.resolveLocalAsset(packId, relPath);
+    if (packAuthoring !== undefined && await handleAuthoringRoutes({
+      application: ctx.application,
+      authoring: packAuthoring,
+      request,
+      response,
+      url,
+      path: url.pathname.slice("/api/packs/".length),
+      signal: disconnected.signal,
+    })) return true;
+
+    // GET/HEAD /api/packs/:packId/{assets,media}/*
+    const packFileMatch = /^\/api\/packs\/([^/]+)\/(assets|media)\/(.+)$/u.exec(url.pathname);
+    if (packFileMatch !== null && (request.method === "GET" || request.method === "HEAD")) {
+      const packId = packIdOf(decodeURIComponent(packFileMatch[1]!));
+      const folder = packFileMatch[2] as "assets" | "media";
+      const relPath = packFileMatch[3]!.split("/").map(seg => decodeURIComponent(seg)).join("/");
+      const resolved = await (folder === "assets" ? packs.resolveLocalAsset(packId, relPath) : packs.resolveLocalMedia(packId, relPath));
       if (resolved === undefined) {
-        fail(response, "not-found", "pack-asset-not-found", `Pack asset "${packId}/${relPath}" is not cached on this Host.`);
+        fail(response, "not-found", folder === "assets" ? "pack-asset-not-found" : "pack-media-not-found",
+          `Pack file "${packId}/${folder}/${relPath}" is not cached on this Host.`);
         return true;
       }
-      const fileStat = await stat(resolved.absPath);
-      const etagHeader = `"pack-${fileStat.size}-${Math.trunc(fileStat.mtimeMs)}"`;
-      await sendRangeMediaResponse(request, response, {
-        payload: { kind: "file", path: resolved.absPath, size: fileStat.size },
-        mediaType: resolved.mediaType,
-        etagHeader,
-        cacheControl: "private, max-age=300",
-      });
+      await sendPackFile(request, response, resolved, "private, max-age=300");
       return true;
     }
 
     // POST /api/packs/:packId/new-project
     const newProjectMatch = /^\/api\/packs\/([^/]+)\/new-project$/u.exec(url.pathname);
     if (newProjectMatch !== null && request.method === "POST") {
-      const packId = decodeURIComponent(newProjectMatch[1]!).trim();
-      assertRemotePackId(packId, "Pack id");
+      const packId = packIdOf(decodeURIComponent(newProjectMatch[1]!));
       const body = record(await jsonBody(request), "Pack new-project request");
-      const name = typeof body.name === "string" && body.name.trim().length > 0 ? body.name.trim() : undefined;
+      const name = text(body.name);
       const overwrite = body.overwrite === true;
+      const root = text(body.root);
       let destinationDir: string;
-      if (typeof body.root === "string" && body.root.trim().length > 0) {
-        destinationDir = resolve(body.root.trim());
+      if (root !== undefined) {
+        destinationDir = resolve(root);
       } else {
-        const parent = typeof body.parentDir === "string" && body.parentDir.trim().length > 0
-          ? resolve(body.parentDir.trim())
-          : ctx.application.settings().defaultProjectsDir;
+        const parentDir = text(body.parentDir);
+        const parent = parentDir === undefined ? ctx.application.settings().defaultProjectsDir : resolve(parentDir);
         const folderSlug = (name ?? packId).replace(/[^A-Za-z0-9._-]+/gu, "-").replace(/^-+|-+$/gu, "") || "project";
         destinationDir = join(parent, `${folderSlug}-${randomUUID().slice(0, 6)}`);
       }
@@ -209,16 +358,8 @@ export async function handlePacksRoutes(
     // GET / DELETE /api/packs/:packId
     const singlePackMatch = /^\/api\/packs\/([^/]+)$/u.exec(url.pathname);
     if (singlePackMatch !== null && (request.method === "GET" || request.method === "DELETE")) {
-      const packId = decodeURIComponent(singlePackMatch[1]!).trim();
-      assertRemotePackId(packId, "Pack id");
-      if (request.method === "GET") {
-        const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
-        const inspected = await packs.inspect(packId, { refresh });
-        sendJson(response, 200, inspected);
-        return true;
-      }
-      const result = await packs.remove(packId);
-      sendJson(response, 200, result);
+      const packId = packIdOf(decodeURIComponent(singlePackMatch[1]!));
+      sendJson(response, 200, await (request.method === "GET" ? packs.inspect(packId) : packs.remove(packId)));
       return true;
     }
 
@@ -251,7 +392,19 @@ export async function handlePacksRoutes(
       });
       return true;
     }
-    if (respondGrantError(response, error)) return true;
+    if (error instanceof PackComponentExistsError || error instanceof PackComponentIncompatibleError) {
+      sendJson(response, 409, {
+        error: error.message,
+        category: error.category,
+        code: error.code,
+        owner: "packs",
+        message: error.message,
+        ...(error instanceof PackComponentExistsError ? { conflicts: error.conflicts } : { missing: error.missing }),
+        subject: error.subject,
+      });
+      return true;
+    }
+    if (respondStatusError(response, error)) return true;
     throw error;
   }
 }

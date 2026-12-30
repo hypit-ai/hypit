@@ -17,18 +17,23 @@ export type OpenNodeHypiHubOAuthConnectionOptions = {
   readonly requestTimeoutMs?: number;
 };
 
-/** Select one credential slot owned by this host. Opening it never launches a browser. */
+/**
+ * Select one credential slot owned by this host. Opening it never launches a browser. `HYPIHUB_BASE_URL` and
+ * `HYPIHUB_CLIENT_ID` select another HypiHub, such as a test environment, with a login of its own.
+ */
 export function openNodeHypiHubOAuthConnection({
   id = "hypihub", store, ...options
 }: OpenNodeHypiHubOAuthConnectionOptions = {}): HypiHubOAuthConnection {
   if (!/^[a-z][a-z0-9.-]{0,191}$/u.test(id)) throw new Error("HypiHub OAuth credential slot id is invalid.");
-  const origin = new URL(options.baseUrl ?? "https://hypit.ai").origin;
+  const baseUrl = options.baseUrl ?? (process.env.HYPIHUB_BASE_URL?.trim() || "https://hypit.ai");
+  const clientId = options.clientId ?? (process.env.HYPIHUB_CLIENT_ID?.trim() || DEFAULT_HYPIHUB_CLIENT_ID);
+  const { origin } = new URL(baseUrl);
   const slot = createHash("sha256").update(JSON.stringify(
-    options.clientId === undefined || options.clientId === DEFAULT_HYPIHUB_CLIENT_ID
-      ? [origin, id]
-      : [origin, id, options.clientId],
+    clientId === DEFAULT_HYPIHUB_CLIENT_ID ? [origin, id] : [origin, id, clientId],
   )).digest("hex");
-  return createHypiHubOAuthConnection({ ...options, id: `oauth:${slot}`, store: store ?? openLocalHypiHubCredentialSlot(slot) });
+  return createHypiHubOAuthConnection({
+    ...options, baseUrl, clientId, id: `oauth:${slot}`, store: store ?? openLocalHypiHubCredentialSlot(slot),
+  });
 }
 
 export type NodeHypiHubAuthorization = {

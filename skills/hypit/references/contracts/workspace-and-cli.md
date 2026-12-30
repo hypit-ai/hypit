@@ -121,24 +121,44 @@ the sole runtime truth.
 
 ### Packs
 
+Packs come from the Hypit community, where anyone with an account publishes them after a review.
+Installing needs `hypit auth login`.
+
 ```sh
-hypit pack list [query] [--state all|ready|available] [--refresh] [--json]
-hypit pack inspect <packId> [--json]
-hypit pack install <packId> [--force] [--claim-code <code>]
-hypit pack adopt <packId> --component <slug> [--offering <id>] [--project <dir>] [--install]
+hypit pack list [text] [--category <c>] [--tag <id>] [--author <username>] [--sort popular|installs|newest]
+hypit pack list --state ready                               # Installed Packs only, works offline
+hypit pack tags [text]                                      # Tags with their names in every language
+hypit pack inspect <packId>
+hypit pack install <packId>[@<version>] [--force]
+hypit pack redeem <code>                                    # Right to install one Pack, then install it
+hypit pack adopt <packId> --component <slug> [--offering <id>] [--existing keep|replace] [--project <dir>] [--install]
 hypit pack adopt <packId> --asset <relPath> [--project <dir>] [--install]
-hypit pack new-project <packId> [--name "<Name>"] [--dir <parent>] [--root <dir>]
+hypit pack new-project <packId> [--name "<Name>"] [--dir <parent>] [--root <dir>] [--install]
 hypit pack remove <packId>
 ```
 
 - `pack install` downloads and extracts a single `.zip` into `<HYPIT_DATA_ROOT>/packs/<packId>/`
   with streaming progress in `ApplicationHost.jobs` without modifying any project.
+- **Updates.** The Host asks the community for new versions when it starts. `pack list` marks a Pack with
+  `update available`, or with `taken down` when an administrator removed it. `pack install <packId> --force`
+  installs the current version, and `pack install <packId>@1` a certain one. Projects keep the copies they have.
+- **Restricted Packs** (`access` is `pro`, `ultra` or `invite`) need that subscription, or a redeem code from
+  the user. `pack install` fails with `entitlement_required` and names what is needed. Never guess codes.
 - `pack adopt` copies strictly the requested component (`@<packId>/<slug>`), asset, or `--items` batch
   (auto-closing declared companion assets at `--offering` granularity when provided) into the target
   Project Boundary. It is pure-local by default (failing with `pack-not-installed` if a Pack is missing
-  unless `--install` is passed); existing copies in the project are always reused without overwriting.
+  unless `--install` is passed).
+- When the project has another version of a component, `pack adopt` changes nothing and fails with
+  `pack-component-exists`. `--existing keep` uses the copy in the project. `--existing replace` replaces it
+  together with its assets, which changes the clips that use it, so ask the user first.
+- `pack adopt` also changes nothing when the timeline would no longer open, and fails with
+  `pack-component-incompatible`. It names what the timeline uses and the Pack does not have. Remove those clips
+  first, or keep the copy.
 - `pack new-project` copies the Pack's `timeline.svml`, `canvas.json`, `assets/`, `components/`, and
   any referenced bundled official Pack components into a brand-new standalone project directory.
+
+To make a Pack from a project, check it and publish it, read
+[Making & Publishing Packs](pack-authoring.md).
 
 ### Project Assets (`assets/`)
 
@@ -202,7 +222,7 @@ re-run without `--compact` only when you need the full default parameters or Ins
 | Root / Env override | Default OS path | Contents |
 | --- | --- | --- |
 | `HYPIT_DATA_ROOT` | macOS: `~/Library/Application Support/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit`<br>Linux: `~/.local/share/hypit` | `application/{settings,projects}.json` (shared settings, `defaultModels`, project registry)<br>`credentials/` (OS-backed OAuth credential metadata, `0o600`)<br>`packs/` (read-only local Pack cache, including bundled official Packs)<br>`execution/hypihub/` (KB-level Invocation checkpoints, idempotency tombstones & public rate cache; ephemeral runtime endpoint files, UDS sockets & single-instance locks live in the OS runtime temp dir, never in `HYPIT_DATA_ROOT`) |
-| `HYPIT_CACHE_ROOT` | macOS: `~/Library/Caches/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit\cache`<br>Linux: `~/.cache/hypit` | Rebuildable `media-proxies/`, `render-segments/`, `render-remux/`, thumbnails, programme preview caches, `channels/{models,packs}/` CDN channel snapshot caches & ephemeral `execution-spool/` delivery buffers (safe to wipe when idle) |
+| `HYPIT_CACHE_ROOT` | macOS: `~/Library/Caches/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit\cache`<br>Linux: `~/.cache/hypit` | Rebuildable `media-proxies/`, `render-segments/`, `render-remux/`, thumbnails, programme preview caches, the `channels/models/` CDN snapshot cache & ephemeral `execution-spool/` delivery buffers (safe to wipe when idle) |
 | `HYPIT_PROJECTS_DIR` | `~/Documents/Hypit/Projects` | Default parent directory for `hypit project setup create` |
 
 ### All Local Environment Overrides
@@ -212,9 +232,10 @@ re-run without `--compact` only when you need the full default parameters or Ins
   (Chromium auto-discovers Chrome/Chromium/Edge/Brave when unset)
 - **Official CDN endpoints**:
   - `HYPIT_MODELS_CATALOG_URL` (default `https://cdn.hypit.ai/models/v1/latest.json`; set `off` for offline-only)
-  - `HYPIT_PACKS_CATALOG_URL` (default `https://cdn.hypit.ai/packs/v1/latest.json`; set `off` for offline-only)
-  - `HYPIT_SHELF_CATALOG_URL` (default `https://cdn.hypit.ai/shelf/v1/latest.json`; set `off` for offline-only)
-  - `HYPIT_DISCOVER_URL` (default `https://cdn.hypit.ai/discover/`)
+  - `HYPIT_CDN_ORIGIN` (default `https://cdn.hypit.ai`; the origin Packs are downloaded from)
+  - `HYPIT_DISCOVER_URL` (default `https://cdn.hypit.ai/community/`; the community page in Studio)
+- **HypiHub**: `HYPIHUB_BASE_URL` (default `https://hypit.ai`) and `HYPIHUB_CLIENT_ID` select another HypiHub, such as
+  a test environment. Each has a sign-in of its own. They are read when the Host starts.
 - **Host lifecycle**: `HYPIT_IDLE_TIMEOUT_MS` (idle exit grace period in ms; default `600000`, `0` disables auto-exit)
 
 ### Transport, Hardware Gate & Error Contract

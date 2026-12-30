@@ -16,12 +16,27 @@ In-flight Execution Invocations mirror into `ApplicationHost.jobs` (`kind: "invo
 `ApplicationHost.runProjectBackgroundTask` keeps project leases alive for post-disconnect Canvas materialization.
 
 [Application Packs](src/node/packs/index.ts) indexes read-only local Packs under `<HYPIT_DATA_ROOT>/packs/<packId>/`
-(including configured bundled official Packs),
-syncs `https://cdn.hypit.ai/packs/v1/latest.json` via the shared CDN Channel Syncer (ETag `304`, SHA-256
-snapshot verification, atomic cache under `<HYPIT_CACHE_ROOT>/channels/packs/`), downloads single-archive
-`1 Pack = 1 .zip` packages with streaming progress in `ApplicationHost.jobs`, and performs pure-local
-idempotent batch adoption (`packs.adopt`, at optional Offering granularity) and starter-project creation
-(`packs.newProjectFromPack`). Use `HYPIT_PACKS_CATALOG_URL` to override the Pack catalog source.
+(including configured bundled official Packs) and installs others from the community as single-archive
+`1 Pack = 1 .zip` packages with streaming progress in `ApplicationHost.jobs`. An installation asks HypiHub for the
+archive of a version, checks its size and SHA-256, and saves the version (`.install.json`) and what the server read
+from the Pack (`contents.json`) beside its files. A download stops when no data arrives for 60 seconds. An archive that
+unpacks to more than 1 GB or 2,000 files, or that leads out of its directory, is refused. `packs.checkUpdates` asks
+which installed Packs have a new version or were taken down. `packs.adopt` copies components (at optional Offering
+granularity) and assets into a project, together with the components they need. It loads them in another folder first.
+When the project has another version of a component, it changes nothing and throws `PackComponentExistsError` until the
+caller chooses `existing: "keep" | "replace"`. When the timeline of the project would no longer open, it changes nothing
+and throws `PackComponentIncompatibleError` with what the timeline is missing. `packs.newProjectFromPack` creates a
+starter project with the bundled components that the timeline or the components of the Pack name.
+`GET /api/packs/cards` returns the cards of every installed Pack from its `display.json` (texts and previews) and
+`contents.json` (card category, audio duration and waveform). Their files are served from `/api/packs/:packId/media/*`
+and `/api/packs/:packId/assets/*`. All of it is read from disk, so the editor's left panel works offline.
+
+The host product supplies two services that the HTTP server exposes. [Community](src/community.ts) sends requests to
+HypiHub with the account's access token: `/api/community/*` passes `/v1/community/*` through unchanged, and
+`PATCH /api/application/account/profile` and `POST /api/application/account/avatar` edit the profile. The token stays
+in the Host. [Pack authoring](src/pack-authoring.ts) serves `GET /api/projects/:id/pack-contents` and
+`/api/packs/{build,checkout,validate,submit,draft,draft/media,draft/file}`, which turn a project into a submission
+directory, read and write its documents and media, check it and submit it.
 
 The Host stores per-protocol Agent model preferences in `application/settings.json` under `settings.defaultModels`.
 `GET /api/application/execution/defaults` queries the embedded Execution Runtime's live catalog and official

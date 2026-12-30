@@ -83,6 +83,7 @@ export type HypiHubAccountProfile = {
   readonly name: string;
   readonly email?: string;
   readonly avatarUrl?: string;
+  readonly bio?: string;
 };
 
 export type HypiHubAccountBalance = {
@@ -120,11 +121,13 @@ export function parseHypiHubProfile(raw: unknown): HypiHubAccountProfile {
   const name = firstString(nested.display_name, nested.displayName, nested.name, nested.username, nested.nickname, email) ?? "Hypit User";
   const id = firstString(nested.id, nested.sub, nested.user_id, root.id);
   const avatarUrl = firstString(nested.avatar, nested.avatar_url, nested.avatarUrl, nested.picture, root.avatar, root.avatar_url);
+  const bio = firstString(nested.bio, root.bio);
   return {
     ...(id === undefined ? {} : { id }),
     name,
     ...(email === undefined ? {} : { email }),
     ...(avatarUrl === undefined ? {} : { avatarUrl }),
+    ...(bio === undefined ? {} : { bio }),
   };
 }
 

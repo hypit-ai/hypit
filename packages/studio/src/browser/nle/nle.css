@@ -535,7 +535,7 @@
 .nle-preset-grid { padding-top: 2px; }
 .nle-preset-empty { color: var(--muted); font-size: var(--font-size-caption); line-height: 1.5; margin: 0; padding: 12px 0; }
 
-/* Unified Bin Card (all 9 tabs: project assets, curated stock, audio, components, presets) */
+/* Unified Bin Card (project media and the cards of installed Packs) */
 .nle-bin-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -663,7 +663,6 @@
 .nle-bin-card .nle-bin-card-action > svg {
   transition: width .15s, height .15s;
 }
-.nle-bin-card .nle-bin-card-action[data-state="download"],
 .nle-bin-card .nle-bin-card-action[data-state="adopt"] {
   width: 18px;
   height: 18px;
@@ -674,7 +673,6 @@
   transform: none;
   pointer-events: auto;
 }
-.nle-bin-card .nle-bin-card-action[data-state="download"] > svg,
 .nle-bin-card .nle-bin-card-action[data-state="adopt"] > svg {
   width: 11px;
   height: 11px;
@@ -696,7 +694,6 @@
   transform: none;
   pointer-events: auto;
 }
-.nle-bin-card:is(:hover, :focus-within) .nle-bin-card-action[data-state="download"] > svg,
 .nle-bin-card:is(:hover, :focus-within) .nle-bin-card-action[data-state="adopt"] > svg {
   width: 13px;
   height: 13px;
@@ -708,7 +705,6 @@
 }
 @media (hover: none) {
   .nle-bin-card .nle-bin-card-action,
-  .nle-bin-card .nle-bin-card-action[data-state="download"],
   .nle-bin-card .nle-bin-card-action[data-state="adopt"] {
     width: 24px;
     height: 24px;
@@ -719,7 +715,6 @@
     transform: none;
     pointer-events: auto;
   }
-  .nle-bin-card .nle-bin-card-action[data-state="download"] > svg,
   .nle-bin-card .nle-bin-card-action[data-state="adopt"] > svg {
     width: 13px;
     height: 13px;

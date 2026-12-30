@@ -28,7 +28,7 @@ export type {
   ActionResult,
   ActionTier,
 } from "./types.js";
-export { ALL_ACTION_TIERS } from "./types.js";
+export { ALL_ACTION_TIERS, cliPositionals } from "./types.js";
 export { assertActionInput, s, type JsonSchema } from "./schema.js";
 
 /** Complete unified Action Catalog shared by both `hypit` CLI and `@hypit/mcp`. */

@@ -1,10 +1,11 @@
 import { classifyProjectAssetFile } from "@hypit/media";
 import { HypitError } from "./errors.js";
+import { isValidLocaleTag } from "./localization.js";
 import { assertNpmPackageName } from "./manifest.js";
 
 export const packManifestFormat = "hypit.pack.v1" as const;
-export const packsIndexFormat = "hypit.packs-index.v1" as const;
 export const packDisplayFormat = "hypit.pack-display.v1" as const;
+export const packCommunityFormat = "hypit.community.v1" as const;
 
 export const maxPackIdLength = 64 as const;
 export const maxPackWaveformSamples = 256 as const;
@@ -216,8 +217,29 @@ export const packAssetKinds = [
 
 export type PackAssetKind = typeof packAssetKinds[number];
 
-export const packEntitlements = ["login", "claim", "pro", "restricted"] as const;
-export type PackEntitlement = typeof packEntitlements[number];
+/**
+ * Which subscription may install a Pack. `pro` also admits Ultra, `invite` admits no subscription. A redeemed
+ * code or an invitation admits an account to any of them.
+ */
+export const packAccessLevels = ["free", "pro", "ultra", "invite"] as const;
+export type PackAccess = typeof packAccessLevels[number];
+
+/** The fixed categories of the community, in the order its Explore page shows them. */
+export const packCategories = [
+  "creator-styles",
+  "launch-video",
+  "faceless",
+  "fan-edits",
+  "talking-head-ugc",
+  "effects-motion",
+  "audio-sfx",
+  "components",
+] as const;
+export type PackCategory = typeof packCategories[number];
+
+export const maxPackTags = 5 as const;
+/** A tag ID. Its names in each language are kept by the community. */
+export const packTagPattern = /^[a-z0-9][a-z0-9-]{0,28}[a-z0-9]$/u;
 
 export type PackLocalizedText = string | Readonly<Record<string, string>>;
 
@@ -240,12 +262,13 @@ export type PackManifest = {
 export type PackSlotsSummary = {
   readonly hasSkill: boolean;
   readonly hasComponents: boolean;
-  readonly hasAssets: boolean;
   readonly hasTimeline: boolean;
-  readonly hasCanvas: boolean;
-  readonly hasScripts: boolean;
-  readonly componentCount: number;
-  readonly assetCount: number;
+  /** The community tells only the three above. The others are known once the Pack is installed. */
+  readonly hasAssets?: boolean;
+  readonly hasCanvas?: boolean;
+  readonly hasScripts?: boolean;
+  readonly componentCount?: number;
+  readonly assetCount?: number;
 };
 
 /** Direct audiovisual asset kinds permitted on public display / curation asset cards. */
@@ -258,9 +281,8 @@ export type PackVisualPreview = {
   readonly motion?: string;
 };
 
-/** Public preview for audio asset cards: static normalized [0, 1] peak samples and optional public audition clip URL. */
+/** Public preview for audio asset cards: an audition clip. */
 export type PackAudioPreview = {
-  readonly waveform?: readonly number[];
   readonly audio?: string;
 };
 
@@ -287,7 +309,6 @@ export type PackVisualAssetCard = PackCardBase & {
   readonly asset: string;
   readonly assetKind: "video" | "image";
   readonly preview?: PackVisualPreview;
-  readonly durationSeconds?: number;
 };
 
 /** Product-neutral audio media display card referencing a Pack asset under `assets/`. */
@@ -296,11 +317,65 @@ export type PackAudioAssetCard = PackCardBase & {
   readonly asset: string;
   readonly assetKind: "audio";
   readonly preview?: PackAudioPreview;
-  readonly durationSeconds?: number;
 };
 
 export type PackAssetCard = PackVisualAssetCard | PackAudioAssetCard;
 export type PackCard = PackOfferingCard | PackAssetCard;
+
+/** The tabs of the editor's left panel. An image or video asset card is `asset`, an audio one `audio`. */
+const packCardCategories = ["asset", "audio", "text", "component", "effect", "transition"] as const;
+export type PackCardCategory = typeof packCardCategories[number];
+
+/** Categories an Offering can have, decided by the kind of Offering. */
+export type PackOfferingCategory = Exclude<PackCardCategory, "asset">;
+
+/**
+ * Facts about one card that are extracted from the Pack's files instead of written by its author.
+ * A Pack stores them in `contents.json` as `cards[<card id>]`, beside its `display.json`.
+ */
+export type PackCardContents = {
+  /** Required for an Offering card. An asset card's category follows from its `assetKind`. */
+  readonly category?: PackCardCategory;
+  readonly durationSeconds?: number;
+  /** Normalized [0, 1] peak samples of an audio asset. */
+  readonly waveform?: readonly number[];
+};
+
+/** Facts about the project inside a Pack. The timeline facts are `null` without a timeline, the node count without a canvas. */
+export type PackProjectFacts = {
+  readonly width: number | null;
+  readonly height: number | null;
+  readonly durationSeconds: number | null;
+  readonly trackCount: number | null;
+  readonly canvasNodeCount: number | null;
+};
+
+/** What a Pack contains, extracted from its files when it was submitted (`contents.json` of an installed Pack). */
+export type PackContentsFacts = {
+  readonly hasTimeline: boolean;
+  readonly hasComponents: boolean;
+  readonly hasSkill: boolean;
+  /** Whether it has files for Agents under `agents/` or `references/`. */
+  readonly hasAgentFiles: boolean;
+  readonly project: PackProjectFacts | null;
+  readonly cards: Readonly<Record<string, PackCardContents>>;
+};
+
+/** One rule a submission directory breaks. `path` locates it in the file, for example `cards[0].preview.poster`. */
+export type PackProblem = {
+  readonly file: string;
+  readonly path: string;
+  readonly message: string;
+};
+
+/** What only the community shows (`community.json`, `hypit.community.v1`). */
+export type PackCommunity = {
+  readonly format: typeof packCommunityFormat;
+  readonly category: PackCategory;
+  /** Put into the prompt box when someone chooses to use the Pack. */
+  readonly prompt: PackLocalizedText;
+  readonly tags: readonly string[];
+};
 
 export type PackDisplayCover = {
   readonly aspect?: string;
@@ -317,7 +392,7 @@ export type PackDisplayVideo = {
   readonly aspect?: string;
 };
 
-/** Per-Pack public display layer (`display/packs/<packId>.json`, `hypit.pack-display.v1`). */
+/** Per-Pack public display layer (`display.json`, `hypit.pack-display.v1`). */
 export type PackDisplay = {
   readonly format: typeof packDisplayFormat;
   readonly packId: string;
@@ -415,22 +490,8 @@ export function parsePackAudioPreview(
     throw new Error(`${label}.preview must be an object.`);
   }
   for (const key of Object.keys(raw)) {
-    if (key !== "waveform" && key !== "audio") {
-      throw new Error(`${label}.preview only allows "waveform" and "audio" on audio asset cards (got "${key}").`);
-    }
-  }
-  let waveform: number[] | undefined;
-  if (raw.waveform !== undefined) {
-    if (!Array.isArray(raw.waveform) || raw.waveform.length === 0 || raw.waveform.length > maxPackWaveformSamples) {
-      throw new Error(`${label}.preview.waveform must be an array of 1..${maxPackWaveformSamples} numbers in [0, 1].`);
-    }
-    waveform = [];
-    for (let i = 0; i < raw.waveform.length; i += 1) {
-      const sample = raw.waveform[i];
-      if (typeof sample !== "number" || !Number.isFinite(sample) || sample < 0 || sample > 1) {
-        throw new Error(`${label}.preview.waveform[${i}] must be a finite number in [0, 1].`);
-      }
-      waveform.push(sample);
+    if (key !== "audio") {
+      throw new Error(`${label}.preview only allows "audio" on audio asset cards (got "${key}").`);
     }
   }
   const audio = typeof raw.audio === "string" && raw.audio.trim().length > 0
@@ -439,11 +500,7 @@ export function parsePackAudioPreview(
   if (raw.audio !== undefined && audio === undefined) {
     throw new Error(`${label}.preview.audio must be a non-empty string.`);
   }
-  if (waveform === undefined && audio === undefined) return undefined;
-  return {
-    ...(waveform === undefined ? {} : { waveform }),
-    ...(audio === undefined ? {} : { audio }),
-  };
+  return audio === undefined ? undefined : { audio };
 }
 
 const validCardAssetKinds = new Set<string>(packCardAssetKinds);
@@ -451,7 +508,9 @@ const allowedDisplayKeys = new Set(["format", "packId", "summary", "cover", "vid
 const allowedDisplayCoverKeys = new Set(["aspect", "focus", "poster", "preview"]);
 const allowedDisplayVideoKeys = new Set(["id", "title", "src", "poster", "aspect"]);
 const allowedPackOfferingCardKeys = new Set(["id", "packId", "title", "description", "kind", "package", "offering", "preview"]);
-const allowedPackAssetCardKeys = new Set(["id", "packId", "title", "description", "kind", "asset", "assetKind", "durationSeconds", "preview"]);
+const allowedPackAssetCardKeys = new Set(["id", "packId", "title", "description", "kind", "asset", "assetKind", "preview"]);
+/** Card fields that come from the Pack's files. Writing them by hand is refused. */
+export const extractedPackCardFields = ["category", "durationSeconds", "waveform"] as const;
 
 export type ParsePackDisplayOptions = {
   readonly strict?: boolean;
@@ -495,6 +554,12 @@ export function parsePackCard(
     ...(description === undefined ? {} : { description }),
   };
 
+  if (strict) {
+    for (const key of extractedPackCardFields) {
+      if (Object.hasOwn(raw, key)) throw new Error(`${prefix} "${id}" must not contain "${key}", which is extracted from the files of the Pack.`);
+    }
+  }
+
   if (raw.kind === "asset") {
     if (strict) {
       for (const key of Object.keys(raw)) {
@@ -510,9 +575,6 @@ export function parsePackCard(
       throw new Error(`${prefix} "${id}" assetKind must be video, image, or audio (got "${String(rawKind)}").`);
     }
     const assetKind = rawKind as PackCardAssetKind;
-    const duration = typeof raw.durationSeconds === "number" && Number.isFinite(raw.durationSeconds) && raw.durationSeconds >= 0
-      ? { durationSeconds: raw.durationSeconds }
-      : {};
     if (assetKind === "audio") {
       const preview = parsePackAudioPreview(raw.preview, options.baseUrl, `${prefix} "${id}"`);
       return {
@@ -521,7 +583,6 @@ export function parsePackCard(
         asset,
         assetKind: "audio",
         ...(preview === undefined ? {} : { preview }),
-        ...duration,
       };
     }
     const preview = parsePackVisualPreview(raw.preview, options.baseUrl, `${prefix} "${id}"`);
@@ -531,7 +592,6 @@ export function parsePackCard(
       asset,
       assetKind,
       ...(preview === undefined ? {} : { preview }),
-      ...duration,
     };
   }
 
@@ -568,6 +628,29 @@ export function parsePackCard(
   };
 }
 
+const validCardCategories = new Set<string>(packCardCategories);
+
+export function parsePackCardContents(raw: unknown, label: string): PackCardContents {
+  if (!isPlainObject(raw)) throw new Error(`${label} must be an object.`);
+  const { category, durationSeconds, waveform } = raw;
+  if (category !== undefined && (typeof category !== "string" || !validCardCategories.has(category))) {
+    throw new Error(`${label}.category "${String(category)}" is unknown.`);
+  }
+  if (durationSeconds !== undefined
+    && (typeof durationSeconds !== "number" || !Number.isFinite(durationSeconds) || durationSeconds < 0)) {
+    throw new Error(`${label}.durationSeconds must be a non-negative number.`);
+  }
+  if (waveform !== undefined && (!Array.isArray(waveform) || waveform.length === 0 || waveform.length > maxPackWaveformSamples
+    || waveform.some(sample => typeof sample !== "number" || !(sample >= 0 && sample <= 1)))) {
+    throw new Error(`${label}.waveform must be 1 to ${maxPackWaveformSamples} numbers in [0, 1].`);
+  }
+  return {
+    ...(category === undefined ? {} : { category: category as PackCardCategory }),
+    ...(durationSeconds === undefined ? {} : { durationSeconds }),
+    ...(waveform === undefined ? {} : { waveform: waveform as readonly number[] }),
+  };
+}
+
 function parseAspectString(raw: unknown, label: string): string {
   if (typeof raw !== "string" || !/^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/u.test(raw.trim())) {
     throw new Error(`${label} must be "<w>:<h>".`);
@@ -575,7 +658,7 @@ function parseAspectString(raw: unknown, label: string): string {
   return raw.trim();
 }
 
-/** Parse a per-Pack public display document (`display/packs/<packId>.json`, `hypit.pack-display.v1`). */
+/** Parse a per-Pack public display document (`display.json`, `hypit.pack-display.v1`). */
 export function parsePackDisplay(
   raw: unknown,
   baseUrl?: string,
@@ -708,4 +791,55 @@ export function parsePackDisplay(
     ...(videos === undefined ? {} : { videos }),
     cards,
   };
+}
+
+/** One rule a document breaks. `path` locates the field, for example `cards[0].title`. */
+export type PackFieldProblem = { readonly path: string; readonly message: string };
+
+/** Whether a text shows anything. Spaces and control characters do not. */
+export function isPackTextFilled(value: unknown): value is string {
+  return typeof value === "string" && /[^\s\p{Cc}]/u.test(value);
+}
+
+/** What is wrong with a text that is shown in one or more languages. */
+export function checkPackText(raw: unknown, path: string): readonly PackFieldProblem[] {
+  if (raw === undefined || raw === null || raw === "") return [{ path, message: "This text is missing." }];
+  if (typeof raw === "string") return isPackTextFilled(raw) ? [] : [{ path, message: "This text is empty." }];
+  if (!isPlainObject(raw)) return [{ path, message: 'Write a text for at least one language, such as { "en": "..." }.' }];
+  const entries = Object.entries(raw);
+  if (entries.length === 0) return [{ path, message: "Write this text in at least one language." }];
+  return entries.flatMap(([locale, text]) => [
+    ...(isValidLocaleTag(locale) ? [] : [{ path: `${path}.${locale}`, message: `"${locale}" is not a language tag such as en or zh-CN.` }]),
+    ...(isPackTextFilled(text) ? [] : [{ path: `${path}.${locale}`, message: "This text is empty." }]),
+  ]);
+}
+
+const communityFields = new Set(["format", "category", "prompt", "tags"]);
+
+/** Every rule a community document (`community.json`, `hypit.community.v1`) breaks. */
+export function checkPackCommunity(raw: unknown): readonly PackFieldProblem[] {
+  if (!isPlainObject(raw)) return [{ path: "", message: "The document must be a JSON object." }];
+  const { format, category, prompt, tags } = raw;
+  const problems: PackFieldProblem[] = Object.keys(raw)
+    .filter(field => !communityFields.has(field))
+    .map(field => ({ path: field, message: "This field is unknown." }));
+  if (format !== packCommunityFormat) problems.push({ path: "format", message: `The format must be "${packCommunityFormat}".` });
+  if (!(packCategories as readonly unknown[]).includes(category)) {
+    problems.push({ path: "category", message: `Choose one of ${packCategories.join(", ")}.` });
+  }
+  problems.push(...checkPackText(prompt, "prompt"));
+  if (tags === undefined) return problems;
+  if (!Array.isArray(tags)) return [...problems, { path: "tags", message: "Tags must be a list of tag IDs." }];
+  if (tags.length > maxPackTags) problems.push({ path: "tags", message: `At most ${maxPackTags} tags are allowed.` });
+  tags.forEach((tag, index) => {
+    if (typeof tag !== "string" || !packTagPattern.test(tag)) problems.push({ path: `tags[${index}]`, message: "This is not a tag ID." });
+    else if (tags.indexOf(tag) !== index) problems.push({ path: `tags[${index}]`, message: `The tag "${tag}" is repeated.` });
+  });
+  return problems;
+}
+
+export function parsePackCommunity(raw: unknown): PackCommunity {
+  const [problem] = checkPackCommunity(raw);
+  if (problem !== undefined) throw new Error(`community.json ${problem.path}: ${problem.message}`);
+  return { tags: [], ...raw as Omit<PackCommunity, "tags"> & { readonly tags?: readonly string[] } };
 }

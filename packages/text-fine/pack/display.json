@@ -1,0 +1,110 @@
+{
+  "format": "hypit.pack-display.v1",
+  "packId": "hypit.text",
+  "cards": [
+    {
+      "id": "text-basic",
+      "packId": "hypit.text",
+      "kind": "offering",
+      "package": "@hypit.text/text-fine",
+      "offering": "text",
+      "title": {
+        "en": "Text",
+        "zh-CN": "默认文本",
+        "zh-TW": "預設文字",
+        "ja": "テキスト",
+        "ko": "텍스트"
+      },
+      "preview": {
+        "poster": "media/text-basic.webp"
+      }
+    },
+    {
+      "id": "caption-basic",
+      "packId": "hypit.text",
+      "kind": "offering",
+      "package": "@hypit.text/text-fine",
+      "offering": "caption",
+      "title": {
+        "en": "Caption",
+        "zh-CN": "字幕",
+        "zh-TW": "字幕",
+        "ja": "字幕",
+        "ko": "자막"
+      },
+      "preview": {
+        "poster": "media/caption-basic.webp"
+      }
+    },
+    {
+      "id": "caption-outline",
+      "packId": "hypit.text",
+      "kind": "offering",
+      "package": "@hypit.text/text-fine",
+      "offering": "caption-outline",
+      "title": {
+        "en": "Clean Outline",
+        "zh-CN": "干净描边字幕",
+        "zh-TW": "乾淨描邊字幕",
+        "ja": "アウトライン字幕",
+        "ko": "깔끔한 외곽선 자막"
+      },
+      "preview": {
+        "poster": "media/caption-outline.webp"
+      }
+    },
+    {
+      "id": "caption-pill",
+      "packId": "hypit.text",
+      "kind": "offering",
+      "package": "@hypit.text/text-fine",
+      "offering": "caption-pill",
+      "title": {
+        "en": "Dark Pill",
+        "zh-CN": "暗底胶囊字幕",
+        "zh-TW": "暗底膠囊字幕",
+        "ja": "ダークピル字幕",
+        "ko": "다크 필 자막"
+      },
+      "preview": {
+        "poster": "media/caption-pill.webp"
+      }
+    },
+    {
+      "id": "caption-pop",
+      "packId": "hypit.text",
+      "kind": "offering",
+      "package": "@hypit.text/text-fine",
+      "offering": "caption-pop",
+      "title": {
+        "en": "Word Pop",
+        "zh-CN": "逐词弹跳高亮",
+        "zh-TW": "逐詞彈跳高亮",
+        "ja": "ワードポップ字幕",
+        "ko": "단어 팝 자막"
+      },
+      "preview": {
+        "poster": "media/caption-pop.webp",
+        "motion": "media/caption-pop.mp4"
+      }
+    },
+    {
+      "id": "caption-wipe",
+      "packId": "hypit.text",
+      "kind": "offering",
+      "package": "@hypit.text/text-fine",
+      "offering": "caption-wipe",
+      "title": {
+        "en": "Karaoke Wipe",
+        "zh-CN": "卡拉OK扫色字幕",
+        "zh-TW": "卡拉OK掃色字幕",
+        "ja": "カラオケワイプ字幕",
+        "ko": "노래방 와이프 자막"
+      },
+      "preview": {
+        "poster": "media/caption-wipe.webp",
+        "motion": "media/caption-wipe.mp4"
+      }
+    }
+  ]
+}

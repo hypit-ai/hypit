@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { copyFile, cp, mkdir, rename, rm, stat } from "node:fs/promises";
+import { copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   assertPackComponentSlug,
@@ -10,10 +10,21 @@ import {
   packComponentEntryCandidates,
   packComponentPackageName,
 } from "@hypit/project";
+import { componentCodeExtensions } from "@hypit/project/node";
 
 export { packComponentBrowserEntryCandidates, packComponentEntryCandidates };
 
 const codeExtensions = [".tsx", ".ts", ".mjs", ".js"] as const;
+
+/**
+ * Folder in a bundled component package with the files of the Pack itself: `display.json`,
+ * `contents.json` and `media/`. They belong at the Pack root, never inside the component.
+ */
+export const bundledPackFilesFolder = "pack";
+
+export function isBundledPackFilesFolder(componentRoot: string, path: string): boolean {
+  return relative(componentRoot, path) === bundledPackFilesFolder && existsSync(join(path, "display.json"));
+}
 
 export function resolveInsideDirectory(dirReal: string, relPath: string): string | undefined {
   const candidate = resolve(dirReal, relPath);
@@ -74,6 +85,7 @@ export function resolvePackComponentEntry(
 
 function shouldCopyPackComponentPath(sourceRoot: string, sourcePath: string): boolean {
   if (sourcePath === sourceRoot) return true;
+  if (isBundledPackFilesFolder(sourceRoot, sourcePath)) return false;
   const name = basename(sourcePath);
   if (
     name === "node_modules"
@@ -90,6 +102,61 @@ function shouldCopyPackComponentPath(sourceRoot: string, sourcePath: string): bo
     return false;
   }
   return true;
+}
+
+/** The files of a component that are copied with it, relative to its folder and in a fixed order. */
+export async function listPackComponentFiles(source: string): Promise<readonly string[]> {
+  const files: string[] = [];
+  const walk = async (directory: string): Promise<void> => {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (!shouldCopyPackComponentPath(source, path)) continue;
+      if (entry.isDirectory()) await walk(path);
+      else if (entry.isFile()) files.push(relative(source, path).split(sep).join("/"));
+    }
+  };
+  await walk(source);
+  return files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** SHA-256 of what would be copied into a project. */
+async function hashPackComponent(source: string): Promise<string> {
+  const hash = createHash("sha256");
+  if ((await stat(source)).isFile()) return hash.update(extname(source)).update(await readFile(source)).digest("hex");
+  for (const file of await listPackComponentFiles(source)) {
+    const content = await readFile(join(source, file));
+    hash.update(`${file}\0${content.length}\0`).update(content);
+  }
+  return hash.digest("hex");
+}
+
+/**
+ * Beside the components of a Pack in a project: for each one, the state of the Pack's component that it was copied
+ * from or last compared with. Editing the copy does not change it, so only a new version of the Pack asks again.
+ */
+const copiedFromFile = ".copied-from.json";
+
+async function readCopiedFrom(packParent: string): Promise<Readonly<Record<string, unknown>>> {
+  try {
+    const value = JSON.parse(await readFile(join(packParent, copiedFromFile), "utf8")) as unknown;
+    return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : {};
+  } catch {
+    return {};
+  }
+}
+
+async function writeCopiedFrom(packParent: string, slug: string, hash: string): Promise<void> {
+  const current = await readCopiedFrom(packParent);
+  if (current[slug] === hash) return;
+  const next = Object.fromEntries(Object.entries({ ...current, [slug]: hash }).sort(([a], [b]) => a.localeCompare(b)));
+  await writeFile(join(packParent, copiedFromFile), `${JSON.stringify(next, null, 2)}\n`, "utf8");
+}
+
+/** The copy of a component in a project, which may be a folder or a single file whatever the Pack has now. */
+function findProjectCopy(packParent: string, slug: string): string | undefined {
+  return [slug, ...codeExtensions.map(extension => `${slug}${extension}`)]
+    .map(name => join(packParent, name))
+    .find(path => existsSync(path));
 }
 
 async function copyDirectoryAtomic(sourceDir: string, targetDir: string, parentDir: string, label: string): Promise<void> {
@@ -114,6 +181,8 @@ export type CopyPackComponentIntoProjectRequest = {
   readonly slug: string;
   /** Source component directory or single `.ts`/`.tsx`/`.js`/`.mjs` file inside the Pack. */
   readonly sourcePath: string;
+  /** Replace a copy the project already has. It is kept by default. */
+  readonly replace?: boolean;
 };
 
 export type CopyPackComponentIntoProjectResult = {
@@ -122,10 +191,41 @@ export type CopyPackComponentIntoProjectResult = {
   readonly reused: boolean;
 };
 
+function packParentIn(projectRoot: string, packId: string): string {
+  return join(projectRoot, "components", "packs", packId);
+}
+
 /**
- * Copy a Pack component (directory or single file) into `<projectRoot>/components/packs/<packId>/<slug>`.
- * Pure by-value copy: if the target already exists in the project, it is reused untouched.
+ * How the copy of a Pack component in a project relates to the component in the Pack. `settled` is a copy that differs
+ * although the Pack has not changed since it was made, because someone edited it or chose to keep it. `different`
+ * comes from another version of the Pack.
  */
+export type PackComponentState = "absent" | "same" | "settled" | "different";
+
+export async function comparePackComponent(
+  request: Omit<CopyPackComponentIntoProjectRequest, "replace">,
+): Promise<PackComponentState> {
+  const packParent = packParentIn(request.projectRoot, request.packId);
+  const copy = findProjectCopy(packParent, request.slug);
+  if (copy === undefined) return "absent";
+  const offered = await hashPackComponent(realpathSync(resolve(request.sourcePath)));
+  if (await hashPackComponent(copy) === offered) return "same";
+  return (await readCopiedFrom(packParent))[request.slug] === offered ? "settled" : "different";
+}
+
+/** Which of the given components the code of a component names, for example because it shows one of their Offerings. */
+export async function findNamedPackComponents(source: string, names: readonly string[]): Promise<ReadonlySet<string>> {
+  const files = (await stat(source)).isDirectory() ? (await listPackComponentFiles(source)).map(file => join(source, file)) : [source];
+  const found = new Set<string>();
+  for (const file of files) {
+    if (!componentCodeExtensions.has(extname(file)) && extname(file) !== ".json") continue;
+    const text = await readFile(file, "utf8");
+    for (const name of names) if (text.includes(name)) found.add(name);
+  }
+  return found;
+}
+
+/** Copy a Pack component (directory or single file) by value into `<projectRoot>/components/packs/<packId>/<slug>`. */
 export async function copyPackComponentIntoProject(
   request: CopyPackComponentIntoProjectRequest,
 ): Promise<CopyPackComponentIntoProjectResult> {
@@ -134,7 +234,7 @@ export async function copyPackComponentIntoProject(
   const packageName = packComponentPackageName(request.packId, request.slug);
   const sourceReal = realpathSync(resolve(request.sourcePath));
   const sourceInfo = await stat(sourceReal);
-  const packParent = join(request.projectRoot, "components", "packs", request.packId);
+  const packParent = packParentIn(request.projectRoot, request.packId);
 
   const isSingleFile = sourceInfo.isFile();
   if (!isSingleFile && !sourceInfo.isDirectory()) {
@@ -144,32 +244,38 @@ export async function copyPackComponentIntoProject(
   if (isSingleFile && !(codeExtensions as readonly string[]).includes(fileExt)) {
     throw new Error(`Unsupported single-file Pack component extension "${fileExt}" at ${request.sourcePath}.`);
   }
+  if (!isSingleFile && resolvePackComponentEntry(sourceReal) === undefined) {
+    throw new Error(`Pack component ${packageName} (${request.sourcePath}) has no loadable Hypit entry.`);
+  }
+
+  const existing = findProjectCopy(packParent, request.slug);
+  const offered = await hashPackComponent(sourceReal);
+  if (existing !== undefined && (request.replace !== true || await hashPackComponent(existing) === offered)) {
+    await writeCopiedFrom(packParent, request.slug, offered);
+    return {
+      package: packageName,
+      adoptedPath: relative(request.projectRoot, existing).split(sep).join("/"),
+      reused: true,
+    };
+  }
 
   const targetName = isSingleFile ? `${request.slug}${fileExt}` : request.slug;
   const targetPath = join(packParent, targetName);
-  const adoptedPath = packComponentAdoptedPath(request.packId, request.slug, fileExt);
-
-  if (existsSync(targetPath)) {
-    return { package: packageName, adoptedPath, reused: true };
-  }
-
   await mkdir(packParent, { recursive: true });
-
   if (isSingleFile) {
     const tmpFile = join(packParent, `.${targetName}.${randomUUID()}.tmp`);
     try {
       await copyFile(sourceReal, tmpFile);
+      if (existing !== undefined) await rm(existing, { recursive: true, force: true });
       await rename(tmpFile, targetPath);
     } catch (error) {
       await rm(tmpFile, { force: true }).catch(() => undefined);
       throw error;
     }
   } else {
-    if (resolvePackComponentEntry(sourceReal) === undefined) {
-      throw new Error(`Pack component ${packageName} (${request.sourcePath}) has no loadable Hypit entry.`);
-    }
     await copyDirectoryAtomic(sourceReal, targetPath, packParent, request.slug);
+    if (existing !== undefined && existing !== targetPath) await rm(existing, { recursive: true, force: true });
   }
-
-  return { package: packageName, adoptedPath, reused: false };
+  await writeCopiedFrom(packParent, request.slug, offered);
+  return { package: packageName, adoptedPath: packComponentAdoptedPath(request.packId, request.slug, fileExt), reused: false };
 }

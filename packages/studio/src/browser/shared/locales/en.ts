@@ -31,6 +31,7 @@ export const en = {
 
   // Topbar account popover
   "account.label": "Account",
+  "account.myPage": "My profile",
   "account.signInShort": "Sign in",
   "account.defaultName": "Hypit Account",
   "account.signedInSubtitle": "Signed in to Hypit",
@@ -71,7 +72,6 @@ export const en = {
   "discover.defaultProjectName": "Untitled Project",
   "discover.packError.signIn": "Sign in to Hypit to download this pack.",
   "discover.packError.signInAction": "Sign in",
-  "discover.packError.unlock": "This pack requires an upgrade or claim to download.",
   "discover.packError.unlockAction": "Unlock",
 
   // Projects page (/projects & offline fallback)

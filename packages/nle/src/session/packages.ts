@@ -7,12 +7,14 @@ import type {
   ProjectedAssetSlot,
   ProjectedComponentOffering,
   ProjectedComponentReconstruction,
+  ProjectTimelineInspector,
 } from "@hypit/application/node";
 import {
   isLocalComponentPackage,
   normalizePackAssetRelPath,
   parsePackId,
   parsePackPackageName,
+  type PackOfferingCategory,
   type ProjectPackageCatalogResolution,
   type ProjectPackageEnvironment,
 } from "@hypit/project";
@@ -26,6 +28,8 @@ import {
   assertImplementationBinding,
   assertNlePicturePlacement,
   assertPackageSymbol,
+  collectNleProjectPackageSymbols,
+  readNleProject,
   type NleCanvas,
   type NleComponentTimelineAppearance,
   type NlePicturePlacement,
@@ -33,7 +37,7 @@ import {
   type NleProcessScope,
   type PackageSymbol,
 } from "../index.js";
-import { nleRenderContributionKind } from "../delivery/render-contribution.js";
+import { nleRenderContributionKind, type NleRenderContribution } from "../delivery/render-contribution.js";
 import {
   createNleAuthoringHost,
   nleAuthoringContributionKind,
@@ -384,6 +388,27 @@ export function createNleStudioPackageBridge(
   };
 }
 
+export type NleOfferingCategory = {
+  readonly package: string;
+  readonly offering: string;
+  readonly category: PackOfferingCategory;
+};
+
+/** Every Offering of the loaded packages with the card category its kind gives it. */
+export function nleOfferingCategories(bridge: NleStudioPackageBridge): readonly NleOfferingCategory[] {
+  return [
+    ...bridge.components.map(entry => ({
+      package: entry.package, offering: entry.id, category: entry.timeline === "text" ? "text" as const : "component" as const,
+    })),
+    ...bridge.processes.map(entry => ({
+      package: entry.package, offering: entry.id, category: entry.value.medium === "audio" ? "audio" as const : "effect" as const,
+    })),
+    ...bridge.transitions.map(entry => ({
+      package: entry.package, offering: entry.id, category: "transition" as const,
+    })),
+  ];
+}
+
 /**
  * Product-supplied Pack adoption inspector for NLE packages.
  * Extracts offering-scoped companion assets (`offering.assets` + backing symbol `declaredAssetSlots`)
@@ -487,6 +512,31 @@ export const extractNleAdoptedPackageDependencies: PackAdoptedPackageInspector =
     dependencyComponents,
     companionAssets: [...companionAssets],
   };
+};
+
+/** Every component, effect, transition and reconstruction of the packages, written as `package#symbol`. */
+function installedSymbols(packages: ProjectPackageEnvironment): ReadonlySet<string> {
+  return new Set(packages.contributions(nleRenderContributionKind).flatMap(entry => {
+    const { components, pictureProcesses, audioProcesses, transitions, pictureReconstructions } = entry.value as NleRenderContribution;
+    return [components, pictureProcesses, audioProcesses, transitions, pictureReconstructions]
+      .flatMap(implementations => (implementations ?? []).map(({ symbol }) => `${entry.package}#${symbol}`));
+  }));
+}
+
+/** Tells whether a timeline opens with a set of packages, in the way an editing session opens it. */
+export const inspectNleTimelinePackages: ProjectTimelineInspector = ({ environment, svmlText, allowedDependencyPackIds }) => {
+  try {
+    const project = readNleProject(svmlText);
+    const installed = installedSymbols(environment);
+    const missing = collectNleProjectPackageSymbols(project).filter(entry => !installed.has(`${entry.package}#${entry.symbol}`));
+    if (missing.length > 0) return { missing };
+    const { authoring, componentDefinitions } = createNleStudioPackageBridge(environment, { allowedDependencyPackIds });
+    componentDefinitions.assertProject(project);
+    authoring.assertOperatorParameterRecords(project);
+    return undefined;
+  } catch (error) {
+    return { missing: [], message: error instanceof Error ? error.message : String(error) };
+  }
 };
 
 type NleProjectedOfferingKind = "component" | "process" | "transition" | "other";

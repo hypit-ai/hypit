@@ -497,11 +497,11 @@ assertNoRuntimeImportCycles("render-local-no-cycles", join(ROOT, "packages/rende
 // 10. application-product-agnostic: @hypit/application stays product-neutral
 // ---------------------------------------------------------------------------
 {
-  const productLeakRe = /^(?:hypit\.(?:nle|canvas)-|\/api\/shelf)/;
+  const productLeakRe = /^hypit\.(?:nle|canvas)-/;
   for (const file of walkFiles(join(ROOT, "packages/application/src"), TS_EXTS)) {
     const sf = parseTs(file);
     for (const text of collectStringTexts(sf)) {
-      if (productLeakRe.test(text) || text.includes("/api/shelf")) {
+      if (productLeakRe.test(text)) {
         fail("application-product-agnostic", file, `Product-specific reference "${text}" inside @hypit/application`);
         break;
       }

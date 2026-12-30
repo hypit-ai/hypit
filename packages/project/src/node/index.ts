@@ -20,6 +20,14 @@ export {
   loadNodeProjectNpmPackages,
 } from "./packages.js";
 export {
+  componentCodeExtensions,
+  fingerprintComponent,
+  readComponentCode,
+  readComponentImports,
+  type ComponentCodeFacts,
+  type ComponentImport,
+} from "./component-sources.js";
+export {
   openNodeProjectComponentService,
   type NodeProjectComponentService,
   type OpenNodeProjectComponentServiceOptions,

@@ -227,7 +227,7 @@ export const PackAudioWaveform = memo(function PackAudioWaveform({ url, active =
     {!ready && placeholder}</>;
 });
 
-/** Static precomputed peak waveform for Shelf audio cards (pixel-identical to SourceWaveform, zero audio decode). */
+/** Static precomputed peak waveform for Pack audio cards (pixel-identical to SourceWaveform, zero audio decode). */
 export const StaticWaveform = memo(function StaticWaveform({ peaks, centered = false, placeholder }: {
   readonly peaks: readonly number[];
   readonly centered?: boolean;

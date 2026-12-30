@@ -105,9 +105,8 @@
   "scripts": {
     "content:validators": "node scripts/build-content-validators.mjs",
     "models:sync": "pnpm content:validators && node scripts/sync-models.mjs",
-    "shelf:sync": "pnpm content:validators && node scripts/sync-shelf.mjs",
     "build": "pnpm -r run build && pnpm run build:root",
-    "build:root": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc -p tsconfig.build.json && node scripts/check-bundled-models.mjs && node scripts/check-bundled-shelf.mjs",
+    "build:root": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc -p tsconfig.build.json && node scripts/check-bundled-models.mjs",
     "check": "tsc -p tsconfig.json --noEmit && node scripts/check-arch.mjs",
     "check:arch": "node scripts/check-arch.mjs",
     "verify:webgl2-contract": "node scripts/verify-webgl2-contract.mjs",

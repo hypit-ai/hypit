@@ -1,0 +1,57 @@
+{
+  "format": "hypit.pack-display.v1",
+  "packId": "hypit.color",
+  "cards": [
+    {
+      "id": "color-grade",
+      "packId": "hypit.color",
+      "kind": "offering",
+      "package": "@hypit.color/color-fine",
+      "offering": "grade",
+      "title": {
+        "en": "Color Grading",
+        "zh-CN": "专业调色",
+        "zh-TW": "專業調色",
+        "ja": "カラーグレーディング",
+        "ko": "색상 그레이딩"
+      },
+      "preview": {
+        "poster": "media/color-grade.webp"
+      }
+    },
+    {
+      "id": "fx-bloom",
+      "packId": "hypit.color",
+      "kind": "offering",
+      "package": "@hypit.color/color-fine",
+      "offering": "bloom",
+      "title": {
+        "en": "Optical Bloom",
+        "zh-CN": "光学辉光",
+        "zh-TW": "光學輝光",
+        "ja": "光学ブルーム",
+        "ko": "광학 블룸"
+      },
+      "preview": {
+        "poster": "media/fx-bloom.webp"
+      }
+    },
+    {
+      "id": "fx-halation",
+      "packId": "hypit.color",
+      "kind": "offering",
+      "package": "@hypit.color/color-fine",
+      "offering": "halation",
+      "title": {
+        "en": "Film Halation",
+        "zh-CN": "胶片光晕",
+        "zh-TW": "底片光暈",
+        "ja": "フィルムハレーション",
+        "ko": "필름 할레이션"
+      },
+      "preview": {
+        "poster": "media/fx-halation.webp"
+      }
+    }
+  ]
+}

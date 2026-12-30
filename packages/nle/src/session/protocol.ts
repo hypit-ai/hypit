@@ -1,30 +1,5 @@
 import type { DefinedKind, DefinedOperation, SessionOperation } from "./operations.js";
 export type { NlePictureFramePatch, NlePictureStackTransformPatch, NlePictureTransformPatch } from "./operations.js";
-export {
-  shelfAssetKinds,
-  shelfCardCategories,
-  shelfFormat,
-  type NleShelfCatalog,
-  type NleShelfChangeListener,
-  type NleShelfProjection,
-  type ProjectedShelfAssetCard,
-  type ProjectedShelfAudioAssetCard,
-  type ProjectedShelfCard,
-  type ProjectedShelfOfferingCard,
-  type ProjectedShelfVisualAssetCard,
-  type ShelfAssetCard,
-  type ShelfAssetKind,
-  type ShelfAudioAssetCard,
-  type ShelfAudioPreview,
-  type ShelfCard,
-  type ShelfCardCategory,
-  type ShelfCardPreview,
-  type ShelfOfferingCard,
-  type ShelfSnapshot,
-  type ShelfSubcategoryEntry,
-  type ShelfVisualAssetCard,
-  type ShelfVisualPreview,
-} from "./shelf.js";
 import type {
   NleEditingSurfaceCommand,
   NleEditingSurfaceStatus,
@@ -583,7 +558,6 @@ export type NleStudioInvalidation =
   | "inspector"
   | "media"
   | "catalog"
-  | "shelf"
   | "preview"
   | "delivery"
   | "clipboard";

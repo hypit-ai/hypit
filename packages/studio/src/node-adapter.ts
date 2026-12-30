@@ -4,15 +4,15 @@ import { pipeline } from "node:stream/promises";
 import type { NodeApplicationHomeAdapter } from "@hypit/application/node";
 import { parseLocalePreference } from "@hypit/project";
 
-export const defaultStudioDiscoverUrl = "https://cdn.hypit.ai/discover/";
+export const defaultStudioDiscoverUrl = "https://cdn.hypit.ai/community/";
 export const defaultStudioPackOrigin = "https://cdn.hypit.ai";
 
 const assetPattern = /^\/assets\/[\w.-]+\.(?:js|css|svg|woff2|woff|png|jpg|jpeg|webp)$/u;
 
 export type StudioAppNodeAdapterOptions = {
-  /** Override the Discover page URL embedded in `/new-tab` (defaults to `HYPIT_DISCOVER_URL` or `https://cdn.hypit.ai/discover/`). */
+  /** Override the community page URL embedded in `/new-tab` (defaults to `HYPIT_DISCOVER_URL` or `https://cdn.hypit.ai/community/`). */
   readonly discoverUrl?: string;
-  /** Optional resolver returning additional Pack catalog HTTP(S) origins allowed in `img-src` / `media-src` CSP. */
+  /** Optional resolver returning HTTP(S) addresses that also serve Pack images and videos. Their origins join `img-src` and `media-src`. */
   readonly packOrigins?: () => readonly (string | undefined)[];
   /** Optional resolver returning the persisted application theme so `index.html` paints the right theme on byte 0. */
   readonly theme?: () => "light" | "dark" | "system" | undefined;
@@ -93,8 +93,6 @@ function resolvePackOrigins(configured?: () => readonly (string | undefined)[]):
     const parsed = parseHttpUrl(raw);
     if (parsed !== undefined) origins.add(parsed.origin);
   };
-  add(process.env.HYPIT_PACKS_CATALOG_URL);
-  add(process.env.HYPIT_SHELF_CATALOG_URL);
   for (const candidate of configured?.() ?? []) add(candidate);
   return [...origins];
 }

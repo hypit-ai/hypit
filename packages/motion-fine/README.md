@@ -9,3 +9,4 @@ Bundled official baseline GPU spatial-appearance, layer-masking, temporal-motion
   - `reconstruction`: `nearest`, `frame-blend`;
   - `transition`: `dissolve`, `wipe`.
 - **Exports**: `./hypit`.
+- **Cards (`pack/`)**: `display.json` and `media/` hold the card texts and previews shown in the editor's left panel. `pnpm build` writes `contents.json` with the category of each card. Hypit places all three at the root of the installed Pack.

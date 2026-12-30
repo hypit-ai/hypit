@@ -72,6 +72,8 @@ export type ApplicationAccountProfile = {
   readonly name: string;
   readonly email?: string;
   readonly avatarUrl?: string;
+  /** Text the account shows on its community page. */
+  readonly bio?: string;
 };
 
 export type ApplicationAccountBalance = {
@@ -292,7 +294,7 @@ export type ApplicationEvent = (
   | { readonly kind: "settings.changed" }
   | { readonly kind: "account.changed" }
   | { readonly kind: "execution.changed" }
-  | { readonly kind: "packs.changed"; readonly packId?: string; readonly catalogUpdated?: boolean }
+  | { readonly kind: "packs.changed"; readonly packId?: string }
   | { readonly kind: "jobs.changed" }
   | { readonly kind: "context.changed"; readonly surfaceId: string; readonly project?: ApplicationProjectId }
   | {

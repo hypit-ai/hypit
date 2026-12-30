@@ -1459,6 +1459,25 @@ export function collectNleProjectPackageSymbols(project: NleProject): readonly i
   return [...seen.values()];
 }
 
+/** Renames the packages of all symbols in an NLE Project AST. Parameter values belong to the packages and stay as they are. */
+export function rewriteNlePackages(project: NleProject, names: ReadonlyMap<string, string>): NleProject {
+  const rewrite = (value: unknown): unknown => {
+    if (value === null || typeof value !== "object") return value;
+    if (Array.isArray(value)) {
+      const next = value.map(rewrite);
+      return next.some((entry, index) => entry !== value[index]) ? next : value;
+    }
+    const record = value as Readonly<Record<string, unknown>>;
+    if (typeof record.package === "string" && typeof record.symbol === "string") {
+      const name = names.get(record.package);
+      return name === undefined || name === record.package ? value : { ...record, package: name };
+    }
+    const next = Object.entries(record).map(([key, entry]) => [key, key === "parameters" ? entry : rewrite(entry)] as const);
+    return next.some(([key, entry]) => entry !== record[key]) ? Object.fromEntries(next) : value;
+  };
+  return rewrite(project) as NleProject;
+}
+
 function rewriteAssetReference<T extends NleAssetReference | NleMediaReference>(
   reference: T,
   rewrites: ReadonlyMap<string, string>,

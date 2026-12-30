@@ -28,7 +28,7 @@ materializing their offerings via `hypit nle place` / `hypit nle effects`:
     `audio-eq-*`, `audio-compressor-*`, `audio-limiter-*`, `audio-deesser-*`, `audio-reverb-*`,
     `audio-delay-*`, `audio-pitch-*`, `audio-denoise-*`, `audio-loudness-*`, bus sidechain
     `audio-duck`)
-- **Pack catalog**: run `hypit pack list` and adopt into the current project via
+- **Packs of the community**: run `hypit pack list [text]` and adopt into the current project via
   `hypit pack adopt <packId> --component <slug>` (optionally alongside `--asset <relPath>` or batch `--items`,
   auto-closing any component `defaultAsset` companion files).
   Adopted components land as editable, hot-reloadable source in `components/packs/<packId>/<slug>`
@@ -93,6 +93,8 @@ hypit component write components/<slug>.ts --file ./draft.ts      # Write & hot-
   through `p.asset` (using `defaultAsset` when packaging companion files in a Pack) so every asset is
   tracked transparently by `ProjectAssetService`, and mirror any optional `package.json` browser
   libraries (such as `three`) into the destination project.
+- **Share a component with everyone:** publish it as a [Pack](pack-authoring.md). In a Pack a component
+  imports only `@hypit/sdk`, Node.js modules and files of its own folder.
 
 ---
 

@@ -1,5 +1,5 @@
 import type { NleDraftRequest } from "../surface/index.js";
-import { isNleSessionOnlyKind, type NleShelfCatalog, type NleShelfProjection, type NleStudioDraftResponse } from "./protocol.js";
+import { isNleSessionOnlyKind, type NleStudioDraftResponse } from "./protocol.js";
 import { mediaFileLabel } from "./media-label.js";
 import { collectNleRenderFidelityWarnings } from "./fidelity-diagnostics.js";
 import { evaluateNleCompositionLayoutAt } from "./stage1-layout.js";
@@ -258,7 +258,6 @@ export type OpenNleStudioProductSessionOptions = {
   readonly onPreviewActivity?: (viewport: string, active: boolean) => void;
   readonly initialPreviewTier?: NleStudioPreviewTier;
   readonly preferredBackend?: CompositorBackendPreference;
-  readonly shelf?: NleShelfCatalog;
   readonly allowedDependencyPackIds?: ReadonlySet<string>;
 };
 
@@ -387,7 +386,6 @@ export class NleStudioProductSession {
   readonly preferredBackend: CompositorBackendPreference | undefined;
   readonly #localAudio: boolean;
   readonly #removeAssets: boolean;
-  readonly #shelf: NleShelfCatalog | undefined;
   readonly #delivery: NleDeliveryService | undefined;
   readonly #ownsDelivery: boolean;
   readonly #mediaResources = new Map<string, Promise<ProjectHostResource>>();
@@ -407,7 +405,6 @@ export class NleStudioProductSession {
   readonly #unsubscribeProxies: (() => void) | undefined;
   readonly #unsubscribeSegments: (() => void) | undefined;
   readonly #unsubscribeDeliveryCapabilities: (() => void) | undefined;
-  readonly #unsubscribeShelf: (() => void) | undefined;
   #mediaGeneration = -1;
   #programmeMediaGeneration = 0;
   #previewEffective: NleStudioPreviewTier = "full";
@@ -447,7 +444,6 @@ export class NleStudioProductSession {
     onPreviewActivity: ((viewport: string, active: boolean) => void) | undefined;
     initialPreviewTier: NleStudioPreviewTier | undefined;
     preferredBackend: CompositorBackendPreference | undefined;
-    shelf: NleShelfCatalog | undefined;
   }) {
     this.preferredBackend = value.preferredBackend;
     if (value.initialPreviewTier !== undefined) this.#previewEffective = value.initialPreviewTier;
@@ -492,18 +488,8 @@ export class NleStudioProductSession {
     this.#onPreviewActivity = value.onPreviewActivity;
     this.#prioritizeMedia();
     this.#removeAssets = value.removeAssets;
-    this.#shelf = value.shelf;
     this.#delivery = value.delivery;
     this.#ownsDelivery = value.ownsDelivery;
-    this.#unsubscribeShelf = value.headless ? undefined : this.#shelf?.subscribe(() => {
-      if (this.closed.aborted) return;
-      this.#emit({
-        scope: "product",
-        kind: "shelf.changed",
-        status: this.#status(),
-        invalidated: ["shelf"],
-      });
-    });
     this.#unsubscribeDeliveryCapabilities = this.#delivery?.subscribeCapabilities?.(() => {
       if (this.closed.aborted) return;
       this.#emit({
@@ -600,7 +586,6 @@ export class NleStudioProductSession {
         onPreviewActivity: options.onPreviewActivity,
         initialPreviewTier: options.initialPreviewTier,
         preferredBackend: options.preferredBackend,
-        shelf: options.shelf,
       });
     } catch (error) {
       projectLease.close();
@@ -1603,14 +1588,6 @@ export class NleStudioProductSession {
   observeFonts(sources: readonly string[]) {
     this.#assertOpen();
     return observeSystemFontFamilies(sources);
-  }
-
-  async observeShelf(options?: { readonly refresh?: boolean }): Promise<NleShelfProjection> {
-    this.#assertOpen();
-    if (this.#shelf === undefined) {
-      throw new HypitError("unavailable", "shelf-unavailable", "NLE Shelf catalog is unavailable in this session.");
-    }
-    return await this.#shelf.observe(options);
   }
 
   async observe(request: NleStudioObservationRequest, locale?: string): Promise<NleStudioObservation> {
@@ -5419,7 +5396,6 @@ export class NleStudioProductSession {
     this.#unsubscribeProxies?.();
     this.#unsubscribeSegments?.();
     this.#unsubscribeDeliveryCapabilities?.();
-    this.#unsubscribeShelf?.();
     for (const unsubscribe of this.#deliverySubscriptions.values()) unsubscribe();
     this.#deliverySubscriptions.clear();
     this.#deliveryHandles.clear();
@@ -5484,8 +5460,6 @@ export type NleStudioProductProviderOptions = {
   readonly preferredBackend?: CompositorBackendPreference;
   readonly mediaTools?: LocalMediaToolchainOptions;
   readonly removeAssets?: boolean;
-  readonly shelf?: NleShelfCatalog;
-  readonly closeShelf?: boolean;
   readonly allowedDependencyPackIds?: ReadonlySet<string>;
 };
 
@@ -5531,11 +5505,9 @@ export function createNleStudioProductProvider(
         ...(!headless && options.onPreviewActivity !== undefined ? { onPreviewActivity: options.onPreviewActivity } : {}),
         ...(initialPreviewTier === undefined ? {} : { initialPreviewTier }),
         ...(options.preferredBackend === undefined ? {} : { preferredBackend: options.preferredBackend }),
-        ...(options.shelf === undefined ? {} : { shelf: options.shelf }),
         ...(options.allowedDependencyPackIds === undefined ? {} : { allowedDependencyPackIds: options.allowedDependencyPackIds }),
       });
     },
-    ...(options.closeShelf === true ? { close: () => options.shelf?.close?.() } : {}),
   };
 }
 
@@ -5543,9 +5515,11 @@ export const nleStudioProductProvider = createNleStudioProductProvider();
 
 export {
   createNleStudioPackageBridge,
+  nleOfferingCategories,
   nleStudioComponentOfferingKind,
   nleStudioProcessOfferingKind,
   nleStudioTransitionOfferingKind,
+  type NleOfferingCategory,
   type NleStudioComponentOffering,
   type NleStudioComponentOfferingValue,
   type NleStudioPackageBridge,

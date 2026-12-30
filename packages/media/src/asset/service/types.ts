@@ -188,7 +188,7 @@ export type ProjectAssetCollectionAdapter = {
 
 /**
  * Neutral local-file adoption request for copying an existing file into `<project>/assets/<...>`.
- * Keeps `@hypit/media` agnostic of Pack, Shelf, or caller orchestration layers.
+ * Keeps `@hypit/media` agnostic of Pack or caller orchestration layers.
  */
 export type AdoptProjectFileRequest = {
   readonly sourcePath: string;

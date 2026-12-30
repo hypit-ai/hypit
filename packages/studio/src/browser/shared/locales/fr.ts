@@ -30,6 +30,7 @@ const fr: StudioMessages = {
   "language.switchTitle": "Langue : {current}",
 
   "account.label": "Compte",
+  "account.myPage": "Mon profil",
   "account.signInShort": "Connexion",
   "account.defaultName": "Compte Hypit",
   "account.signedInSubtitle": "Connecté à Hypit",
@@ -66,7 +67,6 @@ const fr: StudioMessages = {
   "discover.defaultProjectName": "Projet sans titre",
   "discover.packError.signIn": "Connectez-vous à Hypit pour télécharger ce pack.",
   "discover.packError.signInAction": "Se connecter",
-  "discover.packError.unlock": "Ce pack nécessite une mise à niveau ou une activation pour être téléchargé.",
   "discover.packError.unlockAction": "Débloquer",
 
   "home.projects.heading": "Projets",
