@@ -1,4 +1,4 @@
-import { readdir, readFile, rm, stat, unlink } from "node:fs/promises";
+import { readdir, readFile, rm, stat, statfs, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 export type DiskCacheKind =
@@ -12,7 +12,11 @@ export type DiskCacheKind =
 export const DEFAULT_RENDER_SEGMENTS_MAX_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB
 export const DEFAULT_RENDER_AUDIO_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 export const DEFAULT_PICTURE_PREVIEWS_MAX_BYTES = 512 * 1024 * 1024; // 512 MiB
-export const DEFAULT_MEDIA_PROXIES_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
+export const DEFAULT_MEDIA_PROXIES_MAX_BYTES = 10 * 1024 * 1024 * 1024; // 10 GiB
+/** Proxies keep this much on a nearly full disk, enough for one project of long 4K sources. */
+const MEDIA_PROXIES_MIN_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
+/** Free disk space that a cache with a minimum size leaves to everything else. */
+const RESERVED_DISK_BYTES = 5 * 1024 * 1024 * 1024; // 5 GiB
 export const DEFAULT_RENDER_REMUX_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 export const DEFAULT_SOURCE_PREVIEWS_MAX_BYTES = 512 * 1024 * 1024; // 512 MiB
 
@@ -40,6 +44,8 @@ type CacheRootSpec = {
   readonly kind: DiskCacheKind;
   readonly directory: string;
   readonly maxBytes: number;
+  /** The limit shrinks from `maxBytes` down to this while the disk is nearly full. */
+  readonly minBytes?: number;
   readonly targetRatio: number;
 };
 
@@ -237,6 +243,7 @@ export class LocalDiskCacheQuotaManager {
         kind: "media-proxies",
         directory: options.mediaProxies.directory,
         maxBytes: clampBudget(options.mediaProxies.maxBytes ?? DEFAULT_MEDIA_PROXIES_MAX_BYTES),
+        minBytes: MEDIA_PROXIES_MIN_BYTES,
         targetRatio: 0.8,
       });
     }
@@ -323,7 +330,16 @@ export class LocalDiskCacheQuotaManager {
     const spec = this.#specs.get(kind);
     if (spec === undefined) return true;
     const used = (await this.#scan(spec)).reduce((total, entry) => total + entry.bytes, 0);
-    return used < spec.maxBytes * spec.targetRatio;
+    return used < await this.#limit(spec, used) * spec.targetRatio;
+  }
+
+  /** How large a cache class may be right now. */
+  async #limit(spec: CacheRootSpec, used: number): Promise<number> {
+    if (spec.minBytes === undefined) return spec.maxBytes;
+    const disk = await statfs(spec.directory).catch(() => undefined);
+    if (disk === undefined) return spec.maxBytes;
+    const available = used + disk.bavail * disk.bsize - RESERVED_DISK_BYTES;
+    return Math.min(spec.maxBytes, Math.max(spec.minBytes, available));
   }
 
   #scan(spec: CacheRootSpec): Promise<EvictableEntry[]> {
@@ -354,9 +370,10 @@ export class LocalDiskCacheQuotaManager {
 
         let total = 0;
         for (const entry of entries) total += entry.bytes;
-        if (total <= spec.maxBytes) return;
+        const limit = await this.#limit(spec, total);
+        if (total <= limit) return;
 
-        const target = Math.floor(spec.maxBytes * spec.targetRatio);
+        const target = Math.floor(limit * spec.targetRatio);
         entries.sort((a, b) => a.lastUsedMs - b.lastUsedMs);
         let skippedPinned = false;
         for (const entry of entries) {
@@ -379,7 +396,7 @@ export class LocalDiskCacheQuotaManager {
             try { listener(event); } catch { /* Ignore subscriber failures. */ }
           }
         }
-        if (skippedPinned && total > spec.maxBytes) {
+        if (skippedPinned && total > limit) {
           this.#deferredSweepKinds.add(kind);
         }
       } finally {
