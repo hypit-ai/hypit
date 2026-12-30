@@ -1,13 +1,5 @@
 export const communityEn = {
   // Categories, named as on the community page
-  "category.creator-styles": "Creator Styles",
-  "category.launch-video": "Launch Video",
-  "category.faceless": "Faceless",
-  "category.fan-edits": "Fan Edits",
-  "category.talking-head-ugc": "Talking Head & UGC",
-  "category.effects-motion": "Effects & Motion",
-  "category.audio-sfx": "Audio & SFX",
-  "category.components": "Components",
 
   // Who may download a Pack
   "access.free": "Free",
@@ -57,26 +49,18 @@ export const communityEn = {
   "submit.idRule": "Use 2 to 48 lowercase letters or digits, with single hyphens only between them.",
   "submit.next": "Next",
   "submit.building": "Preparing",
+  "submit.exporting": "Exporting video",
 
   // Submission: details
   "submit.title": "Title",
   "submit.summary": "Summary",
-  "submit.description": "Description",
-  "submit.category": "Category",
   "submit.tags": "Tags",
   "submit.choose": "Choose",
   "submit.searchTags": "Search tags",
   "submit.noTags": "No matching tags",
-  "submit.prompt": "Prompt",
   "submit.cover": "Cover",
-  "submit.coverPreview": "Cover video",
   "submit.video": "Finished video",
-  "submit.poster": "Video cover",
-  "submit.addVideo": "Add video",
-  "submit.cardPoster": "Preview image",
-  "submit.cardMotion": "Preview video",
   "submit.access": "Who can download",
-  "submit.remove": "Remove",
   "submit.required": "Required",
   "submit.back": "Back",
   "submit.action": "Submit",

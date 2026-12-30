@@ -150,7 +150,6 @@ export type DownloadPackInput = {
 
 export type DownloadPackResult = {
   readonly packId: string;
-  readonly version: number;
   readonly directory: string;
   readonly bytes: number;
   readonly hasTimeline: boolean;

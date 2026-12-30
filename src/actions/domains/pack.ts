@@ -294,7 +294,7 @@ export const packActions: readonly ActionDefinition[] = [
       return {
         value: { ...downloaded, ...(hasSkill ? { skillPath } : {}) },
         text: [
-          `Downloaded ${downloaded.packId} version ${downloaded.version} (${formatBytes(downloaded.bytes)})`,
+          `Downloaded ${downloaded.packId} (${formatBytes(downloaded.bytes)})`,
           `directory: ${downloaded.directory}`,
           ...(hasSkill ? [`skill: ${skillPath}`] : []),
         ].join("\n"),
@@ -380,7 +380,7 @@ export const packActions: readonly ActionDefinition[] = [
     mcpName: "pack_build",
     title: "Build Pure Pack Directory from a Project",
     description:
-      "Copy a project into a pure Pack directory: its timeline and canvas with every asset they use and every component that does not come with Hypit or was changed. Paths stay the same. For an existing directory of the same Pack only timeline.svml, canvas.json, assets.json, components/, assets/ and scripts/ are generated again; pack.json, SKILL.md, agents/, references/, Offering covers and custom folders stay. Afterwards fill in pack.json (title, summary, description, prompt) and submit with a storefront cover and demo videos. Needs a username, see pack_profile.",
+      "Copy a project into a pure Pack directory: its timeline and canvas with every asset they use and every component that does not come with Hypit or was changed. Paths stay the same. For an existing directory of the same Pack only timeline.svml, canvas.json, assets.json, components/, assets/ and scripts/ are generated again; pack.json, SKILL.md, agents/, references/, Offering covers and custom folders stay. With a timeline it also exports the finished video, using prerendered segments again, and takes the cover and the hover preview from it. Afterwards write the summary in pack.json; the title and the prompt are filled in and can be changed. Needs a username, see pack_profile.",
     domain: "pack",
     tier: "core",
     annotations: WRITE_OPEN_IDEMPOTENT,
@@ -409,14 +409,21 @@ export const packActions: readonly ActionDefinition[] = [
           },
           signal: ctx.signal,
         });
+        const { hasTimeline } = built.contents;
+        const { listing } = hasTimeline
+          ? await host.request<PackDraft>("/api/packs/showcase", {
+              method: "POST", body: { projectId: project.id, directory: built.directory }, signal: ctx.signal,
+            })
+          : built;
         return {
-          value: built,
+          value: { ...built, listing },
           text: [
             `${built.created ? "Created" : "Updated"} ${built.packId}`,
             `directory: ${built.directory}`,
             ...contentsLines(built.contents),
             ...built.warnings,
-            `Next: fill in pack.json (title, summary, prompt), then validate or submit with --cover <image> ${JSON.stringify(built.directory)}`,
+            ...(hasTimeline ? ["Exported the finished video and took the cover from it."] : []),
+            `Next: write the summary in pack.json, then run hypit pack validate ${JSON.stringify(built.directory)}${hasTimeline ? "" : " --cover <image>"}`,
           ].join("\n"),
         };
       });
@@ -436,9 +443,9 @@ export const packActions: readonly ActionDefinition[] = [
     inputSchema: s.object({
       directory: packDirectorySchema,
       access: accessSchema,
-      cover: s.string({ minLength: 1, description: "Optional storefront cover image (.jpg, .png, .webp, <= 1 MB) to stage before validating." }),
+      cover: s.string({ minLength: 1, description: "Storefront cover image (.jpg, .png, .webp, <= 1 MB) in place of the one from the finished video. Needed when the Pack has no timeline." }),
       preview: s.string({ minLength: 1, description: "Optional storefront hover preview video (.mp4, .webm, <= 5 MB)." }),
-      video: s.string({ minLength: 1, description: "Optional finished showcase video (.mp4, .webm)." }),
+      video: s.string({ minLength: 1, description: "Finished showcase video (.mp4, .webm) in place of the exported one." }),
       videos: s.array(s.string({ minLength: 1 }), { minItems: 1, maxItems: 3, description: "Optional list of up to 3 showcase videos (.mp4, .webm)." }),
       category: s.enum(packCategories, "Optional suggested storefront category."),
       tags: s.array(s.string({ minLength: 1 }), { maxItems: 5, description: "Optional suggested tag IDs from pack_tags." }),
@@ -487,9 +494,9 @@ export const packActions: readonly ActionDefinition[] = [
     inputSchema: s.object({
       directory: packDirectorySchema,
       access: accessSchema,
-      cover: s.string({ minLength: 1, description: "Storefront cover image (.jpg, .png, .webp, <= 1 MB)." }),
+      cover: s.string({ minLength: 1, description: "Storefront cover image (.jpg, .png, .webp, <= 1 MB) in place of the one from the finished video. Needed when the Pack has no timeline." }),
       preview: s.string({ minLength: 1, description: "Optional storefront hover preview video (.mp4, .webm, <= 5 MB)." }),
-      video: s.string({ minLength: 1, description: "Optional finished showcase video (.mp4, .webm; required when Pack has a timeline)." }),
+      video: s.string({ minLength: 1, description: "Finished showcase video (.mp4, .webm) in place of the exported one." }),
       videos: s.array(s.string({ minLength: 1 }), { minItems: 1, maxItems: 3, description: "Optional list of up to 3 showcase videos (.mp4, .webm)." }),
       category: s.enum(packCategories, "Optional suggested storefront category."),
       tags: s.array(s.string({ minLength: 1 }), { maxItems: 5, description: "Optional suggested tag IDs from pack_tags." }),

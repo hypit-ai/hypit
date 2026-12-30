@@ -26,7 +26,6 @@ export type HypiHubGrantedObject = {
 export type HypiHubContentGrantResponse = {
   readonly format: "hypit.content-grant.v1";
   readonly packId: string;
-  readonly version: number;
   readonly expiresAt: string;
   readonly object: HypiHubGrantedObject;
 };
@@ -177,8 +176,6 @@ function parseGrantResponse(
     obj === undefined
     || obj.format !== "hypit.content-grant.v1"
     || obj.packId !== expectedPackId
-    || typeof obj.version !== "number"
-    || !Number.isSafeInteger(obj.version)
     || typeof obj.expiresAt !== "string"
     || obj.expiresAt.trim().length === 0
   ) {
@@ -193,7 +190,6 @@ function parseGrantResponse(
   return {
     format: "hypit.content-grant.v1",
     packId: expectedPackId,
-    version: obj.version,
     expiresAt,
     object,
   };
@@ -242,7 +238,7 @@ function transientBackoffMs(attemptIndex: number): number {
 
 /**
  * Ask HypiHub for a Pack. An account that may download it gets a short-lived Cloud CDN Signed URL for exactly its
- * archive, together with the version and what the server knows about the contents.
+ * archive.
  */
 export async function requestHypiHubContentGrant(
   request: HypiHubContentGrantRequest,

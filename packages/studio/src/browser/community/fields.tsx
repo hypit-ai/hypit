@@ -1,6 +1,6 @@
 import { Combobox } from "@base-ui/react/combobox";
 import { Select } from "@base-ui/react/select";
-import { Check, ChevronDown, Film, Image, LoaderCircle, Music, Search, X } from "lucide-react";
+import { Check, ChevronDown, Image, LoaderCircle, Search, X } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useId, useRef, type ReactNode } from "react";
 import { useT } from "../shared/i18n.js";
@@ -188,68 +188,35 @@ export function MultiSelectField({ label, value, options, limit, placeholder, se
   );
 }
 
-const mediaKinds = {
-  image: { Icon: Image, accept: "image/jpeg,image/png,image/webp" },
-  video: { Icon: Film, accept: "video/mp4,video/webm" },
-  audio: { Icon: Music, accept: ".mp3,.m4a,.aac,.wav,.ogg,.opus,.flac" },
-} as const;
-
-/** Picks one image, video or audio file and shows it. */
-export function MediaInput({ label, kind, source, busy = false, disabled = false, small = false, onPick }: {
+/** Picks one image and shows it. */
+export function MediaInput({ label, source, busy = false, disabled = false, onPick }: {
   readonly label: string;
-  readonly kind: keyof typeof mediaKinds;
   readonly source: string | undefined;
   readonly busy?: boolean;
   readonly disabled?: boolean;
-  readonly small?: boolean;
   readonly onPick: (file: File) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const reduced = useReducedMotion();
-  const { Icon, accept } = mediaKinds[kind];
-  const covered = source !== undefined && kind !== "audio";
+  const covered = source !== undefined;
   return (
     <>
-      <input ref={input} type="file" hidden accept={accept} onChange={event => {
+      <input ref={input} type="file" hidden accept="image/jpeg,image/png,image/webp" onChange={event => {
         const file = event.currentTarget.files?.[0];
         event.currentTarget.value = "";
         if (file !== undefined) onPick(file);
       }}/>
-      <button type="button" className={`project-card-media studio-media-input${small ? " is-small" : ""}`} aria-label={label} title={label}
+      <button type="button" className="project-card-media studio-media-input" aria-label={label} title={label}
         disabled={disabled || busy} onClick={() => input.current?.click()}>
         <AnimatePresence initial={false}>
-          {covered && kind === "image" && <motion.img key={source} className="project-card-cover" src={source} alt="" {...fadeMotion(reduced)}/>}
-          {covered && kind === "video" && (
-            // The fragment makes browsers show a frame before the video is played.
-            <motion.video key={source} className="project-card-cover" src={`${source}#t=0.1`} muted playsInline preload="metadata"
-              {...fadeMotion(reduced)}/>
-          )}
+          {covered && <motion.img key={source} className="project-card-cover" src={source} alt="" {...fadeMotion(reduced)}/>}
         </AnimatePresence>
-        <span className="project-card-placeholder" aria-hidden="true" data-ready={source !== undefined || undefined}
+        <span className="project-card-placeholder" aria-hidden="true" data-ready={covered || undefined}
           data-covered={(covered && !busy) || undefined}>
-          {busy || covered ? <LoaderCircle size={small ? 13 : 18} className="spin"/> : <Icon size={small ? 13 : 20} strokeWidth={1.6}/>}
+          {busy || covered ? <LoaderCircle size={18} className="spin"/> : <Image size={20} strokeWidth={1.6}/>}
         </span>
       </button>
     </>
-  );
-}
-
-export function ClearButton({ label, shown = true, disabled = false, onClick }: {
-  readonly label: string;
-  readonly shown?: boolean;
-  readonly disabled?: boolean;
-  readonly onClick: () => void;
-}) {
-  const reduced = useReducedMotion();
-  return (
-    <AnimatePresence initial={false}>
-      {shown && (
-        <motion.button type="button" className="icon-button studio-field-clear" aria-label={label} title={label} disabled={disabled}
-          onClick={onClick} {...fadeMotion(reduced)}>
-          <X size={13} aria-hidden="true"/>
-        </motion.button>
-      )}
-    </AnimatePresence>
   );
 }
 

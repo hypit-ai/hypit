@@ -222,7 +222,7 @@ import type {
 const sharedDeliveryServices = new WeakMap<ProjectHost, NleDeliveryService>();
 
 /** Singleton project-scoped delivery queue so closing one browser tab never cancels an active export. */
-function projectDeliveryService(
+export function projectDeliveryService(
   project: ProjectHost,
   executor: PictureVideoExecutor,
   trackDelivery?: NleDeliveryStartHook,
