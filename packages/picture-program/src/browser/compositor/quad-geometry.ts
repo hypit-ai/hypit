@@ -185,22 +185,24 @@ export function copyStridedRgbaToImageData(
   if (unpremultiply) unpremultiplyRgbaBytesInPlace(dst);
 }
 
-/** Extract display/coded/natural dimensions from any `CanvasImageSource` or `VideoFrame`. */
+/**
+ * Pixels a `CanvasImageSource` or `VideoFrame` holds, which is the size of a texture it is copied into.
+ * A frame with non-square pixels has a different display size; interpretation applies that ratio later.
+ */
 export function extractMediaSourceDimensions(source: unknown): { readonly width: number; readonly height: number } {
   const s = source as {
-    readonly displayWidth?: number;
+    readonly visibleRect?: { readonly width: number; readonly height: number } | null;
     readonly codedWidth?: number;
     readonly videoWidth?: number;
     readonly naturalWidth?: number;
     readonly width?: number;
-    readonly displayHeight?: number;
     readonly codedHeight?: number;
     readonly videoHeight?: number;
     readonly naturalHeight?: number;
     readonly height?: number;
   } | null | undefined;
   return {
-    width: s?.displayWidth || s?.codedWidth || s?.videoWidth || s?.naturalWidth || s?.width || 0,
-    height: s?.displayHeight || s?.codedHeight || s?.videoHeight || s?.naturalHeight || s?.height || 0,
+    width: s?.visibleRect?.width || s?.codedWidth || s?.videoWidth || s?.naturalWidth || s?.width || 0,
+    height: s?.visibleRect?.height || s?.codedHeight || s?.videoHeight || s?.naturalHeight || s?.height || 0,
   };
 }

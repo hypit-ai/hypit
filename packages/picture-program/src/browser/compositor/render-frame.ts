@@ -77,6 +77,7 @@ import type { MediaSurfaces } from "./media-surfaces.js";
 import type { OpticalFlowEngine } from "./optical-flow.js";
 import type { ShaderAndGradePasses } from "./passes.js";
 import type { CompositorPresentation } from "./presentation.js";
+import { extractMediaSourceDimensions } from "./quad-geometry.js";
 import type { CompositorSessionMetrics } from "./session-metrics.js";
 import type { ShaderFeedbackManager } from "./shader-feedback.js";
 import {
@@ -1247,15 +1248,8 @@ export function createFrameRenderer(
         if (hit.planarYuv) return hit.planarYuv.width > 0 && hit.planarYuv.height > 0;
         const src = hit.source;
         if (!src) return false;
-        const s = src as {
-          readonly visibleRect?: { readonly width: number; readonly height: number };
-          readonly codedWidth?: number; readonly codedHeight?: number;
-          readonly displayWidth?: number; readonly displayHeight?: number;
-          readonly width?: number; readonly height?: number;
-        };
-        const w = s.visibleRect?.width || s.codedWidth || s.displayWidth || s.width || 0;
-        const h = s.visibleRect?.height || s.codedHeight || s.displayHeight || s.height || 0;
-        return w > 0 && h > 0;
+        const { width, height } = extractMediaSourceDimensions(src);
+        return width > 0 && height > 0;
       };
       const seen = new Set<string>();
       const hasUnreadyDirectMedia = (nodeId: string, underTemporal = false): boolean => {
