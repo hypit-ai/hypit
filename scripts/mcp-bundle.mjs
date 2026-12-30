@@ -454,7 +454,7 @@ async function startSimulatedHost(options) {
         return;
       }
       if (req.method === "GET" && /^\/api\/projects\/[^/]+\/components$/u.test(url.pathname)) {
-        send(200, { id: "proj-sim-1", root: registeredProjects[0]?.root ?? "", local: [], diagnostics: [], offerings: [], reconstructions: [] });
+        send(200, { id: "proj-sim-1", root: registeredProjects[0]?.root ?? "", components: [], diagnostics: [], offerings: [] });
         return;
       }
       if (req.method === "GET" && /^\/api\/projects\/[^/]+\/components\/file$/u.test(url.pathname)) {
@@ -564,7 +564,7 @@ try {
     { name: "project_list", arguments: {} },
     { name: "project_inspect", arguments: { target: projectDir } },
     { name: "asset_inspect", arguments: { project: projectDir } },
-    { name: "pack_list", arguments: {} },
+    { name: "pack_search", arguments: {} },
     { name: "component_inspect", arguments: { project: projectDir } },
     { name: "component_read", arguments: { project: projectDir, path: "components/demo.ts" } },
     { name: "nle_inspect", arguments: { project: projectDir } },

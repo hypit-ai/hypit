@@ -38,7 +38,7 @@ export type TimelinePlacementDraft = {
   readonly blocked?: boolean;
 };
 
-export function placementDraftToPendingSlot(id: string, draft: TimelinePlacementDraft, status: TimelinePendingSlot["status"] = "preview"): TimelinePendingSlot {
+export function placementDraftToPendingSlot(id: string, draft: TimelinePlacementDraft): TimelinePendingSlot {
   return {
     id,
     appearance: draft.appearance,
@@ -46,7 +46,6 @@ export function placementDraftToPendingSlot(id: string, draft: TimelinePlacement
     frame: draft.position.frame,
     durationFrames: draft.position.durationFrames,
     contentTop: draft.position.contentTop,
-    status,
     ...(draft.target === undefined ? {} : { target: draft.target }),
     ...(draft.preview === undefined ? {} : { preview: draft.preview }),
     ...(draft.shifted === undefined ? {} : { shifted: draft.shifted }),

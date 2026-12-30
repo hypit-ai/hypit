@@ -64,7 +64,7 @@
   },
   "files": [
     "dist",
-    "shelf",
+    "components",
     "README.md",
     "SVML.md",
     "LICENSE"

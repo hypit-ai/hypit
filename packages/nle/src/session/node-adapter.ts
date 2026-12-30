@@ -1,17 +1,4 @@
-export {
-  extractNleAdoptedPackageDependencies,
-  inspectNleProjectComponents,
-} from "./packages.js";
-export {
-  createNleShelfCatalog,
-  defaultOfficialShelfCatalogUrl,
-  loadDefaultNleShelfSnapshot,
-  parseShelfSnapshot,
-  resolveOfficialShelfCatalogUrl,
-  type CreateNleShelfCatalogOptions,
-  type NleShelfPacksSource,
-  type ParseShelfOptions,
-} from "./shelf-node.js";
+export { inspectNleProjectComponents } from "./components.js";
 import { isNleSessionOnlyKind } from "./protocol.js";
 import { Check, Errors } from "typebox/value";
 import { httpStatus, hypitError } from "@hypit/project";
@@ -792,11 +779,6 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         const locale = requestedLocale === null ? undefined : new Intl.Locale(requestedLocale).baseName;
         const raw = await jsonBody(request).catch(() => ({}));
         sendJson(response, 200, await studio.inspectDetailed(inspectRequest(raw), locale));
-        return true;
-      }
-      if (request.method === "GET" && pathname === "/api/shelf") {
-        const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
-        sendJson(response, 200, await studio.observeShelf({ refresh }));
         return true;
       }
       if (request.method === "POST" && pathname === "/api/fonts/catalog") {

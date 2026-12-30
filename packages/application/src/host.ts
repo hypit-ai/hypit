@@ -363,7 +363,6 @@ export class ApplicationHost {
   readonly #unsubscribeExecution: () => void;
   readonly #unsubscribeInvocations: () => void;
   readonly #unsubscribeAccount: () => void;
-  readonly #unsubscribePacks: () => void;
   readonly #unsubscribeJobs: () => void;
   #generation = 0;
   #closed = false;
@@ -396,13 +395,6 @@ export class ApplicationHost {
         void this.execution.refresh().catch(() => undefined);
       }
     });
-    this.#unsubscribePacks = this.packs?.subscribe(event =>
-      this.#emit({
-        kind: "packs.changed",
-        ...(event.packId === undefined ? {} : { packId: event.packId }),
-        ...(event.catalogUpdated === true ? { catalogUpdated: true } : {}),
-        invalidated: ["application"],
-      })) ?? (() => {});
     this.#unsubscribeJobs = this.jobs.subscribe(() =>
       this.#emit({ kind: "jobs.changed", invalidated: ["application"] }));
     const syncInvocationJob = (observation: InvocationObservation): void => {
@@ -1610,7 +1602,6 @@ export class ApplicationHost {
       this.#unsubscribeExecution();
       this.#unsubscribeInvocations();
       this.#unsubscribeAccount();
-      this.#unsubscribePacks();
       this.#unsubscribeJobs();
       this.#invocationJobs.clear();
       this.jobs.clear();

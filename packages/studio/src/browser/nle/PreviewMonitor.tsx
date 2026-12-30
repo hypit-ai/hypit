@@ -10,7 +10,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Reac
 import type { NleStudioMediaEntry, NleStudioPlayableMediaProjection } from "@hypit/nle/session/protocol";
 import { nleStudioPreviewPreferences, type NleStudioPreviewPreference, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
 import type { ProgrammePlaybackMode } from "./programme-playback.js";
-import { PackAudioWaveform, SourceWaveform, StaticWaveform } from "./SourceWaveform.js";
+import { SourceWaveform } from "./SourceWaveform.js";
 import { IconButton } from "./common.js";
 import { useNleT } from "./i18n.js";
 import { libraryMediaType } from "./library-media.js";
@@ -33,43 +33,25 @@ import {
   swapCanvasOrientation,
 } from "./canvas-presets.js";
 
-export type MonitorSource =
-  | {
-      readonly kind: "project-media";
-      readonly entry: NleStudioMediaEntry;
-      readonly autoplay?: boolean | undefined;
-      readonly requestToken?: number | undefined;
-    }
-  | {
-      readonly kind: "pack-asset";
-      readonly packId: string;
-      readonly cardId: string;
-      readonly assetRelPath: string;
-      readonly mediaKind: "audio" | "video" | "image";
-      readonly title: string;
-      readonly resource: string;
-      readonly waveform?: readonly number[] | undefined;
-      readonly durationSeconds?: number | undefined;
-      readonly mediaType?: string | undefined;
-      readonly autoplay?: boolean | undefined;
-      readonly requestToken?: number | undefined;
-    };
+export type MonitorSource = {
+  readonly kind: "project-media";
+  readonly entry: NleStudioMediaEntry;
+  readonly autoplay?: boolean | undefined;
+  readonly requestToken?: number | undefined;
+};
 
 function monitorSourceType(source: MonitorSource | undefined): "image" | "video" | "audio" | undefined {
   if (source === undefined) return undefined;
-  if (source.kind === "pack-asset") return source.mediaKind;
   const kind = libraryMediaType(source.entry);
   return kind === "image" || kind === "video" || kind === "audio" ? kind : undefined;
 }
 
 function monitorSourceResource(source: MonitorSource | undefined): string | undefined {
-  if (source === undefined) return undefined;
-  return source.kind === "project-media" ? source.entry.resource : source.resource;
+  return source?.entry.resource;
 }
 
 function monitorSourceKeyBase(source: MonitorSource | undefined): string | undefined {
-  if (source === undefined) return undefined;
-  return source.kind === "project-media" ? `project:${source.entry.id}` : `pack:${source.packId}:${source.assetRelPath}`;
+  return source === undefined ? undefined : `project:${source.entry.id}`;
 }
 
 type SourcePlayback = {
@@ -108,7 +90,7 @@ function usePlayableVideo(
     readonly source: NleStudioMediaEntry;
     readonly value: NleStudioPlayableMediaProjection;
   }>();
-  const projectEntry = source?.kind === "project-media" ? source.entry : undefined;
+  const projectEntry = source?.entry;
   const active = projectEntry !== undefined && isVideo && projectEntry.state === "available" && projectEntry.resource !== undefined;
   useEffect(() => {
     if (!active || projectEntry === undefined || projectEntry.resource === undefined) return;
@@ -122,9 +104,6 @@ function usePlayableVideo(
     });
     return () => { stale = true; };
   }, [active, client, projectEntry]);
-  if (source?.kind === "pack-asset" && isVideo) {
-    return { resource: source.resource, origin: "source" };
-  }
   if (!active || projectEntry === undefined) return undefined;
   return resolved?.source === projectEntry ? resolved.value : undefined;
 }
@@ -417,23 +396,15 @@ export function PreviewMonitor({ projectName, source, onCloseSource, mediaGenera
 }) {
   const t = useNleT();
   const client = useNleClient();
-  const mediaDuration = source === undefined
+  const mediaDuration = source?.entry.duration === undefined
     ? undefined
-    : source.kind === "project-media"
-      ? (source.entry.duration === undefined
-        ? undefined
-        : Number(source.entry.duration.ticks) * source.entry.duration.timeBase.numerator / source.entry.duration.timeBase.denominator)
-      : source.durationSeconds;
+    : Number(source.entry.duration.ticks) * source.entry.duration.timeBase.numerator / source.entry.duration.timeBase.denominator;
   const sourceType = monitorSourceType(source);
   const sourceResource = monitorSourceResource(source);
-  const sourceDiagnostic = source?.kind === "project-media" ? source.entry.diagnostic : undefined;
+  const sourceDiagnostic = source?.entry.diagnostic;
   const playable = usePlayableVideo(source, sourceType === "video");
   const playback = useSourcePlayback(source, sourceType, mediaDuration, playable);
-  const title = source === undefined
-    ? projectName
-    : source.kind === "project-media"
-      ? mediaFileLabel(source.entry)
-      : source.title;
+  const title = source === undefined ? projectName : mediaFileLabel(source.entry);
   const tierLabels: Readonly<Record<NleStudioPreviewPreference, string>> = {
     auto: t("monitor.quality.auto"), full: t("monitor.quality.full"), half: "1/2", quarter: "1/4",
   };
@@ -483,7 +454,7 @@ export function PreviewMonitor({ projectName, source, onCloseSource, mediaGenera
   const seek = source === undefined ? programme.seek : playback.seek;
   const fraction = seekEnd > 0 ? seekPosition / seekEnd : 0;
   const { fps } = programme;
-  const sourceRate = source?.kind === "project-media" ? source.entry.averageFrameRate : undefined;
+  const sourceRate = source?.entry.averageFrameRate;
   const sourceFps = sourceRate !== undefined && sourceRate.denominator > 0 && sourceRate.numerator > 0
     ? sourceRate.numerator / sourceRate.denominator
     : fps;
@@ -726,16 +697,8 @@ export function PreviewMonitor({ projectName, source, onCloseSource, mediaGenera
           : <div className="nle-monitor-waveform">
             <audio key={elementKey} src={client.resolveUrl(sourceResource)} ref={playback.attach} muted={muted}
               preload={source.autoplay ? "auto" : "metadata"} {...playback.events}/>
-            {source.kind === "project-media" ? (
-              <SourceWaveform source={{ projectId: client.projectId, media: source.entry.id, generation: mediaGeneration, version: source.entry.audioVersion }}
-                duration={sourceEnd} centered placeholder={<AudioLines size={30} aria-hidden="true"/>}/>
-            ) : source.waveform !== undefined && source.waveform.length > 0 ? (
-              <StaticWaveform peaks={source.waveform}
-                centered placeholder={<AudioLines size={30} aria-hidden="true"/>}/>
-            ) : (
-              <PackAudioWaveform url={client.resolveUrl(sourceResource)}
-                centered placeholder={<AudioLines size={30} aria-hidden="true"/>}/>
-            )}
+            <SourceWaveform source={{ projectId: client.projectId, media: source.entry.id, generation: mediaGeneration, version: source.entry.audioVersion }}
+              duration={sourceEnd} centered placeholder={<AudioLines size={30} aria-hidden="true"/>}/>
             {canSeek && <span className="nle-waveform-playhead" style={{ left: `${fraction * 100}%` }} aria-hidden="true"/>}
             {scrubber(true)}
           </div>}

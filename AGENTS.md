@@ -21,7 +21,7 @@ App, CLI, Bench and project programs are explicit callers and projections of tho
 - NLE owns tracks, items, direct edit time, effects and audiovisual delivery.
 - Scene, Media, semantic evidence and Feedback each preserve their own authoring and evaluation
   boundaries.
-- Project-local `components/` (user-authored components and adopted official Pack components) are the primary
+- Project-local `components/` (user-authored components and components copied in from Packs) are the primary
   runtime truth with zero `node_modules/`; npm and the project lockfile remain an optional escape hatch for
   external third-party dependencies.
 

@@ -1,0 +1,16 @@
+{
+  "title": {
+    "zh-CN": "胶囊",
+    "zh-TW": "膠囊",
+    "en": "Capsule",
+    "ja": "カプセル",
+    "ko": "캡슐",
+    "es": "Cápsula",
+    "fr": "Capsule",
+    "de": "Kapsel",
+    "pt": "Cápsula"
+  },
+  "parameters": {
+    "kind": "capsule"
+  }
+}

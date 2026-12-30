@@ -1,0 +1,19 @@
+{
+  "title": {
+    "zh-CN": "轻度人声去齿音",
+    "zh-TW": "輕度人聲去齒音",
+    "en": "Gentle Vocal De-ess",
+    "ja": "弱めボーカル歯擦音除去",
+    "ko": "부드러운 치찰음 제거",
+    "es": "De-ess vocal suave",
+    "fr": "Dé-esseur voix doux",
+    "de": "Sanfter Vocal De-Esser",
+    "pt": "De-ess vocal suave"
+  },
+  "parameters": {
+    "intensity": 40,
+    "maxReduction": 45,
+    "frequency": 50,
+    "listenSibilance": false
+  }
+}

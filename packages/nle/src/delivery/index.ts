@@ -47,7 +47,7 @@ export type {
   NleAudioEffect, NleComponentPicture, NleComponentPreparation, NleComponentScene, NleComponentSceneLayer, NleComponentVisual,
   NleOperatorCapabilitiesRegistry, NlePictureCanvasEffect, NlePictureColorCapabilities, NlePictureColorCapabilityContext,
   NlePictureInputPortSpec, NlePictureMediaInput, NlePictureMediaInputTiming, NlePicturePathMaskEffect, NlePictureProcessCapabilities,
-  NlePictureProcessEffect, NlePictureReconstructionContext, NlePictureShaderEffect, NlePictureSpatialEffect, NlePictureTemporalEffect,
+  NlePictureProcessEffect, NlePictureShaderEffect, NlePictureSpatialEffect, NlePictureTemporalEffect,
   NlePictureTransitionEffect, NleProcessRenderContext, NleRenderContribution, NleRenderResources,
   NleRenderValue, NleResolvedPictureInputInfo, NleTransitionRenderContext,
 } from "./render-contribution.js";
@@ -282,7 +282,7 @@ function readCompilationProject(input: NleCompilationInput, files: ProjectFileRe
 async function prepareRenderResolver(input: NleCompilationInput, files: ProjectFileReads, project: NleProject,
   mediaReferences: readonly NleMediaReference[], assetReferences: readonly NleAssetReference[],
   components: readonly ComponentInput[], validateProject = true) {
-  const definitions = resolveNleComponentDefinitions(input.host.packages);
+  const definitions = resolveNleComponentDefinitions(input.host.componentEnvironment);
   if (validateProject) definitions.assertProject(project);
   else {
     const referenced = new Set(components.flatMap(({ item }) => item.parameterRefs ?? []));
@@ -300,16 +300,16 @@ async function prepareRenderResolver(input: NleCompilationInput, files: ProjectF
     input.signal?.throwIfAborted();
     if (!resolvedAssets.has(reference.path)) resolvedAssets.set(reference.path, await input.host.assets.resolveAsset(reference, files));
   }
-  const contributions = input.host.packages.contributions(nleRenderContributionKind).map(entry => {
+  const contributions = input.host.componentEnvironment.contributions(nleRenderContributionKind).map(entry => {
     if (entry.value === null || typeof entry.value !== "object" || Array.isArray(entry.value)) {
-      throw new Error(`Project package ${entry.package} has an invalid NLE render contribution.`);
+      throw new Error(`Project component ${entry.component} has an invalid NLE render contribution.`);
     }
-    return { package: entry.package, value: entry.value as NleRenderContribution };
+    return { component: entry.component, value: entry.value as NleRenderContribution };
   });
   input.signal?.throwIfAborted();
   const assetCatalog = await input.host.assets.observe();
-  const resolveClientModule = (packageName: string) => {
-    const { address, size } = input.host.resources.resolvePackageFilePath(packageName, "client.mjs");
+  const resolveClientModule = (componentName: string) => {
+    const { address, size } = input.host.resources.resolveComponentFilePath(componentName, "client.mjs");
     return { address, size, mediaType: "text/javascript" };
   };
   const resolveFontAsset = createProjectFontAssetResolver(files);
@@ -628,8 +628,8 @@ export function projectRenderCacheScope(host: ProjectHost): string {
 export async function prepareNleCompilation(input: NleCompilationInput): Promise<PreparedNleCompilation> {
   const { program, resolver, project, composition, assetCatalog } = await prepareCompositionGraph(input, { picture: true, audio: input.pictureOnly !== true });
   const shouldCollectWarnings = input.includeWarnings ?? true;
-  const renderContributions = input.host.packages.contributions(nleRenderContributionKind).map(entry => ({
-    package: entry.package,
+  const renderContributions = input.host.componentEnvironment.contributions(nleRenderContributionKind).map(entry => ({
+    component: entry.component,
     value: entry.value as NleRenderContribution,
   }));
   const capabilities = collectNleOperatorCapabilities(renderContributions);

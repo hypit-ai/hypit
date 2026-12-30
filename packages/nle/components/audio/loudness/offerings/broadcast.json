@@ -1,0 +1,18 @@
+{
+  "title": {
+    "zh-CN": "广电标准 (-23 LUFS)",
+    "zh-TW": "廣電標準 (-23 LUFS)",
+    "en": "Broadcast (-23 LUFS)",
+    "ja": "放送基準 (-23 LUFS)",
+    "ko": "방송 표준 (-23 LUFS)",
+    "es": "Emisión (-23 LUFS)",
+    "fr": "Diffusion (-23 LUFS)",
+    "de": "Broadcast (-23 LUFS)",
+    "pt": "Broadcast (-23 LUFS)"
+  },
+  "parameters": {
+    "targetLufs": -23,
+    "truePeakDb": -1,
+    "lra": 7
+  }
+}

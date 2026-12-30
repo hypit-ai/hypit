@@ -9,14 +9,35 @@ function record(value: unknown, label: string): asserts value is Readonly<Record
   assert(value !== null && typeof value === "object" && !Array.isArray(value), `${label} must be an object.`);
 }
 
-export function isLocalComponentPackage(name: string): boolean {
-  return /^local\/[a-z0-9][a-z0-9._-]*$/u.test(name);
+const componentSegmentPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
+export const maxComponentIdDepth = 6 as const;
+export const maxComponentIdLength = 256 as const;
+
+export function isValidComponentSegment(value: string): boolean {
+  return componentSegmentPattern.test(value);
 }
 
-export function assertNpmPackageName(value: unknown, label = "npm package name"): asserts value is string {
-  assert(typeof value === "string"
-    && (/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/u.test(value) || isLocalComponentPackage(value)),
-    `${label} is invalid.`);
+/**
+ * Valid component ID: 1–6 `/`-separated portable relative path segments under `components/`
+ * (for example `"my-badge"`, `"color/grade"`, `"alice.cyberpunk/titles/neon"`).
+ */
+export function isValidComponentId(value: string): boolean {
+  if (value.length === 0 || value.length > maxComponentIdLength) return false;
+  const segments = value.split("/");
+  if (segments.length === 0 || segments.length > maxComponentIdDepth) return false;
+  return segments.every(segment => componentSegmentPattern.test(segment));
+}
+
+export function assertComponentId(value: unknown, label = "Component name"): asserts value is string {
+  assert(typeof value === "string" && isValidComponentId(value), `${label} is invalid.`);
+}
+
+export function isValidOfferingId(value: string): boolean {
+  return componentSegmentPattern.test(value);
+}
+
+export function assertOfferingId(value: unknown, label = "Offering id"): asserts value is string {
+  assert(typeof value === "string" && isValidOfferingId(value), `${label} is invalid.`);
 }
 
 export function assertProjectIdentity(value: unknown, label: string): asserts value is string {

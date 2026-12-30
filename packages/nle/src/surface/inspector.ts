@@ -3,7 +3,7 @@ import { resolveNleItemTitle } from "./item-title.js";
 import { nleTransitionMaximumDuration, nleTransitionWindow } from "../transition-cut.js";
 import { findNleComposition, nleCompositionDuration } from "../project.js";
 import type { NleEditingContext, NleInspectorTarget } from "./types.js";
-import type { PackageSymbol } from "../implementation.js";
+import type { ComponentId } from "../implementation.js";
 import { collectFontSlotPaths, fontAssetSlotName } from "../delivery/text.js";
 import {
   isSubtreePath,
@@ -114,7 +114,7 @@ import type {
   NleProcessAuthoringContext,
   NleTransitionAuthoringContext,
 } from "./authoring.js";
-import { assertContributionOwner, packageSymbolKey } from "./symbol.js";
+import { assertContributionOwner } from "./symbol.js";
 import { isNleInspectorButtonIcon, nleAudioInspectorSections, nlePictureInspectorSections, nlePictureProcessMaskSectionPrefix } from "./projection-types.js";
 import { resolveEffectiveLockedTracks } from "./projection.js";
 import type {
@@ -157,7 +157,7 @@ import type {
 export const nleInspectorPresentationContributionKind = "hypit.nle-inspector-presentation";
 
 export type NleInspectorText = ((key: string, fallback: string) => string) & { readonly locale?: string };
-export type NleInspectorPackageMessage = (packageName: string, locale: string | undefined, key: string, fallback: string) => string;
+export type NleInspectorComponentMessage = (component: string, locale: string | undefined, key: string, fallback: string) => string;
 
 export type NleAnimatablePathDeclaration = import("./animation-authoring.js").NleAnimationProperty;
 
@@ -171,7 +171,7 @@ export type NleInspectorPictureInputDeclaration = {
 };
 
 export type NleInspectorComponentPresentation = {
-  readonly component: PackageSymbol;
+  readonly component: ComponentId;
   readonly title: string;
   readonly titleMessage?: string;
   readonly pictureInputs?: readonly NleInspectorPictureInputDeclaration[];
@@ -186,7 +186,7 @@ export type NleInspectorBusInputDeclaration = {
 };
 
 export type NleInspectorOperatorPresentation = {
-  readonly operator: PackageSymbol;
+  readonly operator: ComponentId;
   readonly title: string;
   readonly titleMessage?: string;
   /** Omit occurrence timing controls for a time-invariant treatment. */
@@ -201,7 +201,7 @@ export type NleInspectorOperatorPresentation = {
 };
 
 export type NleInspectorTransitionPresentation = {
-  readonly operator: PackageSymbol;
+  readonly operator: ComponentId;
   readonly title: string;
   readonly titleMessage?: string;
   readonly pictureInputs?: readonly NleInspectorPictureInputDeclaration[];
@@ -209,20 +209,12 @@ export type NleInspectorTransitionPresentation = {
   readonly project?: (context: NleTransitionAuthoringContext, text: NleInspectorText) => NleInspectorFormDraft;
 };
 
-export type NleInspectorReconstructionPresentation = {
-  readonly operator: PackageSymbol;
-  readonly kind: "nearest" | "frame-blend" | "optical-flow";
-  readonly title?: string;
-  readonly titleMessage?: string;
-};
-
 export type NleInspectorPresentationContribution = {
   readonly kind: typeof nleInspectorPresentationContributionKind;
-  readonly package: string;
+  readonly component: ComponentId;
   readonly components: readonly NleInspectorComponentPresentation[];
   readonly operators: readonly NleInspectorOperatorPresentation[];
   readonly transitions?: readonly NleInspectorTransitionPresentation[];
-  readonly reconstructions?: readonly NleInspectorReconstructionPresentation[];
 };
 
 export type NleInspectorPresentationHost = {
@@ -918,23 +910,21 @@ function assertAnimatablePaths(paths: unknown, key: string): void {
 function assertContribution(value: NleInspectorPresentationContribution): void {
   assert(value !== null && typeof value === "object", "NLE Inspector contribution must be an object.");
   for (const key of Object.keys(value)) {
-    assert(["kind", "package", "components", "operators", "transitions", "reconstructions"].includes(key),
+    assert(["kind", "component", "components", "operators", "transitions"].includes(key),
       `Unknown NLE Inspector contribution field: ${key}.`);
   }
   assert(Array.isArray(value.components)
     && Array.isArray(value.operators)
-    && (value.transitions === undefined || Array.isArray(value.transitions))
-    && (value.reconstructions === undefined || Array.isArray(value.reconstructions)),
+    && (value.transitions === undefined || Array.isArray(value.transitions)),
     "NLE Inspector contribution declarations must be arrays.");
-  assertContributionOwner(value.package, [
+  assertContributionOwner(value.component, [
     ...value.components.map((entry) => entry.component),
     ...value.operators.map((entry) => entry.operator),
     ...(value.transitions ?? []).map(entry => entry.operator),
-    ...(value.reconstructions ?? []).map(entry => entry.operator),
   ], "NLE Inspector contribution");
   const keys = new Set<string>();
   for (const entry of value.components) {
-    const key = `component:${packageSymbolKey(entry.component)}`;
+    const key = `component:${entry.component}`;
     assert(!keys.has(key), `NLE Inspector contribution repeats ${key}.`);
     keys.add(key);
     assert(typeof entry.title === "string" && entry.title.trim().length > 0,
@@ -944,7 +934,7 @@ function assertContribution(value: NleInspectorPresentationContribution): void {
     assert(entry.project === undefined || typeof entry.project === "function", `NLE Inspector ${key} projector is not callable.`);
   }
   for (const entry of value.operators) {
-    const key = `operator:${packageSymbolKey(entry.operator)}`;
+    const key = `operator:${entry.operator}`;
     assert(!keys.has(key), `NLE Inspector contribution repeats ${key}.`);
     keys.add(key);
     assert(typeof entry.title === "string" && entry.title.trim().length > 0,
@@ -962,7 +952,7 @@ function assertContribution(value: NleInspectorPresentationContribution): void {
     assert(entry.project === undefined || typeof entry.project === "function", `NLE Inspector ${key} projector is not callable.`);
   }
   for (const entry of value.transitions ?? []) {
-    const key = `transition:${packageSymbolKey(entry.operator)}`;
+    const key = `transition:${entry.operator}`;
     assert(!keys.has(key), `NLE Inspector contribution repeats ${key}.`);
     keys.add(key);
     assert(typeof entry.title === "string" && entry.title.trim().length > 0,
@@ -971,31 +961,20 @@ function assertContribution(value: NleInspectorPresentationContribution): void {
     assertAnimatablePaths(entry.animatablePaths, key);
     assert(entry.project === undefined || typeof entry.project === "function", `NLE Inspector ${key} projector is not callable.`);
   }
-
-  for (const entry of value.reconstructions ?? []) {
-    const key = `reconstruction:${packageSymbolKey(entry.operator)}`;
-    assert(!keys.has(key), `NLE Inspector contribution repeats ${key}.`);
-    keys.add(key);
-    assert(entry.kind === "nearest" || entry.kind === "frame-blend" || entry.kind === "optical-flow",
-      `NLE Inspector ${key} has unsupported reconstruction kind.`);
-  }
-
 }
 
 export function createNleInspectorPresentationContribution(value: {
-  readonly package: string;
+  readonly component: ComponentId;
   readonly components?: readonly NleInspectorComponentPresentation[];
   readonly operators?: readonly NleInspectorOperatorPresentation[];
   readonly transitions?: readonly NleInspectorTransitionPresentation[];
-  readonly reconstructions?: readonly NleInspectorReconstructionPresentation[];
 }): NleInspectorPresentationContribution {
   const contribution: NleInspectorPresentationContribution = {
     kind: nleInspectorPresentationContributionKind,
-    package: value.package,
+    component: value.component,
     components: [...(value.components ?? [])],
     operators: [...(value.operators ?? [])],
     ...(value.transitions === undefined ? {} : { transitions: [...value.transitions] }),
-    ...(value.reconstructions === undefined ? {} : { reconstructions: [...value.reconstructions] }),
   };
   assertContribution(contribution);
   return contribution;
@@ -2165,8 +2144,7 @@ type InspectorFormChrome = { readonly subId?: string; readonly label?: string; r
 
 type ManagedParameterContext = {
   readonly project: NleProject;
-  readonly target: "component" | "operator";
-  readonly symbol: PackageSymbol;
+  readonly component: ComponentId;
   readonly parameterRefs?: readonly string[] | undefined;
   readonly groups: readonly NleParameterGroup[];
   readonly writable: boolean;
@@ -2326,7 +2304,7 @@ function sceneSection(
     assert(managed !== undefined && group !== undefined && !selectedGroups.has(group.id),
     `NLE Inspector field ${field.id} requires a matching declared parameter group.`);
     selectedGroups.add(group.id);
-    const records = parameterRecordOptions(managed.project, managed.symbol, group.id, managed.target);
+    const records = parameterRecordOptions(managed.project, managed.component, group.id);
     const record = records.find(record => managed.parameterRefs?.includes(record.id))?.id ?? null;
     const uses = parameterRecordUseCounts(managed.project);
     const animatedBlocked = animationEdit?.animations !== undefined
@@ -2392,42 +2370,36 @@ export function createNleInspectorPresentationHost(
   contributions: readonly NleInspectorPresentationContribution[],
   authoring?: NleAuthoringHost,
   componentDefinitions?: NleComponentDefinitions,
-  packageMessage?: NleInspectorPackageMessage,
+  componentMessage?: NleInspectorComponentMessage,
 ): NleInspectorPresentationHost {
   const components = new Map<string, NleInspectorComponentPresentation>();
   const operators = new Map<string, NleInspectorOperatorPresentation>();
   const transitions = new Map<string, NleInspectorTransitionPresentation>();
-  const reconstructions = new Map<string, NleInspectorReconstructionPresentation>();
   for (const contribution of contributions) {
     assertContribution(contribution);
     for (const entry of contribution.transitions ?? []) {
-      const key = packageSymbolKey(entry.operator);
+      const key = entry.operator;
       assert(!transitions.has(key), `NLE Inspector has multiple Transition presentations for ${key}.`);
       transitions.set(key, entry);
     }
-    for (const entry of contribution.reconstructions ?? []) {
-      const key = packageSymbolKey(entry.operator);
-      assert(!reconstructions.has(key), `NLE Inspector has multiple Reconstruction presentations for ${key}.`);
-      reconstructions.set(key, entry);
-    }
     for (const entry of contribution.components) {
-      const key = packageSymbolKey(entry.component);
+      const key = entry.component;
       assert(!components.has(key), `NLE Inspector has multiple Component presentations for ${key}.`);
       components.set(key, entry);
     }
     for (const entry of contribution.operators) {
-      const key = packageSymbolKey(entry.operator);
+      const key = entry.operator;
       assert(!operators.has(key), `NLE Inspector has multiple Operator presentations for ${key}.`);
       operators.set(key, entry);
     }
   }
-  const textFor = (symbol: PackageSymbol, locale?: string): NleInspectorText => {
-    const fn = (key: string, fallback: string) => packageMessage?.(symbol.package, locale, key, fallback) ?? fallback;
+  const textFor = (component: ComponentId, locale?: string): NleInspectorText => {
+    const fn = (key: string, fallback: string) => componentMessage?.(component, locale, key, fallback) ?? fallback;
     return locale === undefined ? fn : Object.assign(fn, { locale });
   };
-  const titleFor = (symbol: PackageSymbol, presentation: { title: string; titleMessage?: string } | undefined, locale?: string) => {
+  const titleFor = (component: ComponentId, presentation: { title: string; titleMessage?: string } | undefined, locale?: string) => {
     if (presentation === undefined || presentation.titleMessage === undefined) return presentation?.title;
-    return textFor(symbol, locale)(presentation.titleMessage, presentation.title);
+    return textFor(component, locale)(presentation.titleMessage, presentation.title);
   };
 
   const packageSections = (
@@ -2447,7 +2419,7 @@ export function createNleInspectorPresentationHost(
       : [];
     if (located.medium === "picture" && located.item.kind === "present" && located.item.source === "component") {
       const { composition, track, item } = located;
-      const presentation = components.get(packageSymbolKey(item.component));
+      const presentation = components.get(item.component);
       const context: NleComponentAuthoringContext = { project, composition, track, item };
       const text = textFor(item.component, locale);
       const resolvedItem = resolveNleComponentItem(project, item);
@@ -2464,8 +2436,8 @@ export function createNleInspectorPresentationHost(
       const editable = writable && authoring?.hasComponentParameterAuthoring(item.component) === true;
       if (draft !== undefined) {
         sections.push({
-          section: sceneSection("component:parameters", draft, { kind: "package", symbol: item.component }, editable, project.editRate, {}, {
-            project, target: "component", symbol: item.component, parameterRefs: item.parameterRefs, writable,
+          section: sceneSection("component:parameters", draft, { kind: "component", component: item.component }, editable, project.editRate, {}, {
+            project, component: item.component, parameterRefs: item.parameterRefs, writable,
             groups: componentDefinitions?.definition(item.component).parameterGroups ?? [],
           }, { writable, assets: resolvedItem.assets }, {
             writable,
@@ -2490,9 +2462,9 @@ export function createNleInspectorPresentationHost(
       }
     }
     for (const { context, authored, address } of processContexts(project, located)) {
-      const symbol = context.process.operator;
-      const presentation = operators.get(packageSymbolKey(symbol));
-      const text = textFor(symbol, locale);
+      const component = context.process.operator;
+      const presentation = operators.get(component);
+      const text = textFor(component, locale);
       const rawEntries = presentation?.project === undefined
         ? []
         : formEntries(presentation.project(context, text));
@@ -2517,8 +2489,8 @@ export function createNleInspectorPresentationHost(
       if (entries.length === 0) continue;
       const selectedGroups = new Set<string>();
       const managed: ManagedParameterContext = {
-        project, target: "operator", symbol, parameterRefs: authored.parameterRefs, writable,
-        groups: authoring?.operatorParameterGroups(symbol) ?? [],
+        project, component, parameterRefs: authored.parameterRefs, writable,
+        groups: authoring?.operatorParameterGroups(component) ?? [],
         selectedGroups,
       };
       for (const { form: draft, chrome } of entries) {
@@ -2541,8 +2513,8 @@ export function createNleInspectorPresentationHost(
           ? itemProcessClock(located.item, authored)
           : compClock(project, located.composition, authored);
         sections.push({
-          section: sceneSection(id, draft, { kind: "package", symbol },
-            writable && authoring?.hasOperatorParameterAuthoring(symbol) === true, project.editRate, chrome, managed,
+          section: sceneSection(id, draft, { kind: "component", component },
+            writable && authoring?.hasOperatorParameterAuthoring(component) === true, project.editRate, chrome, managed,
             { writable, assets: context.process.assets },
             isPictureProcess
               ? {
@@ -2564,7 +2536,7 @@ export function createNleInspectorPresentationHost(
           draft,
           context,
           address,
-          editable: writable && authoring?.hasOperatorParameterAuthoring(symbol) === true,
+          editable: writable && authoring?.hasOperatorParameterAuthoring(component) === true,
           writable,
           ...(isPictureProcess
             ? {
@@ -2610,8 +2582,7 @@ export function createNleInspectorPresentationHost(
         : componentContext.item;
       return planNleHostAssetEdit({
         project: draftProject,
-        target: "component",
-        symbol: freshItem.component,
+        component: freshItem.component,
         id: freshItem.id,
         localAssets: freshItem.assets,
         parameterRefs: freshItem.parameterRefs,
@@ -2628,8 +2599,7 @@ export function createNleInspectorPresentationHost(
       const authoredProcess = (stackProcesses?.find(candidate => candidate.id === address.process) ?? processContext.process) as NlePictureProcess;
       return planNleHostAssetEdit({
         project: draftProject,
-        target: "operator",
-        symbol: authoredProcess.operator,
+        component: authoredProcess.operator,
         id: authoredProcess.id,
         localAssets: authoredProcess.assets,
         parameterRefs: authoredProcess.parameterRefs,
@@ -2646,8 +2616,7 @@ export function createNleInspectorPresentationHost(
       const authoredProcess = (audioTrack?.processes?.find(candidate => candidate.id === address.process) ?? processContext.process) as NleAudioTrackProcess;
       return planNleHostAssetEdit({
         project: draftProject,
-        target: "operator",
-        symbol: authoredProcess.operator,
+        component: authoredProcess.operator,
         id: authoredProcess.id,
         localAssets: authoredProcess.assets,
         parameterRefs: authoredProcess.parameterRefs,
@@ -2665,8 +2634,7 @@ export function createNleInspectorPresentationHost(
       const authoredProcess: NleAudioBusProcess = bus.processes?.find(candidate => candidate.id === address.process) ?? processContext.process;
       return planNleHostAssetEdit({
         project: draftProject,
-        target: "operator",
-        symbol: authoredProcess.operator,
+        component: authoredProcess.operator,
         id: authoredProcess.id,
         localAssets: authoredProcess.assets,
         parameterRefs: authoredProcess.parameterRefs,
@@ -2691,8 +2659,7 @@ export function createNleInspectorPresentationHost(
       const authoredProcess = (processes?.find(candidate => candidate.id === address.process) ?? processContext.process) as NlePictureProcess;
       return planNleHostAssetEdit({
         project: draftProject,
-        target: "operator",
-        symbol: authoredProcess.operator,
+        component: authoredProcess.operator,
         id: authoredProcess.id,
         localAssets: authoredProcess.assets,
         parameterRefs: authoredProcess.parameterRefs,
@@ -2711,8 +2678,7 @@ export function createNleInspectorPresentationHost(
     const authoredProcess = (audioItem?.processes?.find(candidate => candidate.id === address.process) ?? processContext.process) as NleAudioItemProcess;
     return planNleHostAssetEdit({
       project: draftProject,
-      target: "operator",
-      symbol: authoredProcess.operator,
+      component: authoredProcess.operator,
       id: authoredProcess.id,
       localAssets: authoredProcess.assets,
       parameterRefs: authoredProcess.parameterRefs,
@@ -3040,16 +3006,16 @@ export function createNleInspectorPresentationHost(
     writable: boolean,
     locale?: string,
   ): readonly ProjectedPackageSection[] => {
-    const symbol = context.process.operator;
-    const presentation = operators.get(packageSymbolKey(symbol));
+    const component = context.process.operator;
+    const presentation = operators.get(component);
     if (presentation?.project === undefined) return [];
-    const editable = writable && authoring?.hasOperatorParameterAuthoring(symbol) === true;
+    const editable = writable && authoring?.hasOperatorParameterAuthoring(component) === true;
     const scope = address.kind === "track" ? `track:${address.process}`
       : address.kind === "bus" ? `bus:${address.bus}:${address.process}` : address.kind;
     const selectedGroups = new Set<string>();
     const managed: ManagedParameterContext = {
-      project, target: "operator", symbol, parameterRefs: authored.parameterRefs, writable,
-      groups: authoring?.operatorParameterGroups(symbol) ?? [],
+      project, component, parameterRefs: authored.parameterRefs, writable,
+      groups: authoring?.operatorParameterGroups(component) ?? [],
       selectedGroups,
     };
     const animTarget: NleInspectorAnimateTarget | undefined = address.kind === "track"
@@ -3058,8 +3024,8 @@ export function createNleInspectorPresentationHost(
         ? { kind: "bus-process", bus: address.bus, process: address.process }
         : undefined;
     const animClock = compClock(project, context.composition, authored);
-    return formEntries(presentation.project(context, textFor(symbol, locale))).map(({ form: draft, chrome }) => ({
-      section: sceneSection(`operator:${scope}:${chrome.subId ?? "parameters"}`, draft, { kind: "package", symbol }, editable, project.editRate, chrome,
+    return formEntries(presentation.project(context, textFor(component, locale))).map(({ form: draft, chrome }) => ({
+      section: sceneSection(`operator:${scope}:${chrome.subId ?? "parameters"}`, draft, { kind: "component", component }, editable, project.editRate, chrome,
         managed, { writable, assets: context.process.assets }, undefined, {
           project,
           composition: context.composition,
@@ -3090,9 +3056,9 @@ export function createNleInspectorPresentationHost(
       scope: { kind: "stack" },
     };
     const address: NleProcessAddress = { kind: "stack", stack: stack.id, process: authored.id };
-    const symbol = authored.operator;
-    const presentation = operators.get(packageSymbolKey(symbol));
-    const text = textFor(symbol, locale);
+    const component = authored.operator;
+    const presentation = operators.get(component);
+    const text = textFor(component, locale);
     const rawEntries = presentation?.project === undefined
       ? []
       : formEntries(presentation.project(context, text));
@@ -3111,20 +3077,20 @@ export function createNleInspectorPresentationHost(
           ]
         : [{ form: { fields: missingPictureFields }, chrome: {} }];
     if (entries.length === 0) return [];
-    const editable = writable && authoring?.hasOperatorParameterAuthoring(symbol) === true;
+    const editable = writable && authoring?.hasOperatorParameterAuthoring(component) === true;
     const pictureSignals = availablePictureSignals(composition);
     const pictureCompositions = availablePictureCompositions(project, composition.id);
     const selectedGroups = new Set<string>();
     const managed: ManagedParameterContext = {
-      project, target: "operator", symbol, parameterRefs: authored.parameterRefs, writable,
-      groups: authoring?.operatorParameterGroups(symbol) ?? [],
+      project, component, parameterRefs: authored.parameterRefs, writable,
+      groups: authoring?.operatorParameterGroups(component) ?? [],
       selectedGroups,
     };
     return entries.map(({ form: draft, chrome }) => ({
       section: sceneSection(
         `operator:stack:${stack.id}:${authored.id}:${chrome.subId ?? "parameters"}`,
         draft,
-        { kind: "package", symbol },
+        { kind: "component", component },
         editable,
         project.editRate,
         chrome,
@@ -3169,7 +3135,7 @@ export function createNleInspectorPresentationHost(
     const editable = !isLockedTrack(composition, editing, track.id);
     const resolved = resolveNleTransition(project, transition);
     const context: NleTransitionAuthoringContext = { project, composition, track, transition: resolved };
-    const presentation = transitions.get(packageSymbolKey(transition.operator));
+    const presentation = transitions.get(transition.operator);
     const text = textFor(transition.operator, locale);
     const rawDraft = presentation?.project?.(context, text);
     const missingPictureFields = synthesizeMissingPictureInputFields(
@@ -3183,7 +3149,7 @@ export function createNleInspectorPresentationHost(
       : (missingPictureFields.length === 0 ? undefined : { fields: missingPictureFields });
     const writeParameters = editable && authoring?.hasTransitionParameterAuthoring(transition.operator) === true;
     const managed: ManagedParameterContext = {
-      project, target: "operator", symbol: transition.operator, parameterRefs: transition.parameterRefs, writable: editable,
+      project, component: transition.operator, parameterRefs: transition.parameterRefs, writable: editable,
       groups: authoring?.transitionParameterGroups(transition.operator) ?? [],
     };
     const pictureSignals = availablePictureSignals(composition, incomingLoc.hostSignalId);
@@ -3195,7 +3161,7 @@ export function createNleInspectorPresentationHost(
       durationSeconds: exactSeconds(transition.duration),
     };
     const sections = draft === undefined ? []
-      : [sceneSection("parameters", draft, { kind: "package", symbol: transition.operator }, writeParameters, project.editRate,
+      : [sceneSection("parameters", draft, { kind: "component", component: transition.operator }, writeParameters, project.editRate,
         {}, managed, { writable: editable, assets: resolved.assets }, {
           writable: editable,
           pictureInputs: transition.pictureInputs,
@@ -3294,16 +3260,16 @@ export function createNleInspectorPresentationHost(
   };
 
   const transitionTitle = (transition: NlePictureTransition, locale?: string): string =>
-    titleFor(transition.operator, transitions.get(packageSymbolKey(transition.operator)), locale) ?? transition.operator.symbol;
+    titleFor(transition.operator, transitions.get(transition.operator), locale) ?? transition.operator;
 
   return {
     itemTitle(item, locale) {
       if (item.kind === "adjust") {
         const first = item.processes[0];
-        return first === undefined ? undefined : titleFor(first.operator, operators.get(packageSymbolKey(first.operator)), locale);
+        return first === undefined ? undefined : titleFor(first.operator, operators.get(first.operator), locale);
       }
       if (item.kind === "present" && item.source === "component") {
-        return titleFor(item.component, components.get(packageSymbolKey(item.component)), locale);
+        return titleFor(item.component, components.get(item.component), locale);
       }
     },
     transitionTitle,
@@ -3346,8 +3312,7 @@ export function createNleInspectorPresentationHost(
         const normalized = normalizeAssetSlotEditValue(selected.assetSlot, value);
         return planNleHostAssetEdit({
           project,
-          target: "operator",
-          symbol: authoredTransition.operator,
+          component: authoredTransition.operator,
           id: authoredTransition.id,
           localAssets: authoredTransition.assets,
           parameterRefs: authoredTransition.parameterRefs,
@@ -3399,8 +3364,7 @@ export function createNleInspectorPresentationHost(
           const updates = fontSlotAssetUpdates(resolvedFresh.assets, baseSlot, value.assets);
           return planNleHostAssetEdit({
             project: draft,
-            target: "operator",
-            symbol: freshTransition.operator,
+            component: freshTransition.operator,
             id: freshTransition.id,
             localAssets: freshTransition.assets,
             parameterRefs: freshTransition.parameterRefs,
@@ -3435,13 +3399,13 @@ export function createNleInspectorPresentationHost(
             project, composition, track: audioTrack, process: resolved, parameters: resolved.parameters, scope: { kind: "track" },
           };
           const address: NleProcessAddress = { kind: "track", track: audioTrack.id, process: process.id };
-          const presentation = operators.get(packageSymbolKey(process.operator));
+          const presentation = operators.get(process.operator);
           const sections = projectAudioProcessSections(project, context, process, address, writable, locale).map(entry => entry.section);
           return {
             medium: "audio",
             id: process.id,
             label: presentation?.processTitle?.(process, textFor(process.operator, locale))
-              ?? titleFor(process.operator, presentation, locale) ?? process.operator.symbol,
+              ?? titleFor(process.operator, presentation, locale) ?? process.operator,
             enabled: process.enabled,
             editable: writable,
             ...(process.activeRange === undefined ? {} : { activeRange: structuredClone(process.activeRange) }),
@@ -3509,13 +3473,13 @@ export function createNleInspectorPresentationHost(
         const stackClock = compClock(project, composition);
         const processes: NleInspectorProcess[] = stack.isolate
           ? (stack.processes ?? []).map((process): NleInspectorProcess => {
-              const presentation = operators.get(packageSymbolKey(process.operator));
+              const presentation = operators.get(process.operator);
               const sections = projectStackProcessSections(project, composition, stack, process, writable, locale).map(entry => entry.section);
               return {
                 medium: "picture",
                 id: process.id,
                 label: presentation?.processTitle?.(process, textFor(process.operator, locale))
-                  ?? titleFor(process.operator, presentation, locale) ?? process.operator.symbol,
+                  ?? titleFor(process.operator, presentation, locale) ?? process.operator,
                 enabled: process.enabled,
                 editable: writable,
                 ...(process.activeRange === undefined ? {} : { activeRange: structuredClone(process.activeRange) }),
@@ -3637,8 +3601,8 @@ export function createNleInspectorPresentationHost(
               label = owner.space.name ?? owner.space.id;
               break;
             case "transition": {
-              const presentation = transitions.get(packageSymbolKey(owner.transition.operator));
-              label = titleFor(owner.transition.operator, presentation, locale) ?? owner.transition.operator.symbol;
+              const presentation = transitions.get(owner.transition.operator);
+              label = titleFor(owner.transition.operator, presentation, locale) ?? owner.transition.operator;
               break;
             }
           }
@@ -3790,7 +3754,7 @@ export function createNleInspectorPresentationHost(
             project, composition, bus: busObj, process: resolved, parameters: resolved.parameters, scope: { kind: "bus" },
           };
           const address: NleProcessAddress = { kind: "bus", composition: composition.id, bus: id, process: process.id };
-          const presentation = operators.get(packageSymbolKey(process.operator));
+          const presentation = operators.get(process.operator);
           const sections = projectAudioProcessSections(project, context, process, address, true, locale).map(entry => entry.section);
           const declaredPorts = presentation?.busInputs ?? [];
           const portNames = new Set(declaredPorts.map(port => port.name));
@@ -3818,7 +3782,7 @@ export function createNleInspectorPresentationHost(
             medium: "audio",
             id: process.id,
             label: presentation?.processTitle?.(process, textFor(process.operator, locale))
-              ?? titleFor(process.operator, presentation, locale) ?? process.operator.symbol,
+              ?? titleFor(process.operator, presentation, locale) ?? process.operator,
             enabled: process.enabled,
             editable: true,
             ...(process.activeRange === undefined ? {} : { activeRange: structuredClone(process.activeRange) }),
@@ -3904,7 +3868,7 @@ export function createNleInspectorPresentationHost(
       const displayedTitle = located.medium === "camera" || located.medium === "rig"
         ? (located.item.name?.trim() || located.item.id)
         : located.medium === "picture" && located.item.kind === "present" && located.item.source === "component"
-          ? (titleFor(located.item.component, components.get(packageSymbolKey(located.item.component)), locale) ?? located.item.component.symbol)
+          ? (titleFor(located.item.component, components.get(located.item.component), locale) ?? located.item.component)
           : resolveNleItemTitle(project, located.item, observedTitle);
       const sections: NleInspectorSection[] = [];
       const t = inspectorText(locale);
@@ -4226,27 +4190,13 @@ export function createNleInspectorPresentationHost(
           },
         ];
         if (located.item.source === "media") {
-          const recon = located.item.reconstruction?.using;
-          const reconKey = recon === undefined ? "" : packageSymbolKey(recon);
-          const reconOptions: { readonly value: string; readonly label: string }[] = [
+          const recon = located.item.reconstruction;
+          const reconKey = recon === undefined || recon === "nearest" ? "" : recon;
+          const reconOptions: readonly { readonly value: string; readonly label: string }[] = [
             { value: "", label: t("timing.reconstruction.default") },
+            { value: "frame-blend", label: t("timing.reconstruction.frameBlend") },
+            { value: "optical-flow", label: t("timing.reconstruction.opticalFlow") },
           ];
-          const reconOrder: readonly ("frame-blend" | "optical-flow")[] = ["frame-blend", "optical-flow"];
-          for (const targetKind of reconOrder) {
-            for (const [key, entry] of reconstructions) {
-              if (entry.kind !== targetKind) continue;
-              const fallbackLabel = targetKind === "optical-flow"
-                ? t("timing.reconstruction.opticalFlow")
-                : t("timing.reconstruction.frameBlend");
-              const label = entry.title !== undefined
-                ? (entry.titleMessage !== undefined ? textFor(entry.operator, locale)(entry.titleMessage, entry.title) : entry.title)
-                : fallbackLabel;
-              reconOptions.push({ value: key, label });
-            }
-          }
-          if (reconKey !== "" && !reconOptions.some(option => option.value === reconKey)) {
-            reconOptions.push({ value: reconKey, label: recon!.symbol });
-          }
           timingFields.push({
             id: "reconstruction",
             label: t("timing.reconstruction"),
@@ -4345,10 +4295,10 @@ export function createNleInspectorPresentationHost(
         ? availablePictureCompositions(project, located.composition.id)
         : [];
       const processes = itemProcesses.map((process): NleInspectorScene["processes"][number] => {
-        const presentation = operators.get(packageSymbolKey(process.operator));
+        const presentation = operators.get(process.operator);
         return {
           medium: located.medium, id: process.id, label: presentation?.processTitle?.(process, textFor(process.operator, locale))
-            ?? titleFor(process.operator, presentation, locale) ?? process.operator.symbol,
+            ?? titleFor(process.operator, presentation, locale) ?? process.operator,
           enabled: process.enabled, editable: writable,
           ...(process.activeRange === undefined ? {} : { activeRange: structuredClone(process.activeRange) }),
           ...(isAdjustItem && itemProcesses.length <= 1 ? { removable: false } : {}),
@@ -4561,22 +4511,18 @@ export function createNleInspectorPresentationHost(
         }
         if (fieldId === "reconstruction") {
           assert(pictureItem.source === "media", `NLE Item ${id} has no Media reconstruction.`);
-          assert(typeof value === "string", "NLE Inspector reconstruction requires a symbol string.");
+          assert(typeof value === "string", "NLE Inspector reconstruction requires a reconstruction mode string.");
           const { reconstruction: _old, ...rest } = pictureItem;
-          if (value === "") {
+          if (value === "" || value === "nearest") {
             return { commands: [{ kind: "picture-item.replace", item: rest }] };
           }
-          const registeredRecon = reconstructions.get(value);
-          if (registeredRecon !== undefined && registeredRecon.kind !== "nearest") {
+          if (value === "frame-blend" || value === "optical-flow") {
             return {
               commands: [{
                 kind: "picture-item.replace",
                 item: {
                   ...rest,
-                  reconstruction: {
-                    using: registeredRecon.operator,
-                    parameters: {},
-                  },
+                  reconstruction: value,
                 },
               }],
             };

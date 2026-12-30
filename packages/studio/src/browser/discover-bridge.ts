@@ -1,4 +1,4 @@
-import { isValidRemotePackId } from "@hypit/project";
+import { isValidRemotePackId } from "@hypit/application/projection";
 import type { WorkspaceMode } from "./api.js";
 import type { ResolvedStudioTheme } from "./shared/theme.js";
 
@@ -42,13 +42,6 @@ export type DiscoverThemeTransition = {
   readonly easing: string;
 };
 
-export type DiscoverPackState = {
-  readonly id: string;
-  readonly state: "available" | "ready";
-  readonly bundled?: boolean;
-  readonly incompatible?: boolean;
-};
-
 export type ShellToDiscoverMessage =
   | {
     readonly type: "hypit:context";
@@ -66,20 +59,13 @@ export type ShellToDiscoverMessage =
   | {
     readonly type: "hypit:navigate";
     readonly route: string;
-  }
-  | {
-    readonly type: "hypit:packs-state";
-    readonly packs: readonly DiscoverPackState[];
-    readonly installingPackIds: readonly string[];
-    readonly installingProgress?: Readonly<Record<string, number>>;
   };
 
 export type DiscoverAction =
   | { readonly action: "copyPrompt"; readonly text: string; readonly copied?: boolean; readonly send?: boolean }
   | { readonly action: "openExternal"; readonly url: string }
   | { readonly action: "createProject"; readonly name?: string; readonly mode?: WorkspaceMode }
-  | { readonly action: "installPack"; readonly packId: string; readonly claimCode?: string }
-  | { readonly action: "newProjectFromPack"; readonly packId: string; readonly name?: string; readonly mode?: WorkspaceMode }
+  | { readonly action: "usePack"; readonly packId: string; readonly name?: string; readonly claimCode?: string; readonly prompt?: string }
   | { readonly action: "navigate"; readonly route: "/projects" | "/settings" };
 
 export type DiscoverToShellMessage =
@@ -335,32 +321,24 @@ export function parseDiscoverMessage(raw: unknown): DiscoverToShellMessage | und
             ...(mode === undefined ? {} : { mode }),
           };
         }
-        case "installPack": {
-          if (typeof record.packId !== "string" || !isValidRemotePackId(record.packId.trim())) return undefined;
-          const claimCode = typeof record.claimCode === "string" && record.claimCode.trim().length > 0
-            ? record.claimCode.trim()
-            : undefined;
-          return {
-            type: "hypit:action",
-            action: "installPack",
-            packId: record.packId.trim(),
-            ...(claimCode === undefined ? {} : { claimCode }),
-          };
-        }
-        case "newProjectFromPack": {
+        case "usePack": {
           if (typeof record.packId !== "string" || !isValidRemotePackId(record.packId.trim())) return undefined;
           const name = typeof record.name === "string" && record.name.trim().length > 0
             ? record.name.trim()
             : undefined;
-          const mode = record.mode === "canvas" || record.mode === "timeline" || record.mode === "comments"
-            ? record.mode
+          const claimCode = typeof record.claimCode === "string" && record.claimCode.trim().length > 0
+            ? record.claimCode.trim()
+            : undefined;
+          const prompt = typeof record.prompt === "string" && record.prompt.trim().length > 0
+            ? record.prompt
             : undefined;
           return {
             type: "hypit:action",
-            action: "newProjectFromPack",
+            action: "usePack",
             packId: record.packId.trim(),
             ...(name === undefined ? {} : { name }),
-            ...(mode === undefined ? {} : { mode }),
+            ...(claimCode === undefined ? {} : { claimCode }),
+            ...(prompt === undefined ? {} : { prompt }),
           };
         }
         case "navigate": {

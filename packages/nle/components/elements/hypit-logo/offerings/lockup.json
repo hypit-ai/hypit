@@ -1,0 +1,18 @@
+{
+  "title": {
+    "zh-CN": "Hypit 标志",
+    "zh-TW": "Hypit 標誌",
+    "en": "Hypit Logo",
+    "ja": "Hypit ロゴ",
+    "ko": "Hypit 로고",
+    "es": "Logotipo de Hypit",
+    "fr": "Logo Hypit",
+    "de": "Hypit-Logo",
+    "pt": "Logotipo Hypit"
+  },
+  "parameters": {
+    "variant": "lockup",
+    "color": "#ffffff",
+    "accent": "#e4434d"
+  }
+}

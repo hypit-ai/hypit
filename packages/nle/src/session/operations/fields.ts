@@ -1,4 +1,5 @@
 import { Type as T, type TProperties, type TSchema } from "typebox";
+import { nlePictureReconstructions } from "../../types.js";
 
 export const object = <P extends TProperties>(properties: P, options = {}) =>
   T.Object(properties, { additionalProperties: false, ...options });
@@ -20,7 +21,7 @@ export const bindings = T.Record(T.String(), id, { propertyNames: { minLength: 1
 export const bindingPatch = T.Record(T.String(), T.Union([id, T.Null()]), { propertyNames: { minLength: 1 } });
 export const overrides = { parameters: opt(parameters), parameterRefs: clear(refs), assets: opt(bindingPatch) };
 export const offering = {
-  package: id, offering: id, name: opt(name), parameters: opt(parameters),
+  component: id, offering: opt(id), name: opt(name), parameters: opt(parameters),
   parameterRefs: opt(refs), replaceParameters: opt(T.Boolean()), assets: opt(bindings),
 };
 export const destination = T.Union([object({ track: id }), object({ gap: T.Literal(true), before: opt(id), medium: opt(medium) })]);
@@ -59,10 +60,7 @@ export const sourceWindow = object({
   duration,
   boundaries: opt(T.Array(time)),
 }, { "x-nle-name": "NleCompositionSourceWindow" });
-export const reconstruction = object({
-  using: object({ package: id, symbol: id }),
-  parameters: opt(parameters),
-}, { "x-nle-name": "NlePictureReconstruction" });
+export const reconstruction = T.Enum(nlePictureReconstructions, { "x-nle-name": "NlePictureReconstruction" });
 export const controlTime = T.Union([
   object({ edge, duration, controlDuration: duration, posterize: opt(positiveRate) }),
   object({ pieces: T.Array(piece, { minItems: 1 }), controlDuration: opt(duration), posterize: opt(positiveRate) }),

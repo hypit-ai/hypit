@@ -9,75 +9,55 @@ import {
   parsePackManifest,
   parsePacksIndex,
 } from "../packages/application/src/node/packs/parse.ts";
-import { parseShelfSnapshot } from "../packages/nle/src/session/shelf-parse.ts";
-import { createNleStudioPackageBridge } from "../packages/nle/src/session/packages.ts";
-import { resolvePackComponentEntry } from "../packages/application/src/node/packs/pack-component.ts";
 import {
   assertPackId,
   assertRemotePackId,
   isValidPackId,
   isValidRemotePackId,
   maxPackIdLength,
-  normalizePackAssetRelPath,
-  packAssetAdoptedPath,
-  packCardKey,
-  packComponentAdoptedPath,
-  packComponentPackageName,
-  packDisplayFormat,
-  parsePackAudioPreview,
-  parsePackCard,
-  parsePackDisplay,
   parsePackId,
-  parsePackPackageName,
-  parsePackVisualPreview,
   reservedPackNamespaces,
-  resolvePackText,
 } from "../packages/application/src/packs.ts";
-import { createProjectPackageEnvironment } from "../packages/project/src/package-environment.ts";
 import {
-  createProjectManifest,
+  assertComponentId,
+  assertOfferingId,
+  isValidComponentId,
+  isValidComponentSegment,
+  isValidOfferingId,
   parseProjectManifest,
 } from "../packages/project/src/manifest.ts";
+import { createProjectComponentEnvironment } from "../packages/project/src/component-environment.ts";
 import { readNleProject } from "../packages/nle/src/project.ts";
-import { collectNleProjectPackageSymbols } from "../packages/nle/src/references.ts";
+import { collectNleProjectComponents } from "../packages/nle/src/references.ts";
+import { createNleStudioComponentBridge } from "../packages/nle/src/session/components.ts";
 import { classifyProjectAssetFile } from "../packages/media/src/media-types.ts";
-import { bundledPackIds, bundledPackOfferings } from "virtual:bundled-pack-offerings";
+import { builtinComponentIds } from "virtual:builtin-components";
 
 export {
+  assertComponentId,
+  assertOfferingId,
   assertPackId,
   assertRemotePackId,
-  bundledPackIds,
-  bundledPackOfferings,
+  builtinComponentIds,
   classifyProjectAssetFile,
-  collectNleProjectPackageSymbols,
-  createNleStudioPackageBridge,
-  createProjectPackageEnvironment,
+  collectNleProjectComponents,
+  createNleStudioComponentBridge,
+  createProjectComponentEnvironment,
   isCapabilityId,
   isCapabilityProtocolId,
+  isValidComponentId,
+  isValidComponentSegment,
+  isValidOfferingId,
   isValidPackId,
   isValidRemotePackId,
   maxPackIdLength,
-  normalizePackAssetRelPath,
-  packAssetAdoptedPath,
-  packCardKey,
-  packComponentAdoptedPath,
-  packComponentPackageName,
-  packDisplayFormat,
-  parsePackAudioPreview,
-  parsePackCard,
-  parsePackDisplay,
   parsePackId,
   parsePackManifest,
-  parsePackPackageName,
-  parsePackVisualPreview,
   parsePacksIndex,
   parseProjectManifest,
-  parseShelfSnapshot,
   readCapabilityDescriptor,
   readNleProject,
   reservedPackNamespaces,
-  resolvePackComponentEntry,
-  resolvePackText,
 };
 
 export const cdnPointerFormat = "hypit.cdn-pointer.v1";
@@ -86,7 +66,6 @@ export const packManifestFormat = "hypit.pack.v1";
 export const packsRegistryFormat = "hypit.packs-registry.v1";
 export const packsIndexFormat = "hypit.packs-index.v1";
 export const packsGrantManifestFormat = "hypit.packs-grant-manifest.v1";
-export const shelfFormat = "hypit.shelf.v1";
 export const discoverCatalogFormat = "hypit.discover-catalog.v1";
 export const mediaLockFormat = "hypit.media-lock.v1";
 
@@ -94,8 +73,10 @@ export const sourceBlobPrefix = "source-blobs/";
 export const publicBlobPrefix = "public/blobs/";
 export const protectedPackPrefix = "protected/packs/";
 
-const validChannels = new Set(["models/v1", "packs/v1", "shelf/v1"]);
+const validChannels = new Set(["models/v1", "packs/v1"]);
 const validEntitlements = new Set(["login", "claim", "pro", "restricted"]);
+const offeringPosterExtensions = new Set([".webp", ".png", ".jpg", ".jpeg"]);
+const offeringMotionExtensions = new Set([".mp4", ".webm"]);
 
 export const BINARY_MEDIA_EXTENSIONS = new Set([
   ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".ts", ".m2ts", ".mts", ".mpg", ".mpeg",
@@ -367,77 +348,58 @@ export function validateModelsSnapshot(value) {
   };
 }
 
-export function validatePackManifest(value, baseUrl) {
-  return parsePackManifest(value, baseUrl, { strict: true });
+export function validatePackManifest(value) {
+  return parsePackManifest(value);
 }
 
-export function validatePacksIndexSnapshot(value, baseUrl = "https://cdn.hypit.ai/packs/v1/snapshots/validation.json") {
-  return parsePacksIndex(value, baseUrl, { strict: true });
-}
-
-export function validateShelfSnapshot(value, baseUrl = "https://cdn.hypit.ai/shelf/v1/snapshots/validation.json") {
-  return parseShelfSnapshot(value, baseUrl, { strict: true });
+export function validatePacksIndexSnapshot(value) {
+  return parsePacksIndex(value, { strict: true });
 }
 
 /**
- * Strictly validate a Pack display catalog (`hypit.pack-display.v1`, e.g. `display.json`)
- * reusing `@hypit/project`'s neutral `PackCard` parser and verifying public blob paths and cross-references.
+ * Strictly validate a component offering JSON (`components/<name>/offerings/<id>.json`).
  */
-export function validatePackDisplay(value, options = {}) {
-  const display = parsePackDisplay(value, options.baseUrl, { strict: true });
-  const requirePublicBlobPaths = options.requirePublicBlobPaths !== false;
-  const expectedPackId = options.packId;
-  const packAssets = options.packAssets instanceof Set
-    ? options.packAssets
-    : options.packAssets !== undefined
-      ? new Set(options.packAssets)
-      : undefined;
-  const offeringsByPackage = options.offeringsByPackage === undefined
-    ? undefined
-    : options.offeringsByPackage instanceof Map
-      ? options.offeringsByPackage
-      : new Map(
-          Object.entries(options.offeringsByPackage).map(([pkg, ids]) => [
-            pkg,
-            ids instanceof Set ? ids : new Set(Array.isArray(ids) ? ids : Object.keys(ids)),
-          ]),
-        );
-
-  if (expectedPackId !== undefined && display.packId !== expectedPackId) {
-    throw new Error(`Pack display packId "${display.packId}" does not match expected Pack "${expectedPackId}".`);
-  }
-  if (requirePublicBlobPaths) {
-    if (display.cover?.poster !== undefined) validatePublicBlobPath(display.cover.poster, `Pack display "${display.packId}".cover.poster`);
-    if (display.cover?.preview !== undefined) validatePublicBlobPath(display.cover.preview, `Pack display "${display.packId}".cover.preview`);
-  }
-  for (const card of display.cards) {
-    if (card.packId !== display.packId) {
-      throw new Error(`Pack display "${display.packId}" card "${card.id}" must belong to "${display.packId}", found "${card.packId}".`);
-    }
-    if (card.kind === "asset") {
-      if (packAssets !== undefined && !packAssets.has(card.asset)) {
-        throw new Error(`Pack display "${display.packId}" asset card "${card.id}" references missing asset "${card.asset}".`);
-      }
-      if (requirePublicBlobPaths && card.preview !== undefined) {
-        if (card.assetKind === "audio") {
-          if (card.preview.audio !== undefined) validatePublicBlobPath(card.preview.audio, `Pack display card "${card.id}".preview.audio`);
-        } else {
-          if (card.preview.poster !== undefined) validatePublicBlobPath(card.preview.poster, `Pack display card "${card.id}".preview.poster`);
-          if (card.preview.motion !== undefined) validatePublicBlobPath(card.preview.motion, `Pack display card "${card.id}".preview.motion`);
-        }
-      }
-    } else {
-      if (requirePublicBlobPaths && card.preview !== undefined) {
-        if (card.preview.poster !== undefined) validatePublicBlobPath(card.preview.poster, `Pack display card "${card.id}".preview.poster`);
-        if (card.preview.motion !== undefined) validatePublicBlobPath(card.preview.motion, `Pack display card "${card.id}".preview.motion`);
-      }
-      const pkgOfferings = offeringsByPackage?.get(card.package);
-      if (pkgOfferings !== undefined && !pkgOfferings.has(card.offering)) {
-        throw new Error(`Pack display "${display.packId}" card "${card.id}" references unknown offering "${card.offering}" on "${card.package}".`);
-      }
+export function validateComponentOffering(value, label = "offering.json") {
+  const obj = plainObject(value, label, [
+    "title", "description", "parameters", "assets", "duration", "timing", "poster", "motion",
+  ]);
+  const title = obj.title === undefined ? undefined : requireLocalizedText(obj.title, `${label}.title`);
+  const description = obj.description === undefined ? undefined : requireLocalizedText(obj.description, `${label}.description`);
+  if (obj.parameters !== undefined) plainObject(obj.parameters, `${label}.parameters`);
+  if (obj.assets !== undefined) {
+    const assets = plainObject(obj.assets, `${label}.assets`);
+    for (const [slot, rel] of Object.entries(assets)) {
+      requireSafeRelativePath(rel, `${label}.assets["${slot}"]`);
     }
   }
-  return display;
+  if (obj.poster !== undefined) {
+    const poster = requireSafeRelativePath(obj.poster, `${label}.poster`);
+    if (poster.includes("/")) throw new Error(`${label}.poster must be a filename inside offerings/.`);
+    const dot = poster.lastIndexOf(".");
+    const ext = dot > 0 ? poster.slice(dot).toLowerCase() : "";
+    if (!offeringPosterExtensions.has(ext)) {
+      throw new Error(`${label}.poster has unsupported extension "${ext}".`);
+    }
+  }
+  if (obj.motion !== undefined) {
+    const motion = requireSafeRelativePath(obj.motion, `${label}.motion`);
+    if (motion.includes("/")) throw new Error(`${label}.motion must be a filename inside offerings/.`);
+    const dot = motion.lastIndexOf(".");
+    const ext = dot > 0 ? motion.slice(dot).toLowerCase() : "";
+    if (!offeringMotionExtensions.has(ext)) {
+      throw new Error(`${label}.motion has unsupported extension "${ext}".`);
+    }
+  }
+  return {
+    ...(title === undefined ? {} : { title }),
+    ...(description === undefined ? {} : { description }),
+    ...(obj.parameters === undefined ? {} : { parameters: obj.parameters }),
+    ...(obj.assets === undefined ? {} : { assets: obj.assets }),
+    ...(obj.duration === undefined ? {} : { duration: obj.duration }),
+    ...(obj.timing === undefined ? {} : { timing: obj.timing }),
+    ...(obj.poster === undefined ? {} : { poster: obj.poster }),
+    ...(obj.motion === undefined ? {} : { motion: obj.motion }),
+  };
 }
 
 /**
@@ -677,85 +639,6 @@ export function validateDiscoverCatalog(value, options = {}) {
   };
 }
 
-/**
- * Extract exported Offering IDs from any loaded `HypitPackageModule`.
- * Used by `hypit-content` CI to cross-check `shelf/v1` Offering cards against Pack packages.
- */
-export function extractPackageOfferingIds(pkgModule) {
-  return (pkgModule?.catalog ?? []).map(entry => entry.id);
-}
-
-/**
- * Cross-check a parsed or raw `shelf/v1` snapshot against `packs/v1`, Pack `assets/` inventories,
- * package Offering IDs, declared subcategories, and public display blob paths.
- */
-export function validateShelfCrossReferences(rawOrSnapshot, options = {}) {
-  const snapshot = validateShelfSnapshot(rawOrSnapshot, options.baseUrl);
-  const requirePublicBlobPaths = options.requirePublicBlobPaths !== false;
-  const knownPackIds = options.knownPackIds === undefined
-    ? undefined
-    : new Set([...bundledPackIds, ...options.knownPackIds]);
-  const packAssetsByPackId = options.packAssetsByPackId;
-  const offeringsByPackage = new Map(
-    Object.entries(bundledPackOfferings).map(([pkg, ids]) => [pkg, new Set(ids)]),
-  );
-  if (options.offeringsByPackage !== undefined) {
-    const entries = options.offeringsByPackage instanceof Map
-      ? options.offeringsByPackage.entries()
-      : Object.entries(options.offeringsByPackage);
-    for (const [pkg, ids] of entries) {
-      offeringsByPackage.set(pkg, ids instanceof Set ? ids : new Set(Array.isArray(ids) ? ids : Object.keys(ids)));
-    }
-  }
-
-  const declaredSubcatsByCategory = new Map();
-  for (const [category, list] of Object.entries(snapshot.subcategories)) {
-    declaredSubcatsByCategory.set(category, new Set((list ?? []).map(s => s.id)));
-  }
-
-  for (const card of snapshot.cards) {
-    if (knownPackIds !== undefined && !knownPackIds.has(card.packId)) {
-      throw new Error(`Shelf card "${card.id}" references unknown Pack "${card.packId}".`);
-    }
-    if (card.subcategories !== undefined) {
-      const allowed = declaredSubcatsByCategory.get(card.category);
-      for (const sub of card.subcategories) {
-        if (!allowed?.has(sub)) {
-          throw new Error(`Shelf card "${card.id}" references undeclared subcategory "${sub}" in category "${card.category}".`);
-        }
-      }
-    }
-
-    if (card.kind === "asset") {
-      const packAssets = packAssetsByPackId?.get(card.packId);
-      if (packAssets !== undefined && !packAssets.has(card.asset)) {
-        throw new Error(`Shelf asset card "${card.id}" references missing asset "${card.asset}" in Pack "${card.packId}".`);
-      }
-      if (requirePublicBlobPaths && card.preview !== undefined) {
-        if (card.assetKind === "audio") {
-          if (card.preview.audio !== undefined) validatePublicBlobPath(card.preview.audio, `Shelf card "${card.id}".preview.audio`);
-        } else {
-          if (card.preview.poster !== undefined) validatePublicBlobPath(card.preview.poster, `Shelf card "${card.id}".preview.poster`);
-          if (card.preview.motion !== undefined) validatePublicBlobPath(card.preview.motion, `Shelf card "${card.id}".preview.motion`);
-        }
-      }
-      continue;
-    }
-
-    if (requirePublicBlobPaths && card.preview !== undefined) {
-      if (card.preview.poster !== undefined) validatePublicBlobPath(card.preview.poster, `Shelf card "${card.id}".preview.poster`);
-      if (card.preview.motion !== undefined) validatePublicBlobPath(card.preview.motion, `Shelf card "${card.id}".preview.motion`);
-    }
-
-    const pkgOfferings = offeringsByPackage.get(card.package);
-    if (pkgOfferings !== undefined && !pkgOfferings.has(card.offering)) {
-      throw new Error(`Shelf card "${card.id}" references unknown offering "${card.offering}" on "${card.package}".`);
-    }
-  }
-
-  return snapshot;
-}
-
 const FORBIDDEN_WORKER_DOM_PATTERNS = [
   { label: "document.* DOM API", pattern: /\bdocument\s*\./u },
   { label: "window.* DOM API", pattern: /\bwindow\s*\./u },
@@ -802,19 +685,23 @@ function collectStaticDefaultAssets(code) {
 }
 
 /**
- * Strictly validate a Pack source directory's layout, manifest, `media.lock.json`, SVML timeline,
- * component pure-Worker contract, and static `defaultAsset` / `defaultAssets` closure.
+ * Strictly validate a Pack source directory's layout, manifest, `media.lock.json`, `components/`
+ * (recursive organization folders stopping at `index.{ts,tsx,js,mjs}`), `offerings/*.json`,
+ * SVML timeline component closure, pure-Worker contract, and static `defaultAsset` closure.
  * `files` is an array of `{ relPath: string, content?: string }` (text files populate `content`).
  */
-export function validatePackSources(packId, files, options = {}) {
+export function validatePackSources(packId, files) {
   assertRemotePackId(packId, "Pack id");
-  const allowedBasePackIds = new Set(bundledPackIds);
+  const builtinSet = new Set(builtinComponentIds);
   let sawManifest = false;
   let manifest;
   let mediaLock;
-  let displayRaw;
+  let timelineContent;
   const assetRelPaths = new Set();
+  const packComponentIds = new Set();
   const componentFiles = [];
+  const offeringJsonFiles = [];
+  const rawComponentEntries = [];
 
   for (const file of files) {
     const rel = file.relPath;
@@ -825,10 +712,6 @@ export function validatePackSources(packId, files, options = {}) {
         throw new Error(`Pack "${packId}" pack.json declares id "${manifest.id}".`);
       }
       sawManifest = true;
-    }
-    if (rel === "display.json") {
-      if (typeof file.content !== "string") throw new Error(`Pack "${packId}" missing display.json content.`);
-      displayRaw = JSON.parse(file.content);
     }
     if (rel === "media.lock.json") {
       if (typeof file.content !== "string") throw new Error(`Pack "${packId}" missing media.lock.json content.`);
@@ -862,18 +745,106 @@ export function validatePackSources(packId, files, options = {}) {
     }
     if (rel === "timeline.svml") {
       if (typeof file.content !== "string") throw new Error(`Pack "${packId}" missing timeline.svml content.`);
-      const project = readNleProject(file.content);
-      for (const sym of collectNleProjectPackageSymbols(project)) {
-        const parsed = parsePackPackageName(sym.package);
-        if (parsed !== undefined && parsed.packId !== packId && !allowedBasePackIds.has(parsed.packId)) {
-          throw new Error(
-            `Pack "${packId}" timeline.svml violates zero cross-Pack dependency rule: references "${sym.package}" (only "@${packId}/*" and bundled official Packs allowed).`,
-          );
-        }
-      }
+      timelineContent = file.content;
     }
-    if (rel.startsWith("components/") && /\.(?:[cm]?js|[cm]?ts|tsx)$/u.test(rel) && typeof file.content === "string") {
-      componentFiles.push(file);
+    if (rel.startsWith("components/")) {
+      const rest = rel.slice("components/".length);
+      const segs = rest.split("/");
+      if (segs.some(seg => seg.length === 0 || seg.startsWith(".") || seg.startsWith("_") || seg === "node_modules")) {
+        continue;
+      }
+      rawComponentEntries.push({ file, rest, segs });
+    }
+  }
+
+  // Pass 1: find shallowest directories under components/ containing index.{tsx,ts,mjs,js} (stop recursion at index).
+  const candidateCompDirs = new Set();
+  const indexFilePattern = /^index\.(?:tsx?|mjs|js)$/u;
+  const browserEntryPattern = /^(?:scene|client)\.(?:tsx?|mjs|js)$/u;
+  for (const { segs } of rawComponentEntries) {
+    if (segs.length >= 2 && indexFilePattern.test(segs[segs.length - 1])) {
+      candidateCompDirs.add(segs.slice(0, -1).join("/"));
+    }
+  }
+  const componentDirs = new Set(
+    [...candidateCompDirs].filter(dir => {
+      const parts = dir.split("/");
+      for (let i = 1; i < parts.length; i += 1) {
+        if (candidateCompDirs.has(parts.slice(0, i).join("/"))) return false;
+      }
+      return true;
+    }),
+  );
+  const ancestorFolders = new Set();
+  for (const compId of componentDirs) {
+    assertComponentId(compId, `Pack "${packId}" component`);
+    packComponentIds.add(compId);
+    const parts = compId.split("/");
+    for (let i = 1; i < parts.length; i += 1) {
+      ancestorFolders.add(parts.slice(0, i).join("/"));
+    }
+  }
+
+  const findEnclosingCompDir = (segs) => {
+    for (let i = 1; i < segs.length; i += 1) {
+      const candidate = segs.slice(0, i).join("/");
+      if (componentDirs.has(candidate)) return candidate;
+    }
+    return undefined;
+  };
+
+  // Pass 2: validate offerings, code files, single-file components, and malformed component bundles.
+  for (const { file, rest, segs } of rawComponentEntries) {
+    const compDir = findEnclosingCompDir(segs);
+    if (compDir !== undefined) {
+      const inside = rest.slice(compDir.length + 1);
+      const offeringMatch = /^offerings\/([^/]+)\.json$/u.exec(inside);
+      if (offeringMatch !== null) {
+        assertOfferingId(offeringMatch[1], `Pack "${packId}" offering (${file.relPath})`);
+        if (typeof file.content !== "string") throw new Error(`Pack "${packId}" missing offering JSON content (${file.relPath}).`);
+        offeringJsonFiles.push({ rel: file.relPath, content: file.content });
+      } else if (/\.(?:[cm]?js|[cm]?ts|tsx)$/u.test(inside) && !inside.endsWith(".d.ts") && typeof file.content === "string") {
+        componentFiles.push({ ...file, depth: inside.split("/").length - 1 });
+      }
+      continue;
+    }
+
+    // Outside any component directory: guard against malformed component dirs (offerings/ or scene.*/client.* without index.*).
+    const offeringsIdx = segs.indexOf("offerings");
+    if (offeringsIdx > 0) {
+      const malformed = segs.slice(0, offeringsIdx).join("/");
+      throw new Error(`Pack "${packId}" component directory components/${malformed} requires index.{ts,tsx,js,mjs}.`);
+    }
+    const base = segs[segs.length - 1];
+    if (segs.length >= 2 && browserEntryPattern.test(base)) {
+      const malformed = segs.slice(0, -1).join("/");
+      throw new Error(`Pack "${packId}" component directory components/${malformed} requires index.{ts,tsx,js,mjs}.`);
+    }
+
+    const singleMatch = /^([^/]+)\.(?:tsx?|mjs|js)$/u.exec(base);
+    if (singleMatch !== null && !base.endsWith(".d.ts")) {
+      const compId = segs.length === 1 ? singleMatch[1] : `${segs.slice(0, -1).join("/")}/${singleMatch[1]}`;
+      assertComponentId(compId, `Pack "${packId}" component`);
+      if (packComponentIds.has(compId) || ancestorFolders.has(compId)) {
+        throw new Error(`Pack "${packId}" repeats component "${compId}".`);
+      }
+      packComponentIds.add(compId);
+      if (typeof file.content === "string") componentFiles.push({ ...file, depth: 0 });
+    }
+  }
+
+  for (const offeringFile of offeringJsonFiles) {
+    validateComponentOffering(JSON.parse(offeringFile.content), `Pack "${packId}" ${offeringFile.rel}`);
+  }
+
+  if (timelineContent !== undefined) {
+    const project = readNleProject(timelineContent);
+    for (const componentId of collectNleProjectComponents(project)) {
+      if (!packComponentIds.has(componentId) && !builtinSet.has(componentId)) {
+        throw new Error(
+          `Pack "${packId}" timeline.svml references unknown component "${componentId}" (not present in Pack components/ or built-in components).`,
+        );
+      }
     }
   }
 
@@ -884,8 +855,7 @@ export function validatePackSources(packId, files, options = {}) {
         throw new Error(`Pack "${packId}" (${file.relPath}) violates pure-Worker contract: found ${rule.label}.`);
       }
     }
-    // `components/<slug>/<file>`: a component is copied into a project on its own.
-    const [outsideImport] = collectImportsOutsideComponent(file.content, file.relPath.split("/").length - 3);
+    const [outsideImport] = collectImportsOutsideComponent(file.content, file.depth);
     if (outsideImport !== undefined) {
       throw new Error(`Pack "${packId}" (${file.relPath}) imports "${outsideImport}" from outside its component directory.`);
     }
@@ -899,22 +869,13 @@ export function validatePackSources(packId, files, options = {}) {
     }
   }
 
-  let display;
-  if (displayRaw !== undefined) {
-    display = validatePackDisplay(displayRaw, {
-      packId,
-      packAssets: assetRelPaths,
-      requirePublicBlobPaths: options.requirePublicBlobPaths !== false,
-    });
-  }
-
   if (!sawManifest) {
     throw new Error(`Pack "${packId}" is missing required pack.json.`);
   }
   return {
     manifest,
     ...(mediaLock === undefined ? {} : { mediaLock }),
-    ...(display === undefined ? {} : { display }),
+    componentIds: [...packComponentIds].sort(),
     assetRelPaths,
   };
 }

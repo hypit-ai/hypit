@@ -1,5 +1,4 @@
 import type {
-  AdoptPackItemsResult,
   AgentModelOption,
   ApplicationExecutionDefaults,
   ApplicationJobEntry,
@@ -7,9 +6,7 @@ import type {
   ApplicationPreviewTransport,
   ApplicationSettings,
   ApplicationSettingsPatch,
-  InstallPackResult,
-  NewProjectFromPackResult,
-  PackAdoptItem,
+  DownloadPackResult,
   SurfaceFocusTarget,
 } from "@hypit/application";
 import type { MediaAssetReference } from "@hypit/media/asset";
@@ -94,21 +91,6 @@ export class ApplicationApiError extends Error {
   ) {
     super(message);
     this.name = "ApplicationApiError";
-  }
-}
-
-export class PackInstallError extends ApplicationApiError {
-  constructor(
-    message: string,
-    options: {
-      readonly status: number;
-      readonly code?: string | undefined;
-      readonly category?: string | undefined;
-      readonly unlockUrl?: string | undefined;
-    },
-  ) {
-    super(message, options.status, options.code, options.category, options.unlockUrl);
-    this.name = "PackInstallError";
   }
 }
 
@@ -256,30 +238,6 @@ export function createProject(input: { readonly name: string; readonly parentDir
   });
 }
 
-export type StudioPackStateEntry = {
-  readonly id: string;
-  readonly state: "available" | "ready";
-  readonly bundled?: boolean;
-  readonly incompatible?: boolean;
-};
-
-export type StudioPackInstallJob = {
-  readonly id: string;
-  readonly packId: string;
-  readonly title: string;
-  readonly status: "running" | "cancelling";
-  readonly progress?: number;
-  readonly cancellable: boolean;
-};
-
-const PACK_INSTALL_JOB_PREFIX = "pack.install:";
-
-export function extractPackIdFromJob(job: ApplicationJobEntry): string | undefined {
-  if (job.kind !== "pack" || !job.id.startsWith(PACK_INSTALL_JOB_PREFIX)) return undefined;
-  const packId = job.id.slice(PACK_INSTALL_JOB_PREFIX.length).trim();
-  return packId.length > 0 ? packId : undefined;
-}
-
 export async function fetchApplicationJobs(): Promise<readonly ApplicationJobEntry[]> {
   const data = await fetchJson<{ readonly jobs?: readonly ApplicationJobEntry[] }>("/api/application/jobs");
   return Array.isArray(data.jobs) ? data.jobs : [];
@@ -298,58 +256,22 @@ export async function cancelApplicationJob(jobId: string): Promise<boolean> {
   }
 }
 
-export function packAssetMediaUrl(packId: string, relPath: string): string {
-  const encodedRel = relPath
-    .replace(/^\/+/u, "")
-    .split("/")
-    .map(segment => encodeURIComponent(segment))
-    .join("/");
-  return `/api/packs/${encodeURIComponent(packId)}/assets/${encodedRel}`;
+export function componentMediaUrl(
+  projectId: string,
+  component: string,
+  file: string,
+  version?: string,
+): string {
+  const params = new URLSearchParams({ component, file });
+  if (version !== undefined && version.length > 0) params.set("v", version);
+  return `/api/projects/${encodeURIComponent(projectId)}/components/media?${params}`;
 }
 
-export async function fetchPacks(): Promise<readonly StudioPackStateEntry[]> {
-  const data = await fetchJson<{ readonly packs?: readonly StudioPackStateEntry[] }>("/api/packs");
-  return Array.isArray(data.packs) ? data.packs : [];
-}
-
-export async function installHostPack(input: {
-  readonly packId: string;
-  readonly force?: boolean;
-  readonly claimCode?: string;
-}): Promise<InstallPackResult> {
-  try {
-    return await fetchJson<InstallPackResult>("/api/packs/install", {
-      method: "POST",
-      body: JSON.stringify(input),
-    });
-  } catch (error) {
-    if (error instanceof ApplicationApiError) {
-      throw new PackInstallError(error.message, {
-        status: error.status,
-        code: error.code,
-        category: error.category,
-        unlockUrl: error.unlockUrl,
-      });
-    }
-    throw error;
-  }
-}
-
-export function adoptPackItems(input: {
-  readonly projectId: string;
-  readonly items: readonly PackAdoptItem[];
-}): Promise<AdoptPackItemsResult> {
-  return fetchJson<AdoptPackItemsResult>("/api/packs/adopt", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-export function createProjectFromPack(
+export function downloadPack(
   packId: string,
-  input: { readonly name?: string } = {},
-): Promise<NewProjectFromPackResult & { readonly project: RegisteredProject }> {
-  return fetchJson(`/api/packs/${encodeURIComponent(packId)}/new-project`, {
+  input: { readonly claimCode?: string } = {},
+): Promise<DownloadPackResult> {
+  return fetchJson(`/api/packs/${encodeURIComponent(packId)}/download`, {
     method: "POST",
     body: JSON.stringify(input),
   });

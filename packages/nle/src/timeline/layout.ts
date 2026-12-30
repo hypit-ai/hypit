@@ -77,8 +77,8 @@ export type TimelineFloatingClip = {
 };
 
 /**
- * Unified declarative slot for external placements (Bin/Catalog drag-in, pending media drop,
- * and asynchronous library card acquisition placeholders) rendered directly on the timeline Canvas.
+ * Unified declarative slot for external placements (Bin/Catalog drag-in and pending media drop)
+ * rendered directly on the timeline Canvas.
  */
 export type TimelinePendingSlot = {
   readonly id: string;
@@ -93,8 +93,6 @@ export type TimelinePendingSlot = {
   readonly shifted?: readonly string[];
   readonly snapFrame?: number;
   readonly blocked?: boolean;
-  readonly status?: "preview" | "pending" | "acquiring";
-  readonly progress?: number;
 };
 
 export function layoutTracks(tracks: readonly NleTimelineSceneTrack[], height: number) {

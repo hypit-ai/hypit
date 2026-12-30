@@ -1,0 +1,16 @@
+{
+  "title": {
+    "zh-CN": "矩形",
+    "zh-TW": "矩形",
+    "en": "Rectangle",
+    "ja": "長方形",
+    "ko": "사각형",
+    "es": "Rectángulo",
+    "fr": "Rectangle",
+    "de": "Rechteck",
+    "pt": "Retângulo"
+  },
+  "parameters": {
+    "kind": "rectangle"
+  }
+}

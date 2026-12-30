@@ -1,0 +1,19 @@
+{
+  "title": {
+    "zh-CN": "单声道合并",
+    "zh-TW": "單聲道合併",
+    "en": "Mono Sum",
+    "ja": "モノラル化",
+    "ko": "모노 합산",
+    "es": "Suma mono",
+    "fr": "Somme mono",
+    "de": "Mono-Summe",
+    "pt": "Soma mono"
+  },
+  "parameters": {
+    "mode": "mono",
+    "invertLeft": false,
+    "invertRight": false,
+    "width": 100
+  }
+}

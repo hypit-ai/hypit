@@ -1,0 +1,19 @@
+{
+  "title": {
+    "zh-CN": "大厅混响",
+    "zh-TW": "音樂廳殘響",
+    "en": "Hall Reverb",
+    "ja": "ホールリバーブ",
+    "ko": "홀 리버브",
+    "es": "Reverb de auditorio",
+    "fr": "Réverb salle",
+    "de": "Konzertsaal",
+    "pt": "Reverb de salão"
+  },
+  "parameters": {
+    "size": 78,
+    "decay": 68,
+    "damping": 4800,
+    "mix": 36
+  }
+}

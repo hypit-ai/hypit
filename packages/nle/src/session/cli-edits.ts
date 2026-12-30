@@ -61,8 +61,8 @@ import {
   type NlePictureTransform,
   type NleProcessControlTime,
   type NleProject,
+  type ComponentId,
   type NleTimeMapping,
-  type PackageSymbol,
 } from "../index.js";
 import type { NlePictureFramePatch, NlePictureTransformPatch, NleStudioAnimateTarget, NleStudioAttributeField } from "./protocol.js";
 import { nleRetimeWindow } from "./timeline-planning.js";
@@ -728,8 +728,7 @@ export function mergePictureTransformPatch(
 export function resolveParameterRefUpdate(options: {
   readonly groups: ReturnType<NleAuthoringHost["parameterGroups"]>;
   readonly project: NleProject;
-  readonly target: "component" | "operator";
-  readonly symbol: PackageSymbol;
+  readonly component: ComponentId;
   readonly label: string;
   readonly currentParameters: Readonly<Record<string, unknown>>;
   readonly currentAssets?: Readonly<Record<string, NleAssetReference>> | undefined;
@@ -744,15 +743,14 @@ export function resolveParameterRefUpdate(options: {
   readonly parameterRefs?: readonly string[];
 } {
   const {
-    project, target, symbol, label, currentParameters, currentAssets, currentRefs,
+    project, component, label, currentParameters, currentAssets, currentRefs,
     parametersPatch, assetsPatch, replaceParameters, nextRefs,
   } = options;
   const byId = new Map((project.parameterRecords ?? []).map(rec => [rec.id, rec] as const));
   const checkRecord = (id: string) => {
     const rec = byId.get(id);
-    if (rec === undefined || (rec.target ?? "component") !== target
-      || rec.component.package !== symbol.package || rec.component.symbol !== symbol.symbol) {
-      throw new Error(`${label} requires ${target} parameter record ${id} for ${symbol.package}#${symbol.symbol}.`);
+    if (rec === undefined || rec.component !== component) {
+      throw new Error(`${label} requires parameter record ${id} for ${component}.`);
     }
     return rec;
   };
@@ -1015,10 +1013,7 @@ export function planItemPatch(
       if (input.mediaIsStill === true) {
         throw new Error(`NLE Media Item ${input.item} is a still image and does not support frame reconstruction.`);
       }
-      (clone as { reconstruction?: NlePictureReconstruction }).reconstruction = {
-        using: structuredClone(input.reconstruction.using),
-        parameters: structuredClone(input.reconstruction.parameters ?? {}),
-      };
+      (clone as { reconstruction?: NlePictureReconstruction }).reconstruction = input.reconstruction;
     }
   }
 
@@ -1049,8 +1044,7 @@ export function planItemPatch(
       const resolved = resolveParameterRefUpdate({
         project,
         groups: authoring.parameterGroups("component", clone.component),
-        target: "component",
-        symbol: clone.component,
+        component: clone.component,
         label: `NLE Item ${input.item}`,
         currentParameters: clone.parameters,
         currentAssets: clone.assets,

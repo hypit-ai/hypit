@@ -1,0 +1,16 @@
+{
+  "title": {
+    "zh-CN": "星形",
+    "zh-TW": "星形",
+    "en": "Star",
+    "ja": "星",
+    "ko": "별",
+    "es": "Estrella",
+    "fr": "Étoile",
+    "de": "Stern",
+    "pt": "Estrela"
+  },
+  "parameters": {
+    "kind": "star"
+  }
+}

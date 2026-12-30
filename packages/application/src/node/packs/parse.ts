@@ -1,15 +1,15 @@
 import { createHash } from "node:crypto";
+import { parseLocalizedText } from "@hypit/project";
 import {
   assertRemotePackId,
   packEntitlements,
   packManifestFormat,
   packsIndexFormat,
-  parsePackLocalizedText,
   type PackAuthor,
   type PackEntitlement,
   type PackManifest,
   type PackSlotsSummary,
-} from "@hypit/project";
+} from "../../packs.js";
 import type {
   PacksRemoteIndex,
   RemotePackIndexEntry,
@@ -94,11 +94,7 @@ function parseAuthor(raw: unknown, label: string): PackAuthor | undefined {
 /**
  * Parse a 6-field identity `pack.json` manifest (`hypit.pack.v1`, no Pack-level SemVer).
  */
-export function parsePackManifest(
-  raw: unknown,
-  _baseUrl?: string,
-  _options: ParsePackOptions = {},
-): PackManifest {
+export function parsePackManifest(raw: unknown): PackManifest {
   if (!isPlainObject(raw)) {
     throw new Error("Pack manifest must be a JSON object.");
   }
@@ -112,10 +108,10 @@ export function parsePackManifest(
   }
   assertRemotePackId(raw.id, "Pack manifest id");
   const id = raw.id;
-  const title = parsePackLocalizedText(raw.title, `Pack "${id}".title`);
+  const title = parseLocalizedText(raw.title, `Pack "${id}".title`);
   const description = raw.description === undefined
     ? undefined
-    : parsePackLocalizedText(raw.description, `Pack "${id}".description`);
+    : parseLocalizedText(raw.description, `Pack "${id}".description`);
   const author = parseAuthor(raw.author, `Pack "${id}".author`);
   const minEngineVersion = typeof raw.minEngineVersion === "string" && raw.minEngineVersion.trim().length > 0
     ? raw.minEngineVersion.trim()
@@ -146,7 +142,6 @@ function parseSlotsSummary(raw: unknown): Partial<PackSlotsSummary> | undefined 
 /** Parse a remote `packs/v1` index snapshot (`hypit.packs-index.v1`). */
 export function parsePacksIndex(
   raw: unknown,
-  _baseUrl?: string,
   options: ParsePackOptions = {},
 ): PacksRemoteIndex {
   const strict = options.strict === true;
@@ -175,10 +170,10 @@ export function parsePacksIndex(
       assertRemotePackId(entry.id, `packs[${i}].id`);
       const id = entry.id;
       if (seenIds.has(id)) throw new Error(`Duplicate pack id "${id}" in packs index.`);
-      const title = parsePackLocalizedText(entry.title, `Pack "${id}".title`);
+      const title = parseLocalizedText(entry.title, `Pack "${id}".title`);
       const description = entry.description === undefined
         ? undefined
-        : parsePackLocalizedText(entry.description, `Pack "${id}".description`);
+        : parseLocalizedText(entry.description, `Pack "${id}".description`);
       const author = parseAuthor(entry.author, `Pack "${id}".author`);
       const entitlement: PackEntitlement = typeof entry.entitlement === "string" && validEntitlements.has(entry.entitlement)
         ? entry.entitlement as PackEntitlement

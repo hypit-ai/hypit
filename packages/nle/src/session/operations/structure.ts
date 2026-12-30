@@ -136,10 +136,10 @@ export const structureOperations = family("structure",
   operation("group.unlink", { group: id, items: opt(ids) }, group,
     "Unlink selected group members. Omit items to dissolve the group.", { group: "pair" }),
   operation("parameter-record.create", {
-    id: opt(id), name, target: opt(T.Enum(["component", "operator"] as const)), component: object({ package: id, symbol: id }),
+    id: opt(id), name, component: id,
     group: id, parameters: opt(values), assets: opt(bindings),
   }, record, "Create a shared parameter record for a component or operator group.",
-  { id: grade.record, name: "Warm Film", target: "operator", component: { package: "example/color", symbol: "grade" },
+  { id: grade.record, name: "Warm Film", component: "color/grade",
     group: "grade", parameters: { exposure: 0.25 } }),
   operation("parameter-record.update", {
     record: id, name: opt(name), parameters: opt(values), assets: opt(bindingPatch), merge: opt(T.Boolean()),

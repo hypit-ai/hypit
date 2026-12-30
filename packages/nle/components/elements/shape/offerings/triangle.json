@@ -1,0 +1,16 @@
+{
+  "title": {
+    "zh-CN": "三角形",
+    "zh-TW": "三角形",
+    "en": "Triangle",
+    "ja": "三角形",
+    "ko": "삼각형",
+    "es": "Triángulo",
+    "fr": "Triangle",
+    "de": "Dreieck",
+    "pt": "Triângulo"
+  },
+  "parameters": {
+    "kind": "triangle"
+  }
+}

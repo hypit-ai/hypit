@@ -1,0 +1,20 @@
+{
+  "title": {
+    "zh-CN": "短回声 (110 ms)",
+    "zh-TW": "短回聲 (110 ms)",
+    "en": "Slapback (110 ms)",
+    "ja": "スラップバック (110 ms)",
+    "ko": "슬랩백 (110 ms)",
+    "es": "Slapback (110 ms)",
+    "fr": "Slapback (110 ms)",
+    "de": "Slapback (110 ms)",
+    "pt": "Slapback (110 ms)"
+  },
+  "parameters": {
+    "timeMs": 110,
+    "feedback": 15,
+    "dampingHz": 6000,
+    "pingPong": false,
+    "mix": 24
+  }
+}

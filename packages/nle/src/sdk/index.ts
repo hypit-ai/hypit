@@ -1,9 +1,11 @@
-export { msg, type LocalizedLabel, type LocalizedMessageRef, type LocalizedText } from "@hypit/project";
+export { msg, type HypitComponentLocalization, type LocalizedLabel, type LocalizedMessageRef, type LocalizedText } from "@hypit/project";
 export { rational } from "@hypit/temporal/algebra";
 export {
   PICTURE_GAUSSIAN_BLUR,
   gaussianBlurDownsampleScale,
   gaussianBlurSupportRadius,
+  srgbToLinearScalar,
+  type PictureUniformBinding,
 } from "@hypit/picture-program";
 export {
   formatNlePathString,
@@ -55,22 +57,17 @@ export {
 } from "./schema.js";
 export {
   defineComponent,
-  defineComponentOffering,
-  definePackage,
-  definePictureReconstruction,
   defineProcess,
-  defineProcessOffering,
   defineTransition,
-  defineTransitionOffering,
+  nleComponentSpecKind,
   type HypitSdkDescriptor,
   type InferAssetContext,
+  type NleComponentSpecContribution,
   type SdkAnimatedContext,
   type SdkAssetsContext,
   type SdkAssetsHelpers,
   type SdkBoundAsset,
-  type SdkComponentOfferingSpec,
   type SdkComponentSceneResult,
-  type SdkComponentPreset,
   type SdkComponentRenderContext,
   type SdkComponentRenderResult,
   type SdkComponentSpec,
@@ -82,12 +79,21 @@ export {
   type NlePictureMotionBlur,
   type SdkClientModuleHandle,
   type SdkDuration,
-  type SdkProcessOfferingSpec,
-  type SdkProcessPreset,
   type SdkProcessRenderContext,
   type SdkProcessSpec,
-  type SdkTransitionOfferingSpec,
-  type SdkTransitionPreset,
   type SdkTransitionRenderContext,
   type SdkTransitionSpec,
 } from "./define.js";
+export {
+  createTextComponent,
+  createCaptionComponent,
+  captionStylePresets,
+  type CaptionStylePresetName,
+  type CreateTextComponentOptions,
+  type CreateCaptionComponentOptions,
+  type TextFineParameters,
+} from "./typography/index.js";
+export {
+  createColorGradeProcess,
+  type CreateColorGradeProcessOptions,
+} from "./color-grade/index.js";

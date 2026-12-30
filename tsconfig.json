@@ -4,6 +4,9 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "customConditions": ["hypit-source"],
+    "paths": {
+      "@hypit/sdk": ["./packages/nle/src/sdk/index.ts"]
+    },
     "lib": ["ES2023", "DOM"],
     "types": ["node"],
     "strict": true,

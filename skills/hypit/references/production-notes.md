@@ -38,8 +38,8 @@ for exact `@hypit/sdk` APIs):
 
 **Do not over-code what NLE already composites natively on GPU:**
 - Multi-card 3D perspective staging & camera moves → SVML `<space>` + `<camera>/<shot>` + `<rig>`.
-- Track mattes, video-inside-text, or portrait cutouts → offscreen `<signal>` + `<picture-input>` (`@hypit.motion/motion-fine#media-matte`) or `<mask kind="picture">`.
-- **Unifying mixed-paradigm footage** (Blender + Diffusion + 3DGS + Three.js + Playwright + HTML): converge everything in `timeline.svml` with shared `<parameter-record>` color grades / `.cube` LUTs (`@hypit.color/color-fine#grade`), physical `<motion-blur>`, and separated `<bus>` audio mixing with sidechain ducking (`@hypit.audio/audio-fine#audio-duck`).
+- Track mattes, video-inside-text, or portrait cutouts → offscreen `<signal>` + `<picture-input>` (`media-matte`) or `<mask kind="picture">`.
+- **Unifying mixed-paradigm footage** (Blender + Diffusion + 3DGS + Three.js + Playwright + HTML): converge everything in `timeline.svml` with shared `<parameter-record>` color grades / `.cube` LUTs (`grade`), physical `<motion-blur>`, and separated `<bus>` audio mixing with sidechain ducking (`duck`).
 
 ---
 
@@ -123,7 +123,7 @@ via `yt-dlp` to a scratch/reference directory):
      scripts, consistent recurring voices across shots, or tight pacing, decouple speech to
      `speech-generation.v1` (reuse one clean ~5s voice reference across `design`/`clone`, and separate
      spoken pronunciation from displayed caption spelling), pair with `sound-effect.v1` /
-     `music-generation.v1`, and mix via `<bus>` + `@hypit.audio/audio-fine#audio-duck` sidechaining.
+     `music-generation.v1`, and mix via `<bus>` + `duck` sidechaining.
    - Never apply duration-eating visual transitions across adjacent speaking A-roll clips; use clean
      cuts or J/L-cuts on separated `<picture>` / `<audio>` tracks with `0.02s–0.06s` `<crossfade>`
      de-clicking.
@@ -131,7 +131,7 @@ via `yt-dlp` to a scratch/reference directory):
    - Transparent PNG references never produce transparent AI video. To layer moving subjects over
      NLE graphics, either run accepted footage through `video-matting.v1` (or MatAnyone 2 for
      non-human/fine hair) and wire via `<signal>` / `<picture-input>` into
-     `@hypit.motion/motion-fine#media-matte` (optionally relighting with IC-Light if background lighting
+     `effects/media-matte` (optionally relighting with IC-Light if background lighting
      differs strongly), or render native alpha from Blender / WebGPU / Playwright (`--alpha straight`).
    - Leave clean framing room in generated footage for captions, callouts, and charts; never bake
      editable text into diffusion pixels.
@@ -145,7 +145,7 @@ via `yt-dlp` to a scratch/reference directory):
      `fontWeight`). For Emoji, include an explicit Emoji font in the stack and use explicit Unicode
      presentation sequences (e.g. `☎️`) when Emoji form is intended.
    - Share subtitle styling across all cues with one `<parameter-record>`
-     (`symbol: "caption"`, `group: "style"`).
+     (`use="typography/caption"`, `group="style"`).
 
 ---
 
@@ -161,4 +161,4 @@ always repair the actual owner instead of layering workarounds:
 | Camera path, staging, or CGI geometry is wrong | Fix external proxy / Blender / Three.js script → re-import (`media.replace` or re-run downstream node) |
 | Diffusion look-dev, identity, or action misses | Tighten `canvas.json` references / contact-sheet anchor / `edit` pass → `canvas wait` → `media.replace` |
 | Layout, 2.5D pose, matte, grade, or keyframe curve is wrong | `hypit nle patch-items` / `nle animate` / `nle mix-and-shared` (`item.patch`, `<signal>`, `<animate>`, `<parameter-record>`) |
-| Reusable visual system or shader cannot express the design | Edit local `components/<slug>/` (`hypit component write`) → `hypit component inspect --mode check` |
+| Reusable visual system or shader cannot express the design | Edit local `components/<name>/` (`hypit component write`) → `hypit component inspect --mode check` |

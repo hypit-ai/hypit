@@ -53,6 +53,7 @@ import {
   nlePathEffectMaskModes,
   nlePictureAnimatedProperties,
   nlePictureBlendModes,
+  nlePictureReconstructions,
   nlePictureMotionBlurAnchors,
   nleProjectFormat,
   nleRigAnimatedProperties,
@@ -472,8 +473,8 @@ function assertChildren(value: XmlElement, allowed: readonly string[]): void {
   emptyText(value);
 }
 
-function packageSymbol(value: XmlElement): { readonly package: string; readonly symbol: string } {
-  return { package: attr(value, "package"), symbol: attr(value, "symbol") };
+function componentUse(value: XmlElement): string {
+  return attr(value, "use");
 }
 
 
@@ -1083,10 +1084,13 @@ function readOpenAnimations(value: XmlElement): NleAnimationMap | undefined {
   return entries;
 }
 
-function readReconstruction(value: XmlElement): NlePictureReconstruction {
-  attributes(value, ["package", "symbol"]);
-  assertChildren(value, ["parameters"]);
-  return { using: packageSymbol(value), parameters: jsonObject(onlyChild(value, "parameters")) };
+function readReconstructionAttr(value: XmlElement): NlePictureReconstruction | undefined {
+  const raw = optionalAttr(value, "reconstruction");
+  if (raw === undefined) return undefined;
+  if (!(nlePictureReconstructions as readonly string[]).includes(raw)) {
+    fail(`<${value.name}> reconstruction must be ${nlePictureReconstructions.join(", ")}.`);
+  }
+  return raw as NlePictureReconstruction;
 }
 
 function readAssetInputs(value: XmlElement, label: string): Readonly<Record<string, { readonly path: string }>> | undefined {
@@ -1142,14 +1146,14 @@ function readPictureInputBody(value: XmlElement, extraAllowedChildren: readonly 
   const sourceTime = readTimeMapping(sourceTimeEl, source === "composition" ? ["window-start", "window-duration", "window-boundaries"] : []);
   if (source === "media") {
     const media = onlyChild(value, "media");
-    attributes(media, ["path"]);
-    assertChildren(media, ["reconstruction"]);
-    const sampling = optionalChild(media, "reconstruction");
+    attributes(media, ["path"], ["reconstruction"]);
+    assertChildren(media, []);
+    const sampling = readReconstructionAttr(media);
     return {
       source,
       asset: { path: attr(media, "path") },
       sourceTime,
-      ...(sampling === undefined ? {} : { reconstruction: readReconstruction(sampling) }),
+      ...(sampling === undefined ? {} : { reconstruction: sampling }),
       ...crop,
       ...(fit === undefined ? {} : { fit }),
     };
@@ -1263,7 +1267,7 @@ function readProcessCore(value: XmlElement) {
   const animations = readOpenAnimations(value);
   return {
     id: attr(value, "id"),
-    operator: packageSymbol(value),
+    operator: componentUse(value),
     enabled: booleanAttr(value, "enabled"),
     parameters: jsonObject(onlyChild(value, "parameters")),
     ...(parameterRefs === undefined ? {} : { parameterRefs }),
@@ -1280,7 +1284,7 @@ function readProcessCore(value: XmlElement) {
 }
 
 function readPictureProcess(value: XmlElement): NlePictureProcess {
-  attributes(value, ["id", "package", "symbol", "enabled"], ["active-start", "active-end"]);
+  attributes(value, ["id", "use", "enabled"], ["active-start", "active-end"]);
   assertChildren(value, ["parameters", "parameter-ref", "asset-input", "picture-input", "animate", "mask", "control-time"]);
   const pictureInputs = readPictureInputs(value, "<process>");
   const mask = optionalChild(value, "mask");
@@ -1292,13 +1296,13 @@ function readPictureProcess(value: XmlElement): NlePictureProcess {
 }
 
 function readAudioProcess(value: XmlElement): NleAudioItemProcess & NleAudioTrackProcess {
-  attributes(value, ["id", "package", "symbol", "enabled"], ["active-start", "active-end"]);
+  attributes(value, ["id", "use", "enabled"], ["active-start", "active-end"]);
   assertChildren(value, ["parameters", "parameter-ref", "asset-input", "animate", "control-time"]);
   return readProcessCore(value);
 }
 
 function readAudioBusProcess(value: XmlElement): NleAudioBusProcess {
-  attributes(value, ["id", "package", "symbol", "enabled"], ["active-start", "active-end"]);
+  attributes(value, ["id", "use", "enabled"], ["active-start", "active-end"]);
   assertChildren(value, ["parameters", "parameter-ref", "asset-input", "bus-input", "animate", "control-time"]);
   const busInputEntries = value.children.filter(child => child.name === "bus-input").map(input => {
     attributes(input, ["name", "bus"]);
@@ -1407,19 +1411,19 @@ function readPicturePresent(value: XmlElement): NlePicturePresentItem {
   };
   if (source === "media") {
     const media = onlyChild(value, "media");
-    attributes(media, ["path"]);
-    assertChildren(media, ["reconstruction"]);
-    const sampling = optionalChild(media, "reconstruction");
+    attributes(media, ["path"], ["reconstruction"]);
+    assertChildren(media, []);
+    const sampling = readReconstructionAttr(media);
     return {
       ...base,
       source,
       asset: { path: attr(media, "path") },
-      ...(sampling === undefined ? {} : { reconstruction: readReconstruction(sampling) }),
+      ...(sampling === undefined ? {} : { reconstruction: sampling }),
     };
   }
   if (source === "component") {
     const component = onlyChild(value, "component");
-    attributes(component, ["package", "symbol"], ["source-width", "source-height", "source-duration"]);
+    attributes(component, ["use"], ["source-width", "source-height", "source-duration"]);
     assertChildren(component, ["parameters", "parameter-ref", "asset-input", "picture-input", "animate"]);
     const sourceWidth = optionalAttr(component, "source-width");
     const sourceHeight = optionalAttr(component, "source-height");
@@ -1434,7 +1438,7 @@ function readPicturePresent(value: XmlElement): NlePicturePresentItem {
     return {
       ...base,
       source,
-      component: packageSymbol(component),
+      component: componentUse(component),
       parameters: jsonObject(onlyChild(component, "parameters")),
       ...(refs === undefined ? {} : { parameterRefs: refs }),
       ...(assets === undefined ? {} : { assets }),
@@ -1553,7 +1557,7 @@ function readPictureTrack(value: XmlElement): NlePictureTrack {
 }
 
 function readPictureTransition(value: XmlElement): NlePictureTransition {
-  attributes(value, ["id", "outgoing", "incoming", "duration", "package", "symbol"], ["name", "enabled"]);
+  attributes(value, ["id", "outgoing", "incoming", "duration", "use"], ["name", "enabled"]);
   assertChildren(value, ["parameters", "parameter-ref", "asset-input", "picture-input", "animate"]);
   const name = optionalAttr(value, "name");
   const enabled = optionalAttr(value, "enabled");
@@ -1568,7 +1572,7 @@ function readPictureTransition(value: XmlElement): NlePictureTransition {
     outgoing: attr(value, "outgoing"),
     incoming: attr(value, "incoming"),
     duration: time(attr(value, "duration"), `Transition ${attr(value, "id")} duration`),
-    operator: packageSymbol(value),
+    operator: componentUse(value),
     parameters: jsonObject(onlyChild(value, "parameters")),
     ...(parameterRefs === undefined ? {} : { parameterRefs }),
     ...(assets === undefined ? {} : { assets }),
@@ -1934,20 +1938,15 @@ export function parseSvml(source: string): NleProject {
   assertChildren(root, ["composition", "parameter-record"]);
   const editRate = optionalAttr(root, "edit-rate");
   const records = root.children.filter(child => child.name === "parameter-record").map(value => {
-    attributes(value, ["id", "name", "package", "symbol", "group"], ["target"]);
+    attributes(value, ["id", "name", "use", "group"]);
     assertChildren(value, ["parameters", "asset-input"]);
-    const target = optionalAttr(value, "target");
-    if (target !== undefined && target !== "component" && target !== "operator") {
-      fail(`<parameter-record> target must be component or operator.`);
-    }
     const id = attr(value, "id");
     const params = optionalChild(value, "parameters");
     const assets = readAssetInputs(value, `SVML parameter-record ${id}`);
     return {
       id,
       name: attr(value, "name"),
-      ...(target === "operator" ? { target: "operator" as const } : {}),
-      component: packageSymbol(value),
+      component: componentUse(value),
       group: attr(value, "group"),
       parameters: params === undefined ? {} : jsonObject(params),
       ...(assets === undefined ? {} : { assets }),
@@ -2137,24 +2136,11 @@ function printOpenAnimations(animations: NleAnimationMap | undefined, depth: num
   return result;
 }
 
-function reconstruction(value: NlePictureReconstruction, depth: number): string {
-  const indent = "  ".repeat(depth);
-  return `${indent}<reconstruction${a("package", value.using.package)}${a("symbol", value.using.symbol)}>\n`
-    + json(value.parameters, depth + 1)
-    + `${indent}</reconstruction>\n`;
-}
-
 function printPictureInputChildren(input: NlePictureInput, depth: number): string {
   const indent = "  ".repeat(depth);
   let body = "";
   if (input.source === "media") {
-    if (input.reconstruction === undefined) {
-      body += `${indent}<media${a("path", input.asset.path)} />\n`;
-    } else {
-      body += `${indent}<media${a("path", input.asset.path)}>\n`
-        + reconstruction(input.reconstruction, depth + 1)
-        + `${indent}</media>\n`;
-    }
+    body += `${indent}<media${a("path", input.asset.path)}${a("reconstruction", input.reconstruction)} />\n`;
     body += timeMapping(input.sourceTime, depth, "source-time");
   } else if (input.source === "composition") {
     body += `${indent}<composition${a("ref", input.composition)} />\n`;
@@ -2209,7 +2195,7 @@ function printEffectMask(value: NleEffectMask, depth: number): string {
 
 function printPictureProcess(value: NlePictureProcess, depth: number): string {
   const indent = "  ".repeat(depth);
-  let result = `${indent}<process${a("id", value.id)}${a("package", value.operator.package)}${a("symbol", value.operator.symbol)}`
+  let result = `${indent}<process${a("id", value.id)}${a("use", value.operator)}`
     + `${a("enabled", value.enabled)}`
     + `${a("active-start", value.activeRange === undefined ? undefined : exact(value.activeRange.start))}`
     + `${a("active-end", value.activeRange === undefined ? undefined : exact(value.activeRange.end))}>\n`
@@ -2227,7 +2213,7 @@ function printPictureProcess(value: NlePictureProcess, depth: number): string {
 
 function printAudioProcess(value: NleAudioItemProcess | NleAudioTrackProcess, depth: number): string {
   const indent = "  ".repeat(depth);
-  let result = `${indent}<process${a("id", value.id)}${a("package", value.operator.package)}${a("symbol", value.operator.symbol)}`
+  let result = `${indent}<process${a("id", value.id)}${a("use", value.operator)}`
     + `${a("enabled", value.enabled)}`
     + `${a("active-start", value.activeRange === undefined ? undefined : exact(value.activeRange.start))}`
     + `${a("active-end", value.activeRange === undefined ? undefined : exact(value.activeRange.end))}>\n`
@@ -2243,7 +2229,7 @@ function printAudioProcess(value: NleAudioItemProcess | NleAudioTrackProcess, de
 
 function printAudioBusProcess(value: NleAudioBusProcess, depth: number): string {
   const indent = "  ".repeat(depth);
-  let result = `${indent}<process${a("id", value.id)}${a("package", value.operator.package)}${a("symbol", value.operator.symbol)}`
+  let result = `${indent}<process${a("id", value.id)}${a("use", value.operator)}`
     + `${a("enabled", value.enabled)}`
     + `${a("active-start", value.activeRange === undefined ? undefined : exact(value.activeRange.start))}`
     + `${a("active-end", value.activeRange === undefined ? undefined : exact(value.activeRange.end))}>\n`
@@ -2283,15 +2269,9 @@ function printPicturePresent(value: NlePicturePresentItem, depth: number): strin
     + `${a("start", exact(value.start))}${a("duration", exact(value.duration))}${a("enabled", value.enabled)}`
     + `${a("opacity", opacity)}${a("blend-mode", blendMode)}>\n`;
   if (value.source === "media") {
-    if (value.reconstruction === undefined) {
-      result += `${indent}  <media${a("path", value.asset.path)} />\n`;
-    } else {
-      result += `${indent}  <media${a("path", value.asset.path)}>\n`
-        + reconstruction(value.reconstruction, depth + 2)
-        + `${indent}  </media>\n`;
-    }
+    result += `${indent}  <media${a("path", value.asset.path)}${a("reconstruction", value.reconstruction)} />\n`;
   } else if (value.source === "component") {
-    result += `${indent}  <component${a("package", value.component.package)}${a("symbol", value.component.symbol)}`
+    result += `${indent}  <component${a("use", value.component)}`
       + `${a("source-width", value.sourceSize?.width)}${a("source-height", value.sourceSize?.height)}`
       + `${a("source-duration", value.sourceDuration === undefined ? undefined : exact(value.sourceDuration))}>\n`;
     result += json(value.parameters, depth + 2);
@@ -2476,7 +2456,7 @@ function printPictureTransition(value: NlePictureTransition, depth: number): str
   const indent = "  ".repeat(depth);
   const enabled = value.enabled === false ? false : undefined;
   let result = `${indent}<transition${a("id", value.id)}${a("name", value.name)}${a("enabled", enabled)}${a("outgoing", value.outgoing)}${a("incoming", value.incoming)}`
-    + `${a("duration", exact(value.duration))}${a("package", value.operator.package)}${a("symbol", value.operator.symbol)}>\n`
+    + `${a("duration", exact(value.duration))}${a("use", value.operator)}>\n`
     + json(value.parameters, depth + 1);
   for (const ref of value.parameterRefs ?? []) result += `${indent}  <parameter-ref${a("ref", ref)} />\n`;
   for (const [name, asset] of Object.entries(value.assets ?? {})) {
@@ -2594,9 +2574,7 @@ export function printSvml(value: NleProject): string {
     ? "" : a("edit-rate", `${numerator}/${denominator}`);
   result += `<svml${a("id", value.id)}${a("name", value.name)}${a("root", value.rootComposition)}${grid}>\n`;
   for (const record of value.parameterRecords ?? []) {
-    const target = record.target !== undefined && record.target !== "component" ? record.target : undefined;
-    result += `  <parameter-record${a("id", record.id)}${a("name", record.name)}${a("target", target)}${a("package", record.component.package)}`
-      + `${a("symbol", record.component.symbol)}${a("group", record.group)}>\n`;
+    result += `  <parameter-record${a("id", record.id)}${a("name", record.name)}${a("use", record.component)}${a("group", record.group)}>\n`;
     result += json(record.parameters, 2);
     for (const [name, asset] of Object.entries(record.assets ?? {})) {
       result += `    <asset-input${a("name", name)}${a("path", asset.path)} />\n`;

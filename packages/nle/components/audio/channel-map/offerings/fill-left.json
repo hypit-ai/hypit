@@ -1,0 +1,19 @@
+{
+  "title": {
+    "zh-CN": "左声道铺满 (L→L/R)",
+    "zh-TW": "左聲道鋪滿 (L→L/R)",
+    "en": "Fill Left to Both",
+    "ja": "左を両チャンネルに",
+    "ko": "왼쪽 채널 복제",
+    "es": "Izquierda a ambos",
+    "fr": "Gauche vers G/D",
+    "de": "Links auf L/R",
+    "pt": "Esquerdo em ambos"
+  },
+  "parameters": {
+    "mode": "fill-left",
+    "invertLeft": false,
+    "invertRight": false,
+    "width": 100
+  }
+}

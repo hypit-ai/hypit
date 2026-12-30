@@ -6,48 +6,66 @@ is ordinary video production. `ProjectComponentService` discovers, bundles (via 
 
 ---
 
-## 1. Reuse Core & Installed Packs First
+## 1. Reuse Built-In Components & Remote Packs First
 
-Before writing custom code, inspect what is already available. Under Hypit's copy-into-project rule,
-even components from bundled official Packs must be adopted into a fresh project
-(`hypit pack adopt hypit.audio --component audio-fine` or `hypit pack adopt hypit.color --component color-fine`) before
-materializing their offerings via `hypit nle place` / `hypit nle effects`:
+Before writing custom code, inspect what is already in `<project>/components/`. Every new project
+is automatically seeded with **47 built-in components** organized into 6 category folders (editable in
+place):
 
-- **Bundled official domain Packs**:
-  - `@hypit.text/text-fine` (`hypit.text`) — flow/point/path text (`fine`, `timeline: "text"`) and timed highlighted captions
-    (`caption`, `timeline: "text"`, static GPU sprite atlas + shared `<parameter-record>` style)
-  - `@hypit.elements/picture-elements` (`hypit.elements`) — Hypit Logo sticker and parametric shapes (`timeline: "stamp"`, `path` morphing,
-    `Trim Paths`, `Repeater`)
-  - `@hypit.color/color-fine` (`hypit.color`) — 8-section GPU color grading (`grade`, `process` with `scopes: ["item", "adjust"]`) with `p.asset`
-    `.cube` LUT slot
-  - `@hypit.motion/motion-fine` (`hypit.motion`) — spatial styles (`rounding`, `border`, `shadow`, vector `mask`,
-    `media-matte` via `p.picture()`), edge-driven enter/exit animations (`wipe`,
-    `perspective-flight`, etc.), Picture `process` effects supporting `scopes: ["item", "adjust"]` (`blur`, `chromatic`, `pixelate`, `echo`), and
-    Picture `transition` operators
-  - `@hypit.audio/audio-fine` (`hypit.audio`) — audio DSP (`audio-gain`, `audio-highpass`/`lowpass`/`telephone`,
-    `audio-eq-*`, `audio-compressor-*`, `audio-limiter-*`, `audio-deesser-*`, `audio-reverb-*`,
-    `audio-delay-*`, `audio-pitch-*`, `audio-denoise-*`, `audio-loudness-*`, bus sidechain
-    `audio-duck`)
-- **Pack catalog**: run `hypit pack list` and adopt into the current project via
-  `hypit pack adopt <packId> --component <slug>` (optionally alongside `--asset <relPath>` or batch `--items`,
-  auto-closing any component `defaultAsset` companion files).
-  Adopted components land as editable, hot-reloadable source in `components/packs/<packId>/<slug>`
-  (deriving package ID `@<packId>/<slug>`).
+- **Typography (`typography/`)**: `typography/text` (flow/point/path text, `timeline: "text"`) and
+  `typography/caption` (timed highlighted captions, offerings `default`, `outline`, `pill`, `pop`,
+  `wipe`, GPU sprite atlas + shared `<parameter-record>` style)
+- **Elements (`elements/`)**: `elements/hypit-logo` and `elements/shape` (`timeline: "stamp"`,
+  offerings `rectangle`/`circle`/`capsule`/etc., `path` morphing, `Trim Paths`, `Repeater`)
+- **Color & Cinema Optics (`color/`)**: `color/grade` (8-section GPU color grading + `.cube` LUT
+  slot), `color/bloom`, `color/halation`, `color/anamorphic-flare`, `color/depth-fog`,
+  `color/depth-grade`
+- **Motion, Styles & Effects (`effects/`)**: spatial styles (`effects/rounding`, `effects/border`,
+  `effects/shadow`, `effects/mask`, `effects/media-matte` via `p.picture()`), clip animations
+  (`effects/wipe-animation`, `effects/perspective-flight`), and GPU effects (`effects/blur`,
+  `effects/directional-blur`, `effects/radial-blur`, `effects/zoom-blur`, `effects/bokeh-blur`,
+  `effects/anisotropic-bokeh`, `effects/chromatic`, `effects/lens-distortion`,
+  `effects/film-gate-weave`, `effects/motion-tile`, `effects/pixelate`, `effects/pixel-motion-blur`,
+  `effects/echo`, `effects/trail-feedback`)
+- **Transitions (`transitions/`)**: Picture transitions (`transitions/dissolve`, `transitions/wipe`,
+  `transitions/optical-morph`)
+- **Audio DSP (`audio/`)**: `audio/gain`, `audio/filter`, `audio/eq`, `audio/channel-map`,
+  `audio/compressor`, `audio/limiter`, `audio/deesser`, `audio/reverb`, `audio/delay`, `audio/pitch`,
+  `audio/denoise`, `audio/loudness`, and bus sidechain `audio/duck`
+- **Remote Packs**: search `hypit pack search [query]`, download one with
+  `hypit pack download <packId>`, then copy the components and assets you need into
+  `<project>/components/` and `<project>/assets/` as ordinary editable source.
 
 ---
 
-## 2. Project Component Layout & SDK (`@hypit/sdk`)
+## 2. Project Component Layout, Offerings & SDK (`@hypit/sdk`)
 
-Two zero-`node_modules` forms under `<project>/components/`:
-1. **Single file**: `components/callout-badge.tsx` (or `.ts`) → addressed as `local/callout-badge`.
-2. **Folder bundle**: `components/globe/{index.ts, scene.ts}` → `index.ts` runs in Node preparation;
-   optional `scene.ts` (or `client.ts`) is bundled independently for the browser (`platform: "browser"`,
-   ESM) into `.hypit/cache/components/.../client.mjs` and exposed to `index.ts` via `clientModule()`
+Every component in `<project>/components/` is addressed by its portable relative path under
+`components/` (1–6 `/`-separated segments, each matching `/^[a-z0-9][a-z0-9._-]{0,63}$/`):
+1. **Organization folders**: any directory without `index.{ts,tsx,js,mjs}` (and without `offerings/`
+   or `scene.*`/`client.*`) is traversed recursively as a folder (`components/color/`,
+   `components/my-pack/`). Studio renders these folders read-only and flattens each contained
+   component's offerings directly inside its parent folder.
+2. **Single file**: `components/callout-badge.tsx` or `components/brand/callout-badge.ts` → addressed
+   as `callout-badge` or `brand/callout-badge`.
+3. **Folder bundle**: `components/<path>/{index.ts, scene.ts?, offerings/<id>.json?}` → recursion
+   stops as soon as `index.{ts,tsx,js,mjs}` is found; `index.ts` runs in Node preparation; optional
+   `scene.ts` (or `client.ts`) is bundled independently for the browser (`platform: "browser"`, ESM)
+   into `.hypit/cache/components/.../client.mjs` and exposed to `index.ts` via `clientModule()`
    (supporting multi-file local TS imports and third-party libraries like `three` via an optional
    project `package.json`, with full hot-reload on edits).
+4. **Offerings & optional covers (`components/<path>/offerings/`)**: each `<id>.json` declares an
+   instantiable preset (`title`, `description?`, `parameters?`, `assets?`, `duration?`, `timing?`,
+   `poster?`, `motion?`) with optional sibling cover files (`<id>.webp|.png|.jpg|.jpeg` poster and
+   `<id>.mp4|.webm` hover motion preview). `title` and `description` carry their own languages in the
+   JSON: a plain string, or a locale map such as `{ "en": "Circle", "zh-CN": "圆形" }` (at least one
+   language; shown as current language → English → first available). The component's in-code
+   `localization` table only names parameters, options and the component itself. A component without
+   `offerings/` automatically synthesizes one `default` offering named after the component.
 
 Import from `@hypit/sdk` (bridged automatically by `ProjectComponentService`):
-- Builders: `defineComponent`, `defineProcess`, `defineTransition`, `definePackage`, and localization `msg`.
+- Builders: `defineComponent`, `defineProcess`, `defineTransition`, and localization `msg` (each
+  component module default-exports one builder; its component ID comes from its filename/folder name).
 - `defineComponent` declares `timeline?: "card" | "text" | "stamp"` (default `"card"`, independent of canvas `placement`; `"bar"` is exclusive to `<adjust>`); `timeline: "text"` requires `readText: (props) => string`.
 - `defineProcess` declares `scopes`: Picture processes accept `("item" | "adjust")[]` (default `["item"]`, optional `duration` when `"adjust"` is included); Audio processes accept `("item" | "track" | "bus")[]`.
 - Orthogonal schema primitives `p.*` (generate types, defaults, validation, Inspector UI, asset
@@ -57,7 +75,7 @@ Import from `@hypit/sdk` (bridged automatically by `ProjectComponentService`):
     `p.time` (`unit: "frames"`, `positive`), `p.timeRange`
   - Composites: `p.vec2` (`prefixes`, `animatable`), `p.path` (cubic Bezier, `animatable`)
   - Assets, Pictures & Fonts:
-    - `p.asset({ label, kinds?, required?, defaultAsset? })` (`kinds`: `"video" | "image" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data"`) — wires SVML `<asset-input>` and resolves in `render({ assets })` as a typed `SdkBoundAsset` (`asMediaInput`, `asDependency(id?)`, `readBytes()`, `readText()`, `readJson()`, `asLut(amount?)`, `asFont(options?)`). When `defaultAsset` is declared (e.g. `"palette.json"`, referencing `assets/palette.json` inside a Pack), `packs.adopt` automatically closes the companion asset and `component.materialize` binds its adopted project path automatically.
+    - `p.asset({ label, kinds?, required?, defaultAsset? })` (`kinds`: `"video" | "image" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data"`) — wires SVML `<asset-input>` and resolves in `render({ assets })` as a typed `SdkBoundAsset` (`asMediaInput`, `asDependency(id?)`, `readBytes()`, `readText()`, `readJson()`, `asLut(amount?)`, `asFont(options?)`).
     - `p.picture({ label, required?, defaultFit?, space?: "frame" | "source" })` — declares a named
       live timeline Picture input port (SVML `<picture-input>`), readable via `render({ pictures })`
       as `{ bound, defaultFit, space, sourceSize? }`. Not allowed on audio processes; port names
@@ -70,12 +88,12 @@ Always validate and inspect declared offerings, placement `uses`, asset slots, a
 parameter paths after editing:
 
 ```sh
-hypit component inspect [<slug>] --mode check
-hypit component inspect --scope local --json
-hypit component inspect local/<slug>#<offering> --compact --json  # Uses, assetSlots, animatablePaths, shared groups
-hypit component inspect local/<slug>#<offering> --json            # Adds parameterSchema, default parameters & inspector
-hypit component read components/<slug>.ts                         # Read source strictly inside <project>/components/
-hypit component write components/<slug>.ts --file ./draft.ts      # Write & hot-compile inside <project>/components/
+hypit component inspect [<name>] --mode check
+hypit component inspect --json
+hypit component inspect <name>[#<offering>] --compact --json  # Uses, assetSlots, animatablePaths, shared groups
+hypit component inspect <name>[#<offering>] --json            # Adds parameterSchema, default parameters & inspector
+hypit component read components/<name>.ts                     # Read source strictly inside <project>/components/
+hypit component write components/<name>.ts --file ./draft.ts  # Write & hot-compile inside <project>/components/
 ```
 
 ### Studio Editability & Cross-Project Sharing
@@ -186,7 +204,6 @@ struct Params {
 import { defineComponent, p } from "@hypit/sdk";
 
 export default defineComponent({
-  id: "callout-badge",
   title: "Callout Badge",
   timeline: "card",
   duration: 3,
@@ -244,7 +261,6 @@ export default defineComponent({
 import { defineComponent, p, type NleComponentSceneLayer } from "@hypit/sdk";
 
 export default defineComponent({
-  id: "video-card",
   title: "Video Card",
   timeline: "card",
   duration: 5,
@@ -307,7 +323,6 @@ export default defineComponent({
 import { defineComponent, p } from "@hypit/sdk";
 
 export default defineComponent({
-  id: "sweep-card",
   title: "Sweep Card",
   timeline: "card",
   duration: 4,
@@ -380,7 +395,6 @@ struct Params {
 }`;
 
 export default defineProcess({
-  id: "rgb-shift",
   title: "RGB Shift",
   medium: "picture",
   props: {

@@ -1,4 +1,4 @@
-import { assertImplementationBinding, type PackageSymbol } from "./implementation.js";
+import { assertImplementationBinding, type ComponentId } from "./implementation.js";
 import { mediaPictureExtent, sealMediaInterpretation } from "@hypit/media";
 import {
   addExactTemporalValues,
@@ -189,7 +189,7 @@ export function createComponentMaterialization(project: NleProject, input: {
   readonly id: string;
   readonly name?: string;
   readonly track: string;
-  readonly component: PackageSymbol;
+  readonly component: ComponentId;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly parameterRefs?: readonly string[];
   readonly assets?: Readonly<Record<string, NleAssetReference>>;
@@ -245,7 +245,7 @@ export function createAdjustMaterialization(project: NleProject, input: {
   readonly duration: ExactTemporalValue;
   readonly processes?: readonly import("./types.js").NlePictureProcess[];
   readonly processId?: string;
-  readonly operator?: PackageSymbol;
+  readonly operator?: ComponentId;
   readonly parameters?: Readonly<Record<string, unknown>>;
   readonly parameterRefs?: readonly string[];
   readonly assets?: Readonly<Record<string, NleAssetReference>>;
@@ -295,7 +295,7 @@ export function createPictureTransitionMaterialization(project: NleProject, inpu
   readonly composition: string;
   readonly outgoing: string;
   readonly incoming: string;
-  readonly operator: PackageSymbol;
+  readonly operator: ComponentId;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly parameterRefs?: readonly string[];
   readonly assets?: Readonly<Record<string, NleAssetReference>>;
@@ -320,7 +320,7 @@ export function createPictureTransitionMaterialization(project: NleProject, inpu
   assert(nleDirectPictureTransitionCuts(composition, outgoing.track).some(cut =>
     cut.outgoing === input.outgoing && cut.incoming === input.incoming),
   `NLE Transition materialization requires a unique direct picture cut.`);
-  assertImplementationBinding({ implementation: input.operator, parameters: input.parameters },
+  assertImplementationBinding({ component: input.operator, parameters: input.parameters },
     `NLE Transition ${input.id}`);
   return {
     commands: [{

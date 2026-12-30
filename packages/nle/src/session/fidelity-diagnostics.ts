@@ -61,17 +61,14 @@ function formatRateNumber(value: number): string {
 
 function resolveReconstructionKind(
   item: NleMediaPictureItem,
-  capabilities: NleOperatorCapabilitiesRegistry | undefined,
-): "nearest" | "frame-blend" | "optical-flow" | undefined {
-  if (item.reconstruction === undefined) return "nearest";
-  return capabilities?.reconstructionKind(item.reconstruction.using);
+): "nearest" | "frame-blend" | "optical-flow" {
+  return item.reconstruction ?? "nearest";
 }
 
 function isNearestReconstruction(
   item: NleMediaPictureItem,
-  capabilities: NleOperatorCapabilitiesRegistry | undefined,
 ): boolean {
-  return resolveReconstructionKind(item, capabilities) === "nearest";
+  return resolveReconstructionKind(item) === "nearest";
 }
 
 function hasAnimatedProcesses(
@@ -232,13 +229,7 @@ export function collectNleRenderFidelityWarnings(input: {
     warnings.push(warning);
   };
   const recommended = capabilities?.recommended;
-  const slowMoSuggestion = (() => {
-    const parts: string[] = [];
-    if (recommended?.opticalFlow !== undefined) parts.push(`${recommended.opticalFlow} reconstruction`);
-    if (recommended?.frameBlend !== undefined) parts.push(`${recommended.frameBlend} reconstruction`);
-    if (parts.length === 0) parts.push("optical-flow or frame-blend reconstruction");
-    return `Use ${parts.join(", ")}, or higher-fps footage for smooth slow motion.`;
-  })();
+  const slowMoSuggestion = "Use optical-flow or frame-blend reconstruction, or higher-fps footage for smooth slow motion.";
   const inFrameMotionBlurHint = recommended?.inFrameMotionBlur !== undefined
     ? `add ${recommended.inFrameMotionBlur}.`
     : "add a pixel-motion-blur operator.";
@@ -352,7 +343,7 @@ export function collectNleRenderFidelityWarnings(input: {
                 const speed = pictureTimeMapSpeedBounds({ stages });
                 const isFrozen = speed.max <= 1e-4;
                 // 1. Slow-motion repeated frames with default/nearest reconstruction.
-                if (!speed.hasPosterize && isNearestReconstruction(item, capabilities)) {
+                if (!speed.hasPosterize && isNearestReconstruction(item)) {
                   if (!isFrozen && speed.minPositive !== undefined && speed.minPositive < 0.99) {
                     const minRate = speed.minPositive;
                     if (sourceFps !== undefined) {
@@ -387,7 +378,7 @@ export function collectNleRenderFidelityWarnings(input: {
                 if (item.picture.motionBlur !== undefined || ancestorMotionBlur) {
                   const hasOwnMotion = hasAnimatedTracks(item.picture.animations as Readonly<Record<string, unknown>> | undefined, valueChannelsById)
                     || item.picture.transform?.parent !== undefined;
-                  const reconKind = resolveReconstructionKind(item, capabilities);
+                  const reconKind = resolveReconstructionKind(item);
                   const maxSpeed = isFrozen ? 0 : speed.max;
                   const effectiveMaxFps = (sourceFps ?? editFps) * maxSpeed;
                   const hasMultiFrameShutterVideo = !isFrozen && (

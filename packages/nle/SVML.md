@@ -7,25 +7,25 @@ SVML is data, not an evaluator. It contains no imports, variables, functions, co
 renderer program, execution request or editor state. Explicit callers (Studio, CLI, Agents, or project scripts)
 mutate accepted SVML through `NleProjectService`, and reopening, editing and lowering SVML never reruns any external script.
 
-## Closed project structure, open package values
+## Closed project structure, open component values
 
 NLE owns the finite structure that every direct edit needs: Compositions, shared time-varying Value Channels (`<val>`), separated Picture and Audio domains,
 Tracks, Stacks, 3D Spaces, Null Rig Tracks, Camera Tracks, Items, exact time, Picture Stage-1 framing & Stage-3 transforms, Processes, multi-process
-Adjusts, Picture Transitions, Audio Buses, Audio Crossfades, Groups and explicit references. Installed packages own
-Component and Operator behavior. SVML stores package-owned behavior as an unversioned package symbol plus a closed JSON object.
+Adjusts, Picture Transitions, Audio Buses, Audio Crossfades, Groups and explicit references. Project components (`components/<name>/` or `components/<name>.{ts,tsx,js,mjs}`) own
+Component, Process, and Transition behavior. SVML stores component-owned behavior as a portable relative `use="<component>"` ID (matching its path under `components/`, e.g. `typography/text`, `color/grade`, `my-badge`) plus a closed JSON object.
 
 SVML expresses only document structure and runtime capability facts (Picture vs Audio domain, attachment kind,
-scope and exact time). Product shelf categories, subcategories, catalog cards and visual copy live strictly
-downstream in Catalog/Studio layers and never appear in SVML.
+scope and exact time). Browsing filters, offering presets, and offering cover media live strictly
+outside SVML (in `<project>/components/<name>/offerings/` and Studio layers) and never appear in SVML.
 
 “Closed JSON” means JSON-compatible data with an object at its root. Nested objects, arrays, strings, finite numbers,
 booleans and `null` are allowed. Functions, `undefined`, non-finite numbers, cyclic objects and runtime handles are not.
-The package validates the fields and meaning of its values; NLE preserves the value without interpreting its paths.
+The component validates the fields and meaning of its values; NLE preserves the value without interpreting its paths.
 
 This is the extension seam. A new Component, filter, transform, animation, caption style or audio treatment can define
-a new closed value without adding an SVML element. Adopted official Pack components (`components/packs/<packId>/<slug>/`),
-local project components (`components/`), and optional `package.json` + lockfile provide the active package code, so package
-names and symbols in SVML are unversioned.
+a new closed value without adding an SVML element. Project components under `components/` (seeded built-ins, Pack components,
+and user-authored components) plus optional `package.json` + lockfile provide the active code, so `use="..."`
+identifiers in SVML are portable unversioned paths relative to `components/`.
 
 ## XML subset
 
@@ -63,7 +63,7 @@ name current Project objects directly. There are no query, expression or fallbac
 | Element | Required attributes | Optional attributes | Children |
 | --- | --- | --- | --- |
 | `svml` | `id`, `name`, `root` | `edit-rate` | `parameter-record`, `composition` |
-| `parameter-record` | `id`, `name`, `package`, `symbol`, `group` | `target` (`component` \| `operator`) | one `parameters`, zero or more `asset-input` |
+| `parameter-record` | `id`, `name`, `use`, `group` | none | one `parameters`, zero or more `asset-input` |
 | `composition` | `id`, `name` | none | zero or more `val`, one `picture`, zero or one `audio`, zero or more `group` |
 | `val` | `id` | `name`, `type`, `loop` | one or more `keyframe` |
 | `picture` | `width`, `height` | `color-space` (`srgb` \| `linear-srgb`), `display-transform` (`standard` \| `filmic` \| `agx`) | `track`, `stack`, `space`, `signal`, `rig`, `transition` |
@@ -132,11 +132,7 @@ one `<source-time>`, one Stage-1 `<frame>`, optional Stage-3 `<transform>`, and 
 <present id="take-v" name="Take" source="media"
          start="0/1" duration="10/1" enabled="true"
          opacity="0.85" blend-mode="screen">
-  <media path="assets/take.mp4">
-    <reconstruction package="@hypit.motion/motion-fine" symbol="frame-blend">
-      <parameters>{}</parameters>
-    </reconstruction>
-  </media>
+  <media path="assets/take.mp4" reconstruction="frame-blend" />
   <source-time>
     <linear target-start="0/1" target-end="10/1"
             source-start="0/1" rate="1/1" />
@@ -162,13 +158,13 @@ one `<source-time>`, one Stage-1 `<frame>`, optional Stage-3 `<transform>`, and 
 | `transform` (`present`) | none | `x`, `y`, `z`, `scale-x`, `scale-y`, `rotation-x`, `rotation-y`, `rotation-z`, `perspective`, `backface-visible`, `mirrored`, `anchor-x`, `anchor-y`, `parent` | none |
 | `transform` (`stack`) | none | `x`, `y`, `z`, `scale-x`, `scale-y`, `scale-z`, `rotation-x`, `rotation-y`, `rotation-z`, `anchor-x`, `anchor-y`, `perspective`, `parent` | none |
 | `motion-blur` | none | `shutter-angle`, `anchor` | none |
-| `media` (Picture) | `path` | none | optional `reconstruction` |
-| `component` | `package`, `symbol` | `source-width`, `source-height`, `source-duration` | `parameters`, `parameter-ref`, `asset-input`, `picture-input`, `animate` |
+| `media` (Picture) | `path` | `reconstruction` (`nearest` \| `frame-blend` \| `optical-flow`) | none |
+| `component` | `use` | `source-width`, `source-height`, `source-duration` | `parameters`, `parameter-ref`, `asset-input`, `picture-input`, `animate` |
 | `composition` inside a Present | `ref` | none | none |
 
 The `source` attribute on a Picture `<present>` selects exactly one shape:
 
-- `media`: one `<media>` child (with optional `<reconstruction>`) on a Picture Track (or `<signal>` track). Freeze-frames use the same
+- `media`: one `<media path="..." reconstruction?="nearest|frame-blend|optical-flow" />` child on a Picture Track (or `<signal>` track). Freeze-frames use the same
   `source="media"` shape with a single unwrapped `rate="0/1"` `<linear>` `<source-time>` piece holding the target video sample;
 - `component`: one `<component>` child (carrying `<parameters>`, plus zero or more `<parameter-ref>`, `<asset-input>`,
   `<picture-input>` and open-parameter `<animate>` children) on a Picture Track (or any `<signal>` track);
@@ -241,7 +237,7 @@ the group. Separate shutters on sibling items integrate each item before the sib
 
 ```xml
 <present id="board" source="component" start="2/1" duration="6/1" enabled="true">
-  <component package="@hypit/ranking-board" symbol="tier-board">
+  <component use="ranking-board">
     <parameters>{"entries":[{"id":"first","tier":"s"}]}</parameters>
     <asset-input name="entries.first.media" path="assets/first.png" />
   </component>
@@ -269,15 +265,14 @@ never leak retimed Item duration or cropped frame dimensions into the Component.
 | `asset-input` | `name`, `path` | none | empty |
 | `parameter-ref` | `ref` | none | empty |
 
-A component definition or operator authoring declaration uses a strict two-layer parameter tree: top-level instance-private
+A component definition uses a strict two-layer parameter tree: top-level instance-private
 fields plus zero or more named second-layer parameter subtrees (`group` IDs such as `style`, `grade`, `eq`, or `compressor`)
-that may be marked shareable. A root-level `<parameter-record>` atomically hosts one shareable subtree (`target="component"`,
-the default, or `target="operator"`), storing both that subtree's value JSON (`<parameters>`) and any subtree-local
+that may be marked shareable. A root-level `<parameter-record id="..." name="..." use="..." group="...">` atomically hosts one shareable subtree, storing both that subtree's value JSON (`<parameters>`) and any subtree-local
 `<asset-input>` bindings (whose relative slot names project to `"<group>.<slot>"` on the referencing host). Each
-`parameter-ref` names a matching record for the same component or operator symbol. For components, processes, adjusts and
+`parameter-ref` names a matching record for the same component ID (`use`). For components, processes, adjusts and
 transitions alike, each referenced group has one source for an occurrence: referencing a record for group `S` is mutually
 exclusive with local `parameters[S]`, local `<asset-input name="S.*">`, and local `<animate property="S.*">` on the same
-occurrence. Record names are unique within the target symbol and group. References use the record ID.
+occurrence. Record names are unique within the target component and group. References use the record ID.
 
 ## Audio Present Items
 
@@ -402,10 +397,10 @@ Each `<keyframe>` carries exact rational `at`, typed `value`, optional `edge` (`
 
 ## Processes and Adjusts
 
-A Process is ordered, occurrence-local use of one package Operator:
+A Process is ordered, occurrence-local use of one Process component:
 
 ```xml
-<process id="glow" package="@hypit.motion/motion-fine" symbol="blur" enabled="true"
+<process id="glow" use="effects/blur" enabled="true"
          active-start="1/1" active-end="4/1">
   <parameters>{"radius":12}</parameters>
   <parameter-ref ref="shared-blur" />
@@ -414,7 +409,7 @@ A Process is ordered, occurrence-local use of one package Operator:
 ```
 
 Its closed local parameters are stored in the `<parameters>` child. Optional `<parameter-ref>` children reference
-`target="operator"` parameter records, optional `<asset-input>` children bind explicit Project Asset references
+matching `<parameter-record>` entries for the same `use` component, optional `<asset-input>` children bind explicit Project Asset references
 tracked by `indexNleProject`, and optional `<picture-input>` children bind live Picture signal inputs on Picture
 Processes, Adjusts, Components, and Transitions. Optional `active-start` and `active-end` attributes (supplied together, inside
 `[0, duration]` for Item Processes or `0 <= active-start < active-end` for Track/Bus Processes) define the Process's
@@ -449,10 +444,10 @@ animatable via `<animate property="opacity">`), and optional whole-Adjust `<mask
     <keyframe at="0/1" value="0" />
     <keyframe at="2/1" value="0.35" />
   </animate>
-  <process id="p-blur" package="@hypit.motion/motion-fine" symbol="blur" enabled="true">
+  <process id="p-blur" use="effects/blur" enabled="true">
     <parameters>{"radius":18}</parameters>
   </process>
-  <process id="p-grade" package="@hypit.color/color-fine" symbol="grade" enabled="true">
+  <process id="p-grade" use="color/grade" enabled="true">
     <parameters>{"grade":{"exposure":1.2,"saturation":-0.05}}</parameters>
   </process>
 </adjust>
@@ -480,10 +475,8 @@ children (declared in SDK via `p.picture({ label, required?, defaultFit?, space?
 
 - `source="signal"` (`signal="<id>"`): reads a sibling `<signal>` track in the same Composition on the shared clock
   (no `<source-time>` child; optional `crop-left`/`crop-top`/`crop-right`/`crop-bottom` and `fit`).
-- `source="media"` (`path="<asset>"`): reads a Project Media Asset (including fixed `rate="0/1"` freeze-frames) with an
-  explicit exact rational `<source-time>` child (plus optional `<reconstruction>`, `crop-left`/`crop-top`/`crop-right`/`crop-bottom`, and `fit`).
-- `source="composition"` (`ref="<comp-id>"`): reads another Composition's Picture output with an explicit exact rational
-  `<source-time>` child (plus optional `<source-window>`, `crop-left`/`crop-top`/`crop-right`/`crop-bottom`, and `fit`; cross-Composition cycles are rejected).
+- `source="media"`: reads a Project Media Asset (including fixed `rate="0/1"` freeze-frames) via a `<media path="..." reconstruction?="..." />` child and an explicit exact rational `<source-time>` child (plus optional `crop-left`/`crop-top`/`crop-right`/`crop-bottom` and `fit`).
+- `source="composition"`: reads another Composition's Picture output via a `<composition ref="..." />` child and an explicit exact rational `<source-time>` child (plus optional `window-start`/`window-duration`, `crop-left`/`crop-top`/`crop-right`/`crop-bottom`, and `fit`; cross-Composition cycles are rejected).
 
 ```xml
 <signal id="matte-sig" name="Track Matte" enabled="true">
@@ -496,7 +489,7 @@ children (declared in SDK via `p.picture({ label, required?, defaultFit?, space?
 ```
 
 ```xml
-<process id="clip-matte" package="@hypit.motion/motion-fine" symbol="media-matte" enabled="true">
+<process id="clip-matte" use="effects/media-matte" enabled="true">
   <parameters>{"channel":"luma","invert":false,"feather":4,"opacity":100}</parameters>
   <picture-input name="matte" source="signal" signal="matte-sig" fit="fill" />
 </process>
@@ -506,8 +499,8 @@ children (declared in SDK via `p.picture({ label, required?, defaultFit?, space?
 | --- | --- | --- | --- |
 | `picture > signal` | `id`, `enabled` | `name` | `present` |
 | `picture-input` (`source="signal"`) | `name`, `source`, `signal` | `crop-left`, `crop-top`, `crop-right`, `crop-bottom`, `fit` | none |
-| `picture-input` (`source="media"`) | `name`, `source`, `path` | `crop-left`, `crop-top`, `crop-right`, `crop-bottom`, `fit` | `source-time`, optional `reconstruction` |
-| `picture-input` (`source="composition"`) | `name`, `source`, `ref` | `crop-left`, `crop-top`, `crop-right`, `crop-bottom`, `fit` | `source-time`, optional `source-window` |
+| `picture-input` (`source="media"`) | `name`, `source` | `crop-left`, `crop-top`, `crop-right`, `crop-bottom`, `fit` | `media` (`path`, optional `reconstruction`), `source-time` |
+| `picture-input` (`source="composition"`) | `name`, `source` | `crop-left`, `crop-top`, `crop-right`, `crop-bottom`, `fit` | `composition` (`ref`), `source-time` |
 
 ### Effect selection masks (`<mask>`)
 
@@ -533,7 +526,7 @@ through the mask weight. Audio Processes cannot carry `<mask>`.
       <keyframe at="5/1" value="0.1,0.1;0.9,0.1;0.9,0.9;0.1,0.9;Z" />
     </animate>
   </mask>
-  <process id="p-grade" package="@hypit.color/color-fine" symbol="grade" enabled="true">
+  <process id="p-grade" use="color/grade" enabled="true">
     <parameters>{"grade":{"exposure":1.2,"saturation":-0.5}}</parameters>
   </process>
 </adjust>
@@ -545,7 +538,8 @@ through the mask weight. Audio Processes cannot carry `<mask>`.
   tracks for `feather` and `opacity`:
 
 ```xml
-<mask kind="picture" source="media" path="assets/luma-mask.mp4" channel="luma" feather="4" fit="cover">
+<mask kind="picture" source="media" channel="luma" feather="4" fit="cover">
+  <media path="assets/luma-mask.mp4" />
   <source-time><linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" /></source-time>
 </mask>
 ```
@@ -555,8 +549,8 @@ through the mask weight. Audio Processes cannot carry `<mask>`.
 | `mask` (`kind="path"`) | `kind` | `feather`, `expansion`, `opacity`, `invert` | one or more `path`, zero or more `animate` |
 | `path` | `id`, `value` | `mode`, `opacity`, `invert` | none |
 | `mask` (`kind="picture"`, `source="signal"`) | `kind`, `source`, `signal` | `channel`, `feather`, `opacity`, `invert`, `crop-left`, `crop-top`, `crop-right`, `crop-bottom`, `fit` | zero or more `animate` |
-| `mask` (`kind="picture"`, `source="media"`) | `kind`, `source`, `path` | `channel`, `feather`, `opacity`, `invert`, `crop-left`, `crop-top`, `crop-right`, `crop-bottom`, `fit` | `source-time`, optional `reconstruction`, zero or more `animate` |
-| `mask` (`kind="picture"`, `source="composition"`) | `kind`, `source`, `ref` | `channel`, `feather`, `opacity`, `invert`, `crop-left`, `crop-top`, `crop-right`, `crop-bottom`, `fit` | `source-time`, optional `source-window`, zero or more `animate` |
+| `mask` (`kind="picture"`, `source="media"`) | `kind`, `source` | `channel`, `feather`, `opacity`, `invert`, `crop-left`, `crop-top`, `crop-right`, `crop-bottom`, `fit` | `media` (`path`, optional `reconstruction`), `source-time`, zero or more `animate` |
+| `mask` (`kind="picture"`, `source="composition"`) | `kind`, `source` | `channel`, `feather`, `opacity`, `invert`, `crop-left`, `crop-top`, `crop-right`, `crop-bottom`, `fit` | `composition` (`ref`), `source-time`, zero or more `animate` |
 
 ## Null Rig Tracks (`<rig>`), Coaxial Stacks (`<stack>`) and 3D Spaces (`<space>`)
 
@@ -602,7 +596,7 @@ layers on the same Composition clock:
   <transform x="60" />
   <clip x="0" y="0" width="640" height="360" />
   <motion-blur shutter-angle="180" />
-  <process id="grp-blur" package="@hypit.motion/motion-fine" symbol="blur" enabled="true">
+  <process id="grp-blur" use="effects/blur" enabled="true">
     <parameters>{"radius":8}</parameters>
   </process>
   <track id="card-bg" enabled="true">...</track>
@@ -638,7 +632,7 @@ back to the default straight-on camera at `(canvasWidth / 2, canvasHeight / 2, 1
 
 ```xml
 <transition id="cut" name="Soft dissolve" outgoing="a" incoming="b" duration="1/5"
-            package="@hypit.motion/motion-fine" symbol="dissolve">
+            use="transitions/dissolve">
   <parameters>{}</parameters>
   <parameter-ref ref="shared-dissolve" />
   <asset-input name="luma" path="assets/wipes/luma.png" />
@@ -650,10 +644,10 @@ A Picture `<transition>` lives inside `<picture>` and joins two adjacent Picture
 Optional `enabled` defaults to `true` (omitted on canonical serialization when `true`); a disabled Transition, or one
 whose Track or endpoint Item is disabled, reserves its cut while bypassing evaluation. Its positive exact duration
 centers on their common cut. Each half fits within its endpoint and may touch the nearest Transition window. Its
-package Controls use that authored duration. Optional `parameter-ref` children reference `target="operator"` parameter
-records, optional `asset-input` children bind explicit Project Asset references tracked by `indexNleProject`, optional
+component Controls use that authored duration. Optional `parameter-ref` children reference matching `<parameter-record>`
+entries for the same `use` component, optional `asset-input` children bind explicit Project Asset references tracked by `indexNleProject`, optional
 `<picture-input>` children bind live Picture inputs (cannot use reserved `"signal"`, `"outgoing"`, or `"incoming"`), and
-optional `<animate>` children animate package-declared parameters across the Transition duration. The optional `name`
+optional `<animate>` children animate component-declared parameters across the Transition duration. The optional `name`
 labels this relation in the editor.
 
 ## Audio Tracks, Buses and Crossfades
@@ -681,7 +675,7 @@ Audio mixing is Composition-local and independent of Track order. Inside `<audio
 <audio>
   <track id="a1" name="Dialogue" enabled="true" bus="dialogue" gain="0.9">
     <send to="reverb" gain="0.25" />
-    <process id="a1-hp" package="@hypit.audio/audio-fine" symbol="filter" enabled="true">
+    <process id="a1-hp" use="audio/filter" enabled="true">
       <parameters>{"mode":"highpass","frequency":120,"width":1200}</parameters>
     </process>
     <present id="voice-a" source="media" start="0/1" duration="4/1" enabled="true">
@@ -700,7 +694,7 @@ Audio mixing is Composition-local and independent of Track order. Inside `<audio
 
   <bus id="dialogue" name="Dialogue" enabled="true" />
   <bus id="music" name="Music" enabled="true" gain="0.5">
-    <process id="duck" package="@hypit.audio/audio-fine" symbol="duck" enabled="true">
+    <process id="duck" use="audio/duck" enabled="true">
       <parameters>{"thresholdDb":-36,"ratio":10,"attackMs":30,"releaseMs":500}</parameters>
       <bus-input name="sidechain" bus="dialogue" />
     </process>

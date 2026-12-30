@@ -1,0 +1,42 @@
+{
+  "title": {
+    "zh-CN": "暗底胶囊",
+    "zh-TW": "暗底膠囊",
+    "en": "Dark Pill",
+    "ja": "ダークピル",
+    "ko": "다크 필",
+    "es": "Cápsula oscura",
+    "fr": "Pilule sombre",
+    "de": "Dunkle Pille",
+    "pt": "Pílula escura"
+  },
+  "parameters": {
+    "style": {
+      "motionRate": {
+        "numerator": 30,
+        "denominator": 1
+      },
+      "typography": {
+        "fonts": [
+          "system-ui",
+          "sans-serif"
+        ],
+        "fontSizePx": 54,
+        "fontWeight": 700,
+        "lineHeight": 1.25,
+        "letterSpacingPx": 0
+      },
+      "textAlign": "center",
+      "color": "#ffffff",
+      "cueBox": {
+        "continuity": "joined",
+        "background": "#0f172ad9",
+        "borderColor": "#ffffff1f",
+        "borderWidth": 1,
+        "borderRadius": 12,
+        "paddingX": 18,
+        "paddingY": 7
+      }
+    }
+  }
+}

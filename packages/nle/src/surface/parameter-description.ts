@@ -1,4 +1,4 @@
-import type { PackageSymbol } from "../implementation.js";
+import type { ComponentId } from "../implementation.js";
 import type { NleParameterGroup, NlePictureFit } from "../types.js";
 
 /** Package-owned parameter facts. UI controls and localization stay in the presentation contribution. */
@@ -47,7 +47,7 @@ export type NleParameterDescription = {
 export type DescribeNleParameters = (parameters: Readonly<Record<string, unknown>>) => NleParameterDescription;
 
 export type NleParameterSchema = {
-  readonly symbol: PackageSymbol;
+  readonly component: ComponentId;
   readonly groups: readonly NleParameterGroup[];
 } & (
   | ({ readonly status: "described" } & NleParameterDescription)

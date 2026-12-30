@@ -17,7 +17,7 @@ import { resolveNleCompositionSignals } from "./composition-signals.js";
 import { inferAudiovisualMediaType } from "@hypit/media";
 import { assertProjectRelativePath, HypitError } from "@hypit/project";
 import { NleDocumentError } from "./document-error.js";
-import { assertImplementationBinding, assertPackageSymbol } from "./implementation.js";
+import { assertComponentId, assertImplementationBinding } from "./implementation.js";
 import {
   addExactTemporalValues,
   assertExactTemporalValue,
@@ -60,6 +60,7 @@ import {
   nlePathEffectMaskModes,
   nlePictureAnimatedProperties,
   nlePictureBlendModes,
+  nlePictureReconstructions,
   nlePictureMotionBlurAnchors,
   nleProjectFormat,
   nleRigAnimatedProperties,
@@ -487,12 +488,10 @@ function assertProcessTime(value: unknown, duration: ExactTemporalValue, label: 
 }
 
 function assertOperatorCallBase(value: Record<string, unknown>, label: string): void {
-  record(value.operator, `${label}.operator`);
-  onlyKeys(value.operator, ["package", "symbol"], `${label}.operator`);
-  assertPackageSymbol(value.operator as NleOperatorCallBase["operator"], `${label}.operator`);
+  assertComponentId(value.operator, `${label}.operator`);
   assert(typeof value.enabled === "boolean", `${label}.enabled must be boolean.`);
   assertImplementationBinding({
-    implementation: value.operator as NleOperatorCallBase["operator"],
+    component: value.operator,
     parameters: value.parameters as NleOperatorCallBase["parameters"],
   }, `${label}.parameters`);
   if (value.parameterRefs !== undefined) assertParameterRefs(value.parameterRefs, `${label}.parameterRefs`);
@@ -762,16 +761,10 @@ function assertAudioTrackProcesses(value: unknown, label: string): void {
 }
 
 function assertReconstruction(value: unknown, label: string): void {
-  record(value, label);
-  onlyKeys(value, ["using", "parameters"], label);
-  record(value.using, `${label}.using`);
-  onlyKeys(value.using, ["package", "symbol"], `${label}.using`);
-  assertPackageSymbol(value.using as NleOperatorCallBase["operator"], `${label}.using`);
-  record(value.parameters, `${label}.parameters`);
-  assertImplementationBinding({
-    implementation: value.using as NleOperatorCallBase["operator"],
-    parameters: value.parameters,
-  }, label);
+  assert(
+    typeof value === "string" && (nlePictureReconstructions as readonly string[]).includes(value),
+    `${label} must be one of ${nlePictureReconstructions.join(", ")}.`,
+  );
 }
 
 function assertPictureAppearance(value: unknown, duration: ExactTemporalValue, label: string): void {
@@ -946,12 +939,10 @@ function assertPictureItem(
     if (value.reconstruction !== undefined) assertReconstruction(value.reconstruction, `${label}.reconstruction`);
   } else if (value.source === "component") {
     assertTimeMapping(value.sourceTime, value.duration as ExactTemporalValue, `${label}.sourceTime`);
-    record(value.component, `${label}.component`);
-    onlyKeys(value.component, ["package", "symbol"], `${label}.component`);
-    assertPackageSymbol(value.component as NleComponentItem["component"], `${label}.component`);
+    assertComponentId(value.component, `${label}.component`);
     record(value.parameters, `${label}.parameters`);
     assertImplementationBinding({
-      implementation: value.component as NleComponentItem["component"],
+      component: value.component,
       parameters: value.parameters,
     }, label);
     if (value.parameterRefs !== undefined) assertParameterRefs(value.parameterRefs, `${label}.parameterRefs`);
@@ -1762,12 +1753,10 @@ function assertAudioTrack(value: unknown, trackIds: Set<string>, itemIds: Set<st
 }
 
 function assertRelationBinding(operator: unknown, parameters: unknown, label: string): void {
-  record(operator, `${label}.operator`);
-  onlyKeys(operator, ["package", "symbol"], `${label}.operator`);
-  assertPackageSymbol(operator as NleOperatorCallBase["operator"], `${label}.operator`);
+  assertComponentId(operator, `${label}.operator`);
   record(parameters, `${label}.parameters`);
   assertImplementationBinding({
-    implementation: operator as NleOperatorCallBase["operator"],
+    component: operator,
     parameters,
   }, label);
 }

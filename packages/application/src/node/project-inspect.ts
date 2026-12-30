@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   encodePreviewBlocks,
   inferAudiovisualMediaType,
@@ -14,7 +14,15 @@ import {
   ProjectMediaPreviewVersionMismatchError,
   type ProjectMediaSourcePreviewQuery,
 } from "@hypit/media/asset/service";
-import { assertProjectRelativePath, HypitError, isLocalComponentPackage, type ProjectHost } from "@hypit/project";
+import {
+  assertComponentId,
+  assertProjectRelativePath,
+  formatComponentMediaVersion,
+  HypitError,
+  resolveLocalizedText,
+  type HypitComponentOfferingMedia,
+  type ProjectHost,
+} from "@hypit/project";
 import type { NodeProjectHost } from "@hypit/project/node";
 
 export { ProjectMediaPreviewVersionMismatchError };
@@ -348,6 +356,61 @@ export async function importProjectAssetFile(
   return { reference: adopted.reference, kind: entry?.state !== "invalid" ? entry?.kind : undefined, entry };
 }
 
+const COMPONENT_MEDIA_MIME_BY_EXT: Readonly<Record<string, string>> = {
+  ".webp": "image/webp",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+};
+
+export async function readProjectComponentMedia(
+  host: ProjectHost,
+  params: URLSearchParams,
+  signal: AbortSignal,
+): Promise<ProjectAssetMediaResponse> {
+  signal.throwIfAborted();
+  const component = params.get("component")?.trim();
+  const file = params.get("file")?.trim();
+  if (!component || !file) {
+    throw new Error("Component media request requires component and file parameters.");
+  }
+  assertComponentId(component, "Component name");
+  const normalizedFile = file.replaceAll("\\", "/").replace(/^\.\//u, "");
+  if (!normalizedFile.startsWith("offerings/") || normalizedFile.includes("..") || normalizedFile.startsWith("/")) {
+    throw new Error("Component media file must be a relative path under offerings/.");
+  }
+  const ext = extname(normalizedFile).toLowerCase();
+  const mediaType = COMPONENT_MEDIA_MIME_BY_EXT[ext];
+  if (mediaType === undefined) {
+    throw new Error(`Unsupported component media extension "${ext}".`);
+  }
+  const resolved = host.resources.resolveComponentFilePath(component, normalizedFile);
+  if (resolved === undefined) {
+    throw new ProjectAssetNotFoundError(`Component media ${component}/${normalizedFile} was not found.`);
+  }
+  const fileStat = await stat(resolved.address).catch(() => undefined);
+  if (fileStat?.isFile() !== true) {
+    throw new ProjectAssetNotFoundError(`Component media ${component}/${normalizedFile} was not found.`);
+  }
+  const currentVersion = formatComponentMediaVersion(fileStat.size, fileStat.mtimeMs);
+  const versionParam = params.get("v");
+  const version = versionParam !== null && versionParam.length > 0 && versionParam.length <= 512 ? versionParam : undefined;
+  const immutable = version !== undefined && version === currentVersion;
+  const etag = createHash("sha256")
+    .update(JSON.stringify(["component-media-1", component, normalizedFile, currentVersion]))
+    .digest("hex");
+  return {
+    kind: "file",
+    address: resolved.address,
+    mediaType,
+    size: fileStat.size,
+    etag,
+    immutable,
+  };
+}
+
 export type ProjectedAssetSlot = {
   readonly slot: string;
   readonly kinds?: readonly string[];
@@ -360,14 +423,15 @@ export type ProjectedAnimatablePath = {
 };
 
 export type ProjectedComponentOffering = {
-  readonly package: string;
-  readonly id: string;
-  readonly symbol: string;
+  readonly component: string;
+  readonly offering: string;
   readonly key: string;
-  readonly kind: string;
+  readonly role: "component" | "process" | "transition" | "other";
   readonly timeline?: "card" | "text" | "stamp";
-  readonly scope: "local" | "official";
   readonly title: string;
+  readonly description?: string;
+  readonly synthetic?: boolean;
+  readonly media?: HypitComponentOfferingMedia;
   readonly medium?: "picture" | "audio";
   readonly scopes?: readonly ("item" | "adjust" | "track" | "bus")[];
   readonly temporal?: boolean;
@@ -386,24 +450,15 @@ export type ProjectedComponentOffering = {
   readonly parameterSchema?: unknown;
 };
 
-export type ProjectedComponentReconstruction = {
-  readonly package: string;
-  readonly symbol: string;
-  readonly key: string;
-  readonly scope: "local" | "official";
-};
-
 export type ProjectComponentInspectorInput = {
-  readonly packages: NodeProjectHost["packages"];
-  readonly kind?: string;
-  readonly scope?: "all" | "local" | "official";
+  readonly components: NodeProjectHost["componentEnvironment"];
+  readonly role?: string;
   readonly query?: string;
   readonly locale: string;
 };
 
 export type ProjectComponentInspectorResult = {
   readonly offerings: readonly ProjectedComponentOffering[];
-  readonly reconstructions: readonly ProjectedComponentReconstruction[];
 };
 
 export type ProjectComponentInspector = (
@@ -413,45 +468,31 @@ export type ProjectComponentInspector = (
 function neutralInspectProjectComponents(
   input: ProjectComponentInspectorInput,
 ): ProjectComponentInspectorResult {
-  let offerings: ProjectedComponentOffering[] = input.packages.catalog().map(item => {
-    const value = (item.value !== null && typeof item.value === "object" && !Array.isArray(item.value)
-      ? item.value
-      : {}) as Record<string, unknown>;
-    const parameters = value.parameters !== null && typeof value.parameters === "object" && !Array.isArray(value.parameters)
-      ? value.parameters as Readonly<Record<string, unknown>>
-      : {};
-    const scope = isLocalComponentPackage(item.package) ? "local" as const : "official" as const;
-    const title = item.titleMessage !== undefined
-      ? input.packages.message(item.package, input.locale, item.titleMessage, item.title)
-      : item.title;
+  let offerings: ProjectedComponentOffering[] = input.components.offerings().map(item => {
+    const title = input.components.offeringTitle(item, input.locale);
+    const description = item.description === undefined ? undefined : resolveLocalizedText(item.description, input.locale) || undefined;
     return {
-      package: item.package,
-      id: item.id,
-      symbol: item.id,
-      key: `${item.package}#${item.id}`,
-      kind: item.kind,
-      scope,
+      component: item.component,
+      offering: item.id,
+      key: `${item.component}#${item.id}`,
+      role: "other",
       title,
-      parameters,
-      ...(value.duration === undefined ? {} : { duration: value.duration }),
+      ...(description === undefined ? {} : { description }),
+      ...(item.synthetic ? { synthetic: true } : {}),
+      ...(item.media === undefined ? {} : { media: item.media }),
+      parameters: item.parameters ?? {},
+      ...(item.duration === undefined ? {} : { duration: item.duration }),
     };
   });
-  if (input.scope && input.scope !== "all") {
-    offerings = offerings.filter(item => item.scope === input.scope);
-  }
-  if (input.kind) {
-    offerings = offerings.filter(item => item.kind === input.kind);
+  if (input.role) {
+    offerings = offerings.filter(item => item.role === input.role);
   }
   if (input.query) {
     const q = input.query.trim();
-    const byId = offerings.filter(item => item.key === q);
-    offerings = byId.length > 0 ? byId : offerings.filter(item =>
-      `${item.package}#${item.symbol}` === q
-      || item.package === q
-      || (item.scope === "local" && item.package === `local/${q}`),
-    );
+    const byKey = offerings.filter(item => item.key === q);
+    offerings = byKey.length > 0 ? byKey : offerings.filter(item => item.component === q);
   }
-  return { offerings, reconstructions: [] };
+  return { offerings };
 }
 
 export async function inspectProjectComponents(
@@ -459,8 +500,7 @@ export async function inspectProjectComponents(
   options: {
     readonly refresh?: boolean;
     readonly componentInspector?: ProjectComponentInspector;
-    readonly kind?: string;
-    readonly scope?: "all" | "local" | "official";
+    readonly role?: string;
     readonly query?: string;
     readonly locale?: string;
   } = {},
@@ -470,20 +510,18 @@ export async function inspectProjectComponents(
   }
   const locale = options.locale ?? "en";
   const inspect = options.componentInspector ?? neutralInspectProjectComponents;
-  const { offerings, reconstructions } = inspect({
-    packages: host.packages,
-    ...(options.kind === undefined ? {} : { kind: options.kind }),
-    ...(options.scope === undefined ? {} : { scope: options.scope }),
+  const { offerings } = inspect({
+    components: host.componentEnvironment,
+    ...(options.role === undefined ? {} : { role: options.role }),
     ...(options.query === undefined ? {} : { query: options.query }),
     locale,
   });
 
   return {
     root: host.boundary.root,
-    local: host.components.localComponents(),
+    components: host.components.components(),
     diagnostics: host.components.diagnostics(),
     offerings,
-    reconstructions,
   };
 }
 
@@ -575,10 +613,10 @@ async function resolveSafeComponentTarget(root: string, relPath: string, require
 
 export async function listProjectComponentFiles(
   host: NodeProjectHost,
-  options: { readonly slug?: string } = {},
+  options: { readonly component?: string } = {},
 ) {
   const { componentsRoot, realComponents } = await resolveSafeComponentsRoot(host.boundary.root);
-  const rawSlug = options.slug?.trim().replace(/^local\//u, "");
+  const rawName = options.component?.trim();
   const files: { readonly path: string; readonly size: number }[] = [];
   const walk = async (dir: string): Promise<void> => {
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
@@ -594,12 +632,12 @@ export async function listProjectComponentFiles(
       }
     }
   };
-  if (rawSlug !== undefined && rawSlug.length > 0) {
-    const normalizedRel = normalizeComponentRelPath(rawSlug);
-    const slug = normalizedRel.slice("components/".length);
-    const dirTarget = resolve(componentsRoot, slug);
+  if (rawName !== undefined && rawName.length > 0) {
+    const normalizedRel = normalizeComponentRelPath(rawName);
+    const name = normalizedRel.slice("components/".length);
+    const dirTarget = resolve(componentsRoot, name);
     if (!isWithinDirectory(componentsRoot, dirTarget, false)) {
-      throw new HypitError("invalid-request", "invalid-component-path", "Component slug must stay inside components/.");
+      throw new HypitError("invalid-request", "invalid-component-path", "Component name must stay inside components/.");
     }
     const dirLstat = await lstat(dirTarget).catch(() => undefined);
     if (dirLstat?.isSymbolicLink()) {
@@ -622,9 +660,9 @@ export async function listProjectComponentFiles(
     }
     await walk(realComponents);
     const filtered = files.filter(f =>
-      f.path === `components/${slug}`
-      || f.path.startsWith(`components/${slug}.`)
-      || f.path.startsWith(`components/${slug}/`),
+      f.path === `components/${name}`
+      || f.path.startsWith(`components/${name}.`)
+      || f.path.startsWith(`components/${name}/`),
     );
     return { root: host.boundary.root, files: filtered };
   }
@@ -667,10 +705,9 @@ export async function writeProjectComponentFile(
   return {
     path: relPath,
     size: bytes,
-    local: inspected.local,
+    components: inspected.components,
     diagnostics: inspected.diagnostics,
     offerings: inspected.offerings,
-    reconstructions: inspected.reconstructions,
   };
 }
 
@@ -684,7 +721,7 @@ export async function removeProjectComponentPath(
   await host.components.refresh();
   return {
     removed: relPath,
-    local: host.components.localComponents(),
+    components: host.components.components(),
     diagnostics: host.components.diagnostics(),
   };
 }

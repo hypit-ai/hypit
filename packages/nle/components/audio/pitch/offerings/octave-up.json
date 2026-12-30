@@ -1,0 +1,17 @@
+{
+  "title": {
+    "zh-CN": "升八度 (+12 半音)",
+    "zh-TW": "升八度 (+12 半音)",
+    "en": "Octave Up (+12 st)",
+    "ja": "1オクターブ上 (+12)",
+    "ko": "옥타브 업 (+12 st)",
+    "es": "Octava arriba (+12 st)",
+    "fr": "Octave haut (+12 st)",
+    "de": "Oktave höher (+12 st)",
+    "pt": "Oitava acima (+12 st)"
+  },
+  "parameters": {
+    "semitones": 12,
+    "cents": 0
+  }
+}

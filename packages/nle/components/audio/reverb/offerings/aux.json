@@ -1,0 +1,19 @@
+{
+  "title": {
+    "zh-CN": "辅助混响 (100% 湿声)",
+    "zh-TW": "輔助殘響 (100% 濕聲)",
+    "en": "Aux Reverb (100% Wet)",
+    "ja": "Auxリバーブ (100% ウェット)",
+    "ko": "Aux 리버브 (100% 웻)",
+    "es": "Reverb auxiliar (100% húmeda)",
+    "fr": "Réverb auxiliaire (100% wet)",
+    "de": "Aux-Hall (100% Wet)",
+    "pt": "Reverb auxiliar (100% wet)"
+  },
+  "parameters": {
+    "size": 62,
+    "decay": 58,
+    "damping": 5500,
+    "mix": 100
+  }
+}

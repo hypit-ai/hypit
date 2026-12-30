@@ -1,12 +1,12 @@
 import type { ExecutionClient } from "@hypit/execution";
 import type { ProjectAssetCatalog, ProjectAssetService } from "@hypit/media/asset/service";
+import type { ProjectComponentEnvironment } from "./component-environment.js";
 import type { ProjectComponentService } from "./components.js";
 import {
   ProjectDocumentRegistry,
   type OpenProjectDocumentObservation,
   type ProjectDocumentProbe,
 } from "./document-registry.js";
-import type { ProjectPackageEnvironment } from "./package-environment.js";
 import type { ProjectFiles } from "./files.js";
 import { sealProjectManifest } from "./manifest.js";
 import type { ProjectResourceGateway } from "./resources.js";
@@ -16,7 +16,7 @@ export type ProjectHostContext = {
   readonly boundary: ProjectBoundary;
   /** Host-assigned cache scope identifier (e.g. ApplicationProjectId) shared across proxies, render segments, previews, and cache eviction. */
   readonly cacheScope?: string;
-  readonly packages: ProjectPackageEnvironment;
+  readonly componentEnvironment: ProjectComponentEnvironment;
   readonly components?: ProjectComponentService;
   readonly assets: ProjectAssetService;
   readonly files: ProjectFiles;
@@ -57,9 +57,9 @@ export type ProjectHostEventListener = (event: ProjectHostEvent) => void;
 
 export type ProjectHostProjection = {
   readonly name: string;
-  readonly packages: readonly string[];
+  readonly components: readonly string[];
   readonly executionAvailable: boolean;
-  readonly catalog: readonly { readonly package: string; readonly id: string; readonly kind: string; readonly title: string }[];
+  readonly offerings: readonly { readonly component: string; readonly id: string; readonly title: string | Readonly<Record<string, string>> }[];
   readonly documents: readonly OpenProjectDocumentObservation[];
   readonly media: ProjectAssetCatalog;
 };
@@ -67,7 +67,7 @@ export type ProjectHostProjection = {
 export class ProjectHost {
   #boundary: ProjectBoundary;
   readonly cacheScope?: string;
-  readonly #staticPackages: ProjectPackageEnvironment;
+  readonly #staticComponents: ProjectComponentEnvironment;
   readonly components?: ProjectComponentService;
   readonly assets: ProjectAssetService;
   readonly files: ProjectFiles;
@@ -91,7 +91,7 @@ export class ProjectHost {
       manifest: structuredClone(options.boundary.manifest),
     };
     if (options.cacheScope !== undefined) this.cacheScope = options.cacheScope;
-    this.#staticPackages = options.packages;
+    this.#staticComponents = options.componentEnvironment;
     if (options.components !== undefined) this.components = options.components;
     this.assets = options.assets;
     this.files = options.files;
@@ -119,8 +119,8 @@ export class ProjectHost {
     return this.#boundary;
   }
 
-  get packages(): ProjectPackageEnvironment {
-    return this.components?.environment ?? this.#staticPackages;
+  get componentEnvironment(): ProjectComponentEnvironment {
+    return this.components?.environment ?? this.#staticComponents;
   }
 
   get execution(): ExecutionClient | undefined {
@@ -164,9 +164,9 @@ export class ProjectHost {
     ]);
     return {
       name: this.boundary.manifest.name,
-      packages: this.packages.packages(),
+      components: this.componentEnvironment.components(),
       executionAvailable: this.#execution !== undefined,
-      catalog: this.packages.catalog().map(({ package: name, id, kind, title }) => ({ package: name, id, kind, title })),
+      offerings: this.componentEnvironment.offerings().map(({ component, id, title }) => ({ component, id, title })),
       documents,
       media,
     };

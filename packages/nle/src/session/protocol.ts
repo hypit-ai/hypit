@@ -1,30 +1,5 @@
 import type { DefinedKind, DefinedOperation, SessionOperation } from "./operations.js";
 export type { NlePictureFramePatch, NlePictureStackTransformPatch, NlePictureTransformPatch } from "./operations.js";
-export {
-  shelfAssetKinds,
-  shelfCardCategories,
-  shelfFormat,
-  type NleShelfCatalog,
-  type NleShelfChangeListener,
-  type NleShelfProjection,
-  type ProjectedShelfAssetCard,
-  type ProjectedShelfAudioAssetCard,
-  type ProjectedShelfCard,
-  type ProjectedShelfOfferingCard,
-  type ProjectedShelfVisualAssetCard,
-  type ShelfAssetCard,
-  type ShelfAssetKind,
-  type ShelfAudioAssetCard,
-  type ShelfAudioPreview,
-  type ShelfCard,
-  type ShelfCardCategory,
-  type ShelfCardPreview,
-  type ShelfOfferingCard,
-  type ShelfSnapshot,
-  type ShelfSubcategoryEntry,
-  type ShelfVisualAssetCard,
-  type ShelfVisualPreview,
-} from "./shelf.js";
 import type {
   NleEditingSurfaceCommand,
   NleEditingSurfaceStatus,
@@ -78,10 +53,25 @@ export type NleStudioMediaProjection = {
   readonly root: ProjectAssetFolderTree;
 };
 
-export type NleStudioOfferingReference = Pick<DefinedOperation<"component.materialize">, "package" | "offering">;
+export type NleStudioOfferingReference = {
+  readonly component: string;
+  readonly offering?: string;
+};
 
-type NleStudioCatalogCard = NleStudioOfferingReference & {
+export type NleStudioCatalogCardMedia = {
+  readonly poster?: string;
+  readonly posterVersion?: string;
+  readonly motion?: string;
+  readonly motionVersion?: string;
+};
+
+type NleStudioCatalogCard = {
+  readonly component: string;
+  readonly offering: string;
   readonly title: string;
+  readonly description?: string;
+  readonly synthetic?: boolean;
+  readonly card?: NleStudioCatalogCardMedia;
 };
 
 export type NleStudioComponentCatalogEntry = NleStudioCatalogCard & {
@@ -574,7 +564,6 @@ export type NleStudioInvalidation =
   | "inspector"
   | "media"
   | "catalog"
-  | "shelf"
   | "preview"
   | "delivery"
   | "clipboard";

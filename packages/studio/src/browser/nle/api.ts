@@ -1,30 +1,17 @@
 import { createContext, useContext } from "react";
-import type {
-  AdoptPackItemsResult,
-  PackAdoptItem,
-  PackLocalizedText,
-} from "@hypit/application";
 import type { PictureClientDownloadPlan, PictureVideoDeliveryProfile } from "@hypit/picture-program/video";
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
 import type { MediaAssetReference } from "@hypit/media/asset";
 import type { ProjectAssetEdit, ProjectAssetEditResult } from "@hypit/media/asset/service";
 import {
-  packCardKey,
-  resolvePackText,
-} from "@hypit/project";
-import {
-  adoptPackItems,
+  componentMediaUrl,
   editProjectMediaAsset,
   getTabSurfaceId,
   importProjectMediaFile,
-  installHostPack,
-  packAssetMediaUrl,
-  PackInstallError,
 } from "../api.js";
 import { getActiveLocale } from "../shared/i18n.js";
 import { nleT } from "./i18n.js";
 import type {
-  NleShelfProjection,
   NleStudioActionObservation,
   NleStudioActionRequest,
   NleStudioApplyRequest,
@@ -47,12 +34,6 @@ import type {
   NleStudioTimelineCut,
   NleStudioTimelineDrop,
   NleStudioTransitionPictureRoom,
-  ProjectedShelfAssetCard,
-  ProjectedShelfCard,
-  ProjectedShelfOfferingCard,
-  ShelfAssetKind,
-  ShelfCardCategory,
-  ShelfSubcategoryEntry,
 } from "@hypit/nle/session/protocol";
 import type { NleStudioPreviewTier } from "@hypit/nle/session/shared";
 
@@ -61,25 +42,7 @@ function normalizeStudioBase(base: string): string {
   return base.endsWith("/") ? base : `${base}/`;
 }
 
-export type StudioPackLocalizedText = PackLocalizedText;
-export type StudioShelfCategory = ShelfCardCategory;
-export type StudioShelfAssetKind = ShelfAssetKind;
-export type StudioShelfSubcategory = ShelfSubcategoryEntry;
-export type StudioShelfOfferingCard = ProjectedShelfOfferingCard;
-export type StudioShelfAssetCard = ProjectedShelfAssetCard;
-export type StudioShelfCard = ProjectedShelfCard;
-export type StudioShelfProjection = NleShelfProjection;
-export type StudioPackAdoptItem = PackAdoptItem;
-export type StudioAdoptPackItemsResult = AdoptPackItemsResult;
-
-export {
-  adoptPackItems,
-  installHostPack as installPack,
-  packAssetMediaUrl,
-  packCardKey,
-  PackInstallError,
-  resolvePackText,
-};
+export { componentMediaUrl };
 
 export type StudioApplicationHardwareProfile = {
   readonly platform?: string;
@@ -179,7 +142,6 @@ export type NleSessionClient = {
   readonly releaseClientDownload: (sessionId: string) => Promise<void>;
   readonly refreshSession: () => Promise<NleStudioStatus>;
   readonly observeFonts: (sources: readonly string[]) => Promise<readonly import("@hypit/project").SystemFontEntry[]>;
-  readonly readShelf: (refresh?: boolean) => Promise<StudioShelfProjection | undefined>;
 };
 
 export function createNleSessionClient(options: NleSessionClientOptions): NleSessionClient {
@@ -518,18 +480,6 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
   const observeFonts = (sources: readonly string[]) =>
     request<readonly import("@hypit/project").SystemFontEntry[]>("api/fonts/catalog", { sources });
 
-  const readShelf = async (refresh = false): Promise<StudioShelfProjection | undefined> => {
-    try {
-      const response = await fetch(resolveUrl(refresh ? "api/shelf?refresh=1" : "api/shelf"), {
-        headers: studioHeaders(),
-      });
-      if (!response.ok) return undefined;
-      return await response.json() as StudioShelfProjection;
-    } catch {
-      return undefined;
-    }
-  };
-
   return {
     projectId,
     apiBase,
@@ -567,7 +517,6 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     releaseClientDownload,
     refreshSession,
     observeFonts,
-    readShelf,
   };
 }
 

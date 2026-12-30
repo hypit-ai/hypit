@@ -6,7 +6,7 @@ import type {
   NleVec2AnimatedTrack,
   NleVec3AnimatedTrack,
 } from "./animated.js";
-import type { PackageSymbol } from "./implementation.js";
+import type { ComponentId } from "./implementation.js";
 import type { MediaInterpretation } from "@hypit/media";
 import type { ExactTemporalValue, TemporalMapPiece, TemporalRange, TemporalRate } from "@hypit/temporal/algebra";
 
@@ -30,11 +30,10 @@ export type NleMediaReference = {
   readonly path: string;
 };
 
-/** Package selection for a non-default interpretation of one exact mapped signal read. */
-export type NlePictureReconstruction = {
-  readonly using: PackageSymbol;
-  readonly parameters: Readonly<Record<string, unknown>>;
-};
+export const nlePictureReconstructions = ["nearest", "frame-blend", "optical-flow"] as const;
+
+/** Engine frame reconstruction mode for non-default sampling of a timed Picture Media read. */
+export type NlePictureReconstruction = (typeof nlePictureReconstructions)[number];
 
 export type NlePictureFit = "fill" | "contain" | "cover";
 
@@ -460,7 +459,7 @@ export type NleEffectMask = NlePathEffectMask | NlePictureEffectMask;
 
 export type NleOperatorCallBase = {
   readonly id: string;
-  readonly operator: PackageSymbol;
+  readonly operator: ComponentId;
   readonly enabled: boolean;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly parameterRefs?: readonly string[];
@@ -533,7 +532,7 @@ export type NleMediaPictureItem = NlePresentBase & {
 
 export type NleComponentItem = NlePresentBase & {
   readonly source: "component";
-  readonly component: PackageSymbol;
+  readonly component: ComponentId;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly parameterRefs?: readonly string[];
   /** Package-defined input names mapped to portable project Asset references. */
@@ -622,9 +621,7 @@ export type NleParameterGroup = {
 export type NleParameterRecord = {
   readonly id: string;
   readonly name: string;
-  /** Whether this record targets a Component (default) or an Operator (Process/Adjust/Transition). */
-  readonly target?: "component" | "operator";
-  readonly component: PackageSymbol;
+  readonly component: ComponentId;
   /** Named Layer-2 subtree key (e.g. `"style"`, `"grade"`). */
   readonly group: string;
   /** Subtree value payload merged into `parameters[group]`. */
@@ -979,7 +976,7 @@ export type NlePictureTransition = {
   readonly outgoing: string;
   readonly incoming: string;
   readonly duration: ExactTemporalValue;
-  readonly operator: PackageSymbol;
+  readonly operator: ComponentId;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly parameterRefs?: readonly string[];
   /** Package-defined input names mapped to portable project Asset references. */
