@@ -1,8 +1,6 @@
 /**
  * Single-instance explicit concurrency and hibernation state machine for the Dedicated Picture Worker.
- *
- * Replaces module-level `backgroundPaused` / `pendingBackgroundHibernate` / waiter globals and
- * ad-hoc `presentSerial` bypasses with an explicit state model:
+ * with an explicit state model:
  *   `idle` <-> `executing` <-> `parked-at-boundary` -> `hibernated`
  *
  * Invariants:
@@ -35,6 +33,15 @@ export type WorkerScheduler = {
 };
 
 const BACKGROUND_PAUSE_HIBERNATE_MS = 3_000;
+
+/** Let queued messages in, so a cancelled frame stops between two parts of its work. */
+export function yieldToMessages(): Promise<void> {
+  return new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => { port1.close(); resolve(); };
+    port2.postMessage(undefined);
+  });
+}
 
 export function createWorkerScheduler(
   autoHibernateDelayMs = BACKGROUND_PAUSE_HIBERNATE_MS,

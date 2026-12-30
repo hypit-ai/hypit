@@ -1,4 +1,5 @@
 import {
+  clearOpfsCache,
   clearOpfsScope,
   deleteOpfsFile,
   hasBrowserWebGl2Support,
@@ -6,6 +7,8 @@ import {
   listOpfsMetaEntries,
   readOpfsFileBytes,
   RENDER_WORKER_BRIDGE_PROTOCOL_VERSION,
+  subscribeRemovedOpfsKeys,
+  touchOpfsFile,
   writeOpfsMeta,
   type OpfsSegmentMetaWire,
   type PictureWorkerDiagnosticsSnapshot,
@@ -15,7 +18,7 @@ import {
   type RenderWorkerClientMessage,
   type RenderWorkerHostMessage,
 } from "@hypit/picture-program";
-import { getTabSurfaceId } from "./api.js";
+import { getBrowserId, getTabSurfaceId } from "./api.js";
 import type { BridgeGpuLeaseTarget, GpuLeaseCoordinator } from "./gpu-lease-coordinator.js";
 import {
   createPictureWorkerRpcClient,
@@ -74,6 +77,11 @@ function normalizeErrorPayload(error: unknown): {
   return { message: String(error) };
 }
 
+/** The Host prefers a page the user is looking at when it has to choose one to render. */
+function pageAttention(): { readonly visible: boolean; readonly focused: boolean } {
+  return { visible: document.visibilityState === "visible", focused: document.hasFocus() };
+}
+
 /** Probe this browser tab's real WebGPU / WebGL 2, WebCodecs, CPU, and memory capabilities. */
 export async function probeBrowserRenderClientProfile(
   clientId = `studio_${getTabSurfaceId()}`,
@@ -81,6 +89,8 @@ export async function probeBrowserRenderClientProfile(
   const caps = await probeBrowserGraphicsCapabilities();
   return {
     clientId,
+    browserId: getBrowserId(),
+    ...pageAttention(),
     capabilityStage: caps.capabilityStage,
     ...(caps.platform === undefined ? {} : { platform: caps.platform }),
     ...(caps.arch === undefined ? {} : { arch: caps.arch }),
@@ -118,6 +128,7 @@ export function startStudioRenderWorkerHost(options: {
   const { coordinator } = options;
   const noopHandle: StudioRenderWorkerHost = {
     clientId: options.clientId ?? `studio_${getTabSurfaceId()}`,
+    locality: undefined,
     syncGpuLeaseState() {},
     async hibernateBridgeWorkers() {},
     dispose() {},
@@ -134,6 +145,7 @@ export function startStudioRenderWorkerHost(options: {
   let reconnectTimer: number | undefined;
   let reconnectAttempts = 0;
   let cachedProfile: RemoteRenderClientProfileWire | undefined;
+  let locality: "loopback" | "remote" | undefined;
   const workers = new Map<string, ManagedWorker>();
   const pendingOpens = new Map<string, AbortController>();
   let lockClientId = options.clientId ?? `studio_${getTabSurfaceId()}`;
@@ -330,18 +342,13 @@ export function startStudioRenderWorkerHost(options: {
         ...(runtimeConfig.preferredBackend === undefined ? {} : { preferredBackend: runtimeConfig.preferredBackend }),
         ...(runtimeConfig.hostGpuDriverInfo === undefined ? {} : { hostGpuDriverInfo: runtimeConfig.hostGpuDriverInfo }),
       });
-      if (coordinator.isBridgePaused() && !entry.disposed) {
-        entry.rpc.post("setPaused", { paused: true });
-      }
-      const leasedAway = coordinator.isLeasedAway();
-      const rawGpuInfo = leasedAway
+      // While playback or another export has the GPU, the worker opens its device on its first frame instead.
+      const paused = coordinator.isBridgePaused();
+      if (paused && !entry.disposed) entry.rpc.post("setPaused", { paused: true });
+      const rawGpuInfo = paused
         ? undefined
         : await callManagedWorker<unknown>(entry, "ensureGpuReady", {}).catch(() => undefined);
       await callManagedWorker(entry, "prepare", { selection });
-      if (leasedAway && !entry.disposed) {
-        entry.rpc.post("setPaused", { paused: true });
-        void entry.rpc.call("hibernate", {}).catch(() => undefined);
-      }
       const rawBackend = rawGpuInfo !== null && typeof rawGpuInfo === "object"
         ? (rawGpuInfo as { backend?: unknown }).backend
         : undefined;
@@ -491,6 +498,7 @@ export function startStudioRenderWorkerHost(options: {
         });
         return;
       }
+      void touchOpfsFile(msg.opfsKey);
       const res = await fetch(targetUrl, {
         method: "POST",
         headers: { "content-type": "application/octet-stream" },
@@ -554,7 +562,10 @@ export function startStudioRenderWorkerHost(options: {
     switch (msg.type) {
       case "welcome":
         reconnectAttempts = 0;
-        void syncOpfsInventory();
+        locality = msg.locality;
+        coordinator.notifyBridgeChanged();
+        // Only a remote browser stores segments itself. On the Host's machine they are files on disk.
+        void (locality === "remote" ? syncOpfsInventory() : clearOpfsCache()).catch(() => undefined);
         return;
       case "ping":
         sendMessage({ type: "pong", timestamp: msg.timestamp });
@@ -572,7 +583,7 @@ export function startStudioRenderWorkerHost(options: {
         return;
       }
       case "worker.close":
-        disposeWorker(msg.workerId);
+        disposeWorker(msg.workerId, undefined, undefined, msg.immediate === true);
         return;
       case "opfs.upload":
         void handleOpfsUpload(msg);
@@ -655,6 +666,8 @@ export function startStudioRenderWorkerHost(options: {
 
     ws.addEventListener("close", () => {
       if (socket === ws) socket = undefined;
+      locality = undefined;
+      coordinator.notifyBridgeChanged();
       if (!opened) useWsTicket = true;
       disposeAllWorkers();
       coordinator.clearHostGpuLease();
@@ -673,6 +686,19 @@ export function startStudioRenderWorkerHost(options: {
       cachedProfile = profile;
       sendMessage({ type: "client.profile.update", profile });
     });
+  });
+
+  const reportAttention = () => {
+    if (cachedProfile === undefined) return;
+    cachedProfile = { ...cachedProfile, ...pageAttention() };
+    sendMessage({ type: "client.profile.update", profile: cachedProfile });
+  };
+  document.addEventListener("visibilitychange", reportAttention);
+  window.addEventListener("focus", reportAttention);
+  window.addEventListener("blur", reportAttention);
+
+  const unsubscribeRemoved = subscribeRemovedOpfsKeys((opfsKeys) => {
+    sendMessage({ type: "opfs.evicted", opfsKeys });
   });
 
   const unregisterDiagnostics = registerBridgeDiagnosticsProvider(async () => {
@@ -700,6 +726,9 @@ export function startStudioRenderWorkerHost(options: {
     get clientId(): string {
       return lockClientId;
     },
+    get locality() {
+      return locality;
+    },
     syncGpuLeaseState(): void {
       syncPauseToWorkers();
     },
@@ -710,6 +739,10 @@ export function startStudioRenderWorkerHost(options: {
       if (disposed) return;
       disposed = true;
       unsubscribeVerifiedGpu();
+      unsubscribeRemoved();
+      document.removeEventListener("visibilitychange", reportAttention);
+      window.removeEventListener("focus", reportAttention);
+      window.removeEventListener("blur", reportAttention);
       unregisterDiagnostics();
       detachBridge();
       coordinator.clearHostGpuLease();

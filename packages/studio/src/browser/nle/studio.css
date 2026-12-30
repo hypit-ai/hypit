@@ -67,6 +67,15 @@
 .nle-programme-stage[data-visible="false"] { position: absolute; inset: 12px; width: auto; height: auto; visibility: hidden; }
 .nle-source-stage > img, .nle-source-stage > video { display: block; width: 100%; height: 100%; object-fit: contain; }
 .nle-source-stage > video { cursor: pointer; }
+.nle-source-stage { position: relative; }
+.nle-source-notice {
+  position: absolute; inset-inline: 12px; bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 8px; border-radius: 6px; background: var(--surface); color: var(--muted); font-size: var(--font-size-caption);
+  opacity: 1; transition: opacity .2s;
+}
+@starting-style { .nle-source-notice { opacity: 0; } }
+.nle-source-notice > p { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nle-monitor-menu-notice { max-width: 260px; margin: 0; padding: 4px 10px 8px; color: var(--muted); font-size: var(--font-size-caption); overflow-wrap: anywhere; }
 .nle-source-error { text-align: center; color: var(--muted); font-size: var(--font-size-caption); }
 .nle-monitor-waveform { position: relative; display: grid; place-items: center; width: calc(100% - 16px); height: min(100%, 120px); color: var(--muted); }
 .nle-monitor-waveform > .media-waveform { inset: 0; width: 100%; height: 100%; color: var(--nle-audio-wave); }

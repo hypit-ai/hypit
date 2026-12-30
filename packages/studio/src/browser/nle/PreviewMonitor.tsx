@@ -102,8 +102,9 @@ function initialPlayback(key: string | undefined): SourcePlayback {
 function usePlayableVideo(
   source: MonitorSource | undefined,
   isVideo: boolean,
-): NleStudioPlayableMediaProjection | undefined {
+): { readonly playable: NleStudioPlayableMediaProjection | undefined; readonly retryProxy: () => void } {
   const client = useNleClient();
+  const [reads, setReads] = useState(0);
   const [resolved, setResolved] = useState<{
     readonly source: NleStudioMediaEntry;
     readonly value: NleStudioPlayableMediaProjection;
@@ -121,12 +122,14 @@ function usePlayableVideo(
       }
     });
     return () => { stale = true; };
-  }, [active, client, projectEntry]);
-  if (source?.kind === "pack-asset" && isVideo) {
-    return { resource: source.resource, origin: "source" };
-  }
-  if (!active || projectEntry === undefined) return undefined;
-  return resolved?.source === projectEntry ? resolved.value : undefined;
+  }, [active, client, projectEntry, reads]);
+  const retryProxy = useCallback(() => {
+    if (projectEntry !== undefined) void client.retryMediaProxy(projectEntry.id).then(() => setReads(count => count + 1));
+  }, [client, projectEntry]);
+  const playable: NleStudioPlayableMediaProjection | undefined = source?.kind === "pack-asset" && isVideo
+    ? { resource: source.resource, origin: "source" }
+    : active && resolved?.source === projectEntry ? resolved?.value : undefined;
+  return { playable, retryProxy };
 }
 
 function useSourcePlayback(
@@ -374,7 +377,7 @@ const reviewAllTools = [
   ...reviewDrawTools,
 ] as const;
 
-export function PreviewMonitor({ projectName, source, onCloseSource, mediaGeneration, canvas, canvasDisabled, onCanvas, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, transport, onTransport, prerenderEnabled, onPrerenderEnabled, onClearSegmentCache, progress, review, panelToggles, children }: {
+export function PreviewMonitor({ projectName, source, onCloseSource, mediaGeneration, canvas, canvasDisabled, onCanvas, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, transport, onTransport, prerenderEnabled, onPrerenderEnabled, onClearSegmentCache, segmentFailure, progress, review, panelToggles, children }: {
   readonly projectName: string;
   readonly source: MonitorSource | undefined;
   readonly onCloseSource?: () => void;
@@ -405,6 +408,8 @@ export function PreviewMonitor({ projectName, source, onCloseSource, mediaGenera
   readonly prerenderEnabled?: boolean;
   readonly onPrerenderEnabled?: (enabled: boolean) => void;
   readonly onClearSegmentCache?: () => void;
+  /** Why a section of the timeline could not be cached. */
+  readonly segmentFailure?: string | undefined;
   readonly progress?: { readonly sent: number; readonly shown: number } | undefined;
   readonly review?: PreviewMonitorReviewProps;
   readonly panelToggles?: {
@@ -427,7 +432,7 @@ export function PreviewMonitor({ projectName, source, onCloseSource, mediaGenera
   const sourceType = monitorSourceType(source);
   const sourceResource = monitorSourceResource(source);
   const sourceDiagnostic = source?.kind === "project-media" ? source.entry.diagnostic : undefined;
-  const playable = usePlayableVideo(source, sourceType === "video");
+  const { playable, retryProxy } = usePlayableVideo(source, sourceType === "video");
   const playback = useSourcePlayback(source, sourceType, mediaDuration, playable);
   const title = source === undefined
     ? projectName
@@ -689,6 +694,9 @@ export function PreviewMonitor({ projectName, source, onCloseSource, mediaGenera
                   {onClearSegmentCache !== undefined && <Menu.Item className="dropdown-item" onClick={onClearSegmentCache} closeOnClick>
                     <span className="dropdown-item-label">{t("monitor.clearCache")}</span>
                   </Menu.Item>}
+                  {segmentFailure !== undefined && <p className="nle-monitor-menu-notice" role="status">
+                    {t("monitor.cacheFailed", { reason: segmentFailure })}
+                  </p>}
                 </Menu.Group>
               </>}
             </Menu.Popup>
@@ -718,6 +726,10 @@ export function PreviewMonitor({ projectName, source, onCloseSource, mediaGenera
             <video key={elementKey} src={client.resolveUrl(playback.videoSrc)} ref={playback.attach}
               muted={playback.companionAudioSrc !== undefined ? true : muted} preload="auto" playsInline
               onClick={playback.toggle} {...playback.events}/>
+            {playable.proxyFailure !== undefined && <div className="nle-source-notice" role="status">
+              <p title={playable.proxyFailure}>{t("monitor.proxyFailed", { reason: playable.proxyFailure })}</p>
+              <button type="button" className="button" onClick={retryProxy}>{t("common.retry")}</button>
+            </div>}
             {playback.companionAudioSrc !== undefined && (
               <audio key={`${elementKey}:audio`} src={client.resolveUrl(playback.companionAudioSrc)}
                 ref={playback.attachAudio} muted={muted} preload="auto"/>

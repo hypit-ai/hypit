@@ -25,7 +25,7 @@ import { translateWgslToGlsl300, type TranslatedGlslProgram } from "./wgsl-to-gl
  * and drawing primitives (`runFragmentPass`, `drawPoly3d`, `drawQuad`).
  */
 
-const EXTERNAL_VIDEO_UNSUPPORTED = "WebGL 2 cannot bind an external VideoFrame; upload it to a texture first (supportsZeroCopyExternalVideo is false).";
+const EXTERNAL_VIDEO_UNSUPPORTED = "WebGL 2 cannot bind an external VideoFrame; import it through importVideo first.";
 
 type CompiledUniformBinding = {
   readonly name: string;

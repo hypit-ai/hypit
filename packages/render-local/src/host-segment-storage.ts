@@ -55,7 +55,7 @@ export class HostSegmentStorage {
     return dir;
   }
 
-  createTempPaths(scope: string, signature: string, suffix = ""): {
+  createTempPaths(scope: string, signature: string): {
     readonly fileName: string;
     readonly finalPath: string;
     readonly metaPath: string;
@@ -67,14 +67,13 @@ export class HostSegmentStorage {
     const cleanSig = sanitizeSegmentKey(signature);
     const fileName = `${cleanSig}.mp4`;
     const nonce = randomUUID();
-    const tag = suffix.length > 0 ? `.${suffix}` : "";
     return {
       fileName,
       finalPath: join(dir, fileName),
       metaPath: this.metaPath(scope, signature),
-      tmpMedia: join(dir, `.${cleanSig}.${nonce}${tag}.tmp.mp4`),
-      tmpH264: join(dir, `.${cleanSig}.${nonce}${tag}.tmp.h264`),
-      tmpMeta: join(dir, `.${cleanSig}.${nonce}${tag}.tmp.json`),
+      tmpMedia: join(dir, `.${cleanSig}.${nonce}.tmp.mp4`),
+      tmpH264: join(dir, `.${cleanSig}.${nonce}.tmp.h264`),
+      tmpMeta: join(dir, `.${cleanSig}.${nonce}.tmp.json`),
     };
   }
 
@@ -187,6 +186,11 @@ export class HostSegmentStorage {
   async cleanupTempFiles(tmpMedia: string, tmpMeta: string): Promise<void> {
     await unlink(tmpMedia).catch(() => undefined);
     await unlink(tmpMeta).catch(() => undefined);
+  }
+
+  async remove(scope: string, signature: string): Promise<void> {
+    await rm(this.metaPath(scope, signature), { force: true });
+    await rm(join(this.scopeDir(scope), `${sanitizeSegmentKey(signature)}.mp4`), { force: true });
   }
 
   async clearScope(scope: string): Promise<void> {

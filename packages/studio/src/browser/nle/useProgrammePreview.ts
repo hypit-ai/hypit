@@ -22,6 +22,9 @@ import type { PlayheadClock } from "./playhead-clock.js";
 import { playProgramme, prewarmProgrammeAudio, type ProgrammePlaybackMode } from "./programme-playback.js";
 import type { ProgrammeWorkerHost } from "./programme-worker-host.js";
 
+/** How long a stopped picture stays up before it is drawn again in full quality. */
+const PAUSE_SETTLE_MS = 150;
+
 function clampPreviewTarget(raw: number, playbackEnd: number): number {
   return Math.max(0, Math.min(Math.floor(raw), Math.max(0, playbackEnd - 1)));
 }
@@ -143,6 +146,7 @@ export function useProgrammePreview(
   const lastPlayheadLeaseAt = useRef(0);
   const playheadLeaseTimer = useRef<number | undefined>(undefined);
   const pendingSendRaf = useRef<number | undefined>(undefined);
+  const settleTimer = useRef<number | undefined>(undefined);
   const latestSegmentsRef = useRef(renderSegments);
   latestSegmentsRef.current = renderSegments;
   const emitProgress = useCallback((force = false) => {
@@ -293,6 +297,14 @@ export function useProgrammePreview(
   }, [postToPage]);
 
   const scheduleSend = useCallback(() => {
+    clearTimeout(settleTimer.current);
+    const { programme, target } = current.current;
+    const sent = mounted.current?.sent;
+    if (sent?.transport !== undefined && sent.frame === target && running.current === undefined && !programme?.draft) {
+      // Playback just stopped here. Its last frame stays up; the full-quality one follows if nothing else happens.
+      settleTimer.current = window.setTimeout(send, PAUSE_SETTLE_MS);
+      return;
+    }
     if (pendingSendRaf.current !== undefined) return;
     pendingSendRaf.current = requestAnimationFrame(() => {
       pendingSendRaf.current = undefined;
@@ -311,7 +323,7 @@ export function useProgrammePreview(
         playheadLeaseTimer.current = undefined;
       }
       lastPlayheadLeaseAt.current = now;
-      client.reportPreviewPlayhead({ playheadFrame });
+      client.reportPreviewPlayhead({ playheadFrame, active: current.current.scrubbing });
       return;
     }
     if (playheadLeaseTimer.current !== undefined) return;
@@ -320,7 +332,7 @@ export function useProgrammePreview(
       const latestState = current.current;
       if (latestState.programme === undefined || latestState.isPlaying || latestState.deviceUnavailable) return;
       lastPlayheadLeaseAt.current = performance.now();
-      client.reportPreviewPlayhead({ playheadFrame: latestState.target });
+      client.reportPreviewPlayhead({ playheadFrame: latestState.target, active: latestState.scrubbing });
     }, 500 - elapsed);
   }, [client]);
 
@@ -342,6 +354,10 @@ export function useProgrammePreview(
       if (data.kind === "programme-slow-frame"
         && typeof data.frame === "number" && typeof data.durationMs === "number") {
         client.reportPreviewPlayhead({ slowFrame: data.frame, durationMs: data.durationMs });
+        return;
+      }
+      if (data.kind === "programme-segment-broken") {
+        client.reportBrokenSegment(data.signature);
         return;
       }
       if (data.kind === "programme-installed") {
@@ -564,12 +580,11 @@ export function useProgrammePreview(
 
   useEffect(() => () => {
     if (pendingSendRaf.current !== undefined) cancelAnimationFrame(pendingSendRaf.current);
+    clearTimeout(settleTimer.current);
     if (playheadLeaseTimer.current !== undefined) clearTimeout(playheadLeaseTimer.current);
   }, []);
 
-  // Hold the browser-local background prerender pause gate during continuous playback so
-  // background prerender stays smoothly paused across inter-frame gaps (live playback capture
-  // opportunistically caches uncached segments). Playhead prioritization reports separately.
+  // Background rendering stays paused for as long as playback runs. The playhead is reported separately.
   useEffect(() => {
     if (programme === undefined) return;
     if (playheadLeaseTimer.current !== undefined) {
@@ -577,13 +592,13 @@ export function useProgrammePreview(
       playheadLeaseTimer.current = undefined;
     }
     lastPlayheadLeaseAt.current = performance.now();
-    client.reportPreviewPlayhead({ playheadFrame: current.current.target });
+    client.reportPreviewPlayhead({ playheadFrame: current.current.target, active: isPlaying });
     if (!isPlaying) return;
     const releasePause = gpuLease.acquireBackgroundPrerenderPause();
     return () => {
       releasePause();
       lastPlayheadLeaseAt.current = performance.now();
-      client.reportPreviewPlayhead({ playheadFrame: current.current.target });
+      client.reportPreviewPlayhead({ playheadFrame: current.current.target, active: false });
     };
   }, [client, gpuLease, programme?.generation, isPlaying]);
 
@@ -692,6 +707,7 @@ export function useProgrammePreview(
     if (from === undefined || start === undefined || end === undefined || generation === undefined || document === undefined) return;
     const page = mounted.current;
     if (page?.generation !== generation) return;
+    clearTimeout(settleTimer.current);
     const transport = ++sequence.current;
     progress.current = { sent: 0, shown: 0 };
     emitProgress(true);
@@ -711,7 +727,7 @@ export function useProgrammePreview(
         const now = performance.now();
         if (now - lastPlayheadLeaseAt.current >= 1_000) {
           lastPlayheadLeaseAt.current = now;
-          client.reportPreviewPlayhead({ playheadFrame: frame });
+          client.reportPreviewPlayhead({ playheadFrame: frame, active: true });
         }
         if (mode === "realtime") {
           callbacks.current.onFrame(frame);

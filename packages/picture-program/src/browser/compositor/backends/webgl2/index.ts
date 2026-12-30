@@ -206,7 +206,7 @@ export async function createWebGl2Backend(
     maxTexSize: res.maxTexSize,
     maxCubeSize: res.maxCubeSize,
     hasFloat16Render,
-    supportsZeroCopyExternalVideo: false,
+    bindsVideoFrames: false,
     requiresCpuReadbackPresentation,
     empty2dView: res.empty2dView,
     emptyLutView: res.emptyLutView,

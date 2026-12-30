@@ -13,9 +13,7 @@ import {
 } from "@hypit/media";
 import type { ProjectMediaRemuxResult } from "@hypit/media/asset/service";
 import { tryReadFileVersion } from "@hypit/media/asset/service/node";
-import { computeCanonicalVideoTiming } from "@hypit/picture-program";
 import { exactTemporalZero, type ExactTemporalValue } from "@hypit/temporal/algebra";
-import { buildLocalH264EncoderArgs, probeLocalVideoEncoder } from "./hardware.js";
 import { RefCountedSingleFlight } from "./single-flight.js";
 import {
   build10BitPreserveCodecArgs,
@@ -24,12 +22,17 @@ import {
   localPictureDecodeFilters,
   localPictureDecoderInputArgs,
   localPicturePreserve10BitFilters,
-  localPictureProxyFilters,
   localPictureRotationFilters,
   probeLocalVideoStreamSummary,
   runBoundedMediaProcess,
   type LocalVideoStreamSummary,
 } from "./media/index.js";
+import {
+  opaquePictureAttempts,
+  PICTURE_TRANSCODE_RECIPE,
+  transcodePicture,
+  type PictureTranscodeAttempt,
+} from "./media/transcode.js";
 
 // Chromium ships software decoders for H.264/VP9/AV1 on all platforms, whereas HEVC relies on
 // OS/GPU hardware decoders (always present via VideoToolbox on macOS, frequently absent on Linux
@@ -267,6 +270,59 @@ function normalizedTierA10BitInterpretation(
   };
 }
 
+/** Encode straight alpha as one opaque frame: colour in the top half, alpha in the bottom half. */
+function stackedAlphaAttempts(input: {
+  readonly interpretation: VideoPictureInterpretation;
+  readonly extent: { readonly width: number; readonly height: number };
+  readonly preservePlan: ReturnType<typeof localPicturePreserve10BitFilters> | undefined;
+  readonly streamIndex: number;
+  readonly codec: string | undefined;
+}): readonly PictureTranscodeAttempt[] {
+  const { interpretation, extent, preservePlan, streamIndex } = input;
+  const { picture } = interpretation;
+  const inputArgs = localPictureDecoderInputArgs(picture, input.codec, streamIndex);
+  const rotation = localPictureRotationFilters(interpretation.rotationDegrees).map(filter => `${filter},`).join("");
+  const color = preservePlan?.colorimetry ?? buildFfmpegColorimetrySpec();
+  const size = `${extent.width}:${extent.height}`;
+  if (preservePlan === undefined) {
+    const decode = rotation + localPictureDecodeFilters(picture, extent, "rgba", { alphaOutput: "preserve" }).join(",");
+    const toYuv = `scale=in_range=pc:out_color_matrix=${color.scaleMatrix}:out_range=${color.tagRange},format=yuv420p`;
+    return [{
+      inputArgs,
+      outputArgs: [
+        "-filter_complex", [
+          `[0:${streamIndex}]setpts=PTS-STARTPTS,${decode},split[c][a]`,
+          `[c]format=rgb24,${toYuv}[top]`,
+          `[a]alphaextract,${toYuv}[bot]`,
+          `[top][bot]vstack=inputs=2,${color.setparamsFilter},setsar=1[out]`,
+        ].join(";"),
+        "-map", "[out]",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "10",
+        "-g", "15", "-bf", "0", "-pix_fmt", "yuv420p",
+        ...color.ffmpegColorArgs,
+        "-x264-params", color.x264ColorParams,
+      ],
+    }];
+  }
+  const inRange = picture.colorRange === "full" ? "pc" : "tv";
+  const inMatrix = ffmpegScaleMatrix(picture.colorMatrix);
+  const colorScale = [
+    size, "flags=lanczos",
+    ...(inMatrix === undefined ? [] : [`in_color_matrix=${inMatrix}`]),
+    `in_range=${inRange}`, `out_color_matrix=${color.scaleMatrix}`, `out_range=${color.tagRange}`,
+  ].join(":");
+  const filterComplex = [
+    `[0:${streamIndex}]setpts=PTS-STARTPTS,${rotation}split[c][a]`,
+    `[c]scale=${colorScale},format=yuv420p10le[top]`,
+    `[a]alphaextract,scale=${size}:flags=lanczos:in_range=pc:out_color_matrix=${color.scaleMatrix}:out_range=${color.tagRange},format=yuv420p10le[bot]`,
+    `[top][bot]vstack=inputs=2,${color.setparamsFilter},setsar=1[out]`,
+  ].join(";");
+  return [build10BitPreserveCodecArgs("libvpx-vp9", 8), build10BitPreserveCodecArgs("libsvtav1", 14)].map(codec => ({
+    inputArgs,
+    outputArgs: ["-filter_complex", filterComplex, "-map", "[out]", ...codec, ...color.ffmpegColorArgs],
+  }));
+}
+
 /**
  * Guarantee every video source entering Stage 3 is a WebCodecs-decodable ISO-BMFF MP4:
  * 1. Native 8-bit SDR/Log H.264/HEVC/VP9/AV1 or planar 10/12-bit VP9/AV1 in MP4/MOV -> `undefined` (zero work).
@@ -345,23 +401,16 @@ export async function ensureTierAVideoMp4(input: {
     : preservePlan !== undefined && interpretation !== undefined
       ? normalizedTierA10BitInterpretation(extent, interpretation.picture, preservePlan.outMatrix, preservePlan.outRange)
       : normalizedTierAInterpretation(extent, alphaMode);
-  const canonicalTimescale = probe.avgFrameRate === undefined
-    ? undefined
-    : computeCanonicalVideoTiming(probe.avgFrameRate).timescale;
-  const timescaleArgs = canonicalTimescale === undefined
-    ? []
-    : ["-video_track_timescale", String(canonicalTimescale)];
 
   let finalPath = input.destinationPath;
   const useCacheDir = input.cacheDir !== undefined && input.cacheDir.trim().length > 0 && version !== undefined;
   if (useCacheDir) {
     const key = createHash("sha256").update(JSON.stringify([
-      "tier-a-v4",
+      PICTURE_TRANSCODE_RECIPE,
       route,
       version,
       input.streamIndex,
       interpretation ?? null,
-      canonicalTimescale ?? null,
     ])).digest("hex").slice(0, 32);
     finalPath = join(input.cacheDir!, `${key}.tier-a.mp4`);
     const existing = await stat(finalPath).catch(() => undefined);
@@ -378,6 +427,25 @@ export async function ensureTierAVideoMp4(input: {
     }
   }
 
+  const masterAttempts = async (): Promise<readonly PictureTranscodeAttempt[]> => {
+    if (interpretation === undefined || extent === undefined) {
+      throw new Error(`Video ${input.sourcePath} has no picture interpretation to transcode with.`);
+    }
+    if (!hasAlpha) {
+      return await opaquePictureAttempts({
+        interpretation,
+        extent,
+        frameRate: probe.avgFrameRate,
+        streamIndex: input.streamIndex,
+        use: "master",
+        ffmpegPath: input.ffmpegPath,
+      });
+    }
+    return stackedAlphaAttempts({
+      interpretation, extent, preservePlan, streamIndex: input.streamIndex, codec: probe.codec,
+    });
+  };
+
   const runTranscode = async (flightSignal?: AbortSignal): Promise<TierAVideoPrepared> => {
     const targetDir = useCacheDir ? input.cacheDir! : undefined;
     if (targetDir !== undefined) await mkdir(targetDir, { recursive: true });
@@ -385,187 +453,15 @@ export async function ensureTierAVideoMp4(input: {
       ? finalPath
       : join(targetDir, `.${randomUUID()}.tier-a.tmp.mp4`);
 
-    const decoderInputArgs = interpretation === undefined
-      ? []
-      : localPictureDecoderInputArgs(interpretation.picture, probe.codec, input.streamIndex);
-
-    const sdrColor = buildFfmpegColorimetrySpec();
-    const rotationPrefix = (degrees: 0 | 90 | 180 | 270): string => {
-      const list = localPictureRotationFilters(degrees);
-      return list.length === 0 ? "" : `${list.join(",")},`;
-    };
-
-    const build10BitEncodeArgs = (encoder: "libvpx-vp9" | "libsvtav1"): string[] => {
-      const codecArgs = build10BitPreserveCodecArgs(encoder, encoder === "libvpx-vp9" ? 8 : 14);
-      const color = preservePlan?.colorimetry ?? sdrColor;
-
-      if (hasAlpha && interpretation !== undefined && extent !== undefined && preservePlan !== undefined) {
-        const rotation = rotationPrefix(interpretation.rotationDegrees);
-        const inRange = interpretation.picture.colorRange === "full" ? "pc" : "tv";
-        const inMatrix = ffmpegScaleMatrix(interpretation.picture.colorMatrix);
-        const colorScale = [
-          `${extent.width}:${extent.height}`,
-          "flags=lanczos",
-          ...(inMatrix === undefined ? [] : [`in_color_matrix=${inMatrix}`]),
-          `in_range=${inRange}`,
-          `out_color_matrix=${color.scaleMatrix}`,
-          `out_range=${color.tagRange}`,
-        ].join(":");
-        const filterComplex = [
-          `[0:${input.streamIndex}]setpts=PTS-STARTPTS,${rotation}split[c][a]`,
-          `[c]scale=${colorScale},format=yuv420p10le[top]`,
-          `[a]alphaextract,scale=${extent.width}:${extent.height}:flags=lanczos:in_range=pc:out_color_matrix=${color.scaleMatrix}:out_range=${color.tagRange},format=yuv420p10le[bot]`,
-          `[top][bot]vstack=inputs=2,${color.setparamsFilter},setsar=1[out]`,
-        ].join(";");
-        return [
-          "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-          ...decoderInputArgs,
-          "-noautorotate",
-          "-i", input.sourcePath,
-          "-filter_complex", filterComplex,
-          "-map", "[out]",
-          "-fps_mode", "passthrough",
-          ...codecArgs,
-          ...timescaleArgs,
-          ...color.ffmpegColorArgs,
-          "-an", "-sn", "-dn", "-map_metadata", "-1",
-          "-movflags", "+faststart",
-          tempPath,
-        ];
-      }
-
-      const vf = preservePlan !== undefined
-        ? `setpts=PTS-STARTPTS,${preservePlan.filters.join(",")}`
-        : "setpts=PTS-STARTPTS,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p10le,setsar=1";
-      return [
-        "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-        ...decoderInputArgs,
-        "-noautorotate",
-        "-i", input.sourcePath,
-        "-map", `0:${input.streamIndex}`,
-        "-vf", vf,
-        "-fps_mode", "passthrough",
-        ...codecArgs,
-        ...timescaleArgs,
-        ...color.ffmpegColorArgs,
-        "-an", "-sn", "-dn", "-map_metadata", "-1",
-        "-movflags", "+faststart",
-        tempPath,
-      ];
-    };
-
-    const build8BitEncodeArgs = (): string[] => {
-      if (hasAlpha && interpretation !== undefined && extent !== undefined) {
-        const rotation = rotationPrefix(interpretation.rotationDegrees);
-        const decodeChain = rotation + localPictureDecodeFilters(
-          interpretation.picture,
-          extent,
-          "rgba",
-          { alphaOutput: "preserve" },
-        ).join(",");
-        const filterComplex = [
-          `[0:${input.streamIndex}]setpts=PTS-STARTPTS,${decodeChain},split[c][a]`,
-          `[c]format=rgb24,scale=in_range=pc:out_color_matrix=${sdrColor.scaleMatrix}:out_range=${sdrColor.tagRange},format=yuv420p[top]`,
-          `[a]alphaextract,scale=in_range=pc:out_color_matrix=${sdrColor.scaleMatrix}:out_range=${sdrColor.tagRange},format=yuv420p[bot]`,
-          `[top][bot]vstack=inputs=2,${sdrColor.setparamsFilter},setsar=1[out]`,
-        ].join(";");
-        return [
-          "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-          ...decoderInputArgs,
-          "-noautorotate",
-          "-i", input.sourcePath,
-          "-filter_complex", filterComplex,
-          "-map", "[out]",
-          "-fps_mode", "passthrough",
-          "-c:v", "libx264", "-preset", "veryfast", "-crf", "10",
-          "-g", "15", "-bf", "0", "-pix_fmt", "yuv420p",
-          ...timescaleArgs,
-          ...sdrColor.ffmpegColorArgs,
-          "-x264-params", sdrColor.x264ColorParams,
-          "-an", "-sn", "-dn", "-map_metadata", "-1",
-          "-movflags", "+faststart",
-          tempPath,
-        ];
-      }
-
-      const vf = interpretation !== undefined && extent !== undefined
-        ? `setpts=PTS-STARTPTS,${localPictureProxyFilters(interpretation.picture, extent, interpretation.rotationDegrees).join(",")}`
-        : `setpts=PTS-STARTPTS,scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=${sdrColor.scaleMatrix}:out_range=${sdrColor.tagRange},${sdrColor.setparamsFilter},setsar=1`;
-      return [
-        "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-        ...decoderInputArgs,
-        "-noautorotate",
-        "-i", input.sourcePath,
-        "-map", `0:${input.streamIndex}`,
-        "-vf", vf,
-        "-fps_mode", "passthrough",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "14",
-        "-g", "15", "-bf", "0", "-pix_fmt", "yuv420p",
-        ...timescaleArgs,
-        ...sdrColor.ffmpegColorArgs,
-        "-x264-params", sdrColor.x264ColorParams,
-        "-an", "-sn", "-dn", "-map_metadata", "-1",
-        "-movflags", "+faststart",
-        tempPath,
-      ];
-    };
-
-    const runFfmpeg = async (argv: readonly string[]): Promise<void> => {
-      await runBoundedMediaProcess({
-        executable: input.ffmpegPath,
-        argv,
-        timeoutMs: 10 * 60_000,
-        maxStdoutBytes: 1024 * 1024,
+    try {
+      await transcodePicture({
+        sourcePath: input.sourcePath,
+        streamIndex: input.streamIndex,
+        destination: tempPath,
+        attempts: await masterAttempts(),
+        tools: { ffmpegPath: input.ffmpegPath, ffprobePath },
         ...(flightSignal === undefined ? {} : { signal: flightSignal }),
       });
-    };
-
-    try {
-      if (preserve10Bit) {
-        try {
-          await runFfmpeg(build10BitEncodeArgs("libvpx-vp9"));
-        } catch (primaryErr) {
-          if (input.signal?.aborted) throw primaryErr;
-          await unlink(tempPath).catch(() => undefined);
-          await runFfmpeg(build10BitEncodeArgs("libsvtav1"));
-        }
-      } else {
-        try {
-          await runFfmpeg(build8BitEncodeArgs());
-        } catch (primaryErr) {
-          if (input.signal?.aborted || hasAlpha) throw primaryErr;
-          // Fallback when host FFmpeg lacks libx264 (e.g. hardware-only build).
-          await unlink(tempPath).catch(() => undefined);
-          const probed = await probeLocalVideoEncoder(input.ffmpegPath);
-          if (probed.encoder === "libx264") throw primaryErr;
-          const w = extent?.width ?? 1280;
-          const h = extent?.height ?? 720;
-          const built = buildLocalH264EncoderArgs({
-            encoder: probed.encoder,
-            quality: "high",
-            width: w,
-            height: h,
-            fps: probe.avgFrameRate === undefined ? 30 : probe.avgFrameRate.numerator / probe.avgFrameRate.denominator,
-            ...(probe.avgFrameRate === undefined ? {} : { frameRate: probe.avgFrameRate }),
-            gopFrames: 15,
-            vfPrefix: interpretation !== undefined && extent !== undefined
-              ? `setpts=PTS-STARTPTS,${localPictureProxyFilters(interpretation.picture, extent, interpretation.rotationDegrees).join(",")}`
-              : `setpts=PTS-STARTPTS,scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=${sdrColor.scaleMatrix}:out_range=${sdrColor.tagRange},${sdrColor.setparamsFilter},setsar=1`,
-          });
-          await runFfmpeg([
-            "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-            ...built.inputArgs,
-            ...decoderInputArgs,
-            "-noautorotate",
-            "-i", input.sourcePath,
-            "-map", `0:${input.streamIndex}`,
-            "-fps_mode", "passthrough",
-            ...built.outputArgs,
-            "-an", "-sn", "-dn", "-map_metadata", "-1",
-            tempPath,
-          ]);
-        }
-      }
       if (tempPath !== finalPath) {
         await rename(tempPath, finalPath);
         input.onCacheWrite?.();

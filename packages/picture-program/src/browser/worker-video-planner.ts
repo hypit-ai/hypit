@@ -1,3 +1,4 @@
+import { resolveFramePolicy } from "./frame-policy.js";
 import type { VideoPackedAlpha } from "@hypit/media";
 import {
   addRational,
@@ -44,6 +45,7 @@ export type EffectiveVideoRendition = {
   readonly url: string;
   readonly interpretation: PictureProgramVideoSourceState["interpretation"];
   readonly packedAlpha: VideoPackedAlpha | undefined;
+  readonly maxEdge?: number | undefined;
 };
 
 type DecodedPart = {
@@ -73,13 +75,14 @@ export function videoL2CacheKey(
   rendition: {
     readonly interpretation: PictureProgramVideoSourceState["interpretation"];
     readonly packedAlpha: VideoPackedAlpha | undefined;
+    readonly maxEdge?: number | undefined;
   },
   outputLinear: boolean,
 ): string {
   const interp = rendition.interpretation;
   const pic = interp?.picture;
   const sar = interp?.sampleAspectRatio;
-  return `${url}\u0000${decodeIndex}\u0000${outputLinear ? "1" : "0"}\u0000${rendition.packedAlpha ?? ""}\u0000${interp?.rotationDegrees ?? 0}\u0000${sar ? `${sar.numerator}/${sar.denominator}` : "1/1"}\u0000${pic ? `${pic.colorPrimaries}:${pic.colorTransfer}:${pic.colorMatrix}:${pic.colorRange}:${pic.bitDepth}:${pic.alphaMode}` : ""}`;
+  return `${url}\u0000${decodeIndex}\u0000${outputLinear ? "1" : "0"}\u0000${rendition.packedAlpha ?? ""}\u0000${rendition.maxEdge ?? ""}\u0000${interp?.rotationDegrees ?? 0}\u0000${sar ? `${sar.numerator}/${sar.denominator}` : "1/1"}\u0000${pic ? `${pic.colorPrimaries}:${pic.colorTransfer}:${pic.colorMatrix}:${pic.colorRange}:${pic.bitDepth}:${pic.alphaMode}` : ""}`;
 }
 
 export function isHighPrecisionOrHdrRendition(rendition: {
@@ -160,6 +163,7 @@ export function createWorkerVideoPlanner(deps: WorkerVideoPlannerDeps): WorkerVi
       url: baseResolved && streamIndex > 0 ? `${baseResolved}#hypit-stream=${streamIndex}` : baseResolved,
       interpretation: override?.interpretation || entry.interpretation,
       packedAlpha: override !== undefined ? override.packedAlpha : entry.packedAlpha,
+      maxEdge: resolveFramePolicy(options)?.maxVideoEdge,
     };
   }
 
@@ -627,6 +631,7 @@ export function createWorkerVideoPlanner(deps: WorkerVideoPlannerDeps): WorkerVi
                           ...(planarYuv ? { planarYuv } : {}),
                           interpretation: rendition.interpretation,
                           packedAlpha: rendition.packedAlpha,
+                          maxEdge: rendition.maxEdge,
                           outputLinear: linear,
                           ...(info.maxDelta > 0 ? { retainFrames: info.maxDelta + 1 } : {}),
                           deferFlush: true,
@@ -775,6 +780,7 @@ export function createWorkerVideoPlanner(deps: WorkerVideoPlannerDeps): WorkerVi
                       ...(planarYuv ? { planarYuv } : {}),
                       interpretation: rendition.interpretation,
                       packedAlpha: rendition.packedAlpha,
+                      maxEdge: rendition.maxEdge,
                       outputLinear: linear,
                       deferFlush: true,
                     });
@@ -883,6 +889,7 @@ export function createWorkerVideoPlanner(deps: WorkerVideoPlannerDeps): WorkerVi
           blendAlpha: refB ? p.blendAlpha : 0,
           interpretation: rendition.interpretation,
           ...(rendition.packedAlpha === undefined ? {} : { packedAlpha: rendition.packedAlpha }),
+          maxEdge: rendition.maxEdge,
           contentToken,
           primaryToken,
           ...(secondaryToken === undefined ? {} : { secondaryToken }),
@@ -1026,7 +1033,9 @@ export function createWorkerVideoPlanner(deps: WorkerVideoPlannerDeps): WorkerVi
         gpuCacheKey: nextKey,
         secondaryGpuCacheKey: nextSecondaryKey,
       };
-      if (nextSource === null && nextSecondarySource === null && nextPlanarYuv === null && nextSecondaryPlanarYuv === null) {
+      // The original also pins any part that already was a texture, so it can only go early when it held raw frames alone.
+      const heldTexture = Boolean(slot.gpuCacheKey) || Boolean(slot.secondaryGpuCacheKey);
+      if (!heldTexture && nextSource === null && nextSecondarySource === null && nextPlanarYuv === null && nextSecondaryPlanarYuv === null) {
         pendingRawReleases.push(val.release);
         let released = false;
         values[i] = {
@@ -1092,9 +1101,16 @@ export function createWorkerVideoPlanner(deps: WorkerVideoPlannerDeps): WorkerVi
     const state = deps.getState();
     const videoPool = deps.getVideoPool();
     const limit = Math.min(state.frameCount, frame + horizon + 1);
+    // Clips on screen now and about to appear keep their decoders. A finished clip's decoder can be reused.
+    const wanted: string[] = [];
+    const want = (entry: WorkerVideoEntry): void => {
+      const { url } = effectiveVideoRendition(entry, options);
+      if (url) wanted.push(videoPool.streamKeyFor(url, entry.id));
+    };
     const upcoming: { readonly entry: WorkerVideoEntry; readonly nextFrame: number }[] = [];
     for (const entry of deps.getVideos()) {
       if (isFrameInUsage(entry.usage, frame)) {
+        want(entry);
         if (includeCurrent) upcoming.push({ entry, nextFrame: frame });
         continue;
       }
@@ -1103,7 +1119,10 @@ export function createWorkerVideoPlanner(deps: WorkerVideoPlannerDeps): WorkerVi
     }
     upcoming.sort((a, b) => a.nextFrame - b.nextFrame);
     const zeroRat = rational(0n, 1n);
-    for (const item of upcoming.slice(0, 3)) {
+    const next = upcoming.slice(0, 3);
+    for (const { entry } of next) want(entry);
+    videoPool.keepClipStreams(wanted);
+    for (const item of next) {
       const rendition = effectiveVideoRendition(item.entry, options);
       if (!videoPool.supported || !rendition.url) continue;
       const sample = evalVideoAtDiscreteFrame(item.entry, item.nextFrame);

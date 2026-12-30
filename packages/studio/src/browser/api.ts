@@ -152,6 +152,22 @@ export type AttachedSession = {
 
 const surfaceStorageKey = "hypit:studio:surface-id";
 
+const browserStorageKey = "hypit.browser-id";
+
+/** Identifies this browser across tabs and visits. Its tabs share one store of rendered segments. */
+export function getBrowserId(): string {
+  try {
+    const existing = localStorage.getItem(browserStorageKey);
+    if (existing && /^[A-Za-z0-9._-]+$/u.test(existing)) return existing;
+    const created = `browser_${crypto.randomUUID().replace(/-/gu, "").slice(0, 16)}`;
+    localStorage.setItem(browserStorageKey, created);
+    return created;
+  } catch {
+    // Without storage the tab is all that can be identified.
+    return getTabSurfaceId();
+  }
+}
+
 export function getTabSurfaceId(): string {
   try {
     const existing = sessionStorage.getItem(surfaceStorageKey);

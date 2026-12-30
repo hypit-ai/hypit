@@ -72,6 +72,9 @@ export type CompositorPresentation = {
   dispose(): void;
 };
 
+/** Texture slot of a frame shown without compositing. */
+const PRESENT_SLOT = "present";
+
 export function createCompositorPresentation(
   canvas: OffscreenCanvas,
   gpu: CompositorBackend,
@@ -79,7 +82,6 @@ export function createCompositorPresentation(
   metrics: CompositorSessionMetrics,
 ): CompositorPresentation {
   const packer = createOutputPacker(gpu);
-  let externalUploadTex: BackendTexture | null = null;
   const canvasInputCanvases = new Map<string, CachedCanvasInput>();
   // Headless / software 2D OffscreenCanvas readback presentation (owned in Layer 2 and accounted in `GpuTextureLedger`).
   let readbackCanvas: OffscreenCanvas | null = null;
@@ -185,13 +187,6 @@ export function createCompositorPresentation(
     gpu.commitScreenPresentation();
   }
 
-  function deleteExternalUploadTex(immediate = false): void {
-    if (!externalUploadTex) return;
-    const old = externalUploadTex;
-    externalUploadTex = null;
-    old.destroy(immediate);
-  }
-
   function presentExternalSource(source: CanvasImageSource | VideoFrame, outputDensity = 1): boolean {
     gpu.assertAlive("presentExternalSource-enter");
     if (!source) return false;
@@ -210,35 +205,14 @@ export function createCompositorPresentation(
     const screenTarget = gpu.acquireScreenTarget(pixelW, pixelH)!;
     const canvasRegion: PictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
     gpu.clearTarget(screenTarget, [0, 0, 0, 0]);
-    const isOpaqueFrame = typeof VideoFrame === "function"
-      && source instanceof VideoFrame
-      && isOpaqueVideoSource(source);
-    if (isOpaqueFrame && gpu.supportsZeroCopyExternalVideo) {
-      gpu.drawQuad(screenTarget, canvasRegion, pixelW, pixelH, null, canvasRegion, mat4Identity(), 1, null, 0, "none", null, 0, source);
-      gpu.flush();
-      gpu.commitScreenPresentation();
-    } else {
-      if (!externalUploadTex || externalUploadTex.width !== srcW || externalUploadTex.height !== srcH) {
-        deleteExternalUploadTex();
-        externalUploadTex = gpu.createPersistentTexture({
-          width: srcW,
-          height: srcH,
-          format: OFFSCREEN_FORMAT,
-          evict: () => deleteExternalUploadTex(),
-        });
-      } else {
-        externalUploadTex.ledger.touch();
-      }
-      externalUploadTex.ledger.setPinned(true);
-      try {
-        gpu.uploadImage(externalUploadTex, source as VideoSourceLike, { opaque: isOpaqueVideoSource(source) });
-        gpu.drawQuad(screenTarget, canvasRegion, pixelW, pixelH, externalUploadTex.view, canvasRegion, mat4Identity(), 1, null, 0, "none", null, 0, null, isOpaqueFrame ? "linear" : "mip");
-        gpu.flush();
-        gpu.commitScreenPresentation();
-      } finally {
-        externalUploadTex.ledger.setPinned(false);
-      }
-    }
+    const opaque = isOpaqueVideoSource(source);
+    const { frame, texture } = gpu.importVideo(PRESENT_SLOT, source as VideoSourceLike, { opaque });
+    gpu.drawQuad(
+      screenTarget, canvasRegion, pixelW, pixelH, texture?.view ?? null, canvasRegion, mat4Identity(), 1, null, 0,
+      "none", null, 0, frame, opaque ? "linear" : "mip",
+    );
+    gpu.flush();
+    gpu.commitScreenPresentation();
     gpu.assertAlive("presentExternalSource-commit");
     return true;
   }
@@ -402,7 +376,7 @@ export function createCompositorPresentation(
   function dispose(): void {
     invalidateCanvasInputs();
     disposeReadbackCanvas();
-    deleteExternalUploadTex(true);
+    gpu.releaseImportedVideo(slot => slot !== PRESENT_SLOT);
     packer.dispose();
   }
 

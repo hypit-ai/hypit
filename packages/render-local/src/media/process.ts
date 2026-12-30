@@ -1,9 +1,35 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
+import { setPriority } from "node:os";
+import type { BackgroundPause } from "../hardware-gate.js";
 import { terminateLocalChildGracefully } from "../process-tree.js";
 import { mediaProcessEnv } from "./process-env.js";
 
 type ProcessInput = Uint8Array | Iterable<Uint8Array> | AsyncIterable<Uint8Array>;
 type ProcessOutput = { readonly stdout: Buffer; readonly stderr: string };
+
+const BACKGROUND_PRIORITY = 10;
+
+/**
+ * Lower one background child's priority and stop it while the host is busy. Windows has no signal that
+ * stops a process, so there the lower priority alone keeps it out of the way.
+ */
+function followBackgroundPause(child: ChildProcess, pause: BackgroundPause, onChange: (paused: boolean) => void): () => void {
+  if (child.pid !== undefined) {
+    try { setPriority(child.pid, BACKGROUND_PRIORITY); } catch { /* The child already exited. */ }
+  }
+  if (process.platform === "win32") return () => {};
+  const apply = (paused: boolean): void => {
+    child.kill(paused ? "SIGSTOP" : "SIGCONT");
+    onChange(paused);
+  };
+  const unsubscribe = pause.subscribe(apply);
+  if (pause.paused) apply(true);
+  return () => {
+    unsubscribe();
+    // A stopped child cannot act on SIGTERM.
+    if (pause.paused) child.kill("SIGCONT");
+  };
+}
 
 function run(
   executable: string,
@@ -14,6 +40,7 @@ function run(
   maxStdoutBytes = Number.POSITIVE_INFINITY,
   environment?: NodeJS.ProcessEnv,
   signal?: AbortSignal,
+  pause?: BackgroundPause,
 ): Promise<ProcessOutput> {
   signal?.throwIfAborted();
   return new Promise((resolveRun, reject) => {
@@ -27,10 +54,12 @@ function run(
     let err = "";
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let unfollowPause: (() => void) | undefined;
     const finish = (error?: Error): void => {
       if (settled) return;
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
+      unfollowPause?.();
       signal?.removeEventListener("abort", abort);
       if (error === undefined) resolveRun({ stdout: Buffer.concat(out), stderr: err });
       else reject(error);
@@ -39,6 +68,7 @@ function run(
       if (settled) return;
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
+      unfollowPause?.();
       signal?.removeEventListener("abort", abort);
       child.stdin?.destroy();
       void terminateLocalChildGracefully(child).catch(() => undefined).then(() => reject(error));
@@ -46,9 +76,23 @@ function run(
     const abort = (): void => {
       terminateAndFinish(signal?.reason instanceof Error ? signal.reason : new Error("Media process was aborted."));
     };
-    timer = setTimeout(() => {
-      terminateAndFinish(new Error(`${executable} timed out after ${timeoutMs} ms`));
-    }, timeoutMs);
+    // Time spent paused does not count towards the timeout.
+    let remainingMs = timeoutMs;
+    let runningSince = Date.now();
+    const armTimeout = (): void => {
+      runningSince = Date.now();
+      timer = setTimeout(() => {
+        terminateAndFinish(new Error(`${executable} timed out after ${timeoutMs} ms`));
+      }, remainingMs);
+    };
+    armTimeout();
+    if (pause !== undefined) {
+      unfollowPause = followBackgroundPause(child, pause, (paused) => {
+        clearTimeout(timer);
+        if (paused) remainingMs = Math.max(1, remainingMs - (Date.now() - runningSince));
+        else armTimeout();
+      });
+    }
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
     child.stdout?.on("data", (chunk: Buffer) => {
@@ -118,12 +162,14 @@ export async function runBoundedMediaProcess(options: {
   readonly sharedLibraryPath?: string;
   readonly signal?: AbortSignal;
   readonly onStderrLine?: (line: string) => void;
+  /** Runs the process at background priority and stops it while the host is busy. */
+  readonly pause?: BackgroundPause;
 }): Promise<Uint8Array> {
   return (await run(options.executable, options.argv, undefined, options.timeoutMs, options.onStderrLine,
     options.maxStdoutBytes,
     mediaProcessEnv(options.sharedLibraryPath === undefined ? undefined : {
       LD_LIBRARY_PATH: options.sharedLibraryPath,
-    }), options.signal)).stdout;
+    }), options.signal, options.pause)).stdout;
 }
 
 /**

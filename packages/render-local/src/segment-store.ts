@@ -1,6 +1,7 @@
-import { unlink } from "node:fs/promises";
+import { rm, unlink } from "node:fs/promises";
 import { isFatalGpuRenderError, type OpfsSegmentMetaWire, type PictureOutputColorimetry } from "@hypit/picture-program";
 import type {
+  PictureRenderImmediateOptions,
   PictureRenderSegmentArtifact,
   PictureRenderSegmentEvent,
   PictureRenderSegmentJob,
@@ -8,6 +9,7 @@ import type {
   PictureRenderSegmentSlice,
   PictureRenderSegmentStore,
   PictureVideoEncoder,
+  PictureVideoExecutionDetail,
 } from "@hypit/picture-program/video";
 import { DEFAULT_RENDER_SEGMENTS_MAX_BYTES, LocalDiskCacheQuotaManager } from "./disk-cache-quota.js";
 import { RenderClientGpuGate } from "./hardware-gate.js";
@@ -15,20 +17,23 @@ import {
   computeH264TargetBitrate,
   probeLocalVideoEncoder,
   type GpuRendererInfo,
+  type RenderClientProfile,
 } from "./hardware.js";
 import { HostSegmentStorage, sanitizeSegmentKey } from "./host-segment-storage.js";
 import { OpfsSegmentIndex } from "./opfs-segment-index.js";
-import { runRawRgbaExportChunk } from "./render.js";
-import { RefCountedSingleFlight } from "./single-flight.js";
+import { isWebCodecsUnavailableError, runRawRgbaExportChunk } from "./render.js";
+import { resolveRenderRoute, type RenderRoute } from "./render-route.js";
 import {
   activeBackendSupportsRawRgba,
   NO_RENDER_CLIENT_CONNECTED_CODE,
+  NoRenderClientError,
   type PictureFrameCaptureWorker,
   type LocalPictureRenderOptions,
   type PictureWorkerBackend,
+  type WorkerVisualExportResult,
 } from "./types.js";
 import { LocalWarmRenderWorker, type WarmLiveStage } from "./warm-worker.js";
-import { computeClosedGopFrames, encodeWebCodecsH264Chunk } from "./webcodecs-chunk.js";
+import { computeClosedGopFrames, encodeWebCodecsH264Chunk, remuxAnnexBToMp4 } from "./webcodecs-chunk.js";
 
 const PRIORITY_WEIGHT: Readonly<Record<PictureRenderSegmentPriority, number>> = {
   playhead: 0,
@@ -69,6 +74,23 @@ function isTransientDisconnectError(error: unknown): boolean {
   return /remote render client disconnected|remote render worker (?:closed|is closed)|render worker bridge disconnected/iu.test(message);
 }
 
+type SegmentRenderOptions = Pick<PictureRenderImmediateOptions, "onProgress" | "onRendered"> & {
+  /** Yield the GPU to the interactive preview. */
+  readonly pacing?: "background";
+  readonly onSliceClean?: (artifact: PictureRenderSegmentArtifact) => void;
+};
+
+function encodedDetail(summary: WorkerVisualExportResult): Omit<PictureVideoExecutionDetail, "frames"> {
+  return {
+    capture: "webcodecs",
+    encoder: "webcodecs",
+    hardwareEncoder: summary.hardwareEncoder,
+    ...(summary.codec === undefined ? {} : { codec: summary.codec }),
+    ...(summary.timings === undefined ? {} : { timings: summary.timings }),
+    ...(summary.encoderFallback === undefined ? {} : { fallbackReason: summary.encoderFallback }),
+  };
+}
+
 export type LocalRenderSegmentStoreOptions = LocalPictureRenderOptions & {
   readonly directory: string;
   readonly chromePath?: string;
@@ -102,7 +124,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   #active: QueuedSegmentEntry | undefined;
   #pumpLoop: Promise<void> | undefined;
   readonly #topologyListeners = new Set<() => void>();
-  readonly #materializing = new RefCountedSingleFlight<PictureRenderSegmentArtifact | undefined>();
   readonly #scopeEpochs = new Map<string, number>();
   #closed = false;
   readonly #listeners = new Set<(event: PictureRenderSegmentEvent) => void>();
@@ -135,7 +156,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       ...(options.onGpuObserved === undefined ? {} : { onGpuObserved: options.onGpuObserved }),
     });
     this.#opfsIndex = new OpfsSegmentIndex({
-      isClientAlive: (clientId) => this.#isClientOpfsAlive(clientId),
+      isBrowserConnected: browserId => this.#warmWorker.backend.isBrowserConnected?.(browserId) === true,
       persistOpfsMeta: (input) => {
         this.#warmWorker.backend.writeOpfsMeta?.(input);
       },
@@ -151,9 +172,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       }
     });
     this.#unsubscribeTopology = this.#warmWorker.backend.onTopologyChanged?.(() => {
-      for (const evicted of this.#opfsIndex.pruneDisconnected()) {
-        this.#emit({ scope: evicted.scope, signature: evicted.signature, status: "dirty" });
-      }
+      this.#emitBrowserLoss(this.#opfsIndex.pruneDisconnected());
       for (const listener of this.#topologyListeners) {
         try { listener(); } catch { /* ignore */ }
       }
@@ -167,25 +186,28 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     });
   }
 
-  #isClientOpfsAlive(clientId: string): boolean {
-    if (this.#warmWorker.backend.isClientConnected !== undefined) {
-      return this.#warmWorker.backend.isClientConnected(clientId);
-    }
-    return this.#warmWorker.backend.clientProfile()?.clientId === clientId;
-  }
-
   subscribeTopology(listener: () => void): () => void {
     this.#topologyListeners.add(listener);
     return () => { this.#topologyListeners.delete(listener); };
   }
 
-  /**
-   * Re-hydrate persisted browser OPFS segments reported by a (re)connected render client over
-   * `/api/render-worker`, restoring `client-opfs` cache visibility without re-rendering.
-   */
-  hydrateClientOpfs(clientId: string, segments: readonly OpfsSegmentMetaWire[]): number {
+  /** Forget segments a remote browser removed to stay within its storage budget. */
+  evictBrowserSegments(browserId: string, opfsKeys: readonly string[]): void {
+    this.#emitBrowserLoss(this.#opfsIndex.evict(browserId, opfsKeys));
+  }
+
+  /** One browser's copies are gone. Another browser may still hold its own. */
+  #emitBrowserLoss(lost: readonly { readonly scope: string; readonly signature: string }[]): void {
+    for (const { scope, signature } of lost) {
+      const artifact = this.#opfsIndex.lookupAlive(scope, signature);
+      this.#emit(artifact === undefined ? { scope, signature, status: "dirty" } : { scope, signature, status: "clean", artifact });
+    }
+  }
+
+  /** Restore the segments a remote browser still stores after it reconnects. */
+  hydrateBrowserSegments(browserId: string, segments: readonly OpfsSegmentMetaWire[]): number {
     if (this.#closed) return 0;
-    const hydratedArtifacts = this.#opfsIndex.hydrateClientSegments(clientId, segments);
+    const hydratedArtifacts = this.#opfsIndex.hydrateBrowserSegments(browserId, segments);
     if (hydratedArtifacts.length === 0) return 0;
 
     // Settle any queued or active jobs completely satisfied by hydrated OPFS segments.
@@ -273,7 +295,10 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   }
 
   #canRunBackground(): boolean {
-    return !this.#closed && this.#gpuGate.canRunBackground(this.#activeClientId());
+    // Prerendering serves an open Studio. It never starts a browser of its own.
+    return !this.#closed
+      && this.#warmWorker.backend.hasConnectedBrowser?.() !== false
+      && this.#gpuGate.canRunBackground(this.#activeClientId());
   }
 
   #findActiveByKey(key: string): QueuedSegmentEntry | undefined {
@@ -321,11 +346,16 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     active.controller.abort(new DOMException(reason, "AbortError"));
   }
 
-  async lookup(scope: string, signature: string): Promise<PictureRenderSegmentArtifact | undefined> {
+  async lookup(
+    scope: string,
+    signature: string,
+    reader?: { readonly browserId?: string },
+  ): Promise<PictureRenderSegmentArtifact | undefined> {
     if (this.#closed) return undefined;
     const disk = await this.#diskStorage.lookup(scope, signature);
     if (disk !== undefined) return disk;
-    return this.#opfsIndex.lookupAlive(scope, signature);
+    if (reader !== undefined && reader.browserId === undefined) return undefined;
+    return this.#opfsIndex.lookupAlive(scope, signature, reader?.browserId);
   }
 
   #scopeEpoch(scope: string): number {
@@ -336,76 +366,21 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     return this.#diskStorage.pinArtifact(artifact);
   }
 
-  async materializeToHostDisk(
-    scope: string,
-    signature: string,
-    signal?: AbortSignal,
-  ): Promise<PictureRenderSegmentArtifact | undefined> {
-    if (this.#closed) return undefined;
-    signal?.throwIfAborted();
-    const disk = await this.#diskStorage.lookup(scope, signature);
-    if (disk !== undefined) return disk;
-
-    const opfs = this.#opfsIndex.lookupAlive(scope, signature);
-    if (opfs === undefined || opfs.location?.kind !== "client-opfs") return undefined;
-    const { clientId, opfsKey } = opfs.location;
-    const uploadOpfsToFile = this.#warmWorker.backend.uploadOpfsToFile;
-    const stageRegistry = this.#options.stageRegistry;
-    if (uploadOpfsToFile === undefined || stageRegistry === undefined || stageRegistry.mountedOrigin() === undefined) {
-      return undefined;
+  async copyFromBrowser(artifact: PictureRenderSegmentArtifact, destination: string, signal?: AbortSignal): Promise<boolean> {
+    const { uploadOpfsToFile } = this.#warmWorker.backend;
+    const { stageRegistry } = this.#options;
+    if (artifact.location.kind !== "client-opfs" || uploadOpfsToFile === undefined || stageRegistry === undefined) return false;
+    const { browserId, opfsKey } = artifact.location;
+    try {
+      await uploadOpfsToFile({
+        browserId, opfsKey, destinationPath: destination, stageRegistry, ...(signal === undefined ? {} : { signal }),
+      });
+      return true;
+    } catch (error) {
+      if (signal?.aborted || isAbortError(error)) throw error;
+      this.evictBrowserSegments(browserId, [opfsKey]);
+      return false;
     }
-
-    const key = this.#entryKey(scope, signature);
-    const startEpoch = this.#scopeEpoch(scope);
-    return await this.#materializing.run(
-      key,
-      async (flightSignal): Promise<PictureRenderSegmentArtifact | undefined> => {
-        await this.#diskStorage.ensureScopeDir(scope);
-        const paths = this.#diskStorage.createTempPaths(scope, signature, "opfs");
-        try {
-          await uploadOpfsToFile({
-            clientId,
-            opfsKey,
-            destinationPath: paths.tmpMedia,
-            stageRegistry,
-            signal: flightSignal,
-          });
-          flightSignal.throwIfAborted();
-          return await this.#diskStorage.commitTempSegment({
-            scope,
-            signature: opfs.signature,
-            width: opfs.width,
-            height: opfs.height,
-            frameCount: opfs.frameCount,
-            frameRate: opfs.frameRate,
-            quality: opfs.quality,
-            ...(opfs.bitrate === undefined ? {} : { bitrate: opfs.bitrate }),
-            ...(opfs.colorSpace === undefined ? {} : { colorSpace: opfs.colorSpace }),
-            ...(opfs.encoder === undefined ? {} : { encoder: opfs.encoder }),
-            ...(opfs.codec === undefined ? {} : { codec: opfs.codec }),
-            ...(opfs.colorimetry === undefined ? {} : { colorimetry: opfs.colorimetry }),
-            ...(opfs.hardwareEncoder === undefined ? {} : { hardwareEncoder: opfs.hardwareEncoder }),
-            fileName: paths.fileName,
-            finalPath: paths.finalPath,
-            metaPath: paths.metaPath,
-            tmpMedia: paths.tmpMedia,
-            tmpMeta: paths.tmpMeta,
-            assertScopeCurrent: () => {
-              if (flightSignal.aborted || this.#closed || this.#scopeEpoch(scope) !== startEpoch) {
-                throw new DOMException("Render segment scope cleared during materialization.", "AbortError");
-              }
-            },
-          });
-        } catch (error) {
-          await this.#diskStorage.cleanupTempFiles(paths.tmpMedia, paths.tmpMeta);
-          if (flightSignal.aborted || isAbortError(error)) throw error;
-          // Client lost OPFS entry or disconnected: evict stale entry so delivery falls back to GPU render.
-          this.#opfsIndex.delete(scope, signature);
-          return undefined;
-        }
-      },
-      signal,
-    );
   }
 
   #publishRenderedArtifacts(scope: string, artifacts: readonly PictureRenderSegmentArtifact[]): void {
@@ -420,59 +395,74 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     }
   }
 
+  /** Every slice of a job, if all are readable where `route` needs them. */
   async #lookupAllSlices(
     job: Pick<PictureRenderSegmentJob, "scope" | "signature" | "slices">,
-    options?: { readonly requireHostDisk?: boolean },
-  ): Promise<{ readonly primary: PictureRenderSegmentArtifact; readonly artifacts: readonly PictureRenderSegmentArtifact[] } | undefined> {
-    const readSlice = (signature: string) => options?.requireHostDisk === true
-      ? this.#diskStorage.lookup(job.scope, signature)
-      : this.lookup(job.scope, signature);
-    if (job.slices === undefined || job.slices.length === 0) {
-      const hit = await readSlice(job.signature);
-      return hit === undefined ? undefined : { primary: hit, artifacts: [hit] };
-    }
+    route: RenderRoute,
+  ): Promise<readonly PictureRenderSegmentArtifact[] | undefined> {
     const artifacts: PictureRenderSegmentArtifact[] = [];
-    let primary: PictureRenderSegmentArtifact | undefined;
-    for (const slice of job.slices) {
-      const hit = await readSlice(slice.signature);
+    for (const signature of job.slices?.map(slice => slice.signature) ?? [job.signature]) {
+      const hit = await this.lookup(job.scope, signature, route.kind === "browser" ? { browserId: route.browserId } : {});
       if (hit === undefined) return undefined;
       artifacts.push(hit);
-      if (slice.signature === job.signature || primary === undefined) primary = hit;
     }
-    return primary === undefined ? undefined : { primary, artifacts };
+    return artifacts;
+  }
+
+  #clientProfile(clientId?: string): RenderClientProfile | undefined {
+    const { backend } = this.#warmWorker;
+    return clientId === undefined ? backend.clientProfile() : backend.clientProfileFor?.(clientId);
   }
 
   async renderImmediate(
     job: Omit<PictureRenderSegmentJob, "priority" | "order">,
-    signal?: AbortSignal,
-  ): Promise<PictureRenderSegmentArtifact> {
+    options: PictureRenderImmediateOptions = {},
+  ): Promise<readonly PictureRenderSegmentArtifact[]> {
     if (this.#closed) {
       throw new DOMException("Render segment store is closed.", "AbortError");
     }
+    const { signal, onProgress, onRendered } = options;
     signal?.throwIfAborted();
-    const existing = await this.#lookupAllSlices(job, { requireHostDisk: true });
-    if (existing !== undefined) return existing.primary;
-
     const fullJob: PictureRenderSegmentJob = { ...job, priority: "playhead", order: 0 };
     const controller = new AbortController();
     const runSignal = signal === undefined ? controller.signal : AbortSignal.any([controller.signal, signal]);
     const releaseExport = this.#gpuGate.beginExport(
       "Preempted by immediate delivery segment render.",
-      this.#warmWorker.backend.clientProfile()?.clientId,
+      this.#clientProfile(options.clientId)?.clientId,
     );
 
     try {
       return await this.#warmWorker.serialize(async () => {
         runSignal.throwIfAborted();
-        const cached = await this.#lookupAllSlices(job, { requireHostDisk: true });
-        if (cached !== undefined) return cached.primary;
-        const { primary, artifacts } = await this.#executeSegment(fullJob, runSignal, { forceHostDisk: true });
+        const client = this.#clientProfile(options.clientId);
+        if (client === undefined) throw new NoRenderClientError();
+        const cached = options.replace === true ? undefined : await this.#lookupAllSlices(job, resolveRenderRoute(client));
+        if (cached !== undefined) return cached;
+        const render = () => this.#executeSegment(fullJob, client, runSignal, {
+          ...(onProgress === undefined ? {} : { onProgress }),
+          ...(onRendered === undefined ? {} : { onRendered }),
+        });
+        // A stalled or crashed worker was already discarded, so one more try runs in a fresh one.
+        const artifacts = await render().catch(async (error: unknown) => {
+          if (runSignal.aborted || isAbortError(error) || isWebCodecsUnavailableError(error)) throw error;
+          return await render();
+        });
         this.#publishRenderedArtifacts(job.scope, artifacts);
-        return primary;
+        return artifacts;
       });
     } finally {
       releaseExport();
     }
+  }
+
+  async invalidate(scope: string, signature: string): Promise<void> {
+    const opfs = this.#opfsIndex.lookupAlive(scope, signature);
+    if (opfs?.location.kind === "client-opfs") {
+      this.#warmWorker.backend.deleteOpfs?.({ browserId: opfs.location.browserId, opfsKey: opfs.location.opfsKey });
+      this.#opfsIndex.delete(scope, signature, opfs.location.browserId);
+    }
+    await this.#diskStorage.remove(scope, signature);
+    this.#emit({ scope, signature, status: "dirty" });
   }
 
   enqueue(job: PictureRenderSegmentJob): Promise<PictureRenderSegmentArtifact> {
@@ -551,7 +541,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   async clearScope(scope: string): Promise<void> {
     this.#scopeEpochs.set(scope, this.#scopeEpoch(scope) + 1);
     const prefix = `${scope}\u0000`;
-    this.#materializing.cancelMatching(key => key.startsWith(prefix), "Render segment scope cleared.");
     this.#opfsIndex.clearScope(scope);
     this.cancelScope(scope);
     this.#warmWorker.backend.deleteOpfs?.({ scopePrefix: sanitizeSegmentKey(scope) });
@@ -565,7 +554,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     this.#unsubscribeIdle();
     this.#unsubscribeTopology?.();
     this.#unsubscribeQuotaEvict();
-    this.#materializing.cancelMatching(() => true, "Render segment store closed.");
     this.#opfsIndex.clear();
     this.#topologyListeners.clear();
     if (this.#ownsDiskCacheQuota) this.#diskCacheQuota.close();
@@ -627,24 +615,27 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
         entry.clientId = this.#activeClientId();
         this.#active = entry;
         try {
-          const result = await this.#warmWorker.serialize(async () => {
+          const artifacts = await this.#warmWorker.serialize(async () => {
             entry.controller.signal.throwIfAborted();
             if (!this.#canRunBackground()) {
               entry.preempted = true;
               throw new DOMException("Preempted before segment start.", "AbortError");
             }
-            const existing = await this.#lookupAllSlices(entry.job);
+            const client = this.#clientProfile();
+            if (client === undefined) throw new NoRenderClientError();
+            const existing = await this.#lookupAllSlices(entry.job, resolveRenderRoute(client));
             if (existing !== undefined) return existing;
             this.#emitJobStatus(entry.job, "rendering", undefined, entry.publishedSignatures);
-            return await this.#executeSegment(entry.job, entry.controller.signal, {
+            return await this.#executeSegment(entry.job, client, entry.controller.signal, {
+              pacing: "background",
               onSliceClean: (artifact) => {
                 entry.publishedSignatures.add(artifact.signature);
                 this.#publishRenderedArtifacts(entry.job.scope, [artifact]);
               },
             });
           });
-          this.#settleSegmentSuccess(entry, result.primary);
-          const unpublished = result.artifacts.filter(artifact => !entry.publishedSignatures.has(artifact.signature));
+          this.#settleSegmentSuccess(entry, artifacts.find(({ signature }) => signature === entry.job.signature) ?? artifacts[0]!);
+          const unpublished = artifacts.filter(artifact => !entry.publishedSignatures.has(artifact.signature));
           if (unpublished.length > 0) {
             for (const artifact of unpublished) entry.publishedSignatures.add(artifact.signature);
             this.#publishRenderedArtifacts(entry.job.scope, unpublished);
@@ -686,13 +677,10 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
 
   async #executeSegment(
     job: PictureRenderSegmentJob,
+    client: RenderClientProfile,
     signal: AbortSignal,
-    options?: {
-      readonly forceHostDisk?: boolean;
-      readonly onProgress?: (completedFrames: number) => void;
-      readonly onSliceClean?: (artifact: PictureRenderSegmentArtifact) => void;
-    },
-  ): Promise<{ readonly primary: PictureRenderSegmentArtifact; readonly artifacts: readonly PictureRenderSegmentArtifact[] }> {
+    options: SegmentRenderOptions,
+  ): Promise<readonly PictureRenderSegmentArtifact[]> {
     signal.throwIfAborted();
 
     const timeoutController = new AbortController();
@@ -715,8 +703,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       const program = await job.compileProgram(runSignal);
       runSignal.throwIfAborted();
       resetWatchdog();
-      const pinnedClient = this.#warmWorker.backend.clientProfile();
-      const { worker, stage } = await this.#warmWorker.prepareInsideLock(program, runSignal, pinnedClient?.clientId);
+      const { worker, stage } = await this.#warmWorker.prepareInsideLock(program, runSignal, client.clientId);
       runSignal.throwIfAborted();
       resetWatchdog();
 
@@ -725,14 +712,14 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
         ...options,
         onProgress: (completedFrames: number) => {
           resetWatchdog();
-          options?.onProgress?.(completedFrames);
+          options.onProgress?.(completedFrames);
         },
         onSliceClean: (artifact: PictureRenderSegmentArtifact) => {
           resetWatchdog();
-          options?.onSliceClean?.(artifact);
+          options.onSliceClean?.(artifact);
         },
       };
-      return await this.#renderClosedGopMp4(job, program, worker, stage, pinnedClient, runSignal, watchdogOptions);
+      return await this.#renderClosedGopMp4(job, program, worker, stage, resolveRenderRoute(client), runSignal, watchdogOptions);
     } catch (error) {
       if (!signal.aborted) {
         await this.#warmWorker.resetInsideLock().catch(() => undefined);
@@ -748,21 +735,25 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     program: Awaited<ReturnType<PictureRenderSegmentJob["compileProgram"]>>,
     worker: PictureFrameCaptureWorker,
     stage: WarmLiveStage,
-    pinnedClient: ReturnType<LocalWarmRenderWorker["backend"]["clientProfile"]>,
+    route: RenderRoute,
     signal: AbortSignal,
-    options?: {
-      readonly forceHostDisk?: boolean;
-      readonly onProgress?: (completedFrames: number) => void;
-      readonly onSliceClean?: (artifact: PictureRenderSegmentArtifact) => void;
-    },
-  ): Promise<{ readonly primary: PictureRenderSegmentArtifact; readonly artifacts: readonly PictureRenderSegmentArtifact[] }> {
+    options: SegmentRenderOptions,
+  ): Promise<readonly PictureRenderSegmentArtifact[]> {
     const ffmpegPath = this.#options.ffmpegPath ?? "ffmpeg";
-    const isBackgroundPrerender = options?.forceHostDisk !== true;
-    const activeClient = pinnedClient ?? this.#warmWorker.backend.clientProfile();
-    // Route all browser clients with OPFS (both local Studio and remote Web) identically to
-    // zero-upload `client-opfs`; headless CLI Chromium has no OPFS and writes to `host-disk`.
-    const useClientOpfs = options?.forceHostDisk !== true
-      && activeClient?.opfsAvailable === true;
+    const pacing = options.pacing === undefined ? {} : { pacing: options.pacing };
+    const reportRendered = (frames: number, detail: Omit<PictureVideoExecutionDetail, "frames" | "gpuBackend" | "gpuBackendReason" | "gpuRenderer" | "hardwareGpu">) => {
+      const gpu = worker.gpuInfo;
+      options.onRendered?.({
+        ...detail,
+        frames,
+        ...(gpu === undefined ? {} : {
+          ...(gpu.backend === undefined ? {} : { gpuBackend: gpu.backend }),
+          ...(gpu.backendReason === undefined ? {} : { gpuBackendReason: gpu.backendReason }),
+          gpuRenderer: gpu.renderer,
+          hardwareGpu: gpu.hardwareAccelerated,
+        }),
+      });
+    };
     const { width, height } = program.canvas;
     const fps = program.frameRate.numerator / program.frameRate.denominator;
     const slices: readonly PictureRenderSegmentSlice[] = job.slices !== undefined && job.slices.length > 0
@@ -771,21 +762,24 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
 
     const artifacts: PictureRenderSegmentArtifact[] = [];
     let completedFramesPrefix = 0;
+    /** The previous slice's file is written while the browser already renders the next one. */
+    let finishing: Promise<void> = Promise.resolve();
 
     const startScopeEpoch = this.#scopeEpoch(job.scope);
-    for (const slice of slices) {
+    for (const [index, slice] of slices.entries()) {
       signal.throwIfAborted();
       if (this.#closed || this.#scopeEpoch(job.scope) !== startScopeEpoch) {
         throw new DOMException("Render segment scope cleared during encoding.", "AbortError");
       }
       const gopFrames = computeClosedGopFrames(program.frameRate, slice.frameCount);
+      const following = slices[index + 1];
+      const nextFrame = following === undefined ? {} : { nextFrame: following.startFrame };
 
-      // Browser OPFS path: render, encode, and mux faststart MP4 locally in browser OPFS via the shared closed-GOP primitive (0 video upload).
       const targetBitrate = job.bitrate ?? computeH264TargetBitrate(job.quality, width, height, fps);
       const colorSpace: "srgb" | "linear-srgb" = program.document.compositor.workingSpace?.colorSpace === "linear-srgb" ? "linear-srgb" : "srgb";
-      if (useClientOpfs && activeClient !== undefined) {
+      if (route.kind === "browser") {
         const opfsKey = this.#opfsIndex.segmentOpfsKey(job.scope, slice.signature);
-        const { summary } = await encodeWebCodecsH264Chunk({
+        const summary = await encodeWebCodecsH264Chunk({
           worker,
           staged: stage,
           startFrame: slice.startFrame,
@@ -796,23 +790,24 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           quality: job.quality,
           bitrate: targetBitrate,
           gopFrames,
-          opfsKey,
+          target: { kind: "browser", opfsKey },
           onProgress: (progress) => {
-            options?.onProgress?.(completedFramesPrefix + progress.completedFrames);
+            options.onProgress?.(completedFramesPrefix + progress.completedFrames);
           },
-          ...(isBackgroundPrerender ? { pacing: "background" as const } : {}),
+          ...pacing,
+          ...nextFrame,
           signal,
         });
         signal.throwIfAborted();
         if (this.#closed || this.#scopeEpoch(job.scope) !== startScopeEpoch) {
-          this.#warmWorker.backend.deleteOpfs?.({ clientId: activeClient.clientId, opfsKey });
+          this.#warmWorker.backend.deleteOpfs?.({ browserId: route.browserId, opfsKey });
           throw new DOMException("Render segment scope cleared before OPFS commit.", "AbortError");
         }
         const artifact = this.#opfsIndex.commit({
           scope: job.scope,
           signature: slice.signature,
           opfsKey,
-          clientId: activeClient.clientId,
+          browserId: route.browserId,
           width: program.canvas.width,
           height: program.canvas.height,
           frameCount: slice.frameCount,
@@ -825,15 +820,16 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
           hardwareEncoder: summary.hardwareEncoder,
         });
+        reportRendered(slice.frameCount, encodedDetail(summary));
         artifacts.push(artifact);
-        options?.onSliceClean?.(artifact);
+        options.onSliceClean?.(artifact);
         completedFramesPrefix += slice.frameCount;
         continue;
       }
 
       const paths = this.#diskStorage.createTempPaths(job.scope, slice.signature);
-      const encodeWithRawRgbaFallback = async (encoder: PictureVideoEncoder, hardwareEncoder: boolean): Promise<void> => {
-        await runRawRgbaExportChunk({
+      const encodeWithRawRgbaFallback = async (encoder: PictureVideoEncoder, hardwareEncoder: boolean, fallbackReason: string) => {
+        const { detail } = await runRawRgbaExportChunk({
           worker,
           request: {
             program,
@@ -851,20 +847,23 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           options: {
             ffmpegPath,
             onProgress: (progress) => {
-              options?.onProgress?.(completedFramesPrefix + progress.completedFrames);
+              options.onProgress?.(completedFramesPrefix + progress.completedFrames);
             },
           },
+          fallbackReason,
           signal,
         });
+        reportRendered(slice.frameCount, detail);
       };
 
       let usedEncoder: PictureVideoEncoder = "webcodecs";
       let usedCodec: string | undefined;
       let usedColorimetry: PictureOutputColorimetry | undefined;
       let usedHardwareEncoder = true;
+      let bareStream = false;
       try {
         try {
-          const { summary } = await encodeWebCodecsH264Chunk({
+          const summary = await encodeWebCodecsH264Chunk({
             worker,
             staged: stage,
             startFrame: slice.startFrame,
@@ -875,19 +874,20 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
             quality: job.quality,
             bitrate: targetBitrate,
             gopFrames,
-            destination: paths.tmpMedia,
-            h264Path: paths.tmpH264,
-            ffmpegPath,
+            target: { kind: "file", h264Path: paths.tmpH264 },
             onProgress: (progress) => {
-              options?.onProgress?.(completedFramesPrefix + progress.completedFrames);
+              options.onProgress?.(completedFramesPrefix + progress.completedFrames);
             },
-            ...(isBackgroundPrerender ? { pacing: "background" as const } : {}),
+            ...pacing,
+            ...nextFrame,
             signal,
           });
           usedEncoder = "webcodecs";
           usedCodec = summary.codec;
           usedColorimetry = summary.colorimetry;
           usedHardwareEncoder = summary.hardwareEncoder;
+          bareStream = true;
+          reportRendered(slice.frameCount, encodedDetail(summary));
         } catch (error) {
           if (
             signal.aborted
@@ -897,55 +897,73 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           ) {
             throw error;
           }
+          const reason = error instanceof Error ? error.message : String(error);
           const probed = await probeLocalVideoEncoder(ffmpegPath);
           usedEncoder = probed.encoder;
           usedHardwareEncoder = probed.hardware;
           try {
-            await encodeWithRawRgbaFallback(probed.encoder, probed.hardware);
+            await encodeWithRawRgbaFallback(probed.encoder, probed.hardware, reason);
           } catch (fallbackError) {
             if (signal.aborted || isAbortError(fallbackError) || isFatalGpuRenderError(fallbackError) || probed.encoder === "libx264") throw fallbackError;
             await unlink(paths.tmpMedia).catch(() => undefined);
             usedEncoder = "libx264";
             usedHardwareEncoder = false;
-            await encodeWithRawRgbaFallback("libx264", false);
+            await encodeWithRawRgbaFallback("libx264", false, reason);
           }
         }
 
-        const artifact = await this.#diskStorage.commitTempSegment({
-          scope: job.scope,
-          signature: slice.signature,
-          width: program.canvas.width,
-          height: program.canvas.height,
-          frameCount: slice.frameCount,
-          frameRate: program.frameRate,
-          quality: job.quality,
-          bitrate: targetBitrate,
-          colorSpace,
-          encoder: usedEncoder,
-          ...(usedCodec === undefined ? {} : { codec: usedCodec }),
-          ...(usedColorimetry === undefined ? {} : { colorimetry: usedColorimetry }),
-          hardwareEncoder: usedHardwareEncoder,
-          fileName: paths.fileName,
-          finalPath: paths.finalPath,
-          metaPath: paths.metaPath,
-          tmpMedia: paths.tmpMedia,
-          tmpMeta: paths.tmpMeta,
-          assertScopeCurrent: () => {
-            if (signal.aborted || this.#closed || this.#scopeEpoch(job.scope) !== startScopeEpoch) {
-              throw new DOMException("Render segment scope cleared before disk commit.", "AbortError");
-            }
-          },
-        });
-        artifacts.push(artifact);
-        options?.onSliceClean?.(artifact);
+        const commit = async (): Promise<void> => {
+          if (bareStream) {
+            await remuxAnnexBToMp4({
+              h264Path: paths.tmpH264, destination: paths.tmpMedia, frameRate: program.frameRate, ffmpegPath,
+              ...(usedColorimetry === undefined ? {} : { colorimetry: usedColorimetry }),
+            });
+          }
+          const artifact = await this.#diskStorage.commitTempSegment({
+            scope: job.scope,
+            signature: slice.signature,
+            width: program.canvas.width,
+            height: program.canvas.height,
+            frameCount: slice.frameCount,
+            frameRate: program.frameRate,
+            quality: job.quality,
+            bitrate: targetBitrate,
+            colorSpace,
+            encoder: usedEncoder,
+            ...(usedCodec === undefined ? {} : { codec: usedCodec }),
+            ...(usedColorimetry === undefined ? {} : { colorimetry: usedColorimetry }),
+            hardwareEncoder: usedHardwareEncoder,
+            fileName: paths.fileName,
+            finalPath: paths.finalPath,
+            metaPath: paths.metaPath,
+            tmpMedia: paths.tmpMedia,
+            tmpMeta: paths.tmpMeta,
+            assertScopeCurrent: () => {
+              if (this.#closed || this.#scopeEpoch(job.scope) !== startScopeEpoch) {
+                throw new DOMException("Render segment scope cleared before disk commit.", "AbortError");
+              }
+            },
+          });
+          artifacts.push(artifact);
+          options.onSliceClean?.(artifact);
+        };
+        await finishing;
+        finishing = commit().catch(async (error: unknown) => {
+          await this.#diskStorage.cleanupTempFiles(paths.tmpMedia, paths.tmpMeta);
+          throw error;
+        }).finally(() => rm(paths.tmpH264, { force: true }).catch(() => undefined));
+        // Reported where the next slice or the end of the job waits for it.
+        finishing.catch(() => undefined);
         completedFramesPrefix += slice.frameCount;
       } catch (error) {
+        await finishing.catch(() => undefined);
         await this.#diskStorage.cleanupTempFiles(paths.tmpMedia, paths.tmpMeta);
+        await rm(paths.tmpH264, { force: true }).catch(() => undefined);
         throw error;
       }
     }
 
-    const primary = artifacts.find(entry => entry.signature === job.signature) ?? artifacts[0]!;
-    return { primary, artifacts };
+    await finishing;
+    return artifacts;
   }
 }

@@ -4,7 +4,6 @@ import type {
   PackAdoptItem,
   PackLocalizedText,
 } from "@hypit/application";
-import type { PictureClientDownloadPlan, PictureVideoDeliveryProfile } from "@hypit/picture-program/video";
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
 import type { MediaAssetReference } from "@hypit/media/asset";
 import type { ProjectAssetEdit, ProjectAssetEditResult } from "@hypit/media/asset/service";
@@ -136,10 +135,13 @@ export type NleSessionClient = {
   readonly setPreviewTier: (tier: NleStudioPreviewTier) => Promise<NleStudioPreviewProjection>;
   readonly reportPreviewPlayhead: (payload: {
     readonly playheadFrame?: number;
+    readonly active?: boolean;
     readonly slowFrame?: number;
     readonly durationMs?: number;
   }) => void;
   readonly clearPreviewCache: () => void;
+  readonly reportBrokenSegment: (signature: string) => void;
+  readonly retryMediaProxy: (media: string) => Promise<void>;
   readonly readTransitionPictureRoom: (programmeDocument: string, signal?: AbortSignal) => Promise<NleStudioTransitionPictureRoom | undefined>;
   readonly activateProgrammeDocument: (programmeDocument: string) => void;
   readonly readOpen: () => Promise<NleStudioOpenProjection>;
@@ -170,13 +172,8 @@ export type NleSessionClient = {
   readonly readAction: (handle: string) => Promise<NleStudioActionObservation>;
   readonly readPlayableMedia: (media: string) => Promise<NleStudioPlayableMediaProjection>;
   readonly cancelAction: (handle: string) => Promise<NleStudioActionObservation>;
-  readonly prepareClientDownload: (value: {
-    readonly expectedRevision: string;
-    readonly profile: PictureVideoDeliveryProfile;
-    readonly composition?: string;
-    readonly clientId?: string;
-  }, signal?: AbortSignal) => Promise<PictureClientDownloadPlan>;
-  readonly releaseClientDownload: (sessionId: string) => Promise<void>;
+  /** Exports of this project that are still running, including ones started before this page opened. */
+  readonly activeActions: () => Promise<readonly NleStudioActionObservation[]>;
   readonly refreshSession: () => Promise<NleStudioStatus>;
   readonly observeFonts: (sources: readonly string[]) => Promise<readonly import("@hypit/project").SystemFontEntry[]>;
   readonly readShelf: (refresh?: boolean) => Promise<StudioShelfProjection | undefined>;
@@ -338,12 +335,16 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     }).catch(() => undefined);
   };
 
-  const clearPreviewCache: NleSessionClient["clearPreviewCache"] = () => {
-    void fetch(resolveUrl("api/preview/cache/clear"), {
+  const post = async (path: string, payload: unknown): Promise<void> => {
+    await fetch(resolveUrl(path), {
       method: "POST",
-      headers: studioHeaders(),
+      headers: studioHeaders({ "content-type": "application/json" }),
+      body: JSON.stringify(payload),
     }).catch(() => undefined);
   };
+  const clearPreviewCache: NleSessionClient["clearPreviewCache"] = () => { void post("api/preview/cache/clear", {}); };
+  const reportBrokenSegment: NleSessionClient["reportBrokenSegment"] = signature => { void post("api/preview/broken-segment", { signature }); };
+  const retryMediaProxy: NleSessionClient["retryMediaProxy"] = media => post("api/media/proxy/retry", { media });
 
   const readTransitionPictureRoom = async (
     programmeDocument: string,
@@ -503,15 +504,8 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     return value;
   };
 
-  const prepareClientDownload: NleSessionClient["prepareClientDownload"] = (value, signal) =>
-    request<PictureClientDownloadPlan>("api/delivery/client-download", value, signal);
-
-  const releaseClientDownload: NleSessionClient["releaseClientDownload"] = async (sessionId) => {
-    await fetch(resolveUrl(`api/delivery/client-download/${encodeURIComponent(sessionId)}`), {
-      method: "DELETE",
-      headers: studioHeaders(),
-    }).catch(() => undefined);
-  };
+  const activeActions: NleSessionClient["activeActions"] = () =>
+    request<readonly NleStudioActionObservation[]>("api/actions");
 
   const refreshSession = (): Promise<NleStudioStatus> => request("api/refresh", {});
 
@@ -545,6 +539,8 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     setPreviewTier,
     reportPreviewPlayhead,
     clearPreviewCache,
+    reportBrokenSegment,
+    retryMediaProxy,
     readTransitionPictureRoom,
     activateProgrammeDocument,
     readOpen,
@@ -563,8 +559,7 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     readAction,
     readPlayableMedia,
     cancelAction,
-    prepareClientDownload,
-    releaseClientDownload,
+    activeActions,
     refreshSession,
     observeFonts,
     readShelf,

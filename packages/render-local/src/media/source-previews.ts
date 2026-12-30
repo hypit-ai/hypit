@@ -173,6 +173,10 @@ export class LocalMediaSourcePreviews {
     return Promise.all(results);
   }
 
+  #background<T>(operation: () => Promise<T>): Promise<T> {
+    return this.tools.runBackground?.(operation, this.#lifetime.signal) ?? operation();
+  }
+
   async #loadWaveforms(media: ResolvedMedia, version: string, totalSamples: number, samplesPerPeak: number,
     indices: readonly number[], keys: readonly string[], audioStream?: number): Promise<readonly CachedBlock[]> {
     const signal = this.#lifetime.signal;
@@ -186,10 +190,10 @@ export class LocalMediaSourcePreviews {
       end: last >= totalSamples / blockSamples ? media.interpretation.domain!.duration : pcmTime(last * blockSamples),
     });
     const range = rangeAt(indices[0]!, indices.at(-1)! + 1);
-    const envelope = await readLocalWaveformPeaks({
+    const envelope = await this.#background(() => readLocalWaveformPeaks({
       media, range, samplesPerPeak, signal, tools: this.tools,
       ...(audioStream === undefined ? {} : { audioStream }),
-    });
+    }));
     if (await fileVersion(media.resource.address) !== version) throw new Error("The source changed while generating previews.");
     const results = await Promise.all(indices.map(async (index, offset) => {
       const firstPeak = offset * waveformPeaksPerBlock;
@@ -232,12 +236,12 @@ export class LocalMediaSourcePreviews {
       && !positions.some(position => evaluateTemporalMap(picture.map, position, "after") !== undefined)) {
       result = { range: range!, positions, displayAspectRatio };
     } else {
-      const rendered = await renderLocalMediaView({ media, tools: this.tools, signal,
+      const rendered = await this.#background(() => renderLocalMediaView({ media, tools: this.tools, signal,
         request: range === undefined ? { kind: "media.thumbnail", height: 384 }
           : { kind: "media.storyboard", range, frames: positions!.length, height: 384 },
         ...(positions === undefined ? {} : { storyboardPositions: positions }),
         indexVideoFrames: input => this.#index(version, input),
-      });
+      }));
       result = { displayAspectRatio, ...(range === undefined || positions === undefined ? {} : { range, positions }),
         ...(rendered.atlas === undefined ? {} : { atlas: rendered.atlas }), bytes: rendered.bytes };
     }
@@ -336,14 +340,14 @@ export class LocalMediaSourcePreviews {
     } else {
       const targetHeight = Math.min(posterMaxHeight, Math.max(16, Math.round(extent.heightPx)));
       const opaque = picture.interpretation.picture.alphaMode === "opaque";
-      const rendered = await renderLocalMediaView({
+      const rendered = await this.#background(() => renderLocalMediaView({
         media,
         tools: this.tools,
         signal,
         request: { kind: "media.thumbnail", height: targetHeight },
         imageFormat: opaque ? "jpeg" : "png",
         indexVideoFrames: input => this.#index(version, input),
-      });
+      }));
       bytes = rendered.bytes;
       mediaType = rendered.mediaType;
       const dims = probeEncodedImageDimensions(bytes, mediaType);

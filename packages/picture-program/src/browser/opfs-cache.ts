@@ -1,10 +1,7 @@
 /**
- * DOM-free Origin Private File System (OPFS) cache helper shared by Dedicated Web Workers
- * and Studio main-thread hosts (`hypit-opfs://<key>`).
- *
- * Stores content-addressed closed-GOP MP4 segments locally
- * in the executing browser with bounded LRU quota eviction, enabling 0ms local preview hits
- * and zero-video-upload remote pre-rendering.
+ * Rendered MP4 segments kept in a remote browser's Origin Private File System (`hypit-opfs://<key>`),
+ * so playback and downloads never move video over the network. Workers and Studio pages share it.
+ * The least recently used segments are removed once the cache reaches its size limit.
  */
 
 export const OPFS_URL_PREFIX = "hypit-opfs://" as const;
@@ -138,19 +135,6 @@ async function openCacheDir(create: boolean): Promise<OpfsDirectoryHandleLike | 
   }
 }
 
-export async function statOpfsFile(key: string): Promise<{ readonly exists: boolean; readonly size: number }> {
-  const dir = await openCacheDir(false);
-  if (dir === null) return { exists: false, size: 0 };
-  try {
-    const handle = await dir.getFileHandle(keyToFileName(key), { create: false });
-    const file = await handle.getFile();
-    if (file.size <= 0) return { exists: false, size: 0 };
-    return { exists: true, size: file.size };
-  } catch {
-    return { exists: false, size: 0 };
-  }
-}
-
 export async function readOpfsFileBytes(key: string): Promise<Uint8Array | null> {
   const dir = await openCacheDir(false);
   if (dir === null) return null;
@@ -188,61 +172,83 @@ export async function readOpfsFileRange(
   }
 }
 
+/** Tells every page of this browser which segments are gone, so the Host can be told too. */
+const OPFS_REMOVED_CHANNEL = "hypit-render-cache-removed";
+
+function announceRemoved(keys: readonly string[]): void {
+  if (keys.length === 0 || typeof BroadcastChannel !== "function") return;
+  const channel = new BroadcastChannel(OPFS_REMOVED_CHANNEL);
+  channel.postMessage(keys);
+  channel.close();
+}
+
+export function subscribeRemovedOpfsKeys(listener: (keys: readonly string[]) => void): () => void {
+  if (typeof BroadcastChannel !== "function") return () => {};
+  const channel = new BroadcastChannel(OPFS_REMOVED_CHANNEL);
+  channel.onmessage = ({ data }) => { if (Array.isArray(data)) listener(data as readonly string[]); };
+  return () => channel.close();
+}
+
+async function* cachedFiles(dir: OpfsDirectoryHandleLike): AsyncGenerator<OpfsFileHandleLike> {
+  if (dir.values !== undefined) {
+    for await (const entry of dir.values()) if (entry.kind === "file") yield entry;
+  } else if (dir.entries !== undefined) {
+    for await (const [, entry] of dir.entries()) if (entry.kind === "file") yield entry;
+  }
+}
+
+async function removeSegment(dir: OpfsDirectoryHandleLike, key: string): Promise<void> {
+  await Promise.all([keyToFileName(key), keyToMetaFileName(key)].map(name => dir.removeEntry(name).catch(() => undefined)));
+}
+
 let evictionInFlight: Promise<void> | undefined;
 
 async function enforceOpfsQuota(dir: OpfsDirectoryHandleLike, maxBytes: number): Promise<void> {
-  if (evictionInFlight !== undefined) return await evictionInFlight;
-  evictionInFlight = (async () => {
-    try {
-      const iter = typeof dir.values === "function"
-        ? dir.values()
-        : typeof dir.entries === "function"
-          ? (async function* () {
-              for await (const [, h] of dir.entries!()) yield h;
-            })()
-          : undefined;
-      if (iter === undefined) return;
-      const mp4Files: { readonly name: string; readonly key: string; readonly size: number; readonly lastModified: number }[] = [];
-      const metaFiles = new Map<string, string>();
-      let total = 0;
-      for await (const entry of iter) {
-        if (entry.kind !== "file") continue;
-        if (entry.name.endsWith(OPFS_META_SUFFIX)) {
-          metaFiles.set(metaFileNameToKey(entry.name), entry.name);
-          continue;
-        }
-        try {
-          const f = await entry.getFile();
-          const key = fileNameToKey(entry.name);
-          mp4Files.push({ name: entry.name, key, size: f.size, lastModified: f.lastModified });
-          total += f.size;
-        } catch {
-          // Ignore concurrently removed entries.
-        }
-      }
-      const liveKeys = new Set(mp4Files.map(file => file.key));
-      for (const [key, metaName] of metaFiles) {
-        if (!liveKeys.has(key)) {
-          await dir.removeEntry(metaName).catch(() => undefined);
-        }
-      }
-      if (total <= maxBytes) return;
-      const target = Math.floor(maxBytes * 0.8);
-      mp4Files.sort((a, b) => a.lastModified - b.lastModified);
-      for (const file of mp4Files) {
-        if (total <= target) break;
-        await dir.removeEntry(file.name).catch(() => undefined);
-        const pairedMeta = metaFiles.get(file.key);
-        if (pairedMeta !== undefined) {
-          await dir.removeEntry(pairedMeta).catch(() => undefined);
-        }
-        total -= file.size;
-      }
-    } finally {
-      evictionInFlight = undefined;
+  evictionInFlight ??= (async () => {
+    const segments = new Map<string, { size: number; usedAt: number }>();
+    const descriptions = new Map<string, number>();
+    for await (const entry of cachedFiles(dir)) {
+      // Files can disappear while listing.
+      const file = await entry.getFile().catch(() => undefined);
+      if (file === undefined) continue;
+      if (entry.name.endsWith(OPFS_META_SUFFIX)) descriptions.set(metaFileNameToKey(entry.name), file.lastModified);
+      else segments.set(fileNameToKey(entry.name), { size: file.size, usedAt: file.lastModified });
     }
-  })();
-  return await evictionInFlight;
+    let total = 0;
+    for (const [key, segment] of segments) {
+      total += segment.size;
+      segment.usedAt = Math.max(segment.usedAt, descriptions.get(key) ?? 0);
+    }
+    if (total <= maxBytes) return;
+    const removed: string[] = [];
+    for (const [key, { size }] of [...segments].sort((a, b) => a[1].usedAt - b[1].usedAt)) {
+      if (total <= maxBytes * 0.8) break;
+      await removeSegment(dir, key);
+      removed.push(key);
+      total -= size;
+    }
+    announceRemoved(removed);
+  })().finally(() => { evictionInFlight = undefined; });
+  await evictionInFlight;
+}
+
+/** Mark a segment as just used by rewriting its small description file. */
+export async function touchOpfsFile(key: string): Promise<void> {
+  const dir = await openCacheDir(false);
+  if (dir === null) return;
+  try {
+    const handle = await dir.getFileHandle(keyToMetaFileName(key), { create: false });
+    await writeHandleBytes(handle, new Uint8Array(await (await handle.getFile()).arrayBuffer()));
+  } catch {
+    // A segment without a description is ordered by when it was written.
+  }
+}
+
+/** Remove everything this browser stores for rendering. */
+export async function clearOpfsCache(): Promise<void> {
+  const nav = (globalThis as GlobalWithStorage).navigator;
+  const root = await nav?.storage?.getDirectory?.();
+  await root?.removeEntry(OPFS_CACHE_DIR, { recursive: true }).catch(() => undefined);
 }
 
 export async function writeOpfsFile(
@@ -257,7 +263,7 @@ export async function writeOpfsFile(
   const fileName = keyToFileName(key);
   const handle = await dir.getFileHandle(fileName, { create: true });
   await writeHandleBytes(handle, data);
-  void enforceOpfsQuota(dir, maxQuotaBytes);
+  void enforceOpfsQuota(dir, maxQuotaBytes).catch(() => undefined);
   return data.byteLength;
 }
 
@@ -272,117 +278,40 @@ export async function writeOpfsMeta(key: string, meta: unknown): Promise<void> {
 export async function deleteOpfsFile(key: string): Promise<void> {
   const dir = await openCacheDir(false);
   if (dir === null) return;
-  await Promise.all([
-    dir.removeEntry(keyToFileName(key)).catch(() => undefined),
-    dir.removeEntry(keyToMetaFileName(key)).catch(() => undefined),
-  ]);
+  await removeSegment(dir, key);
+  announceRemoved([sanitizeOpfsKey(key)]);
 }
 
 export async function clearOpfsScope(scopePrefix: string): Promise<void> {
   const dir = await openCacheDir(false);
   if (dir === null) return;
   const safePrefix = `${sanitizeOpfsKey(scopePrefix)}__`;
-  const iter = typeof dir.values === "function"
-    ? dir.values()
-    : typeof dir.entries === "function"
-      ? (async function* () {
-          for await (const [, h] of dir.entries!()) yield h;
-        })()
-      : undefined;
-  if (iter === undefined) return;
-  const victims: string[] = [];
-  for await (const entry of iter) {
-    if (entry.kind === "file" && entry.name.startsWith(safePrefix)) {
-      victims.push(entry.name);
-    }
-  }
-  for (const name of victims) {
-    await dir.removeEntry(name).catch(() => undefined);
-  }
+  const names: string[] = [];
+  for await (const { name } of cachedFiles(dir)) if (name.startsWith(safePrefix)) names.push(name);
+  for (const name of names) await dir.removeEntry(name).catch(() => undefined);
 }
 
-export async function listOpfsEntries(
-  scopePrefix?: string,
-): Promise<readonly { readonly key: string; readonly size: number; readonly lastModified: number }[]> {
+/** Every complete stored segment with its description. Descriptions without a segment are removed. */
+export async function listOpfsMetaEntries<T = unknown>(): Promise<readonly { readonly key: string; readonly size: number; readonly meta: T }[]> {
   const dir = await openCacheDir(false);
   if (dir === null) return [];
-  const safePrefix = scopePrefix === undefined ? undefined : `${sanitizeOpfsKey(scopePrefix)}__`;
-  const iter = typeof dir.values === "function"
-    ? dir.values()
-    : typeof dir.entries === "function"
-      ? (async function* () {
-          for await (const [, h] of dir.entries!()) yield h;
-        })()
-      : undefined;
-  if (iter === undefined) return [];
-  const out: { readonly key: string; readonly size: number; readonly lastModified: number }[] = [];
-  for await (const entry of iter) {
-    if (entry.kind !== "file" || !entry.name.endsWith(".mp4")) continue;
-    if (safePrefix !== undefined && !entry.name.startsWith(safePrefix)) continue;
-    try {
-      const file = await entry.getFile();
-      if (file.size > 0) {
-        out.push({ key: fileNameToKey(entry.name), size: file.size, lastModified: file.lastModified });
-      }
-    } catch {
-      // Ignore concurrently deleted files.
-    }
-  }
-  return out;
-}
-
-/**
- * Scan OPFS for persisted `.meta.json` sidecars whose paired `.mp4` exists and is non-empty.
- * Automatically removes orphaned or malformed `.meta.json` files.
- */
-export async function listOpfsMetaEntries<T = unknown>(
-  scopePrefix?: string,
-): Promise<readonly { readonly key: string; readonly size: number; readonly meta: T }[]> {
-  const dir = await openCacheDir(false);
-  if (dir === null) return [];
-  const safePrefix = scopePrefix === undefined ? undefined : `${sanitizeOpfsKey(scopePrefix)}__`;
-  const iter = typeof dir.values === "function"
-    ? dir.values()
-    : typeof dir.entries === "function"
-      ? (async function* () {
-          for await (const [, h] of dir.entries!()) yield h;
-        })()
-      : undefined;
-  if (iter === undefined) return [];
-  const mp4Sizes = new Map<string, number>();
-  const metaHandles = new Map<string, OpfsFileHandleLike>();
-  for await (const entry of iter) {
-    if (entry.kind !== "file") continue;
-    if (safePrefix !== undefined && !entry.name.startsWith(safePrefix)) continue;
-    if (entry.name.endsWith(".mp4")) {
-      try {
-        const file = await entry.getFile();
-        if (file.size > 0) mp4Sizes.set(fileNameToKey(entry.name), file.size);
-      } catch {
-        // Ignore concurrently removed files.
-      }
-    } else if (entry.name.endsWith(OPFS_META_SUFFIX)) {
-      metaHandles.set(metaFileNameToKey(entry.name), entry);
+  const sizes = new Map<string, number>();
+  const descriptions: OpfsFileHandleLike[] = [];
+  for await (const entry of cachedFiles(dir)) {
+    if (entry.name.endsWith(OPFS_META_SUFFIX)) descriptions.push(entry);
+    else if (entry.name.endsWith(".mp4")) {
+      const file = await entry.getFile().catch(() => undefined);
+      if (file !== undefined && file.size > 0) sizes.set(fileNameToKey(entry.name), file.size);
     }
   }
   const out: { readonly key: string; readonly size: number; readonly meta: T }[] = [];
-  for (const [key, handle] of metaHandles) {
-    const size = mp4Sizes.get(key);
-    if (size === undefined || size <= 0) {
-      void dir.removeEntry(handle.name).catch(() => undefined);
-      continue;
-    }
-    try {
-      const file = await handle.getFile();
-      const parsed = JSON.parse(await file.text()) as T;
-      if (parsed !== null && typeof parsed === "object") {
-        out.push({ key, size, meta: parsed });
-      } else {
-        void dir.removeEntry(handle.name).catch(() => undefined);
-      }
-    } catch {
-      void dir.removeEntry(handle.name).catch(() => undefined);
-    }
+  for (const handle of descriptions) {
+    const key = metaFileNameToKey(handle.name);
+    const size = sizes.get(key);
+    let meta: T | undefined;
+    try { meta = JSON.parse(await (await handle.getFile()).text()) as T; } catch { /* Removed below. */ }
+    if (size === undefined || meta === null || typeof meta !== "object") await dir.removeEntry(handle.name).catch(() => undefined);
+    else out.push({ key, size, meta });
   }
   return out;
 }

@@ -4,22 +4,20 @@ import {
   type OpfsSegmentMetaWire,
   type PictureFrameRequest,
   type PictureFrameSpan,
-  type PictureProgramUpdate,
   type PictureRasterRequest,
   type RemoteRenderClientProfileWire,
   type RemoteWorkerGpuInfoWire,
-  type RenderWorkerBytesWire,
   type RenderWorkerClientMessage,
   type RenderWorkerHostMessage,
 } from "@hypit/picture-program";
 import type { GpuRendererInfo, RenderClientProfile } from "./hardware.js";
 import type { RenderClientGpuGate } from "./hardware-gate.js";
+import { openPictureWorkerSession } from "./picture-worker-session.js";
 import type { RenderStageRegistry } from "./server.js";
 import {
   activeBackendSupportsRawRgba,
   NO_RENDER_CLIENT_CONNECTED_CODE,
   NoRenderClientError,
-  RemoteRawRgbaDisallowedError,
   resolveRawRgbaPictureBackend,
   type GpuHibernationLeaseRequest,
   type PictureFrameCaptureWorker,
@@ -27,10 +25,6 @@ import {
   type PictureWorkerBackend,
   type PictureWorkerBackendAvailability,
   type StagedPictureProgram,
-  type WorkerStillExportRequest,
-  type WorkerStillExportResult,
-  type WorkerVisualExportRequest,
-  type WorkerVisualExportResult,
 } from "./types.js";
 
 /** Structural WebSocket connection contract matching `@hypit/application/node` `JsonWebSocketConnection`. */
@@ -65,7 +59,6 @@ const HANDSHAKE_TIMEOUT_MS = 10_000;
 const HEARTBEAT_INTERVAL_MS = 15_000;
 const HEARTBEAT_STALE_MS = 45_000;
 const WORKER_OPEN_TIMEOUT_MS = 30_000;
-const CANCEL_SETTLE_TIMEOUT_MS = 5_000;
 const GPU_LEASE_ACK_TIMEOUT_MS = 1_500;
 
 type ActiveGpuLease = {
@@ -103,6 +96,9 @@ function parseRemoteProfile(
     : `remote_${randomUUID().slice(0, 12)}`;
   return {
     clientId,
+    browserId: typeof raw.browserId === "string" && raw.browserId.length > 0 ? raw.browserId : clientId,
+    visible: raw.visible === true,
+    focused: raw.focused === true,
     locality,
     capabilityStage: raw.capabilityStage === "verified" ? "verified" : "probed",
     ...(typeof raw.platform === "string" ? { platform: raw.platform } : {}),
@@ -122,13 +118,6 @@ function parseRemoteProfile(
   };
 }
 
-function isBytesWire(value: unknown): value is RenderWorkerBytesWire {
-  return value !== null
-    && typeof value === "object"
-    && (value as { __hypitKind?: unknown }).__hypitKind === "bytes-base64"
-    && typeof (value as { base64?: unknown }).base64 === "string";
-}
-
 function hydrateRemoteError(msg: {
   readonly message: string;
   readonly name?: string;
@@ -145,6 +134,11 @@ function hydrateRemoteError(msg: {
   }
   return err;
 }
+
+export type RemoteOpfsHandlers = {
+  readonly onInventory: (browserId: string, segments: readonly OpfsSegmentMetaWire[]) => void;
+  readonly onEvicted: (browserId: string, opfsKeys: readonly string[]) => void;
+};
 
 export type RemoteBrowserBridgeOptions = {
   readonly gpuGate?: RenderClientGpuGate;
@@ -179,7 +173,7 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
   readonly #gpuGate: RenderClientGpuGate | undefined;
   readonly #onGpuObserved: ((info: GpuRendererInfo) => void) | undefined;
   readonly #allowLoopbackClients: boolean;
-  #onOpfsInventory: ((clientId: string, segments: readonly OpfsSegmentMetaWire[]) => void) | undefined;
+  #opfsHandlers: RemoteOpfsHandlers | undefined;
   readonly #clients = new Map<string, ConnectedRemoteClient>();
   readonly #activeGpuLeases = new Map<string, ActiveGpuLease>();
   readonly #topologyListeners = new Set<() => void>();
@@ -191,10 +185,9 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
     this.#allowLoopbackClients = options.allowLoopbackClients === true;
   }
 
-  setOpfsInventoryHandler(
-    handler: ((clientId: string, segments: readonly OpfsSegmentMetaWire[]) => void) | undefined,
-  ): void {
-    this.#onOpfsInventory = handler;
+  /** Follow what remote browsers store. Browsers on this machine keep their segments on Host disk. */
+  setOpfsHandlers(handlers: RemoteOpfsHandlers): void {
+    this.#opfsHandlers = handlers;
   }
 
   hasConnectedClient(): boolean {
@@ -207,11 +200,15 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
       .map(client => client.profile);
   }
 
-  isClientConnected(clientId: string): boolean {
+  isBrowserConnected(browserId: string): boolean {
+    return this.#findTabOfBrowser(browserId) !== undefined;
+  }
+
+  #findTabOfBrowser(browserId: string): ConnectedRemoteClient | undefined {
     for (const client of this.#clients.values()) {
-      if (client.socket.isOpen && client.profile.clientId === clientId) return true;
+      if (client.socket.isOpen && client.profile.browserId === browserId) return client;
     }
-    return false;
+    return undefined;
   }
 
   #findClientById(clientId: string): ConnectedRemoteClient | undefined {
@@ -362,7 +359,7 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
   }
 
   deleteOpfs(input: {
-    readonly clientId?: string;
+    readonly browserId?: string;
     readonly opfsKey?: string;
     readonly scopePrefix?: string;
   }): void {
@@ -373,17 +370,17 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
     };
     for (const client of this.#clients.values()) {
       if (!client.socket.isOpen) continue;
-      if (input.clientId !== undefined && client.profile.clientId !== input.clientId) continue;
+      if (input.browserId !== undefined && client.profile.browserId !== input.browserId) continue;
       client.socket.send(msg);
     }
   }
 
   writeOpfsMeta(input: {
-    readonly clientId: string;
+    readonly browserId: string;
     readonly opfsKey: string;
     readonly meta: OpfsSegmentMetaWire;
   }): void {
-    const client = this.#findClientById(input.clientId);
+    const client = this.#findTabOfBrowser(input.browserId);
     if (client === undefined) return;
     const msg: RenderWorkerHostMessage = {
       type: "opfs.meta",
@@ -394,16 +391,16 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
   }
 
   async uploadOpfsToFile(input: {
-    readonly clientId: string;
+    readonly browserId: string;
     readonly opfsKey: string;
     readonly destinationPath: string;
     readonly stageRegistry: RenderStageRegistry;
     readonly signal?: AbortSignal;
   }): Promise<{ readonly bytesWritten: number }> {
     input.signal?.throwIfAborted();
-    const client = this.#findClientById(input.clientId);
+    const client = this.#findTabOfBrowser(input.browserId);
     if (client === undefined) {
-      throw new Error(`Remote render client ${input.clientId} is not connected.`);
+      throw new Error(`Remote browser ${input.browserId} is not connected.`);
     }
     const sink = input.stageRegistry.mountUploadSink({ kind: "file", path: input.destinationPath });
     const uploadUrl = toStageRelativeUrl(sink.uploadUrl);
@@ -416,7 +413,7 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
           settled = true;
           client.pending.delete(requestId);
           cleanup();
-          reject(new Error(`Timed out uploading OPFS cache entry ${input.opfsKey} from client ${input.clientId}.`));
+          reject(new Error(`Timed out uploading OPFS cache entry ${input.opfsKey} from browser ${input.browserId}.`));
         }, 60_000);
         timer.unref();
         const onAbort = () => {
@@ -598,6 +595,7 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
           type: "welcome",
           protocolVersion: RENDER_WORKER_BRIDGE_PROTOCOL_VERSION,
           clientId: profile.clientId,
+          locality: profile.locality,
         };
         socket.send(welcome);
         const activeLease = this.#effectiveLeaseForClient(client);
@@ -624,8 +622,14 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
             { ...msg.profile, clientId: client.profile.clientId },
             client.profile.locality,
           );
-          // Never downgrade an already Worker-verified profile back to an unverified main-thread probe.
+          // A Worker-verified GPU identity outranks a later main-thread estimate.
           if (client.profile.capabilityStage === "verified" && updated.capabilityStage !== "verified") {
+            const { visible, focused } = updated;
+            client.profile = {
+              ...client.profile,
+              ...(visible === undefined ? {} : { visible }),
+              ...(focused === undefined ? {} : { focused }),
+            };
             return;
           }
           client.profile = updated;
@@ -776,8 +780,13 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
             }
           }
           if (valid.length > 0) {
-            this.#onOpfsInventory?.(client.profile.clientId, valid);
+            if (client.profile.locality === "remote") this.#opfsHandlers?.onInventory(client.profile.browserId, valid);
           }
+          return;
+        }
+        case "opfs.evicted": {
+          if (!Array.isArray(msg.opfsKeys)) return;
+          this.#opfsHandlers?.onEvicted(client.profile.browserId, msg.opfsKeys.filter(key => typeof key === "string"));
           return;
         }
         case "gpu.lease.ack": {
@@ -796,31 +805,25 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
   }
 
   #selectClient(): ConnectedRemoteClient | undefined {
+    // Earlier entries decide first: a free GPU on this machine in the tab the user is looking at.
+    const rank = (client: ConnectedRemoteClient): readonly number[] => [
+      this.#gpuGate?.canRunBackground(client.profile.clientId) !== false ? 1 : 0,
+      client.profile.locality === "loopback" ? 1 : 0,
+      client.profile.hardwareGpu !== false ? 1 : 0,
+      client.profile.visible ? 1 : 0,
+      client.profile.focused ? 1 : 0,
+      -client.activeWorkers.size,
+      client.connectedAt,
+    ];
     let best: ConnectedRemoteClient | undefined;
+    let bestRank: readonly number[] = [];
     for (const candidate of this.#clients.values()) {
       if (!candidate.socket.isOpen) continue;
-      if (best === undefined) {
+      const candidateRank = rank(candidate);
+      const decided = candidateRank.findIndex((value, index) => value !== bestRank[index]);
+      if (best === undefined || candidateRank[decided]! > bestRank[decided]!) {
         best = candidate;
-        continue;
-      }
-      const candIdle = this.#gpuGate?.canRunBackground(candidate.profile.clientId) !== false ? 1 : 0;
-      const bestIdle = this.#gpuGate?.canRunBackground(best.profile.clientId) !== false ? 1 : 0;
-      if (candIdle !== bestIdle) {
-        if (candIdle > bestIdle) best = candidate;
-        continue;
-      }
-      const candHw = candidate.profile.hardwareGpu !== false ? 1 : 0;
-      const bestHw = best.profile.hardwareGpu !== false ? 1 : 0;
-      if (candHw !== bestHw) {
-        if (candHw > bestHw) best = candidate;
-        continue;
-      }
-      if (candidate.activeWorkers.size !== best.activeWorkers.size) {
-        if (candidate.activeWorkers.size < best.activeWorkers.size) best = candidate;
-        continue;
-      }
-      if (candidate.connectedAt > best.connectedAt) {
-        best = candidate;
+        bestRank = candidateRank;
       }
     }
     return best;
@@ -852,16 +855,9 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
     options: LocalPictureRenderOptions,
   ): Promise<PictureFrameCaptureWorker> {
     options.signal?.throwIfAborted();
-    let client: ConnectedRemoteClient | undefined;
-    if (options.targetClientId !== undefined) {
-      const pinned = this.#findClientById(options.targetClientId);
-      if (pinned !== undefined && pinned.socket.isOpen) {
-        client = pinned;
-      }
-    }
-    if (client === undefined) {
-      client = this.#selectClient();
-    }
+    const client = options.targetClientId === undefined
+      ? this.#selectClient()
+      : this.#findClientById(options.targetClientId);
     if (client === undefined) {
       throw new NoRenderClientError();
     }
@@ -972,163 +968,45 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
         }
       : client.gpuInfo;
 
-    let workerClosed = false;
-    const closeWorker = async (): Promise<void> => {
-      if (workerClosed) return;
-      workerClosed = true;
-      client.activeWorkers.delete(workerId);
-      if (client.socket.isOpen) {
-        const msg: RenderWorkerHostMessage = { type: "worker.close", workerId };
-        client.socket.send(msg);
-      }
-      const closeErr = new DOMException("Remote render worker closed.", "AbortError");
-      for (const [reqId, entry] of [...client.pending.entries()]) {
-        if (entry.workerId === workerId) {
-          client.pending.delete(reqId);
-          entry.cleanup?.();
-          entry.reject(closeErr);
-        }
-      }
-    };
-
-    const callWorker = <T>(
-      kind: "update" | "captureFrame" | "exportVisualRange" | "exportStills",
-      payload: Record<string, unknown>,
-      callSignal?: AbortSignal,
-    ): Promise<T> => {
-      if (workerClosed || !client.socket.isOpen) {
-        return Promise.reject(new Error("Remote render worker is closed."));
-      }
-      callSignal?.throwIfAborted();
-      const requestId = randomUUID();
-      return new Promise<T>((resolve, reject) => {
-        let settled = false;
-        let cancelTimer: ReturnType<typeof setTimeout> | undefined;
-
-        const cleanup = () => {
-          if (cancelTimer !== undefined) {
-            clearTimeout(cancelTimer);
-            cancelTimer = undefined;
-          }
-          callSignal?.removeEventListener("abort", onAbort);
-        };
-
-        const onAbort = () => {
-          if (settled) return;
-          if (client.socket.isOpen) {
-            const cancelMsg: RenderWorkerHostMessage = { type: "worker.cancel", workerId, requestId };
-            client.socket.send(cancelMsg);
-          }
-          cancelTimer = setTimeout(() => {
-            if (settled) return;
-            settled = true;
-            client.pending.delete(requestId);
-            cleanup();
-            reject(callSignal?.reason ?? new DOMException("Aborted", "AbortError"));
-          }, CANCEL_SETTLE_TIMEOUT_MS);
-          cancelTimer.unref();
-        };
-
-        callSignal?.addEventListener("abort", onAbort, { once: true });
-        client.pending.set(requestId, {
-          workerId,
-          resolve: (value) => {
-            if (settled) return;
-            settled = true;
-            resolve(value as T);
-          },
-          reject: (error) => {
-            if (settled) return;
-            settled = true;
-            reject(error);
-          },
-          cleanup,
-        });
-
-        const callMsg: RenderWorkerHostMessage = {
-          type: "worker.call",
-          requestId,
-          workerId,
-          kind,
-          payload,
-        };
-        client.socket.send(callMsg);
-      });
-    };
-
-    const onOpenSignalAbort = () => { void closeWorker(); };
-    input.signal?.addEventListener("abort", onOpenSignalAbort, { once: true });
-
-    return {
-      update: async (update: PictureProgramUpdate): Promise<void> => {
-        await callWorker("update", { update });
-      },
-      capture: async (
-        frame: number,
-        transparent: boolean,
-        callSignal?: AbortSignal,
-        captureOptions?: import("./types.js").PictureFrameCaptureFormatOptions,
-      ): Promise<Uint8Array> => {
-        const format = captureOptions?.format === "jpg" ? "jpg" : "png";
-        const quality = typeof captureOptions?.quality === "number" && Number.isFinite(captureOptions.quality)
-          ? Math.max(0.1, Math.min(1, captureOptions.quality))
-          : 0.92;
-        const result = await callWorker<unknown>(
-          "captureFrame",
-          { frame, transparent, format, quality },
-          callSignal,
-        );
-        if (isBytesWire(result)) {
-          return Buffer.from(result.base64, "base64");
-        }
-        if (typeof result === "string" && result.length > 0) {
-          return Buffer.from(result, "base64");
-        }
-        throw new Error("Remote render worker returned invalid capture frame payload.");
-      },
-      exportVisualRange: async (
-        exportReq: WorkerVisualExportRequest,
-        callSignal?: AbortSignal,
-      ): Promise<WorkerVisualExportResult> => {
-        if (exportReq.sink === "raw-rgba") {
-          throw new RemoteRawRgbaDisallowedError(
-            "REMOTE_RAW_RGBA_DISALLOWED: Raw RGBA streaming over remote browser bridge is disabled.",
-          );
-        }
-        const rewritten: WorkerVisualExportRequest = {
-          ...exportReq,
-          destination: exportReq.destination.kind === "upload"
-            ? { kind: "upload", uploadChunkUrl: toStageRelativeUrl(exportReq.destination.uploadChunkUrl) }
-            : exportReq.destination,
-          ...(exportReq.progressUrl === undefined ? {} : { progressUrl: toStageRelativeUrl(exportReq.progressUrl) }),
-        };
-        return await callWorker<WorkerVisualExportResult>(
-          "exportVisualRange",
-          { request: rewritten },
-          callSignal,
-        );
-      },
-      exportStills: async (
-        stillReq: WorkerStillExportRequest,
-        callSignal?: AbortSignal,
-      ): Promise<WorkerStillExportResult> => {
-        const rewritten: WorkerStillExportRequest = {
-          ...stillReq,
-          uploadStillUrl: toStageRelativeUrl(stillReq.uploadStillUrl),
-          ...(stillReq.progressUrl === undefined ? {} : { progressUrl: toStageRelativeUrl(stillReq.progressUrl) }),
-        };
-        return await callWorker<WorkerStillExportResult>(
-          "exportStills",
-          { request: rewritten },
-          callSignal,
-        );
-      },
+    return openPictureWorkerSession({
+      allowsRawFrames: false,
       ...(resolvedGpuInfo === undefined ? {} : { gpuInfo: resolvedGpuInfo }),
-      close: async () => {
-        input.signal?.removeEventListener("abort", onOpenSignalAbort);
-        await closeWorker();
+      stageUrl: toStageRelativeUrl,
+      request: (kind, payload) => {
+        const requestId = randomUUID();
+        const result = new Promise<unknown>((resolve, reject) => {
+          if (!client.socket.isOpen || !client.activeWorkers.has(workerId)) {
+            reject(new Error("Remote render worker is closed."));
+            return;
+          }
+          client.pending.set(requestId, { workerId, resolve, reject });
+          const message: RenderWorkerHostMessage = { type: "worker.call", requestId, workerId, kind, payload };
+          client.socket.send(message);
+        });
+        return {
+          result,
+          cancel: () => {
+            if (!client.socket.isOpen) return;
+            const message: RenderWorkerHostMessage = { type: "worker.cancel", workerId, requestId };
+            client.socket.send(message);
+          },
+        };
       },
-    };
+      terminate: async (immediate) => {
+        client.activeWorkers.delete(workerId);
+        if (client.socket.isOpen) {
+          const message: RenderWorkerHostMessage = { type: "worker.close", workerId, ...(immediate ? { immediate } : {}) };
+          client.socket.send(message);
+        }
+        const closed = new DOMException("Remote render worker closed.", "AbortError");
+        for (const [requestId, entry] of [...client.pending]) {
+          if (entry.workerId !== workerId) continue;
+          client.pending.delete(requestId);
+          entry.cleanup?.();
+          entry.reject(closed);
+        }
+      },
+    }, input.signal);
   }
 
   async close(): Promise<void> {
@@ -1205,15 +1083,20 @@ export function createRoutingPictureBackend(options: {
       return localProfile?.clientId === clientId ? localProfile : undefined;
     },
     async createWorker(request, staged, renderOptions): Promise<PictureFrameCaptureWorker> {
-      const target = active();
-      if (target === undefined) {
-        throw new NoRenderClientError();
-      }
+      const { targetClientId } = renderOptions;
+      const target = targetClientId === undefined
+        ? active()
+        : options.remote.clientProfileFor(targetClientId) !== undefined
+          ? options.remote
+          : options.local?.clientProfile()?.clientId === targetClientId ? options.local : undefined;
+      if (target === undefined) throw new NoRenderClientError();
       return await target.createWorker(request, staged, renderOptions);
     },
-    isClientConnected(clientId: string): boolean {
-      if (options.remote.isClientConnected(clientId)) return true;
-      return options.local?.isClientConnected?.(clientId) ?? false;
+    hasConnectedBrowser(): boolean {
+      return options.remote.hasConnectedClient();
+    },
+    isBrowserConnected(browserId: string): boolean {
+      return options.remote.isBrowserConnected(browserId);
     },
     async uploadOpfsToFile(input) {
       return await options.remote.uploadOpfsToFile(input);

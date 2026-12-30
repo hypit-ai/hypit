@@ -1,3 +1,4 @@
+import { createVideoImporter } from "./video-import.js";
 import {
   computeGpuCacheBudgetBytes,
   decideCompositorBackend,
@@ -108,13 +109,14 @@ async function mountDriverWithLayer2Pool(
     return driver.createPersistentTexture({ ...input, format });
   }
 
+  const videoImporter = createVideoImporter(driver, ledgerCtrl.textureLedger, createPersistentTexture);
+
   return {
     kind: driver.kind,
     presentationFormat: driver.presentationFormat,
     maxTexSize: driver.maxTexSize,
     maxCubeSize: driver.maxCubeSize,
     hasFloat16Render: driver.hasFloat16Render,
-    supportsZeroCopyExternalVideo: driver.supportsZeroCopyExternalVideo,
     requiresCpuReadbackPresentation: driver.requiresCpuReadbackPresentation,
     textureLedger: ledgerCtrl.textureLedger,
     empty2dView: driver.empty2dView,
@@ -137,6 +139,7 @@ async function mountDriverWithLayer2Pool(
     waitSubmittedWorkDone: driver.waitSubmittedWorkDone,
     getGpuInfo: driver.getGpuInfo,
     dispose: () => {
+      videoImporter.releaseImportedVideo();
       surfacePool.dispose();
       driver.dispose();
       ledgerCtrl.clearAllLedgerState();
@@ -147,6 +150,7 @@ async function mountDriverWithLayer2Pool(
     clearSurfacePool: surfacePool.clearSurfacePool,
     createPersistentTexture,
     uploadImage: driver.uploadImage,
+    ...videoImporter,
     uploadFloatData: driver.uploadFloatData,
     uploadRgba16Data: driver.uploadRgba16Data,
     uploadLut3dData: driver.uploadLut3dData,

@@ -152,11 +152,9 @@ export function createLocalMediaToolchain(options: LocalMediaToolchainPortOption
     },
     async generateProxy(generation, signal) {
       const effectiveSignal = signal ?? generation.signal;
-      const result = await cpuGate.runBackgroundProxy(
-        (preemptSignal) => generateLocalMediaProxy(
-          { ...generation, signal: preemptSignal },
-          { ffmpegPath: paths.ffmpegPath, ffprobePath: paths.ffprobePath },
-        ),
+      const result = await cpuGate.runBackground(
+        "transcode",
+        pause => generateLocalMediaProxy({ ...generation, signal: effectiveSignal }, { ...paths, pause }),
         effectiveSignal,
       );
       options.onProxyWrite?.();
@@ -164,8 +162,8 @@ export function createLocalMediaToolchain(options: LocalMediaToolchainPortOption
     },
     openMediaViews(directory) {
       const source = new LocalMediaSourcePreviews(directory, {
-        ffmpegPath: paths.ffmpegPath,
-        ffprobePath: paths.ffprobePath,
+        ...paths,
+        runBackground: (operation, signal) => cpuGate.runBackground("sample", operation, signal),
       }, {
         ...(options.onSourcePreviewWrite === undefined ? {} : { onWrite: options.onSourcePreviewWrite }),
       });

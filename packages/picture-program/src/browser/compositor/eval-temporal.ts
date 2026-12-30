@@ -2,6 +2,7 @@ import type { PictureCompositorNode } from "../../gpu-compositor.js";
 import type { PictureRect } from "../../picture-space.js";
 import { mat4Identity, pictureMagnification, type Mat4 } from "../../space-math.js";
 import type { SampleInstant, TemporalSamplePoint } from "../../temporal-footprint.js";
+import { yieldToMessages } from "../worker-scheduler.js";
 import { MAX_RENDER_DENSITY } from "../display-surface.js";
 import { surfTarget, surfView, type CompositorBackend } from "./backend-contract.js";
 import type { MediaSurfaces } from "./media-surfaces.js";
@@ -31,6 +32,8 @@ export type TemporalEvalContext = {
   readonly metrics: CompositorSessionMetrics;
   readonly media: MediaSurfaces;
   readonly signal: AbortSignal | undefined;
+  /** False while the frame draws straight into the canvas, whose texture only lives for one task. */
+  readonly canYield: boolean;
   readonly compInstanceSeq: number;
   readonly activeDiscreteFrame: (inst: SampleInstant) => number;
   readonly instantCacheKey: (inst: SampleInstant) => string;
@@ -101,6 +104,7 @@ export async function evalTemporalNode(
     metrics,
     media,
     signal,
+    canYield,
     compInstanceSeq,
     activeDiscreteFrame,
     instantCacheKey,
@@ -234,6 +238,7 @@ export async function evalTemporalNode(
         // Submit in bounded batches so 11–17 subframe temporal accumulations never trip Windows WDDM 2s TDR.
         if (renderedSubframes % 4 === 0) {
           gpu.flush();
+          if (canYield) await yieldToMessages();
         }
       }
       const subOv = getSubtreeOverrideSig(nodeId);

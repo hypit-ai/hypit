@@ -39,7 +39,7 @@ import type {
   NleTransitionInspectorScene,
 } from "../surface/index.js";
 import type { PictureNodeOverride } from "@hypit/picture-program";
-import type { PictureDeliveryProfile, PictureVideoCapabilities, PictureVideoExecutionProgress, PictureVideoExecutionReport, PictureVideoRenderer } from "@hypit/picture-program/video";
+import type { PictureBrowserDelivery, PictureDeliveryProfile, PictureVideoCapabilities, PictureVideoExecutionProgress, PictureVideoExecutionReport, PictureVideoRenderer } from "@hypit/picture-program/video";
 import type { MediaRational, PicturePreviewRate, VideoPackedAlpha, VideoPictureInterpretation, VideoRenditionTransport } from "@hypit/media";
 import type {
   NleCanvas,
@@ -134,11 +134,12 @@ export type NleStudioRenderSegmentEntry = {
   readonly signature: string;
   readonly kind: "still" | "light" | "heavy";
   readonly status: NleStudioRenderSegmentStatus;
-  readonly url?: string;
-  /** Explicit physical storage location (`host-disk` vs `client-opfs` for 0ms local OPFS hits). */
+  /** Where the finished segment is stored: Host disk, or one remote browser's own storage. */
   readonly location?:
-    | { readonly kind: "host-disk" }
-    | { readonly kind: "client-opfs"; readonly clientId: string; readonly opfsUrl: string };
+    | { readonly kind: "host-disk"; readonly url: string }
+    | { readonly kind: "client-opfs"; readonly browserId: string; readonly opfsKey: string };
+  /** Why rendering this segment failed. */
+  readonly diagnostic?: string;
 };
 
 export type NleStudioRenderSegmentsProjection = {
@@ -327,6 +328,12 @@ export type ProgrammeToParentMessage =
       readonly message: string;
     }
   | {
+      /** A stored segment could not be shown and has to be rendered again. */
+      readonly kind: "programme-segment-broken";
+      readonly generation: string;
+      readonly signature: string;
+    }
+  | {
       readonly kind: "programme-slow-frame";
       readonly generation: string;
       readonly frame: number;
@@ -509,6 +516,8 @@ export type NleStudioPlayableMediaProjection = {
   readonly origin: "source" | "proxy" | "remux" | "transcode";
   readonly audioResource?: string;
   readonly pendingProxy?: boolean;
+  /** Why no smaller copy for smooth playback exists. It is tried again only on request. */
+  readonly proxyFailure?: string;
 };
 
 export type NleStudioSingleObservationRequest =
@@ -773,7 +782,10 @@ export type NleStudioRenderedPreviewRequest =
 export type NleStudioActionRequest = {
   readonly kind: "delivery";
   readonly expectedRevision: string;
-  readonly destination: string;
+  /** Project-relative output path, or a file that the requesting remote browser saves itself. */
+  readonly destination: string | { readonly kind: "browser" };
+  /** Render client id of the browser tab that asked for the delivery. */
+  readonly clientId?: string;
   readonly profile: PictureDeliveryProfile;
   readonly composition?: string;
   readonly range?: TemporalRange;
@@ -815,6 +827,12 @@ export type NleStudioDeliveryActionObservation = { readonly handle: string; read
     readonly outputs?: readonly NleStudioDeliveryOutputEntry[];
     readonly warnings?: readonly import("./fidelity-diagnostics.js").NleRenderFidelityWarning[];
   } }
+  | {
+      /** Rendered in the requesting remote browser, which joins the pieces into the finished file. */
+      readonly state: "ready";
+      readonly browser: PictureBrowserDelivery;
+      readonly warnings?: readonly import("./fidelity-diagnostics.js").NleRenderFidelityWarning[];
+    }
   | { readonly state: "failed"; readonly diagnostic: string }
   | { readonly state: "cancelled" }
 );

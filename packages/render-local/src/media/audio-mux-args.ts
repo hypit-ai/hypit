@@ -2,8 +2,8 @@ import type { videoDeliveryFormatSpec } from "@hypit/picture-program/video";
 
 /**
  * Single FFmpeg audio-mux argument builder driven strictly by `VideoDeliveryFormatSpec`
- * (`supportsAudio`, `audioCodec`, `audioBitrateKbps`). Shared by `muxLocalVideo`,
- * `concatMediaSegmentsLosslessly`, and WebCodecs chunk muxing without circular imports.
+ * (`supportsAudio`, `audioCodec`, `audioBitrateKbps`). Used wherever a finished
+ * picture track and its audio are written into one file.
  */
 export function buildFfmpegAudioMuxArgs(
   spec: ReturnType<typeof videoDeliveryFormatSpec>,

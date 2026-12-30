@@ -967,6 +967,7 @@ export function Studio({
                   prerenderEnabled={prerenderEnabled}
                   {...(onSetPrerender === undefined ? {} : { onPrerenderEnabled: onSetPrerender })}
                   onClearSegmentCache={programme.clearSegmentCache}
+                  segmentFailure={sync.renderSegments?.segments.find(segment => segment.status === "failed")?.diagnostic}
                   progress={playbackProgress}
                   {...(!expanded && !reviewing ? {
                     panelToggles: {

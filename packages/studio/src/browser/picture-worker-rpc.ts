@@ -70,7 +70,7 @@ export type PictureWorkerRpcClient = {
 /**
  * Single authoritative main-thread RPC client for a Stage 3 Dedicated Picture Worker.
  * Shared identically by interactive Studio preview (`programme-worker-host`),
- * Host remote render bridge (`render-worker-host`), and local MP4 download (`client-download`).
+ * and the Host render bridge (`render-worker-host`).
  */
 export function createPictureWorkerRpcClient(input: {
   readonly workerUrl: string;

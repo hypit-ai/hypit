@@ -1,3 +1,4 @@
+import type { VideoImporter } from "./video-import.js";
 import type {
   CompositorBackendKind,
   CompositorBackendPreference,
@@ -243,7 +244,6 @@ export type CompositorBackend = {
   readonly maxTexSize: number;
   readonly maxCubeSize: number;
   readonly hasFloat16Render: boolean;
-  readonly supportsZeroCopyExternalVideo: boolean;
   readonly requiresCpuReadbackPresentation: boolean;
   readonly textureLedger: GpuTextureLedger;
   readonly empty2dView: BackendTextureView;
@@ -281,6 +281,8 @@ export type CompositorBackend = {
     source: VideoSourceLike,
     opts?: { readonly opaque?: boolean; readonly premultiplied?: boolean },
   ): void;
+  importVideo: VideoImporter["importVideo"];
+  releaseImportedVideo: VideoImporter["releaseImportedVideo"];
   uploadFloatData(tex: BackendTexture, data: Float32Array): void;
   uploadRgba16Data(tex: BackendTexture, data: Uint16Array): void;
   uploadLut3dData(tex: BackendTexture, size: number, rgba16fData: Uint16Array): void;
@@ -337,7 +339,10 @@ export type CompositorBackend = {
 export type CompositorBackendDriver = Omit<
   CompositorBackend,
   "textureLedger" | "beginFrame" | "endFrame" | "acquireSurface" | "releaseSurface" | "clearSurfacePool"
+  | "importVideo" | "releaseImportedVideo"
 > & {
+  /** Shaders can sample a decoded frame directly. Read only by the video importer. */
+  readonly bindsVideoFrames: boolean;
   createSurfaceTexture(input: CreateSurfaceTextureInput): BackendTexture;
   onBeforeSurfaceRelease?(surface: CompositorSurface): void;
   onBeforeSurfacePoolClear?(): void;

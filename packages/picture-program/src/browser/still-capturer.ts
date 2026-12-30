@@ -133,8 +133,11 @@ export function createWorkerStillCapturer(deps: WorkerStillCapturerDeps): Worker
     signal: AbortSignal,
   ): Promise<PictureWorkerExportResult> {
     deps.setCaptureSequentialMode(true);
+    let continues = false;
     try {
-      return await deps.exportVisualRange(request, signal);
+      const result = await deps.exportVisualRange(request, signal);
+      continues = request.sink === "encoded-h264" && request.nextFrame !== undefined;
+      return result;
     } catch (error) {
       if (error && typeof error === "object" && (error as { code?: string }).code === "GPU_DEVICE_LOST") {
         deps.markDeviceLost((error as Error).message || "exportVisualRange");
@@ -148,7 +151,7 @@ export function createWorkerStillCapturer(deps: WorkerStillCapturerDeps): Worker
       }
       throw error;
     } finally {
-      deps.clearCapturePrefetch();
+      if (!continues) deps.clearCapturePrefetch();
       deps.setCaptureSequentialMode(false);
     }
   }

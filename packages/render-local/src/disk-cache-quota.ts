@@ -318,6 +318,30 @@ export class LocalDiskCacheQuotaManager {
     await Promise.all([...this.#specs.keys()].map(k => this.#enforceKind(k)));
   }
 
+  /** Whether a cache class is below its eviction target, so optional entries will not push out useful ones. */
+  async hasRoom(kind: DiskCacheKind): Promise<boolean> {
+    const spec = this.#specs.get(kind);
+    if (spec === undefined) return true;
+    const used = (await this.#scan(spec)).reduce((total, entry) => total + entry.bytes, 0);
+    return used < spec.maxBytes * spec.targetRatio;
+  }
+
+  #scan(spec: CacheRootSpec): Promise<EvictableEntry[]> {
+    switch (spec.kind) {
+      case "render-segments":
+      case "render-audio":
+        return scanSegmentEntries(spec.directory);
+      case "media-proxies":
+        return scanMediaProxyBundles(spec.directory);
+      case "source-previews":
+        return scanSourcePreviewEntries(spec.directory);
+      case "picture-previews":
+        return scanRecursiveFiles(spec.directory, name => name.endsWith(".png") && !name.includes(".tmp-"));
+      default:
+        return scanRecursiveFiles(spec.directory, name => name.endsWith(".mp4") && !name.endsWith(".tmp.mp4") && !name.includes(".tmp-"));
+    }
+  }
+
   #enforceKind(kind: DiskCacheKind): Promise<void> {
     const spec = this.#specs.get(kind);
     if (spec === undefined) return Promise.resolve();
@@ -326,15 +350,7 @@ export class LocalDiskCacheQuotaManager {
 
     const run = (async () => {
       try {
-        const entries = kind === "render-segments" || kind === "render-audio"
-          ? await scanSegmentEntries(spec.directory)
-          : kind === "media-proxies"
-            ? await scanMediaProxyBundles(spec.directory)
-            : kind === "source-previews"
-              ? await scanSourcePreviewEntries(spec.directory)
-              : kind === "picture-previews"
-                ? await scanRecursiveFiles(spec.directory, name => name.endsWith(".png") && !name.includes(".tmp-"))
-                : await scanRecursiveFiles(spec.directory, name => name.endsWith(".mp4") && !name.endsWith(".tmp.mp4") && !name.includes(".tmp-"));
+        const entries = await this.#scan(spec);
 
         let total = 0;
         for (const entry of entries) total += entry.bytes;
