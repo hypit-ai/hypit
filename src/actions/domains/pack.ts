@@ -423,7 +423,7 @@ export const packActions: readonly ActionDefinition[] = [
             ...contentsLines(built.contents),
             ...built.warnings,
             ...(hasTimeline ? ["Exported the finished video and took the cover from it."] : []),
-            `Next: write the summary in pack.json, then run hypit pack validate ${JSON.stringify(built.directory)}${hasTimeline ? "" : " --cover <image>"}`,
+            `Next: write the summary in pack.json, then run hypit pack validate ${JSON.stringify(built.directory)} --category <category>${hasTimeline ? "" : " --cover <image>"}`,
           ].join("\n"),
         };
       });
@@ -447,8 +447,8 @@ export const packActions: readonly ActionDefinition[] = [
       preview: s.string({ minLength: 1, description: "Optional storefront hover preview video (.mp4, .webm, <= 5 MB)." }),
       video: s.string({ minLength: 1, description: "Finished showcase video (.mp4, .webm) in place of the exported one." }),
       videos: s.array(s.string({ minLength: 1 }), { minItems: 1, maxItems: 3, description: "Optional list of up to 3 showcase videos (.mp4, .webm)." }),
-      category: s.enum(packCategories, "Optional suggested storefront category."),
-      tags: s.array(s.string({ minLength: 1 }), { maxItems: 5, description: "Optional suggested tag IDs from pack_tags." }),
+      category: s.enum(packCategories, "Category of the Pack in the community. Every Pack needs one."),
+      tags: s.array(s.string({ minLength: 1 }), { maxItems: 5, description: "Tag IDs from pack_tags." }),
     }, { required: ["directory"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
@@ -498,8 +498,8 @@ export const packActions: readonly ActionDefinition[] = [
       preview: s.string({ minLength: 1, description: "Optional storefront hover preview video (.mp4, .webm, <= 5 MB)." }),
       video: s.string({ minLength: 1, description: "Finished showcase video (.mp4, .webm) in place of the exported one." }),
       videos: s.array(s.string({ minLength: 1 }), { minItems: 1, maxItems: 3, description: "Optional list of up to 3 showcase videos (.mp4, .webm)." }),
-      category: s.enum(packCategories, "Optional suggested storefront category."),
-      tags: s.array(s.string({ minLength: 1 }), { maxItems: 5, description: "Optional suggested tag IDs from pack_tags." }),
+      category: s.enum(packCategories, "Category of the Pack in the community. Every Pack needs one."),
+      tags: s.array(s.string({ minLength: 1 }), { maxItems: 5, description: "Tag IDs from pack_tags." }),
       wait: s.boolean("Wait for the result of the check on the server (default true)."),
     }, { required: ["directory"] }),
     async execute(ctx, input) {

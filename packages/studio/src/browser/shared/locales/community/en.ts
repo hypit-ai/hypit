@@ -1,6 +1,16 @@
 export const communityEn = {
   // Categories, named as on the community page
 
+  // Categories, named as on the community page
+  "category.creator-styles": "Creator Styles",
+  "category.launch-video": "Launch Video",
+  "category.faceless": "Faceless",
+  "category.fan-edits": "Fan Edits",
+  "category.talking-head-ugc": "Talking Head & UGC",
+  "category.effects-motion": "Effects & Motion",
+  "category.audio-sfx": "Audio & SFX",
+  "category.components": "Components",
+
   // Who may download a Pack
   "access.free": "Free",
   "access.pro": "Pro",
@@ -54,6 +64,7 @@ export const communityEn = {
   // Submission: details
   "submit.title": "Title",
   "submit.summary": "Summary",
+  "submit.category": "Category",
   "submit.tags": "Tags",
   "submit.choose": "Choose",
   "submit.searchTags": "Search tags",

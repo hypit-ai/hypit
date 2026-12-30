@@ -2,6 +2,15 @@ import type { CommunityMessages } from "./en.js";
 
 const zhCN: CommunityMessages = {
 
+  "category.creator-styles": "创作者风格",
+  "category.launch-video": "产品发布片",
+  "category.faceless": "不露脸视频",
+  "category.fan-edits": "粉丝混剪",
+  "category.talking-head-ugc": "口播与 UGC",
+  "category.effects-motion": "特效与动效",
+  "category.audio-sfx": "音频与音效",
+  "category.components": "组件库",
+
   "access.free": "免费",
   "access.pro": "Pro",
   "access.ultra": "Ultra",
@@ -50,6 +59,7 @@ const zhCN: CommunityMessages = {
 
   "submit.title": "标题",
   "submit.summary": "简介",
+  "submit.category": "分类",
   "submit.tags": "标签",
   "submit.choose": "选择",
   "submit.searchTags": "搜索标签",

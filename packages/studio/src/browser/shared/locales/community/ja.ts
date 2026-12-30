@@ -2,6 +2,15 @@ import type { CommunityMessages } from "./en.js";
 
 const ja: CommunityMessages = {
 
+  "category.creator-styles": "クリエイター風",
+  "category.launch-video": "製品発表動画",
+  "category.faceless": "顔出しなし",
+  "category.fan-edits": "ファン編集",
+  "category.talking-head-ugc": "トーキングヘッド & UGC",
+  "category.effects-motion": "エフェクト・モーション",
+  "category.audio-sfx": "オーディオ・効果音",
+  "category.components": "コンポーネント",
+
   "access.free": "無料",
   "access.pro": "Pro",
   "access.ultra": "Ultra",
@@ -50,6 +59,7 @@ const ja: CommunityMessages = {
 
   "submit.title": "タイトル",
   "submit.summary": "概要",
+  "submit.category": "カテゴリ",
   "submit.tags": "タグ",
   "submit.choose": "選択",
   "submit.searchTags": "タグを検索",

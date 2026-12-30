@@ -1,4 +1,4 @@
-import type { PackProblem } from "@hypit/application/projection";
+import { packCategories, type PackProblem } from "@hypit/application/projection";
 import type { LocalizedText } from "@hypit/project";
 import type { PackDraft, PackVideo } from "./api.js";
 
@@ -45,6 +45,7 @@ export function readableDraft<Draft extends PackDraft>(draft: Draft): Draft {
     },
     listing: {
       ...listing,
+      category: packCategories.find(category => category === listing.category),
       tags: Array.isArray(listing.tags) ? listing.tags.filter(tag => typeof tag === "string") : [],
       cover: textsOf(listing.cover, ["aspect", "focus", "poster", "preview"]),
       videos: listOf(listing.videos).flatMap(videoOf),
@@ -64,12 +65,12 @@ export function withText(value: LocalizedText | undefined, locale: string, text:
   return Object.keys(next).length === 0 ? undefined : next;
 }
 
-/** A draft with the text and tags of another one. Its cover and its video belong to its own listing. */
+/** A draft with the text, category and tags of another one. Its cover and its video belong to its own listing. */
 export function withTextOf(draft: PackDraft, other: PackDraft): PackDraft {
   return {
     ...draft,
     manifest: { ...draft.manifest, title: other.manifest.title, summary: other.manifest.summary },
-    listing: { ...draft.listing, tags: other.listing.tags },
+    listing: { ...draft.listing, category: other.listing.category, tags: other.listing.tags },
   };
 }
 
@@ -85,6 +86,7 @@ export function missingFields({ manifest, listing, contents }: Pick<PackDraft, "
   return [
     ...(manifest.title === undefined ? ["title"] : []),
     ...(manifest.summary === undefined ? ["summary"] : []),
+    ...(listing.category === undefined ? ["category"] : []),
     ...(!contents.hasTimeline && listing.cover?.poster === undefined ? ["cover"] : []),
   ];
 }
@@ -93,7 +95,8 @@ export function missingFields({ manifest, listing, contents }: Pick<PackDraft, "
 export function problemField({ file, path }: PackProblem, hasTimeline: boolean): string | undefined {
   if (file === "pack.json") return /^(title|summary)\b/u.exec(path)?.[1];
   if (file !== "listing") return undefined;
-  if (path.startsWith("tags")) return "tags";
+  const own = /^(category|tags)\b/u.exec(path);
+  if (own !== null) return own[1];
   return /^(cover|videos)\b/u.test(path) ? hasTimeline ? "video" : "cover" : undefined;
 }
 
