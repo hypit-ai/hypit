@@ -11,15 +11,9 @@ importers:
       '@hypit/application':
         specifier: workspace:^1.0.0
         version: link:packages/application
-      '@hypit/audio-fine':
-        specifier: workspace:^1.0.0
-        version: link:packages/audio-fine
       '@hypit/canvas':
         specifier: workspace:^1.0.0
         version: link:packages/canvas
-      '@hypit/color-fine':
-        specifier: workspace:^1.0.0
-        version: link:packages/color-fine
       '@hypit/execution':
         specifier: workspace:^1.0.0
         version: link:packages/execution
@@ -29,15 +23,9 @@ importers:
       '@hypit/media':
         specifier: workspace:^1.0.0
         version: link:packages/media
-      '@hypit/motion-fine':
-        specifier: workspace:^1.0.0
-        version: link:packages/motion-fine
       '@hypit/nle':
         specifier: workspace:^1.0.0
         version: link:packages/nle
-      '@hypit/picture-elements':
-        specifier: workspace:^1.0.0
-        version: link:packages/picture-elements
       '@hypit/picture-program':
         specifier: workspace:^1.0.0
         version: link:packages/picture-program
@@ -50,9 +38,6 @@ importers:
       '@hypit/studio':
         specifier: workspace:^1.0.0
         version: link:packages/studio
-      '@hypit/text-fine':
-        specifier: workspace:^1.0.0
-        version: link:packages/text-fine
       fflate:
         specifier: 0.8.4
         version: 0.8.4
@@ -79,15 +64,6 @@ importers:
         specifier: workspace:^1.0.0
         version: link:../project
 
-  packages/audio-fine:
-    dependencies:
-      '@hypit/nle':
-        specifier: workspace:^1.0.0
-        version: link:../nle
-      '@hypit/project':
-        specifier: workspace:^1.0.0
-        version: link:../project
-
   packages/canvas:
     dependencies:
       '@hypit/application':
@@ -103,21 +79,6 @@ importers:
         specifier: workspace:^1.0.0
         version: link:../project
 
-  packages/color-fine:
-    dependencies:
-      '@hypit/nle':
-        specifier: workspace:^1.0.0
-        version: link:../nle
-      '@hypit/picture-program':
-        specifier: workspace:^1.0.0
-        version: link:../picture-program
-      '@hypit/project':
-        specifier: workspace:^1.0.0
-        version: link:../project
-      '@hypit/temporal':
-        specifier: workspace:^1.0.0
-        version: link:../temporal
-
   packages/execution: {}
 
   packages/hypihub:
@@ -131,15 +92,6 @@ importers:
       '@hypit/temporal':
         specifier: workspace:^1.0.0
         version: link:../temporal
-
-  packages/motion-fine:
-    dependencies:
-      '@hypit/nle':
-        specifier: workspace:^1.0.0
-        version: link:../nle
-      '@hypit/project':
-        specifier: workspace:^1.0.0
-        version: link:../project
 
   packages/nle:
     dependencies:
@@ -164,15 +116,6 @@ importers:
       typebox:
         specifier: 1.4.9
         version: 1.4.9
-
-  packages/picture-elements:
-    dependencies:
-      '@hypit/nle':
-        specifier: workspace:^1.0.0
-        version: link:../nle
-      '@hypit/project':
-        specifier: workspace:^1.0.0
-        version: link:../project
 
   packages/picture-program:
     dependencies:
@@ -206,9 +149,6 @@ importers:
       '@hypit/nle':
         specifier: workspace:^1.0.0
         version: link:../nle
-      '@hypit/picture-program':
-        specifier: workspace:^1.0.0
-        version: link:../picture-program
 
   packages/render-local:
     dependencies:
@@ -288,18 +228,6 @@ importers:
         version: 7.3.8(@types/node@24.10.1)
 
   packages/temporal: {}
-
-  packages/text-fine:
-    dependencies:
-      '@hypit/nle':
-        specifier: workspace:^1.0.0
-        version: link:../nle
-      '@hypit/picture-program':
-        specifier: workspace:^1.0.0
-        version: link:../picture-program
-      '@hypit/temporal':
-        specifier: workspace:^1.0.0
-        version: link:../temporal
 
 packages:
 
