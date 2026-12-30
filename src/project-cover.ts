@@ -116,16 +116,13 @@ async function rankVisualAssets(
   );
   if (visual.length === 0) return [];
   const scored = await Promise.all(visual.map(async (entry) => {
-    const isPackAsset = entry.reference.path.startsWith("assets/packs/");
     const info = await stat(join(root, entry.reference.path)).catch(() => undefined);
     return {
       entry,
-      isPackAsset,
       mtimeMs: info?.mtimeMs ?? 0,
     };
   }));
   scored.sort((a, b) => {
-    if (a.isPackAsset !== b.isPackAsset) return a.isPackAsset ? 1 : -1;
     if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs;
     return a.entry.reference.path.localeCompare(b.entry.reference.path);
   });

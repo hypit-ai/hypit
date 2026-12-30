@@ -20,6 +20,7 @@ import {
   readProjectAssetMedia,
   readProjectAssetPreview,
   readProjectComponentFile,
+  readProjectComponentMedia,
   reinterpretProjectAsset,
   removeProjectAsset,
   removeProjectComponentPath,
@@ -216,28 +217,6 @@ export async function handleUnifiedProjectRoutes(
       return true;
     }
     await pipeline(createReadStream(cover.path), response);
-    return true;
-  }
-
-  if (namespace === "packages" && rest === "" && request.method === "GET") {
-    if (!ctx.security.authorized(request, trustedSocket)) {
-      fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
-      return true;
-    }
-    const lease = await ctx.application.openProject({ id: projectId });
-    try {
-      const projection = await lease.host.observe();
-      sendJson(response, 200, {
-        id: projectId,
-        name: lease.host.boundary.manifest.name,
-        root: lease.host.boundary.root,
-        packages: projection.packages,
-        catalog: projection.catalog,
-        documents: projection.documents,
-      });
-    } finally {
-      await lease.close().catch(() => undefined);
-    }
     return true;
   }
 
@@ -664,20 +643,52 @@ export async function handleUnifiedProjectRoutes(
     try {
       const nodeHost = lease.host as unknown as NodeProjectHost;
       const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
-      const kind = url.searchParams.get("kind")?.trim() || undefined;
-      const rawScope = url.searchParams.get("scope")?.trim();
-      const scope = rawScope === "local" || rawScope === "official" ? rawScope : "all";
-      const query = url.searchParams.get("symbol")?.trim() || undefined;
+      const role = url.searchParams.get("role")?.trim() || undefined;
+      const query = url.searchParams.get("component")?.trim() || url.searchParams.get("query")?.trim() || undefined;
       const locale = url.searchParams.get("locale")?.trim() || undefined;
       const inspected = await inspectProjectComponents(nodeHost, {
         ...(ctx.componentInspector === undefined ? {} : { componentInspector: ctx.componentInspector }),
         refresh,
-        scope,
-        ...(kind === undefined ? {} : { kind }),
+        ...(role === undefined ? {} : { role }),
         ...(query === undefined ? {} : { query }),
         ...(locale === undefined ? {} : { locale }),
       });
       sendJson(response, 200, { id: projectId, ...inspected });
+    } finally {
+      await lease.close().catch(() => undefined);
+    }
+    return true;
+  }
+
+  if (namespace === "components" && rest === "/media" && (request.method === "GET" || request.method === "HEAD")) {
+    if (!ctx.security.authorized(request, trustedSocket)) {
+      fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+      return true;
+    }
+    const disconnected = new AbortController();
+    response.once("close", () => disconnected.abort());
+    const signal = AbortSignal.any([ctx.shutdownSignal, disconnected.signal]);
+    const lease = await ctx.application.openProject({ id: projectId });
+    try {
+      const result = await readProjectComponentMedia(lease.host, url.searchParams, signal);
+      if (signal.aborted || response.destroyed) return true;
+      const cacheControl = result.immutable ? "public, max-age=31536000, immutable" : "no-store";
+      const etagHeader = `"${result.etag}"`;
+      await sendRangeMediaResponse(request, response, {
+        payload: result.kind === "buffered"
+          ? { kind: "buffered", bytes: result.bytes }
+          : { kind: "file", path: result.address, ...(result.size === undefined ? {} : { size: result.size }) },
+        mediaType: result.mediaType,
+        etagHeader,
+        cacheControl,
+      });
+    } catch (error) {
+      if (signal.aborted || response.destroyed) return true;
+      if (error instanceof ProjectAssetNotFoundError) {
+        fail(response, "not-found", "missing-component-media", error.message);
+      } else {
+        fail(response, "invalid-request", "invalid-component-media", error instanceof Error ? error.message : String(error));
+      }
     } finally {
       await lease.close().catch(() => undefined);
     }
@@ -692,8 +703,8 @@ export async function handleUnifiedProjectRoutes(
     const lease = await ctx.application.openProject({ id: projectId });
     try {
       const nodeHost = lease.host as unknown as NodeProjectHost;
-      const slug = url.searchParams.get("slug")?.trim() || undefined;
-      const listed = await listProjectComponentFiles(nodeHost, slug === undefined ? {} : { slug });
+      const component = url.searchParams.get("component")?.trim() || undefined;
+      const listed = await listProjectComponentFiles(nodeHost, component === undefined ? {} : { component });
       sendJson(response, 200, { id: projectId, ...listed });
     } finally {
       await lease.close().catch(() => undefined);

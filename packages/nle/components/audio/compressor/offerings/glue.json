@@ -1,0 +1,23 @@
+{
+  "title": {
+    "zh-CN": "总线粘合压缩",
+    "zh-TW": "匯流排黏合壓縮",
+    "en": "Bus Glue",
+    "ja": "バスグルー",
+    "ko": "버스 글루",
+    "es": "Compresión de bus",
+    "fr": "Cohésion de bus",
+    "de": "Bus-Glue",
+    "pt": "Bus Glue"
+  },
+  "parameters": {
+    "compressor": {
+      "thresholdDb": -14,
+      "ratio": 2.5,
+      "attackMs": 25,
+      "releaseMs": 240,
+      "makeupDb": 1.5,
+      "mix": 70
+    }
+  }
+}

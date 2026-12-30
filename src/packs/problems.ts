@@ -1,4 +1,4 @@
-import type { PackProblem } from "@hypit/project";
+import type { PackProblem } from "@hypit/application";
 
 const maxProblems = 200;
 const maxMessageLength = 500;

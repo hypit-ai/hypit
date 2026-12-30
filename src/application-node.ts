@@ -4,12 +4,12 @@ import { dirname, join } from "node:path";
 import {
   createApplicationJobTracker,
   openApplicationHost,
-  parsePackPackageName,
   type ApplicationAccountController,
   type ApplicationCapabilitiesInput,
   type ApplicationExecutionService,
   type ApplicationHost,
   type ApplicationJobTracker,
+  type ApplicationPacksService,
   type ApplicationProductProvider,
   type ApplicationStateStore,
 } from "@hypit/application";
@@ -19,9 +19,7 @@ import {
   openNodeApplicationPacks,
   openNodeApplicationServer,
   openNodeApplicationStateStore,
-  type ExternalPackComponentReference,
   type NodeApplicationExecutionAdapter,
-  type NodeApplicationPacksService,
   type NodeApplicationProductAdapter,
   type NodeApplicationRenderStageAdapter,
   type NodeApplicationRenderWorkerAdapter,
@@ -31,8 +29,9 @@ import { createStudioAppNodeAdapter } from "@hypit/studio/node";
 import { ensureNodeCanvas, openNodeCanvas, type NodeCanvas } from "@hypit/canvas/node";
 import { createCanvasStudioProductProvider } from "@hypit/canvas/session";
 import { canvasStudioNodeProductAdapter } from "@hypit/canvas/session/node";
-import { collectNleProjectPackageSymbols, createNleProject, readNleProject, serializeNleProject } from "@hypit/nle";
+import { createNleProject, serializeNleProject } from "@hypit/nle";
 import { projectRenderCacheScope } from "@hypit/nle/delivery";
+import { seedBuiltinComponents } from "@hypit/nle/node";
 import {
   projectCanvasFile,
   projectCommentsFile,
@@ -45,9 +44,7 @@ import {
   createNleStudioProductProvider,
 } from "@hypit/nle/session";
 import {
-  extractNleAdoptedPackageDependencies,
   inspectNleProjectComponents,
-  inspectNleTimelinePackages,
   nleStudioNodeProductAdapter,
 } from "@hypit/nle/session/node";
 import { prepareNodeProjectFile } from "@hypit/project/node";
@@ -60,10 +57,9 @@ import {
 } from "@hypit/render-local";
 
 import { openNodeCommunity, openNodeHypiHubAccess } from "./community-node.js";
-import { createNodePackContentGrantResolver, nodeHypitCdnOrigin } from "./content-grant-node.js";
+import { createNodePackContentGrantResolver } from "./content-grant-node.js";
 import { nodeHypitCacheRoot, nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
 import { openPackAuthoring } from "./packs/authoring.js";
-import { bundledHypitPacks } from "./packs/bundled.js";
 import { hypitRelease } from "./release.js";
 import { assertProjectMediaUnused, rewriteProjectAssetPaths } from "./project-media.js";
 import { createProjectCoverCoordinator } from "./project-cover.js";
@@ -85,7 +81,7 @@ export type OpenNodeHypitApplicationOptions = {
   readonly state?: ApplicationStateStore;
   readonly account?: ApplicationAccountController;
   readonly credential?: HypiHubCredentialSource;
-  readonly packs?: NodeApplicationPacksService;
+  readonly packs?: ApplicationPacksService;
   readonly jobs?: ApplicationJobTracker;
   readonly execution?: ApplicationExecutionService;
   readonly closeExecution?: boolean;
@@ -193,48 +189,6 @@ async function ensureCanonicalDocument(project: ProjectHost, product: string, do
   }
 }
 
-function collectExternalPackComponents(input: {
-  readonly svmlText?: string;
-  readonly canvasText?: string;
-}): readonly ExternalPackComponentReference[] {
-  const refs = new Map<string, ExternalPackComponentReference>();
-  if (input.svmlText !== undefined) {
-    const project = readNleProject(input.svmlText);
-    for (const symbol of collectNleProjectPackageSymbols(project)) {
-      const parsed = parsePackPackageName(symbol.package);
-      if (parsed !== undefined) {
-        refs.set(`${parsed.packId}/${parsed.slug}`, parsed);
-      }
-    }
-  }
-  if (input.canvasText !== undefined) {
-    try {
-      const parsedCanvas = JSON.parse(input.canvasText) as unknown;
-      const visit = (value: unknown) => {
-        if (value === null || typeof value !== "object") return;
-        if (Array.isArray(value)) {
-          value.forEach(visit);
-          return;
-        }
-        for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-          if (key === "package" && typeof entry === "string") {
-            const parsed = parsePackPackageName(entry);
-            if (parsed !== undefined) {
-              refs.set(`${parsed.packId}/${parsed.slug}`, parsed);
-            }
-          } else {
-            visit(entry);
-          }
-        }
-      };
-      visit(parsedCanvas);
-    } catch {
-      // Canvas validation belongs to @hypit/canvas.
-    }
-  }
-  return [...refs.values()];
-}
-
 const applicationRenderStageAdapters = new WeakMap<ApplicationHost, NodeApplicationRenderStageAdapter>();
 const applicationRenderWorkerAdapters = new WeakMap<ApplicationHost, NodeApplicationRenderWorkerAdapter>();
 
@@ -248,27 +202,16 @@ export function openNodeHypitApplication(
     defaultProjectsDir: nodeHypitDefaultProjectsDir(),
   });
   const jobs = options.jobs ?? createApplicationJobTracker();
-  const bundledPacks = bundledHypitPacks();
+  const seedBuiltins = async (projectRoot: string): Promise<void> => {
+    await seedBuiltinComponents(projectRoot);
+  };
   const access = openNodeHypiHubAccess(options.credential);
   const community = openNodeCommunity(access);
   const grants = createNodePackContentGrantResolver(access);
-  const ownsPacks = options.packs === undefined;
-  const packs = options.packs ?? openNodeApplicationPacks({
-    dataRoot,
-    bundledPacks,
-    engineVersion: hypitRelease,
-    jobs,
-    community,
-    resolveGrant: grants,
-    inspectAdoptedPackage: extractNleAdoptedPackageDependencies,
-    inspectTimeline: inspectNleTimelinePackages,
-    collectExternalPackComponents,
-  });
+  const packs = options.packs ?? openNodeApplicationPacks({ community, grants, engineVersion: hypitRelease, jobs });
   const packAuthoring = openPackAuthoring({
     community,
-    packs,
     grants,
-    bundledPacks,
     engineVersion: hypitRelease,
     tools: resolveLocalMediaToolchain(options.localPictureVideo),
     jobs,
@@ -315,7 +258,6 @@ export function openNodeHypitApplication(
     state,
     covers,
     packs,
-    closePacks: ownsPacks,
     packAuthoring,
     community,
     runtime: renderRuntime,
@@ -328,6 +270,7 @@ export function openNodeHypitApplication(
       mediaRuntime: trackedMediaRuntime,
       projectIdForRoot: root => state.projectByRoot(root)?.id,
       documentProbes: canonicalProjectDocumentProbes,
+      seedNewProject: seedBuiltins,
     }),
     products: [createNleStudioProductProvider({
       deliveryExecutor: renderRuntime.video,
@@ -399,7 +342,6 @@ export function openNodeHypitApplication(
         preferredBackend: renderRuntime.tools.preferredBackend,
       }),
       removeAssets: true,
-      allowedDependencyPackIds: packs.bundledPackIds,
       mediaTools: renderRuntime.mediaTools(),
       onPreviewActivity: (viewport, active) => renderRuntime.setPreviewActive(viewport, active),
     }), createCanvasStudioProductProvider({
@@ -437,20 +379,7 @@ export function openNodeHypitApplication(
   hostRef = host;
   let lastPrerender = state.settings().prerender;
   let lastPreviewQuality = state.settings().previewQuality;
-  let signedIn = false;
   host.subscribe((event) => {
-    if (event.kind === "account.changed") {
-      // The Host reads the account when it starts, so this also covers the start.
-      const { status } = host.account();
-      const now = status === "signed-in" || status === "needs-refresh";
-      if (now && !signedIn) {
-        void packs.checkUpdates().catch(error => {
-          console.warn(`[hypit-packs] New versions could not be looked up: ${error instanceof Error ? error.message : String(error)}`);
-        });
-      }
-      signedIn = now;
-      return;
-    }
     if (event.kind !== "settings.changed") return;
     const settings = host.settings();
     const nextPrerender = settings.prerender;
@@ -484,7 +413,6 @@ export function openNodeHypitApplicationServer(
     ?? options.renderRuntime?.remoteBridge
     ?? applicationRenderWorkerAdapters.get(application);
   const home = createStudioAppNodeAdapter({
-    packOrigins: () => [nodeHypitCdnOrigin()],
     // Hypit Desktop owns the theme of its Studio tabs through `prefers-color-scheme`.
     theme: () => {
       const { managedHost, deployment } = application.capabilities();
@@ -498,12 +426,7 @@ export function openNodeHypitApplicationServer(
     home,
     assertMediaUnused: assertProjectMediaUnused,
     rewriteAssetPaths: rewriteProjectAssetPaths,
-    componentInspector: input => inspectNleProjectComponents(
-      input,
-      application.packs?.bundledPackIds === undefined
-        ? {}
-        : { allowedDependencyPackIds: application.packs.bundledPackIds },
-    ),
+    componentInspector: inspectNleProjectComponents,
     release: hypitRelease,
     products: [nleStudioNodeProductAdapter, canvasStudioNodeProductAdapter, ...(options.productAdapters ?? [])],
     ...(options.executionAdapter === undefined ? {} : { executionAdapter: options.executionAdapter }),

@@ -1,0 +1,19 @@
+{
+  "title": {
+    "zh-CN": "声道互换",
+    "zh-TW": "聲道互換",
+    "en": "Swap L/R",
+    "ja": "L/R入れ替え",
+    "ko": "L/R 교체",
+    "es": "Intercambiar L/R",
+    "fr": "Inverser G/D",
+    "de": "L/R tauschen",
+    "pt": "Trocar E/D"
+  },
+  "parameters": {
+    "mode": "swap",
+    "invertLeft": false,
+    "invertRight": false,
+    "width": 100
+  }
+}

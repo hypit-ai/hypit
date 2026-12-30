@@ -414,7 +414,7 @@ export function lowerPictureInputNode(input: {
     const scopePieces = slicePiecesToDuration(pictureInput.sourceTime.pieces, scope.duration);
     const reconstruction = pictureInput.reconstruction === undefined
       ? undefined
-      : env.host.resolvePictureReconstruction(pictureInput.reconstruction, {});
+      : { kind: pictureInput.reconstruction };
     let mapping: TemporalMap;
     const posterizePatch = pictureInput.sourceTime.posterize === undefined ? {} : { posterize: pictureInput.sourceTime.posterize };
     if (sameAsScope) {

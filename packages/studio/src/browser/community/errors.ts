@@ -30,7 +30,7 @@ export function errorCode(error: unknown): string | undefined {
   return error instanceof ApplicationApiError ? error.code : undefined;
 }
 
-/** What a build refuses to copy because it comes from a Pack that not everyone may install. */
+/** What a build refuses to copy because it comes from a Pack that not everyone may download. */
 function restrictedNames(error: unknown): string {
   const items = error instanceof ApplicationApiError ? error.details?.restricted : undefined;
   if (!Array.isArray(items)) return "";

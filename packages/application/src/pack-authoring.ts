@@ -1,16 +1,25 @@
-import type { PackAccess, PackLocalizedText, PackProblem, ProjectHost } from "@hypit/project";
+import type { LocalizedText, ProjectHost } from "@hypit/project";
 import type { CommunitySubmission } from "./community.js";
-import type { ResolvedPackLocalFile } from "./packs.js";
+import type { PackProblem } from "./pack-documents.js";
+import type { PackAccess, ResolvedPackFile } from "./packs.js";
 
 /** Components and media of a project or of a submission directory. */
 export type PackContentsProjection = {
   readonly hasTimeline: boolean;
   readonly hasCanvas: boolean;
+  /** Without the components that come with Hypit and that nobody has changed. */
   readonly components: readonly {
-    readonly package: string;
-    /** The timeline uses it, itself or through another component. */
+    /** Path below `components/`. */
+    readonly component: string;
+    /** The timeline uses it. */
     readonly used: boolean;
-    readonly offerings: readonly { readonly offering: string; readonly title: PackLocalizedText }[];
+    readonly offerings: readonly {
+      readonly offering: string;
+      readonly title: LocalizedText;
+      /** Covers as paths in the project or the submission directory. */
+      readonly poster?: string;
+      readonly motion?: string;
+    }[];
   }[];
   /** Media that can be shown as a card. */
   readonly assets: readonly {
@@ -25,7 +34,9 @@ export type PackContentsProjection = {
 /** Something in a submission directory that comes from a Pack which not everyone may install. */
 export type RestrictedPackContent = {
   readonly kind: "component" | "asset";
+  /** Path in the Pack that was built, without `components/` or `assets/`. */
   readonly name: string;
+  /** The Pack it came from. */
   readonly packId: string;
 };
 
@@ -64,7 +75,7 @@ export type PackValidation = {
   readonly problems: readonly PackProblem[];
   /** What the server will extract from the Pack, or null when it cannot be read. */
   readonly contents: Readonly<Record<string, unknown>> | null;
-  /** Checks that need the community and could not be made. */
+  /** Checks that could not be made, and things to know that do not keep the Pack from being submitted. */
   readonly warnings: readonly string[];
 };
 
@@ -92,10 +103,22 @@ export interface ApplicationPackAuthoringService {
     readonly name: string;
     readonly content: AsyncIterable<Uint8Array>;
   }): Promise<{ readonly path: string }>;
-  /** Deletes one file under `media/`. */
+  /**
+   * Saves a cover beside the Offering of a component, in place of the one it has, and returns its path. The community
+   * shows Offerings that have a picture.
+   */
+  writeOfferingCover(input: {
+    readonly directory: string;
+    readonly component: string;
+    readonly offering: string;
+    /** Name of the chosen file, which says its format. */
+    readonly name: string;
+    readonly content: AsyncIterable<Uint8Array>;
+  }): Promise<{ readonly path: string }>;
+  /** Deletes one file under `media/` or one cover of an Offering. */
   deleteDraftMedia(directory: string, path: string): Promise<void>;
-  /** An image, video or audio file under `media/` or `assets/`. */
-  resolveDraftFile(directory: string, path: string): Promise<Omit<ResolvedPackLocalFile, "packId"> | undefined>;
+  /** An image, video or audio file under `media/` or `assets/`, or the cover of an Offering. */
+  resolveDraftFile(directory: string, path: string): Promise<ResolvedPackFile | undefined>;
   validate(input: { readonly directory: string; readonly access?: PackAccess; readonly signal?: AbortSignal }): Promise<PackValidation>;
   /** Checks, uploads and hands in a directory. The result of the check on the server follows on the submission. */
   submit(input: { readonly directory: string; readonly access?: PackAccess; readonly signal?: AbortSignal }): Promise<PackSubmissionResult>;

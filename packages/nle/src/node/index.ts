@@ -61,13 +61,13 @@ export const nleProjectOwnerProvider: ProjectOwnerProvider<NleProjectService, Pr
     await context.components?.refresh();
     const store = nleFileStore(context, path);
     const initial = await store.read();
-    let packages = context.packages;
-    let definitions = resolveNleComponentDefinitions(packages);
+    let components = context.componentEnvironment;
+    let definitions = resolveNleComponentDefinitions(components);
     const validateBindings = (project: import("../types.js").NleProject) => {
-      const current = context.packages;
-      if (current !== packages) {
+      const current = context.componentEnvironment;
+      if (current !== components) {
         definitions = resolveNleComponentDefinitions(current);
-        packages = current;
+        components = current;
       }
       definitions.assertProject(project);
     };
@@ -157,3 +157,4 @@ export async function openNodeNleProject(
 }
 
 export { nleFileStore } from "./files.js";
+export { builtinComponentsDirectory, seedBuiltinComponents } from "./builtin-components.js";

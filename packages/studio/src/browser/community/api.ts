@@ -8,9 +8,13 @@ import type {
   CommunityTag,
   PackContentsProjection,
   PackDraft as StoredPackDraft,
+  PackAccess,
+  PackAssetCard,
+  PackCommunity,
+  PackManifest,
   PackSubmissionResult,
 } from "@hypit/application";
-import type { PackAccess, PackCommunity, PackDisplay, PackManifest } from "@hypit/project";
+import type { LocalizedText } from "@hypit/project";
 import { useEffect, useState } from "react";
 import {
   ApplicationApiError,
@@ -36,7 +40,20 @@ export type MyPack = CommunityPackItem & CommunityMyPackState;
 /** A document while it is being filled in. Undefined fields are left out of the file. */
 type Unfinished<Document> = { readonly [Key in keyof Document]?: Document[Key] | undefined };
 
-export type PackDisplayDraft = Unfinished<PackDisplay>;
+export type PackVideo = {
+  readonly id: string;
+  readonly title?: LocalizedText;
+  readonly src: string;
+  readonly poster?: string;
+  readonly aspect?: string;
+};
+
+export type PackDisplayDraft = {
+  readonly summary?: LocalizedText | undefined;
+  readonly cover?: { readonly aspect?: string; readonly focus?: string; readonly poster?: string; readonly preview?: string };
+  readonly videos?: readonly PackVideo[];
+  readonly cards?: readonly PackAssetCard[];
+};
 
 /** A submission directory with the fields its form edits. */
 export type PackDraft = Omit<StoredPackDraft, "manifest" | "display" | "community"> & {
@@ -158,6 +175,12 @@ export function savePackDraft(draft: Pick<PackDraft, "directory" | "manifest" | 
 export async function uploadDraftMedia(directory: string, name: string, file: Blob): Promise<string> {
   const query = new URLSearchParams({ directory, name });
   return (await uploadFile<{ readonly path: string }>(`/api/packs/draft/media?${query}`, file)).path;
+}
+
+/** Saves a cover beside an Offering in the submission directory and returns its path. */
+export async function uploadOfferingCover(directory: string, component: string, offering: string, file: File): Promise<string> {
+  const query = new URLSearchParams({ directory, component, offering, name: file.name });
+  return (await uploadFile<{ readonly path: string }>(`/api/packs/draft/cover?${query}`, file)).path;
 }
 
 export function deleteDraftMedia(directory: string, path: string): Promise<void> {

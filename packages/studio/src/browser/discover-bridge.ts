@@ -1,4 +1,4 @@
-import { isValidRemotePackId } from "@hypit/project";
+import { isValidRemotePackId } from "@hypit/application/projection";
 import type { ResolvedStudioTheme } from "./shared/theme.js";
 
 export const DEFAULT_DISCOVER_URL = "https://cdn.hypit.ai/community/";
@@ -44,12 +44,6 @@ export type DiscoverThemeTransition = {
   readonly easing: string;
 };
 
-export type DiscoverPackState = {
-  readonly id: string;
-  readonly state: "available" | "ready";
-  readonly version?: number;
-};
-
 /** A request the page asks Studio to send with the user's login. The page never sees the token. */
 export type DiscoverCommunityRequest = {
   readonly method: "GET" | "POST" | "PUT" | "DELETE";
@@ -78,11 +72,6 @@ export type ShellToDiscoverMessage =
     readonly route: string;
   }
   | {
-    readonly type: "hypit:packs-state";
-    readonly packs: readonly DiscoverPackState[];
-    readonly installingPackIds: readonly string[];
-  }
-  | {
     readonly type: "hypit:response";
     readonly id: string;
     /** HTTP status, or 0 when the request got no answer. */
@@ -95,8 +84,8 @@ export type ShellToDiscoverMessage =
 export type DiscoverAction =
   | { readonly action: "copyPrompt"; readonly text: string; readonly copied?: boolean; readonly send?: boolean }
   | { readonly action: "openExternal"; readonly url: string }
-  | { readonly action: "installPack"; readonly packId: string }
-  | { readonly action: "newProjectFromPack"; readonly packId: string; readonly name?: string }
+  /** Makes a project from a Pack, after a window in which the user confirms it. */
+  | { readonly action: "usePack"; readonly packId: string; readonly name?: string }
   | { readonly action: "openSubmit"; readonly packId?: string }
   | { readonly action: "editProfile" };
 
@@ -367,21 +356,17 @@ export function parseDiscoverMessage(raw: unknown): DiscoverToShellMessage | und
           if (parsed === undefined) return undefined;
           return { type: "hypit:action", action: "openExternal", url: parsed.toString() };
         }
-        case "installPack": {
-          const packId = parsePackId(record.packId);
-          return packId === undefined ? undefined : { type: "hypit:action", action: "installPack", packId };
-        }
         case "openSubmit": {
           const packId = parsePackId(record.packId);
           return { type: "hypit:action", action: "openSubmit", ...(packId === undefined ? {} : { packId }) };
         }
         case "editProfile":
           return { type: "hypit:action", action: "editProfile" };
-        case "newProjectFromPack": {
+        case "usePack": {
           const packId = parsePackId(record.packId);
           if (packId === undefined) return undefined;
           const name = typeof record.name === "string" ? record.name.trim() : "";
-          return { type: "hypit:action", action: "newProjectFromPack", packId, ...(name === "" ? {} : { name }) };
+          return { type: "hypit:action", action: "usePack", packId, ...(name === "" ? {} : { name }) };
         }
         default:
           return undefined;

@@ -47,7 +47,7 @@ export function filterLibraryFolders(
     return filterLibraryFoldersByType(folders, avEntries, filter, nleAccessors);
   }
   const avIds = new Set(avEntries.map(entry => entry.id));
-  // Keep genuinely empty user folders and folders containing audiovisual media; hide pure production-asset folders (e.g. fonts/, packs/*/luts/).
+  // Keep genuinely empty user folders and folders containing audiovisual media; hide pure production-asset folders (e.g. fonts/, luts/).
   return folders.filter(folder => !folderHasAnyAsset(folder) || folderHasAudiovisualAsset(folder, avIds));
 }
 

@@ -8,7 +8,7 @@ import {
   sha256Hex,
   validateCdnPointer,
   validateModelsSnapshot,
-} from "./dist/hypit-models-validators.mjs";
+} from "./dist/hypit-content-validators.mjs";
 
 const rootDirectory = fileURLToPath(new URL("../", import.meta.url));
 const defaultModelsUrl = "https://cdn.hypit.ai/models/v1/latest.json";

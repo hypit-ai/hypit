@@ -636,7 +636,7 @@ export function Timeline({
   }, [sceneItems, session.timeline.transitionTitles, t]);
 
   const unifiedPendingSlots = useMemo<readonly TimelinePendingSlot[]>(
-    () => (placement === undefined ? [] : [placementDraftToPendingSlot("__placement__", placement, "preview")]),
+    () => (placement === undefined ? [] : [placementDraftToPendingSlot("__placement__", placement)]),
     [placement],
   );
 

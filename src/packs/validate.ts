@@ -1,10 +1,19 @@
 import { readFile, realpath } from "node:fs/promises";
-import { basename, join } from "node:path";
-import { resolvePackComponentEntry, resolveInsideDirectory, sha256File, packArchiveLimits, type BundledPackSpec } from "@hypit/application/node";
+import { basename, extname, join } from "node:path";
+import {
+  checkPackCommunity,
+  isValidRemotePackId,
+  type PackCardContents,
+  type PackContentsFacts,
+  type PackFieldProblem,
+  type PackOffering,
+  type PackProjectFacts,
+} from "@hypit/application";
+import { packArchiveLimits, packOriginFile, parsePackOrigin, sha256File } from "@hypit/application/node";
 import { bindingValues, decodeCanvas, type CanvasDocument } from "@hypit/canvas";
 import { parseProjectAssetOverrides, projectAssetOverridesFile } from "@hypit/media/asset";
 import {
-  collectNleProjectPackageSymbols,
+  collectNleProjectComponents,
   flattenNleAllItems,
   flattenNleAllTracks,
   indexNleProject,
@@ -13,21 +22,15 @@ import {
   rootNleComposition,
   type NleProject,
 } from "@hypit/nle";
-import type { LoadedPackComponents } from "@hypit/nle/pack/node";
+import { builtinComponents, builtinFolders, isUnchangedBuiltin, type LoadedPackComponents } from "@hypit/nle/pack/node";
 import {
-  checkPackCommunity,
-  isValidPackComponentSlug,
-  isValidRemotePackId,
-  packComponentBrowserEntryCandidates,
-  parsePackPackageName,
-  type PackCardContents,
-  type PackContentsFacts,
-  type PackFieldProblem,
-  type PackProjectFacts,
-} from "@hypit/project";
-import { fingerprintComponent, readComponentCode, readComponentImports } from "@hypit/project/node";
+  discoverProjectComponents,
+  fingerprintComponent,
+  readComponentCode,
+  readComponentImports,
+  type DiscoveredProjectComponent,
+} from "@hypit/project/node";
 import type { LocalMediaToolchain } from "@hypit/render-local/media";
-import { bundledPackageNames } from "./bundled.js";
 import {
   checkDisplayDocument,
   checkManifestDocument,
@@ -40,8 +43,8 @@ import {
   classifyPackFile,
   isPackMediaKind,
   isPortablePackPath,
+  offeringCoverKind,
   packCanvasFile,
-  packComponentOf,
   packDocumentFiles,
   packSkillFile,
   packTimelineFile,
@@ -70,7 +73,7 @@ export type PackInspection = {
   readonly community: unknown;
   readonly contents: ExtractedPackContents;
   readonly cards: readonly CheckedPackCard[];
-  /** Files under `media/` that the display document uses. */
+  /** Files that the community shows: those that the display document names and the covers of the Offerings. */
   readonly media: readonly PackMediaReference[];
 };
 
@@ -79,10 +82,9 @@ export type InspectPackInput = {
   readonly files: readonly PackFile[];
   /** ID the Pack was submitted as. */
   readonly packId?: string;
-  /** Not everyone may install the Pack, so its original assets are never shown. */
+  /** Not everyone may download the Pack, so its original assets are never shown. */
   readonly restricted: boolean;
   readonly engineVersion: string;
-  readonly bundledPacks: readonly BundledPackSpec[];
   readonly tools: LocalMediaToolchain;
   readonly signal?: AbortSignal;
 };
@@ -234,79 +236,46 @@ function parseJson(text: string): unknown {
   return value;
 }
 
-/** Reports a component that the Pack neither contains nor gets from Hypit. */
-type CheckPackageName = (name: string, file: string, path: string) => void;
-
-function packageNameCheck({ input, problems }: Scope, packId: string | undefined, components: ReadonlySet<string>): CheckPackageName {
-  const bundledPackIds = new Set(input.bundledPacks.map(pack => pack.manifest.id));
-  const bundledPackages = bundledPackageNames(input.bundledPacks);
-  const rebuild = "Build the Pack again with `hypit pack build`, which copies it.";
-  return (name, file, path) => {
-    if (bundledPackages.has(name)) return;
-    const parsed = parsePackPackageName(name);
-    if (parsed === undefined) {
-      problems.add(file, path, name.startsWith("local/")
-        ? `"${name}" exists only in the project where it was made. ${rebuild}`
-        : `"${name}" comes from an npm package, which a Pack cannot use. Move its code into components/.`);
-    } else if (parsed.packId === packId || packId === undefined) {
-      if (!components.has(parsed.slug)) problems.add(file, path, `"${name}" is used, but components/${parsed.slug} is not in the Pack.`);
-    } else {
-      problems.add(file, path, bundledPackIds.has(parsed.packId)
-        ? `"${name}" is not one of the components that come with Hypit.`
-        : `"${name}" belongs to another Pack. ${rebuild}`);
-    }
-  };
-}
-
-type PackComponent = {
-  readonly name: string;
-  readonly entry: string;
-  /** Undefined for a component that is a single file. */
-  readonly folder: string | undefined;
+/** A component of the Pack that is not an unchanged copy of one that comes with Hypit. */
+type PackComponent = DiscoveredProjectComponent & {
+  /** Folder in the Pack, such as `components/caption`. */
+  readonly folder: string;
   readonly code: readonly string[];
 };
 
-function findComponents({ directory, files, kinds, texts, problems }: Scope): {
-  /** Every name under `components/`, also of components with problems. */
+/** Finds the components and reports everything that keeps a project from finding them. */
+async function findComponents({ directory, files, kinds, texts, problems }: Scope): Promise<{
+  /** Every component in the Pack, unchanged copies included. */
   readonly names: ReadonlySet<string>;
   readonly components: readonly PackComponent[];
-} {
-  const byName = new Map<string, string[]>();
-  for (const path of files.keys()) {
-    const name = packComponentOf(path);
-    if (name !== undefined) byName.set(name, [...(byName.get(name) ?? []), path]);
-  }
+}> {
+  const root = join(directory, "components");
+  const diagnostics: Parameters<typeof discoverProjectComponents>[1] = [];
+  const found = await discoverProjectComponents(root, diagnostics);
+  for (const { path, message } of diagnostics) problems.add(path, "", message);
+  const [shipped, folders] = await Promise.all([builtinComponents(), builtinFolders()]);
   const components: PackComponent[] = [];
-  for (const [name, paths] of byName) {
-    const single = paths.filter(path => path.split("/").length === 2);
-    const folder = single.length < paths.length ? `components/${name}` : undefined;
-    const at = folder ?? single[0]!;
-    if (!isValidPackComponentSlug(name)) {
-      problems.add(at, "", "The name of a component consists of lower case letters, digits, dots, hyphens and underscores.");
+  for (const component of found) {
+    const { componentName: name, relativePath: folder } = component;
+    if (component.sourceKind === "file") {
+      problems.add(folder, "", `A component of a Pack is a folder. Move the code to components/${name}/index${extname(folder)}, or build the Pack again with \`hypit pack build\`.`);
       continue;
     }
-    if (single.length + (folder === undefined ? 0 : 1) > 1) {
-      problems.add(at, "", `There are several components with the name "${name}".`);
+    // A new project gets the components of Hypit too, which would not be found inside or below this one.
+    const above = [...shipped.keys()].find(entry => name.startsWith(`${entry}/`));
+    if (folders.has(name) || above !== undefined) {
+      problems.add(folder, "", `The component cannot be ${above === undefined ? `in the place of the folder ${name}/` : `inside "${above}"`}, which comes with Hypit. Give it another path.`);
       continue;
     }
-    const entry = folder === undefined ? join(directory, single[0]!) : resolvePackComponentEntry(join(directory, folder));
-    if (entry === undefined) {
-      problems.add(at, "", "The component has no entry file. It needs hypit.ts, hypit.js, index.ts or index.js.");
-      continue;
-    }
-    components.push({ name, entry, folder, code: paths.filter(path => texts.has(path) && kinds.get(path) === "code") });
+    if (await isUnchangedBuiltin(component)) continue;
+    components.push({ ...component, folder, code: [...files.keys()].filter(path => path.startsWith(`${folder}/`) && texts.has(path) && kinds.get(path) === "code") });
   }
-  return { names: new Set(byName.keys()), components };
+  return { names: new Set(found.map(component => component.componentName)), components };
 }
 
 /** Rules for the code of a component that can be checked without running it. */
-async function checkComponentCode(scope: Scope, component: PackComponent, checkPackageName: CheckPackageName): Promise<void> {
-  const { directory, files, texts, problems, imports } = scope;
-  const { folder, code } = component;
-  const imported = new Map<string, Set<string>>();
-  for (const { file, specifier, kind } of await readComponentImports({
-    root: directory, directory: folder === undefined ? undefined : join(directory, folder), files: code,
-  })) {
+async function checkComponentCode({ directory, files, texts, problems, imports }: Scope, { folder, code }: PackComponent): Promise<void> {
+  for (const { file, specifier, kind } of await readComponentImports({ root: directory, directory: join(directory, folder), files: code })) {
     const line = lineOf(texts.get(file) ?? "", specifier);
     const refuse = (message: string) => problems.add(file, atLine(line), message);
     switch (kind) {
@@ -315,15 +284,11 @@ async function checkComponentCode(scope: Scope, component: PackComponent, checkP
       case "builtin":
         if (!harmlessModules.has(specifier.replace(/^node:/u, "").split("/")[0]!)) imports.push({ file, line, text: `import "${specifier}"` });
         break;
-      case "package": {
-        const name = specifier.split("/").slice(0, 2).join("/");
-        const isComponent = parsePackPackageName(name) !== undefined;
-        if (isComponent) imported.set(file, (imported.get(file) ?? new Set()).add(name));
+      case "package":
         refuse(specifier.startsWith("@hypit/")
           ? `The component imports "${specifier}". Of Hypit it may only use @hypit/sdk.`
-          : `The component imports the ${isComponent ? "component" : "npm package"} "${specifier}". Copy the code it needs into the component.`);
+          : `The component imports the npm package "${specifier}". Copy the code it needs into the component.`);
         break;
-      }
       case "outside":
         refuse(`The component imports "${specifier}", which is outside its folder. Move the file into the component.`);
         break;
@@ -343,23 +308,55 @@ async function checkComponentCode(scope: Scope, component: PackComponent, checkP
     for (const asset of facts.defaultAssets) {
       if (!files.has(`assets/${asset}`)) problems.add(file, atLine(lineOf(text, asset)), `The default asset assets/${asset} is not in the Pack.`);
     }
-    for (const used of facts.packages) {
-      if (!imported.get(file)?.has(used)) checkPackageName(used, file, atLine(lineOf(text, used)));
-    }
   }
 }
 
-async function fingerprintComponents(directory: string, packId: string, components: readonly PackComponent[]): Promise<readonly PackFingerprint[]> {
-  const fingerprints: PackFingerprint[] = [];
-  const slugs = components.map(component => component.name);
-  for (const { name, entry, folder } of components) {
-    const browserEntry = folder === undefined ? undefined : packComponentBrowserEntryCandidates
-      .map(path => resolveInsideDirectory(join(directory, folder), path))
-      .find(path => path !== undefined);
-    const sha256 = await fingerprintComponent({ entry, ...(browserEntry === undefined ? {} : { browserEntry }), packId, slugs });
-    if (sha256 !== undefined) fingerprints.push({ kind: "component", name, sha256 });
+/** The covers of the Offerings, which the community shows. Files that no Offering uses are reported. */
+async function findCovers({ files, problems }: Scope, components: readonly PackComponent[]): Promise<readonly PackMediaReference[]> {
+  const covers: PackMediaReference[] = [];
+  for (const { folder } of components) {
+    const inside = [...files.keys()].filter(path => path.startsWith(`${folder}/offerings/`) && path.split("/").length === folder.split("/").length + 2);
+    const names = new Set<string>();
+    for (const path of inside.filter(entry => entry.endsWith(".json"))) {
+      names.add(path.slice(0, -".json".length));
+      // Whether the document is right shows when the component is loaded.
+      const preset = await readFile(files.get(path)!.address, "utf8").then(text => JSON.parse(text) as unknown).catch(() => undefined);
+      for (const field of ["poster", "motion"]) {
+        const named = (preset as Readonly<Record<string, unknown>> | null | undefined)?.[field];
+        if (typeof named === "string") names.add(`${folder}/offerings/${named}`);
+      }
+    }
+    for (const file of inside) {
+      const use = offeringCoverKind(file);
+      if (use === undefined) continue;
+      if (names.has(file) || names.has(file.slice(0, -extname(file).length))) covers.push({ file, use, path: "" });
+      else problems.add(file, "", `No Offering uses this file. Name it like an Offering, or add ${basename(file, extname(file))}.json.`);
+    }
   }
-  return fingerprints;
+  return covers;
+}
+
+let shippedFingerprints: Promise<ReadonlySet<string>> | undefined;
+
+/** Fingerprints of the components that come with Hypit. Everybody has them, so finding them in two Packs says nothing. */
+function builtinFingerprints(): Promise<ReadonlySet<string>> {
+  shippedFingerprints ??= builtinComponents().then(async shipped => new Set((await mapLimit([...shipped.values()], concurrency, fingerprint))
+    .flatMap(entry => entry ?? [])));
+  return shippedFingerprints;
+}
+
+function fingerprint({ entryFile, browserEntryFile }: DiscoveredProjectComponent): Promise<string | undefined> {
+  return fingerprintComponent({ entry: entryFile, ...(browserEntryFile === undefined ? {} : { browserEntry: browserEntryFile }) });
+}
+
+async function fingerprintComponents(components: readonly PackComponent[]): Promise<readonly PackFingerprint[]> {
+  if (components.length === 0) return [];
+  const common = await builtinFingerprints();
+  const hashes = await mapLimit(components, concurrency, fingerprint);
+  return components.flatMap(({ componentName: name }, index): readonly PackFingerprint[] => {
+    const sha256 = hashes[index];
+    return sha256 === undefined || common.has(sha256) ? [] : [{ kind: "component", name, sha256 }];
+  });
 }
 
 /** Media that a canvas uses. Results of past generations do not count, because a Pack does not contain them. */
@@ -381,7 +378,7 @@ function timelineFacts(timeline: NleProject): Omit<PackProjectFacts, "canvasNode
 }
 
 /** Checks the timeline, the canvas and the asset overrides, and says what kind of project they make. */
-function checkProjectDocuments(scope: Scope, checkPackageName: CheckPackageName): PackProjectFacts | null {
+async function checkProjectDocuments(scope: Scope, components: ReadonlySet<string>): Promise<PackProjectFacts | null> {
   const { files, problems } = scope;
   const requireAssets = (paths: Iterable<string>, file: string) => {
     for (const path of paths) if (!files.has(path)) problems.add(file, "", `${path} is used, but it is not in the Pack.`);
@@ -392,7 +389,10 @@ function checkProjectDocuments(scope: Scope, checkPackageName: CheckPackageName)
   });
   if (timeline !== undefined) {
     const { project } = timeline;
-    for (const name of new Set(collectNleProjectPackageSymbols(project).map(symbol => symbol.package))) checkPackageName(name, packTimelineFile, "");
+    const shipped = await builtinComponents();
+    for (const name of collectNleProjectComponents(project)) {
+      if (!components.has(name) && !shipped.has(name)) problems.add(packTimelineFile, "", `"${name}" is used, but components/${name} is not in the Pack.`);
+    }
     requireAssets(indexNleProject(project).assetPaths(), packTimelineFile);
     if (flattenNleAllItems(rootNleComposition(project)).length === 0) problems.add(packTimelineFile, "", "The timeline is empty.");
   }
@@ -454,21 +454,19 @@ async function fingerprintAssets({ input, kinds }: Scope): Promise<readonly Pack
 }
 
 /** The previews of a restricted Pack are public, so none of them may be a file that only its users get. */
-async function checkRestrictedPreviews(scope: Scope, display: CheckedPackDisplay): Promise<void> {
+async function checkRestrictedPreviews(scope: Scope, previews: readonly PackMediaReference[]): Promise<void> {
   const { input, files, problems } = scope;
   const originals = new Map((await mapLimit(input.files.filter(({ path }) => path.startsWith("assets/")), concurrency, async ({ path, address }) => (
     [await sha256File(address), path] as const))));
-  for (const card of display.cards.filter(entry => entry.kind === "asset")) {
-    for (const { file, path } of display.media.filter(entry => entry.path.startsWith(`cards[${card.index}].preview.`))) {
-      const original = originals.get(await sha256File(files.get(file)!.address));
-      if (original !== undefined) {
-        problems.add(packDocumentFiles.display, path, `${file} is the same file as ${original}. Everyone can see a preview, so make a shorter or smaller one.`);
-      }
+  for (const { file, path } of previews) {
+    const original = originals.get(await sha256File(files.get(file)!.address));
+    if (original !== undefined) {
+      problems.add(path === "" ? file : packDocumentFiles.display, path, `${file} is the same file as ${original}. Everyone can see a preview, so make a shorter or smaller one.`);
     }
   }
 }
 
-/** Length and waveform of the files that cards show. The category of an Offering is known once the components run. */
+/** Length and waveform of the assets that cards show. */
 async function readCardFacts(
   { input, files, problems }: Scope,
   cards: readonly CheckedPackCard[],
@@ -477,8 +475,8 @@ async function readCardFacts(
   const known: Record<string, PackCardContents> = {};
   for (const card of cards) {
     known[card.id] = {};
-    const facts = card.kind === "asset" ? opened.get(card.file) : undefined;
-    if (card.kind !== "asset" || facts === undefined) continue;
+    const facts = opened.get(card.file);
+    if (facts === undefined) continue;
     if (card.assetKind === "video" && !facts.picture) problems.add(card.file, "", "The video has no picture.");
     const durationSeconds = facts.durationSeconds === undefined ? undefined : Math.round(facts.durationSeconds * 1000) / 1000;
     const waveform = card.assetKind !== "audio" || durationSeconds === undefined
@@ -520,18 +518,21 @@ export async function inspectPack(input: InspectPackInput): Promise<PackInspecti
     report(packDocumentFiles.manifest, checkManifestDocument(manifest, {
       ...(packId === undefined ? {} : { packId }),
       engineVersion: input.engineVersion,
-      bundledPackIds: new Set(input.bundledPacks.map(pack => pack.manifest.id)),
     }));
   }
   if (community !== undefined) report(packDocumentFiles.community, checkPackCommunity(community));
 
-  const { names, components } = findComponents(scope);
-  const checkPackageName = packageNameCheck(scope, packId, new Set(components.map(component => component.name)));
+  const { names, components } = await findComponents(scope);
   for (const component of components) {
     input.signal?.throwIfAborted();
-    await checkComponentCode(scope, component, checkPackageName);
+    await checkComponentCode(scope, component);
+    const origin = `${component.folder}/${packOriginFile}`;
+    if (files.has(origin) && parsePackOrigin(await readFile(files.get(origin)!.address, "utf8")) === undefined) {
+      problems.add(origin, "", "Hypit writes this file itself, and this is not one it wrote. Remove it.");
+    }
   }
-  const project = checkProjectDocuments(scope, checkPackageName);
+  const covers = await findCovers(scope, components);
+  const project = await checkProjectDocuments(scope, names);
   const hasTimeline = files.has(packTimelineFile);
   if (names.size === 0 && !hasTimeline && ![...kinds].some(([path, kind]) => path.startsWith("assets/") && kind !== "text")) {
     problems.add("", "", "The Pack needs a timeline, a component or an asset.");
@@ -539,7 +540,7 @@ export async function inspectPack(input: InspectPackInput): Promise<PackInspecti
 
   const shown: CheckedPackDisplay = display === undefined
     ? { problems: [], media: [], cards: [] }
-    : checkDisplayDocument(display, { packId, files, components: names, hasTimeline, restricted: input.restricted });
+    : checkDisplayDocument(display, { packId, files, hasTimeline, restricted: input.restricted });
   report(packDocumentFiles.display, shown.problems);
   if (display !== undefined) {
     const used = new Set(shown.media.map(entry => entry.file));
@@ -547,8 +548,9 @@ export async function inspectPack(input: InspectPackInput): Promise<PackInspecti
       if (path.startsWith("media/") && !used.has(path)) problems.add(path, "", "display.json does not use this file. Remove it.");
     }
   }
-  const opened = await openMedia(scope, shown.media);
-  if (input.restricted) await checkRestrictedPreviews(scope, shown);
+  const media = [...shown.media, ...covers];
+  const opened = await openMedia(scope, media);
+  if (input.restricted) await checkRestrictedPreviews(scope, media.filter(({ path }) => path === "" || path.startsWith("cards[")));
   const cards = await readCardFacts(scope, shown.cards, opened);
 
   return {
@@ -565,39 +567,42 @@ export async function inspectPack(input: InspectPackInput): Promise<PackInspecti
       project,
       cards,
       fingerprints: [
-        ...(packId === undefined ? [] : await fingerprintComponents(directory, packId, components)),
+        ...await fingerprintComponents(components),
         ...await fingerprintAssets(scope),
       ],
       notices: shownNotices(scope.imports, notices),
     },
     cards: shown.cards,
-    media: shown.media,
+    media,
   };
 }
 
+/** ID of the card that the community makes from an Offering. */
+export function offeringCardId({ component, offering }: Pick<PackOffering, "component" | "offering">): string {
+  return `${component}#${offering}`;
+}
+
 /**
- * Adds what is known once the components have run: errors of the compiler, cards that show no Offering, and the
- * category of each card. On the server HypiHub combines the two results.
+ * Adds what is known once the components have run: errors of the compiler, and the category of each Offering that the
+ * community shows. On the server HypiHub combines the two results.
  */
 export function addLoadedComponents(inspection: PackInspection, loaded: LoadedPackComponents): ExtractedPackContents {
-  const { problems, contents, cards } = inspection;
+  const { problems, contents } = inspection;
   const reported = problems.list();
   for (const problem of loaded.problems) {
     // The compiler repeats an import that was refused already.
     const unresolved = /^Could not resolve "([^"]+)"/u.exec(problem.message)?.[1];
     if (unresolved !== undefined && reported.some(entry => entry.file === problem.file && entry.message.includes(`"${unresolved}"`))) continue;
+    // A missing file may already be known from the code.
+    const missing = /assets\/\S+(?=, which is not in the Pack)/u.exec(problem.message)?.[0];
+    if (missing !== undefined && reported.some(entry => entry.file.startsWith(`${problem.file}/`) && entry.message.includes(missing))) continue;
     problems.add(problem.file, problem.path, problem.message);
   }
-  const categories = new Map(loaded.offerings.map(entry => [`${entry.package}#${entry.offering}`, entry.category]));
-  const broken = new Set(loaded.problems.map(problem => packComponentOf(problem.file) ?? basename(problem.file)));
-  const known: Record<string, PackCardContents> = { ...contents.cards };
-  for (const card of cards) {
-    if (card.kind !== "offering") continue;
-    const category = categories.get(`${card.package}#${card.offering}`);
-    if (category !== undefined) known[card.id] = { category };
-    else if (!broken.has(parsePackPackageName(card.package)!.slug)) {
-      problems.add(packDocumentFiles.display, `cards[${card.index}].offering`, `${card.package} has no Offering "${card.offering}".`);
-    }
-  }
-  return { ...contents, cards: known };
+  return {
+    ...contents,
+    cards: {
+      ...contents.cards,
+      ...Object.fromEntries(loaded.offerings.filter(entry => entry.poster !== undefined).map(entry => [offeringCardId(entry), { category: entry.category }])),
+    },
+  };
 }

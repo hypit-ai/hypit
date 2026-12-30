@@ -41,7 +41,7 @@ required; optional `package.json` + lockfile is only for external third-party np
 Inside `<project-root>/.hypit/` live rebuildable local caches and scratch outputs (not versioned
 author facts):
 - `.hypit/cache/components/` — `esbuild` outputs (`entry.mjs`, `client.mjs`, `_jsx-shim.mjs`) for
-  local and Pack-adopted components.
+  project components under `components/`.
 - `.hypit/cache/cover.{jpg,png,webp}` (+ `cover.json`) — automatically generated project cover
   produced by active project internals (NLE opening frame → Canvas visual output → Assets poster)
   and served read-only by Studio (`/projects`).
@@ -109,56 +109,29 @@ hypit comments remove <comment-id>
 
 ---
 
-## 3. Symmetric Assets & Unified Packs (`1 Pack = 1 .zip`)
+## 3. Symmetric Assets, Components & Packs (`1 Pack = 1 .zip`)
 
-`ProjectAssetService` (`assets/`) and `ProjectComponentService` (`components/`) follow one uniform
-**copy-into-project** rule: `ApplicationHost.packs` caches Packs locally under
-`<HYPIT_DATA_ROOT>/packs/<packId>/` (bundled official Packs such as `hypit.text`, `hypit.elements`,
-`hypit.color`, `hypit.motion`, `hypit.audio` live in that exact same directory) and copies selected
-components or assets idempotently into `<project>/components/packs/<packId>/<slug>` and
-`<project>/assets/packs/<packId>/<relPath>` on adoption. After adoption, the project directory is
+`ProjectAssetService` (`assets/`) and `ProjectComponentService` (`components/`) keep every project
+100% self-contained: every new project is seeded directly with the
+47 built-in components organized by category in `<project>/components/`, and `ApplicationHost.packs`
+downloads remote Pack `.zip` archives on demand into an ordinary directory. The project directory is
 the sole runtime truth.
 
 ### Packs
 
-Packs come from the Hypit community, where anyone with an account publishes them after a review.
-Installing needs `hypit auth login`.
-
 ```sh
-hypit pack list [text] [--category <c>] [--tag <id>] [--author <username>] [--sort popular|installs|newest]
-hypit pack list --state ready                               # Installed Packs only, works offline
-hypit pack tags [text]                                      # Tags with their names in every language
-hypit pack inspect <packId>
-hypit pack install <packId>[@<version>] [--force]
-hypit pack redeem <code>                                    # Right to install one Pack, then install it
-hypit pack adopt <packId> --component <slug> [--offering <id>] [--existing keep|replace] [--project <dir>] [--install]
-hypit pack adopt <packId> --asset <relPath> [--project <dir>] [--install]
-hypit pack new-project <packId> [--name "<Name>"] [--dir <parent>] [--root <dir>] [--install]
-hypit pack remove <packId>
+hypit pack search [query] [--refresh] [--json]
+hypit pack download <packId> [--dir <path>] [--claim-code <code>]
 ```
 
-- `pack install` downloads and extracts a single `.zip` into `<HYPIT_DATA_ROOT>/packs/<packId>/`
-  with streaming progress in `ApplicationHost.jobs` without modifying any project.
-- **Updates.** The Host asks the community for new versions when it starts. `pack list` marks a Pack with
-  `update available`, or with `taken down` when an administrator removed it. `pack install <packId> --force`
-  installs the current version, and `pack install <packId>@1` a certain one. Projects keep the copies they have.
-- **Restricted Packs** (`access` is `pro`, `ultra` or `invite`) need that subscription, or a redeem code from
-  the user. `pack install` fails with `entitlement_required` and names what is needed. Never guess codes.
-- `pack adopt` copies strictly the requested component (`@<packId>/<slug>`), asset, or `--items` batch
-  (auto-closing declared companion assets at `--offering` granularity when provided) into the target
-  Project Boundary. It is pure-local by default (failing with `pack-not-installed` if a Pack is missing
-  unless `--install` is passed).
-- When the project has another version of a component, `pack adopt` changes nothing and fails with
-  `pack-component-exists`. `--existing keep` uses the copy in the project. `--existing replace` replaces it
-  together with its assets, which changes the clips that use it, so ask the user first.
-- `pack adopt` also changes nothing when the timeline would no longer open, and fails with
-  `pack-component-incompatible`. It names what the timeline uses and the Pack does not have. Remove those clips
-  first, or keep the copy.
-- `pack new-project` copies the Pack's `timeline.svml`, `canvas.json`, `assets/`, `components/`, and
-  any referenced bundled official Pack components into a brand-new standalone project directory.
-
-To make a Pack from a project, check it and publish it, read
-[Making & Publishing Packs](pack-authoring.md).
+- `pack search` queries the remote `cdn.hypit.ai/packs/v1` catalog (cached in `<HYPIT_CACHE_ROOT>/channels/packs/`).
+- `pack download` downloads and verifies the Pack `.zip` archive (streaming progress in
+  `ApplicationHost.jobs`) and extracts it as-is into an empty directory (default `./<packId>`). A Pack
+  is shaped like a project: `pack.json`, optional `components/`, `assets/`, `timeline.svml`,
+  `canvas.json`, `SKILL.md` and `scripts/`. Read its `SKILL.md`, then either copy the components and
+  assets you need into a project with ordinary file operations, or turn the downloaded directory
+  itself into a project with `hypit project setup init --directory <path>` (a Pack that carries
+  `timeline.svml` is a starter project).
 
 ### Project Assets (`assets/`)
 
@@ -202,10 +175,10 @@ eligibility for that asset.
 ### Project Components (`components/`)
 
 ```sh
-hypit component inspect [--kind component|process|transition] [--scope all|local|official] [--list-files] --json
-hypit component inspect @hypit.text/text-fine#caption [--compact] --json  # Uses, catalogOfferings, assetSlots, animatablePaths, defaults & schema
-hypit component inspect [<slug>] --mode check                        # Compiles & validates local components with esbuild
-hypit component read components/badge.ts                             # Read UTF-8 source strictly inside <project>/components/
+hypit component inspect [--role component|process|transition] [--list-files] --json
+hypit component inspect caption#outline [--compact] --json           # Uses, offerings, assetSlots, animatablePaths, defaults & schema
+hypit component inspect [<name>] --mode check                        # Compiles & validates project components with esbuild
+hypit component read components/badge.ts                             # Read UTF-8 source or offering JSON strictly inside <project>/components/
 hypit component write components/badge.ts --file ./badge.ts          # Write & hot-compile via esbuild inside <project>/components/
 hypit component remove components/badge.ts                           # Remove file/folder inside <project>/components/
 ```
@@ -221,8 +194,8 @@ re-run without `--compact` only when you need the full default parameters or Ins
 
 | Root / Env override | Default OS path | Contents |
 | --- | --- | --- |
-| `HYPIT_DATA_ROOT` | macOS: `~/Library/Application Support/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit`<br>Linux: `~/.local/share/hypit` | `application/{settings,projects}.json` (shared settings, `defaultModels`, project registry)<br>`credentials/` (OS-backed OAuth credential metadata, `0o600`)<br>`packs/` (read-only local Pack cache, including bundled official Packs)<br>`execution/hypihub/` (KB-level Invocation checkpoints, idempotency tombstones & public rate cache; ephemeral runtime endpoint files, UDS sockets & single-instance locks live in the OS runtime temp dir, never in `HYPIT_DATA_ROOT`) |
-| `HYPIT_CACHE_ROOT` | macOS: `~/Library/Caches/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit\cache`<br>Linux: `~/.cache/hypit` | Rebuildable `media-proxies/`, `render-segments/`, `render-remux/`, thumbnails, programme preview caches, the `channels/models/` CDN snapshot cache & ephemeral `execution-spool/` delivery buffers (safe to wipe when idle) |
+| `HYPIT_DATA_ROOT` | macOS: `~/Library/Application Support/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit`<br>Linux: `~/.local/share/hypit` | `application/{settings,projects}.json` (shared settings, `defaultModels`, project registry)<br>`credentials/` (OS-backed OAuth credential metadata, `0o600`)<br>`execution/hypihub/` (KB-level Invocation checkpoints, idempotency tombstones & public rate cache; ephemeral runtime endpoint files, UDS sockets & single-instance locks live in the OS runtime temp dir, never in `HYPIT_DATA_ROOT`) |
+| `HYPIT_CACHE_ROOT` | macOS: `~/Library/Caches/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit\cache`<br>Linux: `~/.cache/hypit` | Rebuildable `media-proxies/`, `render-segments/`, `render-remux/`, thumbnails, programme preview caches, `channels/{models,packs}/` CDN channel snapshot caches & ephemeral `execution-spool/` delivery buffers (safe to wipe when idle) |
 | `HYPIT_PROJECTS_DIR` | `~/Documents/Hypit/Projects` | Default parent directory for `hypit project setup create` |
 
 ### All Local Environment Overrides
@@ -232,10 +205,8 @@ re-run without `--compact` only when you need the full default parameters or Ins
   (Chromium auto-discovers Chrome/Chromium/Edge/Brave when unset)
 - **Official CDN endpoints**:
   - `HYPIT_MODELS_CATALOG_URL` (default `https://cdn.hypit.ai/models/v1/latest.json`; set `off` for offline-only)
-  - `HYPIT_CDN_ORIGIN` (default `https://cdn.hypit.ai`; the origin Packs are downloaded from)
-  - `HYPIT_DISCOVER_URL` (default `https://cdn.hypit.ai/community/`; the community page in Studio)
-- **HypiHub**: `HYPIHUB_BASE_URL` (default `https://hypit.ai`) and `HYPIHUB_CLIENT_ID` select another HypiHub, such as
-  a test environment. Each has a sign-in of its own. They are read when the Host starts.
+  - `HYPIT_PACKS_CATALOG_URL` (default `https://cdn.hypit.ai/packs/v1/latest.json`; set `off` for offline-only)
+  - `HYPIT_DISCOVER_URL` (default `https://cdn.hypit.ai/discover/`)
 - **Host lifecycle**: `HYPIT_IDLE_TIMEOUT_MS` (idle exit grace period in ms; default `600000`, `0` disables auto-exit)
 
 ### Transport, Hardware Gate & Error Contract

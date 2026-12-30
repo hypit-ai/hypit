@@ -157,18 +157,18 @@ function findIdentifierInSet(sf, forbidden) {
 const TS_EXTS = new Set([".ts", ".tsx", ".mts"]);
 
 // ---------------------------------------------------------------------------
-// 1. core-no-fine-pkg: core packages never reference fine/element packages
+// 1. core-no-component-pkg: core packages never reference external component packages
 // ---------------------------------------------------------------------------
 {
   const corePackages = ["temporal", "media", "project", "picture-program", "render-local", "nle"];
-  const finePkgRe = /@(?:hypit|hypit\.[a-z0-9-]+)\/(?:color-fine|motion-fine|text-fine|audio-fine|picture-elements|ranking-board)\b/;
+  const componentPkgRe = /@hypit\/ranking-board\b/;
   for (const pkg of corePackages) {
     for (const file of walkFiles(join(ROOT, "packages", pkg, "src"), TS_EXTS)) {
       const sf = parseTs(file);
       for (const text of collectStringTexts(sf)) {
-        const m = text.match(finePkgRe);
+        const m = text.match(componentPkgRe);
         if (m) {
-          fail("core-no-fine-pkg", file, `Core package references ${m[0]}`);
+          fail("core-no-component-pkg", file, `Core package references ${m[0]}`);
           break;
         }
       }
@@ -194,21 +194,29 @@ const TS_EXTS = new Set([".ts", ".tsx", ".mts"]);
 }
 
 // ---------------------------------------------------------------------------
-// 3. fine-no-js-eval: fine effect packages never construct dynamic JS functions
+// 3. builtin-components-sdk-only: built-in components import only @hypit/sdk (or sibling files) and never use dynamic Function
 // ---------------------------------------------------------------------------
 {
-  for (const pkg of ["color-fine", "motion-fine", "audio-fine"]) {
-    for (const file of walkFiles(join(ROOT, "packages", pkg, "src"), TS_EXTS)) {
-      const sf = parseTs(file);
-      let hit = false;
-      walkAst(sf, node => {
-        if (hit) return;
-        if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "Function") {
-          hit = true;
-          fail("fine-no-js-eval", file, "Dynamic Function constructor is forbidden in fine packages");
-        }
-      });
+  const builtinRoot = join(ROOT, "packages/nle/components");
+  const files = walkFiles(builtinRoot, TS_EXTS);
+  if (files.length === 0) {
+    fail("builtin-components-sdk-only", builtinRoot, "No built-in component TypeScript files found under packages/nle/components/");
+  }
+  for (const file of files) {
+    const sf = parseTs(file);
+    for (const spec of extractModuleSpecifiers(sf)) {
+      if (spec !== "@hypit/sdk" && !spec.startsWith("./")) {
+        fail("builtin-components-sdk-only", file, `Built-in component may only import "@hypit/sdk" or "./..." siblings, found "${spec}"`);
+      }
     }
+    let hit = false;
+    walkAst(sf, node => {
+      if (hit) return;
+      if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "Function") {
+        hit = true;
+        fail("builtin-components-sdk-only", file, "Dynamic Function constructor is forbidden in built-in components");
+      }
+    });
   }
 }
 
@@ -497,7 +505,7 @@ assertNoRuntimeImportCycles("render-local-no-cycles", join(ROOT, "packages/rende
 // 10. application-product-agnostic: @hypit/application stays product-neutral
 // ---------------------------------------------------------------------------
 {
-  const productLeakRe = /^hypit\.(?:nle|canvas)-/;
+  const productLeakRe = /^(?:hypit\.(?:nle|canvas)-|@hypit\/(?:nle|canvas)\b)/;
   for (const file of walkFiles(join(ROOT, "packages/application/src"), TS_EXTS)) {
     const sf = parseTs(file);
     for (const text of collectStringTexts(sf)) {

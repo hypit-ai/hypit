@@ -1,28 +1,12 @@
 import { createContext, useContext } from "react";
-import type {
-  AdoptPackItemsResult,
-  InstalledPackAssetCard,
-  InstalledPackCard,
-  InstalledPackCardGroup,
-  InstalledPackOfferingCard,
-  PackAdoptItem,
-  PackLocalizedText,
-} from "@hypit/application";
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
 import type { MediaAssetReference } from "@hypit/media/asset";
 import type { ProjectAssetEdit, ProjectAssetEditResult } from "@hypit/media/asset/service";
 import {
-  packCardKey,
-  resolvePackText,
-} from "@hypit/project";
-import {
-  adoptPackItems,
+  componentMediaUrl,
   editProjectMediaAsset,
-  fetchPackCards,
   getTabSurfaceId,
   importProjectMediaFile,
-  installHostPack,
-  packFileUrl,
   getRenderClientId,
 } from "../api.js";
 import { getActiveLocale } from "../shared/i18n.js";
@@ -58,22 +42,7 @@ function normalizeStudioBase(base: string): string {
   return base.endsWith("/") ? base : `${base}/`;
 }
 
-export type StudioPackLocalizedText = PackLocalizedText;
-export type StudioPackCardGroup = InstalledPackCardGroup;
-export type StudioPackCard = InstalledPackCard;
-export type StudioPackOfferingCard = InstalledPackOfferingCard;
-export type StudioPackAssetCard = InstalledPackAssetCard;
-export type StudioPackAdoptItem = PackAdoptItem;
-export type StudioAdoptPackItemsResult = AdoptPackItemsResult;
-
-export {
-  adoptPackItems,
-  fetchPackCards,
-  installHostPack as installPack,
-  packCardKey,
-  packFileUrl,
-  resolvePackText,
-};
+export { componentMediaUrl };
 
 export type StudioApplicationHardwareProfile = {
   readonly platform?: string;

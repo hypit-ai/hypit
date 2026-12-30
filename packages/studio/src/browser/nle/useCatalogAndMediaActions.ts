@@ -12,30 +12,11 @@ import type {
 } from "@hypit/nle/session/protocol";
 import { mediaFileLabel } from "@hypit/nle/session/shared";
 import type { TimelineIndex } from "@hypit/nle/timeline";
-import { parsePackPackageName } from "@hypit/project";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import {
-  ApplicationApiError,
-  fetchPacks,
-  isPackAuthError,
-  launchAccountLoginInNewTab,
-  openExternalUrl,
-  packUnlockUrl,
-  subscribeApplicationEvents,
-} from "../api.js";
-import { getActiveLocale } from "../shared/i18n.js";
-import {
-  adoptPackItems,
-  fetchPackCards,
-  installPack,
-  packCardKey,
-  resolvePackText,
-  type NleAudioMixInspectorScene,
-  type NleSessionClient,
-  type StudioPackAssetCard,
-  type StudioPackCardGroup,
-  type StudioPackOfferingCard,
+import type {
+  NleAudioMixInspectorScene,
+  NleSessionClient,
 } from "./api.js";
 import {
   catalogDragId,
@@ -45,19 +26,6 @@ import { nleT } from "./i18n.js";
 import { mediaDragSource, type MediaDrop, type TimelinePlacementDraft } from "./mediaDrag.js";
 import type { TimelineInteraction } from "./timeline-interaction.js";
 import { useAssetDrag } from "./useAssetDrag.js";
-
-const packEventKinds: ReadonlySet<string> = new Set(["packs.changed"]);
-
-/** Asked when a project has a component from another version of the installed Pack. */
-export type ComponentConflict = {
-  readonly title: string;
-  /** Absent when the copy in the project does not have what was chosen. */
-  readonly onKeep?: () => void;
-  readonly onReplace: () => void;
-};
-
-/** A replaced component changes the clips that use it, so everything drawn from the project is read again. */
-const replacedComponentViews: readonly NleStudioInvalidation[] = ["project", "timeline", "canvas", "inspector", "media", "catalog", "preview"];
 
 export type MediaPlacementAt = Omit<Extract<NleStudioOperation, { kind: "media.place-on-new-tracks" }>, "kind" | "media">;
 
@@ -115,9 +83,8 @@ export type CatalogAndMediaActionsOptions = {
 };
 
 /**
- * Owns the cards of installed Packs (`GET /api/packs/cards`), asset/preset drag-and-drop preview preflight,
- * audiovisual media import/library mutations, pure-local batch Pack adoption (`POST /api/packs/adopt`),
- * and unidirectional component/process/adjust/transition materialization into the active composition.
+ * Owns asset/preset drag-and-drop preview preflight, audiovisual media import/library mutations,
+ * and component/process/adjust/transition materialization into the active composition.
  */
 export function useCatalogAndMediaActions({
   client,
@@ -153,13 +120,6 @@ export function useCatalogAndMediaActions({
   requestInspectorTab,
   onFailure,
 }: CatalogAndMediaActionsOptions) {
-  const [packs, setPacks] = useState<readonly StudioPackCardGroup[]>([]);
-  /** Installed versions of the Packs that do not come with Hypit. */
-  const [communityPacks, setCommunityPacks] = useState<ReadonlyMap<string, number | undefined>>(new Map());
-  const [componentConflict, setComponentConflict] = useState<ComponentConflict>();
-  const comparedComponents = useRef(new Set<string>());
-  const [ensuringKey, setEnsuringKey] = useState<string>();
-  const reinstallingPacks = useRef<Set<string>>(new Set());
   const [fileDragOverTimeline, setFileDragOverTimeline] = useState(false);
   const [filePlacement, setFilePlacement] = useState<MediaPlacementAt>();
   const [pendingMediaDrop, setPendingMediaDrop] = useState<{ composition: string; draft: TimelinePlacementDraft; item?: string }>();
@@ -171,27 +131,6 @@ export function useCatalogAndMediaActions({
   const moveDraggedMediaRef = useRef<(asset: string, folder: string | null) => void>(() => {});
   const waitingMediaDrop = useRef<{ key: string; scope: string } | undefined>(undefined);
   const readingMediaDrop = useRef(false);
-
-  useEffect(() => {
-    let latest = 0;
-    const refresh = () => {
-      const request = ++latest;
-      void Promise.all([fetchPackCards(), fetchPacks()]).then(
-        ([cards, installed]) => {
-          if (request !== latest) return;
-          setPacks(cards.packs);
-          setCommunityPacks(new Map(installed.filter(pack => pack.state === "ready" && pack.bundled !== true).map(pack => [pack.id, pack.version])));
-        },
-        (error: unknown) => { if (request === latest) onFailure(error instanceof Error ? error.message : String(error)); },
-      );
-    };
-    refresh();
-    const unsubscribe = subscribeApplicationEvents(refresh, { kinds: packEventKinds });
-    return () => {
-      latest += 1;
-      unsubscribe();
-    };
-  }, [onFailure]);
 
   const assetDrag = useAssetDrag(
     timelineIndex,
@@ -324,49 +263,6 @@ export function useCatalogAndMediaActions({
       || (allowAdjust && item.kind === "adjust"));
   };
 
-  const reinstallPack = (packId: string) => {
-    if (reinstallingPacks.current.has(packId)) return;
-    reinstallingPacks.current.add(packId);
-    onFailure(undefined);
-    void (async () => {
-      try {
-        // Another version is installed only when the user updates the Pack.
-        const version = communityPacks.get(packId);
-        await installPack({ packId, force: true, ...(version === undefined ? {} : { version }) });
-      } catch (error) {
-        if (isPackAuthError(error)) {
-          onFailure(nleT("bin.packError.signIn"), {
-            label: nleT("bin.packError.signInAction"),
-            onClick: () => {
-              onFailure(undefined);
-              void launchAccountLoginInNewTab().catch(loginError => {
-                onFailure(loginError instanceof Error ? loginError.message : String(loginError));
-              });
-            },
-          });
-          return;
-        }
-        if (error instanceof ApplicationApiError && error.code === "entitlement_required") {
-          const unlockUrl = packUnlockUrl(error);
-          onFailure(
-            unlockUrl !== undefined ? nleT("bin.packError.unlock") : error.message,
-            unlockUrl === undefined ? undefined : {
-              label: nleT("bin.packError.unlockAction"),
-              onClick: () => {
-                onFailure(undefined);
-                openExternalUrl(unlockUrl);
-              },
-            },
-          );
-          return;
-        }
-        onFailure(error instanceof Error ? error.message : String(error));
-      } finally {
-        reinstallingPacks.current.delete(packId);
-      }
-    })();
-  };
-
   const materialize = (
     entry: NleStudioCatalogEntry,
     drop: MediaDrop | undefined,
@@ -374,7 +270,7 @@ export function useCatalogAndMediaActions({
   ) => place({
     ...placement(drop),
     kind: "component.materialize",
-    package: entry.package,
+    component: entry.component,
     offering: entry.offering,
   }, drop !== undefined, run);
 
@@ -391,7 +287,7 @@ export function useCatalogAndMediaActions({
       const receipt = await client.operate({
         ...catalogOperationContext(),
         kind: "process.materialize",
-        package: entry.package,
+        component: entry.component,
         offering: entry.offering,
         target: { kind: "items", items },
         expectedRevision: status.revision,
@@ -413,7 +309,7 @@ export function useCatalogAndMediaActions({
     const receipt = await client.operate({
       ...catalogOperationContext(),
       kind: "process.materialize",
-      package: entry.package,
+      component: entry.component,
       offering: entry.offering,
       target: { kind: "stack", stack: stackId },
       expectedRevision: status.revision,
@@ -435,7 +331,7 @@ export function useCatalogAndMediaActions({
     const receipt = await client.operate({
       ...catalogOperationContext(),
       kind: "process.materialize",
-      package: entry.package,
+      component: entry.component,
       offering: entry.offering,
       target: { kind: "audio-track", track: trackId },
       expectedRevision: status.revision,
@@ -457,7 +353,7 @@ export function useCatalogAndMediaActions({
     const receipt = await client.operate({
       ...catalogOperationContext(),
       kind: "process.materialize",
-      package: entry.package,
+      component: entry.component,
       offering: entry.offering,
       target: { kind: "audio-bus", bus: busId },
       expectedRevision: current.status.revision,
@@ -476,7 +372,7 @@ export function useCatalogAndMediaActions({
   ) => place({
     ...placement(drop),
     kind: "adjust.materialize",
-    package: entry.package,
+    component: entry.component,
     offering: entry.offering,
   }, drop !== undefined, run);
 
@@ -501,7 +397,7 @@ export function useCatalogAndMediaActions({
     const transitionId = drop === undefined ? editableActiveTransition ?? cut?.transition : cut?.transition;
     const offering = {
       ...catalogOperationContext(),
-      package: entry.package,
+      component: entry.component,
       offering: entry.offering,
     };
     if (transitionId !== undefined) return place({ ...offering, kind: "transition.replace", transition: transitionId }, drop !== undefined, run);
@@ -509,7 +405,7 @@ export function useCatalogAndMediaActions({
     onFailure(nleT("studio.transitionNeedsAdjacent"));
   };
 
-  const placeCatalogEntry = (
+  const activateCatalogEntry = (
     entry: NleStudioCatalogEntry,
     drop?: MediaDrop,
     run: (operation: () => Promise<void>, options?: { readonly afterGestures?: boolean }) => Promise<void> = perform,
@@ -554,121 +450,6 @@ export function useCatalogAndMediaActions({
         break;
       }
     }
-  };
-
-  // An answer to the question below may come after the timeline changed.
-  const latestPlaceCatalogEntry = useRef(placeCatalogEntry);
-  latestPlaceCatalogEntry.current = placeCatalogEntry;
-
-  /** Explains why a Pack could not be used, and offers what helps. */
-  const handlePackAdoptMismatch = (packId: string, error: unknown): boolean => {
-    if (error instanceof ApplicationApiError && error.code === "pack-component-incompatible") {
-      const missing = Array.isArray(error.details?.missing) ? error.details.missing as readonly { readonly symbol?: unknown }[] : [];
-      const names = missing.flatMap(entry => (typeof entry.symbol === "string" ? [entry.symbol] : []));
-      onFailure(names.length === 0 ? error.message : nleT("bin.packConflict.incompatible", { names: names.join(", ") }));
-      return true;
-    }
-    if (error instanceof ApplicationApiError && error.code === "pack-item-missing") {
-      onFailure(error.message, {
-        label: nleT("bin.packError.reinstallAction"),
-        onClick: () => {
-          onFailure(undefined);
-          reinstallPack(packId);
-        },
-      });
-      return true;
-    }
-    return false;
-  };
-
-  /** Copies one component of an installed Pack into the project and shows the result. */
-  const adoptComponent = async (packageName: string, offering: string, existing?: "keep" | "replace") => {
-    const parsed = parsePackPackageName(packageName)!;
-    const adopted = await adoptPackItems({
-      projectId: client.projectId,
-      items: [{ kind: "component", packId: parsed.packId, slug: parsed.slug, offering }],
-      ...(existing === undefined ? {} : { existing }),
-    });
-    const current = sessionRef.current;
-    if (current === undefined) return;
-    const invalidated: readonly NleStudioInvalidation[] = existing === "replace"
-      ? replacedComponentViews
-      : adopted.assets.length > 0 ? ["catalog", "media"] : ["catalog"];
-    storeSession(await client.refreshOpen(current, { status: current.status, invalidated }));
-  };
-
-  const adoptPackOffering = (card: StudioPackOfferingCard, existing?: "replace") => {
-    if (parsePackPackageName(card.package) === undefined) return;
-    const key = packCardKey(card.packId, card.id);
-    void perform(async () => {
-      setEnsuringKey(key);
-      try {
-        await adoptComponent(card.package, card.offering, existing);
-      } catch (error) {
-        const code = error instanceof ApplicationApiError ? error.code : undefined;
-        const missing = error instanceof ApplicationApiError ? error.details?.itemKind : undefined;
-        if (existing === undefined && (code === "pack-component-exists" || (code === "pack-item-missing" && missing === "offering"))) {
-          // The copy in the project is from another version, without this Offering. Keeping it would not add the card.
-          setComponentConflict({
-            title: resolvePackText(card.title, getActiveLocale()) || card.offering,
-            onReplace: () => adoptPackOffering(card, "replace"),
-          });
-          return;
-        }
-        if (handlePackAdoptMismatch(card.packId, error)) return;
-        throw error;
-      } finally {
-        setEnsuringKey(prev => (prev === key ? undefined : prev));
-      }
-    });
-  };
-
-  /**
-   * Uses a catalog entry on the timeline. For a component of a community Pack it first asks whether an older copy in
-   * the project stays or is replaced. The project remembers the answer until the Pack is updated again.
-   */
-  const activateCatalogEntry = (entry: NleStudioCatalogEntry, drop?: MediaDrop) => {
-    const component = parsePackPackageName(entry.package);
-    const pack = component === undefined || !communityPacks.has(component.packId) ? undefined
-      : packs.find(candidate => candidate.id === component.packId);
-    const key = `${client.projectId}:${entry.package}@${pack?.revision}`;
-    if (component === undefined || pack === undefined || comparedComponents.current.has(key)) {
-      placeCatalogEntry(entry, drop);
-      return;
-    }
-    const use = () => {
-      comparedComponents.current.add(key);
-      latestPlaceCatalogEntry.current(entry, drop);
-    };
-    const settle = (existing: "keep" | "replace") => void (async () => {
-      let settled = false;
-      await perform(async () => {
-        try {
-          await adoptComponent(entry.package, entry.offering, existing);
-          settled = true;
-        } catch (error) {
-          if (!handlePackAdoptMismatch(component.packId, error)) throw error;
-        }
-      });
-      if (settled) use();
-    })();
-    void adoptPackItems({
-      projectId: client.projectId,
-      items: [{ kind: "component", ...component, offering: entry.offering }],
-    }).then(use, (error: unknown) => {
-      if (!(error instanceof ApplicationApiError) || error.code !== "pack-component-exists") {
-        // The copy in the project works without the installed Pack.
-        use();
-        return;
-      }
-      const card = pack.cards.find(candidate =>
-        candidate.kind === "offering" && candidate.package === entry.package && candidate.offering === entry.offering);
-      setComponentConflict({
-        title: card === undefined ? entry.title : resolvePackText(card.title, getActiveLocale()),
-        onKeep: () => settle("keep"),
-        onReplace: () => settle("replace"),
-      });
-    });
   };
 
   const addProjectMedia = (entry: NleStudioMediaEntry) => {
@@ -722,27 +503,6 @@ export function useCatalogAndMediaActions({
         setPendingMediaDrop(undefined);
       }
     }, { afterGestures: true });
-  };
-
-  const adoptPackAsset = (card: StudioPackAssetCard) => {
-    const key = packCardKey(card.packId, card.id);
-    void perform(async () => {
-      setEnsuringKey(key);
-      try {
-        await adoptPackItems({
-          projectId: client.projectId,
-          items: [{ kind: "asset", packId: card.packId, path: card.asset }],
-        });
-        const current = sessionRef.current;
-        if (current === undefined) return;
-        storeSession(await client.refreshOpen(current, { status: current.status, invalidated: ["media"] }));
-      } catch (error) {
-        if (handlePackAdoptMismatch(card.packId, error)) return;
-        throw error;
-      } finally {
-        setEnsuringKey(prev => (prev === key ? undefined : prev));
-      }
-    });
   };
 
   const importProjectMedia = (files: readonly File[], folder: string | null, targetPlacement?: MediaPlacementAt) =>
@@ -833,8 +593,6 @@ export function useCatalogAndMediaActions({
   };
 
   return {
-    packs,
-    ensuringKey,
     assetDrag,
     catalogDrag,
     floatingDrag,
@@ -846,13 +604,9 @@ export function useCatalogAndMediaActions({
     filePlacement,
     mediaPlacementAtPlayhead,
     processTargets,
-    adoptPackOffering,
-    adoptPackAsset,
     addProjectMedia,
     importProjectMedia,
     changeMediaAsset,
     activateCatalogEntry,
-    componentConflict,
-    closeComponentConflict: () => setComponentConflict(undefined),
   };
 }

@@ -40,6 +40,7 @@ async function identifyNodeApplicationProject(value: unknown): Promise<Identifie
 
 async function createBlankNodeApplicationProject(
   options: { readonly root: string; readonly name: string },
+  seedNewProject?: (projectRoot: string) => Promise<void>,
 ): Promise<IdentifiedApplicationProject> {
   const target = resolve(options.root);
   await assertNodeProjectBoundaryNotNested(target);
@@ -53,6 +54,9 @@ async function createBlankNodeApplicationProject(
   const root = await realpath(target);
   const manifest = createProjectManifest({ name: options.name.trim() });
   await writeNodeProjectManifest(root, manifest);
+  if (seedNewProject !== undefined) {
+    await seedNewProject(root);
+  }
   return {
     key: root,
     input: { root } satisfies NodeApplicationProjectInput,
@@ -62,6 +66,7 @@ async function createBlankNodeApplicationProject(
 
 async function initializeNodeApplicationDirectory(
   options: { readonly root: string; readonly name?: string },
+  seedNewProject?: (projectRoot: string) => Promise<void>,
 ): Promise<IdentifiedApplicationProject> {
   const requested = resolve(options.root);
   const info = await stat(requested);
@@ -79,6 +84,9 @@ async function initializeNodeApplicationDirectory(
   const projectName = options.name?.trim() || basename(root) || "Untitled Project";
   const manifest = createProjectManifest({ name: projectName });
   await writeNodeProjectManifest(root, manifest);
+  if (seedNewProject !== undefined) {
+    await seedNewProject(root);
+  }
   return {
     key: root,
     input: { root } satisfies NodeApplicationProjectInput,
@@ -235,6 +243,8 @@ export type NodeApplicationProjectProviderOptions =
     readonly mediaRuntime?: NodeApplicationProjectMediaRuntime;
     /** Maps a canonical project root to its registered ApplicationProjectId for host-scoped proxy caching. */
     readonly projectIdForRoot?: (projectRoot: string) => string | undefined;
+    /** Optional product-supplied hook to seed newly created projects (e.g. built-in components). */
+    readonly seedNewProject?: (projectRoot: string) => Promise<void>;
   };
 
 export function createNodeApplicationProjectProvider(
@@ -244,7 +254,7 @@ export function createNodeApplicationProjectProvider(
     identify: identifyNodeApplicationProject,
     open: async (value, execution) => {
       const selected = input(value);
-      const { mediaRuntime, projectIdForRoot, ...shared } = options;
+      const { mediaRuntime, projectIdForRoot, seedNewProject: _seed, ...shared } = options;
       const projectId = projectIdForRoot?.(selected.root);
       const proxyDirectory = projectId === undefined ? undefined : mediaRuntime?.mediaProxyDirectory(projectId);
       const viewDirectory = projectId === undefined ? undefined : mediaRuntime?.sourcePreviewDirectory?.(projectId);
@@ -263,8 +273,8 @@ export function createNodeApplicationProjectProvider(
         ...(execution === undefined ? {} : { execution }),
       });
     },
-    createBlank: createBlankNodeApplicationProject,
-    initializeDirectory: initializeNodeApplicationDirectory,
+    createBlank: createInput => createBlankNodeApplicationProject(createInput, options.seedNewProject),
+    initializeDirectory: initInput => initializeNodeApplicationDirectory(initInput, options.seedNewProject),
     trash: trashNodeApplicationProject,
   };
 }

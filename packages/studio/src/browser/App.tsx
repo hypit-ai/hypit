@@ -210,7 +210,7 @@ function AppContent({
   };
 
   return (
-    <CommunityProvider app={app} browsing={route.kind !== "workspace"} onNavigate={onNavigate} onRefresh={onRefresh}>
+    <CommunityProvider app={app} onNavigate={onNavigate} onRefresh={onRefresh}>
       {page()}
     </CommunityProvider>
   );

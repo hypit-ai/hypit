@@ -13,7 +13,7 @@ const transition = { transition: id };
 const transitionResult = object(transition);
 const offered = { ...offering, ...lengthFields, pictureInputs: opt(pictureInputsMap) };
 const addTransition = { ...offered, id: opt(id) };
-const dissolve = { package: "example/motion", offering: "dissolve" };
+const dissolve = { component: "transitions/dissolve" };
 const example = { transition: "join" };
 
 export const transitionOperations = family("item-and-effects",

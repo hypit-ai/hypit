@@ -488,7 +488,7 @@ export async function loadPackages() {
     import(pathToFileURL(join(repoRoot, "packages/render-local/dist/index.js")).href),
     import(pathToFileURL(join(repoRoot, "packages/render-local/dist/media/probe.js")).href),
     import(pathToFileURL(join(repoRoot, "packages/media/dist/index.js")).href),
-    import(pathToFileURL(join(repoRoot, "packages/text-fine/dist/caption/style-inspector.js")).href),
+    import(pathToFileURL(join(repoRoot, "packages/nle/dist/sdk/typography/caption/style-inspector.js")).href),
   ]);
 
   return {
@@ -521,7 +521,8 @@ export async function openVerifyHarness({ requireHw = false, backend = "auto", c
   const projRoot = join(workDir, "project");
   const reg = await app.createProject({ root: projRoot, name: "VerifyRenderMatrix" });
 
-  // Link built workspace @hypit/ranking-board package into the temp project (junction on Windows).
+  // Link built workspace @hypit/ranking-board package into the temp project (junction on Windows)
+  // and expose it as a project-local component entry (`components/ranking-board.ts`).
   await mkdir(join(projRoot, "node_modules", "@hypit"), { recursive: true });
   await symlink(
     join(repoRoot, "packages", "ranking-board"),
@@ -534,21 +535,14 @@ export async function openVerifyHarness({ requireHw = false, backend = "auto", c
     type: "module",
     dependencies: { "@hypit/ranking-board": "1.1.0" },
   }, null, 2));
+  await writeFile(
+    join(projRoot, "components", "ranking-board.ts"),
+    'export { default } from "@hypit/ranking-board/hypit";\n',
+    "utf8",
+  );
 
   const lease = await app.openProject({ id: reg.id });
   const host = lease.host;
-
-  // Adopt bundled official domain Pack components into `<project>/components/packs/<packId>/<slug>/`.
-  await app.packs.adopt({
-    project: host,
-    items: [
-      { kind: "component", packId: "hypit.text", slug: "text-fine" },
-      { kind: "component", packId: "hypit.elements", slug: "picture-elements" },
-      { kind: "component", packId: "hypit.color", slug: "color-fine" },
-      { kind: "component", packId: "hypit.motion", slug: "motion-fine" },
-      { kind: "component", packId: "hypit.audio", slug: "audio-fine" },
-    ],
-  });
 
   const delivery = pkgs.openNleDeliveryService({ host, executor: renderRuntime.video });
   const results = [];
@@ -1119,22 +1113,34 @@ export async function openVerifyHarness({ requireHw = false, backend = "auto", c
     return { res: obs.result, obs, outPath, pixels };
   }
 
-  async function writeLocalComponent(dirName, files) {
-    const dir = join(projRoot, "components", dirName);
-    await mkdir(dir, { recursive: true });
-    for (const [relPath, content] of Object.entries(files)) {
-      const full = join(dir, relPath);
-      await mkdir(dirname(full), { recursive: true });
-      await writeFile(full, content, "utf8");
+  async function writeLocalComponents(entries) {
+    const dirs = {};
+    for (const [dirName, files] of Object.entries(entries)) {
+      const dir = join(projRoot, "components", dirName);
+      await mkdir(dir, { recursive: true });
+      for (const [relPath, content] of Object.entries(files)) {
+        const full = join(dir, relPath);
+        await mkdir(dirname(full), { recursive: true });
+        await writeFile(full, content, "utf8");
+      }
+      dirs[dirName] = dir;
     }
     await host.components.refresh();
     const diags = host.components.diagnostics();
-    assert(diags.length === 0, `Component "${dirName}" refresh failed: ${JSON.stringify(diags)}`);
-    return dir;
+    assert(diags.length === 0, `Components [${Object.keys(entries).join(", ")}] refresh failed: ${JSON.stringify(diags)}`);
+    return dirs;
   }
 
-  async function removeLocalComponent(dirName, extraDocs = []) {
-    await rm(join(projRoot, "components", dirName), { recursive: true, force: true }).catch(() => undefined);
+  async function writeLocalComponent(dirName, files) {
+    const dirs = await writeLocalComponents({ [dirName]: files });
+    return dirs[dirName];
+  }
+
+  async function removeLocalComponent(dirNames, extraDocs = []) {
+    const list = Array.isArray(dirNames) ? dirNames : [dirNames];
+    for (const dirName of list) {
+      await rm(join(projRoot, "components", dirName), { recursive: true, force: true }).catch(() => undefined);
+    }
     for (const doc of extraDocs) {
       await rm(join(projRoot, doc), { force: true }).catch(() => undefined);
     }
@@ -1230,6 +1236,7 @@ export async function openVerifyHarness({ requireHw = false, backend = "auto", c
     runExportCase,
     renderStill,
     writeLocalComponent,
+    writeLocalComponents,
     removeLocalComponent,
     shouldRunCheck,
     verifyOrphanCacheCleanup,

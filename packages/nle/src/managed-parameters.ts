@@ -1,6 +1,6 @@
 import { assertProjectRelativePath } from "@hypit/project";
 import type { NleAnimationMap } from "./animated.js";
-import { assertIdentity, assertImplementationBinding, type PackageSymbol } from "./implementation.js";
+import { assertIdentity, assertImplementationBinding, type ComponentId } from "./implementation.js";
 import type { NleCommand, NleTransaction } from "./transaction.js";
 import {
   isNlePictureSpace,
@@ -64,14 +64,13 @@ export function assertNleParameterGroups(
   }
 }
 
-export function sameComponent(left: PackageSymbol, right: PackageSymbol): boolean {
-  return left.package === right.package && left.symbol === right.symbol;
+export function sameComponent(left: ComponentId, right: ComponentId): boolean {
+  return left === right;
 }
 
-export function parameterRecordOptions(project: NleProject, component: PackageSymbol, group: string,
-  target: "component" | "operator" = "component") {
-  return (project.parameterRecords ?? []).filter(record => (record.target ?? "component") === target
-    && record.group === group && sameComponent(record.component, component));
+export function parameterRecordOptions(project: NleProject, component: ComponentId, group: string) {
+  return (project.parameterRecords ?? []).filter(record =>
+    record.group === group && sameComponent(record.component, component));
 }
 
 export function parameterRecordUseCounts(project: NleProject): ReadonlyMap<string, number> {
@@ -127,8 +126,8 @@ export function parameterRecordUseCounts(project: NleProject): ReadonlyMap<strin
 function itemRecords(index: ReadonlyMap<string, NleParameterRecord>, item: Pick<NleComponentItem, "id" | "component" | "parameterRefs">) {
   return (item.parameterRefs ?? []).map(id => {
     const record = index.get(id);
-    assert(record !== undefined && (record.target ?? "component") === "component" && sameComponent(record.component, item.component),
-      `NLE Item ${item.id} requires parameter record ${id} for ${item.component.package}#${item.component.symbol}.`);
+    assert(record !== undefined && sameComponent(record.component, item.component),
+      `NLE Item ${item.id} requires parameter record ${id} for ${item.component}.`);
     return record;
   });
 }
@@ -137,8 +136,8 @@ function operatorRecords(index: ReadonlyMap<string, NleParameterRecord>,
   process: Pick<NleProcess, "id" | "operator" | "parameterRefs">) {
   return (process.parameterRefs ?? []).map(id => {
     const record = index.get(id);
-    assert(record !== undefined && record.target === "operator" && sameComponent(record.component, process.operator),
-      `NLE Process ${process.id} requires operator parameter record ${id} for ${process.operator.package}#${process.operator.symbol}.`);
+    assert(record !== undefined && sameComponent(record.component, process.operator),
+      `NLE Process ${process.id} requires operator parameter record ${id} for ${process.operator}.`);
     return record;
   });
 }
@@ -155,20 +154,16 @@ export function assertNleParameterReferences(project: NleProject): void {
   for (const record of project.parameterRecords ?? []) {
     const raw: unknown = record;
     assert(isPlainObject(raw)
-      && Object.keys(raw).every(key => ["id", "name", "target", "component", "group", "parameters", "assets"].includes(key)),
+      && Object.keys(raw).every(key => ["id", "name", "component", "group", "parameters", "assets"].includes(key)),
     "NLE parameter record has invalid fields.");
-    assert(record.target === undefined || record.target === "component" || record.target === "operator",
-      `NLE parameter record ${record.id} target is invalid.`);
     assert(typeof record.id === "string" && typeof record.group === "string", "NLE parameter record requires id and group.");
     assertIdentity(record.id, "NLE parameter record id");
     assertIdentity(record.group, `NLE parameter record ${record.id} group`);
     assert(typeof record.name === "string" && record.name.trim() === record.name && record.name !== "",
       `NLE parameter record ${record.id} requires a name.`);
-    assertImplementationBinding({ implementation: record.component, parameters: record.parameters }, `NLE parameter record ${record.id}`);
-    assert(Object.keys(record.component).length === 2,
-      `NLE parameter record ${record.id} requires a component symbol.`);
+    assertImplementationBinding({ component: record.component, parameters: record.parameters }, `NLE parameter record ${record.id}`);
     assertRecordAssets(record.assets, `NLE parameter record ${record.id}`);
-    const name = JSON.stringify([record.target ?? "component", record.component.package, record.component.symbol, record.group, record.name]);
+    const name = JSON.stringify([record.component, record.group, record.name]);
     assert(!index.has(record.id) && !names.has(name), `NLE parameter record ${record.id} repeats an id or name in its group.`);
     index.set(record.id, record);
     names.add(name);
@@ -449,19 +444,16 @@ export function planNleComponentParameters(
  */
 export function planNleHostAssetEdit(options: {
   readonly project: NleProject;
-  readonly target: "component" | "operator";
-  readonly symbol: PackageSymbol;
+  readonly component: ComponentId;
   readonly id: string;
   readonly localAssets: Readonly<Record<string, NleAssetReference>> | undefined;
   readonly parameterRefs: readonly string[] | undefined;
   readonly updates: Readonly<Record<string, string | null>>;
   readonly replaceHostAssets: (nextAssets: Readonly<Record<string, NleAssetReference>> | undefined) => NleCommand;
 }): NleTransaction {
-  const { project, target, symbol, id, localAssets, parameterRefs, updates, replaceHostAssets } = options;
+  const { project, component, id, localAssets, parameterRefs, updates, replaceHostAssets } = options;
   const idx = recordIndex(project);
-  const records = target === "component"
-    ? itemRecords(idx, { id, component: symbol, ...(parameterRefs === undefined ? {} : { parameterRefs }) })
-    : operatorRecords(idx, { id, operator: symbol, ...(parameterRefs === undefined ? {} : { parameterRefs }) });
+  const records = itemRecords(idx, { id, component, ...(parameterRefs === undefined ? {} : { parameterRefs }) });
   const recordByGroup = new Map(records.map(rec => [rec.group, rec]));
 
   const recordUpdates = new Map<string, Record<string, string | null>>();
@@ -520,8 +512,7 @@ export function planNleHostAssetEdit(options: {
 
 function planParameterSourceEdit(options: {
   readonly project: NleProject;
-  readonly target: "component" | "operator";
-  readonly symbol: PackageSymbol;
+  readonly component: ComponentId;
   readonly label: string;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly assets?: Readonly<Record<string, NleAssetReference>> | undefined;
@@ -538,10 +529,10 @@ function planParameterSourceEdit(options: {
   }) => NleCommand;
 }): NleTransaction {
   const {
-    project, target, symbol, label, parameters: localParameters, assets: localAssets,
+    project, component, label, parameters: localParameters, assets: localAssets,
     parameterRefs, animations, resolvedParameters, resolvedAssets, group, edit, replaceHost,
   } = options;
-  const choices = parameterRecordOptions(project, symbol, group.id, target);
+  const choices = parameterRecordOptions(project, component, group.id);
   if (edit.kind === "rename" || edit.kind === "remove") {
     const record = choices.find(record => record.id === edit.record);
     assert(record !== undefined, `Unknown NLE parameter record ${edit.record} for ${group.id}.`);
@@ -569,8 +560,7 @@ function planParameterSourceEdit(options: {
       record: {
         id: targetId,
         name,
-        ...(target === "operator" ? { target: "operator" as const } : {}),
-        component: symbol,
+        component,
         group: group.id,
         parameters: subtreeParameters,
         ...(subtreeAssets === undefined ? {} : { assets: subtreeAssets }),
@@ -615,8 +605,7 @@ export function planNleParameterSource(
   const resolved = resolveNleComponentItem(project, item);
   return planParameterSourceEdit({
     project,
-    target: "component",
-    symbol: item.component,
+    component: item.component,
     label: `NLE Item ${item.id}`,
     parameters: item.parameters,
     assets: item.assets,
@@ -655,8 +644,7 @@ export function planNleOperatorParameterSource<T extends NleProcess | NlePicture
   const resolved = resolveNleProcess(project, host);
   return planParameterSourceEdit({
     project,
-    target: "operator",
-    symbol: host.operator,
+    component: host.operator,
     label: `NLE Operator ${host.id}`,
     parameters: host.parameters,
     assets: host.assets,

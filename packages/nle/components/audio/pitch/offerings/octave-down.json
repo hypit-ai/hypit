@@ -1,0 +1,17 @@
+{
+  "title": {
+    "zh-CN": "降八度 (-12 半音)",
+    "zh-TW": "降八度 (-12 半音)",
+    "en": "Octave Down (-12 st)",
+    "ja": "1オクターブ下 (-12)",
+    "ko": "옥타브 다운 (-12 st)",
+    "es": "Octava abajo (-12 st)",
+    "fr": "Octave bas (-12 st)",
+    "de": "Oktave tiefer (-12 st)",
+    "pt": "Oitava abaixo (-12 st)"
+  },
+  "parameters": {
+    "semitones": -12,
+    "cents": 0
+  }
+}

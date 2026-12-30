@@ -7,10 +7,15 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
   CommunityRequestError,
+  isValidRemotePackId,
+  packCommunityFormat,
+  packDisplayFormat,
+  packManifestFormat,
+  packTagPattern,
+  parsePackId,
   type ApplicationCommunityService,
   type ApplicationJobTracker,
   type ApplicationPackAuthoringService,
-  type ApplicationPacksService,
   type BuildPackInput,
   type BuildPackResult,
   type CommunityMe,
@@ -19,47 +24,43 @@ import {
   type CommunityPackLookup,
   type CommunitySubmission,
   type CommunityTag,
+  type PackAccess,
   type PackDraft,
   type PackSubmissionResult,
   type PackValidation,
   type RestrictedPackContent,
 } from "@hypit/application";
 import {
-  comparePackComponent,
   downloadFile,
+  downloadPackArchive,
   extractZipSafely,
   packArchiveLimits,
-  resolveInsideDirectory,
   uploadFile,
   writePackArchive,
-  type BundledPackSpec,
   type PackContentGrantResolver,
 } from "@hypit/application/node";
 import { classifyProjectAssetFile } from "@hypit/media";
-import {
-  HypitError,
-  isValidRemotePackId,
-  packCommunityFormat,
-  packDisplayFormat,
-  packManifestFormat,
-  packComponentPackageName,
-  packTagPattern,
-  parsePackId,
-  parsePackPackageName,
-  type PackAccess,
-} from "@hypit/project";
+import { HypitError, isValidComponentId, isValidOfferingId } from "@hypit/project";
 import type { LocalMediaToolchain } from "@hypit/render-local/media";
-import { generatedPackEntries, writePackFiles, type AdoptedPackContent, type InstalledAsset } from "./build.js";
+import { generatedPackEntries, writePackFiles, type AdoptedPackContent } from "./build.js";
+import { findOwnComponents } from "./components.js";
 import { directoryPackContents, loadDirectoryComponents, projectPackContents } from "./contents.js";
-import { classifyPackFile, isLocalOnlyName, isPortablePackPath, listPackFiles, packDocumentFiles, packTimelineFile, type PackFile } from "./files.js";
+import {
+  classifyPackFile,
+  isLocalOnlyName,
+  isPortablePackPath,
+  listPackFiles,
+  offeringCoverExtensions,
+  offeringCoverKind,
+  packDocumentFiles,
+  type PackFile,
+} from "./files.js";
 import { errorText } from "./problems.js";
 import { addLoadedComponents, inspectPack } from "./validate.js";
 
 export type OpenPackAuthoringOptions = {
   readonly community: ApplicationCommunityService;
-  readonly packs: Pick<ApplicationPacksService, "observe" | "resolveLocalAsset">;
   readonly grants: PackContentGrantResolver;
-  readonly bundledPacks: readonly BundledPackSpec[];
   readonly engineVersion: string;
   readonly tools: LocalMediaToolchain;
   readonly jobs: ApplicationJobTracker;
@@ -71,8 +72,6 @@ type Fields = Readonly<Record<string, unknown>>;
 
 /** What a build remembers for the next one, beside the files of the Pack. It is never submitted. */
 type BuildRecord = {
-  /** Folder names of the components by their name in the project. */
-  readonly components: Readonly<Record<string, string>>;
   readonly restricted: readonly RestrictedPackContent[];
 };
 const buildRecordFile = ".hypit-pack.json";
@@ -82,7 +81,7 @@ class PackPermissionError extends Error {
   readonly code = "publish_restricted_forbidden";
 
   constructor(readonly restricted: readonly RestrictedPackContent[]) {
-    super(`Your account may not publish content of Packs that not everyone can install: ${restricted
+    super(`Your account may not publish content of Packs that not everyone can download: ${restricted
       .map(({ kind, name, packId }) => `${kind} ${name} of ${packId}`).join(", ")}. Leave it out or replace it.`);
   }
 }
@@ -159,8 +158,7 @@ async function replaceGenerated(directory: string, staged: string): Promise<void
 }
 
 export function openPackAuthoring(options: OpenPackAuthoringOptions): ApplicationPackAuthoringService {
-  const { community, bundledPacks, engineVersion, tools, jobs } = options;
-  const bundledPackIds = new Set(bundledPacks.map(pack => pack.manifest.id));
+  const { community, engineVersion, tools, jobs } = options;
   const running = new Map<string, Promise<unknown>>();
 
   /** Lets one change at a time work on a directory. */
@@ -217,10 +215,7 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
 
   async function readBuildRecord(directory: string): Promise<BuildRecord> {
     const record = await readFields(directory, buildRecordFile).catch((): Fields => ({}));
-    return {
-      components: Object.fromEntries(Object.entries(fields(record.components)).filter((entry): entry is [string, string] => typeof entry[1] === "string")),
-      restricted: Array.isArray(record.restricted) ? record.restricted as readonly RestrictedPackContent[] : [],
-    };
+    return { restricted: Array.isArray(record.restricted) ? record.restricted as readonly RestrictedPackContent[] : [] };
   }
 
   async function readDraft(path: string): Promise<PackDraft> {
@@ -228,35 +223,40 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
     const [display, communityDocument, contents, record] = await Promise.all([
       readFields(directory, packDocumentFiles.display),
       readFields(directory, packDocumentFiles.community),
-      directoryPackContents(directory, packId, bundledPacks),
+      directoryPackContents(directory),
       readBuildRecord(directory),
     ]);
     return { directory, packId, manifest, display, community: communityDocument, contents, restricted: record.restricted };
   }
 
-  /** Which of the adopted content comes from Packs that not everyone may install. */
-  async function findRestricted(adopted: readonly AdoptedPackContent[], packId: string): Promise<{
+  /** Who may download the given Packs of other people, as far as it can be found out. */
+  async function readAccess(ids: readonly string[]): Promise<ReadonlyMap<string, PackAccess>> {
+    if (ids.length === 0 || !await community.signedIn()) return new Map();
+    const answer = await community.request<{ readonly packs: readonly CommunityPackLookup[] }>("/v1/community/packs/lookup", {
+      method: "POST", body: { packs: ids.map(id => ({ id })) },
+    }).catch(() => undefined);
+    return new Map(answer?.packs.map(entry => [entry.id, entry.access]));
+  }
+
+  /** Which content comes from Packs that not everyone may download. */
+  async function findRestricted(packId: string, adopted: readonly AdoptedPackContent[], timelineOrigin: string | undefined): Promise<{
     readonly restricted: readonly RestrictedPackContent[];
     readonly warnings: readonly string[];
   }> {
     const own = parsePackId(packId)?.namespace;
-    const others = adopted.filter(entry => !bundledPackIds.has(entry.packId) && parsePackId(entry.packId)?.namespace !== own);
-    const ids = [...new Set(others.map(entry => entry.packId))];
-    if (ids.length === 0) return { restricted: [], warnings: [] };
-    const unknown = (names: readonly string[]) =>
-      `Whether ${names.join(", ")} may be used in other Packs could not be found out. The server checks it when you submit.`;
-    const found = await (async () => {
-      if (!await community.signedIn()) return undefined;
-      return (await community.request<{ readonly packs: readonly CommunityPackLookup[] }>("/v1/community/packs/lookup", {
-        method: "POST", body: { packs: ids.map(id => ({ id })) },
-      })).packs;
-    })().catch(() => undefined);
-    if (found === undefined) return { restricted: [], warnings: [unknown(ids)] };
-    const access = new Map(found.map(entry => [entry.id, entry.access]));
-    const missing = ids.filter(id => !access.has(id));
+    const isOther = (id: string) => parsePackId(id)?.namespace !== own;
+    const others = adopted.filter(entry => isOther(entry.packId));
+    const source = timelineOrigin !== undefined && isOther(timelineOrigin) ? timelineOrigin : undefined;
+    const ids = [...new Set([...others.map(entry => entry.packId), ...(source === undefined ? [] : [source])])];
+    const access = await readAccess(ids);
+    const unknown = ids.filter(id => !access.has(id));
+    const isRestricted = (id: string) => (access.get(id) ?? "free") !== "free";
     return {
-      restricted: others.filter(entry => (access.get(entry.packId) ?? "free") !== "free"),
-      warnings: missing.length === 0 ? [] : [unknown(missing)],
+      restricted: others.filter(entry => isRestricted(entry.packId)),
+      warnings: [
+        ...(unknown.length === 0 ? [] : [`Whether ${unknown.join(", ")} may be used in other Packs could not be found out. The server checks it when you submit.`]),
+        ...(source !== undefined && isRestricted(source) ? [`The project was made from ${source}, which not everyone can download. Submit the timeline only when it is your own work.`] : []),
+      ],
     };
   }
 
@@ -269,41 +269,6 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
       const owner = parsePackId((await openDirectory(directory).catch(() => undefined))?.packId ?? "");
       if (owner?.slug === shortId && (handle === undefined || owner.namespace === handle)) return directory;
     }
-  }
-
-  /** Bundled components of which the project has another copy. A Pack uses those of the Hypit it is opened with. */
-  async function findOtherBundled(projectRoot: string, used: ReadonlySet<string>): Promise<readonly string[]> {
-    const other: string[] = [];
-    for (const { manifest: { id: packId }, packages } of bundledPacks) {
-      for (const { slug, directory } of packages) {
-        const name = packComponentPackageName(packId, slug);
-        if (!used.has(name)) continue;
-        const state = await comparePackComponent({ projectRoot, packId, slug, sourcePath: directory });
-        if (state === "different" || state === "settled") other.push(name);
-      }
-    }
-    return other;
-  }
-
-  /** Looks for default assets in the installed Packs that the components of a project came from. */
-  function installedAssets(projectRoot: string): (component: string, asset: string) => Promise<InstalledAsset | undefined> {
-    const isOtherVersion = async (component: string): Promise<boolean | undefined> => {
-      const { packId, slug } = parsePackPackageName(component)!;
-      const pack = (await options.packs.observe()).packs.find(entry => entry.id === packId && entry.state === "ready");
-      if (pack?.directory === undefined) return undefined;
-      const source = pack.components?.find(entry => entry.slug === slug);
-      return source === undefined
-        || await comparePackComponent({ projectRoot, packId, slug, sourcePath: join(pack.directory, source.path) }) === "different";
-    };
-    // A component can have hundreds of default assets, and comparing it reads all of its files.
-    const compared = new Map<string, Promise<boolean | undefined>>();
-    return async (component, asset) => {
-      if (!compared.has(component)) compared.set(component, isOtherVersion(component));
-      const isOther = await compared.get(component);
-      if (isOther === undefined) return undefined;
-      const file = await options.packs.resolveLocalAsset(parsePackPackageName(component)!.packId, asset).catch(() => undefined);
-      return { address: file?.absPath, isOtherVersion: isOther };
-    };
   }
 
   async function build(input: BuildPackInput): Promise<BuildPackResult> {
@@ -340,7 +305,7 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
       throw new CommunityRequestError(409, "handle_required", "Choose a username first, because it is the first half of the Pack ID. Run `hypit pack profile --handle <username>`.");
     }
     const packId = `${me?.handle ?? parsePackId(before!.packId)!.namespace}.${shortId}`;
-    if (!isValidRemotePackId(packId) || bundledPackIds.has(packId)) {
+    if (!isValidRemotePackId(packId)) {
       throw new HypitError("invalid-request", "invalid-pack-id", `"${shortId}" cannot be the ID of a Pack. Use 2 to 48 lower case letters, digits and hyphens.`);
     }
     if (before !== undefined && before.packId !== packId) {
@@ -351,21 +316,17 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
       await mkdir(dirname(directory), { recursive: true });
       const staged = await realpath(await mkdtemp(join(dirname(directory), `.${basename(directory)}.`)));
       try {
-        const record = await readBuildRecord(directory);
-        const { names, adopted, bundled, warnings: taken } = await writePackFiles({
+        const { adopted, timelineOrigin, warnings } = await writePackFiles({
           project,
           packId,
           target: staged,
+          ...(before === undefined ? {} : { previous: directory }),
           ...(input.only === undefined ? {} : { only: input.only }),
           ...(input.include === undefined ? {} : { include: input.include }),
-          bundledPacks,
-          previousNames: new Map(Object.entries(record.components)),
-          installedAsset: installedAssets(project.boundary.root),
           signal,
           onProgress: progress,
         });
-        const { restricted, warnings } = await findRestricted(adopted, packId);
-        const other = await findOtherBundled(project.boundary.root, bundled);
+        const { restricted, warnings: origins } = await findRestricted(packId, adopted, timelineOrigin);
         if (restricted.length > 0 && me?.canPublishRestricted !== true) throw new PackPermissionError(restricted);
         signal.throwIfAborted();
 
@@ -386,14 +347,12 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
         if (!existsSync(join(directory, packDocumentFiles.community))) {
           await writeFields(directory, packDocumentFiles.community, { format: packCommunityFormat, tags: [] });
         }
-        await writeFields(directory, buildRecordFile, { components: Object.fromEntries(names), restricted });
+        await writeFields(directory, buildRecordFile, { restricted });
         progress(1);
         return {
           ...await readDraft(directory),
           created: before === undefined,
-          warnings: [...taken, ...warnings, ...(other.length === 0 ? [] : [
-            `The project has a different copy of ${other.join(", ")}. The Pack uses the components that come with Hypit, so look at the result before you submit it.`,
-          ])],
+          warnings: [...warnings, ...origins],
         };
       } finally {
         await rm(staged, { recursive: true, force: true });
@@ -401,7 +360,7 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
     });
   }
 
-  /** Who may install the Pack when a submission does not say so: the same people as for the submission before. */
+  /** Who may download the Pack when a submission does not say so: the same people as for the submission before. */
   async function lastAccess(packId: string): Promise<PackAccess> {
     if (!await community.signedIn()) return "free";
     const { submissions } = await community.request<{ readonly submissions: readonly CommunitySubmission[] }>(
@@ -426,12 +385,18 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
     const files = present.filter(file => !unused.includes(file.path));
     const stop = signal === undefined ? {} : { signal };
     const inspection = await inspectPack({
-      directory, files, restricted: (access ?? await lastAccess(packId)) !== "free", engineVersion, bundledPacks, tools, ...stop,
+      directory, files, restricted: (access ?? await lastAccess(packId)) !== "free", engineVersion, tools, ...stop,
     });
     const { problems } = inspection;
     problems.addAll(unreadable);
-    const contents = addLoadedComponents(inspection, await loadDirectoryComponents({ directory, packId, files, bundledPacks, ...stop }));
+    const loaded = await loadDirectoryComponents({ directory, files, ...stop });
+    const contents = addLoadedComponents(inspection, loaded);
     const warnings = unused.length === 0 ? [] : [`display.json does not use ${unused.join(", ")}, so the Pack goes without.`];
+    const plain = loaded.offerings.filter(entry => entry.poster === undefined).map(entry => `components/${entry.component}/offerings/${entry.offering}.webp`);
+    if (plain.length > 0) {
+      const shown = plain.slice(0, 5).join(", ");
+      warnings.push(`${plain.length === 1 ? "One Offering has" : `${plain.length} Offerings have`} no picture, so the community does not show ${plain.length === 1 ? "it" : "them"}. Add ${shown}${plain.length > 5 ? " and so on" : ""}.`);
+    }
     const { tags } = fields(inspection.community);
     const chosen = (Array.isArray(tags) ? tags as readonly unknown[] : []).flatMap((tag, index) => (
       typeof tag === "string" && packTagPattern.test(tag) ? [{ tag, index }] : []));
@@ -496,7 +461,7 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     });
     if (!detail.owned) {
-      throw new HypitError("precondition", "pack-not-owned", `${packId} belongs to another account. Install it with \`hypit pack install ${packId}\`.`);
+      throw new HypitError("precondition", "pack-not-owned", `${packId} belongs to another account. Download it with \`hypit pack download ${packId}\`.`);
     }
     let directory: string;
     if (input.directory === undefined) {
@@ -512,15 +477,14 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
     directory = await realDirectory(directory);
 
     return await track("build", packId, `Downloading ${packId}`, input.signal, async (signal, progress) => {
-      const granted = await options.grants.resolvePack({ packId, signal });
       await mkdir(dirname(directory), { recursive: true });
       const staged = await realpath(await mkdtemp(join(dirname(directory), `.${basename(directory)}.`)));
       try {
         const archive = join(staged, "pack.zip");
         const contents = join(staged, "pack");
-        await downloadFile({ url: granted.url, target: archive, bytes: granted.bytes, sha256: granted.sha256, signal, onProgress: fraction => progress(fraction * 0.7) });
+        await downloadPackArchive({ grants: options.grants, packId, target: archive, signal, onProgress: fraction => progress(fraction * 0.7) });
         await extractZipSafely(archive, contents);
-        // The archive that people install leaves out the videos of the details page.
+        // The archive that people download leaves out the videos of the details page.
         const addresses = new Map((detail.display.videos ?? []).map(video => [video.id, new URL(video.src, detail.mediaBaseUrl).href]));
         const videos = (await readFields(contents, packDocumentFiles.display)).videos;
         for (const [index, video] of (Array.isArray(videos) ? videos as readonly Fields[] : []).entries()) {
@@ -542,23 +506,34 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
     });
   }
 
-  /** A file under `media/` by the path that `display.json` would use. */
+  /** Address of a file under `media/`, or of the cover of an Offering, by its path in the Pack. */
   function draftMediaPath(directory: string, path: string): string {
-    const classified = classifyPackFile(path);
-    if (!path.startsWith("media/") || path.split("/").includes("..") || !isPortablePackPath(path) || "refused" in classified) {
+    const isMedia = path.startsWith("media/") && !("refused" in classifyPackFile(path));
+    if (!(isMedia || offeringCoverKind(path) !== undefined) || path.split("/").includes("..") || !isPortablePackPath(path)) {
       throw new HypitError("invalid-request", "invalid-pack-media", `${path} cannot be a media file of a Pack. Use an image, a video or an audio file.`);
     }
     return join(directory, path);
   }
 
+  async function save(address: string, content: AsyncIterable<Uint8Array>): Promise<void> {
+    await mkdir(dirname(address), { recursive: true });
+    const staged = join(dirname(address), `.${randomUUID()}.tmp`);
+    try {
+      await pipeline(Readable.from(content), createWriteStream(staged, { flags: "wx" }));
+      await rename(staged, address);
+    } finally {
+      await rm(staged, { force: true });
+    }
+  }
+
   return {
-    projectContents: project => projectPackContents(project, bundledPacks),
+    projectContents: projectPackContents,
     build,
     readDraft,
     async writeDraft(input) {
       const { directory, packId } = await openDirectory(input.directory);
       if (input.manifest !== undefined && input.manifest.id !== packId) {
-        throw new HypitError("invalid-request", "invalid-pack-id", `The Pack ID must stay ${packId}, because its components use it.`);
+        throw new HypitError("invalid-request", "invalid-pack-id", `The Pack ID must stay ${packId}.`);
       }
       return await exclusively(directory, async () => {
         for (const [name, file] of Object.entries(packDocumentFiles)) {
@@ -573,15 +548,29 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
       const path = `media/${input.name.normalize("NFC")}`;
       const address = draftMediaPath(directory, path);
       if (dirname(address) !== join(directory, "media")) throw new HypitError("invalid-request", "invalid-pack-media", "The name must not contain folders.");
-      await mkdir(dirname(address), { recursive: true });
-      const staged = join(directory, "media", `.${randomUUID()}.tmp`);
-      try {
-        await pipeline(Readable.from(input.content), createWriteStream(staged, { flags: "wx" }));
-        await rename(staged, address);
-      } finally {
-        await rm(staged, { force: true });
-      }
+      await save(address, input.content);
       return { path };
+    },
+    async writeOfferingCover({ component, offering, name, content, ...input }) {
+      const { directory } = await openDirectory(input.directory);
+      const extension = extname(name).toLowerCase();
+      const folder = `components/${component}/offerings`;
+      const path = `${folder}/${offering}${extension}`;
+      const kind = offeringCoverKind(path);
+      const isKnown = isValidComponentId(component) && isValidOfferingId(offering)
+        && (await findOwnComponents(directory)).some(entry => entry.componentName === component && entry.sourceKind === "directory");
+      if (!isKnown) throw new HypitError("not-found", "pack-component-not-found", `The Pack has no component "${component}".`);
+      if (kind === undefined) throw new HypitError("invalid-request", "invalid-pack-media", "A cover is a WebP, PNG or JPG image, or an MP4 or WebM video.");
+      return await exclusively(directory, async () => {
+        await save(draftMediaPath(directory, path), content);
+        for (const other of offeringCoverExtensions[kind]) {
+          if (other !== extension) await rm(join(directory, folder, `${offering}${other}`), { force: true });
+        }
+        // The file is found by its name. A field that names another one would win.
+        const { [kind]: _named, ...preset } = await readFields(join(directory, folder), `${offering}.json`);
+        await writeFields(join(directory, folder), `${offering}.json`, preset);
+        return { path };
+      });
     },
     async deleteDraftMedia(path, file) {
       const { directory } = await openDirectory(path);
@@ -589,10 +578,10 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
     },
     async resolveDraftFile(path, file) {
       const { directory } = await openDirectory(path);
-      if (!/^(?:media|assets)\//u.test(file)) return undefined;
+      if (!/^(?:media|assets)\//u.test(file) && offeringCoverKind(file) === undefined) return undefined;
       const mediaType = classifyProjectAssetFile(file)?.mediaType;
-      const address = resolveInsideDirectory(directory, file);
-      if (address === undefined || mediaType === undefined || !/^(?:image|video|audio)\//u.test(mediaType)) return undefined;
+      const address = await realpath(join(directory, file)).catch(() => undefined);
+      if (address === undefined || !isInside(directory, address) || mediaType === undefined || !/^(?:image|video|audio)\//u.test(mediaType)) return undefined;
       const info = await stat(address);
       return info.isFile() ? { relPath: file, absPath: address, mediaType, bytes: info.size } : undefined;
     },

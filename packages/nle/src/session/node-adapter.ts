@@ -1,8 +1,4 @@
-export {
-  extractNleAdoptedPackageDependencies,
-  inspectNleProjectComponents,
-  inspectNleTimelinePackages,
-} from "./packages.js";
+export { inspectNleProjectComponents } from "./components.js";
 import { isNleSessionOnlyKind } from "./protocol.js";
 import { Check, Errors } from "typebox/value";
 import { httpStatus, hypitError } from "@hypit/project";

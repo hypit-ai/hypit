@@ -1,0 +1,18 @@
+{
+  "title": {
+    "zh-CN": "低切去嗡声",
+    "zh-TW": "低切去底噪",
+    "en": "Low cut",
+    "ja": "ローカット",
+    "ko": "로우 컷",
+    "es": "Corte graves",
+    "fr": "Coupe-bas",
+    "de": "Tiefensperre",
+    "pt": "Corte graves"
+  },
+  "parameters": {
+    "mode": "highpass",
+    "frequency": 120,
+    "width": 1200
+  }
+}

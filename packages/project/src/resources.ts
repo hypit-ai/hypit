@@ -13,7 +13,7 @@ export type ProjectHostResourceResolution = {
   readonly size?: number;
 };
 
-type ResolvePackageFile = (packageName: string, path: string) => { readonly address: string; readonly size: number };
+type ResolveComponentFile = (component: string, path: string) => { readonly address: string; readonly size: number };
 
 /** Project-scoped capability addresses for resources exposed by trusted product adapters. */
 export class ProjectResourceGateway {
@@ -21,7 +21,7 @@ export class ProjectResourceGateway {
   readonly #resources = new Map<string, ProjectHostResourceResolution>();
   #closed = false;
 
-  constructor(assets: ProjectAssetService, private readonly resolvePackageFile?: ResolvePackageFile) {
+  constructor(assets: ProjectAssetService, private readonly resolveComponentFile?: ResolveComponentFile) {
     this.#assets = assets;
   }
 
@@ -49,10 +49,10 @@ export class ProjectResourceGateway {
     return this.#register(resource);
   }
 
-  resolvePackageFilePath(packageName: string, path: string): { readonly address: string; readonly size: number } {
+  resolveComponentFilePath(component: string, path: string): { readonly address: string; readonly size: number } {
     this.#assertOpen();
-    if (this.resolvePackageFile === undefined) throw new Error("Project package resources are unavailable.");
-    return this.resolvePackageFile(packageName, path);
+    if (this.resolveComponentFile === undefined) throw new Error("Project component resources are unavailable.");
+    return this.resolveComponentFile(component, path);
   }
 
   #register(resource: ProjectHostResourceResolution): ProjectHostResource {
@@ -88,7 +88,7 @@ export class ProjectResourceGateway {
 
 export function openProjectResourceGateway(
   assets: ProjectAssetService,
-  resolvePackageFile?: ResolvePackageFile,
+  resolveComponentFile?: ResolveComponentFile,
 ): ProjectResourceGateway {
-  return new ProjectResourceGateway(assets, resolvePackageFile);
+  return new ProjectResourceGateway(assets, resolveComponentFile);
 }

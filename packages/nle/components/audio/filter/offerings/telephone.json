@@ -1,0 +1,18 @@
+{
+  "title": {
+    "zh-CN": "电话音色",
+    "zh-TW": "電話音色",
+    "en": "Telephone",
+    "ja": "電話ボイス",
+    "ko": "전화기 소리",
+    "es": "Teléfono",
+    "fr": "Téléphone",
+    "de": "Telefon",
+    "pt": "Telefone"
+  },
+  "parameters": {
+    "mode": "bandpass",
+    "frequency": 1400,
+    "width": 1800
+  }
+}

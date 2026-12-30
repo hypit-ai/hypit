@@ -1,37 +1,31 @@
 import { extname } from "node:path";
-import { isEngineVersion, isEngineVersionSatisfied, parsePackManifest } from "@hypit/application/node";
-import { classifyProjectAssetFile } from "@hypit/media";
 import {
   checkPackText,
-  extractedPackCardFields,
   isPackTextFilled,
   isValidRemotePackId,
   packCardAssetKinds,
   packDisplayFormat,
   packManifestFormat,
-  parsePackDisplay,
   parsePackId,
-  parsePackPackageName,
   type PackCardAssetKind,
   type PackFieldProblem,
-} from "@hypit/project";
+} from "@hypit/application";
+import { isEngineVersion, isEngineVersionSatisfied, parsePackManifest } from "@hypit/application/node";
+import { classifyProjectAssetFile } from "@hypit/media";
 import type { PackFile } from "./files.js";
 import { errorText } from "./problems.js";
 
-/** How the community shows a file under `media/`, which decides its format and size. */
+/** How the community shows a file, which decides its format and size. */
 export type PackMediaUse = "poster" | "cover" | "motion" | "video" | "audio";
 
 export type PackMediaReference = {
   readonly file: string;
   readonly use: PackMediaUse;
-  /** Field in `display.json`. */
+  /** Field in `display.json`. Empty for the cover of an Offering. */
   readonly path: string;
 };
 
-export type CheckedPackCard = { readonly index: number; readonly id: string } & (
-  | { readonly kind: "offering"; readonly package: string; readonly offering: string }
-  | { readonly kind: "asset"; readonly file: string; readonly assetKind: PackCardAssetKind }
-);
+export type CheckedPackCard = { readonly index: number; readonly id: string; readonly file: string; readonly assetKind: PackCardAssetKind };
 
 export type CheckedPackDisplay = {
   readonly problems: readonly PackFieldProblem[];
@@ -73,7 +67,6 @@ export function checkManifestDocument(raw: unknown, context: {
   /** ID the document must have, when it is known from elsewhere. */
   readonly packId?: string;
   readonly engineVersion: string;
-  readonly bundledPackIds: ReadonlySet<string>;
 }): readonly PackFieldProblem[] {
   if (!isFields(raw)) return [{ path: "", message: "The document must be a JSON object." }];
   const problems: PackFieldProblem[] = [];
@@ -84,7 +77,6 @@ export function checkManifestDocument(raw: unknown, context: {
   const { id, author, minEngineVersion } = raw;
   if (!isPackTextFilled(id)) report("id", missing);
   else if (!isValidRemotePackId(id)) report("id", `"${id}" is not a Pack ID. It consists of a username and a short ID, such as lin.talking-captions.`);
-  else if (context.bundledPackIds.has(id)) report("id", `"${id}" belongs to a Pack that comes with Hypit.`);
   else if (context.packId !== undefined && id !== context.packId) report("id", `The Pack was submitted as "${context.packId}".`);
 
   problems.push(...checkPackText(raw.title, "title"), ...checkPackText(raw.description, "description"));
@@ -119,12 +111,10 @@ export function checkManifestDocument(raw: unknown, context: {
   }
 }
 
-/** Checks `display.json` and names the files and Offerings it refers to. */
+/** Checks `display.json` and names the files it refers to. */
 export function checkDisplayDocument(raw: unknown, context: {
   readonly packId: string | undefined;
   readonly files: ReadonlyMap<string, PackFile>;
-  /** Folder names under `components/`. */
-  readonly components: ReadonlySet<string>;
   readonly hasTimeline: boolean;
   readonly restricted: boolean;
 }): CheckedPackDisplay {
@@ -194,11 +184,8 @@ export function checkDisplayDocument(raw: unknown, context: {
     });
   }
 
-  if (!Array.isArray(raw.cards)) report("cards", "The cards must be a list. It may be empty when the Pack has a timeline.");
+  if (!Array.isArray(raw.cards)) report("cards", "The cards must be a list. It may be empty.");
   else {
-    if (raw.cards.length === 0 && !context.hasTimeline) {
-      report("cards", "A Pack without a timeline needs at least one card, or it shows nothing in the editor.");
-    }
     const ids = new Set<string>();
     raw.cards.forEach((card: unknown, index) => {
       const at = `cards[${index}]`;
@@ -210,32 +197,14 @@ export function checkDisplayDocument(raw: unknown, context: {
       if (card.packId !== undefined && packId !== undefined && card.packId !== packId) report(`${at}.packId`, `The ID must be "${packId}".`);
       problems.push(...checkPackText(card.title, `${at}.title`));
       if (card.description !== undefined) problems.push(...checkPackText(card.description, `${at}.description`));
-      for (const field of extractedPackCardFields) {
-        if (Object.hasOwn(card, field)) report(`${at}.${field}`, "Remove this field. It is read from the files of the Pack.");
-      }
-      const known = ["id", "packId", "kind", "title", "description", "preview", ...extractedPackCardFields];
       const preview: Fields = isFields(card.preview) ? card.preview : {};
       if (card.preview !== undefined && !isFields(card.preview)) report(`${at}.preview`, "The preview must be a JSON object.");
 
-      if (kind === "offering") {
-        reportUnknown(card, [...known, "package", "offering"], `${at}.`, report);
-        reportUnknown(preview, ["poster", "motion"], `${at}.preview.`, report);
-        const component = isPackTextFilled(card.package) ? parsePackPackageName(card.package) : undefined;
-        if (component === undefined || (packId !== undefined && component.packId !== packId)) {
-          report(`${at}.package`, `Name a component of this Pack, such as @${packId ?? "lin.talking-captions"}/caption.`);
-        } else if (!context.components.has(component.slug)) {
-          report(`${at}.package`, `components/${component.slug} does not exist.`);
-        } else if (isPackTextFilled(card.offering) && isPackTextFilled(id)) {
-          cards.push({ index, id, kind: "offering", package: card.package as string, offering: card.offering });
-        }
-        if (!isPackTextFilled(card.offering)) report(`${at}.offering`, missing);
-        refer(preview.poster, "poster", `${at}.preview.poster`, true);
-        refer(preview.motion, "motion", `${at}.preview.motion`, false);
-        return;
+      if (kind !== "asset") {
+        return report(`${at}.kind`, 'The kind must be "asset". Components are shown with the title and the cover of their Offerings.');
       }
-      if (kind !== "asset") return report(`${at}.kind`, 'The kind must be "offering" or "asset".');
 
-      reportUnknown(card, [...known, "asset", "assetKind"], `${at}.`, report);
+      reportUnknown(card, ["id", "packId", "kind", "title", "description", "preview", "asset", "assetKind"], `${at}.`, report);
       const { asset, assetKind } = card;
       const file = isPackTextFilled(asset) ? `assets/${asset}` : undefined;
       const found = file === undefined ? undefined : classifyProjectAssetFile(file)?.kind;
@@ -244,7 +213,7 @@ export function checkDisplayDocument(raw: unknown, context: {
       else if (extname(file).toLowerCase() === ".svg") report(`${at}.asset`, "An SVG file cannot be a card, because it may contain scripts. Export it as PNG or WebP.");
       else if (!shownAssetExtensions.has(extname(file).toLowerCase())) {
         report(`${at}.asset`, `${file} cannot be shown in a browser. Convert it, for example to WebP, MP4 or MP3.`);
-      } else if (isPackTextFilled(id)) cards.push({ index, id, kind: "asset", file, assetKind: found as PackCardAssetKind });
+      } else if (isPackTextFilled(id)) cards.push({ index, id, file, assetKind: found as PackCardAssetKind });
       if (!(packCardAssetKinds as readonly unknown[]).includes(assetKind)) {
         report(`${at}.assetKind`, `The kind must be one of ${packCardAssetKinds.join(", ")}.`);
       } else if (found !== undefined && assetKind !== found) report(`${at}.assetKind`, `${file} is of the kind "${found}".`);
@@ -260,12 +229,6 @@ export function checkDisplayDocument(raw: unknown, context: {
         }
       }
     });
-  }
-  if (problems.length > 0) return result;
-  try {
-    parsePackDisplay(raw, undefined, { strict: true, ...(packId === undefined ? {} : { expectedPackId: packId }) });
-  } catch (error) {
-    report("", errorText(error));
   }
   return result;
 }

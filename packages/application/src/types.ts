@@ -39,22 +39,28 @@ export function isSemanticRoute(value: unknown): value is string {
 }
 
 export {
-  assertPackComponentSlug,
   assertPackId,
   assertRemotePackId,
-  isValidPackComponentSlug,
   isValidPackId,
   isValidRemotePackId,
   maxPackIdLength,
-  packAssetAdoptedPath,
-  packCardKey,
-  packComponentAdoptedPath,
-  packComponentPackageName,
+  packAccessLevels,
+  packCategories,
+  packManifestFormat,
   parsePackId,
-  parsePackPackageName,
   reservedPackNamespaces,
-  resolvePackText,
+  type PackAccess,
+  type PackCategory,
+  type PackManifest,
 } from "./packs.js";
+export {
+  isPackTextFilled,
+  maxPackTags,
+  packCommunityFormat,
+  packDisplayFormat,
+  type PackAssetCard,
+  type PackProblem,
+} from "./pack-documents.js";
 
 export type ApplicationProjectId = string;
 export type ApplicationProjectLeaseHandle = string;
@@ -294,7 +300,6 @@ export type ApplicationEvent = (
   | { readonly kind: "settings.changed" }
   | { readonly kind: "account.changed" }
   | { readonly kind: "execution.changed" }
-  | { readonly kind: "packs.changed"; readonly packId?: string }
   | { readonly kind: "jobs.changed" }
   | { readonly kind: "context.changed"; readonly surfaceId: string; readonly project?: ApplicationProjectId }
   | {

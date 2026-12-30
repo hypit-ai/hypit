@@ -15,17 +15,16 @@ export const componentActions: readonly ActionDefinition[] = [
     mcpName: "component_inspect",
     title: "List, Inspect, and Check Project Components",
     description:
-      "Inspect project components, adopted official packages, picture reconstruction operators, and esbuild compilation diagnostics. Pass target (package#offering, package#symbol, or slug) for full parameter/asset/picturePort/animation schemas, or omit to list and check all offerings.",
+      "Inspect flat project components under <project>/components/, their offerings, and esbuild compilation diagnostics. Pass target (component or component#offering) for full parameter/asset/picturePort/animation schemas, or omit to list all offerings.",
     domain: "component",
     tier: "core",
     annotations: READ_LOCAL,
     cli: { group: "component", action: "inspect", positional: "target" },
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
-      target: s.string({ minLength: 1, description: "Optional package#offering, package#symbol, package name, or local slug to inspect." }),
-      mode: s.enum(["list", "inspect", "check"], "View mode: list offerings, inspect one target, or compile-check local components. Inferred automatically when omitted."),
-      kind: s.enum(["component", "process", "transition"], "Filter offerings by kind."),
-      scope: s.enum(["all", "local", "official"], "Filter offerings by scope."),
+      target: s.string({ minLength: 1, description: "Optional component name or component#offering key to inspect (e.g. text, shape#circle, grade)." }),
+      mode: s.enum(["list", "inspect", "check"], "View mode: list offerings, inspect one target, or compile-check components. Inferred automatically when omitted."),
+      role: s.enum(["component", "process", "transition"], "Filter offerings by role."),
       compact: s.boolean("Return compact offering metadata without full default parameter values or Inspector JSON."),
       listFiles: s.boolean("Also list source files inside <project>/components/."),
     }),
@@ -41,13 +40,12 @@ export const componentActions: readonly ActionDefinition[] = [
             ...(projectOpt === undefined ? {} : { project: projectOpt }),
             projectId: project.id,
             ...(input.compact === true ? { compact: true } : {}),
-            ...(typeof input.kind === "string" ? { kind: input.kind } : {}),
-            ...(typeof input.scope === "string" ? { scope: input.scope } : {}),
+            ...(typeof input.role === "string" ? { role: input.role } : {}),
           }, ctx.signal);
           if (input.listFiles === true) {
-            const slug = target?.replace(/^local\//u, "").split("#")[0];
+            const componentName = target?.split("#")[0];
             const params = new URLSearchParams();
-            if (slug) params.set("slug", slug);
+            if (componentName) params.set("component", componentName);
             const listed = await host.request<{ readonly files: readonly { readonly path: string; readonly size: number }[] }>(
               `/api/projects/${encodeURIComponent(project.id)}/components/files${params.size > 0 ? `?${params.toString()}` : ""}`,
               { signal: ctx.signal },
@@ -61,24 +59,21 @@ export const componentActions: readonly ActionDefinition[] = [
         }
 
         const params = new URLSearchParams({ refresh: "1" });
-        if (typeof input.kind === "string") params.set("kind", input.kind);
-        if (typeof input.scope === "string") params.set("scope", input.scope);
+        if (typeof input.role === "string") params.set("role", input.role);
         const response = await host.request<{
           readonly id: string;
           readonly root: string;
-          readonly local: readonly unknown[];
-          readonly diagnostics: readonly { readonly package: string; readonly path: string; readonly message: string }[];
+          readonly components: readonly unknown[];
+          readonly diagnostics: readonly { readonly component: string; readonly offering?: string; readonly path: string; readonly message: string }[];
           readonly offerings: readonly {
             readonly key: string;
-            readonly scope: string;
-            readonly kind: string;
+            readonly component: string;
+            readonly offering: string;
+            readonly role: string;
             readonly timeline?: string;
             readonly medium?: string;
             readonly title: string;
-            readonly id: string;
-            readonly symbol: string;
           }[];
-          readonly reconstructions?: readonly { readonly key: string; readonly scope: string }[];
         }>(`/api/projects/${encodeURIComponent(project.id)}/components?${params.toString()}`, { signal: ctx.signal });
 
         let files: readonly { readonly path: string; readonly size: number }[] | undefined;
@@ -93,25 +88,19 @@ export const componentActions: readonly ActionDefinition[] = [
         const lines = response.offerings.length === 0
           ? ["No matching components."]
           : response.offerings.map(o => {
-              const preset = o.id !== o.symbol ? `  [symbol ${o.symbol}]` : "";
               const detail = o.timeline ?? o.medium ?? "";
-              return `${o.key.padEnd(36)} ${o.scope.padEnd(8)} ${(detail ? `${o.kind}/${detail}` : o.kind).padEnd(20)} ${o.title}${preset}`;
+              return `${o.key.padEnd(32)} ${(detail ? `${o.role}/${detail}` : o.role).padEnd(20)} ${o.title}`;
             });
-        if (response.reconstructions && response.reconstructions.length > 0) {
-          lines.push("", `Reconstructions (${response.reconstructions.length}): `
-            + response.reconstructions.map(r => r.key).join(", "));
-        }
         if (response.diagnostics.length > 0) {
           lines.push("", `Diagnostics (${response.diagnostics.length}):`,
-            ...response.diagnostics.map(d => `  ERROR ${d.package} (${d.path}): ${d.message}`));
+            ...response.diagnostics.map(d => `  ERROR ${d.component}${d.offering ? `#${d.offering}` : ""} (${d.path}): ${d.message}`));
         }
         return {
           value: {
             project: response.id,
             root: response.root,
             offerings: response.offerings,
-            reconstructions: response.reconstructions ?? [],
-            local: response.local,
+            components: response.components,
             diagnostics: response.diagnostics,
             ...(files === undefined ? {} : { files }),
           },
@@ -126,14 +115,14 @@ export const componentActions: readonly ActionDefinition[] = [
     mcpName: "component_read",
     title: "Read Project Component Source",
     description:
-      "Read a UTF-8 source file strictly inside <project>/components/ (e.g. components/badge.ts or components/globe/scene.ts).",
+      "Read a UTF-8 source or offering JSON file strictly inside <project>/components/ (e.g. components/badge/index.ts or components/badge/offerings/default.json).",
     domain: "component",
     tier: "core",
     annotations: READ_LOCAL,
     cli: { group: "component", action: "read", positional: "path" },
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
-      path: s.id("File path inside components/ (e.g. components/badge.ts or badge.ts)."),
+      path: s.id("File path inside components/ (e.g. components/badge.ts or badge/index.ts)."),
     }, { required: ["path"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
@@ -154,7 +143,7 @@ export const componentActions: readonly ActionDefinition[] = [
     mcpName: "component_write",
     title: "Write Project Component Source",
     description:
-      "Write or update a zero-node_modules component, shader operator, or browser scene.ts file strictly inside <project>/components/, immediately compiling via esbuild and returning live diagnostics and offerings.",
+      "Write or update a zero-node_modules component, shader operator, offering JSON, or browser scene.ts file strictly inside <project>/components/, immediately compiling via esbuild and returning live diagnostics and offerings.",
     domain: "component",
     tier: "code",
     annotations: DESTRUCTIVE_LOCAL_IDEMPOTENT,
@@ -175,10 +164,9 @@ export const componentActions: readonly ActionDefinition[] = [
             readonly id: string;
             readonly path: string;
             readonly size: number;
-            readonly local: readonly unknown[];
-            readonly diagnostics: readonly { readonly package: string; readonly path: string; readonly message: string }[];
+            readonly components: readonly unknown[];
+            readonly diagnostics: readonly { readonly component: string; readonly offering?: string; readonly path: string; readonly message: string }[];
             readonly offerings: readonly unknown[];
-            readonly reconstructions: readonly unknown[];
           }>(`/api/projects/${encodeURIComponent(project.id)}/components/file`, {
             method: "POST",
             body: { path: String(input.path), content: String(input.content) },
@@ -187,7 +175,7 @@ export const componentActions: readonly ActionDefinition[] = [
           const ok = written.diagnostics.length === 0;
           const lines = [
             `${ok ? "OK" : "ERROR"} Wrote ${written.path} (${written.size} bytes) · ${written.offerings.length} offering(s)`,
-            ...written.diagnostics.map(d => `  ERROR ${d.package} (${d.path}): ${d.message}`),
+            ...written.diagnostics.map(d => `  ERROR ${d.component}${d.offering ? `#${d.offering}` : ""} (${d.path}): ${d.message}`),
           ];
           return { value: written, text: lines.join("\n"), failed: !ok };
         },

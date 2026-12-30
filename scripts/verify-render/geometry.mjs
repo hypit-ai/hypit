@@ -74,7 +74,7 @@ export async function runGeometryDimension(ctx) {
           id: "stk1", kind: "picture", enabled: true,
           items: [{
             id: "logo1", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "hypit-logo" },
+            component: "elements/hypit-logo",
             start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
             parameters: { variant: "lockup", color: "#ffffff", accent: "#e4434d" },
             picture: { frame: { width: 300, height: 95, fit: "contain" }, transform: { x: 40, y: 580 } },
@@ -84,7 +84,7 @@ export async function runGeometryDimension(ctx) {
           id: "shp1", kind: "picture", enabled: true,
           items: [{
             id: "shape1", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
             parameters: { kind: "capsule", fill: "#2244aa", stroke: "#ffffff", strokeWidth: 3 },
             picture: { frame: { width: 260, height: 80, fit: "contain" }, transform: { x: 960, y: 590 } },
@@ -94,7 +94,7 @@ export async function runGeometryDimension(ctx) {
           id: "txt1", kind: "picture", enabled: true,
           items: [{
             id: "text1", kind: "present", source: "component",
-            component: { package: "@hypit.text/text-fine", symbol: "fine" },
+            component: "typography/text",
             start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
             parameters: {
               style: {
@@ -111,7 +111,7 @@ export async function runGeometryDimension(ctx) {
           id: "cmp1", kind: "picture", enabled: true,
           items: [{
             id: "board1", kind: "present", source: "component",
-            component: { package: "@hypit/ranking-board", symbol: "tier-board" },
+            component: "ranking-board",
             start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
             parameters: {},
             picture: { frame: { width: 420, height: 300, fit: "contain" }, transform: { x: 820, y: 150 }, opacity: 0.9 },
@@ -167,7 +167,7 @@ export async function runGeometryDimension(ctx) {
       "index.ts": [
         'import { defineComponent, p } from "@hypit/sdk";',
         "export default defineComponent({",
-        '  id: "bundle-demo", title: "Bundle Demo", timeline: "card",',
+        '  title: "Bundle Demo", timeline: "card",',
         '  sourceTime: () => ({ kind: "timed" }),',
         "  props: {",
         '    bg: p.color({ label: "Background", default: "#102040" }),',
@@ -193,7 +193,7 @@ export async function runGeometryDimension(ctx) {
     let sessionB;
     let serverB;
     try {
-      const bundlePath = host.components.clientBundle?.("local/bundle-demo");
+      const bundlePath = host.components.clientBundle?.("bundle-demo");
       assert(typeof bundlePath === "string" && bundlePath.endsWith("client.mjs"),
         `geometry.bundle: expected clientBundle ending in client.mjs, got ${String(bundlePath)}`);
 
@@ -203,7 +203,7 @@ export async function runGeometryDimension(ctx) {
           id: "t-bundle", kind: "picture", enabled: true,
           items: [{
             id: "bundle-item", kind: "present", source: "component",
-            component: { package: "local/bundle-demo", symbol: "bundle-demo" },
+            component: "bundle-demo",
             start: sec(0), duration: sec(totalFramesB, fpsB), enabled: true, sourceTime: linearMap(totalFramesB, fpsB),
             parameters: { bg: "#102040" },
             assets: { palette: adoptedPalette.reference },
@@ -373,7 +373,7 @@ export async function runGeometryDimension(ctx) {
         id: "v-cap", kind: "picture", enabled: true,
         items: [{
           id: "ntsc-cap", kind: "present", source: "component",
-          component: { package: "@hypit.text/text-fine", symbol: "caption" },
+          component: "typography/caption",
           start: sec(0), duration: capDur, enabled: true,
           sourceTime: { pieces: [{ target: { start: sec(0), end: capDur }, sourceAtStart: sec(0), rate: { numerator: 1, denominator: 1 } }] },
           parameters: {
@@ -471,53 +471,65 @@ export async function runGeometryDimension(ctx) {
     }
 
     // 2b. Analytical 3D depth AOV + bokeh rack focus + plain space zero float16 + 2D fallback + translucent exclusion + nested depth AOV
-    await ctx.writeLocalComponent("geom-3d-probes", {
-      "index.ts": [
-        'import { defineComponent, definePackage, defineProcess, p } from "@hypit/sdk";',
-        "const checker = defineComponent({",
-        '  id: "checker", title: "Checker", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
-        '  props: { tint: p.number({ label: "Tint", default: 0, min: 0, max: 1 }) },',
-        "  render: ({ props }) => ({",
-        "    region: { x: 0, y: 0, width: 160, height: 160 },",
-        "    visual: { kind: \"shader\", shader: { uniforms: { u_tint: props.tint }, passes: [{ id: \"chk\", inputs: {}, fragment: `",
-        "struct Params { u_tint: f32 };",
-        "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {",
-        "  let cell = vec2<i32>(floor(in.uv * 24.0));",
-        "  let odd = ((cell.x + cell.y) & 1) == 1;",
-        "  let cA = select(vec3<f32>(0.96, 0.96, 0.96), vec3<f32>(0.95, 0.78, 0.25), u.u_tint > 0.5);",
-        "  return vec4<f32>(select(vec3<f32>(0.05, 0.07, 0.12), cA, odd), 1.0);",
-        "}` }] } },",
-        "  }),",
-        "});",
-        "const depthProbe = defineProcess({",
-        '  id: "depth-probe", title: "Depth Probe", scopes: ["item", "adjust"], processTiming: false, duration: 2,',
-        "  props: { channel: p.number({ default: 0, min: 0, max: 1 }) },",
-        "  render: ({ props }) => ({",
-        "    shader: {",
-        '      spatial: { includeReference: true }, aovInputs: { depth: { kind: "depth", input: "signal" } },',
-        "      uniforms: { u_ch: props.channel },",
-        '      passes: [{ id: "main", inputs: { u_sig: "signal", u_depth: "depth" }, fragment: `',
-        "struct Params { u_ch: f32, };",
-        "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {",
-        "  let c = textureSampleLevel(u_sig, samp, in.uv, 0.0);",
-        "  let d = textureSampleLevel(u_depth, samp, in.uv, 0.0);",
-        "  let hasDepth = select(0.0, 1.0, d.z >= 0.5 && d.x > 0.01);",
-        "  let r = select(c.r, max(c.r, hasDepth), u.u_ch < 0.5);",
-        "  let g = select(c.g, max(c.g, hasDepth), u.u_ch >= 0.5);",
-        "  return vec4<f32>(r, g, c.b, 1.0);",
-        "}` }],",
-        "    },",
-        "  }),",
-        "});",
-        "const solid3d = defineComponent({",
-        '  id: "solid-3d", title: "Solid 3D", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
-        "  render: () => ({",
-        "    region: { x: 0, y: 0, width: 160, height: 100 },",
-        '    visual: { kind: "shader", shader: { passes: [{ id: "m", inputs: {}, fragment: "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.85, 1.0); }" }] } },',
-        "  }),",
-        "});",
-        'export default definePackage({ package: "local/geom-3d-probes", entries: [checker, depthProbe, solid3d] });',
-      ].join("\n"),
+    const geom3dProbeNames = ["checker", "depth-probe", "solid-3d"];
+    await ctx.writeLocalComponents({
+      checker: {
+        "index.ts": [
+          'import { defineComponent, p } from "@hypit/sdk";',
+          "export default defineComponent({",
+          '  title: "Checker", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
+          '  props: { tint: p.number({ label: "Tint", default: 0, min: 0, max: 1 }) },',
+          "  render: ({ props }) => ({",
+          "    region: { x: 0, y: 0, width: 160, height: 160 },",
+          "    visual: { kind: \"shader\", shader: { uniforms: { u_tint: props.tint }, passes: [{ id: \"chk\", inputs: {}, fragment: `",
+          "struct Params { u_tint: f32 };",
+          "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {",
+          "  let cell = vec2<i32>(floor(in.uv * 24.0));",
+          "  let odd = ((cell.x + cell.y) & 1) == 1;",
+          "  let cA = select(vec3<f32>(0.96, 0.96, 0.96), vec3<f32>(0.95, 0.78, 0.25), u.u_tint > 0.5);",
+          "  return vec4<f32>(select(vec3<f32>(0.05, 0.07, 0.12), cA, odd), 1.0);",
+          "}` }] } },",
+          "  }),",
+          "});",
+        ].join("\n"),
+      },
+      "depth-probe": {
+        "index.ts": [
+          'import { defineProcess, p } from "@hypit/sdk";',
+          "export default defineProcess({",
+          '  title: "Depth Probe", scopes: ["item", "adjust"], processTiming: false, duration: 2,',
+          "  props: { channel: p.number({ default: 0, min: 0, max: 1 }) },",
+          "  render: ({ props }) => ({",
+          "    shader: {",
+          '      spatial: { includeReference: true }, aovInputs: { depth: { kind: "depth", input: "signal" } },',
+          "      uniforms: { u_ch: props.channel },",
+          '      passes: [{ id: "main", inputs: { u_sig: "signal", u_depth: "depth" }, fragment: `',
+          "struct Params { u_ch: f32, };",
+          "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {",
+          "  let c = textureSampleLevel(u_sig, samp, in.uv, 0.0);",
+          "  let d = textureSampleLevel(u_depth, samp, in.uv, 0.0);",
+          "  let hasDepth = select(0.0, 1.0, d.z >= 0.5 && d.x > 0.01);",
+          "  let r = select(c.r, max(c.r, hasDepth), u.u_ch < 0.5);",
+          "  let g = select(c.g, max(c.g, hasDepth), u.u_ch >= 0.5);",
+          "  return vec4<f32>(r, g, c.b, 1.0);",
+          "}` }],",
+          "    },",
+          "  }),",
+          "});",
+        ].join("\n"),
+      },
+      "solid-3d": {
+        "index.ts": [
+          'import { defineComponent } from "@hypit/sdk";',
+          "export default defineComponent({",
+          '  title: "Solid 3D", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
+          "  render: () => ({",
+          "    region: { x: 0, y: 0, width: 160, height: 100 },",
+          '    visual: { kind: "shader", shader: { passes: [{ id: "m", inputs: {}, fragment: "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.85, 1.0); }" }] } },',
+          "  }),",
+          "});",
+        ].join("\n"),
+      },
     });
 
     const docs3d = [
@@ -532,7 +544,7 @@ export async function runGeometryDimension(ctx) {
             id: "far", kind: "picture", enabled: true,
             items: [{
               id: "far-card", kind: "present", source: "component",
-              component: { package: "local/geom-3d-probes", symbol: "checker" },
+              component: "checker",
               start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
               parameters: { tint: 1 },
               picture: { frame: { width: 180, height: 180, fit: "fill" }, transform: { x: 210, y: 0, z: -800 } },
@@ -542,7 +554,7 @@ export async function runGeometryDimension(ctx) {
             id: "near", kind: "picture", enabled: true,
             items: [{
               id: "near-card", kind: "present", source: "component",
-              component: { package: "local/geom-3d-probes", symbol: "checker" },
+              component: "checker",
               start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
               parameters: { tint: 0 },
               picture: { frame: { width: 80, height: 80, fit: "fill" }, transform: { x: 60, y: 50, z: 400 } },
@@ -556,7 +568,7 @@ export async function runGeometryDimension(ctx) {
         pictureTracks: [{
           id: "stk-bokeh", kind: "stack", isolate: true, enabled: true,
           processes: [{
-            id: "p-bokeh", operator: { package: "@hypit.motion/motion-fine", symbol: "bokeh-blur" }, enabled: true,
+            id: "p-bokeh", operator: "effects/bokeh-blur", enabled: true,
             parameters: { focusDistance: 800, focusRange: 140, maxRadius: 16, highlightBoost: 0.3, samples: 40 },
             animations: { focusDistance: { keyframes: [{ at: sec(0), value: 800 }, { at: sec(1), value: 2000 }] } },
           }],
@@ -588,12 +600,12 @@ export async function runGeometryDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "c2d", kind: "present", source: "component",
-            component: { package: "local/geom-3d-probes", symbol: "checker" },
+            component: "checker",
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10), parameters: { tint: 0 },
             picture: {
               frame: { width: w, height: h, fit: "fill" },
               processes: [{
-                id: "b2d", operator: { package: "@hypit.motion/motion-fine", symbol: "bokeh-blur" }, enabled: true,
+                id: "b2d", operator: "effects/bokeh-blur", enabled: true,
                 parameters: { focusDistance: 800, focusRange: 100, maxRadius: 16, highlightBoost: 0, samples: 36 },
               }],
             },
@@ -609,7 +621,7 @@ export async function runGeometryDimension(ctx) {
         pictureTracks: [{
           id: "stk-t", kind: "stack", isolate: true, enabled: true,
           processes: [{
-            id: "pb", operator: { package: "@hypit.motion/motion-fine", symbol: "bokeh-blur" }, enabled: true,
+            id: "pb", operator: "effects/bokeh-blur", enabled: true,
             parameters: { focusDistance: 1200, focusRange: 100, maxRadius: 16, highlightBoost: 0, samples: 36 },
           }],
           tracks: [{
@@ -619,7 +631,7 @@ export async function runGeometryDimension(ctx) {
                 id: "bg", kind: "picture", enabled: true,
                 items: [{
                   id: "chk-bg", kind: "present", source: "component",
-                  component: { package: "local/geom-3d-probes", symbol: "checker" },
+                  component: "checker",
                   start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10), parameters: { tint: 0 },
                   picture: { frame: { width: 180, height: 180, fit: "fill" }, transform: { x: 70, y: 0, z: 0 } },
                 }],
@@ -628,7 +640,7 @@ export async function runGeometryDimension(ctx) {
                 id: "glass", kind: "picture", enabled: true,
                 items: [{
                   id: "cyan-glass", kind: "present", source: "component",
-                  component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+                  component: "elements/shape",
                   start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
                   parameters: { kind: "rectangle", fill: { color: "#22d3ee", opacity: 1 }, stroke: { width: 0 } },
                   picture: { frame: { width: 140, height: 140, fit: "fill" }, transform: { x: 90, y: 20, z: 500 }, opacity: 0.25 },
@@ -649,17 +661,17 @@ export async function runGeometryDimension(ctx) {
         id: "geom-nested-depth", name: "geom-nested-depth", width: w, height: h,
         pictureTracks: [{
           id: "outer", kind: "stack", isolate: true, enabled: true,
-          processes: [{ id: "dp-out", operator: { package: "local/geom-3d-probes", symbol: "depth-probe" }, enabled: true, parameters: { channel: 1 } }],
+          processes: [{ id: "dp-out", operator: "depth-probe", enabled: true, parameters: { channel: 1 } }],
           tracks: [{
             id: "inner", kind: "stack", isolate: true, enabled: true,
-            processes: [{ id: "dp-in", operator: { package: "local/geom-3d-probes", symbol: "depth-probe" }, enabled: true, parameters: { channel: 0 } }],
+            processes: [{ id: "dp-in", operator: "depth-probe", enabled: true, parameters: { channel: 0 } }],
             tracks: [{
               id: "sp-nd", kind: "space", enabled: true,
               tracks: [{
                 id: "v-nd", kind: "picture", enabled: true,
                 items: [{
                   id: "s3d", kind: "present", source: "component",
-                  component: { package: "local/geom-3d-probes", symbol: "solid-3d" },
+                  component: "solid-3d",
                   start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10), parameters: {},
                   picture: { frame: { width: 160, height: 100, fit: "fill" }, transform: { x: 80, y: 40, z: 100 } },
                 }],
@@ -672,7 +684,7 @@ export async function runGeometryDimension(ctx) {
       const ndPx = pixelAt(nestedDepth.pixels, w, 160, 90);
       assert(ndPx[0] > 230 && ndPx[1] > 230 && ndPx[2] > 180, `geometry.nested-depth: expected R>230 G>230 B>180, got ${ndPx}`);
     } finally {
-      await ctx.removeLocalComponent("geom-3d-probes", docs3d);
+      await ctx.removeLocalComponent(geom3dProbeNames, docs3d);
     }
 
     const wallMs = Math.round(performance.now() - t0);
@@ -699,7 +711,7 @@ export async function runGeometryDimension(ctx) {
         pictureTracks: [{
           id: "stk", kind: "stack", isolate: true, enabled: true,
           processes: [{
-            id: "mt", operator: { package: "@hypit.motion/motion-fine", symbol: "motion-tile" }, enabled: true,
+            id: "mt", operator: "effects/motion-tile", enabled: true,
             parameters: { tileWidth: 50, tileHeight: 100, offsetX: 0, offsetY: 0, edgeMode: mode },
           }],
           tracks: [
@@ -707,7 +719,7 @@ export async function runGeometryDimension(ctx) {
               id: "v-l", kind: "picture", enabled: true,
               items: [{
                 id: "l", kind: "present", source: "component",
-                component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+                component: "elements/shape",
                 start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
                 parameters: { kind: "rectangle", fill: { color: "#f02020", opacity: 1 }, stroke: { width: 0 } },
                 picture: { frame: { width: 160, height: h, fit: "fill" } },
@@ -717,7 +729,7 @@ export async function runGeometryDimension(ctx) {
               id: "v-r", kind: "picture", enabled: true,
               items: [{
                 id: "r", kind: "present", source: "component",
-                component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+                component: "elements/shape",
                 start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
                 parameters: { kind: "rectangle", fill: { color: "#2050f0", opacity: 1 }, stroke: { width: 0 } },
                 picture: { frame: { width: 160, height: h, fit: "fill" }, transform: { x: 160, y: 0 } },
@@ -747,12 +759,12 @@ export async function runGeometryDimension(ctx) {
       id: "geom-radial", name: "geom-radial", width: w, height: h,
       pictureTracks: [{
         id: "stk", kind: "stack", isolate: true, enabled: true,
-        processes: [{ id: "rb", operator: { package: "@hypit.motion/motion-fine", symbol: "radial-blur" }, enabled: true, parameters: { mode: "zoom", amount: 70, centerX: 50, centerY: 50, samples: 17 } }],
+        processes: [{ id: "rb", operator: "effects/radial-blur", enabled: true, parameters: { mode: "zoom", amount: 70, centerX: 50, centerY: 50, samples: 17 } }],
         tracks: [{
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "sq", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
             parameters: { kind: "rectangle", fill: { color: "#ffffff", opacity: 1 }, stroke: { width: 0 } },
             picture: { frame: { width: 32, height: 32, fit: "fill" }, transform: { x: 144, y: 74 } },
@@ -765,32 +777,58 @@ export async function runGeometryDimension(ctx) {
       `geometry.radial-blur: expected bright center + radial streak`);
 
     // 3b. Custom probes: mipmap pyramid, velocity uniforms, inputMargin, compute 8x8 rgba16f, spatial.transform + WGSL fail-loud
-    await ctx.writeLocalComponent("geom-shader-probes", {
+    const mkShaderProbe = (id, fragment) => ({
       "index.ts": [
-        'import { defineComponent, definePackage, defineProcess } from "@hypit/sdk";',
-        'const mipOp = defineProcess({ id: "mip-op", title: "Mip", scopes: ["item"], processTiming: false, duration: 1, props: {}, render: () => ({ shader: { passes: [',
-        '  { id: "checker", mipmapped: true, inputs: { u_signal: "signal" }, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let c = vec2<i32>(floor(in.pos.xy * 0.5)); let o = ((c.x + c.y) & 1) == 1; return select(vec4<f32>(0.0,0.0,0.0,1.0), vec4<f32>(1.0,1.0,1.0,1.0), o); }` },',
-        '  { id: "sample_lod", inputs: { u_p1: "checker" }, samplers: { u_p1: { addressMode: "clamp-to-edge", filter: "mipmap-linear" } }, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return sample_u_p1(in.uv, 4.0); }` },',
-        "] } }) });",
-        'const velOp = defineProcess({ id: "vel-op", title: "Vel", scopes: ["item", "adjust"], processTiming: false, duration: 1, props: {}, render: () => ({ shader: { passes: [{ id: "v", inputs: { u_signal: "signal" }, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(clamp(b.u_source_velocity / 4.0, 0.0, 1.0), clamp(b.u_spatial_velocity.x / 480.0, 0.0, 1.0), clamp(b.u_frame_duration * 15.0, 0.0, 1.0), 1.0); }` }] } }) });',
-        'const marginOp = defineProcess({ id: "margin-op", title: "Margin", scopes: ["item", "adjust"], processTiming: false, duration: 1, props: {}, render: () => ({ shader: { inputMargin: { top: 32, right: 32, bottom: 32, left: 32 }, evaluate: "return () => ({ spatial: { clip: \\"reference\\", clipInset: [0.25, 0.25, 0.25, 0.25] } });", passes: [{ id: "m", inputs: { u_signal: "signal" }, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let dx = 20.0 / max(b.u_region.z, 1.0); let l = textureSampleLevel(u_signal, samp, in.uv - vec2<f32>(dx, 0.0), 0.0); let r = textureSampleLevel(u_signal, samp, in.uv + vec2<f32>(dx, 0.0), 0.0); return max(l, r); }` }] } }) });',
-        'const computeOp = defineProcess({ id: "compute-op", title: "TileReduce16F", scopes: ["item"], processTiming: false, duration: 1, props: {}, render: () => ({ shader: { precision: "rgba16f", uniforms: { u_gain: 4.0 }, passes: [',
-        '  { id: "rb_checker", inputs: { u_signal: "signal" }, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let cell = vec2<i32>(floor(in.pos.xy * 0.5)); let odd = ((cell.x + cell.y) & 1) == 1; return select(vec4<f32>(0.8, 0.0, 0.0, 1.0), vec4<f32>(0.0, 0.0, 0.8, 1.0), odd); }` },',
-        '  { id: "tile_reduce", precision: "rgba16f", mipmapped: true, inputs: { u_in: "rb_checker" }, fragment: `struct Params { u_gain: f32, }; @fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let dims = vec2<i32>(textureDimensions(u_in, 0)); let tileOrigin = (vec2<i32>(floor(in.pos.xy)) / 8) * 8; var sum = vec4<f32>(0.0); for (var dy: i32 = 0; dy < 8; dy = dy + 1) { for (var dx: i32 = 0; dx < 8; dx = dx + 1) { let c = clamp(tileOrigin + vec2<i32>(dx, dy), vec2<i32>(0), max(dims - vec2<i32>(1), vec2<i32>(0))); sum = sum + textureLoad(u_in, c, 0); } } let avg = sum / 64.0; return vec4<f32>(avg.rgb * u.u_gain, 1.0); }` },',
-        '  { id: "tone", inputs: { u_c: "tile_reduce" }, samplers: { u_c: { addressMode: "clamp-to-edge", filter: "mipmap-linear" } }, fragment: `struct Params { u_gain: f32, }; @fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let hdr = sample_u_c(in.uv, 1.0); return vec4<f32>(hdr.rgb / max(u.u_gain, 1.0), 1.0); }` },',
-        "] } }) });",
-        'const shiftedBox = defineComponent({ id: "shifted-box", title: "Shifted", timeline: "card", sourceTime: () => ({ kind: "timed" }), render: () => ({ region: { x: 0, y: 0, width: 320, height: 180 }, visual: { kind: "shader", shader: { spatial: { transform: [1,0,0,0, 0,1,0,0, 0,0,1,0, 160,0,0,1] }, passes: [{ id: "m", inputs: {}, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let inside = in.uv.x >= 0.05 && in.uv.x <= 0.45 && in.uv.y >= 0.2 && in.uv.y <= 0.8; return select(vec4<f32>(0.0,0.0,0.0,0.0), vec4<f32>(0.95,0.25,0.15,1.0), inside); }` }] } } }) });',
-        'const mkProc = (id: string, fragment: string) => defineProcess({ id, title: id, scopes: ["item"], props: {}, render: () => ({ shader: { passes: [{ id, fragment, inputs: { u_signal: "signal" } }] } }) });',
-        'export default definePackage({ package: "local/geom-shader-probes", entries: [',
-        "  mipOp, velOp, marginOp, computeOp, shiftedBox,",
-        '  mkProc("wgsl-bad-group", `@group(0) @binding(9) var bad_tex: texture_2d<f32>; @fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return textureSampleLevel(u_signal, samp, in.uv, 0.0); }`),',
-        '  mkProc("wgsl-unclosed-comment", `/* outer /* inner */ still unclosed\n@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return textureSampleLevel(u_signal, samp, in.uv, 0.0); }`),',
-        '  mkProc("wgsl-shadow-b", `var<private> b: f32 = 1.0; @fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return textureSampleLevel(u_signal, samp, in.uv, 0.0) * b; }`),',
-        '  mkProc("wgsl-valid-local-b", `/* nested /* comment */ ok */\n@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let c = textureSampleLevel(u_signal, samp, in.uv, 0.0); let b = c.b; return vec4<f32>(c.r, c.g, b, c.a); }`),',
-        '  mkProc("wgsl-dawn-shadow", `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {\n  let clamp = 0.5;\n  let c = textureSampleLevel(u_signal, samp, in.uv, 0.0);\n  return vec4<f32>(clamp(c.r, 0.0, 1.0), c.g, c.b, c.a);\n}`),',
-        "] });",
+        'import { defineProcess } from "@hypit/sdk";',
+        `export default defineProcess({ title: ${JSON.stringify(id)}, scopes: ["item"], props: {}, render: () => ({ shader: { passes: [{ id: ${JSON.stringify(id)}, fragment: ${JSON.stringify(fragment)}, inputs: { u_signal: "signal" } }] } }) });`,
       ].join("\n"),
     });
+    const geomShaderProbes = {
+      "mip-op": {
+        "index.ts": [
+          'import { defineProcess } from "@hypit/sdk";',
+          'export default defineProcess({ title: "Mip", scopes: ["item"], processTiming: false, duration: 1, props: {}, render: () => ({ shader: { passes: [',
+          '  { id: "checker", mipmapped: true, inputs: { u_signal: "signal" }, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let c = vec2<i32>(floor(in.pos.xy * 0.5)); let o = ((c.x + c.y) & 1) == 1; return select(vec4<f32>(0.0,0.0,0.0,1.0), vec4<f32>(1.0,1.0,1.0,1.0), o); }` },',
+          '  { id: "sample_lod", inputs: { u_p1: "checker" }, samplers: { u_p1: { addressMode: "clamp-to-edge", filter: "mipmap-linear" } }, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return sample_u_p1(in.uv, 4.0); }` },',
+          "] } }) });",
+        ].join("\n"),
+      },
+      "vel-op": {
+        "index.ts": [
+          'import { defineProcess } from "@hypit/sdk";',
+          'export default defineProcess({ title: "Vel", scopes: ["item", "adjust"], processTiming: false, duration: 1, props: {}, render: () => ({ shader: { passes: [{ id: "v", inputs: { u_signal: "signal" }, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(clamp(b.u_source_velocity / 4.0, 0.0, 1.0), clamp(b.u_spatial_velocity.x / 480.0, 0.0, 1.0), clamp(b.u_frame_duration * 15.0, 0.0, 1.0), 1.0); }` }] } }) });',
+        ].join("\n"),
+      },
+      "margin-op": {
+        "index.ts": [
+          'import { defineProcess } from "@hypit/sdk";',
+          'export default defineProcess({ title: "Margin", scopes: ["item", "adjust"], processTiming: false, duration: 1, props: {}, render: () => ({ shader: { inputMargin: { top: 32, right: 32, bottom: 32, left: 32 }, evaluate: "return () => ({ spatial: { clip: \\"reference\\", clipInset: [0.25, 0.25, 0.25, 0.25] } });", passes: [{ id: "m", inputs: { u_signal: "signal" }, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let dx = 20.0 / max(b.u_region.z, 1.0); let l = textureSampleLevel(u_signal, samp, in.uv - vec2<f32>(dx, 0.0), 0.0); let r = textureSampleLevel(u_signal, samp, in.uv + vec2<f32>(dx, 0.0), 0.0); return max(l, r); }` }] } }) });',
+        ].join("\n"),
+      },
+      "compute-op": {
+        "index.ts": [
+          'import { defineProcess } from "@hypit/sdk";',
+          'export default defineProcess({ title: "TileReduce16F", scopes: ["item"], processTiming: false, duration: 1, props: {}, render: () => ({ shader: { precision: "rgba16f", uniforms: { u_gain: 4.0 }, passes: [',
+          '  { id: "rb_checker", inputs: { u_signal: "signal" }, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let cell = vec2<i32>(floor(in.pos.xy * 0.5)); let odd = ((cell.x + cell.y) & 1) == 1; return select(vec4<f32>(0.8, 0.0, 0.0, 1.0), vec4<f32>(0.0, 0.0, 0.8, 1.0), odd); }` },',
+          '  { id: "tile_reduce", precision: "rgba16f", mipmapped: true, inputs: { u_in: "rb_checker" }, fragment: `struct Params { u_gain: f32, }; @fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let dims = vec2<i32>(textureDimensions(u_in, 0)); let tileOrigin = (vec2<i32>(floor(in.pos.xy)) / 8) * 8; var sum = vec4<f32>(0.0); for (var dy: i32 = 0; dy < 8; dy = dy + 1) { for (var dx: i32 = 0; dx < 8; dx = dx + 1) { let c = clamp(tileOrigin + vec2<i32>(dx, dy), vec2<i32>(0), max(dims - vec2<i32>(1), vec2<i32>(0))); sum = sum + textureLoad(u_in, c, 0); } } let avg = sum / 64.0; return vec4<f32>(avg.rgb * u.u_gain, 1.0); }` },',
+          '  { id: "tone", inputs: { u_c: "tile_reduce" }, samplers: { u_c: { addressMode: "clamp-to-edge", filter: "mipmap-linear" } }, fragment: `struct Params { u_gain: f32, }; @fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let hdr = sample_u_c(in.uv, 1.0); return vec4<f32>(hdr.rgb / max(u.u_gain, 1.0), 1.0); }` },',
+          "] } }) });",
+        ].join("\n"),
+      },
+      "shifted-box": {
+        "index.ts": [
+          'import { defineComponent } from "@hypit/sdk";',
+          'export default defineComponent({ title: "Shifted", timeline: "card", sourceTime: () => ({ kind: "timed" }), render: () => ({ region: { x: 0, y: 0, width: 320, height: 180 }, visual: { kind: "shader", shader: { spatial: { transform: [1,0,0,0, 0,1,0,0, 0,0,1,0, 160,0,0,1] }, passes: [{ id: "m", inputs: {}, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let inside = in.uv.x >= 0.05 && in.uv.x <= 0.45 && in.uv.y >= 0.2 && in.uv.y <= 0.8; return select(vec4<f32>(0.0,0.0,0.0,0.0), vec4<f32>(0.95,0.25,0.15,1.0), inside); }` }] } } }) });',
+        ].join("\n"),
+      },
+      "wgsl-bad-group": mkShaderProbe("wgsl-bad-group", "@group(0) @binding(9) var bad_tex: texture_2d<f32>; @fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return textureSampleLevel(u_signal, samp, in.uv, 0.0); }"),
+      "wgsl-unclosed-comment": mkShaderProbe("wgsl-unclosed-comment", "/* outer /* inner */ still unclosed\n@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return textureSampleLevel(u_signal, samp, in.uv, 0.0); }"),
+      "wgsl-shadow-b": mkShaderProbe("wgsl-shadow-b", "var<private> b: f32 = 1.0; @fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return textureSampleLevel(u_signal, samp, in.uv, 0.0) * b; }"),
+      "wgsl-valid-local-b": mkShaderProbe("wgsl-valid-local-b", "/* nested /* comment */ ok */\n@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let c = textureSampleLevel(u_signal, samp, in.uv, 0.0); let b = c.b; return vec4<f32>(c.r, c.g, b, c.a); }"),
+      "wgsl-dawn-shadow": mkShaderProbe("wgsl-dawn-shadow", "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {\n  let clamp = 0.5;\n  let c = textureSampleLevel(u_signal, samp, in.uv, 0.0);\n  return vec4<f32>(clamp(c.r, 0.0, 1.0), c.g, c.b, c.a);\n}"),
+    };
+    const geomShaderProbeNames = Object.keys(geomShaderProbes);
+    await ctx.writeLocalComponents(geomShaderProbes);
 
     const docsS = [
       "timeline-geom-tile-mirror-repeat.svml", "timeline-geom-tile-repeat.svml", "timeline-geom-tile-transparent-border.svml",
@@ -806,12 +844,12 @@ export async function runGeometryDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "s", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
             parameters: { kind: "rectangle", fill: { color: "#ffffff", opacity: 1 } },
             picture: {
               frame: { width: w, height: h, fit: "fill" },
-              processes: [{ id: "pm", operator: { package: "local/geom-shader-probes", symbol: "mip-op" }, enabled: true, parameters: {} }],
+              processes: [{ id: "pm", operator: "mip-op", enabled: true, parameters: {} }],
             },
           }],
         }],
@@ -830,7 +868,7 @@ export async function runGeometryDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [mediaItem("mv", assets.r2MovingBox, sec(0), sec(1, 3), {
             width: w, height: h, rateNum: 2, rateDen: 1,
-            processes: [{ id: "pv", operator: { package: "local/geom-shader-probes", symbol: "vel-op" }, enabled: true, parameters: {} }],
+            processes: [{ id: "pv", operator: "vel-op", enabled: true, parameters: {} }],
           })],
         }],
       });
@@ -842,12 +880,12 @@ export async function runGeometryDimension(ctx) {
         id: "geom-vel-sp", name: "geom-vel-sp", width: w, height: h,
         pictureTracks: [{
           id: "stk-vel", kind: "stack", isolate: true, enabled: true,
-          processes: [{ id: "pv2", operator: { package: "local/geom-shader-probes", symbol: "vel-op" }, enabled: true, parameters: {} }],
+          processes: [{ id: "pv2", operator: "vel-op", enabled: true, parameters: {} }],
           tracks: [{
             id: "v1", kind: "picture", enabled: true,
             items: [{
               id: "mv-sp", kind: "present", source: "component",
-              component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+              component: "elements/shape",
               start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
               parameters: { kind: "rectangle", fill: { color: "#ffffff", opacity: 1 } },
               picture: {
@@ -870,13 +908,13 @@ export async function runGeometryDimension(ctx) {
         id: "geom-margin", name: "geom-margin", width: w, height: h,
         pictureTracks: [{
           id: "stk", kind: "stack", isolate: true, enabled: true,
-          processes: [{ id: "pm", operator: { package: "local/geom-shader-probes", symbol: "margin-op" }, enabled: true, parameters: {} }],
+          processes: [{ id: "pm", operator: "margin-op", enabled: true, parameters: {} }],
           tracks: [
             {
               id: "bg", kind: "picture", enabled: true,
               items: [{
                 id: "gbg", kind: "present", source: "component",
-                component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+                component: "elements/shape",
                 start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
                 parameters: { kind: "rectangle", fill: { color: "#18f060", opacity: 1 } },
                 picture: { frame: { width: w, height: h, fit: "fill" } },
@@ -886,7 +924,7 @@ export async function runGeometryDimension(ctx) {
               id: "in", kind: "picture", enabled: true,
               items: [{
                 id: "blk", kind: "present", source: "component",
-                component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+                component: "elements/shape",
                 start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
                 parameters: { kind: "rectangle", fill: { color: "#000000", opacity: 1 } },
                 picture: { frame: { width: 160, height: 90, fit: "fill" }, transform: { x: 80, y: 45 } },
@@ -906,12 +944,12 @@ export async function runGeometryDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "cs", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
             parameters: { kind: "rectangle", fill: { color: "#ffffff", opacity: 1 } },
             picture: {
               frame: { width: w, height: h, fit: "fill" },
-              processes: [{ id: "pcs", operator: { package: "local/geom-shader-probes", symbol: "compute-op" }, enabled: true, parameters: {} }],
+              processes: [{ id: "pcs", operator: "compute-op", enabled: true, parameters: {} }],
             },
           }],
         }],
@@ -928,13 +966,13 @@ export async function runGeometryDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "shb", kind: "present", source: "component",
-            component: { package: "local/geom-shader-probes", symbol: "shifted-box" },
+            component: "shifted-box",
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10), parameters: {},
             picture: {
               frame: { width: w, height: h, fit: "fill" },
               processes: [
-                { id: "g", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 0.05 } } },
-                { id: "b", operator: { package: "@hypit.motion/motion-fine", symbol: "blur" }, enabled: true, parameters: { radius: 2 } },
+                { id: "g", operator: "color/grade", enabled: true, parameters: { grade: { exposure: 0.05 } } },
+                { id: "b", operator: "effects/blur", enabled: true, parameters: { radius: 2 } },
               ],
             },
           }],
@@ -951,12 +989,12 @@ export async function runGeometryDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "w-it", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
             parameters: { kind: "rectangle", fill: { color: "#4488cc", opacity: 1 } },
             picture: {
               frame: { width: w, height: h, fit: "fill" },
-              processes: [{ id: "pw", operator: { package: "local/geom-shader-probes", symbol }, enabled: true, parameters: {} }],
+              processes: [{ id: "pw", operator: symbol, enabled: true, parameters: {} }],
             },
           }],
         }],
@@ -1030,7 +1068,7 @@ export async function runGeometryDimension(ctx) {
         assert(threw, `geometry.shader-contract #${i} should have been rejected`);
       }
     } finally {
-      await ctx.removeLocalComponent("geom-shader-probes", docsS);
+      await ctx.removeLocalComponent(geomShaderProbeNames, docsS);
     }
 
     const wallMs = Math.round(performance.now() - t0);
@@ -1057,31 +1095,31 @@ export async function runGeometryDimension(ctx) {
         items: [
           {
             id: "d-a", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: sec(0), duration: sec(6, 30), enabled: true, sourceTime: linearMap(6, 30),
             parameters: { kind: "rectangle", fill: { color: "#f03020", opacity: 1 } },
             picture: {
               frame: { width: 160, height: 160, fit: "fill" }, transform: { x: 80, y: 10 },
               processes: [
-                { id: "p-mt", operator: { package: "@hypit.motion/motion-fine", symbol: "motion-tile" }, enabled: true, parameters: { tileWidth: 100, tileHeight: 100, offsetX: 0, offsetY: 0, edgeMode: "mirror-repeat" }, animations: { offsetX: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 60 }] } } },
-                { id: "p-rb", operator: { package: "@hypit.motion/motion-fine", symbol: "radial-blur" }, enabled: true, parameters: { mode: "zoom", amount: 25, centerX: 20, centerY: 50, samples: 9 }, animations: { centerX: { keyframes: [{ at: sec(0), value: 20 }, { at: sec(6, 30), value: 80 }] } } },
-                { id: "p-ch", operator: { package: "@hypit.motion/motion-fine", symbol: "chromatic" }, enabled: true, parameters: { offset: 0, angle: 0, intensity: 100 }, animations: { offset: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 20 }] }, angle: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 90 }] } } },
-                { id: "p-hl", operator: { package: "@hypit.color/color-fine", symbol: "halation" }, enabled: true, parameters: { intensity: 1.0, threshold: 0.5, radius: 14, redShift: 0 }, animations: { redShift: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 1 }] } } },
-                { id: "p-rd", operator: { package: "@hypit.motion/motion-fine", symbol: "rounding" }, enabled: true, parameters: { radius: 0 }, animations: { radius: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(4, 30), value: 56 }] } } },
+                { id: "p-mt", operator: "effects/motion-tile", enabled: true, parameters: { tileWidth: 100, tileHeight: 100, offsetX: 0, offsetY: 0, edgeMode: "mirror-repeat" }, animations: { offsetX: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 60 }] } } },
+                { id: "p-rb", operator: "effects/radial-blur", enabled: true, parameters: { mode: "zoom", amount: 25, centerX: 20, centerY: 50, samples: 9 }, animations: { centerX: { keyframes: [{ at: sec(0), value: 20 }, { at: sec(6, 30), value: 80 }] } } },
+                { id: "p-ch", operator: "effects/chromatic", enabled: true, parameters: { offset: 0, angle: 0, intensity: 100 }, animations: { offset: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 20 }] }, angle: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 90 }] } } },
+                { id: "p-hl", operator: "color/halation", enabled: true, parameters: { intensity: 1.0, threshold: 0.5, radius: 14, redShift: 0 }, animations: { redShift: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(6, 30), value: 1 }] } } },
+                { id: "p-rd", operator: "effects/rounding", enabled: true, parameters: { radius: 0 }, animations: { radius: { keyframes: [{ at: sec(0), value: 0 }, { at: sec(4, 30), value: 56 }] } } },
               ],
             },
           },
           {
             id: "d-b", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: sec(6, 30), duration: sec(6, 30), enabled: true, sourceTime: linearMap(6, 30),
             parameters: { kind: "rectangle", fill: { color: "#2040e0", opacity: 1 } },
             picture: {
               frame: { width: w, height: h, fit: "fill" },
               processes: [
-                { id: "p-matte", operator: { package: "@hypit.motion/motion-fine", symbol: "media-matte" }, enabled: true, parameters: { channel: "luma", invert: false, feather: 0, opacity: 100 } },
-                { id: "p-pf", operator: { package: "@hypit.motion/motion-fine", symbol: "perspective-flight" }, enabled: true, parameters: {} },
-                { id: "p-bk", operator: { package: "@hypit.motion/motion-fine", symbol: "bokeh-blur" }, enabled: true, parameters: { focusDistance: 1000, focusRange: 200, maxRadius: 8, highlightBoost: 0, samples: 16 } },
+                { id: "p-matte", operator: "effects/media-matte", enabled: true, parameters: { channel: "luma", invert: false, feather: 0, opacity: 100 } },
+                { id: "p-pf", operator: "effects/perspective-flight", enabled: true, parameters: {} },
+                { id: "p-bk", operator: "effects/bokeh-blur", enabled: true, parameters: { focusDistance: 1000, focusRange: 200, maxRadius: 8, highlightBoost: 0, samples: 16 } },
               ],
             },
           },
@@ -1089,7 +1127,7 @@ export async function runGeometryDimension(ctx) {
       }],
       transitions: [{
         id: "tr-w", outgoing: "d-a", incoming: "d-b", duration: sec(4, 30),
-        operator: { package: "@hypit.motion/motion-fine", symbol: "wipe" }, parameters: { direction: "right", softness: 5, easing: "linear" },
+        operator: "transitions/wipe", parameters: { direction: "right", softness: 5, easing: "linear" },
       }],
     });
     const declPrep = await ctx.prepareProject(declProj, { pictureOnly: true });
@@ -1117,7 +1155,7 @@ export async function runGeometryDimension(ctx) {
           id: "v-bg", kind: "picture", enabled: true,
           items: [{
             id: "bg", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2),
             parameters: { kind: "rectangle", fill: { color: "#103090", opacity: 1 } },
             picture: { frame: { width: w, height: h, fit: "fill" } },
@@ -1135,7 +1173,7 @@ export async function runGeometryDimension(ctx) {
                   frame: { width: 120, height: 120, fit: "fill" },
                   transform: { x: 100, y: 30, rotationY: 36, perspective: 500 },
                   opacity: 0.5, blendMode: "screen",
-                  processes: [{ id: "g-sub", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 1.0 } } }],
+                  processes: [{ id: "g-sub", operator: "color/grade", enabled: true, parameters: { grade: { exposure: 1.0 } } }],
                 },
               }],
             },
@@ -1143,12 +1181,12 @@ export async function runGeometryDimension(ctx) {
               id: "v-inc", kind: "picture", enabled: true,
               items: [{
                 id: "inc-card", kind: "present", source: "component",
-                component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+                component: "elements/shape",
                 start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2),
                 parameters: { kind: "rectangle", fill: { color: "#202020", opacity: 1 } },
                 picture: {
                   frame: { width: 20, height: 20, fit: "fill" }, transform: { x: 290, y: 150 },
-                  processes: [{ id: "g-inc", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 0.4 } } }],
+                  processes: [{ id: "g-inc", operator: "color/grade", enabled: true, parameters: { grade: { exposure: 0.4 } } }],
                 },
               }],
             },
@@ -1163,7 +1201,7 @@ export async function runGeometryDimension(ctx) {
             id: "sv1", kind: "picture", enabled: true,
             items: [{
               id: "s-red", kind: "present", source: "component",
-              component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+              component: "elements/shape",
               start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2),
               parameters: { kind: "rectangle", fill: { color: "#a02020", opacity: 1 } },
               picture: { frame: { width: 120, height: 120, fit: "fill" } },
@@ -1186,7 +1224,7 @@ export async function runGeometryDimension(ctx) {
         kind: "picture-process.replace",
         composition: fusionProj.compositions[0].id,
         item: "inc-card",
-        process: { id: "g-inc", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 1.4 } } },
+        process: { id: "g-inc", operator: "color/grade", enabled: true, parameters: { grade: { exposure: 1.4 } } },
       }],
     });
     const prepB = await ctx.prepareProject(txRes, { pictureOnly: true, cache });
@@ -1218,14 +1256,14 @@ export async function runGeometryDimension(ctx) {
       pictureTracks: [{
         id: "stk-r", kind: "stack", isolate: true, enabled: true,
         processes: [{
-          id: "g-rng", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true,
+          id: "g-rng", operator: "color/grade", enabled: true,
           activeRange: { start: sec(2, 10), end: sec(4, 10) }, parameters: { grade: { exposure: 2.0 } },
         }],
         tracks: [{
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "gray", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2),
             parameters: { kind: "rectangle", fill: { color: "#404040", opacity: 1 } },
             picture: { frame: { width: w, height: h, fit: "fill" } },
@@ -1290,7 +1328,7 @@ export async function runGeometryDimension(ctx) {
       const timingSec = insp.value.sections?.find(s => s.id === "nle-picture-timing");
       const reconField = timingSec?.fields?.find(f => f.id === "reconstruction");
       const optVals = (reconField?.options ?? []).map(o => o.value);
-      assert(optVals.includes("@hypit.motion/motion-fine#frame-blend") && optVals.includes("@hypit.motion/motion-fine#optical-flow"),
+      assert(optVals.includes("frame-blend") && optVals.includes("optical-flow"),
         `geometry.inspector-recon: expected frame-blend & optical-flow, got ${JSON.stringify(optVals)}`);
     } finally {
       await sessInsp.close?.();

@@ -1,5 +1,4 @@
 import type {
-  AdoptPackItemsResult,
   AgentModelOption,
   ApplicationExecutionDefaults,
   ApplicationJobEntry,
@@ -7,11 +6,7 @@ import type {
   ApplicationPreviewTransport,
   ApplicationSettings,
   ApplicationSettingsPatch,
-  InstallPackResult,
-  NewProjectFromPackResult,
-  PackAdoptItem,
-  PackCardsProjection,
-  ProjectedPack,
+  DownloadPackResult,
   SurfaceFocusTarget,
 } from "@hypit/application";
 import type { MediaAssetReference } from "@hypit/media/asset";
@@ -93,7 +88,7 @@ export class ApplicationApiError extends Error {
     readonly code?: string,
     readonly category?: string,
     readonly unlockUrl?: string,
-    /** Fields that only some errors carry, such as the components an adoption conflicts with. */
+    /** Fields that only some errors carry, such as the subscription a Pack needs. */
     readonly details?: Readonly<Record<string, unknown>>,
   ) {
     super(message);
@@ -271,78 +266,25 @@ export function createProject(input: { readonly name: string; readonly parentDir
   });
 }
 
-export type StudioPackStateEntry = Pick<ProjectedPack,
-  "id" | "title" | "state" | "bundled" | "incompatible" | "version" | "latestVersion" | "removed" | "versionRemoved">;
-
-const PACK_INSTALL_JOB_PREFIX = "pack.install:";
-
-export function extractPackIdFromJob(job: ApplicationJobEntry): string | undefined {
-  if (job.kind !== "pack" || !job.id.startsWith(PACK_INSTALL_JOB_PREFIX)) return undefined;
-  const packId = job.id.slice(PACK_INSTALL_JOB_PREFIX.length).trim();
-  return packId.length > 0 ? packId : undefined;
-}
-
 export async function fetchApplicationJobs(): Promise<readonly ApplicationJobEntry[]> {
   const data = await fetchJson<{ readonly jobs?: readonly ApplicationJobEntry[] }>("/api/application/jobs");
   return Array.isArray(data.jobs) ? data.jobs : [];
 }
 
-/** Address of a file in an installed Pack, such as `media/title.webp`. Updating the Pack changes it. */
-export function packFileUrl(pack: { readonly id: string; readonly revision: string }, path: string): string {
-  const encoded = path.split("/").map(segment => encodeURIComponent(segment)).join("/");
-  return `/api/packs/${encodeURIComponent(pack.id)}/${encoded}?v=${encodeURIComponent(pack.revision)}`;
+export function componentMediaUrl(
+  projectId: string,
+  component: string,
+  file: string,
+  version?: string,
+): string {
+  const params = new URLSearchParams({ component, file });
+  if (version !== undefined && version.length > 0) params.set("v", version);
+  return `/api/projects/${encodeURIComponent(projectId)}/components/media?${params}`;
 }
 
-/** Cards of every installed Pack. */
-export function fetchPackCards(): Promise<PackCardsProjection> {
-  return fetchJson<PackCardsProjection>("/api/packs/cards");
-}
-
-export async function fetchPacks(): Promise<readonly StudioPackStateEntry[]> {
-  const data = await fetchJson<{ readonly packs?: readonly StudioPackStateEntry[] }>("/api/packs");
-  return Array.isArray(data.packs) ? data.packs : [];
-}
-
-/** Downloads and installs a Pack. `force` replaces an installed one. Without `version` it is the current version. */
-export function installHostPack(input: {
-  readonly packId: string;
-  readonly version?: number;
-  readonly force?: boolean;
-}, signal?: AbortSignal): Promise<InstallPackResult> {
-  return fetchJson<InstallPackResult>("/api/packs/install", {
-    method: "POST",
-    body: JSON.stringify(input),
-    ...(signal === undefined ? {} : { signal }),
-  });
-}
-
-export function removeHostPack(packId: string): Promise<void> {
-  return fetchJson<void>(`/api/packs/${encodeURIComponent(packId)}`, { method: "DELETE" });
-}
-
-/**
- * Copies Pack components and assets into a project. When the project already has a different copy of a component,
- * the Host answers 409 `pack-component-exists` until `existing` says whether to keep or replace it.
- */
-export function adoptPackItems(input: {
-  readonly projectId: string;
-  readonly items: readonly PackAdoptItem[];
-  readonly existing?: "keep" | "replace";
-}): Promise<AdoptPackItemsResult> {
-  return fetchJson<AdoptPackItemsResult>("/api/packs/adopt", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-export function createProjectFromPack(
-  packId: string,
-  input: { readonly name?: string } = {},
-): Promise<NewProjectFromPackResult & { readonly project: RegisteredProject }> {
-  return fetchJson(`/api/packs/${encodeURIComponent(packId)}/new-project`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
+/** Downloads a Pack into a new folder for projects. Aborting the request stops the download. */
+export function downloadPack(packId: string, signal: AbortSignal): Promise<DownloadPackResult> {
+  return fetchJson(`/api/packs/${encodeURIComponent(packId)}/download`, { method: "POST", body: "{}", signal });
 }
 
 export function registerProject(root: string): Promise<RegisteredProject> {

@@ -1,14 +1,9 @@
 # `@hypit/nle`
 
-Internal workspace package owning NLE final composition (`timeline.svml`), exact rational edit transactions, Editing Surface & Inspector projections, unified authoring SDK (`defineComponent`/`defineProcess`/`defineTransition`/`definePictureReconstruction`/`clientModule`), Picture/Audio/Video delivery compilation, and the interactive NLE Product Session.
+Internal workspace package owning NLE final composition (`timeline.svml`), exact rational edit transactions, Editing Surface & Inspector projections, unified authoring SDK (`defineComponent`/`defineProcess`/`defineTransition`/`clientModule`), 47 built-in components organized by category (`components/`), Picture/Audio/Video delivery compilation, and the interactive NLE Product Session.
 
-- **SVML specification**: [SVML.md](SVML.md) (complete canonical element, attribute, `<val>` shared value channels, dynamic framing/anchor & 3D→2D point projection, `posterize` & `frame-blend`, `<picture color-space="linear-srgb">`, multi-process `<adjust>`, `<rig>`/`<xform>`, `<stack isolate="false|true">`, `<space>`/`<camera>`/`<shot>`, `<signal>`, `<picture-input>`, `<animate>`, 2.5D/3D pose, `<motion-blur />`, `<mask>`, `<audio>` bus/crossfade, and validation contract).
-- **Exports**: `.`, `./node`, `./surface`, `./sdk`, `./delivery`, `./timeline`, `./session`, `./session/operations`, `./session/protocol`, `./session/shared`, `./session/node`, `./pack/node`.
-
-[Loading Pack components](src/pack/index.ts) (`loadPackComponents`) compiles and runs the components of a Pack in a
-Worker with limited time and memory, opens the timeline of the Pack with them, and lists their Offerings and errors. The
-check of a Pack uses it. `inspectNleTimelinePackages` in `./session/node` tells what a timeline is missing with a set of
-packages, which decides whether a component of a project can be replaced.
+- **SVML specification**: [SVML.md](SVML.md) (complete canonical element, attribute, unified `use="..."`, `<val>` shared value channels, dynamic framing/anchor & 3D→2D point projection, `posterize` & `<media reconstruction="..." />`, `<picture color-space="linear-srgb">`, multi-process `<adjust>`, `<rig>`/`<xform>`, `<stack isolate="false|true">`, `<space>`/`<camera>`/`<shot>`, `<signal>`, `<picture-input>`, `<animate>`, 2.5D/3D pose, `<motion-blur />`, `<mask>`, `<audio>` bus/crossfade, and validation contract).
+- **Exports**: `.`, `./node`, `./surface`, `./sdk`, `./delivery`, `./timeline`, `./session`, `./session/operations`, `./session/protocol`, `./session/shared`, `./session/node`.
 
 ## Picture timing and shutter
 
@@ -70,12 +65,12 @@ Assign IDs when later steps need them. Generated IDs from a preview can change o
 The static schema describes input structure. `--dry-run` checks references, timing, placement,
 package availability, and edits against the current document without saving.
 
-For a project with the grading package installed and an existing item named `shot`, query placement
+For a project with `grade` in `components/` and an existing item named `shot`, query placement
 options, parameter fields, and the current item's animation targets:
 
 ```sh
-hypit component inspect '@hypit.color/color-fine#grade' --compact --json
-hypit component inspect '@hypit.color/color-fine#grade' --json
+hypit component inspect grade --compact --json
+hypit component inspect grade --json
 hypit nle inspect --item shot --compact --json
 hypit nle inspect --item shot --json
 ```

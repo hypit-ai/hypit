@@ -32,7 +32,6 @@ export type HypiHubContentGrantResponse = {
   readonly expiresAt: string;
   readonly object: HypiHubGrantedObject;
   /** What the server extracted from the Pack: its project facts, and the category, duration and waveform of its cards. */
-  readonly contents: Readonly<Record<string, unknown>>;
 };
 
 export class HypiHubContentGrantError extends Error {
@@ -178,7 +177,6 @@ function parseGrantResponse(
   expectedCdnOrigin: string,
 ): HypiHubContentGrantResponse {
   const obj = asRecord(raw);
-  const contents = asRecord(obj?.contents);
   if (
     obj === undefined
     || obj.format !== "hypit.content-grant.v1"
@@ -187,7 +185,6 @@ function parseGrantResponse(
     || !Number.isSafeInteger(obj.version)
     || typeof obj.expiresAt !== "string"
     || obj.expiresAt.trim().length === 0
-    || contents === undefined
   ) {
     throw new Error("Invalid HypiHub content grant response.");
   }
@@ -206,7 +203,6 @@ function parseGrantResponse(
     version: obj.version,
     expiresAt,
     object,
-    contents,
   };
 }
 

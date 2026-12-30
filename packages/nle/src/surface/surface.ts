@@ -17,7 +17,7 @@ import { assertNleSpatialEditAllowed, projectNleCanvas, resolveNleSpatialItemCap
 import type { NleComponentDefinitions } from "./component-definition.js";
 import type { NleDraftEdit, NleDraftProjection } from "./draft-types.js";
 import { assertNleProjectEditAllowed } from "./guard.js";
-import { createNleInspectorPresentationHost, type NleInspectorPackageMessage, type NleInspectorPresentationContribution } from "./inspector.js";
+import { createNleInspectorPresentationHost, type NleInspectorComponentMessage, type NleInspectorPresentationContribution } from "./inspector.js";
 import { mergeNleTimelineItemObservations, projectNleTimeline } from "./projection.js";
 import type { NleCanvasAffordancePolicy, NleTimelineAffordancePolicy, NleTimelineItemObservation } from "./projection-types.js";
 import type {
@@ -54,7 +54,7 @@ export type NleEditingSurfaceOptions = {
   readonly authoring?: NleAuthoringHost;
   readonly componentDefinitions?: NleComponentDefinitions;
   readonly inspectorPresentations?: readonly NleInspectorPresentationContribution[];
-  readonly packageMessage?: NleInspectorPackageMessage;
+  readonly componentMessage?: NleInspectorComponentMessage;
   readonly timelinePolicy?: NleTimelineAffordancePolicy;
   readonly canvasPolicy?: NleCanvasAffordancePolicy;
 };
@@ -98,7 +98,7 @@ export class NleEditingSurface {
     this.#session = options.session ?? `surface-${++fallbackSurfaceSessionSeq}`;
     this.#options = options;
     this.#inspector = createNleInspectorPresentationHost(
-      options.inspectorPresentations ?? [], options.authoring, options.componentDefinitions, options.packageMessage,
+      options.inspectorPresentations ?? [], options.authoring, options.componentDefinitions, options.componentMessage,
     );
     this.#unsubscribeProject = projectService.subscribe((change) => {
       this.#reconcileDraftOnProjectChange(change.revision, change.snapshot.project, change.changed, change.session);
@@ -190,17 +190,17 @@ export class NleEditingSurface {
     return this.#inspector.transitionTitle(transition, locale);
   }
 
-  /** Hot-swap package-derived authoring, component definitions, and inspector presentations without resetting document state. */
-  updatePackages(
-    packages: Pick<NleEditingSurfaceOptions, "authoring" | "componentDefinitions" | "inspectorPresentations" | "packageMessage">,
+  /** Hot-swap component-derived authoring, component definitions, and inspector presentations without resetting document state. */
+  updateComponents(
+    components: Pick<NleEditingSurfaceOptions, "authoring" | "componentDefinitions" | "inspectorPresentations" | "componentMessage">,
   ): void {
     this.#assertOpen();
-    this.#options = { ...this.#options, ...packages };
+    this.#options = { ...this.#options, ...components };
     this.#inspector = createNleInspectorPresentationHost(
       this.#options.inspectorPresentations ?? [],
       this.#options.authoring,
       this.#options.componentDefinitions,
-      this.#options.packageMessage,
+      this.#options.componentMessage,
     );
   }
 

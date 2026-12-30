@@ -1,4 +1,4 @@
-import { isValidPackId } from "@hypit/project";
+import { isValidPackId } from "@hypit/application/projection";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useI18n } from "../shared/i18n.js";
 import { StudioDialog } from "../shared/StudioDialog.js";

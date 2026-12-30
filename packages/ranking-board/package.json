@@ -22,7 +22,6 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@hypit/nle": "workspace:^1.1.0",
-    "@hypit/picture-program": "workspace:^1.1.0"
+    "@hypit/nle": "workspace:^1.1.0"
   }
 }

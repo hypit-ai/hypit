@@ -1,0 +1,18 @@
+{
+  "title": {
+    "zh-CN": "网络成片 (-14 LUFS)",
+    "zh-TW": "網路成片 (-14 LUFS)",
+    "en": "Web Loudness (-14 LUFS)",
+    "ja": "Web配信 (-14 LUFS)",
+    "ko": "웹 표준 (-14 LUFS)",
+    "es": "Web (-14 LUFS)",
+    "fr": "Web (-14 LUFS)",
+    "de": "Web (-14 LUFS)",
+    "pt": "Web (-14 LUFS)"
+  },
+  "parameters": {
+    "targetLufs": -14,
+    "truePeakDb": -1,
+    "lra": 11
+  }
+}

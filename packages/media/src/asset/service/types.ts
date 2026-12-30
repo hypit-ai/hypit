@@ -192,7 +192,7 @@ export type ProjectAssetCollectionAdapter = {
  */
 export type AdoptProjectFileRequest = {
   readonly sourcePath: string;
-  /** Explicit project-relative destination path under `assets/` (e.g. `assets/packs/<packId>/<relPath>`). */
+  /** Explicit project-relative destination path under `assets/` (e.g. `assets/clips/intro.mp4`). */
   readonly targetPath: string;
   readonly mediaType?: string;
   readonly overwrite?: boolean;

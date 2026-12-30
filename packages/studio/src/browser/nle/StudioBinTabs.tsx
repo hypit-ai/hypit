@@ -8,11 +8,7 @@ const arrowRevealDistance = 24;
 
 const tabs = [
   { id: "assets", labelKey: "bin.tab.assets", Icon: studioIcons.assets },
-  { id: "audio", labelKey: "bin.tab.audio", Icon: studioIcons.audio },
-  { id: "text", labelKey: "bin.tab.text", Icon: studioIcons.text },
-  { id: "component", labelKey: "bin.tab.component", Icon: studioIcons.component },
-  { id: "effect", labelKey: "bin.tab.effect", Icon: studioIcons.effect },
-  { id: "transition", labelKey: "bin.tab.transition", Icon: studioIcons.transition },
+  { id: "components", labelKey: "bin.tab.component", Icon: studioIcons.component },
 ] as const;
 
 export type BinTab = typeof tabs[number]["id"];

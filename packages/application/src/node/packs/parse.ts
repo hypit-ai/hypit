@@ -1,10 +1,5 @@
-import {
-  assertRemotePackId,
-  packManifestFormat,
-  parsePackLocalizedText,
-  type PackAuthor,
-  type PackManifest,
-} from "@hypit/project";
+import { parseLocalizedText } from "@hypit/project";
+import { assertRemotePackId, packManifestFormat, type PackAuthor, type PackManifest } from "../../packs.js";
 
 const allowedManifestKeys = new Set([
   "format",
@@ -62,7 +57,7 @@ function parseAuthor(raw: unknown, label: string): PackAuthor | undefined {
 }
 
 /**
- * Parse a 6-field identity `pack.json` manifest (`hypit.pack.v1`, no Pack-level SemVer).
+ * Parse a 6-field identity `pack.json` manifest (`hypit.pack.v1`).
  */
 export function parsePackManifest(raw: unknown): PackManifest {
   if (!isPlainObject(raw)) {
@@ -78,10 +73,10 @@ export function parsePackManifest(raw: unknown): PackManifest {
   }
   assertRemotePackId(raw.id, "Pack manifest id");
   const id = raw.id;
-  const title = parsePackLocalizedText(raw.title, `Pack "${id}".title`);
+  const title = parseLocalizedText(raw.title, `Pack "${id}".title`);
   const description = raw.description === undefined
     ? undefined
-    : parsePackLocalizedText(raw.description, `Pack "${id}".description`);
+    : parseLocalizedText(raw.description, `Pack "${id}".description`);
   const author = parseAuthor(raw.author, `Pack "${id}".author`);
   const minEngineVersion = typeof raw.minEngineVersion === "string" && raw.minEngineVersion.trim().length > 0
     ? raw.minEngineVersion.trim()

@@ -1,12 +1,15 @@
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { cp, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { copyPackComponentIntoProject, findNamedPackComponents, scanPackComponents, type BundledPackSpec } from "@hypit/application/node";
-import { packComponentPackageName } from "@hypit/project";
+import { discoverProjectComponents } from "@hypit/project/node";
+import { collectNleProjectComponents, readNleProject } from "../index.js";
+import { builtinComponents, isUnchangedBuiltin } from "./builtin.js";
 import type { LoadedPackComponents, StagedPackComponents } from "./load.js";
 
-export { packageOfferingTitle, type LoadedPackComponents, type PackComponentOffering } from "./load.js";
+export { builtinComponents, builtinFolders, isUnchangedBuiltin } from "./builtin.js";
+export { componentAssets, componentOfferingTitle, type LoadedPackComponents } from "./load.js";
 
 const loadTimeoutMs = 180_000;
 const loadMemoryMb = 1_024;
@@ -18,7 +21,7 @@ function workerEnvironment(): NodeJS.ProcessEnv {
 }
 
 function runLoadWorker(staged: StagedPackComponents): Promise<LoadedPackComponents> {
-  const failed = (message: string): LoadedPackComponents => ({ offerings: [], defaultAssets: {}, problems: [{ file: "components/", path: "", message }] });
+  const failed = (message: string): LoadedPackComponents => ({ offerings: [], assets: {}, problems: [{ file: "components/", path: "", message }] });
   return new Promise(resolve => {
     const worker = new Worker(new URL("./load-worker.js", import.meta.url), {
       workerData: staged,
@@ -49,6 +52,15 @@ function runLoadWorker(staged: StagedPackComponents): Promise<LoadedPackComponen
   });
 }
 
+/** Components that a timeline uses. Nothing when it cannot be read, which is reported elsewhere. */
+function usedComponents(timeline: string | undefined): readonly string[] {
+  try {
+    return timeline === undefined ? [] : collectNleProjectComponents(readNleProject(timeline));
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Compiles and loads the components in `components/` of a Pack, lists their Offerings and finds out whether the
  * timeline opens with them. This runs the code of the Pack. It happens in a Worker with its own memory, which is
@@ -56,36 +68,28 @@ function runLoadWorker(staged: StagedPackComponents): Promise<LoadedPackComponen
  */
 export async function loadPackComponents(input: {
   readonly directory: string;
-  readonly packId: string;
-  readonly assets: readonly string[];
+  /** Files under `assets/` of the Pack, relative to it. */
+  readonly files: readonly string[];
   /** The timeline of the Pack as text. */
   readonly timeline?: string;
-  /** The Packs that come with Hypit. Components may show Offerings of theirs. */
-  readonly bundledPacks: readonly BundledPackSpec[];
 }): Promise<LoadedPackComponents> {
-  const components = await scanPackComponents(input.packId, input.directory);
-  if (components.length === 0 && input.timeline === undefined) return { offerings: [], defaultAssets: {}, problems: [] };
+  const source = join(input.directory, "components");
+  const own: string[] = [];
+  for (const component of await discoverProjectComponents(source)) {
+    if (!await isUnchangedBuiltin(component)) own.push(component.componentName);
+  }
+  if (own.length === 0 && input.timeline === undefined) return { offerings: [], assets: {}, problems: [] };
   const root = await realpath(await mkdtemp(join(tmpdir(), "hypit-pack-load-")));
   try {
-    for (const component of components) {
-      await copyPackComponentIntoProject({
-        projectRoot: root, packId: input.packId, slug: component.slug, sourcePath: join(input.directory, component.path),
-      });
+    if (existsSync(source)) await cp(source, join(root, "components"), { recursive: true });
+    // A new project has the components that come with Hypit. Only those that the timeline uses matter here.
+    const shipped = await builtinComponents();
+    for (const name of usedComponents(input.timeline)) {
+      const component = shipped.get(name);
+      const target = join(root, "components", name);
+      if (component !== undefined && !existsSync(target)) await cp(component.sourcePath, target, { recursive: true });
     }
-    const bundled = new Map(input.bundledPacks.flatMap(({ manifest: { id: packId }, packages }) => packages.map(({ slug, directory }) => (
-      [packComponentPackageName(packId, slug), { packId, slug, sourcePath: directory }] as const))));
-    const used = new Set([...bundled.keys()].filter(name => input.timeline?.includes(name)));
-    for (const { path } of components) {
-      for (const name of await findNamedPackComponents(join(input.directory, path), [...bundled.keys()])) used.add(name);
-    }
-    for (const name of used) await copyPackComponentIntoProject({ projectRoot: root, ...bundled.get(name)! });
-    return await runLoadWorker({
-      root,
-      packId: input.packId,
-      assets: input.assets,
-      bundledPackIds: input.bundledPacks.map(pack => pack.manifest.id),
-      ...(input.timeline === undefined ? {} : { timeline: input.timeline }),
-    });
+    return await runLoadWorker({ root, own, files: input.files, ...(input.timeline === undefined ? {} : { timeline: input.timeline }) });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

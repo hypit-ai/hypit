@@ -1,4 +1,6 @@
-import type { ErrorCategory, PackAccess, PackLocalizedText, PackProblem } from "@hypit/project";
+import type { ErrorCategory, LocalizedText } from "@hypit/project";
+import type { PackProblem } from "./pack-documents.js";
+import type { PackAccess } from "./packs.js";
 
 /*
  * The community of HypiHub. Formats are those of docs/design/community/API.md in the hypihub repository.
@@ -81,8 +83,8 @@ export type CommunityMe = {
 
 export type CommunityPackItem = {
   readonly id: string;
-  readonly title: PackLocalizedText;
-  readonly summary: PackLocalizedText;
+  readonly title: LocalizedText;
+  readonly summary: LocalizedText;
   readonly author: CommunityAuthor;
   readonly category: string;
   readonly tags: readonly string[];
@@ -109,7 +111,7 @@ export type CommunityPackVersion = {
 
 export type CommunityPackDetail = {
   readonly id: string;
-  readonly manifest: { readonly title: PackLocalizedText; readonly description?: PackLocalizedText; readonly minEngineVersion?: string };
+  readonly manifest: { readonly title: LocalizedText; readonly description?: LocalizedText; readonly minEngineVersion?: string };
   readonly display: { readonly videos?: readonly { readonly id: string; readonly src: string }[] };
   readonly community: { readonly category?: string; readonly tags?: readonly string[] };
   readonly contents: { readonly hasTimeline?: boolean; readonly hasComponents?: boolean; readonly hasSkill?: boolean };
@@ -148,7 +150,7 @@ export type CommunitySubmission = {
   readonly packId: string;
   readonly status: string;
   readonly version: number | null;
-  readonly title: PackLocalizedText | null;
+  readonly title: LocalizedText | null;
   readonly coverUrl: string | null;
   readonly access: PackAccess;
   readonly problems: readonly PackProblem[];

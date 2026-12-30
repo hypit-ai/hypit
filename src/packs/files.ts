@@ -1,7 +1,8 @@
 import { lstat, readdir } from "node:fs/promises";
-import { basename, extname, join } from "node:path";
+import { extname, join } from "node:path";
+import type { PackProblem } from "@hypit/application";
+import { packOriginFile } from "@hypit/application/node";
 import { classifyProjectAssetFile } from "@hypit/media";
-import type { PackProblem } from "@hypit/project";
 import { componentCodeExtensions } from "@hypit/project/node";
 import type { PackMediaKind } from "./media.js";
 
@@ -64,8 +65,20 @@ export function isPackMediaKind(kind: string | undefined): kind is PackMediaKind
 }
 
 const attachedText = /(?:\.(?:txt|md|json)|(?:^|\/|-)LICENSE)$/u;
-/** Files that Hypit writes itself into a project or an installed Pack. */
-const reservedRootFiles = new Set(["hypit.project.json", "comments.json", "contents.json"]);
+/** Files that Hypit writes itself into a project. */
+const reservedRootFiles = new Set(["hypit.project.json", "comments.json", packOriginFile]);
+
+/** Formats of the picture and the short video of an Offering, which lie beside its JSON file. */
+export const offeringCoverExtensions = { poster: [".webp", ".png", ".jpg", ".jpeg"], motion: [".mp4", ".webm"] } as const;
+const offeringCover = /^components\/(?:[^/]+\/)+offerings\/[^/]+$/u;
+
+/** Which cover of an Offering a file is, decided by its place and its format. */
+export function offeringCoverKind(path: string): "poster" | "motion" | undefined {
+  const extension = extname(path).toLowerCase();
+  if (!offeringCover.test(path)) return undefined;
+  if ((offeringCoverExtensions.poster as readonly string[]).includes(extension)) return "poster";
+  return (offeringCoverExtensions.motion as readonly string[]).includes(extension) ? "motion" : undefined;
+}
 
 function assetKind(path: string): PackFileKind | undefined {
   const kind = classifyProjectAssetFile(path)?.kind;
@@ -94,11 +107,14 @@ export function classifyPackFile(path: string): { readonly kind: PackFileKind } 
         ? { refused: "Only images, videos, audio, fonts, .cube files and .txt, .md, .json or LICENSE files are allowed in assets/." }
         : { kind };
     }
-    case "components":
+    case "components": {
       if (attachedText.test(path)) return { kind: "text" };
+      const cover = offeringCoverKind(path);
+      if (cover !== undefined) return { kind: cover === "poster" ? "image" : "video" };
       return componentCodeExtensions.has(extname(path))
         ? { kind: "code" }
-        : { refused: "Only source code and .txt, .md, .json or LICENSE files are allowed in components/. Move media to assets/." };
+        : { refused: "Only source code and .txt, .md, .json or LICENSE files are allowed in components/, and WebP, PNG, JPG, MP4 or WebM files beside an Offering. Move other media to assets/." };
+    }
     case "scripts":
     case "agents":
     case "references": {
@@ -108,13 +124,4 @@ export function classifyPackFile(path: string): { readonly kind: PackFileKind } 
     default:
       return { refused: `The folder ${folder}/ is not part of a Pack. Use assets/, components/, scripts/, agents/, references/ or media/.` };
   }
-}
-
-/** Name of the component a file under `components/` belongs to, which may be a folder or a single file. */
-export function packComponentOf(path: string): string | undefined {
-  const [folder, name, ...rest] = path.split("/");
-  if (folder !== "components" || name === undefined) return undefined;
-  if (rest.length > 0) return name;
-  const extension = extname(name);
-  return componentCodeExtensions.has(extension) ? basename(name, extension) : undefined;
 }

@@ -1,0 +1,19 @@
+{
+  "title": {
+    "zh-CN": "响度提升限制",
+    "zh-TW": "響度提升限制",
+    "en": "Loudness Boost",
+    "ja": "ラウドネスブースト",
+    "ko": "음량 부스트",
+    "es": "Refuerzo de sonoridad",
+    "fr": "Boost de sonie",
+    "de": "Lautheits-Boost",
+    "pt": "Reforço de volume"
+  },
+  "parameters": {
+    "inputGainDb": 6,
+    "ceilingDb": -1,
+    "attackMs": 4,
+    "releaseMs": 80
+  }
+}

@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, WifiOff } from "lucide-react";
 import {
-  extractPackIdFromJob,
   fetchApplicationJobs,
-  fetchPacks,
   openExternalUrl,
   subscribeApplicationEvents,
   type ApplicationProjection,
   type ApplicationTheme,
-  type StudioPackStateEntry,
 } from "./api.js";
 import { forwardCommunityRequest } from "./community/api.js";
 import { useCommunityWindows } from "./community/CommunityWindows.js";
@@ -57,7 +54,6 @@ type DiscoverNotice = {
   readonly kind: "success" | "error";
 };
 
-const PACKS_EVENT_KINDS = new Set(["packs.changed"]);
 const JOBS_EVENT_KINDS = new Set(["jobs.changed"]);
 
 function initialStatus(): DiscoverStatus {
@@ -103,8 +99,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
   const [activeTab, setActiveTab] = useState<string | null>(() =>
     typeof window !== "undefined" ? (readDiscoverTabFromSearch(window.location.search) ?? "explore") : "explore",
   );
-  const [packsState, setPacksState] = useState<readonly StudioPackStateEntry[]>([]);
-  const [installingPackIds, setInstallingPackIds] = useState<readonly string[]>([]);
   const [notice, setNotice] = useState<DiscoverNotice>();
   const noticeIdRef = useRef(0);
   const showNotice = useCallback((message: string, kind: DiscoverNotice["kind"]) => {
@@ -149,53 +143,17 @@ export function DiscoverPage(props: DiscoverPageProps) {
     contentWindow.postMessage(message, target.origin);
   }, [target.origin]);
 
-  const refreshHostPacks = useCallback(async () => {
-    try {
-      const next = await fetchPacks();
-      setPacksState(next);
-    } catch {
-      // Ignore transient local host pack polling failures.
-    }
-  }, []);
-
+  // An Agent or the command line can also hand in a Pack while the page is open.
   const submittingRef = useRef(false);
-  const refreshHostJobs = useCallback(async () => {
-    try {
-      const jobs = await fetchApplicationJobs();
-      setInstallingPackIds(jobs.flatMap(job => extractPackIdFromJob(job) ?? []));
-      // An Agent or the command line can also hand in a Pack while the page is open.
+  useEffect(() => {
+    const refresh = () => void fetchApplicationJobs().then(jobs => {
       const submitting = jobs.some(job => job.id.startsWith("pack.submit:"));
       if (submittingRef.current && !submitting) postToEmbed({ type: "hypit:community-changed" });
       submittingRef.current = submitting;
-    } catch {
-      // Ignore transient local host job polling failures.
-    }
+    }, () => undefined);
+    refresh();
+    return subscribeApplicationEvents(refresh, { kinds: JOBS_EVENT_KINDS });
   }, [postToEmbed]);
-
-  useEffect(() => {
-    void refreshHostPacks();
-  }, [refreshHostPacks, props.app]);
-
-  useEffect(() => {
-    void refreshHostJobs();
-    const unsubPacks = subscribeApplicationEvents(() => {
-      void refreshHostPacks();
-    }, { kinds: PACKS_EVENT_KINDS });
-    const unsubJobs = subscribeApplicationEvents(() => {
-      void refreshHostJobs();
-    }, { kinds: JOBS_EVENT_KINDS });
-    return () => {
-      unsubPacks();
-      unsubJobs();
-    };
-  }, [refreshHostPacks, refreshHostJobs]);
-
-  useEffect(() => {
-    if (status !== "ready") return;
-    // The page needs no more than this. The Host also reports folders on this computer.
-    const packs = packsState.map(({ id, state, version }) => ({ id, state, ...(version === undefined ? {} : { version }) }));
-    postToEmbed({ type: "hypit:packs-state", packs, installingPackIds });
-  }, [status, packsState, installingPackIds, postToEmbed]);
 
   // The page asks who is signed in when it starts, and again after each of these changes.
   const { account } = props.app;
@@ -332,12 +290,8 @@ export function DiscoverPage(props: DiscoverPageProps) {
               openExternalUrl(message.url);
               break;
             }
-            case "installPack": {
-              windows.install({ packId: message.packId });
-              break;
-            }
-            case "newProjectFromPack": {
-              windows.install({ packId: message.packId, project: message.name === undefined ? {} : { name: message.name } });
+            case "usePack": {
+              windows.use({ packId: message.packId, ...(message.name === undefined ? {} : { name: message.name }) });
               break;
             }
             case "openSubmit": {

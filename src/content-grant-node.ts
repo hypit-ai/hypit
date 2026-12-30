@@ -13,17 +13,17 @@ export function createNodePackContentGrantResolver(access: NodeHypiHubAccess): P
     async resolvePack({ packId, version, signal }) {
       const credential = await access.current();
       if (credential === undefined) {
-        throw new HypiHubContentGrantError("missing_token", `Sign in to Hypit to install Pack "${packId}". Run \`hypit auth login\`.`, 401);
+        throw new HypiHubContentGrantError("missing_token", `Sign in to Hypit to download Pack "${packId}". Run \`hypit auth login\`.`, 401);
       }
       const expectedCdnOrigin = nodeHypitCdnOrigin();
-      const { object, version: granted, contents, expiresAt } = await requestHypiHubContentGrant({
+      const { object, version: granted, expiresAt } = await requestHypiHubContentGrant({
         packId, ...(version === undefined ? {} : { version }),
       }, {
         credential,
         ...(expectedCdnOrigin === undefined ? {} : { expectedCdnOrigin }),
         ...(signal === undefined ? {} : { signal }),
       });
-      return { ...object, version: granted, contents, expiresAt };
+      return { ...object, version: granted, expiresAt };
     },
   };
 }

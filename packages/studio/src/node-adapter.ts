@@ -5,15 +5,11 @@ import type { NodeApplicationHomeAdapter } from "@hypit/application/node";
 import { parseLocalePreference } from "@hypit/project";
 
 export const defaultStudioDiscoverUrl = "https://cdn.hypit.ai/community/";
-export const defaultStudioPackOrigin = "https://cdn.hypit.ai";
-
 const assetPattern = /^\/assets\/[\w.-]+\.(?:js|css|svg|woff2|woff|png|jpg|jpeg|webp)$/u;
 
 export type StudioAppNodeAdapterOptions = {
   /** Override the community page URL embedded in `/new-tab` (defaults to `HYPIT_DISCOVER_URL` or `https://cdn.hypit.ai/community/`). */
   readonly discoverUrl?: string;
-  /** Optional resolver returning HTTP(S) addresses that also serve Pack images and videos. Their origins join `img-src` and `media-src`. */
-  readonly packOrigins?: () => readonly (string | undefined)[];
   /** Optional resolver returning the persisted application theme so `index.html` paints the right theme on byte 0. */
   readonly theme?: () => "light" | "dark" | "system" | undefined;
   /** Optional whitespace-separated allowed host origins for CSP `frame-ancestors` (defaults to `HYPIT_FRAME_ANCESTORS`). */
@@ -87,28 +83,16 @@ function escapeHtmlAttr(value: string): string {
     .replace(/>/gu, "&gt;");
 }
 
-function resolvePackOrigins(configured?: () => readonly (string | undefined)[]): readonly string[] {
-  const origins = new Set<string>([defaultStudioPackOrigin]);
-  const add = (raw: string | undefined) => {
-    const parsed = parseHttpUrl(raw);
-    if (parsed !== undefined) origins.add(parsed.origin);
-  };
-  for (const candidate of configured?.() ?? []) add(candidate);
-  return [...origins];
-}
-
 function buildStudioCsp(
   discoverOrigin?: string,
-  packOrigins: readonly string[] = [defaultStudioPackOrigin],
   frameAncestors: readonly string[] = [],
 ): string {
   const frameSrc = discoverOrigin === undefined ? "'self'" : `'self' ${discoverOrigin}`;
-  const mediaRemote = packOrigins.length > 0 ? ` ${packOrigins.join(" ")}` : "";
   const ancestors = frameAncestors.length > 0 ? `'self' ${frameAncestors.join(" ")}` : "'self'";
   return [
     "default-src 'self'",
-    `img-src 'self' blob: data:${mediaRemote}`,
-    `media-src 'self' blob: data:${mediaRemote}`,
+    "img-src 'self' blob: data:",
+    "media-src 'self' blob: data:",
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self' data:",
     "connect-src 'self' ws: wss:",
@@ -159,7 +143,6 @@ export function createStudioAppNodeAdapter(options: StudioAppNodeAdapterOptions 
 
       if (file === "index.html") {
         const discoverUrl = resolveDiscoverUrl(url, options.discoverUrl);
-        const packOrigins = resolvePackOrigins(options.packOrigins);
         const frameAncestors = parseAllowedOrigins(options.frameAncestors ?? process.env.HYPIT_FRAME_ANCESTORS);
         const rawHtml = await readFile(assetUrl, "utf8");
         const queryTheme = url.searchParams.get("theme")?.trim();
@@ -191,7 +174,7 @@ export function createStudioAppNodeAdapter(options: StudioAppNodeAdapterOptions 
           "cache-control": "no-store",
           "referrer-policy": "no-referrer",
           "x-content-type-options": "nosniff",
-          "content-security-policy": buildStudioCsp(discoverUrl.origin, packOrigins, frameAncestors),
+          "content-security-policy": buildStudioCsp(discoverUrl.origin, frameAncestors),
         });
         if (request.method === "HEAD") {
           response.end();

@@ -44,13 +44,13 @@ export function RedeemCodeDialog({ open, onClose, onRedeemed }: {
         <div className="studio-modal-body">
           <div className="studio-field" data-invalid={error !== undefined || undefined}>
             <input className="settings-mono-input" value={code} disabled={busy} autoFocus spellCheck={false} autoComplete="off"
-              aria-label={t("install.code")} placeholder={t("install.code")} onChange={event => setCode(event.target.value)}/>
+              aria-label={t("use.code")} placeholder={t("use.code")} onChange={event => setCode(event.target.value)}/>
             <FieldErrors messages={error === undefined ? [] : [error]}/>
           </div>
         </div>
         <footer className="studio-modal-footer">
           <button type="button" className="studio-btn-secondary" onClick={onClose}>{base("common.cancel")}</button>
-          <button type="submit" className="studio-btn-primary" disabled={busy || code.trim().length === 0}>{t("install.redeem")}</button>
+          <button type="submit" className="studio-btn-primary" disabled={busy || code.trim().length === 0}>{t("use.redeem")}</button>
         </footer>
       </form>
     </StudioDialog>

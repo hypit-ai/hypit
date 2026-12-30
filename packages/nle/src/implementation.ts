@@ -1,11 +1,12 @@
-/** npm selects the implementation version; the symbol is assigned by that package. */
-export type PackageSymbol = {
-  readonly package: string;
-  readonly symbol: string;
-};
+import { assertComponentId } from "@hypit/project";
+
+/** Project-unique component name (flat directory or file under `<project>/components/`). */
+export type ComponentId = string;
+
+export { assertComponentId };
 
 type ImplementationBinding = {
-  readonly implementation: PackageSymbol;
+  readonly component: ComponentId;
   readonly parameters: Readonly<Record<string, unknown>>;
 };
 
@@ -15,15 +16,6 @@ function assert(condition: unknown, message: string): asserts condition {
 
 export function assertIdentity(value: string, label: string): void {
   assert(/^[A-Za-z][A-Za-z0-9_.:#-]{0,191}$/u.test(value), `${label} is invalid.`);
-}
-
-export function assertPackageSymbol(value: PackageSymbol, label = "Package symbol"): void {
-  assert(value !== null && typeof value === "object" && !Array.isArray(value), `${label} must be an object.`);
-  assert(typeof value.package === "string"
-    && (/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/u.test(value.package)
-      || /^local\/[a-z0-9][a-z0-9._-]*$/u.test(value.package)),
-  `${label}.package must be an npm package name or local/<id> component identifier.`);
-  assertIdentity(value.symbol, `${label}.symbol`);
 }
 
 function assertClosedValue(value: unknown, label: string, ancestors: Set<object>): void {
@@ -50,7 +42,7 @@ function assertClosedValue(value: unknown, label: string, ancestors: Set<object>
 
 export function assertImplementationBinding(value: ImplementationBinding, label: string): void {
   assert(value !== null && typeof value === "object" && !Array.isArray(value), `${label} must be an object.`);
-  assertPackageSymbol(value.implementation, `${label}.implementation`);
+  assertComponentId(value.component, `${label}.component`);
   assert(value.parameters !== null && typeof value.parameters === "object" && !Array.isArray(value.parameters),
     `${label}.parameters must be an object.`);
   assertClosedValue(value.parameters, `${label}.parameters`, new Set());

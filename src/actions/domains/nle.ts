@@ -264,8 +264,8 @@ function formatInspectText(data: Readonly<Record<string, unknown>>): string {
     type OverviewItem = {
       readonly id: string; readonly kind: string; readonly source?: string; readonly name?: string;
       readonly startSeconds: number; readonly durationSeconds: number; readonly asset?: string;
-      readonly component?: { readonly package: string; readonly symbol: string };
-      readonly pictureProcesses?: readonly { readonly id: string; readonly operator: { readonly package: string; readonly symbol: string }; readonly enabled: boolean }[];
+      readonly component?: string;
+      readonly pictureProcesses?: readonly { readonly id: string; readonly operator: string; readonly enabled: boolean }[];
       readonly composition?: string; readonly group?: string;
     };
     const tracks = data.tracks as readonly {
@@ -282,14 +282,14 @@ function formatInspectText(data: Readonly<Record<string, unknown>>): string {
     const buses = data.audioBuses as readonly { readonly id: string; readonly name: string; readonly output?: string; readonly gain?: number }[];
     const transitions = data.transitions as readonly { readonly id: string; readonly outgoing: string; readonly incoming: string; readonly durationSeconds: number }[];
     const crossfades = (data.crossfades as readonly { readonly id: string; readonly outgoing: string; readonly incoming: string; readonly curve: string; readonly durationSeconds: number }[] | undefined) ?? [];
-    const parameterRecords = (data.parameterRecords as readonly { readonly id: string; readonly name: string; readonly group: string; readonly component: { readonly package: string; readonly symbol: string } }[] | undefined) ?? [];
+    const parameterRecords = (data.parameterRecords as readonly { readonly id: string; readonly name: string; readonly group: string; readonly component: string }[] | undefined) ?? [];
     const lines = [head];
     const formatItemLine = (item: OverviewItem) => {
       const adjustOps = item.kind === "adjust" && item.pictureProcesses?.length
-        ? item.pictureProcesses.map(p => `${p.operator.package}#${p.operator.symbol}`).join("+")
+        ? item.pictureProcesses.map(p => p.operator).join("+")
         : undefined;
       const src = item.asset ?? item.composition
-        ?? (item.component ? `${item.component.package}#${item.component.symbol}` : undefined)
+        ?? item.component
         ?? adjustOps
         ?? item.source ?? item.kind;
       const grp = item.group ? ` grp=${item.group}` : "";
@@ -330,7 +330,7 @@ function formatInspectText(data: Readonly<Record<string, unknown>>): string {
       lines.push(`  audioBuses (${buses.length}): ` + buses.map(b => `${b.id}->${b.output ?? "master"}(gain=${b.gain ?? 1})`).join(", "));
     }
     if (parameterRecords.length > 0) {
-      lines.push(`  parameterRecords (${parameterRecords.length}): ` + parameterRecords.map(r => `${r.id}("${r.name}" ${r.component.package}#${r.component.symbol}:${r.group})`).join(", "));
+      lines.push(`  parameterRecords (${parameterRecords.length}): ` + parameterRecords.map(r => `${r.id}("${r.name}" ${r.component}:${r.group})`).join(", "));
     }
     return lines.join("\n");
   }
@@ -347,7 +347,7 @@ function formatInspectText(data: Readonly<Record<string, unknown>>): string {
       readonly outOfBounds: readonly { readonly itemId: string; readonly name?: string; readonly clippedRatio: number }[];
       readonly overlaps: readonly { readonly a: string; readonly b: string; readonly aName?: string; readonly bName?: string; readonly iou: number; readonly minCoverage: number }[];
     } | undefined;
-    const adj = data.adjust as readonly { readonly trackId: string; readonly itemId: string; readonly name?: string; readonly processes: readonly { readonly id: string; readonly operator: { readonly package: string; readonly symbol: string }; readonly enabled: boolean }[] }[];
+    const adj = data.adjust as readonly { readonly trackId: string; readonly itemId: string; readonly name?: string; readonly processes: readonly { readonly id: string; readonly operator: string; readonly enabled: boolean }[] }[];
     const aud = data.audio as readonly { readonly trackId: string; readonly audioBus: string; readonly itemId: string; readonly name?: string; readonly localSeconds: number }[];
     const sigs = (data.signals as readonly { readonly signalId: string; readonly itemId: string; readonly source?: string; readonly name?: string; readonly localSeconds: number }[] | undefined) ?? [];
     const cams = (data.cameras as readonly { readonly spaceId: string; readonly cameraId: string; readonly itemId: string; readonly name?: string; readonly localSeconds: number }[] | undefined) ?? [];
@@ -368,7 +368,7 @@ function formatInspectText(data: Readonly<Record<string, unknown>>): string {
         ...layout.outOfBounds.map(o => `    OOB ${o.itemId}${o.name ? ` "${o.name}"` : ""} clipped=${Math.round(o.clippedRatio * 100)}%`),
         ...layout.overlaps.slice(0, 8).map(o => `    OVERLAP ${o.a}${o.aName ? ` "${o.aName}"` : ""} <-> ${o.b}${o.bName ? ` "${o.bName}"` : ""} iou=${o.iou.toFixed(2)} cov=${Math.round(o.minCoverage * 100)}%`),
       ] : []),
-      ...(adj.length > 0 ? [`  adjust (${adj.length}):`, ...adj.map(a => `    [${a.trackId}] ${a.itemId}${a.name ? ` "${a.name}"` : ""} ${a.processes.map(p => `${p.operator.package}#${p.operator.symbol}${p.enabled ? "" : "(off)"}`).join(" + ")}`)] : []),
+      ...(adj.length > 0 ? [`  adjust (${adj.length}):`, ...adj.map(a => `    [${a.trackId}] ${a.itemId}${a.name ? ` "${a.name}"` : ""} ${a.processes.map(p => `${p.operator}${p.enabled ? "" : "(off)"}`).join(" + ")}`)] : []),
       ...(sigs.length > 0 ? [`  signals (${sigs.length}):`, ...sigs.map(s => `    [${s.signalId}] ${s.itemId} (${s.source ?? "present"}${s.name ? ` "${s.name}"` : ""}) local=${s.localSeconds.toFixed(2)}s`)] : []),
       ...(cams.length > 0 ? [`  cameras (${cams.length}):`, ...cams.map(c => `    [${c.spaceId}/${c.cameraId}] ${c.itemId}${c.name ? ` "${c.name}"` : ""} local=${c.localSeconds.toFixed(2)}s`)] : []),
       ...(rigs.length > 0 ? [`  rigs (${rigs.length}):`, ...rigs.map(r => `    [${r.rigId}] ${r.itemId}${r.name ? ` "${r.name}"` : ""} local=${r.localSeconds.toFixed(2)}s`)] : []),

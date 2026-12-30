@@ -53,10 +53,25 @@ export type NleStudioMediaProjection = {
   readonly root: ProjectAssetFolderTree;
 };
 
-export type NleStudioOfferingReference = Pick<DefinedOperation<"component.materialize">, "package" | "offering">;
+export type NleStudioOfferingReference = {
+  readonly component: string;
+  readonly offering?: string;
+};
 
-type NleStudioCatalogCard = NleStudioOfferingReference & {
+export type NleStudioCatalogCardMedia = {
+  readonly poster?: string;
+  readonly posterVersion?: string;
+  readonly motion?: string;
+  readonly motionVersion?: string;
+};
+
+type NleStudioCatalogCard = {
+  readonly component: string;
+  readonly offering: string;
   readonly title: string;
+  readonly description?: string;
+  readonly synthetic?: boolean;
+  readonly card?: NleStudioCatalogCardMedia;
 };
 
 export type NleStudioComponentCatalogEntry = NleStudioCatalogCard & {

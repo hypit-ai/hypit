@@ -1,0 +1,16 @@
+{
+  "title": {
+    "zh-CN": "圆形",
+    "zh-TW": "圓形",
+    "en": "Circle",
+    "ja": "円",
+    "ko": "원",
+    "es": "Círculo",
+    "fr": "Cercle",
+    "de": "Kreis",
+    "pt": "Círculo"
+  },
+  "parameters": {
+    "kind": "circle"
+  }
+}

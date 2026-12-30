@@ -2,24 +2,14 @@ import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type { PackContentsProjection } from "@hypit/application";
-import { scanPackComponents, type BundledPackSpec } from "@hypit/application/node";
 import { decodeCanvas, type CanvasDocument } from "@hypit/canvas";
-import { collectNleProjectPackageSymbols, flattenNleAllItems, indexNleProject, readNleProject, rootNleComposition, type NleProject } from "@hypit/nle";
-import { loadPackComponents, packageOfferingTitle, type LoadedPackComponents } from "@hypit/nle/pack/node";
-import { extractNleAdoptedPackageDependencies } from "@hypit/nle/session/node";
-import {
-  HypitError,
-  parsePackPackageName,
-  type PackLocalizedText,
-  type ProjectHost,
-  type ProjectPackageEnvironment,
-} from "@hypit/project";
-import { bundledPackageNames } from "./bundled.js";
-import { componentUses, readSourceComponent, type SourceComponent } from "./components.js";
+import { collectNleProjectComponents, flattenNleAllItems, indexNleProject, readNleProject, rootNleComposition, type NleProject } from "@hypit/nle";
+import { componentAssets, componentOfferingTitle, loadPackComponents, type LoadedPackComponents } from "@hypit/nle/pack/node";
+import { HypitError, type ProjectHost } from "@hypit/project";
+import { findOwnComponents, readSourceComponent, type SourceComponent } from "./components.js";
 import { shownAssetExtensions } from "./documents.js";
 import { classifyPackFile, isPackMediaKind, listPackFiles, packCanvasFile, packTimelineFile, type PackFile } from "./files.js";
 import { errorText } from "./problems.js";
-import { followComponents } from "./references.js";
 import { canvasMediaPaths } from "./validate.js";
 
 /** The images, videos and sounds in `assets/` that a card can show. */
@@ -42,17 +32,15 @@ export type ProjectPackSources = {
   /** Undefined without a timeline or with an empty one. */
   readonly timeline: NleProject | undefined;
   readonly canvas: CanvasDocument | undefined;
-  /** Components in `components/` that load. Those of the bundled Packs are left out, because every Hypit has them. */
+  /** Components in `components/`, without those that come with Hypit and that nobody changed. */
   readonly components: ReadonlyMap<string, SourceComponent>;
-  /** Components that the timeline uses, directly or through others, whether they exist or not. */
+  /** Components that the timeline uses, whether they exist or not. */
   readonly used: ReadonlySet<string>;
-  /** Components of the bundled Packs that the timeline uses. */
-  readonly usedBundled: ReadonlySet<string>;
   /** Asset files the timeline and the canvas name. */
   readonly documentAssets: ReadonlySet<string>;
 };
 
-export async function readProjectPackSources(project: ProjectHost, bundledPacks: readonly BundledPackSpec[]): Promise<ProjectPackSources> {
+export async function readProjectPackSources(project: ProjectHost): Promise<ProjectPackSources> {
   const { root } = project.boundary;
   const read = async <Value>(file: string, parse: (text: string) => Value): Promise<Value | undefined> => {
     const text = await readText(join(root, file));
@@ -67,20 +55,12 @@ export async function readProjectPackSources(project: ProjectHost, bundledPacks:
   const canvas = await read(packCanvasFile, decodeCanvas);
   const filled = timeline !== undefined && flattenNleAllItems(rootNleComposition(timeline)).length > 0 ? timeline : undefined;
   const drawn = canvas !== undefined && canvas.nodes.length > 0 ? canvas : undefined;
-
-  const bundled = bundledPackageNames(bundledPacks);
-  const components = new Map<string, SourceComponent>();
-  for (const record of project.components?.localComponents() ?? []) {
-    if (!bundled.has(record.package)) components.set(record.package, await readSourceComponent(record.package, join(root, record.path)));
-  }
-  const names = [...components.keys()];
-  const symbols = filled === undefined ? [] : collectNleProjectPackageSymbols(filled).map(symbol => symbol.package);
+  const components = await Promise.all((await findOwnComponents(root)).map(readSourceComponent));
   return {
     timeline: filled,
     canvas: drawn,
-    components,
-    used: followComponents(symbols.filter(name => !bundled.has(name)), name => (components.has(name) ? componentUses(components.get(name)!, names) : [])),
-    usedBundled: new Set(symbols.filter(name => bundled.has(name))),
+    components: new Map(components.map(component => [component.name, component])),
+    used: new Set(filled === undefined ? [] : collectNleProjectComponents(filled)),
     documentAssets: new Set([
       ...(filled === undefined ? [] : indexNleProject(filled).assetPaths()),
       ...(drawn === undefined ? [] : canvasMediaPaths(drawn)),
@@ -88,42 +68,32 @@ export async function readProjectPackSources(project: ProjectHost, bundledPacks:
   };
 }
 
-/** Default assets of a component, relative to `assets/`. */
-export function componentDefaultAssets(environment: ProjectPackageEnvironment, packageName: string): readonly string[] {
-  return extractNleAdoptedPackageDependencies({
-    environment, packageName, ownerPackId: parsePackPackageName(packageName)?.packId ?? "", allowedDependencyPackIds: new Set(),
-  }).companionAssets;
-}
-
-/** Where a project keeps a default asset of a component. One that was adopted from a Pack has its assets in a folder of their own. */
-export function defaultAssetCandidates(packageName: string, asset: string): readonly string[] {
-  const packId = parsePackPackageName(packageName)?.packId;
-  return [...(packId === undefined ? [] : [`assets/packs/${packId}/${asset}`]), `assets/${asset}`];
-}
-
-export async function projectPackContents(project: ProjectHost, bundledPacks: readonly BundledPackSpec[]): Promise<PackContentsProjection> {
+export async function projectPackContents(project: ProjectHost): Promise<PackContentsProjection> {
   const { root } = project.boundary;
-  const sources = await readProjectPackSources(project, bundledPacks);
+  const sources = await readProjectPackSources(project);
   const files = existsSync(join(root, "assets"))
     ? (await listPackFiles(join(root, "assets"), { local: true })).files.map(file => ({ ...file, path: `assets/${file.path}` }))
     : [];
-  const existing = new Set(files.map(file => file.path));
-  const environment = project.packages;
-  const usedAssets = new Set([
-    ...sources.documentAssets,
-    ...[...sources.used].filter(name => sources.components.has(name)).flatMap(name => componentDefaultAssets(environment, name)
-      .flatMap(asset => defaultAssetCandidates(name, asset).filter(path => existing.has(path)).slice(0, 1))),
-  ]);
+  const environment = project.componentEnvironment;
+  // A component that does not load is not in the environment.
+  const names = [...sources.components.keys()].filter(name => environment.module(name) !== undefined);
   return {
     hasTimeline: sources.timeline !== undefined,
     hasCanvas: sources.canvas !== undefined,
-    components: [...sources.components.keys()].map(name => ({
-      package: name,
+    components: names.map(name => ({
+      component: name,
       used: sources.used.has(name),
-      offerings: environment.catalog().filter(entry => entry.package === name)
-        .map(entry => ({ offering: entry.id, title: packageOfferingTitle(environment, entry) })),
+      offerings: environment.offerings(name).map(entry => ({
+        offering: entry.id,
+        title: componentOfferingTitle(environment, entry),
+        ...(entry.media?.poster === undefined ? {} : { poster: `components/${name}/${entry.media.poster}` }),
+        ...(entry.media?.motion === undefined ? {} : { motion: `components/${name}/${entry.media.motion}` }),
+      })),
     })),
-    assets: shownAssets(files, usedAssets),
+    assets: shownAssets(files, new Set([
+      ...sources.documentAssets,
+      ...names.filter(name => sources.used.has(name)).flatMap(name => componentAssets(environment, name)).map(path => `assets/${path}`),
+    ])),
   };
 }
 
@@ -147,21 +117,19 @@ function untilAborted<Result>(result: Promise<Result>, signal: AbortSignal | und
  */
 export async function loadDirectoryComponents(input: {
   readonly directory: string;
-  readonly packId: string;
   readonly files: readonly PackFile[];
-  readonly bundledPacks: readonly BundledPackSpec[];
   readonly signal?: AbortSignal;
 }): Promise<LoadedPackComponents> {
-  const { directory, packId, files, bundledPacks, signal } = input;
+  const { directory, files, signal } = input;
   const assets = files.filter(file => file.path.startsWith("assets/")).map(file => file.path.slice("assets/".length));
   const sources = files.filter(file => file.path.startsWith("components/") || file.path === packTimelineFile);
-  const signature = JSON.stringify([packId, assets, await Promise.all(sources.map(async ({ path, address, bytes }) => [path, bytes, (await stat(address)).mtimeMs]))]);
+  const signature = JSON.stringify([assets, await Promise.all(sources.map(async ({ path, address, bytes }) => [path, bytes, (await stat(address)).mtimeMs]))]);
   const timeline = await readText(join(directory, packTimelineFile));
   const known = loadedDirectories.get(directory);
   loadedDirectories.delete(directory);
   const entry = known?.signature === signature
     ? known
-    : { signature, loaded: loadPackComponents({ directory, packId, assets, bundledPacks, ...(timeline === undefined ? {} : { timeline }) }) };
+    : { signature, loaded: loadPackComponents({ directory, files: assets, ...(timeline === undefined ? {} : { timeline }) }) };
   loadedDirectories.set(directory, entry);
   const forget = () => { if (loadedDirectories.get(directory) === entry) loadedDirectories.delete(directory); };
   entry.loaded.then(({ problems }) => { if (problems.length > 0) forget(); }, forget);
@@ -170,7 +138,7 @@ export async function loadDirectoryComponents(input: {
 }
 
 /** What a submission directory contains, for choosing the cards. */
-export async function directoryPackContents(directory: string, packId: string, bundledPacks: readonly BundledPackSpec[]): Promise<PackContentsProjection> {
+export async function directoryPackContents(directory: string): Promise<PackContentsProjection> {
   const { files } = await listPackFiles(directory, { local: true });
   const read = async <Value>(file: string, parse: (text: string) => Value): Promise<Value | undefined> => {
     const text = await readText(join(directory, file));
@@ -179,26 +147,22 @@ export async function directoryPackContents(directory: string, packId: string, b
   };
   const timeline = await read(packTimelineFile, readNleProject);
   const canvas = await read(packCanvasFile, decodeCanvas);
-  const components = new Map<string, SourceComponent>();
-  for (const { package: name, path } of await scanPackComponents(packId, directory)) components.set(name, await readSourceComponent(name, join(directory, path)));
-  const names = [...components.keys()];
-  const { offerings, defaultAssets } = await loadDirectoryComponents({ directory, packId, files, bundledPacks });
-  const used = followComponents(
-    timeline === undefined ? [] : collectNleProjectPackageSymbols(timeline).map(symbol => symbol.package),
-    name => (components.has(name) ? componentUses(components.get(name)!, names) : []),
-  );
+  const names = (await findOwnComponents(directory)).map(component => component.componentName);
+  const { offerings, assets } = await loadDirectoryComponents({ directory, files });
+  const used = new Set(timeline === undefined ? [] : collectNleProjectComponents(timeline));
   return {
     hasTimeline: files.some(file => file.path === packTimelineFile),
     hasCanvas: files.some(file => file.path === packCanvasFile),
     components: names.map(name => ({
-      package: name,
+      component: name,
       used: used.has(name),
-      offerings: offerings.filter(entry => entry.package === name).map(({ offering, title }): { offering: string; title: PackLocalizedText } => ({ offering, title })),
+      offerings: offerings.filter(entry => entry.component === name)
+        .map(({ component: _component, category: _category, description: _description, ...offering }) => offering),
     })),
     assets: shownAssets(files, new Set([
       ...(timeline === undefined ? [] : indexNleProject(timeline).assetPaths()),
       ...(canvas === undefined ? [] : canvasMediaPaths(canvas)),
-      ...[...used].flatMap(name => defaultAssets[name] ?? []).map(path => `assets/${path}`),
+      ...names.filter(name => used.has(name)).flatMap(name => assets[name] ?? []).map(path => `assets/${path}`),
     ])),
   };
 }

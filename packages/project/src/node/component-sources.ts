@@ -97,7 +97,6 @@ const pageGlobals = ["document", "window", "getComputedStyle", "HTMLImageElement
 const pageGlobalPrefix = "__hypit_page_";
 const pageGlobalUse = new RegExp(`(typeof )?${pageGlobalPrefix}([A-Za-z]+)([.[(])?`, "gu");
 const pageMethodUse = /\.(querySelector(?:All)?|getBoundingClientRect)\(/gu;
-const packageName = /(?<![A-Za-z0-9._-])@[a-z0-9-]+\.[a-z0-9-]+\/[a-z0-9][a-z0-9._-]*/gu;
 const inlineSetup = /\bsetup:\s*`((?:[^`\\]|\\[\s\S])*)`/gu;
 const inlinePageUse = /\b(document|window)(?=\.[A-Za-z_$])|\b(getComputedStyle)(?=\()|\b(HTML(?:Image|Video|Canvas)Element)\b/gu;
 
@@ -106,8 +105,6 @@ export type ComponentCodeFacts = {
   readonly pageApis: readonly string[];
   /** Files named as `defaultAsset` or in `defaultAssets`, relative to `assets/`. Computed names are not found here. */
   readonly defaultAssets: readonly string[];
-  /** Components the code names, such as `@hypit.text/text-fine` or `local/caption`. */
-  readonly packages: readonly string[];
 };
 
 /** Facts about one code file, or undefined when it does not parse. */
@@ -137,14 +134,9 @@ export async function readComponentCode(file: string, source: string): Promise<C
   const literals = (text: string) => [...text.matchAll(/["'`]([^"'`\r\n]+)["'`](?!\s*\+)/gu)].map(match => match[1]!.trim());
   for (const [, value] of code.matchAll(/\bdefaultAsset:\s*(["'`][^"'`\r\n]+["'`](?!\s*\+))/gu)) literals(value!).forEach(path => defaultAssets.add(path));
   for (const [, list] of code.matchAll(/\bdefaultAssets:\s*\[([^\]]*)\]/gu)) literals(list!).forEach(path => defaultAssets.add(path));
-  const packages = new Set([
-    ...[...code.matchAll(packageName)].map(([name]) => name.replace(/[.-]+$/u, "")),
-    ...[...code.matchAll(/(["'`])(local\/[a-z0-9][a-z0-9._-]*)\1/gu)].map(([, , name]) => name!),
-  ]);
   return {
     pageApis: [...pageApis],
     defaultAssets: [...defaultAssets].filter(path => !path.includes("${")),
-    packages: [...packages],
   };
 }
 
@@ -173,33 +165,16 @@ const externalImports: Plugin = {
   },
 };
 
-const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-
 /**
- * SHA-256 of a component's code that stays the same when the component is renamed or moved into another Pack, and
- * when comments, spacing or local names change. Undefined when the code does not bundle.
+ * SHA-256 of a component's code that stays the same in another folder, and when comments, spacing or local names
+ * change. Undefined when the code does not bundle.
  */
-export async function fingerprintComponent(input: {
-  readonly entry: string;
-  readonly browserEntry?: string;
-  readonly packId: string;
-  /** Component names of the Pack, all of which are renamed when it is copied into another one. */
-  readonly slugs: readonly string[];
-}): Promise<string | undefined> {
-  const bundle = async (contents: string): Promise<string> => {
-    const { outputFiles } = await build({ ...minified, stdin: { contents, resolveDir: "/" }, plugins: [externalImports] });
-    return outputFiles[0]!.text;
-  };
+export async function fingerprintComponent(input: { readonly entry: string; readonly browserEntry?: string }): Promise<string | undefined> {
   const entries = [input.entry, ...(input.browserEntry === undefined ? [] : [input.browserEntry])];
   try {
-    const code = await bundle(entries.map((entry, index) => `export * as part${index} from ${JSON.stringify(entry)};`).join("\n"));
-    const slugs = [...input.slugs].sort((a, b) => b.length - a.length).map(escapeRegExp).join("|");
-    const pack = escapeRegExp(input.packId);
-    const renamed = code
-      .replace(new RegExp(`@${pack}/(?:${slugs})(?![A-Za-z0-9._-])`, "gu"), "@pack/component")
-      .replace(new RegExp(`(?<![A-Za-z0-9.-])${pack}(?![A-Za-z0-9-])`, "gu"), "pack");
-    // The first pass picks short names in an order that depends on the original ones. After a second one it does not.
-    return createHash("sha256").update(await bundle(renamed)).digest("hex");
+    const contents = entries.map((entry, index) => `export * as part${index} from ${JSON.stringify(entry)};`).join("\n");
+    const { outputFiles } = await build({ ...minified, stdin: { contents, resolveDir: "/" }, plugins: [externalImports] });
+    return createHash("sha256").update(outputFiles[0]!.text).digest("hex");
   } catch (error) {
     if (!isBuildFailure(error)) throw error;
     return undefined;

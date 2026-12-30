@@ -1,4 +1,4 @@
-import { defineComponent, definePackage, msg, p, type NleComponentSceneLayer } from "@hypit/nle/sdk";
+import { defineComponent, msg, p, type NleComponentSceneLayer } from "@hypit/nle/sdk";
 import { rankingBoardLocalization } from "./localization.js";
 
 const tiers = [
@@ -136,8 +136,8 @@ return frame => {
 };`;
 
 const tierBoard = defineComponent({
-  id: "tier-board",
   title: msg("board.title", "Tier List"),
+  localization: rankingBoardLocalization,
   timeline: "card",
   duration: 8,
   sourceTime: () => ({ kind: "timed" }),
@@ -328,8 +328,4 @@ const tierBoard = defineComponent({
   },
 });
 
-export const hypitPackage = definePackage({
-  package: "@hypit/ranking-board",
-  localization: rankingBoardLocalization,
-  entries: [tierBoard],
-});
+export default tierBoard;

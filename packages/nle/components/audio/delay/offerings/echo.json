@@ -1,0 +1,20 @@
+{
+  "title": {
+    "zh-CN": "经典回声 (250 ms)",
+    "zh-TW": "經典回聲 (250 ms)",
+    "en": "Echo (250 ms)",
+    "ja": "エコー (250 ms)",
+    "ko": "에코 (250 ms)",
+    "es": "Eco (250 ms)",
+    "fr": "Écho (250 ms)",
+    "de": "Echo (250 ms)",
+    "pt": "Eco (250 ms)"
+  },
+  "parameters": {
+    "timeMs": 250,
+    "feedback": 40,
+    "dampingHz": 5000,
+    "pingPong": false,
+    "mix": 28
+  }
+}

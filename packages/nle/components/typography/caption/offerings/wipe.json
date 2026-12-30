@@ -1,0 +1,49 @@
+{
+  "title": {
+    "zh-CN": "卡拉OK扫色",
+    "zh-TW": "卡拉OK掃色",
+    "en": "Karaoke Wipe",
+    "ja": "カラオケワイプ",
+    "ko": "노래방 와이프",
+    "es": "Barrido karaoke",
+    "fr": "Balayage karaoké",
+    "de": "Karaoke-Wisch",
+    "pt": "Varredura karaokê"
+  },
+  "parameters": {
+    "style": {
+      "motionRate": {
+        "numerator": 30,
+        "denominator": 1
+      },
+      "typography": {
+        "fonts": [
+          "system-ui",
+          "sans-serif"
+        ],
+        "fontSizePx": 56,
+        "fontWeight": 800,
+        "lineHeight": 1.18,
+        "letterSpacingPx": 0
+      },
+      "textAlign": "center",
+      "color": "#e2e8f0",
+      "outlineColor": "#090d16",
+      "outlineWidth": 2.8,
+      "shadowColor": "#000000a8",
+      "shadowBlur": 6,
+      "shadowOffsetX": 0,
+      "shadowOffsetY": 2,
+      "karaoke": {
+        "mode": "trail",
+        "transition": "wipe",
+        "activeColor": "#38bdf8"
+      },
+      "activePaint": {
+        "color": "#38bdf8",
+        "outlineColor": "#090d16",
+        "outlineWidth": 2.8
+      }
+    }
+  }
+}

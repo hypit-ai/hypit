@@ -347,8 +347,6 @@ export class NodeProjectAssetService extends ProjectAssetService {
     readonly targetReference: ProjectAssetReference;
     readonly classified: ReturnType<typeof classifyAdoptionInput>;
     readonly moveFromStaging?: boolean;
-    /** Replaces the file at the destination once the new one is there and has been inspected. */
-    readonly overwrite?: boolean;
     readonly context: MediaAdoptionContext;
   }): Promise<{ readonly kind: ProjectAssetKind; readonly destination: string }> {
     const { sourcePath, targetReference, classified, context } = input;
@@ -383,7 +381,7 @@ export class NodeProjectAssetService extends ProjectAssetService {
     }
 
     if (destination !== sourcePath) {
-      if (input.overwrite !== true && await exists(destination)) {
+      if (await exists(destination)) {
         throw new Error(`Project Asset destination ${targetReference.path} already exists.`);
       }
       context.signal?.throwIfAborted();
@@ -610,32 +608,36 @@ export class NodeProjectAssetService extends ProjectAssetService {
       });
       const shouldRefresh = request.refresh !== false;
 
-      if (request.overwrite !== true && await exists(destination)) {
-        const fallbackKind: ProjectAssetKind = classified.category === "production"
-          ? classified.kind
-          : classified.mediaType.startsWith("video/")
-            ? "video"
-            : classified.mediaType.startsWith("audio/")
-              ? "audio"
-              : "image";
-        if (!shouldRefresh) {
-          return {
-            kind: fallbackKind,
-            reference,
-            reused: true,
-          };
-        }
-        const currentCatalog = await this.refresh();
-        const existing = currentCatalog.entries.find(
-          item => item.reference.path === targetPath && item.state === "available",
-        );
-        if (existing !== undefined && existing.state === "available") {
-          return {
-            kind: existing.kind,
-            reference: existing.reference,
-            reused: true,
-            catalog: currentCatalog,
-          };
+      if (await exists(destination)) {
+        if (request.overwrite === true) {
+          await rm(destination, { force: true });
+        } else {
+          const fallbackKind: ProjectAssetKind = classified.category === "production"
+            ? classified.kind
+            : classified.mediaType.startsWith("video/")
+              ? "video"
+              : classified.mediaType.startsWith("audio/")
+                ? "audio"
+                : "image";
+          if (!shouldRefresh) {
+            return {
+              kind: fallbackKind,
+              reference,
+              reused: true,
+            };
+          }
+          const currentCatalog = await this.refresh();
+          const existing = currentCatalog.entries.find(
+            item => item.reference.path === targetPath && item.state === "available",
+          );
+          if (existing !== undefined && existing.state === "available") {
+            return {
+              kind: existing.kind,
+              reference: existing.reference,
+              reused: true,
+              catalog: currentCatalog,
+            };
+          }
         }
       }
 
@@ -643,7 +645,6 @@ export class NodeProjectAssetService extends ProjectAssetService {
         sourcePath: source,
         targetReference: reference,
         classified,
-        overwrite: request.overwrite === true,
         context,
       });
       this.#watchAssetsDirectory();

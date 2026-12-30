@@ -884,7 +884,7 @@ export function paintFloatingClips(
   return demands;
 }
 
-/** Paint unified placement previews, pending media drops, and async acquiring slots directly onto the main Canvas. */
+/** Paint unified placement previews and pending media drops directly onto the main Canvas. */
 export function paintPendingSlots(
   ctx: CanvasRenderingContext2D,
   canvas: HTMLCanvasElement,
@@ -913,7 +913,7 @@ export function paintPendingSlots(
     const innerH = Math.max(0, height - 2);
 
     ctx.save();
-    ctx.globalAlpha = slot.blocked ? 0.45 : slot.status === "acquiring" ? 0.78 : 0.88;
+    ctx.globalAlpha = slot.blocked ? 0.45 : 0.88;
     traceRoundedRect(ctx, innerX, innerY, innerW, innerH, 3);
     ctx.clip();
     ctx.fillStyle = theme.clipBg[appearance];
@@ -946,17 +946,10 @@ export function paintPendingSlots(
       timecode(slot.durationFrames, paint.fps),
       header,
     );
-    if (slot.status === "acquiring") {
-      const barH = 2;
-      const pct = Math.max(0.08, Math.min(1, slot.progress ?? 0.35));
-      ctx.fillStyle = theme.pink;
-      ctx.fillRect(innerX, innerY + innerH - barH, innerW * pct, barH);
-    }
     ctx.restore();
 
     ctx.save();
     ctx.globalAlpha = slot.blocked ? 0.55 : 0.92;
-    if (slot.status === "acquiring") ctx.setLineDash([4, 3]);
     traceRoundedRect(ctx, x + 0.5, y + 0.5, Math.max(0, width - 1), Math.max(0, height - 1), 3.5);
     ctx.strokeStyle = slot.blocked ? theme.muted : theme.pink;
     ctx.lineWidth = 1;

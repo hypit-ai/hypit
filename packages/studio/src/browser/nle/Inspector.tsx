@@ -772,7 +772,7 @@ export function PictureInspector({ sections, alignment, frame, pictureExtent, di
 }
 
 function isPackageParameterSection({ owner }: NleInspectorSection): boolean {
-  return owner.kind === "package";
+  return owner.kind === "component";
 }
 
 export function ItemInspector({ sections, parameterTitle, details, ...writes }: InspectorSectionProps & {

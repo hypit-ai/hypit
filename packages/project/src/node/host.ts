@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import type { ProjectMediaProxyExecutor, ProjectMediaRemuxExecutor, ProjectMediaViewExecutor } from "@hypit/media/asset/service";
 import {
   openNodeProjectAssetService,
@@ -34,7 +34,7 @@ export type OpenNodeProjectHostOptions = {
   readonly mediaRemuxExecutor?: ProjectMediaRemuxExecutor;
   /** The Media Executor step this Host binds for adoption. */
   readonly mediaInspector?: ProjectMediaInspector;
-  /** Optional specifier bridge for `@hypit/sdk` & `@hypit/*` when compiling `<project>/components/`. */
+  /** Optional specifier bridge for `@hypit/sdk` when compiling `<project>/components/`. */
   readonly componentModuleBridge?: Readonly<Record<string, string>>;
   /** Disable fs.watch for `<project>/components/` (defaults to true). */
   readonly watchComponents?: boolean;
@@ -85,23 +85,23 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
     ...(options.mediaRemuxExecutor === undefined ? {} : { remux: options.mediaRemuxExecutor }),
     ...(options.mediaInspector === undefined ? {} : { inspect: options.mediaInspector }),
     ...(options.watchAssets === undefined ? {} : { watch: options.watchAssets }) });
-  const packageFilesCache = new Map<string, ProjectFiles>();
-  const resources = openProjectResourceGateway(assets, (packageName, path) => {
+  const componentFilesCache = new Map<string, ProjectFiles>();
+  const resources = openProjectResourceGateway(assets, (componentName, path) => {
     const normalizedPath = path.startsWith("./") ? path.slice(2) : path;
     if (normalizedPath === "client.mjs") {
-      const bundlePath = components.clientBundle?.(packageName);
+      const bundlePath = components.clientBundle?.(componentName);
       if (bundlePath !== undefined) {
         const info = statSync(bundlePath);
-        if (!info.isFile()) throw new Error(`Component client bundle for ${packageName} is not a regular file.`);
+        if (!info.isFile()) throw new Error(`Component client bundle for ${componentName} is not a regular file.`);
         return { address: bundlePath, size: info.size };
       }
     }
-    const directory = components.packageDirectory(packageName);
-    if (directory === undefined) throw new Error(`Project package ${packageName} is not active.`);
-    let installed = packageFilesCache.get(directory);
+    const directory = components.componentDirectory(componentName);
+    if (directory === undefined) throw new Error(`Project component ${componentName} is not active.`);
+    let installed = componentFilesCache.get(directory);
     if (installed === undefined) {
       installed = createNodeProjectFiles(directory);
-      packageFilesCache.set(directory, installed);
+      componentFilesCache.set(directory, installed);
     }
     const { address, size } = installed.resolve(path);
     return { address, size };
@@ -109,7 +109,7 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
   return openProjectHost({
     boundary: { root, manifest },
     ...(options.cacheScope === undefined ? {} : { cacheScope: options.cacheScope }),
-    packages: components.environment,
+    componentEnvironment: components.environment,
     components,
     assets,
     files,

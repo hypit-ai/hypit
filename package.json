@@ -120,20 +120,15 @@
   },
   "dependencies": {
     "@hypit/application": "workspace:^1.1.0",
-    "@hypit/audio-fine": "workspace:^1.1.0",
     "@hypit/canvas": "workspace:^1.1.0",
-    "@hypit/color-fine": "workspace:^1.1.0",
     "@hypit/execution": "workspace:^1.1.0",
     "@hypit/hypihub": "workspace:^1.1.0",
     "@hypit/media": "workspace:^1.1.0",
-    "@hypit/motion-fine": "workspace:^1.1.0",
     "@hypit/nle": "workspace:^1.1.0",
-    "@hypit/picture-elements": "workspace:^1.1.0",
     "@hypit/picture-program": "workspace:^1.1.0",
     "@hypit/project": "workspace:^1.1.0",
     "@hypit/render-local": "workspace:^1.1.0",
     "@hypit/studio": "workspace:^1.1.0",
-    "@hypit/text-fine": "workspace:^1.1.0",
     "fflate": "0.8.4"
   },
   "devDependencies": {

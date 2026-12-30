@@ -134,7 +134,7 @@ export type NleTimelineScene = {
     readonly enabled: boolean;
     readonly outgoing: string;
     readonly incoming: string;
-    readonly operator: import("../implementation.js").PackageSymbol;
+    readonly operator: import("../implementation.js").ComponentId;
     readonly duration: ExactTemporalValue;
     readonly cutFrame: number;
     readonly durationFrames: number;
@@ -647,7 +647,7 @@ export type NleInspectorSection = {
   readonly domain: NleInspectorDomain;
   readonly owner:
     | { readonly kind: "nle" }
-    | { readonly kind: "package"; readonly symbol: import("../implementation.js").PackageSymbol }
+    | { readonly kind: "component"; readonly component: import("../implementation.js").ComponentId }
     | { readonly kind: "host" };
   readonly fields: readonly NleInspectorField[];
   readonly pairs?: readonly { readonly label: string; readonly fields: readonly [string, string];
@@ -703,7 +703,7 @@ export type NleTransitionInspectorScene = {
   readonly incoming: string;
   readonly durationFrames: number;
   readonly maximumDurationFrames: number;
-  readonly operator: import("../implementation.js").PackageSymbol;
+  readonly operator: import("../implementation.js").ComponentId;
   readonly editable: boolean;
   readonly sections: readonly NleInspectorSection[];
   readonly values?: readonly import("../types.js").NleValueChannel[];

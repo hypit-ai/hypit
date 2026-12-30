@@ -1,0 +1,18 @@
+{
+  "title": {
+    "zh-CN": "闷声低通",
+    "zh-TW": "低通悶聲",
+    "en": "Muffled",
+    "ja": "こもり音",
+    "ko": "먹먹한 소리",
+    "es": "Apagado",
+    "fr": "Étouffé",
+    "de": "Dumpf",
+    "pt": "Abafado"
+  },
+  "parameters": {
+    "mode": "lowpass",
+    "frequency": 1200,
+    "width": 1200
+  }
+}

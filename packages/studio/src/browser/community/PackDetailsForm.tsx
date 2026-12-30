@@ -2,13 +2,11 @@ import {
   maxPackTags,
   packAccessLevels,
   packCategories,
-  parsePackPackageName,
-  resolvePackText,
   type PackAccess,
-  type PackCard,
+  type PackAssetCard,
   type PackCategory,
-  type PackDisplayVideo,
-} from "@hypit/project";
+} from "@hypit/application/projection";
+import { resolveLocalizedText } from "@hypit/project";
 import { Plus } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
@@ -17,12 +15,16 @@ import { expandMotion } from "../shared/motion.js";
 import {
   draftFileUrl,
   uploadDraftMedia,
+  uploadOfferingCover,
   type CommunityTag,
   type PackContentsProjection,
   type PackDisplayDraft,
   type PackDraft,
+  type PackVideo,
 } from "./api.js";
-import { cardChoices, cardKey, freeMediaName, imageAspect, newCard, readVideo, textIn, withText, type CardChoice } from "./draft.js";
+import {
+  cardChoices, cardKey, freeMediaName, imageAspect, newCard, offeringField, readVideo, textIn, withCover, withText, type CardChoice,
+} from "./draft.js";
 import { ClearButton, Field, FieldErrors, MediaInput, MultiSelectField, Reveal, SelectField, Swap } from "./fields.js";
 import { useCommunityT } from "./i18n.js";
 
@@ -50,9 +52,9 @@ export function ContentPicker({ contents, selected, disabled, onChange }: {
     {
       label: t("submit.components"),
       items: contents.components.map(component => ({
-        id: component.package,
-        name: component.package,
-        hint: component.offerings.map(offering => resolvePackText(offering.title, locale)).join(", "),
+        id: component.component,
+        name: component.component,
+        hint: component.offerings.map(offering => resolveLocalizedText(offering.title, locale)).join(", "),
       })),
     },
     {
@@ -90,7 +92,7 @@ export function ContentPicker({ contents, selected, disabled, onChange }: {
   );
 }
 
-/** Everything people see before they install a Pack. Text is written in the interface language. */
+/** Everything people see before they use a Pack. Text is written in the interface language. */
 export function PackDetailsForm({ draft, tags, access, disabled, errorsOf, onAccess, onChange, onFieldError, onUploading }: {
   readonly draft: PackDraft;
   readonly tags: readonly CommunityTag[];
@@ -119,11 +121,11 @@ export function PackDetailsForm({ draft, tags, access, disabled, errorsOf, onAcc
   const url = (path: string | undefined) => (path === undefined ? undefined : draftFileUrl(directory, path, version));
   const changeDisplay = (field: string, change: (display: PackDisplayDraft) => PackDisplayDraft) =>
     onChange(current => ({ ...current, display: change(current.display) }), field);
-  const changeVideo = (id: string, patch: Partial<PackDisplayVideo>) => changeDisplay(`video:${id}${"poster" in patch ? ":poster" : ""}`, current => ({
+  const changeVideo = (id: string, patch: Partial<PackVideo>) => changeDisplay(`video:${id}${"poster" in patch ? ":poster" : ""}`, current => ({
     ...current,
     videos: (current.videos ?? []).map(video => (video.id === id ? { ...video, ...patch } : video)),
   }));
-  const changeCard = (id: string, change: (card: PackCard) => PackCard) => changeDisplay(`card:${id}`, current => ({
+  const changeCard = (id: string, change: (card: PackAssetCard) => PackAssetCard) => changeDisplay(`card:${id}`, current => ({
     ...current,
     cards: (current.cards ?? []).map(card => (card.id === id ? change(card) : card)),
   }));
@@ -131,14 +133,14 @@ export function PackDetailsForm({ draft, tags, access, disabled, errorsOf, onAcc
     const { [key]: _previous, ...others } = (card.preview ?? {}) as Record<string, string>;
     const preview = path === undefined ? others : { ...others, [key]: path };
     const { preview: _all, ...rest } = card;
-    return (Object.keys(preview).length === 0 ? rest : { ...rest, preview }) as PackCard;
+    return (Object.keys(preview).length === 0 ? rest : { ...rest, preview }) as PackAssetCard;
   });
 
-  /** Uploads a file for one place in the form. `slot` marks that place as busy. */
-  const upload = async (slot: string, field: string, stem: string, file: File | Blob, apply: (path: string) => void) => {
+  /** Saves a file for one place in the form. `slot` marks that place as busy. */
+  const store = async (slot: string, field: string, save: () => Promise<string>, apply: (path: string) => void) => {
     setUploading(current => toggled(current, [slot], true));
     try {
-      const path = await uploadDraftMedia(directory, freeMediaName(stem, file, latest.current.display), file);
+      const path = await save();
       setVersion(current => current + 1);
       apply(path);
     } catch (failure) {
@@ -146,6 +148,16 @@ export function PackDetailsForm({ draft, tags, access, disabled, errorsOf, onAcc
     } finally {
       setUploading(current => toggled(current, [slot], false));
     }
+  };
+
+  const upload = (slot: string, field: string, stem: string, file: File | Blob, apply: (path: string) => void) =>
+    store(slot, field, () => uploadDraftMedia(directory, freeMediaName(stem, file, latest.current.display), file), apply);
+
+  /** A cover belongs to its Offering. The community shows the Offerings that have a picture. */
+  const pickOfferingCover = (component: string, offering: string, kind: "poster" | "motion", file: File) => {
+    const field = offeringField(component, offering);
+    return store(`${field}:${kind}`, field, () => uploadOfferingCover(directory, component, offering, file),
+      path => onChange(current => withCover(current, { component, offering }, { [kind]: path }), field));
   };
 
   const pickCover = async (file: File) => {
@@ -183,7 +195,7 @@ export function PackDetailsForm({ draft, tags, access, disabled, errorsOf, onAcc
         id,
         value: textIn(value, locale),
         // What people read in this language until something is written here.
-        placeholder: resolvePackText(value, locale),
+        placeholder: (value === undefined ? "" : resolveLocalizedText(value, locale)),
         disabled,
         onChange: (event: { readonly target: { readonly value: string } }) => {
           const text = event.target.value;
@@ -205,6 +217,7 @@ export function PackDetailsForm({ draft, tags, access, disabled, errorsOf, onAcc
   const cards = display.cards ?? [];
   const cardByKey = new Map(cards.map(card => [cardKey(card), card]));
   const choices = cardChoices(contents, cards);
+  const offerings = contents.components.flatMap(({ component, offerings: all }) => all.map(offering => ({ component, ...offering })));
   const restricted = access !== "free";
   const freeToGet = (
     <FieldErrors warning messages={restricted || draft.restricted.length === 0 ? []
@@ -292,9 +305,17 @@ export function PackDetailsForm({ draft, tags, access, disabled, errorsOf, onAcc
       </Reveal>
       <FieldErrors messages={videos.length > 0 ? errorsOf("videos") : []}/>
 
-      <Reveal show={choices.length > 0 || errorsOf("cards").length > 0}>
+      <Reveal show={choices.length > 0 || offerings.length > 0 || errorsOf("cards").length > 0}>
         <Field label={t("submit.cards")} errors={errorsOf("cards")}>
-          {choices.length > 0 && <div className="studio-choices is-editable">
+          {(choices.length > 0 || offerings.length > 0) && <div className="studio-choices is-editable">
+            {offerings.map(({ component, offering, title, poster, motion: clip }) => {
+              const field = offeringField(component, offering);
+              return (
+                <OfferingRow key={field} title={resolveLocalizedText(title, locale) || offering} component={component} poster={url(poster)} motion={url(clip)}
+                  busy={kind => uploading.has(`${field}:${kind}`)} disabled={disabled} errors={errorsOf(field)}
+                  onPick={(kind, file) => void pickOfferingCover(component, offering, kind, file)}/>
+              );
+            })}
             {choices.map(choice => {
               const card = cardByKey.get(choice.key);
               return (
@@ -348,9 +369,36 @@ function AddVideoButton({ busy, disabled, onPick }: {
   );
 }
 
+/** An Offering with its covers. Its title comes from the component. */
+function OfferingRow({ title, component, poster, motion: clip, busy, disabled, errors, onPick }: {
+  readonly title: string;
+  readonly component: string;
+  readonly poster: string | undefined;
+  readonly motion: string | undefined;
+  readonly busy: (kind: "poster" | "motion") => boolean;
+  readonly disabled: boolean;
+  readonly errors: readonly string[];
+  readonly onPick: (kind: "poster" | "motion", file: File) => void;
+}) {
+  const t = useCommunityT();
+  return (
+    <div>
+      <div className="studio-choice" data-invalid={errors.length > 0 || undefined}>
+        <span className="studio-choice-name" title={title}>{title}</span>
+        <span className="studio-choice-hint" title={component}>{component}</span>
+        <MediaInput small label={t("submit.cardPoster")} kind="image" source={poster} busy={busy("poster")} disabled={disabled}
+          onPick={file => onPick("poster", file)}/>
+        <MediaInput small label={t("submit.cardMotion")} kind="video" source={clip} busy={busy("motion")} disabled={disabled}
+          onPick={file => onPick("motion", file)}/>
+      </div>
+      <FieldErrors messages={errors}/>
+    </div>
+  );
+}
+
 function CardRow({ choice, card, restricted, disabled, uploading, errors, url, onToggle, onTitle, onPick }: {
   readonly choice: CardChoice;
-  readonly card: PackCard | undefined;
+  readonly card: PackAssetCard | undefined;
   readonly restricted: boolean;
   readonly disabled: boolean;
   readonly uploading: ReadonlySet<string>;
@@ -362,13 +410,11 @@ function CardRow({ choice, card, restricted, disabled, uploading, errors, url, o
 }) {
   const t = useCommunityT();
   const { locale } = useI18n();
-  const { source } = choice;
-  const title = resolvePackText(choice.title, locale) || choice.key;
+  const title = resolveLocalizedText(choice.title, locale) || choice.key;
   // A free Pack shows an asset itself, so only a restricted one needs something to show in its place.
-  const slots = source.kind === "offering" ? (["poster", "motion"] as const)
-    : !restricted ? []
-      : source.assetKind === "audio" ? (["audio"] as const)
-        : source.assetKind === "video" ? (["poster", "motion"] as const) : (["poster"] as const);
+  const slots = !restricted ? []
+    : choice.assetKind === "audio" ? (["audio"] as const)
+      : choice.assetKind === "video" ? (["poster", "motion"] as const) : (["poster"] as const);
   const kinds = { poster: "image", motion: "video", audio: "audio" } as const;
   const labels = { poster: t("submit.cardPoster"), motion: t("submit.cardMotion"), audio: t("submit.cardAudio") };
   return (
@@ -379,9 +425,9 @@ function CardRow({ choice, card, restricted, disabled, uploading, errors, url, o
         <Swap state={card === undefined ? "name" : `fields ${slots.join(" ")}`} className="studio-choice-content">
           {card === undefined ? <>
             <span className="studio-choice-name" title={title}>{title}</span>
-            <span className="studio-choice-hint">{source.kind === "offering" ? parsePackPackageName(source.package)?.slug : source.asset}</span>
+            <span className="studio-choice-hint">{choice.asset}</span>
           </> : <>
-            <input type="text" value={textIn(card.title, locale)} placeholder={resolvePackText(card.title, locale) || title} disabled={disabled}
+            <input type="text" value={textIn(card.title, locale)} placeholder={resolveLocalizedText(card.title, locale) || title} disabled={disabled}
               aria-label={t("submit.title")} onChange={event => onTitle(card.id, event.target.value)}/>
             {slots.map(slot => (
               <MediaInput key={slot} small label={labels[slot]} kind={kinds[slot]} source={url((card.preview as Record<string, string> | undefined)?.[slot])}

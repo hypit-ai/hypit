@@ -1,13 +1,6 @@
-import {
-  packCardAssetKinds,
-  packCategories,
-  parsePackPackageName,
-  type PackCard,
-  type PackDisplayVideo,
-  type PackLocalizedText,
-  type PackProblem,
-} from "@hypit/project";
-import type { PackContentsProjection, PackDisplayDraft, PackDraft } from "./api.js";
+import { packCategories, type PackAssetCard, type PackProblem } from "@hypit/application/projection";
+import type { LocalizedText } from "@hypit/project";
+import type { PackContentsProjection, PackDisplayDraft, PackDraft, PackVideo } from "./api.js";
 
 type Fields = Readonly<Record<string, unknown>>;
 
@@ -15,7 +8,7 @@ const fieldsOf = (value: unknown): Fields => (value !== null && typeof value ===
 const listOf = (value: unknown): readonly Fields[] => (Array.isArray(value) ? value.filter(entry => Object.keys(fieldsOf(entry)).length > 0) : []);
 const textOf = (value: unknown) => (typeof value === "string" && value.length > 0 ? value : undefined);
 
-function localizedOf(value: unknown): PackLocalizedText | undefined {
+function localizedOf(value: unknown): LocalizedText | undefined {
   if (typeof value === "string") return textOf(value);
   const entries = Object.entries(fieldsOf(value)).filter((entry): entry is [string, string] => textOf(entry[1]) !== undefined);
   return entries.length === 0 ? undefined : Object.fromEntries(entries);
@@ -26,7 +19,7 @@ function textsOf(value: unknown, names: readonly string[]): Readonly<Record<stri
   return Object.fromEntries(names.flatMap(name => (textOf(fields[name]) === undefined ? [] : [[name, textOf(fields[name])!]])));
 }
 
-function videoOf(video: Fields, index: number): readonly PackDisplayVideo[] {
+function videoOf(video: Fields, index: number): readonly PackVideo[] {
   const src = textOf(video.src);
   const title = localizedOf(video.title);
   return src === undefined ? [] : [{
@@ -37,23 +30,22 @@ function videoOf(video: Fields, index: number): readonly PackDisplayVideo[] {
   }];
 }
 
-function cardOf(card: Fields, index: number, packId: string): readonly PackCard[] {
+function cardOf(card: Fields, index: number, packId: string): readonly PackAssetCard[] {
   const { kind, assetKind } = card;
-  const names = kind === "offering" ? ["package", "offering"] : ["asset"];
-  const source = textsOf(card, names);
-  if ((kind !== "offering" && kind !== "asset") || names.some(name => source[name] === undefined)) return [];
+  const asset = textOf(card.asset);
+  if (kind !== "asset" || asset === undefined) return [];
   const description = localizedOf(card.description);
   const preview = textsOf(card.preview, ["poster", "motion", "audio"]);
   return [{
     id: textOf(card.id) ?? `card-${index + 1}`,
     packId,
     kind,
-    ...source,
-    ...(kind === "asset" ? { assetKind: packCardAssetKinds.find(entry => entry === assetKind) ?? "image" } : {}),
+    asset,
+    assetKind: assetKind === "video" || assetKind === "audio" ? assetKind : "image",
     title: localizedOf(card.title) ?? "",
     ...(description === undefined ? {} : { description }),
     ...(Object.keys(preview).length === 0 ? {} : { preview }),
-  } as PackCard];
+  } as PackAssetCard];
 }
 
 /** The fields of a draft that the form can show. People and Agents also write these files, so they may hold anything. */
@@ -81,12 +73,12 @@ export function readableDraft<Draft extends PackDraft>(draft: Draft): Draft {
 }
 
 /** The text a form field shows. Another language's text stays out of it, so it is never edited by accident. */
-export function textIn(value: PackLocalizedText | undefined, locale: string): string {
+export function textIn(value: LocalizedText | undefined, locale: string): string {
   return typeof value === "string" ? value : value?.[locale] ?? "";
 }
 
 /** Sets one language and keeps the others. Empty text removes the language. */
-export function withText(value: PackLocalizedText | undefined, locale: string, text: string): PackLocalizedText | undefined {
+export function withText(value: LocalizedText | undefined, locale: string, text: string): LocalizedText | undefined {
   const { [locale]: _previous, ...others } = typeof value === "string" ? {} : value ?? {};
   const next = text.length === 0 ? others : { ...others, [locale]: text };
   return Object.keys(next).length === 0 ? undefined : next;
@@ -109,65 +101,63 @@ function aspectOf(width: number, height: number): string {
   return `${width / common}:${height / common}`;
 }
 
-/** Something in the submission directory that a card can show. */
+/** An asset in the submission directory that a card can show. */
 export type CardChoice = {
-  /** Identifies the content, not the card. */
+  /** Path of the asset, which identifies the content and not the card. */
   readonly key: string;
-  readonly title: PackLocalizedText;
-  readonly source: { readonly kind: "offering"; readonly package: string; readonly offering: string }
-    | { readonly kind: "asset"; readonly asset: string; readonly assetKind: "image" | "video" | "audio" };
+  readonly title: LocalizedText;
+  readonly asset: string;
+  readonly assetKind: PackAssetCard["assetKind"];
 };
 
 function fileStem(path: string): string {
   return path.split("/").at(-1)!.replace(/\.[^.]+$/u, "");
 }
 
-export function cardKey(card: PackCard): string {
-  return card.kind === "offering" ? `${card.package}#${card.offering}` : `assets/${card.asset}`;
+export function cardKey(card: PackAssetCard): string {
+  return `assets/${card.asset}`;
 }
 
-/** Everything a card can show. A card whose content is gone stays listed, so that it can be taken out. */
-export function cardChoices(contents: PackContentsProjection, cards: readonly PackCard[]): readonly CardChoice[] {
-  const choices: CardChoice[] = [
-    ...contents.components.flatMap(component => component.offerings.map(({ offering, title }): CardChoice => ({
-      key: `${component.package}#${offering}`,
-      title,
-      source: { kind: "offering", package: component.package, offering },
-    }))),
-    ...contents.assets.map(({ path, kind }): CardChoice => ({
-      key: path,
-      title: fileStem(path),
-      source: { kind: "asset", asset: path.replace(/^assets\//u, ""), assetKind: kind },
-    })),
+/** Every asset that a card can show. A card whose asset is gone stays listed, so that it can be taken out. */
+export function cardChoices(contents: PackContentsProjection, cards: readonly PackAssetCard[]): readonly CardChoice[] {
+  const known = new Set(contents.assets.map(({ path }) => path));
+  return [
+    ...contents.assets.map(({ path, kind }) => ({ key: path, title: fileStem(path), asset: path.replace(/^assets\//u, ""), assetKind: kind })),
+    ...cards.filter(card => !known.has(cardKey(card)))
+      .map(card => ({ key: cardKey(card), title: card.title, asset: card.asset, assetKind: card.assetKind })),
   ];
-  const known = new Set(choices.map(choice => choice.key));
-  for (const card of cards) {
-    const key = cardKey(card);
-    if (known.has(key)) continue;
-    choices.push({
-      key,
-      title: card.title,
-      source: card.kind === "offering"
-        ? { kind: "offering", package: card.package, offering: card.offering }
-        : { kind: "asset", asset: card.asset, assetKind: card.assetKind },
-    });
-  }
-  return choices;
+}
+
+/** The form field for the covers of an Offering. */
+export function offeringField(component: string, offering: string): string {
+  return `offering:${component}#${offering}`;
+}
+
+/** A draft in which an Offering has another cover. */
+export function withCover(draft: PackDraft, target: { readonly component: string; readonly offering: string }, cover: { readonly poster?: string; readonly motion?: string }): PackDraft {
+  return {
+    ...draft,
+    contents: {
+      ...draft.contents,
+      components: draft.contents.components.map(entry => (entry.component !== target.component ? entry : {
+        ...entry,
+        offerings: entry.offerings.map(offering => (offering.offering === target.offering ? { ...offering, ...cover } : offering)),
+      })),
+    },
+  };
 }
 
 function slug(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "");
 }
 
-export function newCard(packId: string, choice: CardChoice, taken: readonly PackCard[]): PackCard {
-  const { source, title } = choice;
+export function newCard(packId: string, choice: CardChoice, taken: readonly PackAssetCard[]): PackAssetCard {
+  const { title, asset, assetKind } = choice;
   const ids = new Set(taken.map(card => card.id));
-  const name = source.kind === "offering" ? source.offering : fileStem(source.asset);
-  const component = source.kind === "offering" ? parsePackPackageName(source.package)?.slug : undefined;
-  const base = slug(name) || slug(component ?? "") || "card";
-  let id = ids.has(base) && component !== undefined ? `${slug(component)}-${base}` : base;
+  const base = slug(fileStem(asset)) || "card";
+  let id = base;
   for (let index = 2; ids.has(id); index += 1) id = `${base}-${index}`;
-  return { id, packId, title, ...source } as PackCard;
+  return { id, packId, title, kind: "asset", asset, assetKind };
 }
 
 /** Fields that a submission needs and that are still empty. */
@@ -184,15 +174,12 @@ export function missingFields(draft: Pick<PackDraft, "manifest" | "display" | "c
     ...(display.cover?.poster === undefined ? ["cover"] : []),
     ...(contents.hasTimeline && videos.length === 0 ? ["videos"] : []),
     ...videos.flatMap(video => (video.poster === undefined ? [`video:${video.id}:poster`] : [])),
-    // Without a timeline the cards are all that an installed Pack shows in the editor.
-    ...(!contents.hasTimeline && cards.length === 0 ? ["cards"] : []),
     ...cards.flatMap(card => (card.title === "" || cardNeedsPreview(card, restricted) ? [`card:${card.id}`] : [])),
   ];
 }
 
-/** A component has no picture of its own. An asset does, but a restricted Pack must not publish it. */
-function cardNeedsPreview(card: PackCard, restricted: boolean): boolean {
-  if (card.kind === "offering") return card.preview?.poster === undefined;
+/** The original of an asset is public in a free Pack. A restricted one shows something else in its place. */
+function cardNeedsPreview(card: PackAssetCard, restricted: boolean): boolean {
   return restricted && Object.keys(card.preview ?? {}).length === 0;
 }
 
@@ -214,6 +201,8 @@ export function problemField(problem: PackProblem, display: PackDisplayDraft): s
       return /^(summary|cover|videos|cards)\b/u.exec(path)?.[1];
     }
   }
+  const offering = /^components\/(.+)\/offerings\/([^/]+)\.[^./]+$/u.exec(file);
+  if (offering !== null) return offeringField(offering[1]!, offering[2]!);
   if (display.cover?.poster === file) return "cover";
   if (display.cover?.preview === file) return "coverPreview";
   const video = display.videos?.findIndex(entry => entry.src === file || entry.poster === file) ?? -1;

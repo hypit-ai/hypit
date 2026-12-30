@@ -1,4 +1,5 @@
-import { isValidPackId, resolvePackText, type PackAccess, type PackProblem } from "@hypit/project";
+import { isValidPackId, type PackAccess, type PackProblem } from "@hypit/application/projection";
+import { resolveLocalizedText } from "@hypit/project";
 import { useReducedMotion } from "motion/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { RegisteredProject } from "../api.js";
@@ -181,7 +182,7 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
       if (!active) return;
       setContents(next);
       // A remembered item may have been renamed or deleted since.
-      const present = new Set([...next.components.map(entry => entry.package), ...next.assets.map(asset => asset.path)]);
+      const present = new Set([...next.components.map(entry => entry.component), ...next.assets.map(asset => asset.path)]);
       setOnly(current => (current === undefined
         ? isShareable(next) ? undefined : new Set()
         : new Set([...current].filter(name => present.has(name)))));
@@ -190,7 +191,7 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
   }, [source, open]);
 
   const fullId = `${me?.handle ?? username.trim()}.${shortId.trim()}`;
-  // Once a Pack is published, only an administrator changes who may install it.
+  // Once a Pack is published, only an administrator changes who may download it.
   const choosesAccess = me?.canPublishRestricted === true && !published.has(fullId);
   const access = published.get(fullId)?.access ?? chosenAccess ?? submissions.find(entry => entry.packId === fullId)?.access ?? "free";
   const progress = useJobProgress(work === "build" ? `pack.build:${fullId}` : work === "submit" ? `pack.submit:${fullId}` : undefined);
@@ -345,7 +346,7 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
     setErrors(new Map());
     const { signal } = cancellation.current = new AbortController();
     setWork("submit");
-    const title = resolvePackText(current.manifest.title, locale);
+    const title = resolveLocalizedText(current.manifest.title ?? fullId, locale);
     const stopped = (status: "invalid" | "failed") => { if (!openRef.current) onFinished({ title, status }); };
     try {
       await saveDraft();

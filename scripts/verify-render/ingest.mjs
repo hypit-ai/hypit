@@ -323,7 +323,7 @@ export async function runIngestDimension(ctx) {
           id: "v-bg", kind: "picture", enabled: true,
           items: [{
             id: "hold-bg", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
             parameters: { kind: "rectangle", fill: { color: "#d82020", opacity: 1 } },
             picture: { frame: { width: w, height: h, fit: "fill" } },
@@ -333,7 +333,7 @@ export async function runIngestDimension(ctx) {
           id: "v-left", kind: "picture", enabled: true,
           items: [{
             id: "hold-green", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
             parameters: { kind: "rectangle", fill: { color: "#20d840", opacity: 1 } },
             picture: {
@@ -348,7 +348,7 @@ export async function runIngestDimension(ctx) {
           id: "v-right", kind: "picture", enabled: true,
           items: [{
             id: "hold-blue", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
             parameters: { kind: "rectangle", fill: { color: "#2060e8", opacity: 1 } },
             picture: {
@@ -382,7 +382,7 @@ export async function runIngestDimension(ctx) {
           id: "v-bg", kind: "picture", enabled: true,
           items: [{
             id: "ntsc-bg", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: ntscTick(300000), duration: ntscTick(10), enabled: true,
             sourceTime: linearMap(10 * 1001, 30000),
             parameters: { kind: "rectangle", fill: { color: "#d82020", opacity: 1 } },
@@ -393,7 +393,7 @@ export async function runIngestDimension(ctx) {
           id: "v-fg", kind: "picture", enabled: true,
           items: [{
             id: "ntsc-fg", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: ntscTick(300000), duration: ntscTick(10), enabled: true,
             sourceTime: linearMap(10 * 1001, 30000),
             parameters: { kind: "rectangle", fill: { color: "#20d840", opacity: 1 } },
@@ -437,7 +437,7 @@ export async function runIngestDimension(ctx) {
         items: [
           {
             id: "a", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: sec(0), duration: sec(157, 150), enabled: true,
             sourceTime: { pieces: [{ target: { start: sec(0), end: sec(157, 150) }, sourceAtStart: sec(0), rate: { numerator: 0, denominator: 1 }, holdSide: "before" }] },
             parameters: { kind: "rectangle", fill: { color: "#e02020", opacity: 1 } },
@@ -445,7 +445,7 @@ export async function runIngestDimension(ctx) {
           },
           {
             id: "b", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: sec(157, 150), duration: sec(1), enabled: true,
             sourceTime: linearMap(1, 1),
             parameters: { kind: "rectangle", fill: { color: "#2050e0", opacity: 1 } },
@@ -557,7 +557,7 @@ export async function runIngestDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [mediaItem(label, assetRef, sec(0), sec(1, 2), {
             width, height,
-            processes: [{ id: `${label}-g`, operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure } } }],
+            processes: [{ id: `${label}-g`, operator: "color/grade", enabled: true, parameters: { grade: { exposure } } }],
           })],
         }],
         check: ({ exec }) => {

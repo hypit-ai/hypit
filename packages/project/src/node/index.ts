@@ -16,19 +16,13 @@ export {
   type WriteProjectCoverInput,
 } from "./cover.js";
 export {
-  createNodeProjectPackageResolver,
-  loadNodeProjectNpmPackages,
-} from "./packages.js";
+  createHypitModuleBridgePlugin,
+  discoverDefaultHypitModuleBridge,
+} from "./module-bridge.js";
 export {
-  componentCodeExtensions,
-  fingerprintComponent,
-  readComponentCode,
-  readComponentImports,
-  type ComponentCodeFacts,
-  type ComponentImport,
-} from "./component-sources.js";
-export {
+  discoverProjectComponents,
   openNodeProjectComponentService,
+  type DiscoveredProjectComponent,
   type NodeProjectComponentService,
   type OpenNodeProjectComponentServiceOptions,
 } from "./components.js";
@@ -45,3 +39,11 @@ export {
 } from "./host.js";
 export { createNodeProjectFiles, prepareNodeProjectDirectory, prepareNodeProjectFile, resolveNodeProjectFile, type NodeProjectFile } from "./files.js";
 export { observeSystemFontFamilies } from "./fonts.js";
+export {
+  componentCodeExtensions,
+  fingerprintComponent,
+  readComponentCode,
+  readComponentImports,
+  type ComponentCodeFacts,
+  type ComponentImport,
+} from "./component-sources.js";

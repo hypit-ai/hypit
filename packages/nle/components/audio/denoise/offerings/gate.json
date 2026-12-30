@@ -1,0 +1,18 @@
+{
+  "title": {
+    "zh-CN": "底噪门限",
+    "zh-TW": "底噪門限",
+    "en": "Noise Gate",
+    "ja": "ノイズゲート",
+    "ko": "노이즈 게이트",
+    "es": "Puerta de ruido",
+    "fr": "Noise gate",
+    "de": "Noise-Gate",
+    "pt": "Noise gate"
+  },
+  "parameters": {
+    "reductionDb": 10,
+    "noiseFloorDb": -48,
+    "gateThresholdDb": -42
+  }
+}

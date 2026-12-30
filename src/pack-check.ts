@@ -9,6 +9,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { PackOffering, PackProblem } from "@hypit/application";
 import {
   downloadFile,
   extractZipSafely,
@@ -19,9 +20,7 @@ import {
 } from "@hypit/application/node";
 import { classifyProjectAssetFile } from "@hypit/media";
 import { loadPackComponents } from "@hypit/nle/pack/node";
-import type { PackProblem } from "@hypit/project";
 import { resolveLocalMediaToolchain } from "@hypit/render-local/media";
-import { bundledHypitPacks } from "./packs/bundled.js";
 import { classifyPackFile, listPackFiles, packTimelineFile, type PackFile } from "./packs/files.js";
 import { errorText, PackProblemList } from "./packs/problems.js";
 import { inspectPack, mapLimit, type PackInspection } from "./packs/validate.js";
@@ -118,7 +117,6 @@ async function inspect(input: InspectInput, directory: string): Promise<string> 
       packId,
       restricted: input.restricted,
       engineVersion: hypitRelease,
-      bundledPacks: bundledHypitPacks(),
       tools: resolveLocalMediaToolchain({
         ...(process.env.HYPIT_FFMPEG_PATH === undefined ? {} : { ffmpegPath: process.env.HYPIT_FFMPEG_PATH }),
         ...(process.env.HYPIT_FFPROBE_PATH === undefined ? {} : { ffprobePath: process.env.HYPIT_FFPROBE_PATH }),
@@ -137,13 +135,11 @@ async function inspect(input: InspectInput, directory: string): Promise<string> 
     } else if (inspection.contents.hasTimeline) {
       // Without components there is no second step. The timeline opens here with those that come with Hypit. The
       // directory is empty, so nothing of the Pack can run.
-      const bundledOnly = join(directory, "bundled-only");
-      await mkdir(bundledOnly);
+      const builtinOnly = join(directory, "builtin-only");
+      await mkdir(builtinOnly);
       problems.addAll((await loadPackComponents({
-        directory: bundledOnly,
-        packId,
-        assets: [],
-        bundledPacks: bundledHypitPacks(),
+        directory: builtinOnly,
+        files: [],
         timeline: await readFile(join(contents, packTimelineFile), "utf8"),
       })).problems);
     }
@@ -176,19 +172,17 @@ async function load(input: LoadInput, directory: string): Promise<string> {
   const archive = join(directory, "components.zip");
   const contents = join(directory, "pack");
   await downloadFile({ url: input.source.url, target: archive });
-  let offerings: readonly { readonly package: string; readonly offering: string; readonly category: string }[] = [];
+  let offerings: readonly PackOffering[] = [];
   if (await extract(archive, contents, problems)) {
     const { files } = await listPackFiles(contents, { local: false });
     const timeline = join(contents, packTimelineFile);
     const loaded = await loadPackComponents({
       directory: contents,
-      packId,
-      assets: files.filter(file => file.path.startsWith("assets/")).map(file => file.path.slice("assets/".length)),
-      bundledPacks: bundledHypitPacks(),
+      files: files.filter(file => file.path.startsWith("assets/")).map(file => file.path.slice("assets/".length)),
       ...(existsSync(timeline) ? { timeline: await readFile(timeline, "utf8") } : {}),
     });
     problems.addAll(loaded.problems);
-    offerings = loaded.offerings.map(({ package: name, offering, category }) => ({ package: name, offering, category }));
+    offerings = loaded.offerings;
   }
   const found: readonly PackProblem[] = problems.list();
   const result = JSON.stringify({ format: resultFormat, step: "load", ok: found.length === 0, problems: found, offerings });
