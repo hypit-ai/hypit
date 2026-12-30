@@ -17,6 +17,7 @@ export const communityEn = {
 
   // Install confirmation
   "install.title": "Install Pack",
+  "install.updateTitle": "Update Pack",
   "install.projectTitle": "New project from Pack",
   "install.name": "Name",
   "install.packId": "Pack ID",

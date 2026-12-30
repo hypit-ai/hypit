@@ -16,6 +16,7 @@ const zhCN: CommunityMessages = {
   "access.invite": "兑换码",
 
   "install.title": "安装 Pack",
+  "install.updateTitle": "更新 Pack",
   "install.projectTitle": "用 Pack 新建项目",
   "install.name": "名称",
   "install.packId": "Pack ID",

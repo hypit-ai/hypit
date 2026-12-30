@@ -142,10 +142,11 @@ export function InstallPackDialog({ open, request, signedIn, onClose, onSignIn, 
     }
   };
 
-  const heading = request.project !== undefined ? t("install.projectTitle") : t("install.title");
-  const action = request.project !== undefined
-    ? t("install.createProject")
-    : installed !== undefined && !upToDate ? t("install.update") : t("install.action");
+  const [heading, action] = request.project !== undefined
+    ? [t("install.projectTitle"), t("install.createProject")]
+    : installed !== undefined && !upToDate
+      ? [t("install.updateTitle"), t("install.update")]
+      : [t("install.title"), t("install.action")];
   const facts = pack === undefined ? [] : [
     [t("install.name"), title],
     [t("install.packId"), packId],

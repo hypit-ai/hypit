@@ -16,6 +16,7 @@ const pt: CommunityMessages = {
   "access.invite": "Código",
 
   "install.title": "Instalar Pack",
+  "install.updateTitle": "Atualizar Pack",
   "install.projectTitle": "Novo projeto a partir do Pack",
   "install.name": "Nome",
   "install.packId": "ID do Pack",

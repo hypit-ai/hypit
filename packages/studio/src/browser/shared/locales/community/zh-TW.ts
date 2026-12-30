@@ -16,6 +16,7 @@ const zhTW: CommunityMessages = {
   "access.invite": "兌換碼",
 
   "install.title": "安裝 Pack",
+  "install.updateTitle": "更新 Pack",
   "install.projectTitle": "用 Pack 新增專案",
   "install.name": "名稱",
   "install.packId": "Pack ID",

@@ -16,6 +16,7 @@ const de: CommunityMessages = {
   "access.invite": "Code",
 
   "install.title": "Pack installieren",
+  "install.updateTitle": "Pack aktualisieren",
   "install.projectTitle": "Neues Projekt aus Pack",
   "install.name": "Name",
   "install.packId": "Pack-ID",

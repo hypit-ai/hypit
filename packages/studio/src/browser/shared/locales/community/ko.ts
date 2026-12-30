@@ -16,6 +16,7 @@ const ko: CommunityMessages = {
   "access.invite": "코드",
 
   "install.title": "Pack 설치",
+  "install.updateTitle": "Pack 업데이트",
   "install.projectTitle": "Pack으로 새 프로젝트",
   "install.name": "이름",
   "install.packId": "Pack ID",

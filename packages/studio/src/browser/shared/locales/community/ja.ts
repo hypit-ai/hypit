@@ -16,6 +16,7 @@ const ja: CommunityMessages = {
   "access.invite": "コード",
 
   "install.title": "Pack をインストール",
+  "install.updateTitle": "Pack を更新",
   "install.projectTitle": "Pack から新規プロジェクト",
   "install.name": "名前",
   "install.packId": "Pack ID",
