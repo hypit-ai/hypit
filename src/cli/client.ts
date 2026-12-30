@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { applicationProtocolVersion, communityErrorCategory } from "@hypit/application";
+import { applicationProtocolVersion } from "@hypit/application";
 import type { ExecutionRuntime } from "@hypit/execution";
 import { createHttpExecutionRuntime, type ExecutionHttpRequestInit } from "@hypit/execution/node";
 import {
@@ -59,15 +59,11 @@ export class LocalHostClient {
       } catch {
         value = undefined;
       }
+      const message = typeof value === "object" && value !== null && "error" in value && typeof value.error === "string" ? value.error : undefined;
       const body = typeof value === "object" && value !== null ? value as Record<string, unknown> : undefined;
-      // The community routes pass on the answer of HypiHub, which nests the code and the message.
-      const nested = typeof body?.error === "object" && body.error !== null ? body.error as Record<string, unknown> : undefined;
-      const message = nested?.message ?? body?.error;
-      const code = nested?.code ?? body?.code;
-      throw new LocalHostError(typeof message === "string" ? message : `Hypit Host returned HTTP ${response.status}.`, response.status,
-        typeof code === "string" ? code : undefined, body?.subject,
-        nested === undefined ? errorCategory(body?.category) : communityErrorCategory(response.status),
-        nested !== undefined ? "community" : typeof body?.owner === "string" ? body.owner : undefined,
+      throw new LocalHostError(message ?? `Hypit Host returned HTTP ${response.status}.`, response.status,
+        typeof body?.code === "string" ? body.code : undefined, body?.subject,
+        errorCategory(body?.category), typeof body?.owner === "string" ? body.owner : undefined,
         typeof body?.retryAfterMs === "number" ? body.retryAfterMs : undefined);
     }
     return response;

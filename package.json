@@ -1,6 +1,6 @@
 {
   "name": "@hypit/hypit",
-  "version": "1.1.0",
+  "version": "1.0.0",
   "description": "Federated, modular, local-first video production system",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
@@ -119,16 +119,16 @@
     "prepack": "pnpm build"
   },
   "dependencies": {
-    "@hypit/application": "workspace:^1.1.0",
-    "@hypit/canvas": "workspace:^1.1.0",
-    "@hypit/execution": "workspace:^1.1.0",
-    "@hypit/hypihub": "workspace:^1.1.0",
-    "@hypit/media": "workspace:^1.1.0",
-    "@hypit/nle": "workspace:^1.1.0",
-    "@hypit/picture-program": "workspace:^1.1.0",
-    "@hypit/project": "workspace:^1.1.0",
-    "@hypit/render-local": "workspace:^1.1.0",
-    "@hypit/studio": "workspace:^1.1.0",
+    "@hypit/application": "workspace:^1.0.0",
+    "@hypit/canvas": "workspace:^1.0.0",
+    "@hypit/execution": "workspace:^1.0.0",
+    "@hypit/hypihub": "workspace:^1.0.0",
+    "@hypit/media": "workspace:^1.0.0",
+    "@hypit/nle": "workspace:^1.0.0",
+    "@hypit/picture-program": "workspace:^1.0.0",
+    "@hypit/project": "workspace:^1.0.0",
+    "@hypit/render-local": "workspace:^1.0.0",
+    "@hypit/studio": "workspace:^1.0.0",
     "fflate": "0.8.4"
   },
   "devDependencies": {

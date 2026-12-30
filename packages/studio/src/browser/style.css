@@ -1140,6 +1140,21 @@ textarea,
 .discover-frame.is-ready {
   opacity: 1;
 }
+.discover-frame.is-embed-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 220;
+  width: 100%;
+  height: 100%;
+}
+.home-shell > .studio-topbar {
+  transition: filter 170ms ease, opacity 170ms ease;
+}
+.home-shell.is-embed-overlay > .studio-topbar {
+  filter: blur(18px);
+  opacity: 0.35;
+  pointer-events: none;
+}
 .discover-loading {
   position: absolute;
   inset: 0;
@@ -1969,7 +1984,7 @@ textarea,
   margin-bottom: 12px;
 }
 .studio-field > span { font-size: 12px; color: var(--studio-text-2); }
-.studio-field-error { margin: 6px 0 0; font-size: 12px; color: var(--error); white-space: pre-line; overflow-wrap: anywhere; }
+.studio-field-error { margin: 6px 0 0; font-size: 12px; color: var(--error); }
 .studio-muted { font-size: 12px; color: var(--studio-text-2); margin: 0; }
 
 .studio-checkbox {
@@ -1978,248 +1993,6 @@ textarea,
   gap: 8px;
   font-size: 12px;
   color: var(--studio-text-2);
-}
-.studio-reveal { overflow: hidden; }
-
-/* Long forms: the header and the footer stay in place while the fields scroll. */
-.studio-modal.is-form {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-.studio-modal.is-wide { width: min(520px, calc(100vw - 32px)); }
-.studio-modal.is-form > :not(header),
-.studio-modal-step > form {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
-}
-.studio-modal.is-form form > :not(.studio-modal-body) { flex: none; }
-.studio-modal.is-form form > .studio-reveal {
-  max-height: 30vh;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar) transparent;
-}
-.studio-modal-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  margin-inline: -18px;
-  padding-inline: 18px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar) transparent;
-}
-.studio-modal-body > :last-child,
-.studio-modal-body > :last-child > .studio-field { margin-bottom: 0; }
-.studio-modal-problems:not(:empty) { margin-bottom: 14px; }
-.studio-modal-avatar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 14px;
-}
-.studio-modal-loading {
-  display: grid;
-  place-items: center;
-  min-height: 120px;
-  color: var(--studio-text-3);
-}
-.studio-modal-progress {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  margin-right: auto;
-  font-size: 12px;
-  color: var(--studio-text-2);
-}
-.studio-modal-progress-value { font-variant-numeric: tabular-nums; }
-.studio-modal-facts {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 10px 20px;
-  margin: 0;
-  font-size: var(--font-size-body);
-  line-height: 1.45;
-}
-.studio-modal-fact { display: contents; }
-.studio-modal-facts dt { color: var(--studio-text-2); }
-.studio-modal-facts dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-
-.studio-modal-redeem {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 8px;
-}
-.studio-modal-redeem :is(input, button) {
-  height: var(--control-height);
-}
-
-.studio-field-label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 18px;
-}
-.studio-field-clear {
-  width: 18px;
-  height: 18px;
-}
-.studio-field > .studio-reveal { margin-top: -6px; }
-.studio-field > .studio-btn-secondary { align-self: flex-start; }
-.studio-field .settings-select {
-  flex: none;
-  width: 100%;
-  height: var(--control-height);
-  min-height: var(--control-height);
-  padding-inline: var(--control-inset);
-  border-radius: var(--radius-sm);
-  font-size: var(--font-size-body);
-}
-.studio-field textarea { line-height: 1.5; }
-.studio-field[data-invalid] > :is(input, textarea, .studio-prefix-input, .settings-select),
-.studio-field[data-invalid] > .studio-media-input::after {
-  box-shadow: inset 0 0 0 1.5px var(--error);
-}
-/* Above the picture, which fills the whole box. */
-.studio-field[data-invalid] > .studio-media-input::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 3;
-  border-radius: inherit;
-}
-.studio-field-row {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 12px;
-}
-
-.studio-prefix-input {
-  display: flex;
-  align-items: center;
-  height: var(--control-height);
-  padding: 0 var(--control-inset);
-  border-radius: var(--radius-sm);
-  background: var(--control-field-bg);
-  transition: background-color .16s var(--ease-soft), box-shadow .16s var(--ease-soft);
-}
-.studio-prefix-input:hover:not(:focus-within, [data-disabled]) { background: var(--control-field-hover); }
-.studio-prefix-input:focus-within {
-  background: var(--control-field-focus);
-  box-shadow: inset 0 0 0 1.5px var(--control-focus);
-}
-.studio-prefix-input[data-disabled] { opacity: .55; }
-.studio-prefix-input > span {
-  flex: none;
-  color: var(--studio-text-3);
-}
-.studio-prefix-input > input,
-.studio-prefix-input > input:is(:hover, :focus) {
-  flex: 1;
-  height: 100%;
-  padding: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-.studio-media-input {
-  padding: 0;
-  background: var(--control-field-bg);
-}
-.studio-media-input:hover:not(:disabled) { background: var(--control-field-hover); }
-.studio-media-input:hover:not(:disabled) .project-card-placeholder { color: var(--studio-text-2); }
-.studio-media-input:disabled { opacity: 1; }
-.studio-media-input .project-card-cover {
-  position: absolute;
-  inset: 0;
-}
-.studio-media-input .project-card-placeholder {
-  z-index: 2;
-  transition: opacity .15s var(--ease-soft), visibility .15s var(--ease-soft);
-}
-.studio-media-input .project-card-placeholder[data-ready] {
-  background: var(--media-scrim);
-  color: var(--media-scrim-text);
-}
-.studio-media-input .project-card-placeholder[data-covered] {
-  opacity: 0;
-  visibility: hidden;
-}
-.studio-media-input.is-small {
-  flex: none;
-  width: 57px;
-  height: 32px;
-  aspect-ratio: auto;
-  border-radius: var(--radius-sm);
-}
-
-/* Contents of a project or a submission, each with a checkbox. */
-.studio-choices {
-  display: flex;
-  flex-direction: column;
-  max-height: 232px;
-  padding: 6px var(--control-inset);
-  overflow-y: auto;
-  border-radius: var(--radius-md);
-  background: var(--control-field-bg);
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar) transparent;
-}
-.studio-choice {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  font-size: var(--font-size-body);
-}
-.studio-choice > input[type="checkbox"] {
-  flex: none;
-  margin: 0;
-}
-.studio-choice-content {
-  display: flex;
-  flex: 1 1 auto;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.studio-choice-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.studio-choice-hint {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  font-size: 12px;
-  color: var(--studio-text-3);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.studio-choice.is-group { font-weight: 600; }
-.studio-choice.is-group:not(:first-child) { margin-top: 4px; }
-.studio-choice-content > input[type="text"] { flex: 1 1 auto; }
-/* Rows that are edited in place stand on the dialog itself, so that their fields stay visible. */
-.studio-choices.is-editable {
-  max-height: none;
-  gap: 6px;
-  padding: 0;
-  overflow: visible;
-  background: none;
 }
 
 /* ── Keep-Alive Workspace Panes ─────────────────────────────────────────── */

@@ -6,7 +6,6 @@ import { InvocationIdentityConflict, InvocationRejected } from "@hypit/execution
 import { exitStatus, hypitError } from "@hypit/project";
 import {
   ALL_ACTIONS,
-  cliPositionals,
   createActionContext,
   executeAction,
   findActionByCli,
@@ -83,7 +82,7 @@ function formatRootUsage(): string {
   for (const [group, actions] of byGroup) {
     lines.push(`  ${group}:`);
     for (const action of actions) {
-      const pos = cliPositionals(action.cli).map(field => ` <${field}>`).join("");
+      const pos = action.cli.positional === undefined ? "" : ` <${action.cli.positional}>`;
       const inputFlag = action.cli.jsonInputField !== undefined ? " --input <json|->" : "";
       const fileFlag = action.cli.textFileField !== undefined ? " --file <path|->" : "";
       const tierTag = action.tier === "core" ? "" : ` [${action.tier}]`;
@@ -107,7 +106,7 @@ function formatGroupUsage(group: string): string {
     lines.push("  login  Interactive OAuth browser or manual login");
   }
   for (const action of actions) {
-    const pos = cliPositionals(action.cli).map(field => ` <${field}>`).join("");
+    const pos = action.cli.positional === undefined ? "" : ` <${action.cli.positional}>`;
     lines.push(`  ${action.cli.action}${pos}`);
     lines.push(`    ${action.description}`);
   }
@@ -118,7 +117,7 @@ function formatGroupUsage(group: string): string {
 function formatActionUsage(action: ActionDefinition): string {
   const props = (action.inputSchema.properties as Readonly<Record<string, JsonSchema>> | undefined) ?? {};
   const required = new Set((action.inputSchema.required as readonly string[] | undefined) ?? []);
-  const pos = cliPositionals(action.cli).map(field => ` [${field}]`).join("");
+  const pos = action.cli.positional === undefined ? "" : ` [${action.cli.positional}]`;
   const lines: string[] = [
     `Usage: hypit ${action.cli.group} ${action.cli.action}${pos} [options]`,
     `MCP tool: ${action.mcpName}  (tier: ${action.tier})`,
@@ -304,9 +303,7 @@ async function runHostStartOrStop(
   const started = await (await import("./local-application.js")).startLocalApplication({
     ...endpoint,
     ...(port === undefined ? {} : { port }),
-    ...(Object.keys(oauth).length === 0
-      ? {}
-      : { connection: (await import("./hypihub-auth-node.js")).openNodeHypiHubOAuthConnection(oauth) }),
+    ...(Object.keys(oauth).length > 0 ? { oauth } : {}),
     onShutdown,
   });
 
@@ -467,13 +464,12 @@ async function main(argv: readonly string[]): Promise<void> {
   }
 
   const parseOptions = buildActionParseOptions(action);
-  const positionalFields = cliPositionals(action.cli);
   let parsed: ReturnType<typeof parseArgs>;
   try {
     parsed = parseArgs({
       args: tail,
       options: parseOptions,
-      allowPositionals: positionalFields.length > 0,
+      allowPositionals: action.cli.positional !== undefined,
       strict: true,
     });
   } catch (error) {
@@ -495,7 +491,7 @@ async function main(argv: readonly string[]): Promise<void> {
     emit({ value: action.inputSchema }, true);
     return;
   }
-  if (positionals.length > positionalFields.length) {
+  if (positionals.length > (action.cli.positional !== undefined ? 1 : 0)) {
     throw new CliUsageError("Unexpected positional argument.");
   }
 
@@ -535,12 +531,12 @@ async function main(argv: readonly string[]): Promise<void> {
     payload[action.cli.textFileField] = await readTextInput(values.file);
   }
 
-  // 3. Optional positional arguments
-  positionals.forEach((raw, index) => {
-    const field = positionalFields[index]!;
+  // 3. Optional positional argument
+  if (action.cli.positional !== undefined && positionals[0] !== undefined) {
+    const field = action.cli.positional;
     const schema = props[field];
-    payload[field] = schema === undefined ? raw : parseScalarValue(raw, schema, field);
-  });
+    payload[field] = schema === undefined ? positionals[0] : parseScalarValue(positionals[0], schema, field);
+  }
 
   // 4. Schema-driven flags (explicit flags override `--input` defaults)
   for (const [key, schema] of Object.entries(props)) {

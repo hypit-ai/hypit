@@ -1,6 +1,7 @@
 import { HypitError, type LocalizedText } from "@hypit/project";
 
 export const packManifestFormat = "hypit.pack.v1" as const;
+export const packsIndexFormat = "hypit.packs-index.v1" as const;
 
 export const maxPackIdLength = 64 as const;
 
@@ -68,25 +69,8 @@ export function assertRemotePackId(value: unknown, label = "Pack id"): asserts v
   );
 }
 
-/**
- * Which subscription may download a Pack. `pro` also admits Ultra, `invite` admits no subscription. A redeemed code
- * or an invitation admits an account to any of them.
- */
-export const packAccessLevels = ["free", "pro", "ultra", "invite"] as const;
-export type PackAccess = typeof packAccessLevels[number];
-
-/** The fixed categories of the community, in the order its Explore page shows them. */
-export const packCategories = [
-  "creator-styles",
-  "launch-video",
-  "faceless",
-  "fan-edits",
-  "talking-head-ugc",
-  "effects-motion",
-  "audio-sfx",
-  "components",
-] as const;
-export type PackCategory = typeof packCategories[number];
+export const packEntitlements = ["login", "claim", "pro", "restricted"] as const;
+export type PackEntitlement = typeof packEntitlements[number];
 
 export type PackAuthor = {
   readonly name: string;
@@ -94,7 +78,7 @@ export type PackAuthor = {
   readonly url?: string;
 };
 
-/** Identity and engine compatibility of a Pack (`pack.json`, 6 fields). HypiHub assigns its version numbers. */
+/** Pure identity and engine compatibility manifest (`pack.json`, 6 fields, no Pack-level SemVer). */
 export type PackManifest = {
   readonly format: typeof packManifestFormat;
   readonly id: string;
@@ -104,71 +88,77 @@ export type PackManifest = {
   readonly minEngineVersion?: string;
 };
 
-/** A Pack of the community as the signed-in account sees it. */
+export type PackSlotsSummary = {
+  readonly hasSkill: boolean;
+  readonly hasComponents: boolean;
+  readonly hasAssets: boolean;
+  readonly hasTimeline: boolean;
+  readonly hasCanvas: boolean;
+  readonly hasScripts: boolean;
+  readonly componentCount: number;
+  readonly assetCount: number;
+};
+
+export type RemotePackIndexEntry = {
+  readonly id: string;
+  readonly title: LocalizedText;
+  readonly description?: LocalizedText;
+  readonly author?: PackAuthor;
+  readonly entitlement: PackEntitlement;
+  readonly bytes: number;
+  readonly minEngineVersion?: string;
+  readonly publishedAt?: string;
+  readonly slots?: Partial<PackSlotsSummary>;
+};
+
+export type PacksRemoteIndex = {
+  readonly format: typeof packsIndexFormat;
+  readonly updatedAt?: string;
+  readonly packs: readonly RemotePackIndexEntry[];
+};
+
 export type ProjectedPack = {
   readonly id: string;
   readonly title: LocalizedText;
   readonly description?: LocalizedText;
-  readonly author: PackAuthor;
-  readonly access: PackAccess;
-  readonly category: PackCategory;
-  readonly tags: readonly string[];
-  readonly version: number;
+  readonly author?: PackAuthor;
+  readonly minEngineVersion?: string;
+  readonly incompatible?: boolean;
+  readonly entitlement: PackEntitlement;
   readonly bytes: number;
-  readonly approvedAt: string;
-  readonly hasTimeline: boolean;
-  readonly hasComponents: boolean;
-  readonly hasSkill: boolean;
-};
-
-/** Conditions for the list, the parameters of `GET /v1/community/packs`. */
-export type CommunityPackQuery = {
-  readonly q?: string;
-  readonly author?: string;
-  readonly category?: string;
-  readonly tag?: string;
-  readonly access?: string;
-  readonly sort?: string;
-  readonly cursor?: string;
-  readonly limit?: number;
+  readonly publishedAt?: string;
+  readonly slots: PackSlotsSummary;
 };
 
 export type PacksProjection = {
+  readonly updatedAt?: string;
   readonly packs: readonly ProjectedPack[];
-  readonly nextCursor: string | null;
-  /** Public Packs that match. */
-  readonly total: number;
 };
 
 export type DownloadPackInput = {
   readonly packId: string;
-  /** Version to download. The current one by default. */
-  readonly version?: number;
   /** Destination directory; must not exist yet or must be empty. */
   readonly destinationDir: string;
+  readonly claimCode?: string;
   readonly signal?: AbortSignal;
 };
 
 export type DownloadPackResult = {
   readonly packId: string;
-  readonly version: number;
   readonly directory: string;
   readonly bytes: number;
   readonly hasTimeline: boolean;
   readonly hasCanvas: boolean;
 };
 
-/** An image, video or audio file of a Pack on this computer. */
-export type ResolvedPackFile = {
-  readonly relPath: string;
-  readonly absPath: string;
-  readonly mediaType: string;
-  readonly bytes: number;
-};
-
-/** The Packs of the community. A downloaded Pack is an ordinary directory. */
+/**
+ * Remote `packs/v1` catalog syncer + Pack downloader.
+ * A downloaded Pack is an ordinary directory.
+ */
 export interface ApplicationPacksService {
-  observe(query?: CommunityPackQuery): Promise<PacksProjection>;
-  /** Download and verify a Pack and write its contents into an empty destination directory. */
+  observe(options?: { readonly refresh?: boolean; readonly query?: string }): Promise<PacksProjection>;
+  inspect(packId: string, options?: { readonly refresh?: boolean }): Promise<ProjectedPack>;
+  /** Download, verify and extract a Pack archive as-is into an empty destination directory. */
   download(input: DownloadPackInput): Promise<DownloadPackResult>;
+  close?(): void | Promise<void>;
 }
