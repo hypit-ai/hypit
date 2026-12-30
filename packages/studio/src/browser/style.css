@@ -2070,10 +2070,6 @@ textarea,
   gap: 8px;
   min-height: 18px;
 }
-.studio-field-clear {
-  width: 18px;
-  height: 18px;
-}
 .studio-field > .studio-reveal { margin-top: -6px; }
 .studio-field > .studio-btn-secondary { align-self: flex-start; }
 .studio-field .settings-select {
@@ -2097,11 +2093,6 @@ textarea,
   inset: 0;
   z-index: 3;
   border-radius: inherit;
-}
-.studio-field-row {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 12px;
 }
 
 .studio-prefix-input {
@@ -2156,12 +2147,12 @@ textarea,
   opacity: 0;
   visibility: hidden;
 }
-.studio-media-input.is-small {
-  flex: none;
-  width: 57px;
-  height: 32px;
-  aspect-ratio: auto;
-  border-radius: var(--radius-sm);
+.studio-media-output > video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 
 /* Contents of a project or a submission, each with a checkbox. */
@@ -2187,13 +2178,6 @@ textarea,
   flex: none;
   margin: 0;
 }
-.studio-choice-content {
-  display: flex;
-  flex: 1 1 auto;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
 .studio-choice-name {
   flex: 1 1 auto;
   min-width: 0;
@@ -2212,16 +2196,6 @@ textarea,
 }
 .studio-choice.is-group { font-weight: 600; }
 .studio-choice.is-group:not(:first-child) { margin-top: 4px; }
-.studio-choice-content > input[type="text"] { flex: 1 1 auto; }
-/* Rows that are edited in place stand on the dialog itself, so that their fields stay visible. */
-.studio-choices.is-editable {
-  max-height: none;
-  gap: 6px;
-  padding: 0;
-  overflow: visible;
-  background: none;
-}
-
 /* ── Keep-Alive Workspace Panes ─────────────────────────────────────────── */
 .workspace-pane {
   position: relative;

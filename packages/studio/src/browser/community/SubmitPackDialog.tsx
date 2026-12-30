@@ -17,6 +17,7 @@ import {
   fetchProjectPackContents,
   fetchSubmission,
   fetchTags,
+  renderPackShowcase,
   savePackDraft,
   setHandle,
   submitPack,
@@ -27,9 +28,8 @@ import {
   type MyPack,
   type PackContentsProjection,
   type PackDraft,
-  type PackListingDraft,
 } from "./api.js";
-import { mediaFiles, missingFields, problemField, withTextOf } from "./draft.js";
+import { missingFields, problemField, withTextOf } from "./draft.js";
 import { isUsername } from "./EditProfileDialog.js";
 import { errorCode, errorText } from "./errors.js";
 import { DialogHeader, Field, FieldErrors, FooterProgress, Loading, PrefixInput, Reveal, SelectField, Swap } from "./fields.js";
@@ -92,8 +92,8 @@ export type SubmitOutcome = {
 export type SubmitWork = "submit" | "check";
 
 /**
- * Turns a project into a submission in two steps: what goes in, then the details that people see. The Host builds,
- * checks and uploads. Closing the window keeps the form and lets a running submission finish.
+ * Turns a project into a submission in two steps: what goes in, then what only the author knows. The Host builds,
+ * exports the finished video, checks and uploads. Closing the window keeps the form and lets a running submission finish.
  */
 export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, onWork, onFinished }: {
   readonly open: boolean;
@@ -139,6 +139,9 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
   const [errors, setErrors] = useState<ReadonlyMap<string, readonly string[]>>(new Map());
 
   const [uploading, setUploading] = useState(false);
+  /** The finished video is being made. The form can be filled in meanwhile. */
+  const [exporting, setExporting] = useState(false);
+  const exportRun = useRef<AbortController>(undefined);
 
   const cancellation = useRef<AbortController>(undefined);
   const alive = useRef(true);
@@ -148,7 +151,10 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
 
   useEffect(() => {
     alive.current = true;
-    return () => { alive.current = false; };
+    return () => {
+      alive.current = false;
+      exportRun.current?.abort();
+    };
   }, []);
 
   // Runs again when the window is opened after a failure.
@@ -194,7 +200,8 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
   // Once a Pack is published, only an administrator changes who may download it.
   const choosesAccess = me?.canPublishRestricted === true && !published.has(fullId);
   const access = published.get(fullId)?.access ?? chosenAccess ?? submissions.find(entry => entry.packId === fullId)?.access ?? "free";
-  const progress = useJobProgress(work === "build" ? `pack.build:${fullId}` : work === "submit" ? `pack.submit:${fullId}` : undefined);
+  const progress = useJobProgress(work === "build" ? `pack.build:${fullId}` : work === "submit" ? `pack.submit:${fullId}`
+    : exporting ? `pack.showcase:${fullId}` : undefined);
 
   const changeDraft = (change: (current: PackDraft) => PackDraft, field?: string) => {
     const before = draftRef.current;
@@ -206,10 +213,8 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
       // An upload ends long after it was started, so other errors may have been solved by then.
       setErrors(current => (current.has(field) ? new Map([...current].filter(([name]) => name !== field)) : current));
     }
-    const kept = new Set(mediaFiles(after.listing));
-    for (const path of mediaFiles(before.listing)) {
-      if (!kept.has(path)) void deleteDraftMedia(after.directory, path).catch(() => undefined);
-    }
+    const replaced = before.listing.cover?.poster;
+    if (replaced !== undefined && replaced !== after.listing.cover?.poster) void deleteDraftMedia(after.directory, replaced).catch(() => undefined);
   };
 
   const showErrors = (next: ReadonlyMap<string, readonly string[]>) => {
@@ -221,10 +226,10 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
     }, expandMotion(reduced).transition.duration * 1000 + 20);
   };
 
-  const showProblems = (problems: readonly PackProblem[], listing: PackListingDraft) => {
+  const showProblems = (problems: readonly PackProblem[], hasTimeline: boolean) => {
     const next = new Map<string, string[]>();
     for (const problem of problems) {
-      const field = problemField(problem, listing) ?? "";
+      const field = problemField(problem, hasTimeline) ?? "";
       const place = [problem.file, problem.path].filter(part => part !== "").join(" ");
       const message = field !== "" || place === "" ? problem.message : `${place}: ${problem.message}`;
       next.set(field, [...(next.get(field) ?? []), message]);
@@ -286,6 +291,28 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
     return { draft, warnings: built.warnings };
   };
 
+  /** Makes the finished video of the draft and its cover. */
+  const exportVideo = async (projectId: string, directory: string) => {
+    exportRun.current?.abort();
+    const { signal } = exportRun.current = new AbortController();
+    setExporting(true);
+    setErrors(current => new Map([...current].filter(([field]) => field !== "video")));
+    try {
+      const { listing: { cover, videos } } = await renderPackShowcase(projectId, directory, signal);
+      const current = draftRef.current;
+      if (!alive.current || signal.aborted || current === undefined) return;
+      const next = { ...current, listing: { ...current.listing, cover, videos } };
+      // What was typed meanwhile is still to be saved.
+      if (savedDraft.current === current) savedDraft.current = next;
+      draftRef.current = next;
+      setDraft(next);
+    } catch (failure) {
+      if (signal.aborted) return;
+      setErrors(current => new Map(current).set("video", [errorText(failure, t)]));
+    }
+    if (!signal.aborted) setExporting(false);
+  };
+
   const prepare = async (event: FormEvent) => {
     event.preventDefault();
     if (me === undefined || work !== undefined) return;
@@ -310,7 +337,9 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
       savedDraft.current = next;
       setDraft(next);
       setWarnings(notes);
+      setErrors(new Map());
       setStep("details");
+      if (source !== publishedSource && next.contents.hasTimeline) void exportVideo(source, next.directory);
     } catch (failure) {
       if (signal.aborted) return;
       const code = errorCode(failure);
@@ -336,7 +365,7 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const current = draftRef.current;
-    if (current === undefined || work !== undefined) return;
+    if (current === undefined || work !== undefined || exporting) return;
     setError(undefined);
     const missing = missingFields(current);
     if (missing.length > 0) {
@@ -352,7 +381,7 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
       await saveDraft();
       const { submission, problems } = await submitPack(current.directory, choosesAccess ? access : undefined, signal);
       if (submission === null) {
-        showProblems(problems, current.listing);
+        showProblems(problems, current.contents.hasTimeline);
         stopped("invalid");
         return;
       }
@@ -367,7 +396,7 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
           onFinished({ title, status: "in-review" });
           break;
         case "invalid":
-          showProblems(checked.problems, current.listing);
+          showProblems(checked.problems, current.contents.hasTimeline);
           stopped("invalid");
           break;
         case "withdrawn":
@@ -388,6 +417,8 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
 
   const errorsOf = (field: string) => errors.get(field) ?? [];
   const busy = work !== undefined;
+  /** A Pack with a timeline is shown by its finished video, so nothing is handed in without one. */
+  const exportFailed = !exporting && draft !== undefined && draft.contents.hasTimeline && errors.has("video");
   const sources = [
     ...(packId !== undefined && published.has(packId) ? [{ value: publishedSource, label: t("submit.publishedVersion") }] : []),
     ...projectOptions(projects.filter(project => project.exists)),
@@ -457,24 +488,31 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
                 <FieldErrors warning messages={warnings}/>
               </div>
               <PackDetailsForm draft={draft} tags={tags} disabled={busy} errorsOf={errorsOf}
-                access={access} onAccess={choosesAccess ? setChosenAccess : undefined} onChange={changeDraft}
-                onFieldError={(field, message) => setErrors(current => new Map(current).set(field, [message]))} onUploading={setUploading}/>
+                access={access} onAccess={choosesAccess ? setChosenAccess : undefined} onChange={changeDraft} exporting={exporting}
+                onRetry={exportFailed ? () => void exportVideo(source, draft.directory) : undefined}
+                onUploading={(running, failure) => {
+                  setUploading(running);
+                  if (failure !== undefined) setErrors(current => new Map(current).set("cover", [failure]));
+                }}/>
             </div>
             <FieldErrors messages={error === undefined ? [] : [error]}/>
             <footer className="studio-modal-footer">
-              <FooterProgress label={work === "submit" ? t("submit.uploading") : work === "check" ? t("submit.checking") : undefined} value={progress}/>
+              <FooterProgress label={work === "submit" ? t("submit.uploading") : work === "check" ? t("submit.checking")
+                : exporting ? t("submit.exporting") : undefined} value={progress}/>
               <button type="button" className="studio-btn-secondary" onClick={() => {
                 if (work === "check") {
                   close();
                 } else if (busy) {
                   cancellation.current?.abort();
                 } else {
+                  exportRun.current?.abort();
+                  setExporting(false);
                   setError(undefined);
                   setErrors(new Map());
                   setStep("content");
                 }
               }}>{work === "check" ? base("common.close") : busy ? base("common.cancel") : t("submit.back")}</button>
-              <button type="submit" className="studio-btn-primary" disabled={busy || uploading}>{t("submit.action")}</button>
+              <button type="submit" className="studio-btn-primary" disabled={busy || uploading || exporting || exportFailed}>{t("submit.action")}</button>
             </footer>
           </form>
         )}

@@ -148,23 +148,23 @@ export async function checkoutPack(packId: string, signal: AbortSignal): Promise
   return readableDraft(await postHost<PackDraft>("/api/packs/checkout", { packId }, { signal }));
 }
 
-export function savePackDraft(draft: Pick<PackDraft, "directory" | "manifest" | "listing">): Promise<PackDraft> {
+/** Saves what the form can change. The Host writes the finished video and its cover into the listing itself. */
+export function savePackDraft({ directory, manifest, listing, contents }: PackDraft): Promise<StoredPackDraft> {
   return postHost("/api/packs/draft", {
-    directory: draft.directory,
-    manifest: draft.manifest,
-    listing: draft.listing,
+    directory,
+    manifest,
+    listing: { tags: listing.tags, ...(contents.hasTimeline ? {} : { cover: listing.cover }) },
   }, { method: "PUT" });
+}
+
+/** Exports the finished video of a project and takes the cover from it. */
+export async function renderPackShowcase(projectId: string, directory: string, signal: AbortSignal): Promise<PackDraft> {
+  return readableDraft(await postHost<PackDraft>("/api/packs/showcase", { projectId, directory }, { signal }));
 }
 
 export async function uploadDraftMedia(directory: string, name: string, file: Blob): Promise<string> {
   const query = new URLSearchParams({ directory, name });
   return (await uploadFile<{ readonly path: string }>(`/api/packs/draft/media?${query}`, file)).path;
-}
-
-/** Saves a cover beside an Offering in the Pack directory and returns its path. */
-export async function uploadOfferingCover(directory: string, component: string, offering: string, file: File): Promise<string> {
-  const query = new URLSearchParams({ directory, component, offering, name: file.name });
-  return (await uploadFile<{ readonly path: string }>(`/api/packs/draft/cover?${query}`, file)).path;
 }
 
 export function deleteDraftMedia(directory: string, path: string): Promise<void> {

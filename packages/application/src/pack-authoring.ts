@@ -77,12 +77,24 @@ export type PackSubmissionResult = {
   readonly problems: readonly PackProblem[];
 };
 
+export type RenderPackShowcaseInput = {
+  /** The project that the Pack directory was built from. */
+  readonly project: ProjectHost;
+  readonly directory: string;
+  readonly signal?: AbortSignal;
+};
+
 /** Makes, checks and submits Packs. The Pack directory holds pure Pack files; storefront media is staged outside it. */
 export interface ApplicationPackAuthoringService {
   projectContents(project: ProjectHost): Promise<PackContentsProjection>;
   build(input: BuildPackInput): Promise<BuildPackResult>;
+  /**
+   * Exports the timeline of the project and takes the cover from the finished video. Both become the listing draft of
+   * the Pack. Stored render segments are used again.
+   */
+  renderShowcase(input: RenderPackShowcaseInput): Promise<PackDraft>;
   readDraft(directory: string): Promise<PackDraft>;
-  /** Replaces `pack.json` inside the Pack directory and/or the external storefront `listing` draft. */
+  /** Replaces `pack.json` inside the Pack directory and/or the given fields of the external storefront `listing` draft. */
   writeDraft(input: {
     readonly directory: string;
     readonly manifest?: Readonly<Record<string, unknown>>;
@@ -94,21 +106,9 @@ export interface ApplicationPackAuthoringService {
     readonly name: string;
     readonly content: AsyncIterable<Uint8Array>;
   }): Promise<{ readonly path: string }>;
-  /**
-   * Saves a cover beside the Offering of a component inside the Pack directory, in place of the one it has,
-   * and returns its Pack-relative path.
-   */
-  writeOfferingCover(input: {
-    readonly directory: string;
-    readonly component: string;
-    readonly offering: string;
-    /** Name of the chosen file, which says its format. */
-    readonly name: string;
-    readonly content: AsyncIterable<Uint8Array>;
-  }): Promise<{ readonly path: string }>;
-  /** Deletes one external storefront file (`listing/...`) or one Offering cover inside the Pack. */
+  /** Deletes one external storefront file (`listing/...`). */
   deleteDraftMedia(directory: string, path: string): Promise<void>;
-  /** Resolves an external storefront file (`listing/...`), an Offering cover, or a file under `assets/`. */
+  /** Resolves an external storefront file (`listing/...`). */
   resolveDraftFile(directory: string, path: string): Promise<ResolvedPackFile | undefined>;
   validate(input: {
     readonly directory: string;

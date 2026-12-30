@@ -90,6 +90,7 @@ export type {
   PackDraft,
   PackSubmissionResult,
   PackValidation,
+  RenderPackShowcaseInput,
 } from "./pack-authoring.js";
 export {
   ApplicationJobTracker,

@@ -1,33 +1,14 @@
-import {
-  maxPackTags,
-  packAccessLevels,
-  packCategories,
-  type PackAccess,
-  type PackCategory,
-} from "@hypit/application/projection";
+import { maxPackTags, packAccessLevels, type PackAccess } from "@hypit/application/projection";
 import { resolveLocalizedText } from "@hypit/project";
-import { Plus } from "lucide-react";
+import { Film } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useI18n } from "../shared/i18n.js";
-import { expandMotion } from "../shared/motion.js";
-import {
-  draftFileUrl,
-  uploadDraftMedia,
-  uploadOfferingCover,
-  type CommunityTag,
-  type PackContentsProjection,
-  type PackDraft,
-  type PackListingDraft,
-  type PackVideo,
-} from "./api.js";
-import {
-  freeMediaName, imageAspect, offeringField, readVideo, textIn, withCover, withText,
-} from "./draft.js";
-import { ClearButton, Field, FieldErrors, MediaInput, MultiSelectField, Reveal, SelectField } from "./fields.js";
+import { fadeMotion } from "../shared/motion.js";
+import { draftFileUrl, uploadDraftMedia, type CommunityTag, type PackContentsProjection, type PackDraft } from "./api.js";
+import { imageAspect, textIn, withText } from "./draft.js";
+import { Field, MediaInput, MultiSelectField, SelectField } from "./fields.js";
 import { useCommunityT } from "./i18n.js";
-
-const maxVideos = 3;
 
 function toggled<Value>(values: ReadonlySet<Value>, changed: readonly Value[], included: boolean): ReadonlySet<Value> {
   const next = new Set(values);
@@ -91,210 +72,114 @@ export function ContentPicker({ contents, selected, disabled, onChange }: {
   );
 }
 
-/** Everything people see before they use a Pack. Text is written in the interface language. */
-export function PackDetailsForm({ draft, tags, access, disabled, errorsOf, onAccess, onChange, onFieldError, onUploading }: {
+/** What only the author knows about a Pack. Text is written in the interface language. */
+export function PackDetailsForm({ draft, tags, access, exporting, disabled, errorsOf, onAccess, onChange, onRetry, onUploading }: {
   readonly draft: PackDraft;
   readonly tags: readonly CommunityTag[];
   readonly access: PackAccess;
+  /** The finished video is being made. */
+  readonly exporting: boolean;
   readonly disabled: boolean;
   readonly errorsOf: (field: string) => readonly string[];
   /** Undefined when this account or this Pack cannot choose it. */
   readonly onAccess: ((access: PackAccess) => void) | undefined;
   /** `field` is the one whose errors the change may have solved. */
   readonly onChange: (change: (draft: PackDraft) => PackDraft, field: string) => void;
-  readonly onFieldError: (field: string, message: string) => void;
-  readonly onUploading: (uploading: boolean) => void;
+  /** Exports the video again after it failed. */
+  readonly onRetry: (() => void) | undefined;
+  readonly onUploading: (uploading: boolean, failure?: string) => void;
 }) {
   const t = useCommunityT();
-  const { locale } = useI18n();
+  const { t: base, locale } = useI18n();
   const reduced = useReducedMotion();
   const { directory, manifest, listing, contents } = draft;
-  const [uploading, setUploading] = useState<ReadonlySet<string>>(new Set());
-  // A replaced file may reuse a name, so its address changes with every upload.
-  const [version, setVersion] = useState(0);
-  const latest = useRef(draft);
-  latest.current = draft;
-
-  useEffect(() => { onUploading(uploading.size > 0); }, [uploading, onUploading]);
-
+  const [uploading, setUploading] = useState(false);
+  // A new file has the name of the last one, so its address changes with every draft that brings one.
+  const version = useVersion(listing.videos ?? listing.cover);
   const url = (path: string | undefined) => (path === undefined ? undefined : draftFileUrl(directory, path, version));
-  const changeListing = (field: string, change: (listing: PackListingDraft) => PackListingDraft) =>
-    onChange(current => ({ ...current, listing: change(current.listing) }), field);
-  const changeVideo = (id: string, patch: Partial<PackVideo>) => changeListing(`video:${id}${"poster" in patch ? ":poster" : ""}`, current => ({
-    ...current,
-    videos: (current.videos ?? []).map(video => (video.id === id ? { ...video, ...patch } : video)),
-  }));
 
-  /** Saves a file for one place in the form. `slot` marks that place as busy. */
-  const store = async (slot: string, field: string, save: () => Promise<string>, apply: (path: string) => void) => {
-    setUploading(current => toggled(current, [slot], true));
+  const pickCover = async (file: File) => {
+    setUploading(true);
+    onUploading(true);
+    let failure: string | undefined;
     try {
-      const path = await save();
-      setVersion(current => current + 1);
-      apply(path);
-    } catch (failure) {
-      onFieldError(field, failure instanceof Error ? failure.message : String(failure));
+      const [aspect, poster] = await Promise.all([imageAspect(file), uploadDraftMedia(directory, coverName(file), file)]);
+      onChange(current => ({
+        ...current,
+        listing: { ...current.listing, cover: { ...(aspect === undefined ? {} : { aspect }), poster } },
+      }), "cover");
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
     } finally {
-      setUploading(current => toggled(current, [slot], false));
+      setUploading(false);
+      onUploading(false, failure);
     }
   };
 
-  const upload = (slot: string, field: string, stem: string, file: File | Blob, apply: (path: string) => void) =>
-    store(slot, field, () => uploadDraftMedia(directory, freeMediaName(stem, file, latest.current.listing), file), apply);
-
-  /** A cover belongs to its Offering inside the Pack. */
-  const pickOfferingCover = (component: string, offering: string, kind: "poster" | "motion", file: File) => {
-    const field = offeringField(component, offering);
-    return store(`${field}:${kind}`, field, () => uploadOfferingCover(directory, component, offering, file),
-      path => onChange(current => withCover(current, { component, offering }, { [kind]: path }), field));
-  };
-
-  const pickCover = async (file: File) => {
-    const aspect = await imageAspect(file);
-    await upload("cover", "cover", "cover", file, path => changeListing("cover", current => ({
-      ...current,
-      cover: { ...current.cover, ...(aspect === undefined ? {} : { aspect }), poster: path },
-    })));
-  };
-
-  const pickVideo = async (file: File, id?: string) => {
-    const taken = new Set((latest.current.listing.videos ?? []).map(video => video.id));
-    let target = id ?? "video";
-    for (let index = 2; id === undefined && taken.has(target); index += 1) target = `video-${index}`;
-    const slot = id ?? "new-video";
-    const info = await readVideo(file);
-    await upload(slot, id === undefined ? "videos" : `video:${id}`, target, file, src => {
-      const shape = info === undefined ? {} : { aspect: info.aspect };
-      if (id !== undefined) changeVideo(id, { src, ...shape });
-      else {
-        changeListing("videos", current => ({ ...current, videos: [...(current.videos ?? []), { id: target, src, ...shape }] }));
-      }
-    });
-    const added = latest.current.listing.videos?.find(video => video.id === target);
-    if (info?.frame !== undefined && added?.poster === undefined) await pickPoster(target, info.frame);
-  };
-
-  const pickPoster = (id: string, file: File | Blob) =>
-    upload(`${id}:poster`, `video:${id}:poster`, `${id}-poster`, file, poster => changeVideo(id, { poster }));
-
-  const textField = (field: "title" | "summary" | "description" | "prompt", rows: number | undefined) => {
+  const textField = (field: "title" | "summary", rows?: number) => {
     const value = manifest[field];
-    const input = (id: string) => {
-      const props = {
-        id,
-        value: textIn(value, locale),
-        // What people read in this language until something is written here.
-        placeholder: (value === undefined ? "" : resolveLocalizedText(value, locale)),
-        disabled,
-        onChange: (event: { readonly target: { readonly value: string } }) => {
-          const text = event.target.value;
-          onChange(current => ({
-            ...current,
-            manifest: { ...current.manifest, [field]: withText(current.manifest[field], locale, text) },
-          }), field);
-        },
-      };
-      return rows === undefined ? <input {...props}/> : <textarea {...props} rows={rows}/>;
-    };
-    return <Field label={t(`submit.${field}`)} errors={errorsOf(field)}>{input}</Field>;
+    return (
+      <Field label={t(`submit.${field}`)} errors={errorsOf(field)}>
+        {id => {
+          const props = {
+            id,
+            value: textIn(value, locale),
+            // What people read in this language until something is written here.
+            placeholder: value === undefined ? "" : resolveLocalizedText(value, locale),
+            disabled,
+            onChange: (event: { readonly target: { readonly value: string } }) => {
+              const text = event.target.value;
+              onChange(current => ({
+                ...current,
+                manifest: { ...current.manifest, [field]: withText(current.manifest[field], locale, text) },
+              }), field);
+            },
+          };
+          return rows === undefined ? <input {...props}/> : <textarea {...props} rows={rows}/>;
+        }}
+      </Field>
+    );
   };
 
-  const videos = listing.videos ?? [];
-  const offerings = contents.components.flatMap(({ component, offerings: all }) => all.map(offering => ({ component, ...offering })));
-
+  const video = exporting ? undefined : listing.videos?.[0];
   return (
     <>
-      {textField("title", undefined)}
-      {textField("summary", undefined)}
-      {textField("description", 3)}
-      <div className="studio-field-row">
-        <Field label={t("submit.category")} errors={errorsOf("category")}>
-          <SelectField label={t("submit.category")} value={listing.category ?? ""} placeholder={t("submit.choose")} disabled={disabled}
-            options={packCategories.map(category => ({ value: category, label: t(`category.${category}`) }))}
-            onChange={next => changeListing("category", current => ({ ...current, category: next as PackCategory }))}/>
+      {contents.hasTimeline ? (
+        <Field label={t("submit.video")} errors={errorsOf("video")}>
+          <div className="project-card-media studio-media-output">
+            <AnimatePresence initial={false} mode="wait">
+              {video !== undefined ? (
+                <motion.video key={url(video.src)} src={url(video.src)} poster={url(video.poster)} controls playsInline preload="metadata" {...fadeMotion(reduced)}/>
+              ) : onRetry !== undefined ? (
+                <motion.div key="retry" className="project-card-placeholder" {...fadeMotion(reduced)}>
+                  <button type="button" className="studio-btn-secondary" onClick={onRetry}>{base("app.retry")}</button>
+                </motion.div>
+              ) : (
+                <motion.div key="empty" className="project-card-placeholder" aria-hidden="true" {...fadeMotion(reduced)}>
+                  <Film size={20} strokeWidth={1.6}/>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
         </Field>
-        <Field label={t("submit.tags")} errors={errorsOf("tags")}>
-          <MultiSelectField label={t("submit.tags")} value={listing.tags ?? []} limit={maxPackTags} disabled={disabled}
-            options={tags.map(({ id, names }) => ({
-              value: id,
-              label: names[locale] ?? names.en ?? id,
-              keywords: [id, ...Object.values(names)].join(" "),
-            }))}
-            placeholder={t("submit.choose")} searchLabel={t("submit.searchTags")} emptyLabel={t("submit.noTags")}
-            onChange={next => changeListing("tags", current => ({ ...current, tags: next }))}/>
-        </Field>
-      </div>
-      {textField("prompt", 3)}
-
-      <div className="studio-field-row">
+      ) : (
         <Field label={t("submit.cover")} errors={errorsOf("cover")}>
-          <MediaInput label={t("submit.cover")} kind="image" source={url(listing.cover?.poster)} busy={uploading.has("cover")} disabled={disabled}
+          <MediaInput label={t("submit.cover")} source={url(listing.cover?.poster)} busy={uploading} disabled={disabled}
             onPick={file => void pickCover(file)}/>
         </Field>
-        <Field label={t("submit.coverPreview")} errors={errorsOf("coverPreview")}
-          action={(
-            <ClearButton label={t("submit.remove")} shown={listing.cover?.preview !== undefined} disabled={disabled}
-              onClick={() => changeListing("coverPreview", current => {
-                const { preview: _previous, ...cover } = current.cover ?? {};
-                return { ...current, cover };
-              })}/>
-          )}>
-          <MediaInput label={t("submit.coverPreview")} kind="video" source={url(listing.cover?.preview)} busy={uploading.has("coverPreview")}
-            disabled={disabled} onPick={file => void upload("coverPreview", "coverPreview", "cover-preview", file, preview =>
-              changeListing("coverPreview", current => ({ ...current, cover: { ...current.cover, preview } })))}/>
-        </Field>
-      </div>
-
-      <AnimatePresence initial={false}>
-        {videos.map((video, index) => (
-          <motion.div key={video.id} className="studio-reveal" {...expandMotion(reduced)}>
-            <div className="studio-field-row">
-              <Field label={videos.length > 1 ? `${t("submit.video")} ${index + 1}` : t("submit.video")} errors={errorsOf(`video:${video.id}`)}
-                action={(
-                  <ClearButton label={t("submit.remove")} disabled={disabled} onClick={() => changeListing(`video:${video.id}`, current => ({
-                    ...current,
-                    videos: (current.videos ?? []).filter(entry => entry.id !== video.id),
-                  }))}/>
-                )}>
-                <MediaInput label={t("submit.video")} kind="video" source={url(video.src)} busy={uploading.has(video.id)} disabled={disabled}
-                  onPick={file => void pickVideo(file, video.id)}/>
-              </Field>
-              <Field label={t("submit.poster")} errors={errorsOf(`video:${video.id}:poster`)}>
-                <MediaInput label={t("submit.poster")} kind="image" source={url(video.poster)} busy={uploading.has(`${video.id}:poster`)}
-                  disabled={disabled} onPick={file => void pickPoster(video.id, file)}/>
-              </Field>
-            </div>
-          </motion.div>
-        ))}
-      </AnimatePresence>
-      <Reveal show={videos.length === 0}>
-        <div className="studio-field-row">
-          <Field label={t("submit.video")} errors={errorsOf("videos")}>
-            <MediaInput label={t("submit.video")} kind="video" source={undefined} busy={uploading.has("new-video")} disabled={disabled}
-              onPick={file => void pickVideo(file)}/>
-          </Field>
-        </div>
-      </Reveal>
-      <Reveal show={videos.length > 0 && videos.length < maxVideos}>
-        <AddVideoButton busy={uploading.has("new-video")} disabled={disabled} onPick={file => void pickVideo(file)}/>
-      </Reveal>
-      <FieldErrors messages={videos.length > 0 ? errorsOf("videos") : []}/>
-
-      <Reveal show={offerings.length > 0}>
-        <Field label={t("submit.components")} errors={[]}>
-          {offerings.length > 0 && <div className="studio-choices is-editable">
-            {offerings.map(({ component, offering, title, poster, motion: clip }) => {
-              const field = offeringField(component, offering);
-              return (
-                <OfferingRow key={field} title={resolveLocalizedText(title, locale) || offering} component={component} poster={url(poster)} motion={url(clip)}
-                  busy={kind => uploading.has(`${field}:${kind}`)} disabled={disabled} errors={errorsOf(field)}
-                  onPick={(kind, file) => void pickOfferingCover(component, offering, kind, file)}/>
-              );
-            })}
-          </div>}
-        </Field>
-      </Reveal>
-
+      )}
+      {textField("title")}
+      {textField("summary", 3)}
+      <Field label={t("submit.tags")} errors={errorsOf("tags")}>
+        <MultiSelectField label={t("submit.tags")} value={listing.tags ?? []} limit={maxPackTags} disabled={disabled}
+          options={tags.map(({ id, names }) => ({
+            value: id,
+            label: names[locale] ?? names.en ?? id,
+            keywords: [id, ...Object.values(names)].join(" "),
+          }))}
+          placeholder={t("submit.choose")} searchLabel={t("submit.searchTags")} emptyLabel={t("submit.noTags")}
+          onChange={next => onChange(current => ({ ...current, listing: { ...current.listing, tags: next } }), "tags")}/>
+      </Field>
       {onAccess !== undefined && (
         <Field label={t("submit.access")} errors={errorsOf("access")}>
           <SelectField label={t("submit.access")} value={access} disabled={disabled}
@@ -306,50 +191,13 @@ export function PackDetailsForm({ draft, tags, access, disabled, errorsOf, onAcc
   );
 }
 
-function AddVideoButton({ busy, disabled, onPick }: {
-  readonly busy: boolean;
-  readonly disabled: boolean;
-  readonly onPick: (file: File) => void;
-}) {
-  const t = useCommunityT();
-  const input = useRef<HTMLInputElement>(null);
-  return (
-    <div className="studio-field">
-      <input ref={input} type="file" hidden accept="video/mp4,video/webm" onChange={event => {
-        const file = event.currentTarget.files?.[0];
-        event.currentTarget.value = "";
-        if (file !== undefined) onPick(file);
-      }}/>
-      <button type="button" className="studio-btn-secondary" disabled={disabled || busy} onClick={() => input.current?.click()}>
-        <Plus size={14} strokeWidth={1.9} aria-hidden="true"/><span>{t("submit.addVideo")}</span>
-      </button>
-    </div>
-  );
+function coverName(file: File): string {
+  return `cover${/\.[^.]+$/u.exec(file.name)?.[0].toLowerCase() ?? ""}`;
 }
 
-/** An Offering with its covers inside the Pack. Its title comes from the component. */
-function OfferingRow({ title, component, poster, motion: clip, busy, disabled, errors, onPick }: {
-  readonly title: string;
-  readonly component: string;
-  readonly poster: string | undefined;
-  readonly motion: string | undefined;
-  readonly busy: (kind: "poster" | "motion") => boolean;
-  readonly disabled: boolean;
-  readonly errors: readonly string[];
-  readonly onPick: (kind: "poster" | "motion", file: File) => void;
-}) {
-  const t = useCommunityT();
-  return (
-    <div>
-      <div className="studio-choice" data-invalid={errors.length > 0 || undefined}>
-        <span className="studio-choice-name" title={title}>{title}</span>
-        <span className="studio-choice-hint" title={component}>{component}</span>
-        <MediaInput small label={t("submit.cardPoster")} kind="image" source={poster} busy={busy("poster")} disabled={disabled}
-          onPick={file => onPick("poster", file)}/>
-        <MediaInput small label={t("submit.cardMotion")} kind="video" source={clip} busy={busy("motion")} disabled={disabled}
-          onPick={file => onPick("motion", file)}/>
-      </div>
-      <FieldErrors messages={errors}/>
-    </div>
-  );
+/** Counts how often `value` was replaced. */
+function useVersion(value: unknown): number {
+  const last = useRef({ value, version: 0 });
+  if (last.current.value !== value) last.current = { value, version: last.current.version + 1 };
+  return last.current.version;
 }

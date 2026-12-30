@@ -26,6 +26,7 @@ import {
   type PackListing,
   type PackSubmissionResult,
   type PackValidation,
+  type RenderPackShowcaseInput,
 } from "@hypit/application";
 import {
   downloadFile,
@@ -38,22 +39,22 @@ import {
   type PackContentGrantResolver,
 } from "@hypit/application/node";
 import { classifyProjectAssetFile } from "@hypit/media";
-import { HypitError, isValidComponentId, isValidOfferingId } from "@hypit/project";
+import type { NleDeliveryService } from "@hypit/nle/delivery";
+import { HypitError, type ProjectHost } from "@hypit/project";
 import type { LocalMediaToolchain } from "@hypit/render-local/media";
 import { generatedPackEntries, writePackFiles } from "./build.js";
-import { findOwnComponents } from "./components.js";
-import { directoryPackContents, loadDirectoryComponents, projectPackContents } from "./contents.js";
+import { directoryPackContents, loadDirectoryComponents, projectPackContents, readProjectPackSources } from "./contents.js";
 import { checkListingDocument, checkListingMediaFile } from "./documents.js";
 import {
   isLocalOnlyName,
   isPortablePackPath,
   listPackFiles,
-  offeringCoverExtensions,
-  offeringCoverKind,
   packManifestFile,
+  packTimelineFile,
   type PackFile,
 } from "./files.js";
 import { errorText } from "./problems.js";
+import { renderShowcase } from "./showcase.js";
 import { addLoadedComponents, inspectPack } from "./validate.js";
 
 export type OpenPackAuthoringOptions = {
@@ -65,6 +66,8 @@ export type OpenPackAuthoringOptions = {
   readonly listingStoreRoot: string;
   /** Where a Pack is checked out when no directory is given. */
   readonly checkoutParent: () => string;
+  /** The exports of a project, which every caller shares. */
+  readonly delivery: (project: ProjectHost) => NleDeliveryService;
 };
 
 type Fields = Readonly<Record<string, unknown>>;
@@ -76,6 +79,19 @@ type UploadTarget = {
 };
 
 const listingFile = "listing.json";
+
+/** What people start with when they use a Pack whose author wrote nothing else. */
+const defaultPrompt = {
+  en: "Make a new video in the style of this Pack.",
+  "zh-CN": "按照这个 Pack 的风格制作一个新视频。",
+  "zh-TW": "依照這個 Pack 的風格製作一部新影片。",
+  ja: "この Pack のスタイルで新しい動画を作ってください。",
+  ko: "이 Pack의 스타일로 새 영상을 만들어 주세요.",
+  es: "Haz un video nuevo con el estilo de este Pack.",
+  fr: "Crée une nouvelle vidéo dans le style de ce Pack.",
+  de: "Erstelle ein neues Video im Stil dieses Packs.",
+  pt: "Crie um novo vídeo no estilo deste Pack.",
+};
 
 function fields(value: unknown): Fields {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Fields : {};
@@ -169,7 +185,7 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
   }
 
   function track<Result>(
-    name: "build" | "submit",
+    name: "build" | "showcase" | "submit",
     packId: string,
     title: string,
     signal: AbortSignal | undefined,
@@ -308,7 +324,10 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
             id: packId,
             title: project.boundary.manifest.name,
             author: { name: me!.name, handle: me!.handle },
+            prompt: defaultPrompt,
           });
+        } else if (before.manifest.prompt === undefined) {
+          await writeFields(directory, packManifestFile, { ...before.manifest, prompt: defaultPrompt });
         }
         progress(1);
         return {
@@ -319,6 +338,37 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
       } finally {
         await rm(staged, { recursive: true, force: true });
       }
+    });
+  }
+
+  async function showcase(input: RenderPackShowcaseInput): Promise<PackDraft> {
+    const { project } = input;
+    const { directory, packId } = await openDirectory(input.directory);
+    const { timeline } = await readProjectPackSources(project);
+    if (timeline === undefined || !existsSync(join(directory, packTimelineFile))) {
+      throw new HypitError("precondition", "pack-without-timeline", `${packId} has no timeline to export. Choose a cover image for it.`);
+    }
+    // One after the other, because a repeated export replaces the files of the last one.
+    return await exclusively(`showcase:${packId}`, () => track("showcase", packId, `Exporting the video of ${packId}`, input.signal, async (signal, progress) => {
+      const listing = await renderShowcase({
+        project, timeline, delivery: options.delivery(project), directory: join(listingDirFor(packId), "listing"), tools, signal, onProgress: progress,
+      });
+      const draft = await writeDraft({ directory, listing });
+      const shown = new Set([listing.cover.poster, listing.cover.preview, ...listing.videos.map(video => video.src)]);
+      for (const [path, { address }] of await listStagedListingFiles(packId)) if (!shown.has(path)) await rm(address, { force: true });
+      return draft;
+    }));
+  }
+
+  async function writeDraft(input: Parameters<ApplicationPackAuthoringService["writeDraft"]>[0]): Promise<PackDraft> {
+    const { directory, packId } = await openDirectory(input.directory);
+    if (input.manifest !== undefined && input.manifest.id !== packId) {
+      throw new HypitError("invalid-request", "invalid-pack-id", `The Pack ID must stay ${packId}.`);
+    }
+    return await exclusively(directory, async () => {
+      if (input.manifest !== undefined) await writeFields(directory, packManifestFile, input.manifest);
+      if (input.listing !== undefined) await writeFields(listingDirFor(packId), listingFile, { ...await readStoredListing(packId), ...input.listing });
+      return await readDraft(directory);
     });
   }
 
@@ -605,14 +655,6 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
     return join(listingDirFor(packId), path);
   }
 
-  /** Address of an Offering cover inside the Pack directory. */
-  function offeringCoverPath(directory: string, path: string): string {
-    if (offeringCoverKind(path) === undefined || path.split("/").includes("..") || !isPortablePackPath(path)) {
-      throw new HypitError("invalid-request", "invalid-pack-media", `${path} is not a valid Offering cover path.`);
-    }
-    return join(directory, path);
-  }
-
   async function save(address: string, content: AsyncIterable<Uint8Array>): Promise<void> {
     await mkdir(dirname(address), { recursive: true });
     const staged = join(dirname(address), `.${randomUUID()}.tmp`);
@@ -628,17 +670,8 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
     projectContents: projectPackContents,
     build,
     readDraft,
-    async writeDraft(input) {
-      const { directory, packId } = await openDirectory(input.directory);
-      if (input.manifest !== undefined && input.manifest.id !== packId) {
-        throw new HypitError("invalid-request", "invalid-pack-id", `The Pack ID must stay ${packId}.`);
-      }
-      return await exclusively(directory, async () => {
-        if (input.manifest !== undefined) await writeFields(directory, packManifestFile, input.manifest);
-        if (input.listing !== undefined) await writeFields(listingDirFor(packId), listingFile, input.listing);
-        return await readDraft(directory);
-      });
-    },
+    writeDraft,
+    renderShowcase: showcase,
     async writeDraftMedia(input) {
       const { packId } = await openDirectory(input.directory);
       const path = `listing/${input.name.normalize("NFC")}`;
@@ -646,48 +679,16 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
       await save(address, input.content);
       return { path };
     },
-    async writeOfferingCover({ component, offering, name, content, ...input }) {
-      const { directory } = await openDirectory(input.directory);
-      const extension = extname(name).toLowerCase();
-      const folder = `components/${component}/offerings`;
-      const path = `${folder}/${offering}${extension}`;
-      const kind = offeringCoverKind(path);
-      const isKnown = isValidComponentId(component) && isValidOfferingId(offering)
-        && (await findOwnComponents(directory)).some(entry => entry.componentName === component && entry.sourceKind === "directory");
-      if (!isKnown) throw new HypitError("not-found", "pack-component-not-found", `The Pack has no component "${component}".`);
-      if (kind === undefined) throw new HypitError("invalid-request", "invalid-pack-media", "A cover is a WebP, PNG or JPG image, or an MP4 or WebM video.");
-      return await exclusively(directory, async () => {
-        // A component without Offering files has one that is named after it. With a cover it needs a file, which keeps that name.
-        const title = existsSync(join(directory, folder, `${offering}.json`))
-          ? undefined
-          : (await loadDirectoryComponents({ directory, files: (await listPackFiles(directory, { local: true })).files })).offerings
-              .find(entry => entry.component === component && entry.offering === offering)?.title;
-        await save(offeringCoverPath(directory, path), content);
-        for (const other of offeringCoverExtensions[kind]) {
-          if (other !== extension) await rm(join(directory, folder, `${offering}${other}`), { force: true });
-        }
-        // The file is found by its name. A field that names another one would win.
-        const { [kind]: _named, ...preset } = title === undefined ? await readFields(join(directory, folder), `${offering}.json`) : { title };
-        await writeFields(join(directory, folder), `${offering}.json`, preset);
-        return { path };
-      });
-    },
     async deleteDraftMedia(path, file) {
-      const { directory, packId } = await openDirectory(path);
-      if (file.startsWith("listing/")) {
-        await rm(listingMediaPath(packId, file), { force: true });
-      } else {
-        await rm(offeringCoverPath(directory, file), { force: true });
-      }
+      const { packId } = await openDirectory(path);
+      await rm(listingMediaPath(packId, file), { force: true });
     },
     async resolveDraftFile(path, file) {
-      const { directory, packId } = await openDirectory(path);
-      const baseDir = file.startsWith("listing/") ? listingDirFor(packId) : directory;
-      if (!file.startsWith("listing/") && !file.startsWith("assets/") && offeringCoverKind(file) === undefined) return undefined;
+      const { packId } = await openDirectory(path);
+      const base = listingDirFor(packId);
+      const address = await realpath(listingMediaPath(packId, file)).catch(() => undefined);
       const mediaType = classifyProjectAssetFile(file)?.mediaType;
-      const address = await realpath(join(baseDir, file)).catch(() => undefined);
-      const realBase = await realpath(baseDir).catch(() => baseDir);
-      if (address === undefined || !isInside(realBase, address) || mediaType === undefined || !/^(?:image|video|audio)\//u.test(mediaType)) return undefined;
+      if (address === undefined || !isInside(await realpath(base), address) || mediaType === undefined) return undefined;
       const info = await stat(address);
       return info.isFile() ? { relPath: file, absPath: address, mediaType, bytes: info.size } : undefined;
     },

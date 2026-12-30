@@ -30,7 +30,7 @@ import { ensureNodeCanvas, openNodeCanvas, type NodeCanvas } from "@hypit/canvas
 import { createCanvasStudioProductProvider } from "@hypit/canvas/session";
 import { canvasStudioNodeProductAdapter } from "@hypit/canvas/session/node";
 import { createNleProject, serializeNleProject } from "@hypit/nle";
-import { projectRenderCacheScope } from "@hypit/nle/delivery";
+import { projectRenderCacheScope, type NleDeliveryStartHook } from "@hypit/nle/delivery";
 import { seedBuiltinComponents } from "@hypit/nle/node";
 import {
   projectCanvasFile,
@@ -42,6 +42,7 @@ import {
 } from "@hypit/project";
 import {
   createNleStudioProductProvider,
+  projectDeliveryService,
 } from "@hypit/nle/session";
 import {
   inspectNleProjectComponents,
@@ -216,6 +217,7 @@ export function openNodeHypitApplication(
     jobs,
     listingStoreRoot: join(dataRoot, "pack-submissions"),
     checkoutParent: () => state.settings().defaultProjectsDir,
+    delivery: project => projectDeliveryService(project, renderRuntime.video, trackDelivery),
   });
   const ownsRenderRuntime = options.renderRuntime === undefined;
   const renderRuntime = options.renderRuntime ?? openLocalRenderRuntime({
@@ -254,6 +256,49 @@ export function openNodeHypitApplication(
     },
     renderRuntime,
   });
+  const trackDelivery: NleDeliveryStartHook = async ({ projectRoot, handle, title, service }) => {
+    await host.runProjectBackgroundTask(
+      projectRoot,
+      {
+        id: `export:${handle}`,
+        kind: "export",
+        title,
+        cancel: () => {
+          service.cancel(handle);
+        },
+      },
+      async (_project, signal, job) => {
+        await new Promise<void>((resolveDone) => {
+          const onAbort = () => {
+            service.cancel(handle);
+          };
+          if (signal.aborted) {
+            service.cancel(handle);
+            resolveDone();
+            return;
+          }
+          signal.addEventListener("abort", onAbort, { once: true });
+          const unsubscribe = service.subscribe(handle, (observation) => {
+            if (observation.state === "running") {
+              const p = observation.progress;
+              if (p.phase === "visual" && p.totalFrames > 0) {
+                job.update({ progress: p.completedFrames / p.totalFrames });
+              } else if (p.phase === "audio" && p.totalStems !== undefined && p.totalStems > 0) {
+                job.update({ progress: (p.completedStems ?? 0) / p.totalStems });
+              } else if (p.phase === "mux") {
+                job.update({ progress: 0.98 });
+              }
+              return;
+            }
+            if (observation.state === "queued") return;
+            signal.removeEventListener("abort", onAbort);
+            unsubscribe();
+            resolveDone();
+          });
+        });
+      },
+    );
+  };
   const host = openApplicationHost({
     state,
     covers,
@@ -275,49 +320,7 @@ export function openNodeHypitApplication(
     products: [createNleStudioProductProvider({
       deliveryExecutor: renderRuntime.video,
       frameExecutor: renderRuntime.video,
-      trackDelivery: async ({ projectRoot, handle, title, service }) => {
-        await host.runProjectBackgroundTask(
-          projectRoot,
-          {
-            id: `export:${handle}`,
-            kind: "export",
-            title,
-            cancel: () => {
-              service.cancel(handle);
-            },
-          },
-          async (_project, signal, job) => {
-            await new Promise<void>((resolveDone) => {
-              const onAbort = () => {
-                service.cancel(handle);
-              };
-              if (signal.aborted) {
-                service.cancel(handle);
-                resolveDone();
-                return;
-              }
-              signal.addEventListener("abort", onAbort, { once: true });
-              const unsubscribe = service.subscribe(handle, (observation) => {
-                if (observation.state === "running") {
-                  const p = observation.progress;
-                  if (p.phase === "visual" && p.totalFrames > 0) {
-                    job.update({ progress: p.completedFrames / p.totalFrames });
-                  } else if (p.phase === "audio" && p.totalStems !== undefined && p.totalStems > 0) {
-                    job.update({ progress: (p.completedStems ?? 0) / p.totalStems });
-                  } else if (p.phase === "mux") {
-                    job.update({ progress: 0.98 });
-                  }
-                  return;
-                }
-                if (observation.state === "queued") return;
-                signal.removeEventListener("abort", onAbort);
-                unsubscribe();
-                resolveDone();
-              });
-            });
-          },
-        );
-      },
+      trackDelivery,
       segmentStore: renderRuntime.segmentStore,
       audioMixdownStore: renderRuntime.audioMixdownStore,
       prerender: {

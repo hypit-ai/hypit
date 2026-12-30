@@ -130,6 +130,16 @@ async function handleAuthoringRoutes(input: {
       }
       return true;
     }
+    case "POST showcase": {
+      const body = record(await jsonBody(request), "Pack showcase request");
+      const lease = await application.openProject({ id: requiredText(body.projectId, "projectId") });
+      try {
+        sendJson(response, 200, await authoring.renderShowcase({ project: lease.host, directory: directoryOf(body.directory), signal }));
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
     case "POST checkout": {
       const body = record(await jsonBody(request), "Pack checkout request");
       sendJson(response, 200, await authoring.checkout({
@@ -170,15 +180,6 @@ async function handleAuthoringRoutes(input: {
     case "POST draft/media":
       sendJson(response, 200, await authoring.writeDraftMedia({
         directory: directoryOf(url.searchParams.get("directory")),
-        name: requiredText(url.searchParams.get("name"), "name"),
-        content: request,
-      }));
-      return true;
-    case "POST draft/cover":
-      sendJson(response, 200, await authoring.writeOfferingCover({
-        directory: directoryOf(url.searchParams.get("directory")),
-        component: requiredText(url.searchParams.get("component"), "component"),
-        offering: requiredText(url.searchParams.get("offering"), "offering"),
         name: requiredText(url.searchParams.get("name"), "name"),
         content: request,
       }));

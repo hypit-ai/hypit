@@ -19,22 +19,23 @@ hypit pack profile                                          # Shows the username
 hypit pack profile --handle lin                             # Chooses it. Ask the user, it is part of every Pack ID
 
 hypit pack contents <project>                               # Components, Offerings and assets of a project
-hypit pack build <project> --id talking-captions            # Writes <project>/../talking-captions-pack
+hypit pack build <project> --id talking-captions            # Writes <project>/../talking-captions-pack and exports its video
 hypit pack tags whiteboard                                  # Finds optional storefront tags, in any language
-hypit pack validate <directory> --cover ./cover.webp --video ./demo.mp4
-hypit pack submit <directory> --cover ./cover.webp --video ./demo.mp4
+hypit pack validate <directory>
+hypit pack submit <directory>
 hypit pack status lin.talking-captions                      # Status, problems, reasons of the administrator
 ```
 
 1. **Build.** `pack build` creates a pure Pack directory with everything taken from the project and
-   fills in the Pack ID, the author and the title in `pack.json`.
-2. **Fill in.** Edit `pack.json` (`title`, `summary`, optional `description`, `author`, `prompt`),
+   fills in the Pack ID, the author, the title and a prompt in `pack.json`. When the Pack has a
+   timeline, it also exports the finished video through the export of the project, which uses
+   prerendered segments again, and takes the cover and the hover preview from it. They are kept
+   outside the Pack directory. Studio's Submit Pack dialog does the same.
+2. **Fill in.** Write the `summary` in `pack.json`, change `title` and `prompt` when they do not fit,
    put a picture beside each Offering under `components/<path>/offerings/`, and write `SKILL.md`.
-   Prepare the storefront cover image (and finished demo videos when the Pack has a timeline)
-   outside the Pack directory.
-3. **Validate.** Pass `--cover`, optional `--preview`, `--video` / `--videos`, and optional
-   `--category` / `--tags` (or edit them in Studio's Submit Pack dialog, which stages them outside
-   the Pack). Each problem names the file and the field, for example `pack.json summary` or
+3. **Validate.** A Pack without a timeline needs `--cover`. `--cover`, `--preview`, `--video` and
+   `--videos` replace what was exported, until the next `pack build`. `--category` and `--tags` are
+   optional. Each problem names the file and the field, for example `pack.json summary` or
    `listing cover.poster`. The command ends with exit code 1 while problems exist.
 4. **Submit** when the user asks for it. The Host packs the pure Pack directory unchanged
    (`pack.zip === install.zip`), uploads it alongside the external storefront listing media, and
@@ -154,8 +155,8 @@ components/titles/neon/
 
 ### External Storefront Listing (Outside the Pack)
 
-When submitting via Studio or CLI (`--cover`, `--preview`, `--video`/`--videos`, `--category`,
-`--tags`), the storefront listing travels beside the pure Pack archive:
+The storefront listing travels beside the pure Pack archive. `pack build` makes the cover and the
+video of a Pack with a timeline. A video over 500 MB is encoded once more to fit:
 
 | Field | Required | Content |
 | --- | --- | --- |
