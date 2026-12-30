@@ -28,7 +28,6 @@ export type PackGrantedObject = {
   readonly url: string;
   readonly sha256: string;
   readonly bytes: number;
-  readonly version: number;
   readonly expiresAt: string;
 };
 
@@ -155,7 +154,6 @@ export function openNodeApplicationPacks(options: OpenNodeApplicationPacksOption
       onProgress(1);
       return {
         packId,
-        version: granted.version,
         directory: await realpath(targetDir),
         bytes: granted.bytes,
         hasTimeline: existsSync(join(targetDir, projectTimelineFile)),

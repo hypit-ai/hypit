@@ -294,7 +294,7 @@ export const packActions: readonly ActionDefinition[] = [
       return {
         value: { ...downloaded, ...(hasSkill ? { skillPath } : {}) },
         text: [
-          `Downloaded ${downloaded.packId} version ${downloaded.version} (${formatBytes(downloaded.bytes)})`,
+          `Downloaded ${downloaded.packId} (${formatBytes(downloaded.bytes)})`,
           `directory: ${downloaded.directory}`,
           ...(hasSkill ? [`skill: ${skillPath}`] : []),
         ].join("\n"),

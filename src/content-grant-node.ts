@@ -16,14 +16,14 @@ export function createNodePackContentGrantResolver(access: NodeHypiHubAccess): P
         throw new HypiHubContentGrantError("missing_token", `Sign in to Hypit to download Pack "${packId}". Run \`hypit auth login\`.`, 401);
       }
       const expectedCdnOrigin = nodeHypitCdnOrigin();
-      const { object, version: granted, expiresAt } = await requestHypiHubContentGrant({
+      const { object, expiresAt } = await requestHypiHubContentGrant({
         packId,
       }, {
         credential,
         ...(expectedCdnOrigin === undefined ? {} : { expectedCdnOrigin }),
         ...(signal === undefined ? {} : { signal }),
       });
-      return { ...object, version: granted, expiresAt };
+      return { ...object, expiresAt };
     },
   };
 }
