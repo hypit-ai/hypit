@@ -203,6 +203,8 @@ export type PictureWorkerBackend = {
     staged: StagedPictureProgram,
     options: LocalPictureRenderOptions,
   ): Promise<PictureFrameCaptureWorker>;
+  /** A tab of one remote browser that can continue its work, after a page reload for example. */
+  clientProfileOfBrowser?(browserId: string): RenderClientProfile | undefined;
   /** Whether a Studio tab is connected. Absent on backends that are a browser themselves. */
   hasConnectedBrowser?(): boolean;
   /** Optional check whether any tab of a remote browser is currently connected. */

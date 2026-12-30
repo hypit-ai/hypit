@@ -34,7 +34,7 @@ import {
   isWebCodecsUnavailableError,
   renderRawVisualLocally,
 } from "../render.js";
-import { planDeliveryExecution } from "../execution-plan.js";
+import { findDeliverySegment, planDeliveryExecution, type PlanDeliveryExecutionInput } from "../execution-plan.js";
 import { mergeExecutionTimings } from "../execution-timings.js";
 import { resolveRenderRoute, type RenderRoute } from "../render-route.js";
 import { extractPassthroughSegments, renderDeliverySegments } from "../segment-delivery.js";
@@ -54,6 +54,9 @@ import { buildHardwareProfile, type MediaToolchain } from "./media-port.js";
 import { publishDeliveryFile, type ContainerMuxer } from "./muxer-port.js";
 
 /** Port 4: Transport-agnostic GPU picture scheduling, still/video export, and capture. */
+
+/** How long an export waits for its browser after the page was closed or reloaded. */
+const BROWSER_RETURN_MS = 30_000;
 
 function stripImageExtension(filePath: string): string {
   const match = /\.(?:png|jpe?g)$/iu.exec(filePath);
@@ -233,17 +236,55 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
 
   const clientOption = (clientId: string | undefined) => clientId === undefined ? {} : { clientId };
 
+  /** Resolve once a browser can go on with an export whose browser went away. */
+  const awaitSuccessor = async (lost: RenderClientProfile, signal: AbortSignal): Promise<RenderClientProfile> => {
+    // A remote movie lives in one browser, so only that browser can continue it. Here any browser can.
+    const find = () => lost.locality === "remote"
+      ? backend?.clientProfileOfBrowser?.(lost.browserId)
+      : backend?.clientProfileFor?.(lost.clientId) ?? backend?.clientProfile();
+    return await new Promise((resolve, reject) => {
+      const finish = (settle: () => void) => {
+        clearTimeout(timer);
+        unsubscribe?.();
+        signal.removeEventListener("abort", onAbort);
+        settle();
+      };
+      const check = () => {
+        const profile = find();
+        if (profile !== undefined) finish(() => resolve(profile));
+      };
+      const onAbort = () => finish(() => reject(signal.reason));
+      const timer = setTimeout(() => finish(() => reject(new NoRenderClientError())), BROWSER_RETURN_MS);
+      const unsubscribe = backend?.onTopologyChanged?.(check);
+      signal.addEventListener("abort", onAbort, { once: true });
+      check();
+    });
+  };
+
   /** One export's hold on the GPU. Taken when the first frame has to be rendered, released once. */
-  const gpuReservation = (input: { readonly reason: string; readonly signal: AbortSignal; readonly clientId?: string }) => {
+  const gpuReservation = (input: { readonly reason: string; readonly signal: AbortSignal; readonly client: RenderClientProfile | undefined; readonly clientId?: string }) => {
     let held: ReturnType<typeof acquireGpuExecutionGates> | undefined;
+    let { client, clientId } = input;
+    const release = () => {
+      void held?.then(gates => gates.release(), () => undefined);
+      held = undefined;
+    };
     return {
+      /** Move to the browser that can continue. Rejects with `error` when no browser went away. */
+      recover: async (error: unknown): Promise<void> => {
+        const gone = client !== undefined && backend?.clientProfileFor?.(client.clientId) === undefined;
+        if (client === undefined || !(gone || error instanceof NoRenderClientError || (error instanceof Error && error.name === "AbortError"))) throw error;
+        release();
+        client = await awaitSuccessor(client, input.signal);
+        clientId = clientId === undefined ? undefined : client.clientId;
+      },
       reserve: async (options: { readonly forceLocalHeadless?: boolean } = {}): Promise<{ readonly clientId?: string }> => {
         held ??= acquireGpuExecutionGates({
-          targetBackend: backend, reason: input.reason, signal: input.signal, ...clientOption(input.clientId), ...options,
+          targetBackend: backend, reason: input.reason, signal: input.signal, ...clientOption(clientId), ...options,
         });
         return clientOption((await held).targetClientId);
       },
-      release: () => { void held?.then(gates => gates.release(), () => undefined); },
+      release,
     };
   };
 
@@ -254,7 +295,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     readonly plan: PictureVideoDeliveryPlan;
     readonly directory: string;
     readonly signal: AbortSignal;
-    readonly reserveGpu: () => Promise<{ readonly clientId?: string }>;
+    readonly gpu: ReturnType<typeof gpuReservation>;
     readonly onProgress: (progress: { readonly completedFrames: number; readonly totalFrames: number }) => void;
     /** Browser that renders and stores this movie's segments. */
     readonly route: RenderRoute;
@@ -272,11 +313,12 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     const { cache } = plan;
     if (cache === undefined) throw new Error("H.264 delivery requires a segment plan.");
     const range = plan.visual.range ?? { startFrame: 0, endFrameExclusive: program.frameCount };
-    const execution = await planDeliveryExecution({
+    const request: PlanDeliveryExecutionInput = {
       program, range, quality, segmentStore, cache, signal, ffprobePath: media.paths.ffprobePath,
       ...(input.route.kind === "browser" ? { browserId: input.route.browserId } : {}),
       ...(plan.smartRender === undefined ? {} : { smartRender: plan.smartRender }),
-    });
+    };
+    const execution = await planDeliveryExecution(request);
     if (execution.kind === "passthrough") {
       const paths = await extractPassthroughSegments({
         segments: execution.segments, frameRate: program.frameRate, directory: input.directory, muxer, signal,
@@ -295,7 +337,8 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     }
     const rendered = await renderDeliverySegments({
       segments: execution.segments, plan, scope: cache.scope, store: segmentStore,
-      reserveGpu: input.reserveGpu, signal, onProgress: input.onProgress,
+      reserveGpu: () => input.gpu.reserve(), recover: error => input.gpu.recover(error),
+      findStored: span => findDeliverySegment(request, span), signal, onProgress: input.onProgress,
     });
     try {
       const parts: H264Part[] = [];
@@ -308,7 +351,10 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
         } else {
           const path = join(input.directory, `segment-${parts.length}.mp4`);
           if (!await segmentStore.copyFromBrowser(artifact, path, signal)) {
-            throw new Error("The browser no longer stores part of this movie. Export again to render it.");
+            const missing = new Error("The browser no longer stores part of this movie. Export again to render it.");
+            // The page may only be reloading.
+            await input.gpu.recover(missing);
+            if (!await segmentStore.copyFromBrowser(artifact, path, signal)) throw missing;
           }
           parts.push({ path, frameCount });
         }
@@ -565,7 +611,8 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     }
     await mkdir(dirname(execOptions.destination), { recursive: true });
     const requester = execOptions.clientId === undefined ? undefined : backend?.clientProfileFor?.(execOptions.clientId);
-    const route = resolveRenderRoute(requester ?? backend?.clientProfile());
+    const client = requester ?? backend?.clientProfile();
+    const route = resolveRenderRoute(client);
     const videoExt = formatSpec.extension;
     const directory = await mkdtemp(join(dirname(execOptions.destination), ".hypit-picture-video-"));
     const visualPath = join(directory, `visual${videoExt}`);
@@ -596,7 +643,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
         }).finally(() => { audioPending = false; });
     audioTask.catch(error => runController.abort(error));
 
-    const gpu = gpuReservation({ reason: "Preempted by active video export.", signal, ...clientOption(execOptions.clientId) });
+    const gpu = gpuReservation({ reason: "Preempted by active video export.", signal, client, ...clientOption(execOptions.clientId) });
     try {
       onProgress({ completedFrames: 0, totalFrames });
       let detail: PictureVisualExecutionTelemetry | undefined;
@@ -607,7 +654,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
       let releaseSegments = () => {};
       if (formatSpec.primarySink === "encoded-h264" && plan.visual.picture.alpha !== "straight") {
         try {
-          const prepared = await prepareH264Parts({ plan, directory, signal, onProgress, reserveGpu: gpu.reserve, route, target: "host" });
+          const prepared = await prepareH264Parts({ plan, directory, signal, onProgress, gpu, route, target: "host" });
           releaseSegments = prepared.release;
           detail = prepared.detail;
           replacedSegments = prepared.replacedSegments;
@@ -691,7 +738,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     const directory = await mkdtemp(join(tmpdir(), "hypit-browser-delivery-"));
     const files = new Map<string, string>();
     const activity = new Set<() => void>();
-    const gpu = gpuReservation({ reason: "Preempted by active video export.", signal, clientId });
+    const gpu = gpuReservation({ reason: "Preempted by active video export.", signal, client, clientId });
     let mounted: Awaited<ReturnType<RenderStageRegistry["mount"]>> | undefined;
     let releaseSegments = () => {};
     let closing: Promise<void> | undefined;
@@ -712,7 +759,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     audioTask.catch(error => controller.abort(error));
     try {
       const prepared = await prepareH264Parts({
-        plan, directory, signal, reserveGpu: gpu.reserve, route, target: "browser",
+        plan, directory, signal, gpu, route, target: "browser",
         onProgress: frames => options.onProgress?.({ phase: "visual", ...frames }),
       });
       releaseSegments = prepared.release;

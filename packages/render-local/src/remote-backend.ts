@@ -49,6 +49,8 @@ type ConnectedRemoteClient = {
   readonly connectedAt: number;
   profile: RenderClientProfile;
   gpuInfo: GpuRendererInfo | undefined;
+  /** A remote browser has told which segments it stores. */
+  storageKnown: boolean;
   lastActivityAt: number;
   readonly activeWorkers: Set<string>;
   readonly pending: Map<string, PendingRpc>;
@@ -584,6 +586,7 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
           connectedAt: now,
           profile,
           gpuInfo,
+          storageKnown: false,
           lastActivityAt: now,
           activeWorkers: new Set(),
           pending: new Map(),
@@ -782,6 +785,10 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
           if (valid.length > 0) {
             if (client.profile.locality === "remote") this.#opfsHandlers?.onInventory(client.profile.browserId, valid);
           }
+          if (msg.segments.length === 0) {
+            client.storageKnown = true;
+            this.#notifyTopologyChanged();
+          }
           return;
         }
         case "opfs.evicted": {
@@ -842,6 +849,14 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
 
   clientProfile(): RenderClientProfile | undefined {
     return this.#selectClient()?.profile;
+  }
+
+  /** A tab of this browser that can continue its work: connected, with its stored segments known. */
+  clientProfileOfBrowser(browserId: string): RenderClientProfile | undefined {
+    for (const client of this.#clients.values()) {
+      if (client.socket.isOpen && client.storageKnown && client.profile.browserId === browserId) return client.profile;
+    }
+    return undefined;
   }
 
   clientProfileFor(clientId: string): RenderClientProfile | undefined {
@@ -1082,6 +1097,7 @@ export function createRoutingPictureBackend(options: {
       const localProfile = options.local?.clientProfile();
       return localProfile?.clientId === clientId ? localProfile : undefined;
     },
+    clientProfileOfBrowser: browserId => options.remote.clientProfileOfBrowser(browserId),
     async createWorker(request, staged, renderOptions): Promise<PictureFrameCaptureWorker> {
       const { targetClientId } = renderOptions;
       const target = targetClientId === undefined

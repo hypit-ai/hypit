@@ -196,6 +196,10 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     this.#emitBrowserLoss(this.#opfsIndex.evict(browserId, opfsKeys));
   }
 
+  browsersStoring(scope: string, signature: string): readonly string[] {
+    return this.#opfsIndex.browsersStoring(scope, signature);
+  }
+
   /** One browser's copies are gone. Another browser may still hold its own. */
   #emitBrowserLoss(lost: readonly { readonly scope: string; readonly signature: string }[]): void {
     for (const { scope, signature } of lost) {
@@ -377,7 +381,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       });
       return true;
     } catch (error) {
-      if (signal?.aborted || isAbortError(error)) throw error;
+      if (signal?.aborted) throw error;
       this.evictBrowserSegments(browserId, [opfsKey]);
       return false;
     }

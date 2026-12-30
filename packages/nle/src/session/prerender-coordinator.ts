@@ -689,7 +689,11 @@ export class ProjectPrerenderCoordinator {
       }
       if (resolvedArtifact !== undefined) {
         const location: NonNullable<NleStudioRenderSegmentEntry["location"]> = resolvedArtifact.location.kind === "client-opfs"
-          ? resolvedArtifact.location
+          ? {
+              kind: "client-opfs",
+              browserIds: this.#store?.browsersStoring(this.#scope, resolvedArtifact.signature) ?? [],
+              opfsKey: resolvedArtifact.location.opfsKey,
+            }
           : { kind: "host-disk", url: `api/programme-segments/${resolvedArtifact.signature}.mp4` };
         return {
           index: seg.index,

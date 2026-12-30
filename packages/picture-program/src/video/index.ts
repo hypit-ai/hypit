@@ -693,6 +693,8 @@ export interface PictureRenderSegmentStore {
     signature: string,
     reader?: { readonly browserId?: string },
   ): Promise<PictureRenderSegmentArtifact | undefined>;
+  /** Connected remote browsers that each hold their own copy of a segment. */
+  browsersStoring(scope: string, signature: string): readonly string[];
   /** Copy a segment out of the browser that stores it, for the Host to join. False when the browser no longer has it. */
   copyFromBrowser(artifact: PictureRenderSegmentArtifact, destination: string, signal?: AbortSignal): Promise<boolean>;
   /** Pin a cached host-disk artifact against background LRU disk eviction until the returned release callback runs. */

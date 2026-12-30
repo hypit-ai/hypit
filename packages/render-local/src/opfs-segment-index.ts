@@ -62,6 +62,12 @@ export class OpfsSegmentIndex {
     return undefined;
   }
 
+  /** Every connected browser that holds a copy. */
+  browsersStoring(scope: string, signature: string): readonly string[] {
+    const copies = this.#segments.get(this.entryKey(scope, signature));
+    return [...copies?.keys() ?? []].filter(browserId => this.deps.isBrowserConnected(browserId));
+  }
+
   delete(scope: string, signature: string, browserId: string): void {
     const key = this.entryKey(scope, signature);
     const copies = this.#segments.get(key);
