@@ -3,6 +3,7 @@ import { useReducedMotion } from "motion/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { RegisteredProject } from "../api.js";
 import { useI18n } from "../shared/i18n.js";
+import { expandMotion } from "../shared/motion.js";
 import { StudioDialog } from "../shared/StudioDialog.js";
 import {
   buildPack,
@@ -170,7 +171,9 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
 
   useEffect(() => { onWork(work === "build" ? undefined : work); }, [work]);
 
+  // Runs again when the window is opened, because the project can have changed in the meantime.
   useEffect(() => {
+    if (!open) return;
     setContents(undefined);
     if (source === "" || source === publishedSource) return;
     let active = true;
@@ -184,7 +187,7 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
         : new Set([...current].filter(name => present.has(name)))));
     }, (failure: unknown) => { if (active) setError(errorText(failure, t)); });
     return () => { active = false; };
-  }, [source]);
+  }, [source, open]);
 
   const fullId = `${me?.handle ?? username.trim()}.${shortId.trim()}`;
   // Once a Pack is published, only an administrator changes who may install it.
@@ -198,10 +201,9 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
     const after = change(before);
     draftRef.current = after;
     setDraft(after);
-    if (field !== undefined && errors.has(field)) {
-      const rest = new Map(errors);
-      rest.delete(field);
-      setErrors(rest);
+    if (field !== undefined) {
+      // An upload ends long after it was started, so other errors may have been solved by then.
+      setErrors(current => (current.has(field) ? new Map([...current].filter(([name]) => name !== field)) : current));
     }
     const kept = new Set(mediaFiles(after.display));
     for (const path of mediaFiles(before.display)) {
@@ -211,10 +213,11 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
 
   const showErrors = (next: ReadonlyMap<string, readonly string[]>) => {
     setErrors(next);
-    requestAnimationFrame(() => {
+    // A message has no height to scroll to until it has unfolded.
+    window.setTimeout(() => {
       const target = next.has("") ? body.current?.firstElementChild : body.current?.querySelector("[data-invalid]");
       target?.scrollIntoView({ block: "center", behavior: reduced ? "instant" : "smooth" });
-    });
+    }, expandMotion(reduced).transition.duration * 1000 + 20);
   };
 
   const showProblems = (problems: readonly PackProblem[], display: PackDisplayDraft) => {
@@ -409,6 +412,7 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
               <Field label={t("submit.project")}>
                 <SelectField label={t("submit.project")} value={source} options={sources} placeholder={t("submit.chooseProject")} disabled={busy}
                   onChange={next => {
+                    if (next === source) return;
                     setSource(next);
                     setOnly(undefined);
                   }}/>

@@ -21,7 +21,12 @@ const secretPatterns: readonly { readonly name: string; readonly pattern: RegExp
   { name: "an API key", pattern: /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{24,}\b/gu },
 ];
 
-const personalPath = /(?:(?<![\p{L}\p{N}._~-])(?:\/Users\/|\/home\/)|\b[A-Za-z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/))(?!Shared\b)[A-Za-z0-9._-]+(?:\\|\/)/gu;
+/** Where the folders of the users are: on macOS and Linux, on a drive in Git Bash, WSL and Cygwin, on a volume, and on Windows. */
+const homeFolders = [
+  String.raw`(?<![\p{L}\p{N}._~-])(?:/Users/|/home/|/var/home/|(?:/mnt|/cygdrive)?/[A-Za-z]/Users/|(?:/System)?/Volumes/[^/\r\n]+/Users/)`,
+  String.raw`\b[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)`,
+];
+const personalPath = new RegExp(String.raw`(?:${homeFolders.join("|")})(?!Shared\b)[A-Za-z0-9._-]+(?:\\|/)`, "gu");
 
 function lineCounter(text: string): (index: number) => number {
   let at = 0;

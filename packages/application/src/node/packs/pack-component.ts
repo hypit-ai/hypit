@@ -120,14 +120,16 @@ export async function listPackComponentFiles(source: string): Promise<readonly s
   return files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-/** Documents, licenses, type declarations and source maps. The component behaves the same with others or without them. */
-const describesComponent = /(?:\.(?:md|txt|map|d\.[cm]?ts)|(?:^|\/)(?:licen[cs]e|notice)(?:[-_][^/.]*)?)$/iu;
+/** Licenses, type declarations and source maps. The component behaves the same with others or without them. */
+const describesComponent = /(?:\.(?:map|d\.[cm]?ts)|(?:^|\/)(?:licen[cs]e|notice)(?:[-_][^/.]*)?)$/iu;
+/** Text for people, unless the code imports it. */
+const documentFile = /\.(?:md|txt)$/iu;
 
 /** What `package.json` says about loading the component. The version of a bundled one changes with every Hypit. */
 function loadingFacts(text: string): string {
   try {
-    const { exports, imports, type, sideEffects } = JSON.parse(text) as Readonly<Record<string, unknown>>;
-    return JSON.stringify({ exports, imports, type, sideEffects });
+    const { exports, imports, browser, type, sideEffects } = JSON.parse(text) as Readonly<Record<string, unknown>>;
+    return JSON.stringify({ exports, imports, browser, type, sideEffects });
   } catch {
     return text;
   }
@@ -137,8 +139,12 @@ function loadingFacts(text: string): string {
 async function hashPackComponent(source: string): Promise<string> {
   const hash = createHash("sha256");
   if ((await stat(source)).isFile()) return hash.update(extname(source)).update(await readFile(source)).digest("hex");
-  for (const file of await listPackComponentFiles(source)) {
-    if (describesComponent.test(file)) continue;
+  const files = (await listPackComponentFiles(source)).filter(file => !describesComponent.test(file));
+  const code = files.some(file => documentFile.test(file))
+    ? await Promise.all(files.filter(file => (codeExtensions as readonly string[]).includes(extname(file))).map(file => readFile(join(source, file), "utf8")))
+    : [];
+  for (const file of files) {
+    if (documentFile.test(file) && !code.some(text => text.includes(basename(file)))) continue;
     const bytes = await readFile(join(source, file));
     const content = file === "package.json" ? Buffer.from(loadingFacts(bytes.toString("utf8"))) : bytes;
     hash.update(`${file}\0${content.length}\0`).update(content);

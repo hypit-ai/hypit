@@ -49,7 +49,7 @@ import {
   type PackAccess,
 } from "@hypit/project";
 import type { LocalMediaToolchain } from "@hypit/render-local/media";
-import { generatedPackEntries, writePackFiles, type AdoptedPackContent } from "./build.js";
+import { generatedPackEntries, writePackFiles, type AdoptedPackContent, type InstalledAsset } from "./build.js";
 import { directoryPackContents, loadDirectoryComponents, projectPackContents } from "./contents.js";
 import { classifyPackFile, isLocalOnlyName, isPortablePackPath, listPackFiles, packDocumentFiles, packTimelineFile, type PackFile } from "./files.js";
 import { errorText } from "./problems.js";
@@ -285,14 +285,25 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
     return other;
   }
 
-  async function installedAsset(projectRoot: string, component: string, asset: string): Promise<string | undefined> {
-    const { packId, slug } = parsePackPackageName(component)!;
-    const pack = (await options.packs.observe()).packs.find(entry => entry.id === packId && entry.state === "ready");
-    const source = pack?.components?.find(entry => entry.slug === slug);
-    if (pack?.directory === undefined || source === undefined) return undefined;
-    const state = await comparePackComponent({ projectRoot, packId, slug, sourcePath: join(pack.directory, source.path) });
-    if (state !== "same" && state !== "settled") return undefined;
-    return (await options.packs.resolveLocalAsset(packId, asset).catch(() => undefined))?.absPath;
+  /** Looks for default assets in the installed Packs that the components of a project came from. */
+  function installedAssets(projectRoot: string): (component: string, asset: string) => Promise<InstalledAsset | undefined> {
+    const isOtherVersion = async (component: string): Promise<boolean | undefined> => {
+      const { packId, slug } = parsePackPackageName(component)!;
+      const pack = (await options.packs.observe()).packs.find(entry => entry.id === packId && entry.state === "ready");
+      if (pack?.directory === undefined) return undefined;
+      const source = pack.components?.find(entry => entry.slug === slug);
+      return source === undefined
+        || await comparePackComponent({ projectRoot, packId, slug, sourcePath: join(pack.directory, source.path) }) === "different";
+    };
+    // A component can have hundreds of default assets, and comparing it reads all of its files.
+    const compared = new Map<string, Promise<boolean | undefined>>();
+    return async (component, asset) => {
+      if (!compared.has(component)) compared.set(component, isOtherVersion(component));
+      const isOther = await compared.get(component);
+      if (isOther === undefined) return undefined;
+      const file = await options.packs.resolveLocalAsset(parsePackPackageName(component)!.packId, asset).catch(() => undefined);
+      return { address: file?.absPath, isOtherVersion: isOther };
+    };
   }
 
   async function build(input: BuildPackInput): Promise<BuildPackResult> {
@@ -349,7 +360,7 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
           ...(input.include === undefined ? {} : { include: input.include }),
           bundledPacks,
           previousNames: new Map(Object.entries(record.components)),
-          installedAsset: (component, asset) => installedAsset(project.boundary.root, component, asset),
+          installedAsset: installedAssets(project.boundary.root),
           signal,
           onProgress: progress,
         });

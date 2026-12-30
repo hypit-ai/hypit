@@ -292,9 +292,9 @@ export function PackDetailsForm({ draft, tags, access, disabled, errorsOf, onAcc
       </Reveal>
       <FieldErrors messages={videos.length > 0 ? errorsOf("videos") : []}/>
 
-      {choices.length === 0 ? <FieldErrors messages={errorsOf("cards")}/> : (
+      <Reveal show={choices.length > 0 || errorsOf("cards").length > 0}>
         <Field label={t("submit.cards")} errors={errorsOf("cards")}>
-          <div className="studio-choices is-editable">
+          {choices.length > 0 && <div className="studio-choices is-editable">
             {choices.map(choice => {
               const card = cardByKey.get(choice.key);
               return (
@@ -311,9 +311,9 @@ export function PackDetailsForm({ draft, tags, access, disabled, errorsOf, onAcc
                     path => setPreview(id, key, path))}/>
               );
             })}
-          </div>
+          </div>}
         </Field>
-      )}
+      </Reveal>
 
       {onAccess === undefined ? freeToGet : (
         <Field label={t("submit.access")} errors={errorsOf("access")}>

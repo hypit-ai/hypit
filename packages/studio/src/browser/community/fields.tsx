@@ -42,7 +42,7 @@ export function FieldErrors({ messages, warning = false }: { readonly messages: 
   return (
     <AnimatePresence initial={false}>
       {messages.map(message => (
-        <motion.div key={message} className="studio-reveal" {...expandMotion(reduced)}>
+        <motion.div key={message} className="studio-reveal" data-invalid={!warning || undefined} {...expandMotion(reduced)}>
           <p className={`studio-field-error${warning ? " settings-default-warning" : ""}`} role={warning ? "status" : "alert"}>{message}</p>
         </motion.div>
       ))}

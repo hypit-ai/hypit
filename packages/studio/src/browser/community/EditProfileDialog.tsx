@@ -22,11 +22,14 @@ export function EditProfileDialog({ open, avatarUrl, onClose, onSaved }: {
   /** Current picture of the account, or undefined when it has none. */
   readonly avatarUrl: string | undefined;
   readonly onClose: () => void;
-  readonly onSaved: (me: CommunityMe) => void;
+  /** `isOpen` is false when the window was closed while the profile was being saved. */
+  readonly onSaved: (me: CommunityMe, isOpen: boolean) => void;
 }) {
   const t = useCommunityT();
   const { t: base } = useI18n();
   const picker = useRef<HTMLInputElement>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
   const [me, setMe] = useState<CommunityMe>();
   const [handle, setHandleText] = useState("");
   const [name, setName] = useState("");
@@ -82,7 +85,7 @@ export function EditProfileDialog({ open, avatarUrl, onClose, onSaved }: {
         ...(bio.trim() === me.bio ? {} : { bio: bio.trim() }),
       };
       if (Object.keys(changes).length > 0) await saveProfile(changes);
-      onSaved(current);
+      onSaved(current, openRef.current);
     } catch (failure) {
       const message = errorText(failure, t);
       if (errorCode(failure)?.startsWith("handle_") === true) setHandleError(message);

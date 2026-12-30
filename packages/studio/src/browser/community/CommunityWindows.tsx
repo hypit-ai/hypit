@@ -210,11 +210,11 @@ export function CommunityProvider({ app, browsing, onNavigate, onRefresh, childr
         <EditProfileDialog key={profile.session} open={profile.open}
           avatarUrl={rawAvatarUrl === undefined ? undefined : `/api/application/account/avatar?v=${encodeURIComponent(rawAvatarUrl)}`}
           onClose={() => setProfile(closed)}
-          onSaved={({ handle }) => {
+          onSaved={({ handle }, isOpen) => {
             const { thenOpenPage } = profile.request;
             setProfile(closed);
             void Promise.resolve(onRefresh()).then(changed);
-            if (thenOpenPage && handle !== null) openUserPage(handle);
+            if (isOpen && thenOpenPage && handle !== null) openUserPage(handle);
           }}/>
       </Suspense>}
       <Notice message={notice?.message} kind={notice?.kind ?? "status"} noticeKey={notice?.id} onClose={() => setNotice(undefined)}>

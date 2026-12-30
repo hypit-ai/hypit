@@ -147,6 +147,10 @@ export function InstallPackDialog({ open, request, signedIn, onClose, onSignIn, 
     }
     setCode("");
     setLocked(undefined);
+    if (!openRef.current) {
+      setWork(undefined);
+      return;
+    }
     if (unlocked === packId) {
       await run();
     } else {

@@ -39,16 +39,17 @@ export async function replacePath(next: string, target: string): Promise<void> {
 const abandonedAfterMs = 24 * 60 * 60_000;
 
 /**
- * Cleans up after a process that ended while it was putting something in place: what `replacePath` had moved aside
- * goes back when nothing took its place, and files that nobody has touched for a day are deleted.
+ * Cleans up after a process that ended while it was putting something in place. What `replacePath` had moved aside
+ * goes back when nothing took its place, and is deleted otherwise. Other files are deleted when nobody has touched
+ * them for a day, because another process may still be writing them.
  */
 export async function recoverStaged(directory: string): Promise<void> {
   for (const name of await readdir(directory).catch(() => [])) {
     const [, target, kind] = /^\.(.+)\.([a-z]+)\.[0-9a-f-]{36}\.tmp$/u.exec(name) ?? [];
     if (target === undefined) continue;
     const path = join(directory, name);
-    if (kind === "prev" && !existsSync(join(directory, target))) {
-      await rename(path, join(directory, target)).catch(() => undefined);
+    if (kind === "prev") {
+      await (existsSync(join(directory, target)) ? rm(path, { recursive: true, force: true }) : rename(path, join(directory, target))).catch(() => undefined);
       continue;
     }
     const info = await stat(path).catch(() => undefined);

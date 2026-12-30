@@ -32,6 +32,14 @@ export const generatedPackEntries = [packTimelineFile, packCanvasFile, projectAs
 /** Content that came from another Pack, under the name it has there. */
 export type AdoptedPackContent = { readonly kind: "component" | "asset"; readonly name: string; readonly packId: string };
 
+/** What the installed Pack of a component has for one of its default assets. */
+export type InstalledAsset = {
+  /** Undefined when this version of the Pack does not have the file. */
+  readonly address: string | undefined;
+  /** The project has the component from another version of the Pack, for which the file may have been different. */
+  readonly isOtherVersion: boolean;
+};
+
 export type PackFilesInput = {
   readonly project: ProjectHost;
   readonly packId: string;
@@ -43,10 +51,10 @@ export type PackFilesInput = {
   /** Folder names that components got in an earlier build, by their name in the project. */
   readonly previousNames: ReadonlyMap<string, string>;
   /**
-   * Finds a default asset of a component in the installed Pack it came from, as long as the Pack still has the same
-   * component. A project has only the default assets of the Offerings it uses.
+   * Looks for a default asset in the installed Pack, because a project has only those of the Offerings it uses.
+   * Undefined when the Pack is not installed.
    */
-  readonly installedAsset: (component: string, asset: string) => Promise<string | undefined>;
+  readonly installedAsset: (component: string, asset: string) => Promise<InstalledAsset | undefined>;
   readonly signal?: AbortSignal;
   readonly onProgress?: (fraction: number) => void;
 };
@@ -81,8 +89,14 @@ function portablePath(path: string): string {
 class AssetFolder {
   readonly #entries = new Map<string, { readonly path: string; readonly address: string }>();
   readonly #hashes = new Map<string, Promise<string>>();
+  readonly #reserved: ReadonlySet<string>;
 
-  async #same(a: string, b: string): Promise<boolean> {
+  /** `reserved` are names that code asks for. No other file gets one of them together with a number. */
+  constructor(reserved: Iterable<string>) {
+    this.#reserved = new Set([...reserved].map(path => portablePath(path).toLowerCase()));
+  }
+
+  async isSame(a: string, b: string): Promise<boolean> {
     const hash = (address: string) => {
       const known = this.#hashes.get(address) ?? sha256File(address);
       this.#hashes.set(address, known);
@@ -100,9 +114,10 @@ class AssetFolder {
     for (let number = 1; ; number += 1) {
       // A file such as LICENSE is recognized by the end of its name.
       const candidate = number === 1 ? path : extension === "" ? `${folder}${number}-${stem}` : `${folder}${stem}-${number}${extension}`;
+      if (number > 1 && this.#reserved.has(candidate.toLowerCase())) continue;
       const taken = this.#entries.get(candidate.toLowerCase());
       if (taken === undefined) this.#entries.set(candidate.toLowerCase(), { path: candidate, address });
-      else if (!await this.#same(taken.address, address)) continue;
+      else if (!await this.isSame(taken.address, address)) continue;
       return taken?.path ?? candidate;
     }
   }
@@ -286,37 +301,54 @@ type CollectedAssets = {
 
 /** Finds a file for every asset and a name for it in the one `assets/` folder of the Pack. */
 async function collectAssets({ project, installedAsset }: PackFilesInput, selection: Selection): Promise<CollectedAssets> {
-  const folder = new AssetFolder();
+  const folder = new AssetFolder([...selection.defaultAssets.values()].flatMap(assets => [...assets]));
   const moved = new Map<string, string>();
   const renamedDefaults = new Map<string, Map<string, string>>();
   const problems: string[] = [];
   const warnings: string[] = [];
   // Defaults come first, because the code that names them would have to change with their names.
   for (const { package: component } of selection.components) {
-    const source = parsePackPackageName(component)?.packId;
+    const source = parsePackPackageName(component);
+    const adopt = source === undefined ? "" : `hypit pack adopt ${source.packId} --component ${source.slug}`;
     const renamed = new Map<string, string>();
+    const missing: string[] = [];
+    let isMixed = false;
     for (const asset of selection.defaultAssets.get(component)!) {
       const candidates = defaultAssetCandidates(component, asset);
       let path = candidates[0]!;
       let address = await assetAddress(project, path);
       if (address === undefined && source !== undefined) {
-        // A project that was made from a Pack has the assets of the Pack in assets/. The author may also have an own
-        // file with this name there, which nobody has chosen for the Pack.
+        // A project that was made from a Pack has the assets of the Pack in assets/, where the author may have replaced
+        // them. An own file with the same name that nothing uses is not meant for the Pack.
         const shared = candidates.at(-1)!;
-        address = selection.assets.has(shared) ? await assetAddress(project, shared) : await installedAsset(component, asset);
-        if (address === undefined) {
-          address = await assetAddress(project, shared);
-          if (address !== undefined) warnings.push(`"${component}" needs ${shared}, so the Pack contains this file of the project.`);
+        const own = await assetAddress(project, shared);
+        const installed = await installedAsset(component, asset);
+        const isOwn = own !== undefined && (selection.assets.has(shared) || installed?.address === undefined);
+        address = isOwn ? own : installed?.address;
+        if (isOwn) {
+          path = shared;
+          if (!selection.assets.has(shared)) warnings.push(`"${component}" needs ${shared}, so the Pack contains this file of the project.`);
+          else if (installed?.address !== undefined && !await folder.isSame(own, installed.address)) {
+            warnings.push(`"${component}" shows ${shared} of the project by default. The installed ${source.packId} has another file with this name. To use that one, run \`${adopt}\` and build again.`);
+          }
+        } else if (address !== undefined) isMixed ||= installed!.isOtherVersion;
+        else if (installed !== undefined) {
+          problems.push(`"${component}" needs ${path}, which is neither in the project nor in the installed ${source.packId}. Put the file there, or replace the component with the installed one: \`${adopt} --existing replace\`.`);
+          continue;
         }
-        if (address !== undefined) path = shared;
       }
       if (address === undefined) {
-        problems.push(`"${component}" needs ${path}, which is not in the project${source === undefined ? "" : `. Install ${source} to take it from there`}.`);
+        missing.push(path);
         continue;
       }
       const name = await folder.add(asset, address);
       moved.set(path, `assets/${name}`);
       if (name !== asset) renamed.set(asset, name);
+    }
+    if (isMixed) warnings.push(`"${component}" is from another version of ${source!.packId} than the installed one. The default assets that the project does not have come from the installed version.`);
+    if (missing.length > 0) {
+      problems.push(`"${component}" needs ${missing.length === 1 ? `${missing[0]}, which is` : `${missing.length} files that are`} not in the project`
+        + `${missing.length === 1 ? "" : `, for example ${missing[0]}`}${source === undefined ? "" : `. Install ${source.packId} to take ${missing.length === 1 ? "it" : "them"} from there`}.`);
     }
     renamedDefaults.set(component, renamed);
   }
@@ -376,7 +408,8 @@ async function assertRenamedDefaults(
   const names = packNames(packId, slugs);
   refuseIfAny([...renamedDefaults].flatMap(([component, renamed]) => [...renamed.keys()]
     .filter(asset => defaultAssets[names.get(component)!]?.includes(asset) === true)
-    .map(asset => `"${component}" and another component both have a default asset ${asset}, and its code puts this name together. Rename one of the two files in the project.`)));
+    .map(asset => `"${component}" and another component both have a default asset ${asset}, and the code of "${component}" puts this name together. `
+      + `Change the name in this code and put the file with the new name into ${dirname(defaultAssetCandidates(component, asset)[0]!)}/.`)));
 }
 
 /** Writes the timeline, the canvas and the asset overrides with the names of the Pack. */
