@@ -48,6 +48,7 @@ import {
   nleStudioNodeProductAdapter,
 } from "@hypit/nle/session/node";
 import { prepareNodeProjectFile } from "@hypit/project/node";
+import { resolveLocalMediaToolchain } from "@hypit/render-local/media";
 import {
   openLocalRenderRuntime,
   type LocalRenderRuntimeOptions,
@@ -55,8 +56,10 @@ import {
   type PictureWorkerBackend,
 } from "@hypit/render-local";
 
+import { openNodeCommunity, openNodeHypiHubAccess } from "./community-node.js";
 import { createNodePackContentGrantResolver } from "./content-grant-node.js";
 import { nodeHypitCacheRoot, nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
+import { openPackAuthoring } from "./packs/authoring.js";
 import { hypitRelease } from "./release.js";
 import { assertProjectMediaUnused, rewriteProjectAssetPaths } from "./project-media.js";
 import { createProjectCoverCoordinator } from "./project-cover.js";
@@ -199,17 +202,20 @@ export function openNodeHypitApplication(
     defaultProjectsDir: nodeHypitDefaultProjectsDir(),
   });
   const jobs = options.jobs ?? createApplicationJobTracker();
-  const ownsPacks = options.packs === undefined;
   const seedBuiltins = async (projectRoot: string): Promise<void> => {
     await seedBuiltinComponents(projectRoot);
   };
-  const packs = options.packs ?? openNodeApplicationPacks({
-    cacheRoot,
-    engineVersion: hypitRelease,
+  const access = openNodeHypiHubAccess(options.credential);
+  const community = openNodeCommunity(access);
+  const grants = createNodePackContentGrantResolver(access);
+  const packs = options.packs ?? openNodeApplicationPacks({ community, grants, jobs });
+  const packAuthoring = openPackAuthoring({
+    community,
+    grants,
+    tools: resolveLocalMediaToolchain(options.localPictureVideo),
     jobs,
-    resolveGrant: createNodePackContentGrantResolver(
-      options.credential === undefined ? {} : { credential: options.credential },
-    ),
+    listingStoreRoot: join(dataRoot, "pack-submissions"),
+    checkoutParent: () => state.settings().defaultProjectsDir,
   });
   const ownsRenderRuntime = options.renderRuntime === undefined;
   const renderRuntime = options.renderRuntime ?? openLocalRenderRuntime({
@@ -252,7 +258,8 @@ export function openNodeHypitApplication(
     state,
     covers,
     packs,
-    closePacks: ownsPacks,
+    packAuthoring,
+    community,
     runtime: renderRuntime,
     closeRuntime: ownsRenderRuntime,
     jobs,

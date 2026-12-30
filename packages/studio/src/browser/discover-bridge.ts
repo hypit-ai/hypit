@@ -1,8 +1,7 @@
 import { isValidRemotePackId } from "@hypit/application/projection";
-import type { WorkspaceMode } from "./api.js";
 import type { ResolvedStudioTheme } from "./shared/theme.js";
 
-export const DEFAULT_DISCOVER_URL = "https://cdn.hypit.ai/discover/";
+export const DEFAULT_DISCOVER_URL = "https://cdn.hypit.ai/community/";
 export const DISCOVER_READY_TIMEOUT_MS = 30_000;
 
 const TABS_CACHE_KEY = "hypit:discover-tabs:v2";
@@ -14,11 +13,14 @@ const DISCOVER_ROUTE_QUERY_KEYS = [
   "handle",
   "q",
   "cat",
-  "slot",
   "access",
   "sort",
   "section",
 ] as const;
+
+const COMMUNITY_API_PREFIX = "/v1/community/";
+const MAX_COMMUNITY_PATH_LENGTH = 2_048;
+const MAX_REQUEST_ID_LENGTH = 64;
 
 export type DiscoverTab = {
   readonly id: string;
@@ -42,6 +44,16 @@ export type DiscoverThemeTransition = {
   readonly easing: string;
 };
 
+/** A request the page asks Studio to send with the user's login. The page never sees the token. */
+export type DiscoverCommunityRequest = {
+  readonly method: "GET" | "POST" | "PUT" | "DELETE";
+  /** Path below `/v1/community/`, with its query. */
+  readonly path: string;
+  readonly body?: unknown;
+  /** Set when a click started the request, so a missing login may open the sign-in page. */
+  readonly signIn: boolean;
+};
+
 export type ShellToDiscoverMessage =
   | {
     readonly type: "hypit:context";
@@ -49,7 +61,6 @@ export type ShellToDiscoverMessage =
     readonly locale: string;
     readonly bg: string;
     readonly promptMode: DiscoverPromptMode;
-    readonly topInset?: number;
     readonly transition?: DiscoverThemeTransition;
   }
   | {
@@ -59,21 +70,33 @@ export type ShellToDiscoverMessage =
   | {
     readonly type: "hypit:navigate";
     readonly route: string;
-  };
+  }
+  | {
+    readonly type: "hypit:response";
+    readonly id: string;
+    /** HTTP status, or 0 when the request got no answer. */
+    readonly status: number;
+    readonly body: unknown;
+  }
+  /** The login, profile, submissions or permissions changed, so what the page loaded for this user is out of date. */
+  | { readonly type: "hypit:community-changed" };
 
 export type DiscoverAction =
   | { readonly action: "copyPrompt"; readonly text: string; readonly copied?: boolean; readonly send?: boolean }
   | { readonly action: "openExternal"; readonly url: string }
-  | { readonly action: "createProject"; readonly name?: string; readonly mode?: WorkspaceMode }
-  | { readonly action: "usePack"; readonly packId: string; readonly name?: string; readonly claimCode?: string; readonly prompt?: string }
-  | { readonly action: "navigate"; readonly route: "/projects" | "/settings" };
+  /** Makes a project from a Pack, after a window in which the user confirms it. */
+  | { readonly action: "usePack"; readonly packId: string; readonly name?: string }
+  | { readonly action: "openSubmit"; readonly packId?: string }
+  | { readonly action: "editProfile" };
 
 export type DiscoverToShellMessage =
   | { readonly type: "hypit:ready" }
   | { readonly type: "hypit:error" }
-  | { readonly type: "hypit:overlay"; readonly open: boolean }
-  | { readonly type: "hypit:route"; readonly route: string }
+  /** `replace` is set when only a filter or a tab of the same view changed, which is no step in the history. */
+  | { readonly type: "hypit:route"; readonly route: string; readonly replace: boolean }
   | { readonly type: "hypit:home-tabs"; readonly tabs: readonly DiscoverTab[]; readonly active: string | null }
+  /** `request` is absent when the page asked for something Studio does not forward. */
+  | { readonly type: "hypit:request"; readonly id: string; readonly request?: DiscoverCommunityRequest }
   | ({ readonly type: "hypit:action" } & DiscoverAction);
 
 function parseHttpUrl(raw: string | null | undefined): URL | undefined {
@@ -176,7 +199,7 @@ export function readDiscoverTabFromSearch(search: string): string | null {
     const view = params.get("view")?.trim();
     if (view === "community") return "community";
     if (view === "explore") return "explore";
-    if (view === "pack" || view === "user") return null;
+    if (view === "pack" || view === "user" || view === "me") return null;
     const value = params.get("tab")?.trim() ?? "";
     if (value === "community") return "community";
     return value.length > 0 ? value : "explore";
@@ -267,6 +290,31 @@ export function writeCachedDiscoverTabs(origin: string, tabs: readonly DiscoverT
   }
 }
 
+function parseCommunityRequest(record: Readonly<Record<string, unknown>>): DiscoverCommunityRequest | undefined {
+  const { method, path, body } = record;
+  if (method !== "GET" && method !== "POST" && method !== "PUT" && method !== "DELETE") return undefined;
+  if (typeof path !== "string" || path.length > MAX_COMMUNITY_PATH_LENGTH || !path.startsWith(COMMUNITY_API_PREFIX)) return undefined;
+  let url: URL;
+  try {
+    url = new URL(path, "https://community.invalid");
+  } catch {
+    return undefined;
+  }
+  // Parsing resolves dot segments. An encoded slash would survive it and be resolved by the server instead.
+  if (!url.pathname.startsWith(COMMUNITY_API_PREFIX) || /%(?:2f|5c)/iu.test(url.pathname)) return undefined;
+  return {
+    method,
+    path: `${url.pathname.slice(COMMUNITY_API_PREFIX.length)}${url.search}`,
+    ...(body === undefined ? {} : { body }),
+    signIn: record.signIn === true,
+  };
+}
+
+function parsePackId(raw: unknown): string | undefined {
+  const packId = typeof raw === "string" ? raw.trim() : "";
+  return isValidRemotePackId(packId) ? packId : undefined;
+}
+
 export function parseDiscoverMessage(raw: unknown): DiscoverToShellMessage | undefined {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const record = raw as Record<string, unknown>;
@@ -274,13 +322,9 @@ export function parseDiscoverMessage(raw: unknown): DiscoverToShellMessage | und
     case "hypit:ready":
     case "hypit:error":
       return { type: record.type };
-    case "hypit:overlay": {
-      if (typeof record.open !== "boolean") return undefined;
-      return { type: "hypit:overlay", open: record.open };
-    }
     case "hypit:route": {
       if (typeof record.route !== "string") return undefined;
-      return { type: "hypit:route", route: readDiscoverRouteFromSearch(record.route) };
+      return { type: "hypit:route", route: readDiscoverRouteFromSearch(record.route), replace: record.replace === true };
     }
     case "hypit:home-tabs": {
       const tabs = normalizeTabs(record.tabs);
@@ -289,6 +333,11 @@ export function parseDiscoverMessage(raw: unknown): DiscoverToShellMessage | und
         ? record.active.trim()
         : null;
       return { type: "hypit:home-tabs", tabs, active };
+    }
+    case "hypit:request": {
+      if (typeof record.id !== "string" || record.id.length === 0 || record.id.length > MAX_REQUEST_ID_LENGTH) return undefined;
+      const request = parseCommunityRequest(record);
+      return { type: "hypit:request", id: record.id, ...(request === undefined ? {} : { request }) };
     }
     case "hypit:action": {
       switch (record.action) {
@@ -307,43 +356,17 @@ export function parseDiscoverMessage(raw: unknown): DiscoverToShellMessage | und
           if (parsed === undefined) return undefined;
           return { type: "hypit:action", action: "openExternal", url: parsed.toString() };
         }
-        case "createProject": {
-          const name = typeof record.name === "string" && record.name.trim().length > 0
-            ? record.name.trim()
-            : undefined;
-          const mode = record.mode === "canvas" || record.mode === "timeline" || record.mode === "comments"
-            ? record.mode
-            : undefined;
-          return {
-            type: "hypit:action",
-            action: "createProject",
-            ...(name === undefined ? {} : { name }),
-            ...(mode === undefined ? {} : { mode }),
-          };
+        case "openSubmit": {
+          const packId = parsePackId(record.packId);
+          return { type: "hypit:action", action: "openSubmit", ...(packId === undefined ? {} : { packId }) };
         }
+        case "editProfile":
+          return { type: "hypit:action", action: "editProfile" };
         case "usePack": {
-          if (typeof record.packId !== "string" || !isValidRemotePackId(record.packId.trim())) return undefined;
-          const name = typeof record.name === "string" && record.name.trim().length > 0
-            ? record.name.trim()
-            : undefined;
-          const claimCode = typeof record.claimCode === "string" && record.claimCode.trim().length > 0
-            ? record.claimCode.trim()
-            : undefined;
-          const prompt = typeof record.prompt === "string" && record.prompt.trim().length > 0
-            ? record.prompt
-            : undefined;
-          return {
-            type: "hypit:action",
-            action: "usePack",
-            packId: record.packId.trim(),
-            ...(name === undefined ? {} : { name }),
-            ...(claimCode === undefined ? {} : { claimCode }),
-            ...(prompt === undefined ? {} : { prompt }),
-          };
-        }
-        case "navigate": {
-          if (record.route !== "/projects" && record.route !== "/settings") return undefined;
-          return { type: "hypit:action", action: "navigate", route: record.route };
+          const packId = parsePackId(record.packId);
+          if (packId === undefined) return undefined;
+          const name = typeof record.name === "string" ? record.name.trim() : "";
+          return { type: "hypit:action", action: "usePack", packId, ...(name === "" ? {} : { name }) };
         }
         default:
           return undefined;

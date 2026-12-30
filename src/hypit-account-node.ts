@@ -135,6 +135,8 @@ function createAccountCore(connection: HypiHubOAuthConnection, options: AccountC
   }
 
   async function refresh(signal?: AbortSignal, forceMetadata = false): Promise<ApplicationAccountProjection> {
+    // A refresh that is already running may have read the profile before the change that this one is about.
+    if (forceMetadata) await refreshing?.catch(() => undefined);
     if (closed) return current;
     const task = refreshing ??= (async () => {
       const state = await readStatus();

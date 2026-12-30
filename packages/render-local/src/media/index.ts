@@ -23,3 +23,4 @@ export { pcmSampleIndex } from "./pcm-clock.js";
 export { parseMediaContainerIndex } from "./probe.js";
 export { runBoundedMediaProcess, runMediaProcessLines } from "./process.js";
 export { mediaProcessEnv } from "./process-env.js";
+export { readWaveformPeaks } from "./waveform.js";

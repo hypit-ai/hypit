@@ -32,7 +32,7 @@ place):
 - **Audio DSP (`audio/`)**: `audio/gain`, `audio/filter`, `audio/eq`, `audio/channel-map`,
   `audio/compressor`, `audio/limiter`, `audio/deesser`, `audio/reverb`, `audio/delay`, `audio/pitch`,
   `audio/denoise`, `audio/loudness`, and bus sidechain `audio/duck`
-- **Remote Packs**: search `hypit pack search [query]`, download one with
+- **Packs of the community**: search `hypit pack search [query]`, download one with
   `hypit pack download <packId>`, then copy the components and assets you need into
   `<project>/components/` and `<project>/assets/` as ordinary editable source.
 

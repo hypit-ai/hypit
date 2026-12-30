@@ -15,7 +15,7 @@ Keep these four layers separate — updating any global tool never rewrites exis
 | **Hypit Skill** | Agent workflow, contracts, and production judgment | `npx skills update hypit -g` (or `npx skills add hypit-ai/hypit -g`; never touches unrelated skills) |
 | **Hypit CLI (`@hypit/hypit`)** | `hypit` CLI, embedded `ApplicationHost`, Studio SPA, 47 built-in components, and model snapshot | `npm install -g @hypit/hypit@latest` (or `git pull && pnpm install && pnpm build` inside a source checkout) |
 | **Hypit Desktop (if installed)** | Native desktop shell over the same single-user `ApplicationHost` | Desktop's own in-app updater or official installer — **npm never updates Hypit Desktop** |
-| **Video Project** | Flat local folder (`hypit.project.json`, `timeline.svml`, `canvas.json`, `assets/`, `components/`) | Frozen per project by design (`components/` and `assets/` stay self-contained; remote Pack catalog refreshes via `hypit pack search --refresh`) |
+| **Video Project** | Flat local folder (`hypit.project.json`, `timeline.svml`, `canvas.json`, `assets/`, `components/`) | Frozen per project by design (`components/` and `assets/` stay self-contained) |
 
 An installed Skill does not install `@hypit/hypit` or Hypit Desktop. Updating Skill, CLI, or
 Desktop never rewrites existing project documents, accepted `assets/`, or `components/`.
@@ -138,7 +138,6 @@ without confirming with the user):
 ```sh
 hypit host check-updates --json   # Checks CLI vs npm latest, running Host release/protocol, and Desktop presence
 npx skills list -g                                                # Inspect installed Skill channel
-hypit pack search --refresh                                       # Refresh the remote Packs catalog cache
 ```
 
 - **Protocol-compatible & Newest-Engine-Wins (`ApplicationHost`):** CLI and Hypit Desktop share one
