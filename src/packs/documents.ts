@@ -225,7 +225,7 @@ export function checkDisplayDocument(raw: unknown, context: {
         refer(preview.poster, "poster", `${at}.preview.poster`, false);
         refer(preview.motion, "motion", `${at}.preview.motion`, false);
         if (context.restricted && !isPackTextFilled(preview.poster) && !isPackTextFilled(preview.motion)) {
-          report(`${at}.preview`, "A Pack that not everyone may install needs a preview here, which is shown instead of the original file.");
+          report(`${at}.preview`, "A Pack that not everyone may download needs a preview here, which is shown instead of the original file.");
         }
       }
     });

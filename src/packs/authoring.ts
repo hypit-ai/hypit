@@ -392,7 +392,10 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
     const loaded = await loadDirectoryComponents({ directory, files, ...stop });
     const contents = addLoadedComponents(inspection, loaded);
     const warnings = unused.length === 0 ? [] : [`display.json does not use ${unused.join(", ")}, so the Pack goes without.`];
-    const plain = loaded.offerings.filter(entry => entry.poster === undefined).map(entry => `components/${entry.component}/offerings/${entry.offering}.webp`);
+    const plain = loaded.offerings.filter(entry => entry.poster === undefined).map(entry => {
+      const path = `components/${entry.component}/offerings/${entry.offering}`;
+      return files.some(file => file.path === `${path}.json`) ? `${path}.webp` : `${path}.webp with ${entry.offering}.json`;
+    });
     if (plain.length > 0) {
       const shown = plain.slice(0, 5).join(", ");
       warnings.push(`${plain.length === 1 ? "One Offering has" : `${plain.length} Offerings have`} no picture, so the community does not show ${plain.length === 1 ? "it" : "them"}. Add ${shown}${plain.length > 5 ? " and so on" : ""}.`);
@@ -562,12 +565,17 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
       if (!isKnown) throw new HypitError("not-found", "pack-component-not-found", `The Pack has no component "${component}".`);
       if (kind === undefined) throw new HypitError("invalid-request", "invalid-pack-media", "A cover is a WebP, PNG or JPG image, or an MP4 or WebM video.");
       return await exclusively(directory, async () => {
+        // A component without Offering files has one that is named after it. With a cover it needs a file, which keeps that name.
+        const title = existsSync(join(directory, folder, `${offering}.json`))
+          ? undefined
+          : (await loadDirectoryComponents({ directory, files: (await listPackFiles(directory, { local: true })).files })).offerings
+              .find(entry => entry.component === component && entry.offering === offering)?.title;
         await save(draftMediaPath(directory, path), content);
         for (const other of offeringCoverExtensions[kind]) {
           if (other !== extension) await rm(join(directory, folder, `${offering}${other}`), { force: true });
         }
         // The file is found by its name. A field that names another one would win.
-        const { [kind]: _named, ...preset } = await readFields(join(directory, folder), `${offering}.json`);
+        const { [kind]: _named, ...preset } = title === undefined ? await readFields(join(directory, folder), `${offering}.json`) : { title };
         await writeFields(join(directory, folder), `${offering}.json`, preset);
         return { path };
       });

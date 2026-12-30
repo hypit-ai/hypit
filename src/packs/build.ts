@@ -166,7 +166,8 @@ async function keepCovers(folder: string, previous: string): Promise<void> {
       const preset = join(now, `${id}.json`);
       if (existsSync(preset) && Object.hasOwn(JSON.parse(await readFile(preset, "utf8")) as object, kind)) continue;
       await copy(join(before, file), join(now, file));
-      if (!existsSync(preset)) await writeFile(preset, "{}\n", "utf8");
+      const kept = join(before, `${id}.json`);
+      if (!existsSync(preset) && existsSync(kept)) await copy(kept, preset);
     }
   }
 }
