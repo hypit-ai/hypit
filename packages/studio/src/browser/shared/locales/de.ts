@@ -31,9 +31,6 @@ const de: StudioMessages = {
 
   "account.label": "Konto",
   "account.myPage": "Mein Profil",
-  "account.submissions": "Einreichungen",
-  "account.saved": "Gespeichert",
-  "account.following": "Gefolgt",
   "account.redeemCode": "Code einlösen",
   "account.signInShort": "Anmelden",
   "account.defaultName": "Hypit-Konto",

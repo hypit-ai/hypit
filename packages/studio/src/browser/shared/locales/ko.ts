@@ -31,9 +31,6 @@ const ko: StudioMessages = {
 
   "account.label": "계정",
   "account.myPage": "내 프로필",
-  "account.submissions": "제출 내역",
-  "account.saved": "저장됨",
-  "account.following": "팔로잉",
   "account.redeemCode": "코드 등록",
   "account.signInShort": "로그인",
   "account.defaultName": "Hypit 계정",

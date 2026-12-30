@@ -31,9 +31,6 @@ const ja: StudioMessages = {
 
   "account.label": "アカウント",
   "account.myPage": "マイページ",
-  "account.submissions": "投稿",
-  "account.saved": "保存済み",
-  "account.following": "フォロー中",
   "account.redeemCode": "コードを使う",
   "account.signInShort": "サインイン",
   "account.defaultName": "Hypit アカウント",

@@ -2,7 +2,7 @@ import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  Bookmark, Check, ChevronDown, ExternalLink, FolderKanban, LogIn, Monitor, Moon, Package, RefreshCw, Settings, Sun, Ticket, User, Users,
+  Check, ChevronDown, ExternalLink, FolderKanban, LogIn, Monitor, Moon, RefreshCw, Settings, Sun, Ticket, User,
 } from "lucide-react";
 import {
   cancelAccountLogin,
@@ -259,10 +259,7 @@ export function Topbar(props: TopbarProps) {
   const { t } = useI18n();
   const { openMyPage, redeem } = useCommunityWindows();
   const communityItems = [
-    { label: "account.myPage", Icon: User, open: () => openMyPage() },
-    { label: "account.submissions", Icon: Package, open: () => openMyPage("submissions") },
-    { label: "account.saved", Icon: Bookmark, open: () => openMyPage("saved") },
-    { label: "account.following", Icon: Users, open: () => openMyPage("following") },
+    { label: "account.myPage", Icon: User, open: openMyPage },
     { label: "account.redeemCode", Icon: Ticket, open: redeem },
   ] as const;
   const summary = accountSummary(props.account, t);

@@ -24,8 +24,8 @@ export type CommunityWindows = {
   /** Without a Pack ID it submits a new Pack. Opens the sign-in page first when nobody is signed in. */
   readonly submit: (packId?: string) => void;
   readonly editProfile: () => void;
-  /** Opens the user's profile, for which an account without a username chooses one first, or one of the other own pages. */
-  readonly openMyPage: (section?: "submissions" | "saved" | "following") => void;
+  /** Opens the profile of the user. An account without a username chooses one first. */
+  readonly openMyPage: () => void;
   readonly redeem: () => void;
   readonly signIn: () => void;
   /** Reports changes made here that the community page has to read again. */
@@ -145,11 +145,7 @@ export function CommunityProvider({ app, onNavigate, onRefresh, children }: {
       if (signedIn) setProfile(start({ thenOpenPage: false }));
       else signIn();
     },
-    openMyPage: section => {
-      if (section !== undefined) {
-        openPage({ view: "me", section });
-        return;
-      }
+    openMyPage: () => {
       void fetchMe().then(({ handle }) => {
         if (handle === null) setProfile(start({ thenOpenPage: true }));
         else openPage({ view: "user", handle });

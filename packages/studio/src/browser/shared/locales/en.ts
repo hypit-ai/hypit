@@ -32,9 +32,6 @@ export const en = {
   // Topbar account popover
   "account.label": "Account",
   "account.myPage": "My profile",
-  "account.submissions": "Submissions",
-  "account.saved": "Saved",
-  "account.following": "Following",
   "account.redeemCode": "Redeem code",
   "account.signInShort": "Sign in",
   "account.defaultName": "Hypit Account",
