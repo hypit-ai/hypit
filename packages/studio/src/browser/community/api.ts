@@ -153,7 +153,7 @@ export function savePackDraft({ directory, manifest, listing, contents }: PackDr
   return postHost("/api/packs/draft", {
     directory,
     manifest,
-    listing: { tags: listing.tags, ...(contents.hasTimeline ? {} : { cover: listing.cover }) },
+    listing: { category: listing.category, tags: listing.tags, ...(contents.hasTimeline ? {} : { cover: listing.cover }) },
   }, { method: "PUT" });
 }
 

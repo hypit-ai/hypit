@@ -156,7 +156,7 @@ export function checkListingDocument(raw: unknown, context: {
   };
 
   reportUnknown(raw, ["category", "tags", "cover", "videos"], "", report);
-  if (raw.category !== undefined && raw.category !== "" && !(packCategories as readonly unknown[]).includes(raw.category)) {
+  if (!(packCategories as readonly unknown[]).includes(raw.category)) {
     report("category", `Choose one of ${packCategories.join(", ")}.`);
   }
   if (raw.tags !== undefined) {

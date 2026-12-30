@@ -2,6 +2,15 @@ import type { CommunityMessages } from "./en.js";
 
 const zhTW: CommunityMessages = {
 
+  "category.creator-styles": "創作者風格",
+  "category.launch-video": "產品發表影片",
+  "category.faceless": "不露臉影片",
+  "category.fan-edits": "粉絲混剪",
+  "category.talking-head-ugc": "口播與 UGC",
+  "category.effects-motion": "特效與動效",
+  "category.audio-sfx": "音訊與音效",
+  "category.components": "組件庫",
+
   "access.free": "免費",
   "access.pro": "Pro",
   "access.ultra": "Ultra",
@@ -50,6 +59,7 @@ const zhTW: CommunityMessages = {
 
   "submit.title": "標題",
   "submit.summary": "簡介",
+  "submit.category": "分類",
   "submit.tags": "標籤",
   "submit.choose": "選擇",
   "submit.searchTags": "搜尋標籤",

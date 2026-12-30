@@ -1,4 +1,4 @@
-import { maxPackTags, packAccessLevels, type PackAccess } from "@hypit/application/projection";
+import { maxPackTags, packAccessLevels, packCategories, type PackAccess, type PackCategory } from "@hypit/application/projection";
 import { resolveLocalizedText } from "@hypit/project";
 import { Film } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -170,6 +170,11 @@ export function PackDetailsForm({ draft, tags, access, exporting, disabled, erro
       )}
       {textField("title")}
       {textField("summary", 3)}
+      <Field label={t("submit.category")} errors={errorsOf("category")}>
+        <SelectField label={t("submit.category")} value={listing.category ?? ""} placeholder={t("submit.choose")} disabled={disabled}
+          options={packCategories.map(category => ({ value: category, label: t(`category.${category}`) }))}
+          onChange={next => onChange(current => ({ ...current, listing: { ...current.listing, category: next as PackCategory } }), "category")}/>
+      </Field>
       <Field label={t("submit.tags")} errors={errorsOf("tags")}>
         <MultiSelectField label={t("submit.tags")} value={listing.tags ?? []} limit={maxPackTags} disabled={disabled}
           options={tags.map(({ id, names }) => ({

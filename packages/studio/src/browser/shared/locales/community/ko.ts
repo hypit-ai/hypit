@@ -2,6 +2,15 @@ import type { CommunityMessages } from "./en.js";
 
 const ko: CommunityMessages = {
 
+  "category.creator-styles": "크리에이터 스타일",
+  "category.launch-video": "제품 출시 영상",
+  "category.faceless": "얼굴 없는 영상",
+  "category.fan-edits": "팬 편집 영상",
+  "category.talking-head-ugc": "토킹 헤드 & UGC",
+  "category.effects-motion": "이펙트 & 모션",
+  "category.audio-sfx": "오디오 & SFX",
+  "category.components": "컴포넌트",
+
   "access.free": "무료",
   "access.pro": "Pro",
   "access.ultra": "Ultra",
@@ -50,6 +59,7 @@ const ko: CommunityMessages = {
 
   "submit.title": "제목",
   "submit.summary": "요약",
+  "submit.category": "카테고리",
   "submit.tags": "태그",
   "submit.choose": "선택",
   "submit.searchTags": "태그 검색",

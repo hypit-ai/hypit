@@ -21,7 +21,7 @@ hypit pack profile --handle lin                             # Chooses it. Ask th
 hypit pack contents <project>                               # Components, Offerings and assets of a project
 hypit pack build <project> --id talking-captions            # Writes <project>/../talking-captions-pack and exports its video
 hypit pack tags whiteboard                                  # Finds optional storefront tags, in any language
-hypit pack validate <directory>
+hypit pack validate <directory> --category launch-video
 hypit pack submit <directory>
 hypit pack status lin.talking-captions                      # Status, problems, reasons of the administrator
 ```
@@ -33,17 +33,17 @@ hypit pack status lin.talking-captions                      # Status, problems, 
    outside the Pack directory. Studio's Submit Pack dialog does the same.
 2. **Fill in.** Write the `summary` in `pack.json`, change `title` and `prompt` when they do not fit,
    put a picture beside each Offering under `components/<path>/offerings/`, and write `SKILL.md`.
-3. **Validate.** A Pack without a timeline needs `--cover`. `--cover`, `--preview`, `--video` and
-   `--videos` replace what was exported, until the next `pack build`. `--category` and `--tags` are
-   optional. Each problem names the file and the field, for example `pack.json summary` or
-   `listing cover.poster`. The command ends with exit code 1 while problems exist.
+3. **Validate.** Choose the `--category`. It is kept for the next command. A Pack without a timeline
+   also needs `--cover`. `--cover`, `--preview`, `--video` and `--videos` replace what was exported,
+   until the next `pack build`. `--tags` is optional. Each problem names the file and the field, for
+   example `pack.json summary` or `listing cover.poster`. The command ends with exit code 1 while
+   problems exist.
 4. **Submit** when the user asks for it. The Host packs the pure Pack directory unchanged
    (`pack.zip === install.zip`), uploads it alongside the external storefront listing media, and
    waits until the server has checked them. In MCP mode pass `wait: false` when a call must be
    short, and read the result with `pack_status`.
-5. An administrator reviews the Pack, sets or confirms its storefront `category` / `tags` / `access`,
-   and approves or returns it. `pack status` shows `in_review`, `approved` or `returned` with the
-   reason.
+5. An administrator reviews the Pack, sets its `access` and approves or returns it. `pack status`
+   shows `in_review`, `approved` or `returned` with the reason.
 
 ### Updating a Pack
 
@@ -163,8 +163,8 @@ video of a Pack with a timeline. A video over 500 MB is encoded once more to fit
 | `cover.poster` | yes | JPG, PNG or WebP, up to 1 MB |
 | `cover.preview` | no | MP4 or WebM up to 5 MB, played while the pointer rests on the cover |
 | `videos` | with a timeline | 1 to 3 finished videos (MP4 or WebM, up to 500 MB each), each with optional `poster` (up to 1 MB) |
-| `category` | no (platform-owned) | Optional suggestion from `creator-styles`, `launch-video`, `faceless`, `fan-edits`, `talking-head-ugc`, `effects-motion`, `audio-sfx`, `components`; administrators set/confirm the final shelf category |
-| `tags` | no (platform-owned) | Optional suggestion of up to 5 existing tag IDs (`hypit pack tags [text]`) |
+| `category` | yes | One of `creator-styles`, `launch-video`, `faceless`, `fan-edits`, `talking-head-ugc`, `effects-motion`, `audio-sfx`, `components` |
+| `tags` | no | Up to 5 existing tag IDs (`hypit pack tags [text]`) |
 
 ---
 

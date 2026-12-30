@@ -2,6 +2,15 @@ import type { CommunityMessages } from "./en.js";
 
 const pt: CommunityMessages = {
 
+  "category.creator-styles": "Estilos de criadores",
+  "category.launch-video": "Vídeos de lançamento",
+  "category.faceless": "Sem mostrar o rosto",
+  "category.fan-edits": "Edições de fãs",
+  "category.talking-head-ugc": "Talking head e UGC",
+  "category.effects-motion": "Efeitos e movimento",
+  "category.audio-sfx": "Áudio e SFX",
+  "category.components": "Componentes",
+
   "access.free": "Grátis",
   "access.pro": "Pro",
   "access.ultra": "Ultra",
@@ -50,6 +59,7 @@ const pt: CommunityMessages = {
 
   "submit.title": "Título",
   "submit.summary": "Resumo",
+  "submit.category": "Categoria",
   "submit.tags": "Tags",
   "submit.choose": "Escolher",
   "submit.searchTags": "Pesquisar tags",

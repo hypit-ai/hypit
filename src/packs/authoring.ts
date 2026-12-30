@@ -478,7 +478,7 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
     }
 
     const payload: Record<string, unknown> = {
-      ...(typeof listing.category === "string" && listing.category !== "" ? { category: listing.category } : {}),
+      category: listing.category,
       ...(Array.isArray(listing.tags) && listing.tags.length > 0 ? { tags: listing.tags } : {}),
       cover: coverOut,
       ...(videosOut.length > 0 ? { videos: videosOut } : {}),
@@ -624,7 +624,7 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
         }
 
         await writeFields(storeDir, listingFile, {
-          ...(detail.community.category === undefined || detail.community.category === "" ? {} : { category: detail.community.category }),
+          category: detail.community.category,
           tags: detail.community.tags ?? [],
           cover: {
             ...(cover?.aspect === undefined ? {} : { aspect: cover.aspect }),

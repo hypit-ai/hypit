@@ -33,7 +33,7 @@ export type PackContentsProjection = {
 
 /**
  * A Pack directory (`manifest` from `pack.json`) paired with its external storefront `listing`
- * (cover, demo videos, optional category/tags) stored outside the Pack directory.
+ * (cover, demo videos, category and tags) stored outside the Pack directory.
  */
 export type PackDraft = {
   readonly directory: string;
