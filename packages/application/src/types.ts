@@ -44,23 +44,9 @@ export {
   isValidPackId,
   isValidRemotePackId,
   maxPackIdLength,
-  packAccessLevels,
-  packCategories,
-  packManifestFormat,
   parsePackId,
   reservedPackNamespaces,
-  type PackAccess,
-  type PackCategory,
-  type PackManifest,
 } from "./packs.js";
-export {
-  isPackTextFilled,
-  maxPackTags,
-  packCommunityFormat,
-  packDisplayFormat,
-  type PackAssetCard,
-  type PackProblem,
-} from "./pack-documents.js";
 
 export type ApplicationProjectId = string;
 export type ApplicationProjectLeaseHandle = string;
@@ -78,8 +64,6 @@ export type ApplicationAccountProfile = {
   readonly name: string;
   readonly email?: string;
   readonly avatarUrl?: string;
-  /** Text the account shows on its community page. */
-  readonly bio?: string;
 };
 
 export type ApplicationAccountBalance = {

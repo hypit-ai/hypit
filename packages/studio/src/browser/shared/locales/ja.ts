@@ -30,11 +30,6 @@ const ja: StudioMessages = {
   "language.switchTitle": "言語：{current}",
 
   "account.label": "アカウント",
-  "account.myPage": "マイページ",
-  "account.submissions": "投稿",
-  "account.saved": "保存済み",
-  "account.following": "フォロー中",
-  "account.redeemCode": "コードを使う",
   "account.signInShort": "サインイン",
   "account.defaultName": "Hypit アカウント",
   "account.signedInSubtitle": "Hypit にサインイン済み",
@@ -71,6 +66,7 @@ const ja: StudioMessages = {
   "discover.defaultProjectName": "無題のプロジェクト",
   "discover.packError.signIn": "このパックをダウンロードするには Hypit にサインインしてください。",
   "discover.packError.signInAction": "サインイン",
+  "discover.packError.unlock": "このパックをダウンロードするにはアップグレードまたは取得が必要です。",
   "discover.packError.unlockAction": "ロック解除",
 
   "home.projects.heading": "プロジェクト",

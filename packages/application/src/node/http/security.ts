@@ -112,24 +112,17 @@ export async function sendRangeMediaResponse(
   }
 }
 
-export async function readBody(request: IncomingMessage, limit: number): Promise<Buffer> {
+export async function jsonBody(request: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += bytes.length;
-    if (size > limit) {
-      throw new HypitError("invalid-request", "payload-too-large", `Application request exceeds ${limit / (1024 * 1024)} MB.`);
-    }
+    if (size > 1024 * 1024) throw new HypitError("invalid-request", "payload-too-large", "Application request exceeds one megabyte.");
     chunks.push(bytes);
   }
-  return Buffer.concat(chunks);
-}
-
-export async function jsonBody(request: IncomingMessage): Promise<unknown> {
-  const body = await readBody(request, 1024 * 1024);
   try {
-    return JSON.parse(body.toString("utf8")) as unknown;
+    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
   } catch (cause) {
     throw new HypitError("invalid-request", "invalid-json", "Application request body must be JSON.", { cause });
   }

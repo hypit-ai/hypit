@@ -30,11 +30,6 @@ const zhTW: StudioMessages = {
   "language.switchTitle": "語言：{current}",
 
   "account.label": "帳號資訊",
-  "account.myPage": "我的主頁",
-  "account.submissions": "我的投稿",
-  "account.saved": "我的收藏",
-  "account.following": "我的追蹤",
-  "account.redeemCode": "使用兌換碼",
   "account.signInShort": "登入",
   "account.defaultName": "Hypit 帳號",
   "account.signedInSubtitle": "已登入 Hypit 帳號",
@@ -71,6 +66,7 @@ const zhTW: StudioMessages = {
   "discover.defaultProjectName": "未命名專案",
   "discover.packError.signIn": "登入 Hypit 帳號後即可下載此 Pack。",
   "discover.packError.signInAction": "前往登入",
+  "discover.packError.unlock": "此 Pack 需要解鎖或升級權益後下載。",
   "discover.packError.unlockAction": "前往解鎖",
 
   "home.projects.heading": "我的專案",

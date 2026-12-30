@@ -15,7 +15,6 @@ import {
 } from "../../index.js";
 import type { ProjectComponentInspector } from "../project-inspect.js";
 import { upgradeApplicationWebSocket, upgradeJsonWebSocket, type JsonWebSocketConnection } from "../ws.js";
-import { handleCommunityRoutes } from "./community.js";
 import { handleControlRoutes, handleDeepLinkOpen, type ControlRouteContext } from "./control.js";
 import { handlePacksRoutes } from "./packs.js";
 import {
@@ -556,7 +555,6 @@ export class NodeApplicationServer {
     if (await handleDeepLinkOpen(controlCtx, request, response, url, trustedSocket)) return;
     if (await this.#handleExecution(request, response, url, trustedSocket)) return;
     if (await handlePacksRoutes({ application: this.application, security: this.#security }, request, response, url, trustedSocket)) return;
-    if (await handleCommunityRoutes({ application: this.application, security: this.#security }, request, response, url, trustedSocket)) return;
     if (await handleControlRoutes(controlCtx, request, response, url, trustedSocket, isLoopback)) return;
     if (await handleUnifiedProjectRoutes({
       application: this.application,

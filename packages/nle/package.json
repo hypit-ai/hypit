@@ -1,6 +1,6 @@
 {
   "name": "@hypit/nle",
-  "version": "1.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Durable audiovisual composition and direct editing",
   "license": "SEE LICENSE IN LICENSE",
@@ -56,11 +56,6 @@
       "types": "./dist/session/node-adapter.d.ts",
       "import": "./dist/session/node-adapter.js"
     },
-    "./pack/node": {
-      "hypit-source": "./src/pack/index.ts",
-      "types": "./dist/pack/index.d.ts",
-      "import": "./dist/pack/index.js"
-    },
     "./timeline": {
       "hypit-source": "./src/timeline/mod.ts",
       "types": "./dist/timeline/mod.d.ts",
@@ -78,12 +73,12 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@hypit/application": "workspace:^1.1.0",
-    "@hypit/media": "workspace:^1.1.0",
-    "@hypit/picture-program": "workspace:^1.1.0",
-    "@hypit/project": "workspace:^1.1.0",
-    "@hypit/render-local": "workspace:^1.1.0",
-    "@hypit/temporal": "workspace:^1.1.0",
+    "@hypit/application": "workspace:^1.0.0",
+    "@hypit/media": "workspace:^1.0.0",
+    "@hypit/picture-program": "workspace:^1.0.0",
+    "@hypit/project": "workspace:^1.0.0",
+    "@hypit/render-local": "workspace:^1.0.0",
+    "@hypit/temporal": "workspace:^1.0.0",
     "typebox": "1.4.9"
   }
 }

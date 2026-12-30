@@ -45,8 +45,8 @@ export type ActionContext = {
 export type ActionCliSpec = {
   readonly group: string;
   readonly action: string;
-  /** Input fields populated by the positional CLI arguments, in their order. */
-  readonly positional?: string | readonly string[];
+  /** Optional input field populated by the first positional CLI argument. */
+  readonly positional?: string;
   /** Optional input field populated by `--input <file|->` JSON. */
   readonly jsonInputField?: string;
   /** Optional string input field populated by `--file <path|->` UTF-8 text. */
@@ -77,11 +77,6 @@ export type ActionDefinition<Input extends Readonly<Record<string, unknown>> = R
   /** Execute the validated input against ApplicationHost. */
   execute(ctx: ActionContext, input: Input): Promise<ActionResult>;
 };
-
-/** Input fields that positional CLI arguments fill, in their order. */
-export function cliPositionals(cli: ActionCliSpec): readonly string[] {
-  return typeof cli.positional === "string" ? [cli.positional] : cli.positional ?? [];
-}
 
 export function defineAction<Input extends Readonly<Record<string, unknown>>>(
   spec: ActionDefinition<Input>,
@@ -115,13 +110,6 @@ export const WRITE_LOCAL_IDEMPOTENT: ActionAnnotations = {
   destructiveHint: false,
   idempotentHint: true,
   openWorldHint: false,
-};
-
-export const WRITE_OPEN: ActionAnnotations = {
-  readOnlyHint: false,
-  destructiveHint: false,
-  idempotentHint: false,
-  openWorldHint: true,
 };
 
 export const WRITE_OPEN_IDEMPOTENT: ActionAnnotations = {
