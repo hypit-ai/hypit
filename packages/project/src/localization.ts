@@ -1,4 +1,4 @@
-import type { HypitPackageLocalization } from "./types.js";
+import type { HypitComponentLocalization } from "./types.js";
 
 /** Canonical BCP-47 locales shipped by Hypit Studio and standard libraries. */
 export const supportedLocales = [
@@ -289,9 +289,9 @@ export function resolveDictionaryMessage(
   return messages[availableWithKey[0]!]![key] ?? fallback;
 }
 
-/** Resolves a message key from a `HypitPackageLocalization` table using the 4-tier fallback protocol. */
-export function resolvePackageMessage(
-  localization: HypitPackageLocalization | undefined,
+/** Resolves a message key from a `HypitComponentLocalization` table using the 4-tier fallback protocol. */
+export function resolveComponentMessage(
+  localization: HypitComponentLocalization | undefined,
   locale: string | readonly string[] | undefined,
   key: string,
   fallback: string,
@@ -358,4 +358,26 @@ export function selectPluralMessage(
     ? forms.zero
     : (forms[category] ?? forms.other);
   return formatLocalizedMessage(template, { count, ...params });
+}
+
+/** Parses an inline `LocalizedText` (non-empty string or non-empty `{ [locale]: string }` map). */
+export function parseLocalizedText(raw: unknown, label: string): LocalizedText {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) throw new Error(`${label} must be non-empty.`);
+    return trimmed;
+  }
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`${label} must be a string or localized text map.`);
+  }
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length === 0) throw new Error(`${label} must include at least one locale entry.`);
+  const out: Record<string, string> = {};
+  for (const [locale, text] of entries) {
+    if (typeof text !== "string" || text.trim().length === 0) {
+      throw new Error(`${label}.${locale} must be a non-empty string.`);
+    }
+    out[locale.trim()] = text.trim();
+  }
+  return out;
 }

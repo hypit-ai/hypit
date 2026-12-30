@@ -5,10 +5,10 @@ export function resolveNleItemTitle(project: NleProject, item: NleItem, observed
   const authored = item.name?.trim();
   if (authored !== undefined && authored.length > 0) return authored;
   if (item.kind === "adjust") {
-    const base = observedTitle ?? item.processes[0]?.operator.symbol ?? "Adjust";
+    const base = observedTitle ?? item.processes[0]?.operator ?? "Adjust";
     return item.processes.length > 1 ? `${base} +${item.processes.length - 1}` : base;
   }
   if (item.source === "composition") return findNleComposition(project, item.composition).name;
-  if (item.source === "component") return observedTitle ?? item.component.symbol;
+  if (item.source === "component") return observedTitle ?? item.component;
   return observedTitle ?? item.asset.path.split("/").at(-1)!;
 }

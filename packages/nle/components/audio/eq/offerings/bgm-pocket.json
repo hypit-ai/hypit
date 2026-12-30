@@ -1,0 +1,23 @@
+{
+  "title": {
+    "zh-CN": "音乐人声让位",
+    "zh-TW": "音樂避讓人聲",
+    "en": "BGM Vocal Pocket",
+    "ja": "BGMボーカル帯域カット",
+    "ko": "BGM 보컬 공간 확보",
+    "es": "Hueco vocal en música",
+    "fr": "Creux vocal musique",
+    "de": "Musik-Sprachlücke",
+    "pt": "Espaço vocal na música"
+  },
+  "parameters": {
+    "eq": {
+      "lowCutHz": 30,
+      "lowGainDb": 0,
+      "midFreqHz": 2200,
+      "midGainDb": -4.5,
+      "midQ": 1,
+      "highGainDb": -1
+    }
+  }
+}

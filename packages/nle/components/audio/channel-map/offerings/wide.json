@@ -1,0 +1,19 @@
+{
+  "title": {
+    "zh-CN": "宽声场立体声",
+    "zh-TW": "寬聲場立體聲",
+    "en": "Wide Stereo",
+    "ja": "ワイドステレオ",
+    "ko": "와이드 스테레오",
+    "es": "Estéreo amplio",
+    "fr": "Stéréo large",
+    "de": "Breites Stereo",
+    "pt": "Estéreo amplo"
+  },
+  "parameters": {
+    "mode": "stereo",
+    "invertLeft": false,
+    "invertRight": false,
+    "width": 150
+  }
+}

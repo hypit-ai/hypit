@@ -1,6 +1,6 @@
 # `@hypit/application`
 
-Internal workspace package owning the single-engine `ApplicationHost`: shell-independent project registry (`projects.json`), decoupled `SessionRegistry` (document-level Product Sessions) and `SurfaceRegistry` (transient live browser/shell viewport context over `WS /api/application/ws`, exposed via `GET /api/application/context`), one-way navigation intent (`POST /api/application/open` -> `surface.navigate`), UDS/HTTP/WS server and release handover, settings, unified Pack store & project adopter (`ApplicationHost.packs`), active background jobs, and embedded official HypiHub Execution Runtime binding.
+Internal workspace package owning the single-engine `ApplicationHost`: shell-independent project registry (`projects.json`), decoupled `SessionRegistry` (document-level Product Sessions) and `SurfaceRegistry` (transient live browser/shell viewport context over `WS /api/application/ws`, exposed via `GET /api/application/context`), one-way navigation intent (`POST /api/application/open` -> `surface.navigate`), UDS/HTTP/WS server and release handover, settings, direct-to-project Packs service (`ApplicationHost.packs`), active background jobs, and embedded official HypiHub Execution Runtime binding.
 
 The HTTP event stream sends keepalive comments during idle periods. Reconnecting clients read the
 current state on the ready event. A closed session can be attached again using the same tab identity.
@@ -15,13 +15,12 @@ project feedback (`GET/POST /api/projects/:id/comments`, forwarding `ProjectHost
 In-flight Execution Invocations mirror into `ApplicationHost.jobs` (`kind: "invocation"`), and
 `ApplicationHost.runProjectBackgroundTask` keeps project leases alive for post-disconnect Canvas materialization.
 
-[Application Packs](src/node/packs/index.ts) indexes read-only local Packs under `<HYPIT_DATA_ROOT>/packs/<packId>/`
-(including configured bundled official Packs),
-syncs `https://cdn.hypit.ai/packs/v1/latest.json` via the shared CDN Channel Syncer (ETag `304`, SHA-256
-snapshot verification, atomic cache under `<HYPIT_CACHE_ROOT>/channels/packs/`), downloads single-archive
-`1 Pack = 1 .zip` packages with streaming progress in `ApplicationHost.jobs`, and performs pure-local
-idempotent batch adoption (`packs.adopt`, at optional Offering granularity) and starter-project creation
-(`packs.newProjectFromPack`). Use `HYPIT_PACKS_CATALOG_URL` to override the Pack catalog source.
+[Application Packs](src/node/packs/index.ts) syncs `https://cdn.hypit.ai/packs/v1/latest.json` via the shared CDN
+Channel Syncer (ETag `304`, SHA-256 snapshot verification, atomic cache under `<HYPIT_CACHE_ROOT>/channels/packs/`),
+downloads single-archive `1 Pack = 1 .zip` packages on demand with streaming progress in `ApplicationHost.jobs`,
+and extracts a Pack as-is into an empty directory (`packs.download`). A downloaded Pack becomes a project through the
+ordinary `initializeDirectory` path. There is no machine-global `<HYPIT_DATA_ROOT>/packs/` store; use `HYPIT_PACKS_CATALOG_URL` to override
+the Pack catalog source.
 
 The Host stores per-protocol Agent model preferences in `application/settings.json` under `settings.defaultModels`.
 `GET /api/application/execution/defaults` queries the embedded Execution Runtime's live catalog and official

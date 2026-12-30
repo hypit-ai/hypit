@@ -1379,17 +1379,15 @@ export function forEachNlePointProjectionRef(
   });
 }
 
-/** Collect every unique `{ package, symbol }` referenced anywhere in an NLE Project AST. */
-export function collectNleProjectPackageSymbols(project: NleProject): readonly import("./implementation.js").PackageSymbol[] {
-  const seen = new Map<string, import("./implementation.js").PackageSymbol>();
-  const add = (symbol: import("./implementation.js").PackageSymbol | undefined) => {
-    if (symbol === undefined) return;
-    seen.set(`${symbol.package}\u0000${symbol.symbol}`, symbol);
+/** Collect every unique component name referenced anywhere in an NLE Project AST. */
+export function collectNleProjectComponents(project: NleProject): readonly import("./implementation.js").ComponentId[] {
+  const seen = new Set<import("./implementation.js").ComponentId>();
+  const add = (component: import("./implementation.js").ComponentId | undefined) => {
+    if (component === undefined) return;
+    seen.add(component);
   };
   for (const record of project.parameterRecords ?? []) add(record.component);
-  const visitPictureInput = (input: NlePictureInput | undefined) => {
-    if (input?.source === "media" && input.reconstruction !== undefined) add(input.reconstruction.using);
-  };
+  const visitPictureInput = (_input: NlePictureInput | undefined) => {};
   const visitPictureInputs = (inputs: NlePictureInputs | undefined) => {
     if (inputs === undefined) return;
     for (const input of Object.values(inputs)) visitPictureInput(input);
@@ -1405,8 +1403,7 @@ export function collectNleProjectPackageSymbols(project: NleProject): readonly i
     }
   };
   const visitPresentItem = (item: NlePicturePresentItem) => {
-    if (item.source === "media" && item.reconstruction !== undefined) add(item.reconstruction.using);
-    else if (item.source === "component") {
+    if (item.source === "component") {
       add(item.component);
       visitPictureInputs(item.pictureInputs);
     }

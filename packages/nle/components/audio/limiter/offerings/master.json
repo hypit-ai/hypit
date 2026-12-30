@@ -1,0 +1,19 @@
+{
+  "title": {
+    "zh-CN": "母带防爆音 (-1 dB)",
+    "zh-TW": "母帶防爆音 (-1 dB)",
+    "en": "Master Limiter (-1 dB)",
+    "ja": "マスターリミッター (-1 dB)",
+    "ko": "마스터 리미터 (-1 dB)",
+    "es": "Limitador máster (-1 dB)",
+    "fr": "Limiteur master (-1 dB)",
+    "de": "Master-Limiter (-1 dB)",
+    "pt": "Limitador master (-1 dB)"
+  },
+  "parameters": {
+    "inputGainDb": 0,
+    "ceilingDb": -1,
+    "attackMs": 5,
+    "releaseMs": 50
+  }
+}

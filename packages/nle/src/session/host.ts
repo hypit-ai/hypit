@@ -1,5 +1,5 @@
 import type { NleDraftRequest } from "../surface/index.js";
-import { isNleSessionOnlyKind, type NleShelfCatalog, type NleShelfProjection, type NleStudioDraftResponse } from "./protocol.js";
+import { isNleSessionOnlyKind, type NleStudioDraftResponse } from "./protocol.js";
 import { mediaFileLabel } from "./media-label.js";
 import { collectNleRenderFidelityWarnings } from "./fidelity-diagnostics.js";
 import { evaluateNleCompositionLayoutAt } from "./stage1-layout.js";
@@ -113,8 +113,8 @@ import {
   type NleSourceTimeBounds,
   type NleTimelineAppearance,
   type NleTrack,
+  type ComponentId,
   type NleValueChannel,
-  type PackageSymbol,
 } from "../index.js";
 import {
   assertExactTemporalValue, assertTemporalMapPieces, compareExactTemporalValues, createRationalTemporalMapEvaluator, exactTemporalFrameCount, exactTemporalRational, exactTemporalZero, extrapolateTemporalAffineMapPiece, isAffineTemporalMapPiece, rationalToNumber, sealLocalTemporalDomain,
@@ -133,7 +133,7 @@ import {
 } from "../surface/index.js";
 import {
   HypitError,
-  parsePackPackageName,
+  resolveLocalizedText,
   type ProjectHost,
   type ProjectHostContext,
   type ProjectHostResource,
@@ -160,9 +160,9 @@ import {
   type NodeNleProjectLease,
 } from "../node/index.js";
 import {
-  createNleStudioPackageBridge,
-  type NleStudioPackageBridge,
-} from "./packages.js";
+  createNleStudioComponentBridge,
+  type NleStudioComponentBridge,
+} from "./components.js";
 import {
   allocateTimelinePlacement, defaultMediaPlacementDuration, nleRetimeWindow, planMediaOnNewTracks, planTimelineCrossfadeMaterialization, planTimelineDrop, planTimelineEdit,
   planFreezeInsertion, planMediaDropPlacement, planTimelineInsertion, planTimelineTrackReorder, planTimelineTransitionMaterialization,
@@ -258,8 +258,6 @@ export type OpenNleStudioProductSessionOptions = {
   readonly onPreviewActivity?: (viewport: string, active: boolean) => void;
   readonly initialPreviewTier?: NleStudioPreviewTier;
   readonly preferredBackend?: CompositorBackendPreference;
-  readonly shelf?: NleShelfCatalog;
-  readonly allowedDependencyPackIds?: ReadonlySet<string>;
 };
 
 export type NleStudioProductInput = {
@@ -379,15 +377,13 @@ export class NleStudioProductSession {
   readonly #projectLease: NodeNleProjectLease;
   readonly #editing: StudioEditingContext;
   readonly #surface: NleEditingSurface;
-  readonly #allowedDependencyPackIds: ReadonlySet<string> | undefined;
-  #packages: NleStudioPackageBridge;
+  #components: NleStudioComponentBridge;
   readonly #renderedPreviews: RenderedPicturePreviews | undefined;
   readonly #renderedAudio: RenderedAudioPreviews | undefined;
   readonly programme: NleStudioProgramme | undefined;
   readonly preferredBackend: CompositorBackendPreference | undefined;
   readonly #localAudio: boolean;
   readonly #removeAssets: boolean;
-  readonly #shelf: NleShelfCatalog | undefined;
   readonly #delivery: NleDeliveryService | undefined;
   readonly #ownsDelivery: boolean;
   readonly #mediaResources = new Map<string, Promise<ProjectHostResource>>();
@@ -407,7 +403,6 @@ export class NleStudioProductSession {
   readonly #unsubscribeProxies: (() => void) | undefined;
   readonly #unsubscribeSegments: (() => void) | undefined;
   readonly #unsubscribeDeliveryCapabilities: (() => void) | undefined;
-  readonly #unsubscribeShelf: (() => void) | undefined;
   #mediaGeneration = -1;
   #programmeMediaGeneration = 0;
   #previewEffective: NleStudioPreviewTier = "full";
@@ -431,8 +426,7 @@ export class NleStudioProductSession {
     projectLease: NodeNleProjectLease;
     editing: StudioEditingContext;
     surface: NleEditingSurface;
-    allowedDependencyPackIds: ReadonlySet<string> | undefined;
-    packages: NleStudioPackageBridge;
+    components: NleStudioComponentBridge;
     headless: boolean;
     frameExecutor: PictureFrameExecutor | undefined;
     mediaTools: LocalMediaToolchainOptions | undefined;
@@ -447,7 +441,6 @@ export class NleStudioProductSession {
     onPreviewActivity: ((viewport: string, active: boolean) => void) | undefined;
     initialPreviewTier: NleStudioPreviewTier | undefined;
     preferredBackend: CompositorBackendPreference | undefined;
-    shelf: NleShelfCatalog | undefined;
   }) {
     this.preferredBackend = value.preferredBackend;
     if (value.initialPreviewTier !== undefined) this.#previewEffective = value.initialPreviewTier;
@@ -458,8 +451,7 @@ export class NleStudioProductSession {
     this.#editing = value.editing;
     this.#localAudio = value.mediaTools !== undefined;
     this.#surface = value.surface;
-    this.#allowedDependencyPackIds = value.allowedDependencyPackIds;
-    this.#packages = value.packages;
+    this.#components = value.components;
     this.programme = value.headless || value.frameExecutor === undefined ? undefined
       : new NleStudioProgramme(value.project, value.projectDocument, value.frameExecutor, value.mediaTools, () => {
         this.#fileGeneration += 1;
@@ -492,18 +484,8 @@ export class NleStudioProductSession {
     this.#onPreviewActivity = value.onPreviewActivity;
     this.#prioritizeMedia();
     this.#removeAssets = value.removeAssets;
-    this.#shelf = value.shelf;
     this.#delivery = value.delivery;
     this.#ownsDelivery = value.ownsDelivery;
-    this.#unsubscribeShelf = value.headless ? undefined : this.#shelf?.subscribe(() => {
-      if (this.closed.aborted) return;
-      this.#emit({
-        scope: "product",
-        kind: "shelf.changed",
-        status: this.#status(),
-        invalidated: ["shelf"],
-      });
-    });
     this.#unsubscribeDeliveryCapabilities = this.#delivery?.subscribeCapabilities?.(() => {
       if (this.closed.aborted) return;
       this.#emit({
@@ -564,17 +546,14 @@ export class NleStudioProductSession {
         activeComposition: projectLease.service.snapshot().project.rootComposition,
         lockedTracks: new Set(),
       };
-      const packages = createNleStudioPackageBridge(
-        projectContext.packages,
-        options.allowedDependencyPackIds === undefined ? undefined : { allowedDependencyPackIds: options.allowedDependencyPackIds },
-      );
+      const components = createNleStudioComponentBridge(projectContext.componentEnvironment);
       const surface = openNleEditingSurface(projectLease.service, {
         session: projectLease.session,
         context: editing,
-        authoring: packages.authoring,
-        componentDefinitions: packages.componentDefinitions,
-        inspectorPresentations: packages.inspectorPresentations,
-        packageMessage: projectContext.packages.message.bind(projectContext.packages),
+        authoring: components.authoring,
+        componentDefinitions: components.componentDefinitions,
+        inspectorPresentations: components.inspectorPresentations,
+        componentMessage: projectContext.componentEnvironment.message.bind(projectContext.componentEnvironment),
       });
       surface.observe({ kind: "open" });
       return new NleStudioProductSession({
@@ -584,8 +563,7 @@ export class NleStudioProductSession {
         projectLease,
         editing,
         surface,
-        allowedDependencyPackIds: options.allowedDependencyPackIds,
-        packages,
+        components,
         headless: options.headless === true,
         frameExecutor: options.frameExecutor,
         mediaTools: options.mediaTools,
@@ -600,7 +578,6 @@ export class NleStudioProductSession {
         onPreviewActivity: options.onPreviewActivity,
         initialPreviewTier: options.initialPreviewTier,
         preferredBackend: options.preferredBackend,
-        shelf: options.shelf,
       });
     } catch (error) {
       projectLease.close();
@@ -640,8 +617,8 @@ export class NleStudioProductSession {
     }
     let assetsByPath: ReadonlyMap<string, ProjectAssetCatalogEntry> | undefined;
     try {
-      this.#packages.componentDefinitions.assertProject(snapshot.project);
-      this.#packages.authoring.assertOperatorParameterRecords(snapshot.project);
+      this.#components.componentDefinitions.assertProject(snapshot.project);
+      this.#components.authoring.assertOperatorParameterRecords(snapshot.project);
       const catalog = await this.#project.assets.observe();
       assetsByPath = new Map(catalog.entries.map(entry => [entry.reference.path, entry]));
       const kinds = availableAssetKinds(assetsByPath);
@@ -653,7 +630,7 @@ export class NleStudioProductSession {
         editRate: snapshot.project.editRate,
         compositions: [],
       };
-      checkItemAnimations(this.#packages.authoring, emptyBaseline, snapshot.project, kinds);
+      checkItemAnimations(this.#components.authoring, emptyBaseline, snapshot.project, kinds);
     } catch (error) {
       diagnostics.push({
         owner: "nle",
@@ -661,8 +638,8 @@ export class NleStudioProductSession {
       });
     }
     if (assetsByPath !== undefined) {
-      const renderContributions = this.#project.packages.contributions(nleRenderContributionKind).map(entry => ({
-        package: entry.package,
+      const renderContributions = this.#project.componentEnvironment.contributions(nleRenderContributionKind).map(entry => ({
+        component: entry.component,
         value: entry.value as NleRenderContribution,
       }));
       const capabilities = collectNleOperatorCapabilities(renderContributions);
@@ -952,48 +929,64 @@ export class NleStudioProductSession {
       const time = exactTemporalRational(duration);
       return Number(time.numerator * BigInt(numerator)) / Number(time.denominator * BigInt(denominator));
     };
-    const symbolKey = (sym: PackageSymbol) => `${sym.package}#${sym.symbol}`;
     const componentPorts = new Map<string, readonly string[]>();
     const operatorPorts = new Map<string, readonly string[]>();
     const operatorBusInputs = new Map<string, readonly string[]>();
     const transitionPorts = new Map<string, readonly string[]>();
-    for (const presentation of this.#packages.inspectorPresentations) {
+    for (const presentation of this.#components.inspectorPresentations) {
       for (const item of presentation.components ?? []) {
         const names = (item.pictureInputs ?? []).map(port => port.name);
-        if (names.length > 0) componentPorts.set(symbolKey(item.component), names);
+        if (names.length > 0) componentPorts.set(item.component, names);
       }
       for (const item of presentation.operators ?? []) {
         const picNames = (item.pictureInputs ?? []).map(port => port.name);
-        if (picNames.length > 0) operatorPorts.set(symbolKey(item.operator), picNames);
+        if (picNames.length > 0) operatorPorts.set(item.operator, picNames);
         const busNames = (item.busInputs ?? []).map(port => port.name);
-        if (busNames.length > 0) operatorBusInputs.set(symbolKey(item.operator), busNames);
+        if (busNames.length > 0) operatorBusInputs.set(item.operator, busNames);
       }
       for (const item of presentation.transitions ?? []) {
         const names = (item.pictureInputs ?? []).map(port => port.name);
-        if (names.length > 0) transitionPorts.set(symbolKey(item.operator), names);
+        if (names.length > 0) transitionPorts.set(item.operator, names);
       }
     }
-    const entries = [
-      ...this.#packages.components.map<NleStudioCatalogEntry>(entry => {
-        const picturePorts = componentPorts.get(symbolKey(entry.value.component));
+    const formatMeta = (entry: {
+      readonly component: string;
+      readonly id: string;
+      readonly title: string | Readonly<Record<string, string>>;
+      readonly description?: string | Readonly<Record<string, string>>;
+      readonly synthetic?: boolean;
+      readonly media?: import("@hypit/project").HypitComponentOfferingMedia;
+    }) => {
+      const title = this.#context.componentEnvironment.offeringTitle(entry, locale);
+      const description = entry.description === undefined
+        ? undefined
+        : resolveLocalizedText(entry.description, locale) || undefined;
+      return {
+        component: entry.component,
+        offering: entry.id,
+        title,
+        ...(description === undefined ? {} : { description }),
+        ...(entry.synthetic ? { synthetic: true } : {}),
+        ...(entry.media === undefined ? {} : { card: entry.media }),
+      };
+    };
+    const entries: NleStudioCatalogEntry[] = [
+      ...this.#components.components.map<NleStudioCatalogEntry>(entry => {
+        const picturePorts = componentPorts.get(entry.value.component);
         return {
           kind: "component",
-          package: entry.package,
-          offering: entry.id,
-          title: entry.title,
+          ...formatMeta(entry),
           timeline: entry.timeline,
           durationFrames: durationFrames(entry.value.duration),
           ...(picturePorts === undefined ? {} : { picturePorts }),
         };
       }),
-      ...this.#packages.processes.map<NleStudioCatalogEntry>(entry => {
-        const picturePorts = operatorPorts.get(symbolKey(entry.value.operator));
-        const busInputs = operatorBusInputs.get(symbolKey(entry.value.operator));
+      ...this.#components.processes.map<NleStudioCatalogEntry>(entry => {
+        const picturePorts = operatorPorts.get(entry.value.operator);
+        const busInputs = operatorBusInputs.get(entry.value.operator);
         return {
           kind: "process",
-          package: entry.package,
-          offering: entry.id,
-          title: entry.title,
+          ...formatMeta(entry),
           medium: entry.value.medium,
           scopes: entry.value.scopes,
           temporal: entry.value.temporal,
@@ -1003,13 +996,11 @@ export class NleStudioProductSession {
           ...(entry.value.duration === undefined ? {} : { durationFrames: durationFrames(entry.value.duration) }),
         };
       }),
-      ...this.#packages.transitions.map<NleStudioCatalogEntry>(entry => {
-        const picturePorts = transitionPorts.get(symbolKey(entry.value.operator));
+      ...this.#components.transitions.map<NleStudioCatalogEntry>(entry => {
+        const picturePorts = transitionPorts.get(entry.value.operator);
         return {
           kind: "transition",
-          package: entry.package,
-          offering: entry.id,
-          title: entry.title,
+          ...formatMeta(entry),
           ...(picturePorts === undefined ? {} : { picturePorts }),
         };
       }),
@@ -1017,12 +1008,7 @@ export class NleStudioProductSession {
     const componentDiagnostics = this.#project.components?.diagnostics() ?? [];
     return {
       ...(componentDiagnostics.length === 0 ? {} : { componentDiagnostics }),
-      entries: entries.map(entry => {
-        const declared = this.#context.packages.offering(entry.package, entry.offering);
-        const title = declared?.titleMessage === undefined ? entry.title
-          : this.#context.packages.message(entry.package, locale, declared.titleMessage, entry.title);
-        return { ...entry, title };
-      }),
+      entries,
     };
   }
 
@@ -1182,7 +1168,7 @@ export class NleStudioProductSession {
       previewSources: timelinePreviewSources(project, composition, catalog,
         { media: this.#project.assets.views !== undefined, renderedPicture: this.#renderedPreviews !== undefined,
           renderedAudio: this.#renderedAudio !== undefined, fileGeneration: this.#fileGeneration,
-          componentDefinitions: this.#packages.componentDefinitions }),
+          componentDefinitions: this.#components.componentDefinitions }),
       transitionTitles: Object.fromEntries(composition.picture.transitions.map(transition =>
         [transition.id, this.#surface.transitionTitle(transition, locale)])),
       trimRanges: Object.fromEntries(ranges),
@@ -1231,7 +1217,7 @@ export class NleStudioProductSession {
     compositionSourceEnd?: Map<string, ExactTemporalValue>): NleSourceTimeBounds | undefined {
     if (item.kind !== "present") return undefined;
     if (item.source === "component") {
-      return this.#packages.componentDefinitions.sourceTime(project, item);
+      return this.#components.componentDefinitions.sourceTime(project, item);
     }
     if (item.source === "composition") {
       let duration = compositionSourceEnd?.get(item.composition);
@@ -1320,7 +1306,7 @@ export class NleStudioProductSession {
       ? "audio"
       : interpretation.picture === undefined ? "audio" : "picture";
     const effectiveLocked = resolveEffectiveLockedTracks(composition, this.#editing.lockedTracks).effective;
-    const placement = planMediaDropPlacement({ project, composition, lockedTracks: effectiveLocked, componentDefinitions: this.#packages.componentDefinitions },
+    const placement = planMediaDropPlacement({ project, composition, lockedTracks: effectiveLocked, componentDefinitions: this.#components.componentDefinitions },
       target, medium, at, duration, this.#lastLocale);
     const item = `media-${randomUUID()}`;
     const primary = createMediaAssetMaterialization(placement.project, {
@@ -1333,7 +1319,7 @@ export class NleStudioProductSession {
       const nextComposition = afterPicture.compositions.find(entry => entry.id === composition.id)!;
       const nextLocked = resolveEffectiveLockedTracks(nextComposition, this.#editing.lockedTracks).effective;
       const audioPlacement = allocateTimelinePlacement(
-        { project: afterPicture, composition: nextComposition, lockedTracks: nextLocked, componentDefinitions: this.#packages.componentDefinitions },
+        { project: afterPicture, composition: nextComposition, lockedTracks: nextLocked, componentDefinitions: this.#components.componentDefinitions },
         { medium: "audio", target: undefined, start: at, duration },
       );
       const audioItem = `media-${randomUUID()}`;
@@ -1350,7 +1336,7 @@ export class NleStudioProductSession {
       const nextComposition = afterAudio.compositions.find(entry => entry.id === composition.id)!;
       const nextLocked = resolveEffectiveLockedTracks(nextComposition, this.#editing.lockedTracks).effective;
       const picturePlacement = allocateTimelinePlacement(
-        { project: afterAudio, composition: nextComposition, lockedTracks: nextLocked, componentDefinitions: this.#packages.componentDefinitions },
+        { project: afterAudio, composition: nextComposition, lockedTracks: nextLocked, componentDefinitions: this.#components.componentDefinitions },
         { medium: "picture", appearance: "card", target: undefined, start: at, duration },
       );
       const pictureItem = `media-${randomUUID()}`;
@@ -1605,14 +1591,6 @@ export class NleStudioProductSession {
     return observeSystemFontFamilies(sources);
   }
 
-  async observeShelf(options?: { readonly refresh?: boolean }): Promise<NleShelfProjection> {
-    this.#assertOpen();
-    if (this.#shelf === undefined) {
-      throw new HypitError("unavailable", "shelf-unavailable", "NLE Shelf catalog is unavailable in this session.");
-    }
-    return await this.#shelf.observe(options);
-  }
-
   async observe(request: NleStudioObservationRequest, locale?: string): Promise<NleStudioObservation> {
     this.#assertOpen();
     if (locale !== undefined) this.#lastLocale = locale;
@@ -1652,7 +1630,7 @@ export class NleStudioProductSession {
           throw new Error(`NLE Studio drop targets inactive Composition ${request.drop.composition}.`);
         }
         const effectiveLocked = resolveEffectiveLockedTracks(composition, this.#editing.lockedTracks).effective;
-        const plan = planTimelineDrop({ project: project.project, composition, lockedTracks: effectiveLocked, componentDefinitions: this.#packages.componentDefinitions }, request.drop);
+        const plan = planTimelineDrop({ project: project.project, composition, lockedTracks: effectiveLocked, componentDefinitions: this.#components.componentDefinitions }, request.drop);
         if (plan.commands.length > 0) applyNleTransaction(project.project, { commands: plan.commands });
         return { kind: "timeline-drop", value: plan.destination };
       }
@@ -1947,7 +1925,7 @@ export class NleStudioProductSession {
         throw new NleEditingSurfaceRevisionConflict(request.expectedRevision, snapshot.revision);
       }
     }
-    const packages = this.#packages;
+    const components = this.#components;
     let workingProject = snapshot.project;
     let activeCompositionId = request.composition ?? this.#editing.activeComposition;
     if (!workingProject.compositions.some(entry => entry.id === activeCompositionId)) {
@@ -2021,14 +1999,14 @@ export class NleStudioProductSession {
       }
     }
 
-    packages.componentDefinitions.assertProject(workingProject);
-    packages.authoring.assertOperatorParameterRecords(workingProject);
+    components.componentDefinitions.assertProject(workingProject);
+    components.authoring.assertOperatorParameterRecords(workingProject);
     const catalog = await this.#project.assets.observe();
-    if (packages !== this.#packages) throw new NleOperationError("conflict", "components-changed", "Project components changed during planning.");
+    if (components !== this.#components) throw new NleOperationError("conflict", "components-changed", "Project components changed during planning.");
     let itemAnimationTracks: ReturnType<typeof checkItemAnimations>;
     try {
       const kinds = availableAssetKinds(new Map(catalog.entries.map(entry => [entry.reference.path, entry])));
-      itemAnimationTracks = checkItemAnimations(packages.authoring, snapshot.project, workingProject, kinds);
+      itemAnimationTracks = checkItemAnimations(components.authoring, snapshot.project, workingProject, kinds);
     } catch (cause) {
       if (cause instanceof NleAnimationInputError) throw animationInputError(cause, request.operations);
       throw cause;
@@ -2352,7 +2330,6 @@ export class NleStudioProductSession {
           parameterRecords: (project.parameterRecords ?? []).map(rec => ({
             id: rec.id,
             name: rec.name,
-            target: rec.target ?? "component",
             component: rec.component,
             group: rec.group,
             keys: Object.keys(rec.parameters),
@@ -2538,7 +2515,7 @@ export class NleStudioProductSession {
         const catalog = await this.#project.assets.observe();
         const entries = new Map(catalog.entries.map(entry => [entry.reference.path, entry] as const));
         const assetKind = availableAssetKinds(entries);
-        const animationTargets = describeItemAnimations(this.#packages.authoring, project, located.item, assetKind);
+        const animationTargets = describeItemAnimations(this.#components.authoring, project, located.item, assetKind);
         if (request.compact) return {
           ...base, mode: "item", item: summarizeItem(located.item), track: { id: located.track.id, kind: located.medium }, animationTargets,
         };
@@ -2565,7 +2542,7 @@ export class NleStudioProductSession {
           },
           item: located.item,
           animationTargets,
-          parameterTargets: describeItemParameters(this.#packages.authoring, project, located.item, assetKind),
+          parameterTargets: describeItemParameters(this.#components.authoring, project, located.item, assetKind),
           startSeconds: toSeconds(located.item.start),
           durationSeconds: toSeconds(located.item.duration),
           ...(piece === undefined ? {} : { retimeRate: piece.rate }),
@@ -2840,8 +2817,7 @@ export class NleStudioProductSession {
     };
     const resolveMaterializedAssets = async (
       kind: "component" | "operator" | "transition",
-      symbol: PackageSymbol,
-      offeringPackage: string,
+      component: ComponentId,
       offeringAssets: Readonly<Record<string, string>> | undefined,
       explicit: Readonly<Record<string, string>> | undefined,
       parameterRefs: readonly string[] | undefined,
@@ -2855,60 +2831,40 @@ export class NleStudioProductSession {
           if (rec !== undefined) ownedGroups.add(rec.group);
         }
       }
+      const normalizeProjectAssetCandidate = (relPath: string): string =>
+        relPath.startsWith("assets/") ? relPath : `assets/${relPath}`;
       if (offeringAssets !== undefined) {
-        const offeringPackRef = parsePackPackageName(offeringPackage);
         for (const [slot, relPath] of Object.entries(offeringAssets)) {
           if (Object.hasOwn(merged, slot)) continue;
           const dot = slot.indexOf(".");
           if (dot > 0 && ownedGroups.has(slot.slice(0, dot))) continue;
-          const candidates = offeringPackRef !== undefined
-            ? [`assets/packs/${offeringPackRef.packId}/${relPath}`, `assets/${relPath}`]
-            : [`assets/${relPath}`];
-          let resolved: NleAssetReference | undefined;
-          for (const candidate of candidates) {
-            try {
-              const asset = await this.#project.assets.resolveAsset({ path: candidate });
-              resolved = { path: asset.reference.path };
-              break;
-            } catch {
-              // Try next candidate path
-            }
-          }
-          if (resolved !== undefined) {
-            merged[slot] = resolved;
-          } else {
+          const candidate = normalizeProjectAssetCandidate(relPath);
+          try {
+            const asset = await this.#project.assets.resolveAsset({ path: candidate });
+            merged[slot] = { path: asset.reference.path };
+          } catch {
             throw new Error(
-              `${offeringPackage} requires offering asset "${relPath}" for slot "${slot}" (checked ${candidates.join(", ")}).`,
+              `Component ${component} requires offering asset "${relPath}" for slot "${slot}" (checked ${candidate}).`,
             );
           }
         }
       }
-      const declared = this.#packages.authoring.declaredAssetSlots(kind, symbol);
-      const packRef = parsePackPackageName(symbol.package);
+      const declared = this.#components.authoring.declaredAssetSlots(kind, component);
       for (const decl of declared) {
         if (decl.defaultAsset === undefined) continue;
         if (Object.hasOwn(merged, decl.slot)) continue;
         const dot = decl.slot.indexOf(".");
         if (dot > 0 && ownedGroups.has(decl.slot.slice(0, dot))) continue;
-        const candidates = packRef !== undefined
-          ? [`assets/packs/${packRef.packId}/${decl.defaultAsset}`, `assets/${decl.defaultAsset}`]
-          : [`assets/${decl.defaultAsset}`];
-        let resolved: NleAssetReference | undefined;
-        for (const candidate of candidates) {
-          try {
-            const asset = await this.#project.assets.resolveAsset({ path: candidate });
-            resolved = { path: asset.reference.path };
-            break;
-          } catch {
-            // Try next candidate path
+        const candidate = normalizeProjectAssetCandidate(decl.defaultAsset);
+        try {
+          const asset = await this.#project.assets.resolveAsset({ path: candidate });
+          merged[decl.slot] = { path: asset.reference.path };
+        } catch {
+          if (decl.required === true) {
+            throw new Error(
+              `Component ${component} requires default asset "${decl.defaultAsset}" for slot "${decl.slot}" (checked ${candidate}).`,
+            );
           }
-        }
-        if (resolved !== undefined) {
-          merged[decl.slot] = resolved;
-        } else if (decl.required === true) {
-          throw new Error(
-            `${symbol.package}#${symbol.symbol} requires default asset "${decl.defaultAsset}" for slot "${decl.slot}" (checked ${candidates.join(", ")}).`,
-          );
         }
       }
       return Object.keys(merged).length === 0 ? undefined : merged;
@@ -2919,7 +2875,7 @@ export class NleStudioProductSession {
       project,
       composition,
       lockedTracks,
-      componentDefinitions: this.#packages.componentDefinitions,
+      componentDefinitions: this.#components.componentDefinitions,
       ...(this.#lastLocale === undefined ? {} : { locale: this.#lastLocale }),
     };
     const identity = (prefix: string) => `${prefix}-${randomUUID()}`;
@@ -2998,12 +2954,7 @@ export class NleStudioProductSession {
       const { asset, interpretation } = await this.#resolveMediaBinding(raw.asset.path);
       const base = {
         asset: { path: asset.path },
-        ...(raw.reconstruction === undefined ? {} : {
-          reconstruction: {
-            using: structuredClone(raw.reconstruction.using),
-            parameters: structuredClone(raw.reconstruction.parameters ?? {}),
-          },
-        }),
+        ...(raw.reconstruction === undefined ? {} : { reconstruction: raw.reconstruction }),
         ...normalizeNlePictureCropInsets(raw),
         ...(raw.fit === undefined ? {} : { fit: raw.fit }),
       };
@@ -3060,7 +3011,7 @@ export class NleStudioProductSession {
     };
     const resolveMaterializedParameters = (
       target: "component" | "operator" | "transition",
-      symbol: PackageSymbol,
+      component: ComponentId,
       label: string,
       baseParameters: Readonly<Record<string, unknown>>,
       overrideParameters: Readonly<Record<string, unknown>> | undefined,
@@ -3068,9 +3019,8 @@ export class NleStudioProductSession {
       replaceParameters: boolean | undefined,
     ) => resolveParameterRefUpdate({
       project,
-      groups: this.#packages.authoring.parameterGroups(target, symbol),
-      target: target === "transition" ? "operator" : target,
-      symbol,
+      groups: this.#components.authoring.parameterGroups(target, component),
+      component,
       label,
       currentParameters: baseParameters,
       ...(overrideParameters === undefined ? {} : { parametersPatch: overrideParameters }),
@@ -3111,9 +3061,8 @@ export class NleStudioProductSession {
       if (patch.parameters !== undefined || patch.parameterRefs !== undefined || resolvedAssets !== undefined) {
         const resolved = resolveParameterRefUpdate({
           project,
-          target: "operator",
-          groups: this.#packages.authoring.parameterGroups("operator", current.operator),
-          symbol: current.operator,
+          groups: this.#components.authoring.parameterGroups("operator", current.operator),
+          component: current.operator,
           label: `NLE Process ${current.id}`,
           currentParameters: current.parameters,
           currentAssets: current.assets,
@@ -3238,7 +3187,7 @@ export class NleStudioProductSession {
           const { interpretation } = await this.#resolveMediaBinding(located.item.asset.path);
           mediaIsStill = interpretation.domain === undefined;
         }
-        const plan = planItemPatch(context, this.#packages.authoring, {
+        const plan = planItemPatch(context, this.#components.authoring, {
           ...edit,
           ...(resolvedAssets === undefined ? {} : { resolvedAssets }),
           ...(resolvedPictureInputs === undefined ? {} : { resolvedPictureInputs }),
@@ -3336,11 +3285,11 @@ export class NleStudioProductSession {
         }], { val: existing.id });
       }
       case "animate.set": {
-        const plan = planAnimateSet(context, this.#packages.authoring, operation);
+        const plan = planAnimateSet(context, this.#components.authoring, operation);
         return commit(operation.kind, plan.commands, plan.result);
       }
       case "animate.remove": {
-        const plan = planAnimateRemove(context, this.#packages.authoring, operation);
+        const plan = planAnimateRemove(context, this.#components.authoring, operation);
         return commit(operation.kind, plan.commands, plan.result);
       }
       case "track.create": {
@@ -4004,8 +3953,7 @@ export class NleStudioProductSession {
         const record = {
           id,
           name: operation.name.trim(),
-          ...(operation.target === undefined ? {} : { target: operation.target }),
-          component: structuredClone(operation.component),
+          component: operation.component,
           group: operation.group,
           parameters: structuredClone(operation.parameters ?? {}),
           ...(assets === undefined ? {} : { assets }),
@@ -4187,12 +4135,7 @@ export class NleStudioProductSession {
           itemId: item, asset, interpretation, track: placement.track, at, duration: length,
           ...(operation.sourceStart === undefined ? {} : { sourceStart }),
           ...(medium === "picture" && operation.posterize !== undefined ? { posterize: operation.posterize } : {}),
-          ...(medium === "picture" && operation.reconstruction !== undefined ? {
-            reconstruction: {
-              using: structuredClone(operation.reconstruction.using),
-              parameters: structuredClone(operation.reconstruction.parameters ?? {}),
-            },
-          } : {}),
+          ...(medium === "picture" && operation.reconstruction !== undefined ? { reconstruction: operation.reconstruction } : {}),
           ...(medium === "audio" && operation.audioStream !== undefined ? { audioStream: operation.audioStream } : {}),
           ...(hasPicturePlacement ? {
             picture: {
@@ -4238,9 +4181,10 @@ export class NleStudioProductSession {
         return commit(operation.kind, plan.commands, plan.result);
       }
       case "component.materialize": {
-        const offering = this.#packages.component(operation.package, operation.offering);
+        const offering = this.#components.component(operation.component, operation.offering);
+        const refLabel = operation.offering === undefined ? operation.component : `${operation.component}#${operation.offering}`;
         if (offering === undefined) {
-          throw new Error(`NLE Studio Component offering ${operation.package}#${operation.offering} is not selected.`);
+          throw new Error(`NLE Studio Component offering ${refLabel} is not available.`);
         }
         const at = operation.at;
         const length = duration ?? offering.value.duration;
@@ -4250,7 +4194,7 @@ export class NleStudioProductSession {
           ? offering.value.placement(structuredClone(composition.picture.canvas))
           : offering.value.placement;
         if (offeringPlacement !== undefined || typeof offering.value.placement === "function") {
-          assertNlePicturePlacement(offeringPlacement, `Component offering ${offering.package}#${offering.id} placement`);
+          assertNlePicturePlacement(offeringPlacement, `Component offering ${offering.component}#${offering.id} placement`);
         }
         const frame = operation.frame ?? offeringPlacement?.frame;
         const transform = operation.transform !== undefined
@@ -4272,7 +4216,6 @@ export class NleStudioProductSession {
         const assets = await resolveMaterializedAssets(
           "component",
           offering.value.component,
-          offering.package,
           offering.value.assets,
           operation.assets,
           resolvedParams.parameterRefs,
@@ -4297,9 +4240,10 @@ export class NleStudioProductSession {
         return commit(operation.kind, [...placement.commands, ...materialization.commands], { item, track: placement.track });
       }
       case "adjust.materialize": {
-        const offering = this.#packages.process(operation.package, operation.offering);
+        const offering = this.#components.process(operation.component, operation.offering);
+        const refLabel = operation.offering === undefined ? operation.component : `${operation.component}#${operation.offering}`;
         if (offering === undefined || offering.medium !== "picture" || !offering.scopes.includes("adjust")) {
-          throw new Error(`NLE Studio Process offering ${operation.package}#${operation.offering} is not selected or does not support Adjust placement.`);
+          throw new Error(`NLE Studio Process offering ${refLabel} is not available or does not support Adjust placement.`);
         }
         const start = operation.at;
         const length = duration ?? offering.duration ?? { ticks: "5", timeBase: { numerator: 1, denominator: 1 } };
@@ -4321,7 +4265,6 @@ export class NleStudioProductSession {
         const assets = await resolveMaterializedAssets(
           "operator",
           offering.operator,
-          operation.package,
           offering.assets,
           operation.assets,
           resolvedParams.parameterRefs,
@@ -4345,15 +4288,16 @@ export class NleStudioProductSession {
         return commit(operation.kind, [...placement.commands, ...materialization.commands], { item, track: placement.track });
       }
       case "process.materialize": {
-        const offering = this.#packages.process(operation.package, operation.offering);
+        const offering = this.#components.process(operation.component, operation.offering);
+        const refLabel = operation.offering === undefined ? operation.component : `${operation.component}#${operation.offering}`;
         if (offering === undefined) {
-          throw new Error(`NLE Studio Process offering ${operation.package}#${operation.offering} is not selected.`);
+          throw new Error(`NLE Studio Process offering ${refLabel} is not available.`);
         }
         const { medium, operator, parameters: baseParameters, timing } = offering;
         const resolvedParams = resolveMaterializedParameters(
           "operator",
           operator,
-          `NLE Process ${operation.offering}`,
+          `NLE Process ${refLabel}`,
           baseParameters,
           operation.parameters,
           operation.parameterRefs,
@@ -4362,7 +4306,6 @@ export class NleStudioProductSession {
         const assets = await resolveMaterializedAssets(
           "operator",
           operator,
-          operation.package,
           offering.assets,
           operation.assets,
           resolvedParams.parameterRefs,
@@ -4370,7 +4313,7 @@ export class NleStudioProductSession {
         const target = operation.target;
         if (target.kind === "items") {
           if (operation.busInputs !== undefined) {
-            throw new Error(`NLE Item Process ${operation.offering} does not support busInputs.`);
+            throw new Error(`NLE Item Process ${refLabel} does not support busInputs.`);
           }
           const { items } = target;
           const { before } = operation;
@@ -4383,13 +4326,13 @@ export class NleStudioProductSession {
             const matchesMedium = located !== undefined
               && (medium === "picture" ? (located.medium === "picture" || located.medium === "signal") : located.medium === "audio");
             if (!matchesMedium || (medium === "audio" && located.item.kind !== "present")) {
-              throw new Error(`NLE Studio Process ${operation.offering} requires Item ${id} to be a ${medium === "picture" ? "Picture Item" : "Present with audio"} in ${composition.id}.`);
+              throw new Error(`NLE Studio Process ${refLabel} requires Item ${id} to be a ${medium === "picture" ? "Picture Item" : "Present with audio"} in ${composition.id}.`);
             }
             if (located.item.kind === "present" && !offering.scopes.includes("item")) {
-              throw new Error(`NLE Studio Process ${operation.package}#${operation.offering} cannot be applied to Present Item ${id}.`);
+              throw new Error(`NLE Studio Process ${refLabel} cannot be applied to Present Item ${id}.`);
             }
             if (located.item.kind === "adjust" && !offering.scopes.includes("adjust")) {
-              throw new Error(`NLE Studio Process ${operation.package}#${operation.offering} cannot be applied to Adjust Item ${id}.`);
+              throw new Error(`NLE Studio Process ${refLabel} cannot be applied to Adjust Item ${id}.`);
             }
             const { item, track } = located;
             if (lockedTracks.has(track.id)) throw new Error(`NLE Studio Item ${id} is on locked Track ${track.name ?? track.id}.`);
@@ -4413,10 +4356,10 @@ export class NleStudioProductSession {
               return { kind: "picture-process.add", item: id, process, ...(before === undefined ? {} : { before }) };
             }
             if (operation.mask !== undefined) {
-              throw new Error(`NLE Audio Process ${operation.offering} does not support a Picture mask.`);
+              throw new Error(`NLE Audio Process ${refLabel} does not support a Picture mask.`);
             }
             if (operation.pictureInputs !== undefined) {
-              throw new Error(`NLE Audio Process ${operation.offering} does not support Picture inputs.`);
+              throw new Error(`NLE Audio Process ${refLabel} does not support Picture inputs.`);
             }
             const process: NleAudioItemProcess = {
               id: procId, operator, parameters: resolvedParams.parameters, enabled: true,
@@ -4434,10 +4377,10 @@ export class NleStudioProductSession {
         }
         if (target.kind === "stack") {
           if (medium !== "picture" || !offering.scopes.includes("item")) {
-            throw new Error(`NLE Studio Process ${operation.package}#${operation.offering} cannot be applied to a Picture Stack.`);
+            throw new Error(`NLE Studio Process ${refLabel} cannot be applied to a Picture Stack.`);
           }
           if (operation.busInputs !== undefined) {
-            throw new Error(`NLE Picture Stack Process ${operation.offering} does not support busInputs.`);
+            throw new Error(`NLE Picture Stack Process ${refLabel} does not support busInputs.`);
           }
           const existing = findNlePictureStack(composition.picture.tracks, target.stack);
           if (existing === undefined) {
@@ -4451,7 +4394,7 @@ export class NleStudioProductSession {
           }
           const effectiveControlTime = operation.controlTime ?? timing;
           if (effectiveControlTime !== undefined && "edge" in effectiveControlTime && operation.activeRange === undefined) {
-            throw new Error(`NLE Picture Stack Process ${operation.offering} cannot use edge-anchored controlTime without an activeRange.`);
+            throw new Error(`NLE Picture Stack Process ${refLabel} cannot use edge-anchored controlTime without an activeRange.`);
           }
           const processId = operation.id ?? identity("process");
           const compDuration = nleCompositionDuration(project, composition);
@@ -4487,10 +4430,10 @@ export class NleStudioProductSession {
         }
         if (target.kind === "audio-track") {
           if (medium !== "audio" || !offering.scopes.includes("track")) {
-            throw new Error(`NLE Studio Process ${operation.package}#${operation.offering} cannot be applied to an Audio Track.`);
+            throw new Error(`NLE Studio Process ${refLabel} cannot be applied to an Audio Track.`);
           }
           if (operation.mask !== undefined || operation.pictureInputs !== undefined || operation.busInputs !== undefined) {
-            throw new Error(`NLE Audio Track Process ${operation.offering} does not support mask, pictureInputs, or busInputs.`);
+            throw new Error(`NLE Audio Track Process ${refLabel} does not support mask, pictureInputs, or busInputs.`);
           }
           const track = composition.audio.tracks.find(entry => entry.id === target.track);
           if (track === undefined) {
@@ -4518,10 +4461,10 @@ export class NleStudioProductSession {
           }], { track: track.id, process: processId });
         }
         if (medium !== "audio" || !offering.scopes.includes("bus")) {
-          throw new Error(`NLE Studio Process ${operation.package}#${operation.offering} cannot be applied to an Audio Bus.`);
+          throw new Error(`NLE Studio Process ${refLabel} cannot be applied to an Audio Bus.`);
         }
         if (operation.mask !== undefined || operation.pictureInputs !== undefined) {
-          throw new Error(`NLE Audio Bus Process ${operation.offering} does not support mask or pictureInputs.`);
+          throw new Error(`NLE Audio Bus Process ${refLabel} does not support mask or pictureInputs.`);
         }
         const existingBus = composition.audio.buses.find(candidate => candidate.id === target.bus);
         if (existingBus === undefined && target.bus !== defaultNleAudioBusId) {
@@ -4883,9 +4826,10 @@ export class NleStudioProductSession {
         return commit(operation.kind, commands, { bus: operation.bus });
       }
       case "transition.materialize": {
-        const offering = this.#packages.transition(operation.package, operation.offering);
+        const offering = this.#components.transition(operation.component, operation.offering);
+        const refLabel = operation.offering === undefined ? operation.component : `${operation.component}#${operation.offering}`;
         if (offering === undefined) {
-          throw new Error(`NLE Studio Transition offering ${operation.package}#${operation.offering} is not selected.`);
+          throw new Error(`NLE Studio Transition offering ${refLabel} is not available.`);
         }
         const pictureItems = [
           ...flattenNlePictureTracks(composition.picture.tracks).flatMap(track => track.items),
@@ -4910,7 +4854,6 @@ export class NleStudioProductSession {
         const assets = await resolveMaterializedAssets(
           "transition",
           offering.value.operator,
-          offering.package,
           offering.value.assets,
           operation.assets,
           resolvedParams.parameterRefs,
@@ -4955,9 +4898,8 @@ export class NleStudioProductSession {
           if (operation.parameters !== undefined || operation.parameterRefs !== undefined || resolvedAssets !== undefined) {
             const resolvedParams = resolveParameterRefUpdate({
               project,
-              target: "operator",
-              groups: this.#packages.authoring.parameterGroups("transition", transition.operator),
-              symbol: transition.operator,
+              groups: this.#components.authoring.parameterGroups("transition", transition.operator),
+              component: transition.operator,
               label: `NLE Transition ${transition.id}`,
               currentParameters: transition.parameters,
               currentAssets: transition.assets,
@@ -4985,9 +4927,10 @@ export class NleStudioProductSession {
           }
           return commit(operation.kind, [{ kind: "picture-transition.replace", transition: next as NlePictureTransition }], result);
         }
-        const offering = this.#packages.transition(operation.package, operation.offering);
+        const offering = this.#components.transition(operation.component, operation.offering);
+        const refLabel = operation.offering === undefined ? operation.component : `${operation.component}#${operation.offering}`;
         if (offering === undefined) {
-          throw new Error(`NLE Studio Transition offering ${operation.package}#${operation.offering} is not selected.`);
+          throw new Error(`NLE Studio Transition offering ${refLabel} is not available.`);
         }
         const resolvedParams = resolveMaterializedParameters(
           "transition",
@@ -5001,7 +4944,6 @@ export class NleStudioProductSession {
         const assets = await resolveMaterializedAssets(
           "transition",
           offering.value.operator,
-          offering.package,
           offering.value.assets,
           operation.assets,
           resolvedParams.parameterRefs,
@@ -5326,15 +5268,12 @@ export class NleStudioProductSession {
   }
 
   #commitComponentChange(generation: number): void {
-    this.#packages = createNleStudioPackageBridge(
-      this.#project.packages,
-      this.#allowedDependencyPackIds === undefined ? undefined : { allowedDependencyPackIds: this.#allowedDependencyPackIds },
-    );
-    this.#surface.updatePackages({
-      authoring: this.#packages.authoring,
-      componentDefinitions: this.#packages.componentDefinitions,
-      inspectorPresentations: this.#packages.inspectorPresentations,
-      packageMessage: this.#project.packages.message.bind(this.#project.packages),
+    this.#components = createNleStudioComponentBridge(this.#project.componentEnvironment);
+    this.#surface.updateComponents({
+      authoring: this.#components.authoring,
+      componentDefinitions: this.#components.componentDefinitions,
+      inspectorPresentations: this.#components.inspectorPresentations,
+      componentMessage: this.#project.componentEnvironment.message.bind(this.#project.componentEnvironment),
     });
     this.#fileGeneration += 1;
     this.programme?.invalidateAudio();
@@ -5419,7 +5358,6 @@ export class NleStudioProductSession {
     this.#unsubscribeProxies?.();
     this.#unsubscribeSegments?.();
     this.#unsubscribeDeliveryCapabilities?.();
-    this.#unsubscribeShelf?.();
     for (const unsubscribe of this.#deliverySubscriptions.values()) unsubscribe();
     this.#deliverySubscriptions.clear();
     this.#deliveryHandles.clear();
@@ -5484,9 +5422,6 @@ export type NleStudioProductProviderOptions = {
   readonly preferredBackend?: CompositorBackendPreference;
   readonly mediaTools?: LocalMediaToolchainOptions;
   readonly removeAssets?: boolean;
-  readonly shelf?: NleShelfCatalog;
-  readonly closeShelf?: boolean;
-  readonly allowedDependencyPackIds?: ReadonlySet<string>;
 };
 
 /** Compose the Product Provider with its optional preview, delivery and local-media dependencies. */
@@ -5531,26 +5466,21 @@ export function createNleStudioProductProvider(
         ...(!headless && options.onPreviewActivity !== undefined ? { onPreviewActivity: options.onPreviewActivity } : {}),
         ...(initialPreviewTier === undefined ? {} : { initialPreviewTier }),
         ...(options.preferredBackend === undefined ? {} : { preferredBackend: options.preferredBackend }),
-        ...(options.shelf === undefined ? {} : { shelf: options.shelf }),
-        ...(options.allowedDependencyPackIds === undefined ? {} : { allowedDependencyPackIds: options.allowedDependencyPackIds }),
       });
     },
-    ...(options.closeShelf === true ? { close: () => options.shelf?.close?.() } : {}),
   };
 }
 
 export const nleStudioProductProvider = createNleStudioProductProvider();
 
 export {
-  createNleStudioPackageBridge,
-  nleStudioComponentOfferingKind,
-  nleStudioProcessOfferingKind,
-  nleStudioTransitionOfferingKind,
+  createNleStudioComponentBridge,
+  type NleStudioComponentBridge,
   type NleStudioComponentOffering,
   type NleStudioComponentOfferingValue,
-  type NleStudioPackageBridge,
+  type NleStudioOfferingMeta,
   type NleStudioProcessOffering,
   type NleStudioProcessOfferingValue,
   type NleStudioTransitionOffering,
   type NleStudioTransitionOfferingValue,
-} from "./packages.js";
+} from "./components.js";

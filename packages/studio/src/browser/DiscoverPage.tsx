@@ -3,20 +3,14 @@ import { RefreshCw, WifiOff } from "lucide-react";
 import {
   ApplicationApiError,
   createProject,
-  createProjectFromPack,
-  extractPackIdFromJob,
-  fetchApplicationJobs,
-  fetchPacks,
-  installHostPack,
+  downloadPack,
+  initializeProject,
   isPackAuthError,
   launchAccountLoginInNewTab,
   openExternalUrl,
   packUnlockUrl,
-  subscribeApplicationEvents,
   type ApplicationProjection,
   type ApplicationTheme,
-  type StudioPackInstallJob,
-  type StudioPackStateEntry,
 } from "./api.js";
 import { desktopBridge } from "./desktop-bridge.js";
 import {
@@ -64,9 +58,6 @@ type DiscoverNotice = {
   readonly action?: { readonly label: string; readonly onClick: () => void };
 };
 
-const PACKS_EVENT_KINDS = new Set(["packs.changed"]);
-const JOBS_EVENT_KINDS = new Set(["jobs.changed"]);
-
 function initialStatus(): DiscoverStatus {
   return typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "loading";
 }
@@ -111,9 +102,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
   const [activeTab, setActiveTab] = useState<string | null>(() =>
     typeof window !== "undefined" ? (readDiscoverTabFromSearch(window.location.search) ?? "explore") : "explore",
   );
-  const [packsState, setPacksState] = useState<readonly StudioPackStateEntry[]>([]);
-  const [localInstallingPackIds, setLocalInstallingPackIds] = useState<readonly string[]>([]);
-  const [hostPackJobs, setHostPackJobs] = useState<ReadonlyMap<string, StudioPackInstallJob>>(() => new Map());
   const [notice, setNotice] = useState<DiscoverNotice>();
   const noticeIdRef = useRef(0);
   const showNotice = useCallback((
@@ -193,79 +181,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
     if (!contentWindow) return;
     contentWindow.postMessage(message, target.origin);
   }, [target.origin]);
-
-  const refreshHostPacks = useCallback(async () => {
-    try {
-      const next = await fetchPacks();
-      setPacksState(next);
-    } catch {
-      // Ignore transient local host pack polling failures.
-    }
-  }, []);
-
-  const refreshHostJobs = useCallback(async () => {
-    try {
-      const jobs = await fetchApplicationJobs();
-      const next = new Map<string, StudioPackInstallJob>();
-      for (const job of jobs) {
-        const packId = extractPackIdFromJob(job);
-        if (packId === undefined) continue;
-        next.set(packId, {
-          id: job.id,
-          packId,
-          title: job.title,
-          status: job.status,
-          ...(job.progress === undefined ? {} : { progress: job.progress }),
-          cancellable: job.cancellable,
-        });
-      }
-      setHostPackJobs(next);
-    } catch {
-      // Ignore transient local host job polling failures.
-    }
-  }, []);
-
-  useEffect(() => {
-    void refreshHostPacks();
-  }, [refreshHostPacks, props.app]);
-
-  useEffect(() => {
-    void refreshHostJobs();
-    const unsubPacks = subscribeApplicationEvents(() => {
-      void refreshHostPacks();
-    }, { kinds: PACKS_EVENT_KINDS });
-    const unsubJobs = subscribeApplicationEvents(() => {
-      void refreshHostJobs();
-    }, { kinds: JOBS_EVENT_KINDS });
-    return () => {
-      unsubPacks();
-      unsubJobs();
-    };
-  }, [refreshHostPacks, refreshHostJobs]);
-
-  const installingPackIds = useMemo(() => {
-    const merged = new Set(localInstallingPackIds);
-    for (const packId of hostPackJobs.keys()) merged.add(packId);
-    return [...merged];
-  }, [localInstallingPackIds, hostPackJobs]);
-
-  const installingProgress = useMemo(() => {
-    const out: Record<string, number> = {};
-    for (const [packId, job] of hostPackJobs) {
-      if (job.progress !== undefined) out[packId] = job.progress;
-    }
-    return out;
-  }, [hostPackJobs]);
-
-  useEffect(() => {
-    if (status !== "ready") return;
-    postToEmbed({
-      type: "hypit:packs-state",
-      packs: packsState,
-      installingPackIds,
-      ...(Object.keys(installingProgress).length > 0 ? { installingProgress } : {}),
-    });
-  }, [status, packsState, installingPackIds, installingProgress, postToEmbed]);
 
   useEffect(() => {
     if (status !== "ready") return;
@@ -411,51 +326,19 @@ export function DiscoverPage(props: DiscoverPageProps) {
                 });
               break;
             }
-            case "installPack": {
-              const { packId, claimCode } = message;
-              setLocalInstallingPackIds((prev) => (prev.includes(packId) ? prev : [...prev, packId]));
-              void installHostPack({
-                packId,
-                ...(claimCode === undefined ? {} : { claimCode }),
-              })
-                .then(async (result) => {
-                  await refreshHostPacks();
-                  showNotice(result.packId, "success");
-                })
-                .catch((error) => {
-                  handlePackError(error);
-                })
-                .finally(() => {
-                  setLocalInstallingPackIds((prev) => prev.filter((id) => id !== packId));
-                });
-              break;
-            }
-            case "newProjectFromPack": {
+            case "usePack": {
               if (creatingProjectRef.current) return;
               creatingProjectRef.current = true;
-              const { packId, name, mode } = message;
-              const runCreate = async () => {
-                try {
-                  return await createProjectFromPack(packId, name === undefined ? {} : { name });
-                } catch (error) {
-                  if (error instanceof ApplicationApiError && error.code === "pack-not-installed") {
-                    setLocalInstallingPackIds((prev) => (prev.includes(packId) ? prev : [...prev, packId]));
-                    try {
-                      await installHostPack({ packId });
-                      await refreshHostPacks();
-                    } finally {
-                      setLocalInstallingPackIds((prev) => prev.filter((id) => id !== packId));
-                    }
-                    return await createProjectFromPack(packId, name === undefined ? {} : { name });
-                  }
-                  throw error;
-                }
-              };
-              void runCreate()
-                .then(async (created) => {
+              const { packId, name, claimCode, prompt } = message;
+              void downloadPack(packId, claimCode === undefined ? {} : { claimCode })
+                .then(async (downloaded) => {
+                  const project = await initializeProject(downloaded.directory, name);
                   await props.onRefresh();
-                  const targetMode = mode ?? (created.hasTimeline ? "timeline" : created.hasCanvas ? "canvas" : "comments");
-                  props.onNavigate(`/projects/${encodeURIComponent(created.project.id)}/${targetMode}`);
+                  const mode = downloaded.hasTimeline ? "timeline" : downloaded.hasCanvas ? "canvas" : "comments";
+                  props.onNavigate(`/projects/${encodeURIComponent(project.id)}/${mode}`);
+                  if (desktopBridge && prompt !== undefined) {
+                    await desktopBridge.submitPrompt({ action: "send", text: `${prompt}\n\n${project.root}` });
+                  }
                 })
                 .catch((error) => {
                   handlePackError(error);
@@ -477,7 +360,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [target.origin, postToEmbed, props.onNavigate, props.onRefresh, refreshHostPacks, showNotice, handlePackError, t]);
+  }, [target.origin, postToEmbed, props.onNavigate, props.onRefresh, showNotice, handlePackError, t]);
 
   const handleSelectTab = useCallback((tab: string | null) => {
     const resolved = tab === "community" ? "community" : "explore";

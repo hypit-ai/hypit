@@ -10,7 +10,6 @@ import {
   assertPictureDissolveProgram,
   assertPictureMediaMatteProgram,
   assertPicturePathMaskProgram,
-  assertPictureReconstruction,
   assertPictureShaderProgram,
   assertPictureShadowProgram,
   assertPictureSpatialProgram,
@@ -22,24 +21,23 @@ import {
   type PictureLut3d,
 } from "@hypit/picture-program";
 import {
+  assertComponentId,
   assertIdentity,
   assertNlePictureMotionBlur,
-  assertPackageSymbol,
   compileNleAnimatedTrack,
   normalizeNlePictureFrame,
+  type ComponentId,
   type CompiledNleAnimatedTrack,
   type NleAudioProcess,
   type NleComponentItem,
   type NlePictureProcess,
-  type NlePictureReconstruction,
   type NlePictureTransition,
-  type PackageSymbol,
 } from "../../index.js";
 import {
   isNleComponentScene,
   type NleComponentPicture, type NleComponentScene,
   type NlePictureInputPortSpec, type NlePictureMediaInput, type NlePictureProcessEffect,
-  type NlePictureReconstructionContext, type NleProcessRenderContext, type NleRenderContribution,
+  type NleProcessRenderContext, type NleRenderContribution,
   type NleRenderResources, type NleResolvedPictureInputInfo, type NleTransitionRenderContext,
   type ResolveNleAsset, type ResolveNleMedia, type SelectedNleRenderContribution,
 } from "../render-contribution.js";
@@ -47,58 +45,53 @@ import type { ResolveNleFontAsset } from "../text.js";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 type NleRgbTransferEffect = Extract<NlePictureProcessEffect, { readonly rgbTransfer: unknown }>;
 import type { NleComponentDefinitions } from "../../surface/index.js";
-function select<T extends { readonly symbol: string }>(
+function select<T extends object>(
   contributions: readonly SelectedNleRenderContribution[],
-  implementations: (value: NleRenderContribution) => readonly T[] | undefined,
+  implementationOf: (value: NleRenderContribution) => T | undefined,
   role: string,
   method: "render" | "prepare" = "render",
-): (binding: PackageSymbol, subject: string) => T {
+): (component: ComponentId, subject: string) => T {
   const index = new Map<string, T>();
-  const key = (binding: PackageSymbol) => `${binding.package}\u0000${binding.symbol}`;
-  for (const { package: owner, value } of contributions) {
-    const selected = implementations(value);
-    if (selected === undefined) continue;
-    if (!Array.isArray(selected)) throw new Error(`NLE render contribution ${owner} must list ${role} implementations.`);
-    for (const implementation of selected) {
-      if (implementation === null || typeof implementation !== "object") {
-        throw new Error(`NLE render contribution ${owner} has an invalid ${role} implementation.`);
-      }
-      const binding = { package: owner, symbol: implementation.symbol };
-      assertPackageSymbol(binding, `NLE ${role}`);
-      if (typeof (implementation as Record<string, unknown>)[method] !== "function") {
-        throw new Error(`NLE ${role} ${owner}#${binding.symbol} has no ${method} function.`);
-      }
-      const declaredPictureInputs = (implementation as { readonly pictureInputs?: readonly NlePictureInputPortSpec[] }).pictureInputs;
-      if (declaredPictureInputs !== undefined) {
-        if (!Array.isArray(declaredPictureInputs)) {
-          throw new Error(`NLE ${role} ${owner}#${binding.symbol} pictureInputs must be an array.`);
-        }
-        const seenPorts = new Set<string>();
-        const forbidden = role === "Transition" ? new Set(["signal", "outgoing", "incoming"]) : new Set(["signal"]);
-        for (const port of declaredPictureInputs) {
-          if (port === null || typeof port !== "object") {
-            throw new Error(`NLE ${role} ${owner}#${binding.symbol} has an invalid pictureInput port declaration.`);
-          }
-          assertIdentity(port.name, `NLE ${role} ${owner}#${binding.symbol} pictureInput`);
-          if (forbidden.has(port.name)) {
-            throw new Error(`NLE ${role} ${owner}#${binding.symbol} cannot declare reserved pictureInput "${port.name}".`);
-          }
-          if (seenPorts.has(port.name)) {
-            throw new Error(`NLE ${role} ${owner}#${binding.symbol} repeats pictureInput "${port.name}".`);
-          }
-          seenPorts.add(port.name);
-        }
-      }
-      if (index.has(key(binding))) {
-        throw new Error(`NLE render contributions repeat ${role} ${owner}#${binding.symbol}.`);
-      }
-      index.set(key(binding), implementation);
+  for (const { component: owner, value } of contributions) {
+    const implementation = implementationOf(value);
+    if (implementation === undefined) continue;
+    if (implementation === null || typeof implementation !== "object") {
+      throw new Error(`NLE render contribution ${owner} has an invalid ${role} implementation.`);
     }
+    assertComponentId(owner, `NLE ${role}`);
+    if (typeof (implementation as Record<string, unknown>)[method] !== "function") {
+      throw new Error(`NLE ${role} ${owner} has no ${method} function.`);
+    }
+    const declaredPictureInputs = (implementation as { readonly pictureInputs?: readonly NlePictureInputPortSpec[] }).pictureInputs;
+    if (declaredPictureInputs !== undefined) {
+      if (!Array.isArray(declaredPictureInputs)) {
+        throw new Error(`NLE ${role} ${owner} pictureInputs must be an array.`);
+      }
+      const seenPorts = new Set<string>();
+      const forbidden = role === "Transition" ? new Set(["signal", "outgoing", "incoming"]) : new Set(["signal"]);
+      for (const port of declaredPictureInputs) {
+        if (port === null || typeof port !== "object") {
+          throw new Error(`NLE ${role} ${owner} has an invalid pictureInput port declaration.`);
+        }
+        assertIdentity(port.name, `NLE ${role} ${owner} pictureInput`);
+        if (forbidden.has(port.name)) {
+          throw new Error(`NLE ${role} ${owner} cannot declare reserved pictureInput "${port.name}".`);
+        }
+        if (seenPorts.has(port.name)) {
+          throw new Error(`NLE ${role} ${owner} repeats pictureInput "${port.name}".`);
+        }
+        seenPorts.add(port.name);
+      }
+    }
+    if (index.has(owner)) {
+      throw new Error(`NLE render contributions repeat ${role} ${owner}.`);
+    }
+    index.set(owner, implementation);
   }
-  return (binding, subject) => {
-    const found = index.get(key(binding));
+  return (component, subject) => {
+    const found = index.get(component);
     if (found === undefined) {
-      throw new Error(`NLE ${subject} requires ${role} ${binding.package}#${binding.symbol}.`);
+      throw new Error(`NLE ${subject} requires ${role} ${component}.`);
     }
     return found;
   };
@@ -121,22 +114,21 @@ export function createNleRenderResolver(
   resolveLut: (path: string) => PictureLut3d,
   files: ProjectFileReads,
   cache?: NleCompilationCache,
-  resolveClientModule?: (packageName: string) => {
+  resolveClientModule?: (componentName: string) => {
     readonly address: string;
     readonly mediaType: string;
     readonly size?: number;
   },
 ) {
-  const component = select(contributions, value => value.components, "Component", "prepare");
-  const pictureProcess = select(contributions, value => value.pictureProcesses, "Picture Process");
-  const audioProcess = select(contributions, value => value.audioProcesses, "Audio Process");
-  const transition = select(contributions, value => value.transitions, "Transition");
-  const pictureReconstruction = select(contributions, value => value.pictureReconstructions, "Picture Reconstruction");
+  const component = select(contributions, value => value.component, "Component", "prepare");
+  const pictureProcess = select(contributions, value => value.pictureProcess, "Picture Process");
+  const audioProcess = select(contributions, value => value.audioProcess, "Audio Process");
+  const transition = select(contributions, value => value.transition, "Transition");
   const evaluate = <T>(key: string, implementation: object, inputs: unknown, operation: () => T): T =>
     cache === undefined ? operation() : cache.evaluate(key, implementation, inputs, files, operation);
   const rendered = new Map<string, NleComponentPicture>();
   const buildResources = (
-    packageName: string,
+    componentName: string,
     assets: Readonly<Record<string, ResolvedProjectAsset>> | undefined,
   ): NleRenderResources => ({
     assets: structuredClone(assets ?? {}),
@@ -144,7 +136,7 @@ export function createNleRenderResolver(
     resolveFontAsset,
     resolveLutAsset: resolveLut,
     ...(resolveClientModule === undefined ? {} : {
-      resolveClientModule: () => resolveClientModule(packageName),
+      resolveClientModule: () => resolveClientModule(componentName),
     }),
   });
   const resolveRgbTransfer = (effect: NleRgbTransferEffect) => {
@@ -363,12 +355,12 @@ export function createNleRenderResolver(
     resolveAsset,
     pictureInputPorts(
       kind: "component" | "pictureProcess" | "transition",
-      symbol: PackageSymbol,
+      componentName: ComponentId,
       subject?: string,
     ): readonly NlePictureInputPortSpec[] | undefined {
-      if (kind === "component") return component(symbol, subject ?? `${symbol.package}#${symbol.symbol}`).pictureInputs;
-      if (kind === "pictureProcess") return pictureProcess(symbol, subject ?? `${symbol.package}#${symbol.symbol}`).pictureInputs;
-      return transition(symbol, subject ?? `${symbol.package}#${symbol.symbol}`).pictureInputs;
+      if (kind === "component") return component(componentName, subject ?? componentName).pictureInputs;
+      if (kind === "pictureProcess") return pictureProcess(componentName, subject ?? componentName).pictureInputs;
+      return transition(componentName, subject ?? componentName).pictureInputs;
     },
     resolveComponent(item: NleComponentItem, context: {
       readonly assets?: Readonly<Record<string, ResolvedProjectAsset>>;
@@ -381,7 +373,7 @@ export function createNleRenderResolver(
       assertPictureInputBindings(
         implementation.pictureInputs,
         context.pictureInputs,
-        `NLE Item ${item.id} (${item.component.package}#${item.component.symbol})`,
+        `NLE Item ${item.id} (${item.component})`,
       );
       const compiledAnimations = context.compiledAnimations !== undefined
         ? context.compiledAnimations
@@ -414,7 +406,7 @@ export function createNleRenderResolver(
         ...(cacheKeyInputs.sourceSize === undefined ? {} : { sourceSize: cacheKeyInputs.sourceSize }),
         ...(cacheKeyInputs.sourceDuration === undefined ? {} : { sourceDuration: cacheKeyInputs.sourceDuration }),
         ...(cacheKeyInputs.pictureInputs === undefined ? {} : { pictureInputs: cacheKeyInputs.pictureInputs }),
-        resources: buildResources(item.component.package, context.assets),
+        resources: buildResources(item.component, context.assets),
       }));
       if (Object.keys(picture).some(key => key !== "region" && key !== "visual" && key !== "mediaInputs" && key !== "animatedParams" && key !== "motionBlur")) {
         throw new Error(`NLE Item ${item.id} Component Picture has unknown fields.`);
@@ -477,7 +469,7 @@ export function createNleRenderResolver(
               ...(context.animations === undefined ? {} : { animations: structuredClone(context.animations) }),
               ...(context.compiledAnimations === undefined ? {} : { compiledAnimations: structuredClone(context.compiledAnimations) }),
               ...(context.pictureInputs === undefined ? {} : { pictureInputs: structuredClone(context.pictureInputs) }),
-              resources: buildResources(process.operator.package, context.assets),
+              resources: buildResources(process.operator, context.assets),
             },
           );
           if ("spatial" in rendered) {
@@ -537,7 +529,7 @@ export function createNleRenderResolver(
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause);
         const subject = `Process ${process.id}`;
-        throw new Error(`NLE ${subject} (${process.operator.package}#${process.operator.symbol}): ${message}`, { cause });
+        throw new Error(`NLE ${subject} (${process.operator}): ${message}`, { cause });
       }
     },
     resolveAudioOperator(process: NleAudioProcess, context: NleProcessRenderInput, scopeId = "") {
@@ -557,7 +549,7 @@ export function createNleRenderResolver(
           ...(context.scopeDuration === undefined ? {} : { scopeDuration: structuredClone(context.scopeDuration) }),
           ...(context.animations === undefined ? {} : { animations: structuredClone(context.animations) }),
           ...(context.compiledAnimations === undefined ? {} : { compiledAnimations: structuredClone(context.compiledAnimations) }),
-          resources: buildResources(process.operator.package, context.assets),
+          resources: buildResources(process.operator, context.assets),
         },
       ));
       if (typeof effect.filter !== "string" || effect.filter.trim().length === 0) {
@@ -570,7 +562,7 @@ export function createNleRenderResolver(
       assertPictureInputBindings(
         implementation.pictureInputs,
         context.pictureInputs,
-        `NLE Transition ${value.id} (${value.operator.package}#${value.operator.symbol})`,
+        `NLE Transition ${value.id} (${value.operator})`,
       );
       return evaluate(`transition:${value.id}`, implementation.render, [value.operator, value.parameters, context], () => {
         const effect = implementation.render({ id: value.id, parameters: structuredClone(value.parameters) }, {
@@ -578,7 +570,7 @@ export function createNleRenderResolver(
           ...(context.animations === undefined ? {} : { animations: structuredClone(context.animations) }),
           ...(context.compiledAnimations === undefined ? {} : { compiledAnimations: structuredClone(context.compiledAnimations) }),
           ...(context.pictureInputs === undefined ? {} : { pictureInputs: structuredClone(context.pictureInputs) }),
-          resources: buildResources(value.operator.package, context.assets),
+          resources: buildResources(value.operator, context.assets),
         });
         if ("shader" in effect) {
           assertMediaInputs(effect.mediaInputs, `Transition ${value.id}`);
@@ -605,12 +597,6 @@ export function createNleRenderResolver(
         }
         throw new Error(`Transition ${value.id} must return a GPU dissolve, shader, or canvas effect.`);
       });
-    },
-    resolvePictureReconstruction(value: NlePictureReconstruction,
-      context: NlePictureReconstructionContext) {
-      const output = pictureReconstruction(value.using, "Picture Reconstruction").render(value, context);
-      assertPictureReconstruction(output);
-      return output;
     },
   };
 }

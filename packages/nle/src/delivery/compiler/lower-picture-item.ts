@@ -515,7 +515,7 @@ export function lowerPicturePresentWithLower(
     item,
     pictureTime,
     picture,
-    reconstruction === undefined ? undefined : host.resolvePictureReconstruction(reconstruction, {}),
+    reconstruction === undefined ? undefined : { kind: reconstruction },
     itemClock === undefined || picture.time === undefined ? undefined : extendedSource(picture.time, readable),
   );
   const pictureId = localRange === undefined ? id : `${id}:picture-read`;

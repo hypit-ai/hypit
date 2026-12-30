@@ -146,41 +146,53 @@ export async function runColorDimension(ctx) {
   // ---------------------------------------------------------------------------
   if (ctx.shouldRunCheck("color", "display-transform-dither-and-grade")) {
     const t0 = performance.now();
-    await ctx.writeLocalComponent("color-hdr-probes", {
-      "index.ts": [
-        'import { defineComponent, definePackage, p } from "@hypit/sdk";',
-        "const hdrPatches = defineComponent({",
-        '  id: "hdr-patches", title: "HDR Patches", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
-        "  render: () => ({",
-        "    region: { x: 0, y: 0, width: 320, height: 180 },",
-        '    visual: { kind: "shader", shader: { precision: "rgba16f", passes: [{ id: "p", inputs: {}, fragment: `',
-        "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {",
-        "  if (in.uv.x < 0.25) { return vec4<f32>(8.0, 0.0, 0.0, 1.0); }",
-        "  if (in.uv.x < 0.50) { return vec4<f32>(0.18, 0.18, 0.18, 1.0); }",
-        "  if (in.uv.x < 0.75) { return vec4<f32>(8.0, 8.0, 8.0, 1.0); }",
-        "  if (in.uv.y < 0.04) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }",
-        "  let t = clamp((in.uv.x - 0.75) / 0.25, 0.0, 1.0);",
-        "  let v = t * 0.008; return vec4<f32>(v, v, v, 1.0);",
-        "}` }] } },",
-        "  }),",
-        "});",
-        "const hdrConst = defineComponent({",
-        '  id: "hdr-const", title: "HDR Const", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
-        "  props: { v: p.number({ default: 1.5, min: 0, max: 16 }) },",
-        "  render: ({ props }) => ({",
-        "    region: { x: 0, y: 0, width: 320, height: 180 },",
-        '    visual: { kind: "shader", shader: { precision: "rgba16f", uniforms: { u_v: props.v }, passes: [{ id: "c", inputs: {}, fragment: `struct Params { u_v: f32 }; @fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(u.u_v, u.u_v, u.u_v, 1.0); }` }] } },',
-        "  }),",
-        "});",
-        "const emissiveZeroAlpha = defineComponent({",
-        '  id: "emissive-zero-alpha", title: "Emissive Zero Alpha", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
-        "  render: () => ({",
-        "    region: { x: 0, y: 0, width: 320, height: 180 },",
-        '    visual: { kind: "shader", shader: { precision: "rgba16f", passes: [{ id: "e", inputs: {}, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(0.6, 0.3, 0.0, 0.0); }` }] } },',
-        "  }),",
-        "});",
-        'export default definePackage({ package: "local/color-hdr-probes", entries: [hdrPatches, hdrConst, emissiveZeroAlpha] });',
-      ].join("\n"),
+    const hdrProbeNames = ["hdr-patches", "hdr-const", "emissive-zero-alpha"];
+    await ctx.writeLocalComponents({
+      "hdr-patches": {
+        "index.ts": [
+          'import { defineComponent } from "@hypit/sdk";',
+          "export default defineComponent({",
+          '  title: "HDR Patches", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
+          "  render: () => ({",
+          "    region: { x: 0, y: 0, width: 320, height: 180 },",
+          '    visual: { kind: "shader", shader: { precision: "rgba16f", passes: [{ id: "p", inputs: {}, fragment: `',
+          "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {",
+          "  if (in.uv.x < 0.25) { return vec4<f32>(8.0, 0.0, 0.0, 1.0); }",
+          "  if (in.uv.x < 0.50) { return vec4<f32>(0.18, 0.18, 0.18, 1.0); }",
+          "  if (in.uv.x < 0.75) { return vec4<f32>(8.0, 8.0, 8.0, 1.0); }",
+          "  if (in.uv.y < 0.04) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }",
+          "  let t = clamp((in.uv.x - 0.75) / 0.25, 0.0, 1.0);",
+          "  let v = t * 0.008; return vec4<f32>(v, v, v, 1.0);",
+          "}` }] } },",
+          "  }),",
+          "});",
+        ].join("\n"),
+      },
+      "hdr-const": {
+        "index.ts": [
+          'import { defineComponent, p } from "@hypit/sdk";',
+          "export default defineComponent({",
+          '  title: "HDR Const", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
+          "  props: { v: p.number({ default: 1.5, min: 0, max: 16 }) },",
+          "  render: ({ props }) => ({",
+          "    region: { x: 0, y: 0, width: 320, height: 180 },",
+          '    visual: { kind: "shader", shader: { precision: "rgba16f", uniforms: { u_v: props.v }, passes: [{ id: "c", inputs: {}, fragment: `struct Params { u_v: f32 }; @fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(u.u_v, u.u_v, u.u_v, 1.0); }` }] } },',
+          "  }),",
+          "});",
+        ].join("\n"),
+      },
+      "emissive-zero-alpha": {
+        "index.ts": [
+          'import { defineComponent } from "@hypit/sdk";',
+          "export default defineComponent({",
+          '  title: "Emissive Zero Alpha", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
+          "  render: () => ({",
+          "    region: { x: 0, y: 0, width: 320, height: 180 },",
+          '    visual: { kind: "shader", shader: { precision: "rgba16f", passes: [{ id: "e", inputs: {}, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(0.6, 0.3, 0.0, 0.0); }` }] } },',
+          "  }),",
+          "});",
+        ].join("\n"),
+      },
     });
 
     const docs2 = [
@@ -195,11 +207,11 @@ export async function runColorDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "hp", kind: "present", source: "component",
-            component: { package: "local/color-hdr-probes", symbol: "hdr-patches" },
+            component: "hdr-patches",
             start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2), parameters: {},
             picture: {
               frame: { width: w, height: h, fit: "fill" },
-              ...(withExposure2 ? { processes: [{ id: "ge", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 2 } } }] } : {}),
+              ...(withExposure2 ? { processes: [{ id: "ge", operator: "color/grade", enabled: true, parameters: { grade: { exposure: 2 } } }] } : {}),
             },
           }],
         }],
@@ -227,11 +239,11 @@ export async function runColorDimension(ctx) {
           {
             id: "v1", kind: "picture", enabled: true,
             items: [
-              { id: "a", kind: "present", source: "component", component: { package: "local/color-hdr-probes", symbol: "hdr-const" }, start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2), parameters: {}, picture: { frame: fullFrame(w, h), processes: [{ id: "g1", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 1.5, ...(localRolloff ? { rolloff: 0.4 } : {}) } } }] } },
-              ...(secondUnprotected ? [{ id: "b", kind: "present", source: "component", component: { package: "local/color-hdr-probes", symbol: "hdr-const" }, start: sec(1, 2), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2), parameters: {}, picture: { frame: fullFrame(w, h), processes: [{ id: "g2", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 1.5 } } }] } }] : []),
+              { id: "a", kind: "present", source: "component", component: "hdr-const", start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2), parameters: {}, picture: { frame: fullFrame(w, h), processes: [{ id: "g1", operator: "color/grade", enabled: true, parameters: { grade: { exposure: 1.5, ...(localRolloff ? { rolloff: 0.4 } : {}) } } }] } },
+              ...(secondUnprotected ? [{ id: "b", kind: "present", source: "component", component: "hdr-const", start: sec(1, 2), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2), parameters: {}, picture: { frame: fullFrame(w, h), processes: [{ id: "g2", operator: "color/grade", enabled: true, parameters: { grade: { exposure: 1.5 } } }] } }] : []),
             ],
           },
-          ...(downstreamRolloff ? [{ id: "adj", kind: "picture", enabled: true, items: [{ id: "ad1", kind: "adjust", start: sec(0), duration: sec(1), enabled: true, processes: [{ id: "ga", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { rolloff: 0.4 } } }] }] }] : []),
+          ...(downstreamRolloff ? [{ id: "adj", kind: "picture", enabled: true, items: [{ id: "ad1", kind: "adjust", start: sec(0), duration: sec(1), enabled: true, processes: [{ id: "ga", operator: "color/grade", enabled: true, parameters: { grade: { rolloff: 0.4 } } }] }] }] : []),
         ],
       });
       const hasClip = async (p) => ((await ctx.prepareProject(p, { pictureOnly: true })).warnings ?? []).some(x => x.code === "linear-highlight-clipping");
@@ -288,10 +300,10 @@ export async function runColorDimension(ctx) {
       // HDR screen blend > 1.0 + zero-alpha emissive linear add
       const mkScr = (two) => [{
         id: "stk", kind: "stack", isolate: true, enabled: true,
-        processes: [{ id: "g", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: -2 } } }],
+        processes: [{ id: "g", operator: "color/grade", enabled: true, parameters: { grade: { exposure: -2 } } }],
         tracks: [
-          { id: "v1", kind: "picture", enabled: true, items: [{ id: "c1", kind: "present", source: "component", component: { package: "local/color-hdr-probes", symbol: "hdr-const" }, start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10), parameters: { v: 1.5 }, picture: { frame: { width: w, height: h, fit: "fill" } } }] },
-          ...(two ? [{ id: "v2", kind: "picture", enabled: true, items: [{ id: "c2", kind: "present", source: "component", component: { package: "local/color-hdr-probes", symbol: "hdr-const" }, start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10), parameters: { v: 1.5 }, picture: { frame: { width: w, height: h, fit: "fill" }, blendMode: "screen" } }] }] : []),
+          { id: "v1", kind: "picture", enabled: true, items: [{ id: "c1", kind: "present", source: "component", component: "hdr-const", start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10), parameters: { v: 1.5 }, picture: { frame: { width: w, height: h, fit: "fill" } } }] },
+          ...(two ? [{ id: "v2", kind: "picture", enabled: true, items: [{ id: "c2", kind: "present", source: "component", component: "hdr-const", start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10), parameters: { v: 1.5 }, picture: { frame: { width: w, height: h, fit: "fill" }, blendMode: "screen" } }] }] : []),
         ],
       }];
       await ctx.writeTimeline("timeline-col-scr1.svml", { id: "scr1", name: "scr1", width: w, height: h, colorSpace: "linear-srgb", pictureTracks: mkScr(false) });
@@ -307,8 +319,8 @@ export async function runColorDimension(ctx) {
       await ctx.writeTimeline("timeline-col-emissive.svml", {
         id: "col-emissive", name: "col-emissive", width: w, height: h, colorSpace: "linear-srgb",
         pictureTracks: [
-          { id: "bg", kind: "picture", enabled: true, items: [{ id: "b", kind: "present", source: "component", component: { package: "@hypit.elements/picture-elements", symbol: "shape" }, start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10), parameters: { kind: "rectangle", fill: { color: "#203040", opacity: 1 } }, picture: { frame: { width: w, height: h, fit: "fill" } } }] },
-          { id: "em", kind: "picture", enabled: true, items: [{ id: "e", kind: "present", source: "component", component: { package: "local/color-hdr-probes", symbol: "emissive-zero-alpha" }, start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10), parameters: {}, picture: { frame: { width: w, height: h, fit: "fill" }, blendMode: "add" } }] },
+          { id: "bg", kind: "picture", enabled: true, items: [{ id: "b", kind: "present", source: "component", component: "elements/shape", start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10), parameters: { kind: "rectangle", fill: { color: "#203040", opacity: 1 } }, picture: { frame: { width: w, height: h, fit: "fill" } } }] },
+          { id: "em", kind: "picture", enabled: true, items: [{ id: "e", kind: "present", source: "component", component: "emissive-zero-alpha", start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10), parameters: {}, picture: { frame: { width: w, height: h, fit: "fill" }, blendMode: "add" } }] },
         ],
       });
       const emPx = pixelAt((await ctx.renderStill({ document: "timeline-col-emissive.svml", destination: "exports/col-emissive.png", frames: [0] })).pixels, w, 160, 90);
@@ -322,12 +334,12 @@ export async function runColorDimension(ctx) {
             id: "v-l", kind: "picture", enabled: true,
             items: [{
               id: "dark", kind: "present", source: "component",
-              component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+              component: "elements/shape",
               start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2),
               parameters: { kind: "rectangle", fill: { color: "#000000", opacity: 1 } },
               picture: {
                 frame: { width: 160, height: h, fit: "fill" },
-                processes: [{ id: "gd", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { fade: 0, grain: 0.8 } }, animations: { "grade.fade": { keyframes: [{ at: sec(0), value: 0 }, { at: sec(1, 2), value: 0.85 }] } } }],
+                processes: [{ id: "gd", operator: "color/grade", enabled: true, parameters: { grade: { fade: 0, grain: 0.8 } }, animations: { "grade.fade": { keyframes: [{ at: sec(0), value: 0 }, { at: sec(1, 2), value: 0.85 }] } } }],
               },
             }],
           },
@@ -335,13 +347,13 @@ export async function runColorDimension(ctx) {
             id: "v-r", kind: "picture", enabled: true,
             items: [{
               id: "mid", kind: "present", source: "component",
-              component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+              component: "elements/shape",
               start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2),
               parameters: { kind: "rectangle", fill: { color: "#688878", opacity: 1 } },
               picture: {
                 frame: { width: 160, height: h, fit: "fill" }, transform: { x: 160, y: 0 },
                 processes: [{
-                  id: "gm", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true,
+                  id: "gm", operator: "color/grade", enabled: true,
                   parameters: { grade: { highlights: 0, vibrance: 0, grain: 0.8, wheels: { amount: 1, global: { a: -0.08, b: 0, lightness: 0 } } } },
                   animations: {
                     "grade.highlights": { keyframes: [{ at: sec(0), value: -0.8 }, { at: sec(1, 2), value: 0.8 }] },
@@ -367,7 +379,7 @@ export async function runColorDimension(ctx) {
       assert(dark0[0] < 2 && spread(ga0, 20, 140) < 1 && dark14[0] > 20 && spread(ga0, 180, 300) > 2.5 && mid14[0] > mid0[0] + 40,
         `color.grade-anim: dark=${dark0[0].toFixed(1)}->${dark14[0].toFixed(1)} mid=${mid0[0].toFixed(1)}->${mid14[0].toFixed(1)}`);
     } finally {
-      await ctx.removeLocalComponent("color-hdr-probes", docs2);
+      await ctx.removeLocalComponent(hdrProbeNames, docs2);
     }
 
     const wallMs = Math.round(performance.now() - t0);
@@ -386,7 +398,7 @@ export async function runColorDimension(ctx) {
       "index.ts": [
         'import { defineComponent, p } from "@hypit/sdk";',
         "export default defineComponent({",
-        '  id: "color-optics-src", title: "HDR Optics Source", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
+        '  title: "HDR Optics Source", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
         "  props: { mode: p.number({ default: 0, min: 0, max: 2 }) },",
         "  render: ({ props }) => ({",
         "    region: props.mode === 0 ? { x: 0, y: 0, width: 80, height: 80 } : props.mode === 1 ? { x: 0, y: 0, width: 60, height: 60 } : { x: 0, y: 0, width: 320, height: 180 },",
@@ -418,18 +430,18 @@ export async function runColorDimension(ctx) {
             id: "v1", kind: "picture", enabled: true,
             items: [{
               id: "sub-card", kind: "present", source: "component",
-              component: { package: "local/color-optics-src", symbol: "color-optics-src" },
+              component: "color-optics-src",
               start: sec(0), duration: sec(1, 5), enabled: true, sourceTime: linearMap(1, 5), parameters: { mode: 1 },
-              picture: { frame: { width: 60, height: 60, fit: "fill" }, transform: { x: 20, y: 60 }, processes: [{ id: "b-sub", operator: { package: "@hypit.color/color-fine", symbol: "bloom" }, enabled: true, parameters: { intensity: 1.8, threshold: 1.0, knee: 0.2, radius: 48, tint: "#ffffff" } }] },
+              picture: { frame: { width: 60, height: 60, fit: "fill" }, transform: { x: 20, y: 60 }, processes: [{ id: "b-sub", operator: "color/bloom", enabled: true, parameters: { intensity: 1.8, threshold: 1.0, knee: 0.2, radius: 48, tint: "#ffffff" } }] },
             }],
           },
           {
             id: "v2", kind: "picture", enabled: true,
             items: [{
               id: "hdr-card", kind: "present", source: "component",
-              component: { package: "local/color-optics-src", symbol: "color-optics-src" },
+              component: "color-optics-src",
               start: sec(0), duration: sec(1, 5), enabled: true, sourceTime: linearMap(1, 5), parameters: { mode: 0 },
-              picture: { frame: { width: 80, height: 80, fit: "fill" }, transform: { x: 120, y: 50 }, processes: [{ id: "b-hdr", operator: { package: "@hypit.color/color-fine", symbol: "bloom" }, enabled: true, parameters: { intensity: 1.8, threshold: 1.0, knee: 0.2, radius: 48, tint: "#ffffff" } }] },
+              picture: { frame: { width: 80, height: 80, fit: "fill" }, transform: { x: 120, y: 50 }, processes: [{ id: "b-hdr", operator: "color/bloom", enabled: true, parameters: { intensity: 1.8, threshold: 1.0, knee: 0.2, radius: 48, tint: "#ffffff" } }] },
             }],
           },
         ],
@@ -451,9 +463,9 @@ export async function runColorDimension(ctx) {
         pictureTracks: [{
           id: "v1", kind: "picture", enabled: true,
           items: [{
-            id: "hc", kind: "present", source: "component", component: { package: "local/color-optics-src", symbol: "color-optics-src" },
+            id: "hc", kind: "present", source: "component", component: "color-optics-src",
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10), parameters: { mode: 0 },
-            picture: { frame: { width: 80, height: 80, fit: "fill" }, transform: { x: 120, y: 50 }, processes: [{ id: "h0", operator: { package: "@hypit.color/color-fine", symbol: "halation" }, enabled: true, parameters: { intensity: 1.8, threshold: 1.0, radius: 40, redShift: 0.85 } }] },
+            picture: { frame: { width: 80, height: 80, fit: "fill" }, transform: { x: 120, y: 50 }, processes: [{ id: "h0", operator: "color/halation", enabled: true, parameters: { intensity: 1.8, threshold: 1.0, radius: 40, redShift: 0.85 } }] },
           }],
         }],
       });
@@ -465,14 +477,14 @@ export async function runColorDimension(ctx) {
         pictureTracks: [{
           id: "v1", kind: "picture", enabled: true,
           items: [{
-            id: "card", kind: "present", source: "component", component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            id: "card", kind: "present", source: "component", component: "elements/shape",
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
             parameters: { kind: "rectangle", fill: { color: "#ffffff", opacity: 1 } },
             picture: {
               frame: { width: 80, height: 80, fit: "fill" }, transform: { x: 120, y: 50 },
               processes: [
-                { id: "pb", operator: { package: "@hypit.color/color-fine", symbol: "bloom" }, enabled: true, parameters: { intensity: 1.5, threshold: 0.5, radius: 24, tint: "#ffffff" } },
-                { id: "ph", operator: { package: "@hypit.color/color-fine", symbol: "halation" }, enabled: true, parameters: { intensity: 2.5, threshold: 0.25, radius: 24, redShift: 0.9 } },
+                { id: "pb", operator: "color/bloom", enabled: true, parameters: { intensity: 1.5, threshold: 0.5, radius: 24, tint: "#ffffff" } },
+                { id: "ph", operator: "color/halation", enabled: true, parameters: { intensity: 2.5, threshold: 0.25, radius: 24, redShift: 0.9 } },
               ],
             },
           }],
@@ -538,14 +550,14 @@ export async function runColorDimension(ctx) {
         pictureTracks: [{
           id: "v1", kind: "picture", enabled: true,
           items: [{
-            id: "bt", kind: "present", source: "component", component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            id: "bt", kind: "present", source: "component", component: "elements/shape",
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
             parameters: { kind: "rectangle", fill: { color: "#ffffff", opacity: 1 } },
             picture: {
               frame: { width: 80, height: 80, fit: "fill" }, transform: { x: 120, y: 50 },
               processes: [
-                { id: "b", operator: { package: "@hypit.color/color-fine", symbol: "bloom" }, enabled: true, parameters: { intensity: 1.6, threshold: 0.4, knee: 0.2, radius: 36, tint: "#ffffff" } },
-                { id: "g", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 0.8 } } },
+                { id: "b", operator: "color/bloom", enabled: true, parameters: { intensity: 1.6, threshold: 0.4, knee: 0.2, radius: 36, tint: "#ffffff" } },
+                { id: "g", operator: "color/grade", enabled: true, parameters: { grade: { exposure: 0.8 } } },
               ],
             },
           }],
@@ -567,9 +579,9 @@ export async function runColorDimension(ctx) {
         pictureTracks: [{
           id: "v1", kind: "picture", enabled: true,
           items: [{
-            id: "ch", kind: "present", source: "component", component: { package: "local/color-optics-src", symbol: "color-optics-src" },
+            id: "ch", kind: "present", source: "component", component: "color-optics-src",
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10), parameters: { mode: 2 },
-            picture: { frame: { width: w, height: h, fit: "fill" }, processes: [{ id: "pc", operator: { package: "@hypit.motion/motion-fine", symbol: "chromatic" }, enabled: true, parameters: { offset: 16, angle: 0, intensity: 100 } }] },
+            picture: { frame: { width: w, height: h, fit: "fill" }, processes: [{ id: "pc", operator: "effects/chromatic", enabled: true, parameters: { offset: 16, angle: 0, intensity: 100 } }] },
           }],
         }],
       });
@@ -585,10 +597,10 @@ export async function runColorDimension(ctx) {
         pictureTracks: [{
           id: "v1", kind: "picture", enabled: true,
           items: [{
-            id: "cw", kind: "present", source: "component", component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            id: "cw", kind: "present", source: "component", component: "elements/shape",
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
             parameters: { kind: "rectangle", fill: { color: "#ffffff", opacity: 1 } },
-            picture: { frame: { width: 80, height: 80, fit: "fill" }, transform: { x: 120, y: 50 }, processes: [{ id: "pc", operator: { package: "@hypit.motion/motion-fine", symbol: "chromatic" }, enabled: true, parameters: { offset: 16, angle: 0, intensity: 100 } }] },
+            picture: { frame: { width: 80, height: 80, fit: "fill" }, transform: { x: 120, y: 50 }, processes: [{ id: "pc", operator: "effects/chromatic", enabled: true, parameters: { offset: 16, angle: 0, intensity: 100 } }] },
           }],
         }],
       });
@@ -643,20 +655,27 @@ export async function runColorDimension(ctx) {
       patch: { colorPrimaries: "bt709", colorTransfer: "linear", colorMatrix: "rgb", colorRange: "full" },
     }, { assertUnused: async () => {} });
 
-    await ctx.writeLocalComponent("color-data-probes", {
-      "index.ts": [
-        'import { defineComponent, definePackage, defineProcess, p } from "@hypit/sdk";',
-        "const dataProbe = defineProcess({",
-        '  id: "data-port-probe", title: "Data Port Probe", scopes: ["item"], processTiming: false, duration: 2,',
-        '  props: { depth: p.picture({ label: "Depth Data", required: true, encoding: "data" }) },',
-        '  render: () => ({ shader: { workingColorSpace: "linear-srgb", precision: "rgba16f", passes: [{ id: "p", inputs: { u_signal: "signal", u_depth: "depth" }, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let s = textureSampleLevel(u_signal, samp, in.uv, 0.0); let d = textureSampleLevel(u_depth, samp, in.uv, 0.0); return vec4<f32>(step(0.45, d.r) * step(d.r, 0.55), step(0.18, s.r) * step(s.r, 0.26), 0.0, 1.0); }` }] } }),',
-        "});",
-        "const hdrBands = defineComponent({",
-        '  id: "hdr-bands", title: "HDR Bands", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
-        '  render: () => ({ region: { x: 0, y: 0, width: 320, height: 180 }, visual: { kind: "shader", shader: { workingColorSpace: "linear-srgb", precision: "rgba16f", passes: [{ id: "b", inputs: {}, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let v = select(4.0, 2.0, in.uv.x < 0.5); return vec4<f32>(v, v, v, 1.0); }` }] } } }),',
-        "});",
-        'export default definePackage({ package: "local/color-data-probes", entries: [dataProbe, hdrBands] });',
-      ].join("\n"),
+    const dataProbeNames = ["data-port-probe", "hdr-bands"];
+    await ctx.writeLocalComponents({
+      "data-port-probe": {
+        "index.ts": [
+          'import { defineProcess, p } from "@hypit/sdk";',
+          "export default defineProcess({",
+          '  title: "Data Port Probe", scopes: ["item"], processTiming: false, duration: 2,',
+          '  props: { depth: p.picture({ label: "Depth Data", required: true, encoding: "data" }) },',
+          '  render: () => ({ shader: { workingColorSpace: "linear-srgb", precision: "rgba16f", passes: [{ id: "p", inputs: { u_signal: "signal", u_depth: "depth" }, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let s = textureSampleLevel(u_signal, samp, in.uv, 0.0); let d = textureSampleLevel(u_depth, samp, in.uv, 0.0); return vec4<f32>(step(0.45, d.r) * step(d.r, 0.55), step(0.18, s.r) * step(s.r, 0.26), 0.0, 1.0); }` }] } }),',
+          "});",
+        ].join("\n"),
+      },
+      "hdr-bands": {
+        "index.ts": [
+          'import { defineComponent } from "@hypit/sdk";',
+          "export default defineComponent({",
+          '  title: "HDR Bands", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
+          '  render: () => ({ region: { x: 0, y: 0, width: 320, height: 180 }, visual: { kind: "shader", shader: { workingColorSpace: "linear-srgb", precision: "rgba16f", passes: [{ id: "b", inputs: {}, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let v = select(4.0, 2.0, in.uv.x < 0.5); return vec4<f32>(v, v, v, 1.0); }` }] } } }),',
+          "});",
+        ].join("\n"),
+      },
     });
 
     const docs4 = [
@@ -671,7 +690,7 @@ export async function runColorDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [mediaItem("c", whiteAsset, sec(0), sec(1, 10), {
             width: w, height: h,
-            processes: [{ id: "pl", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { lut: { amount: 1 } } }, assets: { "grade.lut": adoptedLut.reference } }],
+            processes: [{ id: "pl", operator: "color/grade", enabled: true, parameters: { grade: { lut: { amount: 1 } } }, assets: { "grade.lut": adoptedLut.reference } }],
           })],
         }],
       });
@@ -688,7 +707,7 @@ export async function runColorDimension(ctx) {
             items: [mediaItem("d", grayAsset, sec(0), sec(1, 10), {
               width: w, height: h,
               processes: [{
-                id: "dp", operator: { package: "local/color-data-probes", symbol: "data-port-probe" }, enabled: true, parameters: {},
+                id: "dp", operator: "data-port-probe", enabled: true, parameters: {},
                 pictureInputs: { depth: { source: "media", asset: { path: grayAsset }, sourceTime: linearMap(1, 10) } },
               }],
             })],
@@ -710,7 +729,7 @@ export async function runColorDimension(ctx) {
           items: [mediaItem("m", whiteAsset, sec(0), sec(1, 10), {
             width: w, height: h,
             processes: [{
-              id: "pm", operator: { package: "@hypit.motion/motion-fine", symbol: "media-matte" }, enabled: true,
+              id: "pm", operator: "effects/media-matte", enabled: true,
               parameters: { channel: "luma", invert: false, feather: 0, opacity: 100 },
               pictureInputs: { matte: { source: "media", asset: { path: grayAsset }, sourceTime: linearMap(1, 10) } },
             }],
@@ -734,9 +753,9 @@ export async function runColorDimension(ctx) {
         pictureTracks: [{
           id: "v1", kind: "picture", enabled: true,
           items: [{
-            id: "hb", kind: "present", source: "component", component: { package: "local/color-data-probes", symbol: "hdr-bands" },
+            id: "hb", kind: "present", source: "component", component: "hdr-bands",
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10), parameters: {},
-            picture: { frame: { width: w, height: h, fit: "fill" }, processes: [{ id: "g", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: -2, shadows: 0.05 } } }] },
+            picture: { frame: { width: w, height: h, fit: "fill" }, processes: [{ id: "g", operator: "color/grade", enabled: true, parameters: { grade: { exposure: -2, shadows: 0.05 } } }] },
           }],
         }],
       });
@@ -754,7 +773,7 @@ export async function runColorDimension(ctx) {
       const linPx = pixelAt((await ctx.renderStill({ document: "timeline-col-lin-trc.svml", destination: "exports/col-lin-trc.png", frames: [0] })).pixels, w, 160, 90);
       assert(linPx[0] >= 175 && linPx[0] <= 200, `color.linear-transfer: expected ~188, got ${linPx}`);
     } finally {
-      await ctx.removeLocalComponent("color-data-probes", docs4);
+      await ctx.removeLocalComponent(dataProbeNames, docs4);
     }
 
     const wallMs = Math.round(performance.now() - t0);
@@ -876,8 +895,8 @@ export async function runColorDimension(ctx) {
           items: [mediaItem("dot", dotAsset, 0, sec(1, 10), {
             frame: { width: 80, height: 80, fit: "fill" }, transform: { x: 120, y: 50 },
             processes: [
-              { id: "ex", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 2.5 } } },
-              { id: "af", operator: { package: "@hypit.color/color-fine", symbol: "anamorphic-flare" }, enabled: true, parameters: { intensity: 2.2, threshold: 0.8, knee: 0.2, stretch: 180, verticalSpread: 2, angle: 0, tint: "#3388ff" } },
+              { id: "ex", operator: "color/grade", enabled: true, parameters: { grade: { exposure: 2.5 } } },
+              { id: "af", operator: "color/anamorphic-flare", enabled: true, parameters: { intensity: 2.2, threshold: 0.8, knee: 0.2, stretch: 180, verticalSpread: 2, angle: 0, tint: "#3388ff" } },
             ],
           })],
         }],
@@ -889,8 +908,8 @@ export async function runColorDimension(ctx) {
           items: [mediaItem("dot", dotAsset, 0, sec(1, 10), {
             frame: { width: 80, height: 80, fit: "fill" }, transform: { x: 120, y: 50 },
             processes: [
-              { id: "ex", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 2.5 } } },
-              { id: "af0", operator: { package: "@hypit.color/color-fine", symbol: "anamorphic-flare" }, enabled: true, parameters: { intensity: 0, threshold: 0.8, knee: 0.2, stretch: 180, verticalSpread: 2, angle: 0, tint: "#3388ff" } },
+              { id: "ex", operator: "color/grade", enabled: true, parameters: { grade: { exposure: 2.5 } } },
+              { id: "af0", operator: "color/anamorphic-flare", enabled: true, parameters: { intensity: 0, threshold: 0.8, knee: 0.2, stretch: 180, verticalSpread: 2, angle: 0, tint: "#3388ff" } },
             ],
           })],
         }],
@@ -913,7 +932,7 @@ export async function runColorDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [mediaItem("st", stripeAsset, 0, sec(1, 10), {
             frame: fullFrame(w, h),
-            processes: [{ id: "db", operator: { package: "@hypit.motion/motion-fine", symbol: "directional-blur" }, enabled: true, parameters: { length: 48, angle: 0, samples: 21, edgeMode: "clamp-to-edge" } }],
+            processes: [{ id: "db", operator: "effects/directional-blur", enabled: true, parameters: { length: 48, angle: 0, samples: 21, edgeMode: "clamp-to-edge" } }],
           })],
         }],
       });
@@ -923,7 +942,7 @@ export async function runColorDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [mediaItem("st", stripeAsset, 0, sec(1, 10), {
             frame: fullFrame(w, h),
-            processes: [{ id: "db0", operator: { package: "@hypit.motion/motion-fine", symbol: "directional-blur" }, enabled: true, parameters: { length: 0, angle: 0, samples: 21, edgeMode: "clamp-to-edge" } }],
+            processes: [{ id: "db0", operator: "effects/directional-blur", enabled: true, parameters: { length: 0, angle: 0, samples: 21, edgeMode: "clamp-to-edge" } }],
           })],
         }],
       });
@@ -944,7 +963,7 @@ export async function runColorDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [mediaItem("chk", checkerAsset, 0, sec(1, 10), {
             frame: fullFrame(w, h),
-            processes: [{ id: "zb", operator: { package: "@hypit.motion/motion-fine", symbol: "zoom-blur" }, enabled: true, parameters: { amount: 75, centerX: 50, centerY: 50, focusRadius: 25, direction: "outward", samples: 21 } }],
+            processes: [{ id: "zb", operator: "effects/zoom-blur", enabled: true, parameters: { amount: 75, centerX: 50, centerY: 50, focusRadius: 25, direction: "outward", samples: 21 } }],
           })],
         }],
       });
@@ -960,12 +979,12 @@ export async function runColorDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "card", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
             parameters: { kind: "rectangle", fill: { color: "#e88838", opacity: 1 } },
             picture: {
               frame: fullFrame(w, h),
-              processes: [{ id: "ld", operator: { package: "@hypit.motion/motion-fine", symbol: "lens-distortion" }, enabled: true, parameters: { curvature: -70, edgeCurvature: 0, scale: 100, dispersion: 20, edgeMode: "transparent-border" } }],
+              processes: [{ id: "ld", operator: "effects/lens-distortion", enabled: true, parameters: { curvature: -70, edgeCurvature: 0, scale: 100, dispersion: 20, edgeMode: "transparent-border" } }],
             },
           }],
         }],
@@ -976,12 +995,12 @@ export async function runColorDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "card", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: sec(0), duration: sec(1, 10), enabled: true, sourceTime: linearMap(1, 10),
             parameters: { kind: "rectangle", fill: { color: "#e88838", opacity: 1 } },
             picture: {
               frame: fullFrame(w, h),
-              processes: [{ id: "ld0", operator: { package: "@hypit.motion/motion-fine", symbol: "lens-distortion" }, enabled: true, parameters: { curvature: 0, edgeCurvature: 0, scale: 100, dispersion: 0, edgeMode: "transparent-border" } }],
+              processes: [{ id: "ld0", operator: "effects/lens-distortion", enabled: true, parameters: { curvature: 0, edgeCurvature: 0, scale: 100, dispersion: 0, edgeMode: "transparent-border" } }],
             },
           }],
         }],
@@ -1002,7 +1021,7 @@ export async function runColorDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [mediaItem("dot2", dotAsset, 0, sec(1, 10), {
             frame: fullFrame(w, h),
-            processes: [{ id: "ab2", operator: { package: "@hypit.motion/motion-fine", symbol: "anisotropic-bokeh" }, enabled: true, parameters: { maxRadius: 20, squeeze: 3.0, bladeAngle: 0, blades: 6, highlightBoost: 1.0, samples: 48 } }],
+            processes: [{ id: "ab2", operator: "effects/anisotropic-bokeh", enabled: true, parameters: { maxRadius: 20, squeeze: 3.0, bladeAngle: 0, blades: 6, highlightBoost: 1.0, samples: 48 } }],
           })],
         }],
       });
@@ -1019,7 +1038,7 @@ export async function runColorDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [mediaItem("chk-w", checkerAsset, 0, sec(1), {
             frame: fullFrame(w, h),
-            processes: [{ id: "fw", operator: { package: "@hypit.motion/motion-fine", symbol: "film-gate-weave" }, enabled: true, parameters: { intensity: 100, amount: 8, rotation: 1.2, speed: 1.8, overscan: 2, seed: 42 } }],
+            processes: [{ id: "fw", operator: "effects/film-gate-weave", enabled: true, parameters: { intensity: 100, amount: 8, rotation: 1.2, speed: 1.8, overscan: 2, seed: 42 } }],
           })],
         }],
       });
@@ -1029,7 +1048,7 @@ export async function runColorDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [mediaItem("chk-w0", checkerAsset, 0, sec(1), {
             frame: fullFrame(w, h),
-            processes: [{ id: "fw0", operator: { package: "@hypit.motion/motion-fine", symbol: "film-gate-weave" }, enabled: true, parameters: { intensity: 0, amount: 8, rotation: 1.2, speed: 1.8, overscan: 2, seed: 42 } }],
+            processes: [{ id: "fw0", operator: "effects/film-gate-weave", enabled: true, parameters: { intensity: 0, amount: 8, rotation: 1.2, speed: 1.8, overscan: 2, seed: 42 } }],
           })],
         }],
       });
@@ -1058,7 +1077,7 @@ export async function runColorDimension(ctx) {
         pictureTracks: mkMorphItems(),
         transitions: [{
           id: "tr-m0", outgoing: "m-a", incoming: "m-b", duration: sec(8, 30),
-          operator: { package: "@hypit.motion/motion-fine", symbol: "optical-morph" },
+          operator: "transitions/optical-morph",
           parameters: { easing: "linear", warpStrength: 0, cutFallback: "off", cutSensitivity: 50, occlusionFeather: 50 },
         }],
       });
@@ -1067,7 +1086,7 @@ export async function runColorDimension(ctx) {
         pictureTracks: mkMorphItems(),
         transitions: [{
           id: "tr-dis", outgoing: "m-a", incoming: "m-b", duration: sec(8, 30),
-          operator: { package: "@hypit.motion/motion-fine", symbol: "dissolve" },
+          operator: "transitions/dissolve",
           parameters: { easing: "linear" },
         }],
       });
@@ -1092,12 +1111,12 @@ export async function runColorDimension(ctx) {
       });
 
       const fogProj = await ctx.writeTimeline("timeline-r52-depth-fog.svml", mkDepthTimeline("r52-depth-fog", {
-        id: "p-dfog", operator: { package: "@hypit.color/color-fine", symbol: "depth-fog" }, enabled: true,
+        id: "p-dfog", operator: "color/depth-fog", enabled: true,
         parameters: { depthEncoding: "auto", invertDepth: false, density: 85, startDepth: 25, endDepth: 95, falloff: "exponential", color: "#c8e0ff", heightFalloff: 0 },
         pictureInputs: { depthMap: { source: "signal", signal: "sig-depth" } },
       }));
       const gradeProj = await ctx.writeTimeline("timeline-r52-depth-grade.svml", mkDepthTimeline("r52-depth-grade", {
-        id: "p-dgrade", operator: { package: "@hypit.color/color-fine", symbol: "depth-grade" }, enabled: true,
+        id: "p-dgrade", operator: "color/depth-grade", enabled: true,
         parameters: {
           depthEncoding: "auto", invertDepth: false, splitDepth: 45, feather: 14, amount: 100,
           foreground: { exposure: 0.45, contrast: 0, saturation: 0, warmth: 35 },
@@ -1106,7 +1125,7 @@ export async function runColorDimension(ctx) {
         pictureInputs: { depthMap: { source: "signal", signal: "sig-depth" } },
       }));
       const bokehProj = await ctx.writeTimeline("timeline-r52-depth-bokeh.svml", mkDepthTimeline("r52-depth-bokeh", {
-        id: "p-dbokeh", operator: { package: "@hypit.motion/motion-fine", symbol: "anisotropic-bokeh" }, enabled: true,
+        id: "p-dbokeh", operator: "effects/anisotropic-bokeh", enabled: true,
         parameters: { depthEncoding: "auto", invertDepth: false, focusDepth: 85, focusRange: 14, maxRadius: 16, squeeze: 2.0, bladeAngle: 0, blades: 6, highlightBoost: 0.4, samples: 40 },
         animations: { focusDepth: { keyframes: [{ at: sec(0), value: 85 }, { at: sec(11, 24), value: 20 }] } },
         pictureInputs: { depthMap: { source: "signal", signal: "sig-depth" } },

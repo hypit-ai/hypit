@@ -1,0 +1,19 @@
+{
+  "title": {
+    "zh-CN": "房间混响",
+    "zh-TW": "房間殘響",
+    "en": "Room Reverb",
+    "ja": "ルームリバーブ",
+    "ko": "룸 리버브",
+    "es": "Reverb de sala",
+    "fr": "Réverb pièce",
+    "de": "Raumhall",
+    "pt": "Reverb de sala"
+  },
+  "parameters": {
+    "size": 35,
+    "decay": 38,
+    "damping": 7500,
+    "mix": 24
+  }
+}

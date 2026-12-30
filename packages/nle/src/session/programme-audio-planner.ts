@@ -323,8 +323,8 @@ export function audioSignature(project: NleProject, compositionId: string, rate:
       audioCrossfades,
     };
   };
-  const operatorRecords = (project.parameterRecords ?? []).filter(r => r.target === "operator");
-  return JSON.stringify([rate, operatorRecords, visit(compositionId)]);
+  const parameterRecords = project.parameterRecords ?? [];
+  return JSON.stringify([rate, parameterRecords, visit(compositionId)]);
 }
 
 export class ProgrammeAudioPlanner {

@@ -1,0 +1,20 @@
+{
+  "title": {
+    "zh-CN": "乒乓延迟 (320 ms)",
+    "zh-TW": "乒乓延遲 (320 ms)",
+    "en": "Ping-Pong (320 ms)",
+    "ja": "ピンポン (320 ms)",
+    "ko": "핑퐁 (320 ms)",
+    "es": "Ping-Pong (320 ms)",
+    "fr": "Ping-Pong (320 ms)",
+    "de": "Ping-Pong (320 ms)",
+    "pt": "Ping-Pong (320 ms)"
+  },
+  "parameters": {
+    "timeMs": 320,
+    "feedback": 45,
+    "dampingHz": 4800,
+    "pingPong": true,
+    "mix": 30
+  }
+}

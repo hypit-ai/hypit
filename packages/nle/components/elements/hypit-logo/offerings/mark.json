@@ -1,0 +1,18 @@
+{
+  "title": {
+    "zh-CN": "Hypit 图标",
+    "zh-TW": "Hypit 圖示",
+    "en": "Hypit Mark",
+    "ja": "Hypit シンボル",
+    "ko": "Hypit 심볼",
+    "es": "Isotipo de Hypit",
+    "fr": "Symbole Hypit",
+    "de": "Hypit-Symbol",
+    "pt": "Símbolo Hypit"
+  },
+  "parameters": {
+    "variant": "mark",
+    "color": "#ffffff",
+    "accent": "#e4434d"
+  }
+}

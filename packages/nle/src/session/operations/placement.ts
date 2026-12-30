@@ -32,7 +32,7 @@ export const placementOperations = family("materialize",
     sourceDuration: opt(duration), sourceTime: opt(timeMapping),
   }, placed,
     "Place an installed component. Choose track or target. Inserting requires a specific destination track.",
-    { id: "title", package: "example/text", offering: "text", at: 0, duration: 3 },
+    { id: "title", component: "typography/text", at: 0, duration: 3 },
     { ...location, dependentSchemas: { insertTracks: { anyOf: [
       { required: ["track"] }, { required: ["target"], properties: { target: { required: ["track"] } } },
     ] } } }),
@@ -46,7 +46,7 @@ export const placementOperations = family("materialize",
     controlTime: opt(controlTime),
   }, placed,
     "Place an adjustment stack over the timeline. Choose track or target.",
-    { id: "look", package: "example/color", offering: "grade", at: 0, duration: 5 }, location),
+    { id: "look", component: "color/grade", at: 0, duration: 5 }, location),
 );
 
 export const freezeOperation = family("timeline",

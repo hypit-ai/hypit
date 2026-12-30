@@ -14,15 +14,16 @@
  *   3. 100% WGSL -> GLSL ES 300 Translation Contract via Shipped `naga-wasm`:
  *      - All 19 built-in shaders in `builtin-shaders.ts` (including YUV, PNG16, `fs_pack16`, `poly3d_depth`, `rgb_transfer`).
  *      - All 13 `@fragment` optical-flow kernels in `optical-flow-shaders.ts`.
- *      - All `@hypit/motion-fine` and `@hypit/color-fine` WGSL fragment shaders.
+ *      - All built-in flat WGSL fragment shader components under `packages/nle/components/`.
  *      - Synthetic custom WGSL shader covering every `wgsl-params.ts` type, custom samplers, and common helpers.
  *   4. Multi-Adapter Backend Policy, Runtime-Config Schema, WARP Host Classifier & VRAM Budget Matrix:
  *      - `compareDriverVersions`, `preselectBackendBeforeWebGpu`, `decideCompositorBackend` (including dual-GPU
  *        Intel + NVIDIA laptops and single-Intel legacy/fixed drivers), `parsePictureRuntimeConfig`,
  *        `needsUndoBt709Apple`, `classifyGpuProfile`, `computeGpuCacheBudgetBytes`, and `isSoftwareOnlyHostGpu`.
  */
-import { readdir, readFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -120,7 +121,7 @@ console.log(
 // ---------------------------------------------------------------------------
 // 3. 100% WGSL -> GLSL ES 300 Translation Contract via Shipped naga-wasm
 // ---------------------------------------------------------------------------
-console.log("[3/4] Translating all built-in, optical-flow, motion-fine, color-fine, and synthetic WGSL via naga-wasm...");
+console.log("[3/4] Translating all built-in, optical-flow, built-in component, and synthetic WGSL via naga-wasm...");
 
 const picRequire = createRequire(join(picPkgRoot, "package.json"));
 const naga = await import(pathToFileURL(picRequire.resolve("naga-wasm")).href);
@@ -209,8 +210,10 @@ for (const [key, val] of Object.entries(flowMod)) {
 const { buildCustomFragmentWgsl } = await import(pathToFileURL(join(picPkgRoot, "dist/custom-shader-source.js")).href);
 const policyMod = await import(pathToFileURL(join(picPkgRoot, "dist/index.js")).href);
 const compGraphMod = await import(pathToFileURL(join(picPkgRoot, "dist/compositor-graph.js")).href);
-const motionFineMod = await import(pathToFileURL(join(repoRoot, "packages/motion-fine/dist/hypit.js")).href);
-const colorFineMod = await import(pathToFileURL(join(repoRoot, "packages/color-fine/dist/hypit.js")).href);
+const { seedBuiltinComponents } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/node/index.js")).href);
+const { createProjectManifest } = await import(pathToFileURL(join(repoRoot, "packages/project/dist/index.js")).href);
+const { openNodeProjectComponentService } = await import(pathToFileURL(join(repoRoot, "packages/project/dist/node/index.js")).href);
+const { createNleStudioComponentBridge } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/session/components.js")).href);
 const {
   assertPictureShaderProgram,
   collectFrameTemporalFootprint,
@@ -224,7 +227,7 @@ const { analyzeCompositorColorSpaces } = compGraphMod;
 const zeroSec = { ticks: "0", timeBase: { numerator: 1, denominator: 1 } };
 const oneSec = { ticks: "1", timeBase: { numerator: 1, denominator: 1 } };
 const verifiedShaderOps = new Set();
-let packageShaderCount = 0;
+let componentShaderCount = 0;
 
 function verifyShaderProgram(opLabel, shader, availableInputs) {
   const validated = validatePictureShaderProgram(shader, availableInputs);
@@ -240,94 +243,120 @@ function verifyShaderProgram(opLabel, shader, availableInputs) {
     });
     verifyWgslPair(`${opLabel}:${pass.id}`, code, "vs_full", "main");
     translatedCount += 1;
-    packageShaderCount += 1;
+    componentShaderCount += 1;
   }
   verifiedShaderOps.add(opLabel);
 }
 
-for (const pkg of [motionFineMod.hypitPackage, colorFineMod.hypitPackage]) {
-  const renderContrib = pkg.contributions.find(c => c.kind === "hypit.nle-render")?.value;
-  assert(renderContrib !== undefined, `${pkg.package}: missing hypit.nle-render contribution`);
-  const defaultProcessParams = new Map();
-  const defaultTransitionParams = new Map();
-  for (const offering of pkg.catalog ?? []) {
-    if (offering.kind === "hypit.nle-process" && !defaultProcessParams.has(offering.value.operator.symbol)) {
-      defaultProcessParams.set(offering.value.operator.symbol, offering.value.parameters);
-    } else if (offering.kind === "hypit.nle-transition" && !defaultTransitionParams.has(offering.value.operator.symbol)) {
-      defaultTransitionParams.set(offering.value.operator.symbol, offering.value.parameters);
-    }
-  }
-  const stubResources = {
-    resolveAsset: () => { throw new Error("Unexpected asset lookup during contract verification"); },
-  };
-
-  for (const proc of renderContrib.pictureProcesses ?? []) {
-    const params = structuredClone(defaultProcessParams.get(proc.symbol) ?? {});
-    const picInputs = proc.pictureInputs
-      ? Object.fromEntries(proc.pictureInputs.map(p => [p.name, { source: "signal", signal: "sig-contract" }]))
-      : undefined;
-    const effect = proc.render(
-      { id: `contract-${proc.symbol}`, parameters: params },
-      {
-        parameters: params,
-        scopeDuration: oneSec,
-        controlDuration: oneSec,
-        ...(picInputs === undefined ? {} : { pictureInputs: picInputs }),
-        resources: stubResources,
-      },
+const tempComponentsRoot = await mkdtemp(join(tmpdir(), "hypit-webgl2-contract-"));
+try {
+  await seedBuiltinComponents(tempComponentsRoot);
+  const service = await openNodeProjectComponentService({
+    root: tempComponentsRoot,
+    manifest: createProjectManifest({ name: "WebGL2Contract" }),
+    watch: false,
+  });
+  try {
+    const diagnostics = service.diagnostics();
+    assert(
+      diagnostics.length === 0,
+      `Built-in components had diagnostics: ${diagnostics.map(d => `${d.component}: ${d.message}`).join("; ")}`,
     );
-    if (effect?.shader !== undefined) {
-      const availableInputs = ["signal", ...(proc.pictureInputs?.map(p => p.name) ?? [])];
-      verifyShaderProgram(`${pkg.package}#${proc.symbol}`, effect.shader, availableInputs);
+    const bridge = createNleStudioComponentBridge(service.environment);
+    const defaultProcessParams = new Map();
+    const defaultTransitionParams = new Map();
+    for (const offering of bridge.processes) {
+      if (!defaultProcessParams.has(offering.value.operator)) {
+        defaultProcessParams.set(offering.value.operator, offering.value.parameters);
+      }
     }
-  }
+    for (const offering of bridge.transitions) {
+      if (!defaultTransitionParams.has(offering.value.operator)) {
+        defaultTransitionParams.set(offering.value.operator, offering.value.parameters);
+      }
+    }
+    const stubResources = {
+      resolveAsset: () => { throw new Error("Unexpected asset lookup during contract verification"); },
+    };
 
-  for (const trans of renderContrib.transitions ?? []) {
-    const params = structuredClone(defaultTransitionParams.get(trans.symbol) ?? {});
-    const picInputs = trans.pictureInputs
-      ? Object.fromEntries(trans.pictureInputs.map(p => [p.name, { source: "signal", signal: "sig-contract" }]))
-      : undefined;
-    const effect = trans.render(
-      { id: `contract-${trans.symbol}`, parameters: params },
-      {
-        parameters: params,
-        domain: { start: zeroSec, duration: oneSec },
-        ...(picInputs === undefined ? {} : { pictureInputs: picInputs }),
-        resources: stubResources,
-      },
-    );
-    if (effect?.shader !== undefined) {
-      const availableInputs = ["outgoing", "incoming", ...(trans.pictureInputs?.map(p => p.name) ?? [])];
-      verifyShaderProgram(`${pkg.package}#${trans.symbol}`, effect.shader, availableInputs);
+    for (const entry of service.environment.contributions("hypit.nle-render")) {
+      const renderContrib = entry.value;
+      if (!renderContrib) continue;
+      if (renderContrib.pictureProcess !== undefined) {
+        const proc = renderContrib.pictureProcess;
+        const params = structuredClone(defaultProcessParams.get(entry.component) ?? {});
+        const picInputs = proc.pictureInputs
+          ? Object.fromEntries(proc.pictureInputs.map(p => [p.name, { source: "signal", signal: "sig-contract" }]))
+          : undefined;
+        const effect = proc.render(
+          { id: `contract-${entry.component}`, parameters: params },
+          {
+            parameters: params,
+            scopeDuration: oneSec,
+            controlDuration: oneSec,
+            ...(picInputs === undefined ? {} : { pictureInputs: picInputs }),
+            resources: stubResources,
+          },
+        );
+        if (effect?.shader !== undefined) {
+          const availableInputs = ["signal", ...(proc.pictureInputs?.map(p => p.name) ?? [])];
+          verifyShaderProgram(entry.component, effect.shader, availableInputs);
+        }
+      }
+
+      if (renderContrib.transition !== undefined) {
+        const trans = renderContrib.transition;
+        const params = structuredClone(defaultTransitionParams.get(entry.component) ?? {});
+        const picInputs = trans.pictureInputs
+          ? Object.fromEntries(trans.pictureInputs.map(p => [p.name, { source: "signal", signal: "sig-contract" }]))
+          : undefined;
+        const effect = trans.render(
+          { id: `contract-${entry.component}`, parameters: params },
+          {
+            parameters: params,
+            domain: { start: zeroSec, duration: oneSec },
+            ...(picInputs === undefined ? {} : { pictureInputs: picInputs }),
+            resources: stubResources,
+          },
+        );
+        if (effect?.shader !== undefined) {
+          const availableInputs = ["outgoing", "incoming", ...(trans.pictureInputs?.map(p => p.name) ?? [])];
+          verifyShaderProgram(entry.component, effect.shader, availableInputs);
+        }
+      }
     }
+  } finally {
+    await service.close();
   }
+} finally {
+  await rm(tempComponentsRoot, { recursive: true, force: true }).catch(() => undefined);
 }
 
 const expectedOfficialShaderOps = [
-  "@hypit.motion/motion-fine#chromatic",
-  "@hypit.motion/motion-fine#pixelate",
-  "@hypit.motion/motion-fine#pixel-motion-blur",
-  "@hypit.motion/motion-fine#motion-tile",
-  "@hypit.motion/motion-fine#radial-blur",
-  "@hypit.motion/motion-fine#trail-feedback",
-  "@hypit.motion/motion-fine#bokeh-blur",
-  "@hypit.motion/motion-fine#directional-blur",
-  "@hypit.motion/motion-fine#zoom-blur",
-  "@hypit.motion/motion-fine#anisotropic-bokeh",
-  "@hypit.motion/motion-fine#lens-distortion",
-  "@hypit.motion/motion-fine#film-gate-weave",
-  "@hypit.motion/motion-fine#wipe",
-  "@hypit.motion/motion-fine#optical-morph",
-  "@hypit.color/color-fine#bloom",
-  "@hypit.color/color-fine#halation",
-  "@hypit.color/color-fine#anamorphic-flare",
-  "@hypit.color/color-fine#depth-fog",
-  "@hypit.color/color-fine#depth-grade",
+  "effects/chromatic",
+  "effects/pixelate",
+  "effects/pixel-motion-blur",
+  "effects/motion-tile",
+  "effects/radial-blur",
+  "effects/trail-feedback",
+  "effects/bokeh-blur",
+  "effects/directional-blur",
+  "effects/zoom-blur",
+  "effects/anisotropic-bokeh",
+  "effects/lens-distortion",
+  "effects/film-gate-weave",
+  "transitions/wipe",
+  "transitions/optical-morph",
+  "color/bloom",
+  "color/halation",
+  "color/anamorphic-flare",
+  "color/depth-fog",
+  "color/depth-grade",
 ];
 for (const op of expectedOfficialShaderOps) {
-  assert(verifiedShaderOps.has(op), `Official shader operator was not exercised via real render(): ${op}`);
+  assert(verifiedShaderOps.has(op), `Built-in shader component was not exercised via real render(): ${op}`);
 }
-assert(packageShaderCount >= 38, `Expected >= 38 official shader passes from motion-fine/color-fine, found ${packageShaderCount}`);
+assert(componentShaderCount >= 38, `Expected >= 38 official shader passes from built-in components, found ${componentShaderCount}`);
 
 // Synthetic R5.2 shader covering all std140 Param types, WGSL_NOISE_HELPERS, custom samplers,
 // pass.uniforms, bypassWhen, and optionalInputs

@@ -1,7 +1,8 @@
 export { snapshotNleProject, nleProjectChanges, type NleProjectPath } from "./project-changes.js";
 export type * from "./types.js";
+export { nlePictureReconstructions } from "./types.js";
 export { resolveNleComponentItem, resolveNleProcess, resolveNleTransition } from "./managed-parameters.js";
-export { assertIdentity, assertImplementationBinding, assertPackageSymbol, type PackageSymbol } from "./implementation.js";
+export { assertComponentId, assertIdentity, assertImplementationBinding, type ComponentId } from "./implementation.js";
 export {
   assertNleAnimatedNumber,
   assertNleAnimatedPropertyPath,
@@ -163,7 +164,7 @@ export {
   type NlePictureSignalEntry,
 } from "./composition-signals.js";
 export {
-  collectNleProjectPackageSymbols,
+  collectNleProjectComponents,
   enumerateNleCompositionDependencies,
   enumerateNleCompositionRigRefs,
   enumerateNleCompositionSignalRefs,

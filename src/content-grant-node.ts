@@ -71,7 +71,7 @@ export async function requestNodeContentGrant(
   if (credential === undefined) {
     throw new HypiHubContentGrantError(
       "auth_required",
-      `Sign in to Hypit to install Pack "${request.packId}". Run \`hypit auth login\`.`,
+      `Sign in to Hypit to download Pack "${request.packId}". Run \`hypit auth login\`.`,
       401,
     );
   }
@@ -93,7 +93,7 @@ export function createNodePackContentGrantResolver(
       if (credential === undefined) {
         throw new HypiHubContentGrantError(
           "auth_required",
-          `Sign in to Hypit to install Pack "${packId}". Run \`hypit auth login\`.`,
+          `Sign in to Hypit to download Pack "${packId}". Run \`hypit auth login\`.`,
           401,
         );
       }

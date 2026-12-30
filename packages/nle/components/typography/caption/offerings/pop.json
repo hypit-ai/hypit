@@ -1,0 +1,63 @@
+{
+  "title": {
+    "zh-CN": "逐词弹跳",
+    "zh-TW": "逐詞彈跳",
+    "en": "Word Pop",
+    "ja": "ワードポップ",
+    "ko": "단어 팝",
+    "es": "Pop por palabra",
+    "fr": "Mot animé",
+    "de": "Wort-Pop",
+    "pt": "Pop por palavra"
+  },
+  "parameters": {
+    "style": {
+      "motionRate": {
+        "numerator": 30,
+        "denominator": 1
+      },
+      "typography": {
+        "fonts": [
+          "system-ui",
+          "sans-serif"
+        ],
+        "fontSizePx": 58,
+        "fontWeight": 900,
+        "lineHeight": 1.2,
+        "letterSpacingPx": 0
+      },
+      "textAlign": "center",
+      "color": "#ffffff",
+      "outlineColor": "#090a0f",
+      "outlineWidth": 3,
+      "shadowColor": "#000000b8",
+      "shadowBlur": 7,
+      "shadowOffsetX": 0,
+      "shadowOffsetY": 3,
+      "karaoke": {
+        "mode": "current",
+        "transition": "step",
+        "activeColor": "#0b0f19"
+      },
+      "activePaint": {
+        "color": "#0b0f19",
+        "outlineColor": "#00000000",
+        "outlineWidth": 0
+      },
+      "activeBox": {
+        "mode": "current",
+        "continuity": "isolated",
+        "background": "#ffd54a",
+        "borderRadius": 10,
+        "paddingX": 10,
+        "paddingY": 4,
+        "transitionFrames": 2
+      },
+      "activeResponse": {
+        "kind": "pop",
+        "frames": 4,
+        "scale": 1.06
+      }
+    }
+  }
+}

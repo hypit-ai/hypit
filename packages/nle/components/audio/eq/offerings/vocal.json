@@ -1,0 +1,23 @@
+{
+  "title": {
+    "zh-CN": "人声清晰",
+    "zh-TW": "人聲清晰",
+    "en": "Vocal Clarity",
+    "ja": "ボーカル明瞭化",
+    "ko": "보컬 선명도",
+    "es": "Claridad vocal",
+    "fr": "Clarté vocale",
+    "de": "Sprachklarheit",
+    "pt": "Clareza vocal"
+  },
+  "parameters": {
+    "eq": {
+      "lowCutHz": 85,
+      "lowGainDb": -1.5,
+      "midFreqHz": 3200,
+      "midGainDb": 3,
+      "midQ": 1.4,
+      "highGainDb": 2
+    }
+  }
+}

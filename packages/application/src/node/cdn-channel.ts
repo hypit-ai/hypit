@@ -8,7 +8,7 @@ export const cdnPointerFormat = "hypit.cdn-pointer.v1";
 
 const cacheMetaFormat = "hypit.cdn-cache-meta.v1";
 
-export type CdnChannelName = "models/v1" | "packs/v1" | "shelf/v1";
+export type CdnChannelName = "models/v1" | "packs/v1";
 
 export type CdnChannelPointer = {
   readonly format: typeof cdnPointerFormat;

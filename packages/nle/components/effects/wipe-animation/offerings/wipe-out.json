@@ -1,0 +1,36 @@
+{
+  "title": {
+    "zh-CN": "擦出",
+    "zh-TW": "擦出",
+    "en": "Wipe out",
+    "ja": "ワイプアウト",
+    "ko": "와이프 아웃",
+    "es": "Barrido de salida",
+    "fr": "Volet sortant",
+    "de": "Auswischen",
+    "pt": "Varredura de saída"
+  },
+  "timing": {
+    "edge": "end",
+    "duration": {
+      "ticks": "1",
+      "timeBase": {
+        "numerator": 1,
+        "denominator": 2
+      }
+    },
+    "controlDuration": {
+      "ticks": "1",
+      "timeBase": {
+        "numerator": 1,
+        "denominator": 2
+      }
+    }
+  },
+  "parameters": {
+    "direction": "right",
+    "from": 100,
+    "to": 0,
+    "easing": "ease-in"
+  }
+}

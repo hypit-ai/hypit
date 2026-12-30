@@ -1,4 +1,3 @@
-import type { PackageSymbol } from "./implementation.js";
 import {
   forEachNlePictureInput,
   forEachNlePictureRigRef,
@@ -123,10 +122,6 @@ export type NleProjectIndex = NleCompositionIndex & {
   readonly compositionUsers: (id: string) => readonly NleCompositionUser[];
 };
 
-function symbolKey(value: PackageSymbol): string {
-  return `${value.package}\0${value.symbol}`;
-}
-
 function append<T>(map: Map<string, T[]>, key: string, value: T): void {
   const values = map.get(key);
   if (values === undefined) map.set(key, [value]);
@@ -183,7 +178,7 @@ function indexCompositionInto(
         if (item.source === "media") {
           append(assets, item.asset.path, assetUser);
         } else if (item.source === "component") {
-          append(components, symbolKey(item.component), indexed);
+          append(components, item.component, indexed);
           for (const asset of Object.values(item.assets ?? {})) append(assets, asset.path, assetUser);
         } else if (compositionUsers !== undefined) {
           append(compositionUsers, item.composition, assetUser);
@@ -203,7 +198,7 @@ function indexCompositionInto(
       if (item.source === "media") {
         append(assets, item.asset.path, assetUser);
       } else if (item.source === "component") {
-        append(components, symbolKey(item.component), indexed);
+        append(components, item.component, indexed);
         for (const asset of Object.values(item.assets ?? {})) append(assets, asset.path, assetUser);
       } else if (compositionUsers !== undefined) {
         append(compositionUsers, item.composition, assetUser);
@@ -316,7 +311,7 @@ export function indexNleComposition(composition: NleComposition): NleComposition
     cameraItem: (id) => cameraItems.get(id),
     assetPaths: () => [...assets.keys()],
     assetUsers: (path) => values(assets, path),
-    componentUsers: (component) => values(components, symbolKey(component)),
+    componentUsers: (component) => values(components, component),
     signalUsers: (signal) => values(signalUsers, signal),
     rigUsers: (rig) => values(rigUsers, rig),
     valUsers: (id) => values(valUsers, id),
@@ -361,7 +356,7 @@ export function indexNleProject(project: NleProject): NleProjectIndex {
     cameraItem: (id) => cameraItems.get(id),
     assetPaths: () => [...assets.keys()],
     assetUsers: (path) => values(assets, path),
-    componentUsers: (component) => values(components, symbolKey(component)),
+    componentUsers: (component) => values(components, component),
     signalUsers: (signal) => values(signalUsers, signal),
     rigUsers: (rig) => values(rigUsers, rig),
     valUsers: (id) => values(valUsers, id),

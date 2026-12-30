@@ -1,0 +1,39 @@
+{
+  "title": {
+    "zh-CN": "干净描边",
+    "zh-TW": "乾淨描邊",
+    "en": "Clean Outline",
+    "ja": "アウトライン",
+    "ko": "깔끔한 외곽선",
+    "es": "Contorno limpio",
+    "fr": "Contour net",
+    "de": "Klare Kontur",
+    "pt": "Contorno limpo"
+  },
+  "parameters": {
+    "style": {
+      "motionRate": {
+        "numerator": 30,
+        "denominator": 1
+      },
+      "typography": {
+        "fonts": [
+          "system-ui",
+          "sans-serif"
+        ],
+        "fontSizePx": 58,
+        "fontWeight": 800,
+        "lineHeight": 1.15,
+        "letterSpacingPx": 0
+      },
+      "textAlign": "center",
+      "color": "#ffffff",
+      "outlineColor": "#0a0d14",
+      "outlineWidth": 3.2,
+      "shadowColor": "#000000b8",
+      "shadowBlur": 8,
+      "shadowOffsetX": 0,
+      "shadowOffsetY": 3
+    }
+  }
+}

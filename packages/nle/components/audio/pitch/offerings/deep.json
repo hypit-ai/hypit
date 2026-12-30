@@ -1,0 +1,17 @@
+{
+  "title": {
+    "zh-CN": "低沉人声 (-4 半音)",
+    "zh-TW": "低沉人聲 (-4 半音)",
+    "en": "Deep Voice (-4 st)",
+    "ja": "低い声 (-4 半音)",
+    "ko": "낮은 목소리 (-4 st)",
+    "es": "Voz grave (-4 st)",
+    "fr": "Voix grave (-4 st)",
+    "de": "Tiefe Stimme (-4 st)",
+    "pt": "Voz grave (-4 st)"
+  },
+  "parameters": {
+    "semitones": -4,
+    "cents": 0
+  }
+}

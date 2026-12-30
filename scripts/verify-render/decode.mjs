@@ -57,7 +57,7 @@ export async function runDecodeDimension(ctx) {
       }],
       audioTracks: [{
         kind: "audio", id: "a1", enabled: true,
-        processes: [{ id: "at1", operator: { package: "@hypit.audio/audio-fine", symbol: "gain" }, enabled: true, parameters: { gainDb: -2 } }],
+        processes: [{ id: "at1", operator: "audio/gain", enabled: true, parameters: { gainDb: -2 } }],
         items: [audioMediaItem("c1-a", assets.classicAv, 0, 2, {
           animations: { gain: { keyframes: [{ at: sec(0), value: 0, easing: "ease-out" }, { at: sec(1, 2), value: 1 }] } },
         })],
@@ -82,8 +82,8 @@ export async function runDecodeDimension(ctx) {
           items: [mediaItem("c3pip", assets.fmp460, 0, 1, {
             frame: { width: 190, height: 107, fit: "cover" }, transform: { x: 430, y: 20 }, blendMode: "normal",
             processes: [
-              { id: "sh1", operator: { package: "@hypit.motion/motion-fine", symbol: "rounding" }, enabled: true, parameters: { radius: 12 } },
-              { id: "sh2", operator: { package: "@hypit.motion/motion-fine", symbol: "shadow" }, enabled: true, parameters: { offsetX: 6, offsetY: 8, blur: 12, opacity: 45, color: "#000000" } },
+              { id: "sh1", operator: "effects/rounding", enabled: true, parameters: { radius: 12 } },
+              { id: "sh2", operator: "effects/shadow", enabled: true, parameters: { offsetX: 6, offsetY: 8, blur: 12, opacity: 45, color: "#000000" } },
             ],
           })],
         },
@@ -92,7 +92,7 @@ export async function runDecodeDimension(ctx) {
           items: [{
             id: "grade1", kind: "adjust", start: sec(0), duration: sec(1), enabled: true,
             processes: [{
-              id: "c3-grade", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true,
+              id: "c3-grade", operator: "color/grade", enabled: true,
               parameters: { grade: { exposure: 0.15, contrast: 0.12, saturation: 0.15, temperature: 0.05 } },
             }],
           }],
@@ -100,7 +100,7 @@ export async function runDecodeDimension(ctx) {
       ],
       transitions: [{
         id: "tr1", outgoing: "c3a", incoming: "c3b", duration: sec(1, 5),
-        operator: { package: "@hypit.motion/motion-fine", symbol: "dissolve" }, parameters: {},
+        operator: "transitions/dissolve", parameters: {},
       }],
       check: ({ exec }) => ctx.enforceWebCodecsDecode("decode.dual-fmp4-pip", exec),
     });
@@ -330,7 +330,7 @@ export async function runDecodeDimension(ctx) {
       }],
       transitions: [{
         id: "lg-tr", outgoing: "lg-a", incoming: "lg-b", duration: sec(6, 30),
-        operator: { package: "@hypit.motion/motion-fine", symbol: "dissolve" }, parameters: {},
+        operator: "transitions/dissolve", parameters: {},
       }],
       check: async ({ exec, outPath }) => {
         ctx.enforceWebCodecsDecode("decode.long-gop-inpoint", exec, { maxSurfaces: 12 });

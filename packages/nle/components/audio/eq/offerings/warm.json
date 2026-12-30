@@ -1,0 +1,23 @@
+{
+  "title": {
+    "zh-CN": "温暖播客",
+    "zh-TW": "溫暖播客",
+    "en": "Warm Podcast",
+    "ja": "ウォームポッドキャスト",
+    "ko": "따뜻한 팟캐스트",
+    "es": "Pódcast cálido",
+    "fr": "Podcast chaleureux",
+    "de": "Warmer Podcast",
+    "pt": "Podcast quente"
+  },
+  "parameters": {
+    "eq": {
+      "lowCutHz": 70,
+      "lowGainDb": 2.5,
+      "midFreqHz": 450,
+      "midGainDb": -2,
+      "midQ": 1.5,
+      "highGainDb": 1.5
+    }
+  }
+}

@@ -16,11 +16,13 @@ export {
   type WriteProjectCoverInput,
 } from "./cover.js";
 export {
-  createNodeProjectPackageResolver,
-  loadNodeProjectNpmPackages,
-} from "./packages.js";
+  createHypitModuleBridgePlugin,
+  discoverDefaultHypitModuleBridge,
+} from "./module-bridge.js";
 export {
+  discoverProjectComponents,
   openNodeProjectComponentService,
+  type DiscoveredProjectComponent,
   type NodeProjectComponentService,
   type OpenNodeProjectComponentServiceOptions,
 } from "./components.js";

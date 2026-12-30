@@ -563,44 +563,6 @@ export function resolveTimelineDropTarget(input: {
   };
 }
 
-/**
- * Revalidate an earlier drop destination against a refreshed SVML timeline scene
- * (e.g., after async global library adoption). Falls back to a valid SVML insertion gap
- * whenever the target track disappeared, became locked/incompatible, lost room, or a gap became invalid.
- */
-export function revalidateTimelineDropDestination(input: {
-  readonly tracks: TrackLayout;
-  readonly index: TimelineIndex;
-  readonly destination: NleStudioDropDestination;
-  readonly medium: "picture" | "audio" | "audiovisual";
-  readonly isCompatible?: (track: NleTimelineSceneTrack) => boolean;
-  readonly canPlaceOnTrack?: (track: NleTimelineSceneTrack) => boolean;
-  readonly gapOptions?: { readonly adjust?: boolean; readonly hasTransitionEndpoints?: boolean };
-}): NleStudioDropDestination {
-  const { tracks, index, destination, medium, isCompatible, canPlaceOnTrack, gapOptions } = input;
-  const fallbackBottomY = tracks.rows.at(-1)?.bottom ?? 0;
-  if ("track" in destination) {
-    const track = index.tracks.get(destination.track);
-    if (
-      track !== undefined
-      && !isTimelineBracketRowKind(track.kind)
-      && !track.locked
-      && (isCompatible?.(track) ?? true)
-      && (canPlaceOnTrack?.(track) ?? true)
-    ) {
-      return destination;
-    }
-    const rowTop = tracks.byId.get(destination.track)?.top ?? fallbackBottomY;
-    return toStudioDropDestination(resolveNearestValidZoneGap(tracks, index, rowTop, medium, gapOptions));
-  }
-  const hasBefore = destination.before === undefined || index.tracks.has(destination.before);
-  if (hasBefore && canPlaceInTimelineGap(tracks, index, destination, medium, gapOptions)) {
-    return destination;
-  }
-  const rowTop = (destination.before !== undefined ? tracks.byId.get(destination.before)?.top : undefined) ?? fallbackBottomY;
-  return toStudioDropDestination(resolveNearestValidZoneGap(tracks, index, rowTop, medium, gapOptions));
-}
-
 /** Replacing the transition under the pointer takes precedence over placing one at a nearby cut. */
 export function transitionCutAt(index: TimelineIndex, at: number, track: string, radius: number): TransitionTarget | undefined {
   let nearest: TransitionTarget | undefined;

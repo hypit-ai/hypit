@@ -1,0 +1,17 @@
+{
+  "title": {
+    "zh-CN": "明亮人声 (+3 半音)",
+    "zh-TW": "明亮人聲 (+3 半音)",
+    "en": "Bright Voice (+3 st)",
+    "ja": "明るい声 (+3 半音)",
+    "ko": "밝은 목소리 (+3 st)",
+    "es": "Voz brillante (+3 st)",
+    "fr": "Voix claire (+3 st)",
+    "de": "Helle Stimme (+3 st)",
+    "pt": "Voz brilhante (+3 st)"
+  },
+  "parameters": {
+    "semitones": 3,
+    "cents": 0
+  }
+}

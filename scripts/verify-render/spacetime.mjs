@@ -110,7 +110,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("flow-slow", assets.r2MovingBox, 0, 1, {
           width: w, height: h, rateNum: 1, rateDen: 4,
-          reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "optical-flow" }, parameters: {} },
+          reconstruction: "optical-flow",
         })],
       }],
       check: async ({ exec, outPath }) => {
@@ -137,7 +137,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("flow-cut", assets.r2MovingBox, sec(0), sec(1, 3), {
           width: w, height: h, sourceTime: linearMap(1, 3, 19, 30, 1, 4),
-          reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "optical-flow" }, parameters: {} },
+          reconstruction: "optical-flow",
         })],
       }],
       check: async ({ exec, outPath }) => {
@@ -155,7 +155,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("flow-lin", assets.r2MovingBox, sec(0), sec(8, 15), {
           width: w, height: h, rateNum: 1, rateDen: 4,
-          reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "optical-flow" }, parameters: {} },
+          reconstruction: "optical-flow",
         })],
       }],
       check: async ({ exec, outPath }) => {
@@ -175,7 +175,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("flow-opp", assets.r2Opposing, sec(0), sec(1, 3), {
           width: w, height: h, sourceTime: linearMap(1, 3, 1, 30, 1, 2),
-          reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "optical-flow" }, parameters: {} },
+          reconstruction: "optical-flow",
         })],
       }],
       check: async ({ exec, outPath }) => {
@@ -194,7 +194,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("flow-fl", assets.r2FlashDarkCut, sec(0), sec(1, 3), {
           width: w, height: h, sourceTime: linearMap(1, 3, 2, 30, 1, 2),
-          reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "optical-flow" }, parameters: {} },
+          reconstruction: "optical-flow",
         })],
       }],
       check: async ({ exec, outPath }) => {
@@ -215,7 +215,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("flow-dc", assets.r2FlashDarkCut, sec(0), sec(1, 3), {
           width: w, height: h, sourceTime: linearMap(1, 3, 11, 30, 1, 4),
-          reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "optical-flow" }, parameters: {} },
+          reconstruction: "optical-flow",
         })],
       }],
       check: async ({ exec, outPath }) => {
@@ -231,44 +231,51 @@ export async function runSpacetimeDimension(ctx) {
 
     // 1c. optical-morph + single-input motion AOV (centered, forward, and omitted default "forward")
     assert(DEFAULT_MOTION_AOV_DIRECTION === "forward", `spacetime.motion-aov: expected DEFAULT_MOTION_AOV_DIRECTION==="forward"`);
-    await ctx.writeLocalComponent("st-flow-probes", {
-      "index.ts": [
-        'import { defineComponent, definePackage, defineProcess, p } from "@hypit/sdk";',
-        "const morphBox = defineComponent({",
-        '  id: "morph-box", title: "Morph Box", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
-        "  props: { cx: p.number({ default: 104, min: 0, max: 320 }), mode: p.number({ default: 0, min: 0, max: 2 }) },",
-        "  render: ({ props }) => ({",
-        "    region: { x: 0, y: 0, width: 320, height: 180 },",
-        '    visual: { kind: "shader", shader: { uniforms: { u_cx: props.cx, u_mode: props.mode }, passes: [{ id: "box", inputs: {}, fragment: `',
-        "struct Params { u_cx: f32, u_mode: f32 };",
-        "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {",
-        "  let px = in.uv * vec2<f32>(320.0, 180.0);",
-        "  if (u.u_mode > 1.5) { let s = step(0.5, fract(px.y / 14.0)); return vec4<f32>(mix(vec3<f32>(0.08,0.25,0.88), vec3<f32>(0.18,0.45,0.96), s), 1.0); }",
-        "  if (u.u_mode > 0.5) { let s = step(0.5, fract(px.x / 14.0)); return vec4<f32>(mix(vec3<f32>(0.88,0.14,0.10), vec3<f32>(0.96,0.34,0.22), s), 1.0); }",
-        "  let d = abs(px - vec2<f32>(u.u_cx, 90.0));",
-        "  if (d.x < 12.0 && d.y < 12.0) { return vec4<f32>(0.98, 0.84, 0.25, 1.0); }",
-        "  if (d.x < 24.0 && d.y < 24.0) { return vec4<f32>(0.94, 0.96, 0.98, 1.0); }",
-        "  return vec4<f32>(0.09, 0.13, 0.20, 1.0);",
-        "}` }] } },",
-        "  }),",
-        "});",
-        "const motionProbe = defineProcess({",
-        '  id: "motion-probe", title: "Motion Probe", scopes: ["item"], processTiming: false, duration: 1, props: {},',
-        "  render: () => ({",
-        "    shader: {",
-        '      aovInputs: { vel: { kind: "motion", input: "signal", direction: "centered", cut: "cut" }, fwd: { kind: "motion", input: "signal" } },',
-        '      passes: [{ id: "mp", inputs: { u_signal: "signal", u_vel: "vel", u_fwd: "fwd", u_cut: "cut" }, fragment: `',
-        "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {",
-        "  let v = textureSampleLevel(u_vel, samp, in.uv, 0.0);",
-        "  let f = textureSampleLevel(u_fwd, samp, in.uv, 0.0);",
-        "  let cut = textureSampleLevel(u_cut, samp, in.uv, 0.0);",
-        "  return vec4<f32>(clamp(0.5 + v.x * 8.0, 0.0, 1.0), clamp(0.5 + f.x * 8.0, 0.0, 1.0), clamp(v.w * (1.0 - cut.x * 0.5), 0.0, 1.0), 1.0);",
-        "}` }],",
-        "    },",
-        "  }),",
-        "});",
-        'export default definePackage({ package: "local/st-flow-probes", entries: [morphBox, motionProbe] });',
-      ].join("\n"),
+    const flowProbeNames = ["morph-box", "motion-probe"];
+    await ctx.writeLocalComponents({
+      "morph-box": {
+        "index.ts": [
+          'import { defineComponent, p } from "@hypit/sdk";',
+          "export default defineComponent({",
+          '  title: "Morph Box", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
+          "  props: { cx: p.number({ default: 104, min: 0, max: 320 }), mode: p.number({ default: 0, min: 0, max: 2 }) },",
+          "  render: ({ props }) => ({",
+          "    region: { x: 0, y: 0, width: 320, height: 180 },",
+          '    visual: { kind: "shader", shader: { uniforms: { u_cx: props.cx, u_mode: props.mode }, passes: [{ id: "box", inputs: {}, fragment: `',
+          "struct Params { u_cx: f32, u_mode: f32 };",
+          "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {",
+          "  let px = in.uv * vec2<f32>(320.0, 180.0);",
+          "  if (u.u_mode > 1.5) { let s = step(0.5, fract(px.y / 14.0)); return vec4<f32>(mix(vec3<f32>(0.08,0.25,0.88), vec3<f32>(0.18,0.45,0.96), s), 1.0); }",
+          "  if (u.u_mode > 0.5) { let s = step(0.5, fract(px.x / 14.0)); return vec4<f32>(mix(vec3<f32>(0.88,0.14,0.10), vec3<f32>(0.96,0.34,0.22), s), 1.0); }",
+          "  let d = abs(px - vec2<f32>(u.u_cx, 90.0));",
+          "  if (d.x < 12.0 && d.y < 12.0) { return vec4<f32>(0.98, 0.84, 0.25, 1.0); }",
+          "  if (d.x < 24.0 && d.y < 24.0) { return vec4<f32>(0.94, 0.96, 0.98, 1.0); }",
+          "  return vec4<f32>(0.09, 0.13, 0.20, 1.0);",
+          "}` }] } },",
+          "  }),",
+          "});",
+        ].join("\n"),
+      },
+      "motion-probe": {
+        "index.ts": [
+          'import { defineProcess } from "@hypit/sdk";',
+          "export default defineProcess({",
+          '  title: "Motion Probe", scopes: ["item"], processTiming: false, duration: 1, props: {},',
+          "  render: () => ({",
+          "    shader: {",
+          '      aovInputs: { vel: { kind: "motion", input: "signal", direction: "centered", cut: "cut" }, fwd: { kind: "motion", input: "signal" } },',
+          '      passes: [{ id: "mp", inputs: { u_signal: "signal", u_vel: "vel", u_fwd: "fwd", u_cut: "cut" }, fragment: `',
+          "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {",
+          "  let v = textureSampleLevel(u_vel, samp, in.uv, 0.0);",
+          "  let f = textureSampleLevel(u_fwd, samp, in.uv, 0.0);",
+          "  let cut = textureSampleLevel(u_cut, samp, in.uv, 0.0);",
+          "  return vec4<f32>(clamp(0.5 + v.x * 8.0, 0.0, 1.0), clamp(0.5 + f.x * 8.0, 0.0, 1.0), clamp(v.w * (1.0 - cut.x * 0.5), 0.0, 1.0), 1.0);",
+          "}` }],",
+          "    },",
+          "  }),",
+          "});",
+        ].join("\n"),
+      },
     });
 
     const docsF = ["timeline-st-morph.svml", "timeline-st-dis.svml", "timeline-st-cut-m.svml", "timeline-st-cut-d.svml", "timeline-st-motion-aov.svml"];
@@ -279,17 +286,17 @@ export async function runSpacetimeDimension(ctx) {
         pictureTracks: [{
           id: "v1", kind: "picture", enabled: true,
           items: [
-            { id: "clip-a", kind: "present", source: "component", component: { package: "local/st-flow-probes", symbol: "morph-box" }, start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2), parameters: pA, picture: { frame: { width: w, height: h, fit: "fill" } } },
-            { id: "clip-b", kind: "present", source: "component", component: { package: "local/st-flow-probes", symbol: "morph-box" }, start: sec(1, 2), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2), parameters: pB, picture: { frame: { width: w, height: h, fit: "fill" } } },
+            { id: "clip-a", kind: "present", source: "component", component: "morph-box", start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2), parameters: pA, picture: { frame: { width: w, height: h, fit: "fill" } } },
+            { id: "clip-b", kind: "present", source: "component", component: "morph-box", start: sec(1, 2), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2), parameters: pB, picture: { frame: { width: w, height: h, fit: "fill" } } },
           ],
         }],
-        transitions: [{ id: "tr", outgoing: "clip-a", incoming: "clip-b", duration: sec(2, 5), operator: { package: "@hypit.motion/motion-fine", symbol: sym }, parameters: { easing: "linear" } }],
+        transitions: [{ id: "tr", outgoing: "clip-a", incoming: "clip-b", duration: sec(2, 5), operator: sym, parameters: { easing: "linear" } }],
       });
       await Promise.all([
-        writeMorphDoc("timeline-st-morph.svml", "optical-morph", { cx: 104, mode: 0 }, { cx: 160, mode: 0 }),
-        writeMorphDoc("timeline-st-dis.svml", "dissolve", { cx: 104, mode: 0 }, { cx: 160, mode: 0 }),
-        writeMorphDoc("timeline-st-cut-m.svml", "optical-morph", { cx: 104, mode: 1 }, { cx: 160, mode: 2 }, "linear-srgb"),
-        writeMorphDoc("timeline-st-cut-d.svml", "dissolve", { cx: 104, mode: 1 }, { cx: 160, mode: 2 }, "linear-srgb"),
+        writeMorphDoc("timeline-st-morph.svml", "transitions/optical-morph", { cx: 104, mode: 0 }, { cx: 160, mode: 0 }),
+        writeMorphDoc("timeline-st-dis.svml", "transitions/dissolve", { cx: 104, mode: 0 }, { cx: 160, mode: 0 }),
+        writeMorphDoc("timeline-st-cut-m.svml", "transitions/optical-morph", { cx: 104, mode: 1 }, { cx: 160, mode: 2 }, "linear-srgb"),
+        writeMorphDoc("timeline-st-cut-d.svml", "transitions/dissolve", { cx: 104, mode: 1 }, { cx: 160, mode: 2 }, "linear-srgb"),
       ]);
       const [mMid, dMid, cM, cD] = await Promise.all([
         ctx.renderStill({ document: "timeline-st-morph.svml", destination: "exports/st-morph.png", frames: [15] }),
@@ -310,7 +317,7 @@ export async function runSpacetimeDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [mediaItem("maov", assets.r2MovingBox, sec(0), sec(2, 3), {
             width: w, height: h,
-            processes: [{ id: "pmp", operator: { package: "local/st-flow-probes", symbol: "motion-probe" }, enabled: true, parameters: {} }],
+            processes: [{ id: "pmp", operator: "motion-probe", enabled: true, parameters: {} }],
           })],
         }],
       });
@@ -336,7 +343,7 @@ export async function runSpacetimeDimension(ctx) {
       assert(meanAbsRgbDiff(motSeq6, motStill6) < 3.5 && meanAbsRgbDiff(motStill6, sheetCell6) < 0.5,
         `spacetime.motion-aov parity failed`);
     } finally {
-      await ctx.removeLocalComponent("st-flow-probes", docsF);
+      await ctx.removeLocalComponent(flowProbeNames, docsF);
     }
 
     const wallMs = Math.round(performance.now() - t0);
@@ -363,7 +370,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("pmb", assets.r2MovingBox, sec(0), sec(2, 3), {
           width: w, height: h,
-          processes: [{ id: "p-pmb", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: pmbParams }],
+          processes: [{ id: "p-pmb", operator: "effects/pixel-motion-blur", enabled: true, parameters: pmbParams }],
         })],
       }],
       check: async ({ exec, outPath }) => {
@@ -391,7 +398,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("p", assets.r2MovingBox, sec(0), sec(2, 3), {
           width: w, height: h,
-          processes: [{ id: "p0", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: { shutterAngle: 360, sensitivity: 1, maxRadius: 32 } }],
+          processes: [{ id: "p0", operator: "effects/pixel-motion-blur", enabled: true, parameters: { shutterAngle: 360, sensitivity: 1, maxRadius: 32 } }],
         })],
       }],
     });
@@ -406,7 +413,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("pz", assets.r2MovingBox, sec(0), sec(2, 3), {
           width: w, height: h,
-          processes: [{ id: "p0", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: { shutterAngle: 0, sensitivity: 1, maxRadius: 32 } }],
+          processes: [{ id: "p0", operator: "effects/pixel-motion-blur", enabled: true, parameters: { shutterAngle: 0, sensitivity: 1, maxRadius: 32 } }],
         })],
       }],
     });
@@ -423,7 +430,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("po", assets.r2Opposing, sec(0), sec(2, 5), {
           width: w, height: h,
-          processes: [{ id: "p0", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: pmbParams }],
+          processes: [{ id: "p0", operator: "effects/pixel-motion-blur", enabled: true, parameters: pmbParams }],
         })],
       }],
       check: async ({ exec, outPath }) => {
@@ -445,9 +452,9 @@ export async function runSpacetimeDimension(ctx) {
         items: [mediaItem("phdr", assets.r2MovingBox, sec(0), sec(2, 3), {
           width: w, height: h,
           processes: [
-            { id: "g1", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 2.0 } } },
-            { id: "pm", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: pmbParams },
-            { id: "g2", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: -2.0 } } },
+            { id: "g1", operator: "color/grade", enabled: true, parameters: { grade: { exposure: 2.0 } } },
+            { id: "pm", operator: "effects/pixel-motion-blur", enabled: true, parameters: pmbParams },
+            { id: "g2", operator: "color/grade", enabled: true, parameters: { grade: { exposure: -2.0 } } },
           ],
         })],
       }],
@@ -471,7 +478,7 @@ export async function runSpacetimeDimension(ctx) {
         items: [mediaItem("pout", assets.r2MovingBox, sec(0), sec(2, 3), {
           frame: { width: 160, height: 120, fit: "fill", cropLeft: 0.35, cropRight: 0.115 },
           transform: { x: 80, y: 30 },
-          processes: [{ id: "pm", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: { shutterAngle: 360, sensitivity: 3, maxRadius: 48 } }],
+          processes: [{ id: "pm", operator: "effects/pixel-motion-blur", enabled: true, parameters: { shutterAngle: 360, sensitivity: 3, maxRadius: 48 } }],
         })],
       }],
       check: async ({ exec, outPath }) => {
@@ -484,33 +491,40 @@ export async function runSpacetimeDimension(ctx) {
     });
 
     // 2c. Portrait 9:16 PMB + canvas-leaf PMB/shutter + NF-2 hot transfers fast-path invalidation
-    await ctx.writeLocalComponent("st-pmb-probes", {
-      "index.ts": [
-        'import { defineComponent, definePackage } from "@hypit/sdk";',
-        "const portraitCross = defineComponent({",
-        '  id: "portrait-cross", title: "Portrait Cross", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
-        "  render: () => ({",
-        "    region: { x: 0, y: 0, width: 180, height: 320 },",
-        '    visual: { kind: "shader", shader: { passes: [{ id: "pc", inputs: {}, fragment: `',
-        "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {",
-        "  let px = in.uv * vec2<f32>(180.0, 320.0);",
-        "  let f = b.u_time * 30.0;",
-        "  let rx = 20.0 + f * 10.0; let bx = 160.0 - f * 10.0;",
-        "  if (abs(px.x - rx) < 10.0 && px.y >= 40.0 && px.y < 170.0) { return vec4<f32>(0.95, 0.14, 0.12, 1.0); }",
-        "  if (abs(px.x - bx) < 10.0 && px.y >= 150.0 && px.y < 280.0) { return vec4<f32>(0.12, 0.35, 0.96, 1.0); }",
-        "  return vec4<f32>(0.08, 0.10, 0.16, 1.0);",
-        "}` }] } },",
-        "  }),",
-        "});",
-        "const canvasMover = defineComponent({",
-        '  id: "canvas-mover", title: "Canvas Mover", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
-        "  render: () => ({",
-        "    region: { x: 0, y: 0, width: 320, height: 180 },",
-        '    visual: { kind: "canvas", temporal: { mode: "pure" }, data: {}, setup: `const c = canvas.getContext("2d"); return (t) => { const s = Number(t.ticks) * t.timeBase.numerator / t.timeBase.denominator; c.fillStyle = "#141d2e"; c.fillRect(0, 0, canvas.width, canvas.height); c.fillStyle = "#f4f6fa"; c.fillRect(Math.round(24 + s * 30 * 22), 66, 32, 48); };` },',
-        "  }),",
-        "});",
-        'export default definePackage({ package: "local/st-pmb-probes", entries: [portraitCross, canvasMover] });',
-      ].join("\n"),
+    const pmbProbeNames = ["portrait-cross", "canvas-mover"];
+    await ctx.writeLocalComponents({
+      "portrait-cross": {
+        "index.ts": [
+          'import { defineComponent } from "@hypit/sdk";',
+          "export default defineComponent({",
+          '  title: "Portrait Cross", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
+          "  render: () => ({",
+          "    region: { x: 0, y: 0, width: 180, height: 320 },",
+          '    visual: { kind: "shader", shader: { passes: [{ id: "pc", inputs: {}, fragment: `',
+          "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {",
+          "  let px = in.uv * vec2<f32>(180.0, 320.0);",
+          "  let f = b.u_time * 30.0;",
+          "  let rx = 20.0 + f * 10.0; let bx = 160.0 - f * 10.0;",
+          "  if (abs(px.x - rx) < 10.0 && px.y >= 40.0 && px.y < 170.0) { return vec4<f32>(0.95, 0.14, 0.12, 1.0); }",
+          "  if (abs(px.x - bx) < 10.0 && px.y >= 150.0 && px.y < 280.0) { return vec4<f32>(0.12, 0.35, 0.96, 1.0); }",
+          "  return vec4<f32>(0.08, 0.10, 0.16, 1.0);",
+          "}` }] } },",
+          "  }),",
+          "});",
+        ].join("\n"),
+      },
+      "canvas-mover": {
+        "index.ts": [
+          'import { defineComponent } from "@hypit/sdk";',
+          "export default defineComponent({",
+          '  title: "Canvas Mover", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
+          "  render: () => ({",
+          "    region: { x: 0, y: 0, width: 320, height: 180 },",
+          '    visual: { kind: "canvas", temporal: { mode: "pure" }, data: {}, setup: `const c = canvas.getContext("2d"); return (t) => { const s = Number(t.ticks) * t.timeBase.numerator / t.timeBase.denominator; c.fillStyle = "#141d2e"; c.fillRect(0, 0, canvas.width, canvas.height); c.fillStyle = "#f4f6fa"; c.fillRect(Math.round(24 + s * 30 * 22), 66, 32, 48); };` },',
+          "  }),",
+          "});",
+        ].join("\n"),
+      },
     });
     const docsP = ["timeline-st-pmb-zero.svml", "timeline-st-port-raw.svml", "timeline-st-port-pmb.svml"];
     try {
@@ -521,11 +535,11 @@ export async function runSpacetimeDimension(ctx) {
             id: "v1", kind: "picture", enabled: true,
             items: [{
               id: "pc", kind: "present", source: "component",
-              component: { package: "local/st-pmb-probes", symbol: "portrait-cross" },
+              component: "portrait-cross",
               start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2), parameters: {},
               picture: {
                 frame: { width: 180, height: 320, fit: "fill" },
-                processes: [{ id: "pm", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: { shutterAngle: angle, sensitivity: 1, maxRadius: 32 } }],
+                processes: [{ id: "pm", operator: "effects/pixel-motion-blur", enabled: true, parameters: { shutterAngle: angle, sensitivity: 1, maxRadius: 32 } }],
               },
             }],
           }],
@@ -547,12 +561,12 @@ export async function runSpacetimeDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "cm", kind: "present", source: "component",
-            component: { package: "local/st-pmb-probes", symbol: "canvas-mover" },
+            component: "canvas-mover",
             start: sec(0), duration: sec(1, 3), enabled: true, sourceTime: linearMap(1, 3), parameters: {},
             picture: {
               frame: { width: w, height: h, fit: "fill" },
               motionBlur: { shutterAngle: 180, anchor: "centered" },
-              processes: [{ id: "pm", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: pmbParams }],
+              processes: [{ id: "pm", operator: "effects/pixel-motion-blur", enabled: true, parameters: pmbParams }],
             },
           }],
         }],
@@ -562,7 +576,7 @@ export async function runSpacetimeDimension(ctx) {
         },
       });
     } finally {
-      await ctx.removeLocalComponent("st-pmb-probes", docsP);
+      await ctx.removeLocalComponent(pmbProbeNames, docsP);
     }
 
     // NF-2 hot `transfers` fast-path invalidation on PMB (warm worker reuse)
@@ -573,8 +587,8 @@ export async function runSpacetimeDimension(ctx) {
         items: [mediaItem("ht", assets.r2MovingBox, sec(0), sec(2, 3), {
           width: w, height: h,
           processes: [
-            { id: "g", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: gradeParams } },
-            { id: "pm", operator: { package: "@hypit.motion/motion-fine", symbol: "pixel-motion-blur" }, enabled: true, parameters: pmbParams },
+            { id: "g", operator: "color/grade", enabled: true, parameters: { grade: gradeParams } },
+            { id: "pm", operator: "effects/pixel-motion-blur", enabled: true, parameters: pmbParams },
           ],
         })],
       }],
@@ -640,7 +654,7 @@ export async function runSpacetimeDimension(ctx) {
       id: "v-marker", kind: "picture", enabled: true,
       items: [{
         id: "red-marker", kind: "present", source: "component",
-        component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+        component: "elements/shape",
         start: sec(0), duration: dur, enabled: true, sourceTime: linearMap(Number(dur.ticks), dur.timeBase.denominator),
         parameters: { kind: "rectangle", fill: { color: "#ff2020", opacity: 1 } },
         picture: {
@@ -676,7 +690,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "v1", kind: "picture", enabled: true,
         items: [mediaItem("s120-1f", assets.r2HighFps120, sec(0), sec(1, 30), {
           width: w, height: h, sourceTime: linearMap(1, 30, 4, 30, 1, 1),
-          reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "nearest" }, parameters: {} },
+          reconstruction: "nearest",
           motionBlur: { shutterAngle: 360, anchor: "leading" },
         })],
       }],
@@ -713,7 +727,7 @@ export async function runSpacetimeDimension(ctx) {
               id: "v1", kind: "picture", enabled: true,
               items: [mediaItem(`b24-${mode}`, assets.r2Bars24, sec(0), sec(1, 2), {
                 width: w, height: h,
-                ...(mode === "nearest" ? { reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "nearest" }, parameters: {} } } : {}),
+                ...(mode === "nearest" ? { reconstruction: "nearest" } : {}),
               })],
             },
             mkRedMarkerTrack(sec(1, 2)),
@@ -759,7 +773,7 @@ export async function runSpacetimeDimension(ctx) {
             mediaItem("fid-static-mb", assets.classicAv, 1, 1, { width: 640, height: 360, motionBlur: { shutterAngle: 180, anchor: "centered" } }),
             mediaItem("fid-120-ok", assets.r2HighFps120, sec(2), sec(1, 2), {
               width: 640, height: 360, motionBlur: { shutterAngle: 180, anchor: "centered" },
-              processes: [{ id: "g", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { exposure: 1.5 } } }],
+              processes: [{ id: "g", operator: "color/grade", enabled: true, parameters: { grade: { exposure: 1.5 } } }],
             }),
             mediaItem("fid-120-frozen", assets.r2HighFps120, sec(5, 2), sec(1, 2), {
               width: 640, height: 360, rateNum: 0, rateDen: 1, motionBlur: { shutterAngle: 180, anchor: "centered" },
@@ -793,7 +807,7 @@ export async function runSpacetimeDimension(ctx) {
       pictureTracks: [{
         id: "v1", kind: "picture", enabled: true,
         items: [
-          mediaItem("ok-slow", assets.r2MovingBox, 0, 1, { width: w, height: h, rateNum: 1, rateDen: 4, reconstruction: { using: { package: "@hypit.motion/motion-fine", symbol: "optical-flow" }, parameters: {} } }),
+          mediaItem("ok-slow", assets.r2MovingBox, 0, 1, { width: w, height: h, rateNum: 1, rateDen: 4, reconstruction: "optical-flow" }),
           mediaItem("ok-fast", assets.r2FastBars, sec(1), sec(1, 2), { width: w, height: h, rateNum: 4, rateDen: 1, motionBlur: { shutterAngle: 360, anchor: "centered" } }),
         ],
       }],
@@ -818,15 +832,15 @@ export async function runSpacetimeDimension(ctx) {
         id: "stk-fold", kind: "stack", isolate: true, enabled: true,
         motionBlur: { shutterAngle: 360, anchor: "centered" },
         processes: [
-          { id: "fold-grade", operator: { package: "@hypit.color/color-fine", symbol: "grade" }, enabled: true, parameters: { grade: { contrast: 0.08, exposure: 0.05 } } },
-          { id: "fold-round", operator: { package: "@hypit.motion/motion-fine", symbol: "rounding" }, enabled: true, parameters: { radius: 8 } },
+          { id: "fold-grade", operator: "color/grade", enabled: true, parameters: { grade: { contrast: 0.08, exposure: 0.05 } } },
+          { id: "fold-round", operator: "effects/rounding", enabled: true, parameters: { radius: 8 } },
         ],
         tracks: [
           {
             id: "v-bg", kind: "picture", enabled: true,
             items: [{
               id: "fold-bg", kind: "present", source: "component",
-              component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+              component: "elements/shape",
               start: sec(0), duration: sec(20, 30), enabled: true, sourceTime: linearMap(20, 30),
               parameters: { kind: "rectangle", fill: { color: "#182234", opacity: 1 } },
               picture: { frame: { width: w, height: h, fit: "fill" } },
@@ -836,7 +850,7 @@ export async function runSpacetimeDimension(ctx) {
             id: "v-fg", kind: "picture", enabled: true,
             items: [{
               id: "fold-bar", kind: "present", source: "component",
-              component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+              component: "elements/shape",
               start: sec(0), duration: sec(20, 30), enabled: true, sourceTime: linearMap(20, 30),
               parameters: { kind: "rectangle", fill: { color: "#f4f6fa", opacity: 1 } },
               picture: {
@@ -877,7 +891,7 @@ export async function runSpacetimeDimension(ctx) {
         motionBlur: { shutterAngle: 360, anchor: "centered" },
         processes: [{
           id: "anim-blur",
-          operator: { package: "@hypit.motion/motion-fine", symbol: "blur" },
+          operator: "effects/blur",
           enabled: true,
           parameters: { radius: 0 },
           animations: {
@@ -894,7 +908,7 @@ export async function runSpacetimeDimension(ctx) {
             id: "v-ab-bg", kind: "picture", enabled: true,
             items: [{
               id: "ab-bg", kind: "present", source: "component",
-              component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+              component: "elements/shape",
               start: sec(0), duration: sec(10, 30), enabled: true, sourceTime: linearMap(10, 30),
               parameters: { kind: "rectangle", fill: { color: "#182234", opacity: 1 } },
               picture: { frame: { width: w, height: h, fit: "fill" } },
@@ -904,7 +918,7 @@ export async function runSpacetimeDimension(ctx) {
             id: "v-ab-fg", kind: "picture", enabled: true,
             items: [{
               id: "ab-bar", kind: "present", source: "component",
-              component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+              component: "elements/shape",
               start: sec(0), duration: sec(10, 30), enabled: true, sourceTime: linearMap(10, 30),
               parameters: { kind: "rectangle", fill: { color: "#f4f6fa", opacity: 1 } },
               picture: { frame: { width: 40, height: 60, fit: "fill" }, transform: { x: 140, y: 60 } },
@@ -943,7 +957,7 @@ export async function runSpacetimeDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [mediaItem(`ef-${label}`, assets.r2HighFps120, sec(0), sec(1, 2), {
             width: w, height: h,
-            processes: [{ id: "pe", operator: { package: "@hypit.motion/motion-fine", symbol: "echo" }, enabled: true, parameters: { samples: 4, spanFrames: 1.5, anchor, decay: 0.9, mode: "max" } }],
+            processes: [{ id: "pe", operator: "effects/echo", enabled: true, parameters: { samples: 4, spanFrames: 1.5, anchor, decay: 0.9, mode: "max" } }],
           })],
         }],
         check: async ({ exec, outPath }) => {
@@ -964,12 +978,12 @@ export async function runSpacetimeDimension(ctx) {
     // Physical-time echo (30fps vs 60fps) + frame vs seconds decay parity + 15s Studio preview window support
     const mkEchoTrack = (echoParams) => [{
       id: "stk-e", kind: "stack", isolate: true, enabled: true,
-      processes: [{ id: "pe", operator: { package: "@hypit.motion/motion-fine", symbol: "echo" }, enabled: true, parameters: echoParams }],
+      processes: [{ id: "pe", operator: "effects/echo", enabled: true, parameters: echoParams }],
       tracks: [{
         id: "v1", kind: "picture", enabled: true,
         items: [{
           id: "bar", kind: "present", source: "component",
-          component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+          component: "elements/shape",
           start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
           parameters: { kind: "rectangle", fill: { color: "#f4f6fa", opacity: 1 } },
           picture: {
@@ -995,12 +1009,12 @@ export async function runSpacetimeDimension(ctx) {
       id: "st-win15", name: "st-win15", width: w, height: h,
       pictureTracks: [{
         id: "stk-w", kind: "stack", isolate: true, enabled: true,
-        processes: [{ id: "pe", operator: { package: "@hypit.motion/motion-fine", symbol: "echo" }, enabled: true, parameters: { samples: 4, spanUnit: "seconds", spanSeconds: 0.2, anchor: "trailing", decay: 0.9, mode: "max" } }],
+        processes: [{ id: "pe", operator: "effects/echo", enabled: true, parameters: { samples: 4, spanUnit: "seconds", spanSeconds: 0.2, anchor: "trailing", decay: 0.9, mode: "max" } }],
         tracks: [{
           id: "v1", kind: "picture", enabled: true,
           items: [
-            { id: "before", kind: "present", source: "component", component: { package: "@hypit.elements/picture-elements", symbol: "shape" }, start: sec(0), duration: sec(15), enabled: true, sourceTime: linearMap(15, 1), parameters: { kind: "rectangle", fill: { color: "#e04040", opacity: 1 } }, picture: { frame: { width: 40, height: 40, fit: "fill" } } },
-            { id: "keep", kind: "present", source: "component", component: { package: "@hypit.elements/picture-elements", symbol: "shape" }, start: sec(15), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1), parameters: { kind: "rectangle", fill: { color: "#2040e0", opacity: 1 } }, picture: { frame: { width: 40, height: 40, fit: "fill" } } },
+            { id: "before", kind: "present", source: "component", component: "elements/shape", start: sec(0), duration: sec(15), enabled: true, sourceTime: linearMap(15, 1), parameters: { kind: "rectangle", fill: { color: "#e04040", opacity: 1 } }, picture: { frame: { width: 40, height: 40, fit: "fill" } } },
+            { id: "keep", kind: "present", source: "component", component: "elements/shape", start: sec(15), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1), parameters: { kind: "rectangle", fill: { color: "#2040e0", opacity: 1 } }, picture: { frame: { width: 40, height: 40, fit: "fill" } } },
           ],
         }],
       }],
@@ -1033,51 +1047,78 @@ export async function runSpacetimeDimension(ctx) {
     }
 
     // 4b. Slotless SampleInstant + Nested Sparse Parity + Shared Video Slot + Sequential Canvas-Leaf + Feedback + Multi-Tap Taps
-    await ctx.writeLocalComponent("st-temporal-probes", {
-      "index.ts": [
-        'import { defineComponent, definePackage, defineProcess, p } from "@hypit/sdk";',
-        'const shutterOp = defineProcess({ id: "shutter-op", title: "Shutter Op", scopes: ["item"], props: {}, render: () => ({ temporal: { semantics: "shutter", samples: 4, span: { kind: "frame", frames: ["1", "1"] }, anchor: "centered", mode: "average" } }) });',
-        'const tapsOp = defineProcess({ id: "taps-op", title: "Taps Op", scopes: ["item"], processTiming: false, duration: 1, props: {}, render: () => ({ shader: { temporalInputs: { prevF: { input: "signal", offset: { kind: "frame", offset: ["-2", "1"] }, boundary: "transparent" }, prevS: { input: "signal", offset: { kind: "time", offset: { ticks: "-1", timeBase: { numerator: 1, denominator: 10 } } }, boundary: "clamp" } }, passes: [{ id: "t", inputs: { u_c: "signal", u_f: "prevF", u_s: "prevS" }, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let c = textureSampleLevel(u_c, samp, in.uv, 0.0); let pf = textureSampleLevel(u_f, samp, in.uv, 0.0); let ps = textureSampleLevel(u_s, samp, in.uv, 0.0); return vec4<f32>(max(c.r, max(c.g, c.b)), max(pf.r, max(pf.g, pf.b)), max(ps.r, max(ps.g, ps.b)), 1.0); }` }] } }) });',
-        'const uTimeGen = defineComponent({ id: "utime-gen", title: "u_time Gen", timeline: "card", sourceTime: () => ({ kind: "timed" }), render: () => ({ region: { x: 0, y: 0, width: 320, height: 180 }, visual: { kind: "shader", shader: { passes: [{ id: "u", inputs: {}, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(fract(b.u_time * 0.8), 0.15, 0.25, 1.0); }` }] } } }) });',
-        'const earlyLeaf = defineComponent({ id: "early-leaf", title: "Early Leaf", timeline: "card", sourceTime: () => ({ kind: "timed" }), render: () => ({ region: { x: 0, y: 0, width: 96, height: 100 }, visual: { kind: "canvas", temporal: { mode: "pure" }, data: {}, setup: `const g = canvas.getContext("2d"); return () => { g.fillStyle = "#20f080"; g.fillRect(0, 0, canvas.width, canvas.height); };` } }) });',
-        'const seqCounter = defineComponent({ id: "seq-counter", title: "Seq Counter", timeline: "card", sourceTime: () => ({ kind: "timed" }), props: { stepGain: p.number({ default: 1, min: 0, max: 100, animatable: true }) }, render: ({ animated }) => ({ region: { x: 0, y: 0, width: 320, height: 180 }, visual: { kind: "canvas", temporal: { mode: "sequential", preroll: { ticks: "1", timeBase: { numerator: 1, denominator: 1 } } }, animatedParams: animated.compilePictureParams(["stepGain"]), data: {}, setup: `const g = canvas.getContext("2d"); let steps = 0; let acc = 0; return { seek() { steps = 0; acc = 0; }, captureState() { return { steps, acc }; }, restoreState(s) { steps = s.steps; acc = s.acc; }, render(_t, _d, rc) { steps += 1; acc += Number(rc?.param?.("stepGain", 1) ?? 1); g.fillStyle = "rgb(" + Math.min(255, steps * 18) + ",40,40)"; g.fillRect(0, 0, canvas.width, 90); g.fillStyle = "rgb(40," + Math.min(255, Math.round(acc * 2.5)) + ",40)"; g.fillRect(0, 90, canvas.width, 90); g.fillStyle = "#ffffff"; g.fillRect(Math.min(canvas.width - 36, 12 + steps * 16), 68, 28, 44); } };` } }) });',
-        'const seqShort = defineComponent({ id: "seq-short", title: "Seq Short", timeline: "card", sourceTime: () => ({ kind: "timed" }), render: () => ({ region: { x: 0, y: 0, width: 320, height: 180 }, visual: { kind: "canvas", temporal: { mode: "sequential", preroll: { ticks: "3", timeBase: { numerator: 1, denominator: 30 } } }, data: {}, setup: `const g = canvas.getContext("2d"); let steps = 0; return { seek() { steps = 0; }, captureState() { return { steps }; }, restoreState(s) { steps = s.steps; }, render() { steps += 1; const v = Math.min(255, steps * 18); g.fillStyle = "rgb(" + v + "," + v + ",40)"; g.fillRect(0, 0, canvas.width, canvas.height); } };` } }) });',
-        'export default definePackage({ package: "local/st-temporal-probes", entries: [shutterOp, tapsOp, uTimeGen, earlyLeaf, seqCounter, seqShort] });',
-      ].join("\n"),
-    });
-    await ctx.writeLocalComponent("st-seq-live", {
-      "scene.ts": [
-        "export default function setup(canvas: HTMLCanvasElement) {",
-        '  const ctx = canvas.getContext("2d")!;',
-        "  const probe = new OffscreenCanvas(4, 4);",
-        '  const pctx = probe.getContext("2d", { willReadFrequently: true })!;',
-        "  let acc = 0;",
-        "  return {",
-        "    seek() { acc = 0; },",
-        "    captureState() { return { acc }; },",
-        "    restoreState(snap: { acc: number }) { acc = snap.acc; },",
-        "    render(_t: unknown, _d: number, rc?: { readonly input?: (n: string) => CanvasImageSource | null }) {",
-        "      let sampleR = 0;",
-        '      const feed = rc?.input?.("feed");',
-        "      if (feed) { pctx.clearRect(0, 0, 4, 4); pctx.drawImage(feed, 0, 0, 4, 4); sampleR = pctx.getImageData(2, 2, 1, 1).data[0] ?? 0; }",
-        "      acc = Math.min(255, acc + sampleR / 8);",
-        '      ctx.fillStyle = `rgb(${Math.round(acc)}, 24, 24)`;',
-        "      ctx.fillRect(0, 0, canvas.width, canvas.height);",
-        "    },",
-        "  };",
-        "}",
-      ].join("\n"),
-      "index.ts": [
-        'import { defineComponent, p } from "@hypit/sdk";',
-        "export default defineComponent({",
-        '  id: "st-seq-live", title: "Seq Live", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
-        '  props: { feed: p.picture({ label: "Feed" }) },',
-        "  render: ({ clientModule }) => {",
-        "    const client = clientModule();",
-        '    return { region: { x: 0, y: 0, width: 160, height: 180 }, visual: { kind: "canvas", temporal: { mode: "sequential", preroll: { ticks: "1", timeBase: { numerator: 1, denominator: 1 } } }, dependencies: [client.dependency], data: {}, prepare: client.prepare, setup: client.setup } };',
-        "  },",
-        "});",
-      ].join("\n"),
+    const temporalProbeNames = ["shutter-op", "taps-op", "utime-gen", "early-leaf", "seq-counter", "seq-short", "st-seq-live"];
+    await ctx.writeLocalComponents({
+      "shutter-op": {
+        "index.ts": [
+          'import { defineProcess } from "@hypit/sdk";',
+          'export default defineProcess({ title: "Shutter Op", scopes: ["item"], props: {}, render: () => ({ temporal: { semantics: "shutter", samples: 4, span: { kind: "frame", frames: ["1", "1"] }, anchor: "centered", mode: "average" } }) });',
+        ].join("\n"),
+      },
+      "taps-op": {
+        "index.ts": [
+          'import { defineProcess } from "@hypit/sdk";',
+          'export default defineProcess({ title: "Taps Op", scopes: ["item"], processTiming: false, duration: 1, props: {}, render: () => ({ shader: { temporalInputs: { prevF: { input: "signal", offset: { kind: "frame", offset: ["-2", "1"] }, boundary: "transparent" }, prevS: { input: "signal", offset: { kind: "time", offset: { ticks: "-1", timeBase: { numerator: 1, denominator: 10 } } }, boundary: "clamp" } }, passes: [{ id: "t", inputs: { u_c: "signal", u_f: "prevF", u_s: "prevS" }, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let c = textureSampleLevel(u_c, samp, in.uv, 0.0); let pf = textureSampleLevel(u_f, samp, in.uv, 0.0); let ps = textureSampleLevel(u_s, samp, in.uv, 0.0); return vec4<f32>(max(c.r, max(c.g, c.b)), max(pf.r, max(pf.g, pf.b)), max(ps.r, max(ps.g, ps.b)), 1.0); }` }] } }) });',
+        ].join("\n"),
+      },
+      "utime-gen": {
+        "index.ts": [
+          'import { defineComponent } from "@hypit/sdk";',
+          'export default defineComponent({ title: "u_time Gen", timeline: "card", sourceTime: () => ({ kind: "timed" }), render: () => ({ region: { x: 0, y: 0, width: 320, height: 180 }, visual: { kind: "shader", shader: { passes: [{ id: "u", inputs: {}, fragment: `@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(fract(b.u_time * 0.8), 0.15, 0.25, 1.0); }` }] } } }) });',
+        ].join("\n"),
+      },
+      "early-leaf": {
+        "index.ts": [
+          'import { defineComponent } from "@hypit/sdk";',
+          'export default defineComponent({ title: "Early Leaf", timeline: "card", sourceTime: () => ({ kind: "timed" }), render: () => ({ region: { x: 0, y: 0, width: 96, height: 100 }, visual: { kind: "canvas", temporal: { mode: "pure" }, data: {}, setup: `const g = canvas.getContext("2d"); return () => { g.fillStyle = "#20f080"; g.fillRect(0, 0, canvas.width, canvas.height); };` } }) });',
+        ].join("\n"),
+      },
+      "seq-counter": {
+        "index.ts": [
+          'import { defineComponent, p } from "@hypit/sdk";',
+          'export default defineComponent({ title: "Seq Counter", timeline: "card", sourceTime: () => ({ kind: "timed" }), props: { stepGain: p.number({ default: 1, min: 0, max: 100, animatable: true }) }, render: ({ animated }) => ({ region: { x: 0, y: 0, width: 320, height: 180 }, visual: { kind: "canvas", temporal: { mode: "sequential", preroll: { ticks: "1", timeBase: { numerator: 1, denominator: 1 } } }, animatedParams: animated.compilePictureParams(["stepGain"]), data: {}, setup: `const g = canvas.getContext("2d"); let steps = 0; let acc = 0; return { seek() { steps = 0; acc = 0; }, captureState() { return { steps, acc }; }, restoreState(s) { steps = s.steps; acc = s.acc; }, render(_t, _d, rc) { steps += 1; acc += Number(rc?.param?.("stepGain", 1) ?? 1); g.fillStyle = "rgb(" + Math.min(255, steps * 18) + ",40,40)"; g.fillRect(0, 0, canvas.width, 90); g.fillStyle = "rgb(40," + Math.min(255, Math.round(acc * 2.5)) + ",40)"; g.fillRect(0, 90, canvas.width, 90); g.fillStyle = "#ffffff"; g.fillRect(Math.min(canvas.width - 36, 12 + steps * 16), 68, 28, 44); } };` } }) });',
+        ].join("\n"),
+      },
+      "seq-short": {
+        "index.ts": [
+          'import { defineComponent } from "@hypit/sdk";',
+          'export default defineComponent({ title: "Seq Short", timeline: "card", sourceTime: () => ({ kind: "timed" }), render: () => ({ region: { x: 0, y: 0, width: 320, height: 180 }, visual: { kind: "canvas", temporal: { mode: "sequential", preroll: { ticks: "3", timeBase: { numerator: 1, denominator: 30 } } }, data: {}, setup: `const g = canvas.getContext("2d"); let steps = 0; return { seek() { steps = 0; }, captureState() { return { steps }; }, restoreState(s) { steps = s.steps; }, render() { steps += 1; const v = Math.min(255, steps * 18); g.fillStyle = "rgb(" + v + "," + v + ",40)"; g.fillRect(0, 0, canvas.width, canvas.height); } };` } }) });',
+        ].join("\n"),
+      },
+      "st-seq-live": {
+        "scene.ts": [
+          "export default function setup(canvas: HTMLCanvasElement) {",
+          '  const ctx = canvas.getContext("2d")!;',
+          "  const probe = new OffscreenCanvas(4, 4);",
+          '  const pctx = probe.getContext("2d", { willReadFrequently: true })!;',
+          "  let acc = 0;",
+          "  return {",
+          "    seek() { acc = 0; },",
+          "    captureState() { return { acc }; },",
+          "    restoreState(snap: { acc: number }) { acc = snap.acc; },",
+          "    render(_t: unknown, _d: number, rc?: { readonly input?: (n: string) => CanvasImageSource | null }) {",
+          "      let sampleR = 0;",
+          '      const feed = rc?.input?.("feed");',
+          "      if (feed) { pctx.clearRect(0, 0, 4, 4); pctx.drawImage(feed, 0, 0, 4, 4); sampleR = pctx.getImageData(2, 2, 1, 1).data[0] ?? 0; }",
+          "      acc = Math.min(255, acc + sampleR / 8);",
+          '      ctx.fillStyle = `rgb(${Math.round(acc)}, 24, 24)`;',
+          "      ctx.fillRect(0, 0, canvas.width, canvas.height);",
+          "    },",
+          "  };",
+          "}",
+        ].join("\n"),
+        "index.ts": [
+          'import { defineComponent, p } from "@hypit/sdk";',
+          "export default defineComponent({",
+          '  title: "Seq Live", timeline: "card", sourceTime: () => ({ kind: "timed" }),',
+          '  props: { feed: p.picture({ label: "Feed" }) },',
+          "  render: ({ clientModule }) => {",
+          "    const client = clientModule();",
+          '    return { region: { x: 0, y: 0, width: 160, height: 180 }, visual: { kind: "canvas", temporal: { mode: "sequential", preroll: { ticks: "1", timeBase: { numerator: 1, denominator: 1 } } }, dependencies: [client.dependency], data: {}, prepare: client.prepare, setup: client.setup } };',
+          "  },",
+          "});",
+        ].join("\n"),
+      },
     });
 
     const docsT = [
@@ -1097,7 +1138,7 @@ export async function runSpacetimeDimension(ctx) {
           items: [mediaItem("ne", assets.r2HighFps120, sec(0), sec(1, 2), {
             width: w, height: h,
             motionBlur: { shutterAngle: 360, anchor: "centered" },
-            processes: [{ id: "pe", operator: { package: "@hypit.motion/motion-fine", symbol: "echo" }, enabled: true, parameters: { samples: 4, spanFrames: 1.5, anchor: "trailing", decay: 0.9, mode: "max" } }],
+            processes: [{ id: "pe", operator: "effects/echo", enabled: true, parameters: { samples: 4, spanFrames: 1.5, anchor: "trailing", decay: 0.9, mode: "max" } }],
           })],
         }],
       });
@@ -1112,8 +1153,8 @@ export async function runSpacetimeDimension(ctx) {
       // Shared DAG video slot isolation (masked echo top + masked physical shutter bottom)
       const topMask = { kind: "path", paths: [{ id: "top-half", path: { closed: true, points: [{ p: [0, 0] }, { p: [1, 0] }, { p: [1, 0.5] }, { p: [0, 0.5] }] } }] };
       const botMask = { kind: "path", paths: [{ id: "bot-half", path: { closed: true, points: [{ p: [0, 0.5] }, { p: [1, 0.5] }, { p: [1, 1] }, { p: [0, 1] }] } }] };
-      const pEcho = { id: "pe", operator: { package: "@hypit.motion/motion-fine", symbol: "echo" }, enabled: true, parameters: { samples: 2, spanFrames: 0.125, anchor: "trailing", decay: 1, mode: "average" }, mask: topMask };
-      const pShut = { id: "ps", operator: { package: "local/st-temporal-probes", symbol: "shutter-op" }, enabled: true, parameters: {}, mask: botMask };
+      const pEcho = { id: "pe", operator: "effects/echo", enabled: true, parameters: { samples: 2, spanFrames: 0.125, anchor: "trailing", decay: 1, mode: "average" }, mask: topMask };
+      const pShut = { id: "ps", operator: "shutter-op", enabled: true, parameters: {}, mask: botMask };
       for (const [doc, procs] of [
         ["timeline-st-slot-shared.svml", [pEcho, pShut]],
         ["timeline-st-slot-echo.svml", [pEcho]],
@@ -1137,10 +1178,10 @@ export async function runSpacetimeDimension(ctx) {
         id: "st-neighbor", name: "st-neighbor", width: w, height: h,
         pictureTracks: [{
           id: "stk", kind: "stack", isolate: true, enabled: true,
-          processes: [{ id: "pe", operator: { package: "@hypit.motion/motion-fine", symbol: "echo" }, enabled: true, parameters: { samples: 4, spanFrames: 3, anchor: "trailing", decay: 0.95, mode: "max" } }],
+          processes: [{ id: "pe", operator: "effects/echo", enabled: true, parameters: { samples: 4, spanFrames: 3, anchor: "trailing", decay: 0.95, mode: "max" } }],
           tracks: [
             { id: "t-img", kind: "picture", enabled: true, items: [mediaItem("ni", assets.overlayPng, sec(0), sec(5, 30), { frame: { width: 96, height: 96, fit: "fill" }, transform: { x: 24, y: 42 } })] },
-            { id: "t-leaf", kind: "picture", enabled: true, items: [{ id: "nl", kind: "present", source: "component", component: { package: "local/st-temporal-probes", symbol: "early-leaf" }, start: sec(0), duration: sec(5, 30), enabled: true, sourceTime: linearMap(5, 30), parameters: {}, picture: { frame: { width: 96, height: 100, fit: "fill" }, transform: { x: 190, y: 40 } } }] },
+            { id: "t-leaf", kind: "picture", enabled: true, items: [{ id: "nl", kind: "present", source: "component", component: "early-leaf", start: sec(0), duration: sec(5, 30), enabled: true, sourceTime: linearMap(5, 30), parameters: {}, picture: { frame: { width: 96, height: 100, fit: "fill" }, transform: { x: 190, y: 40 } } }] },
             { id: "t-vid", kind: "picture", enabled: true, items: [mediaItem("nv", assets.r2MovingBox, sec(0), sec(10, 30), { frame: { width: 16, height: 16, fit: "fill" } })] },
           ],
         }],
@@ -1152,12 +1193,12 @@ export async function runSpacetimeDimension(ctx) {
       // Multi-tap shader temporalInputs (30v60fps -2f vs -0.1s + boundary transparent/clamp + video rst=0) + dynamic u_time + range.start>0 parity
       const tapsTracks = [{
         id: "stk-taps", kind: "stack", isolate: true, enabled: true,
-        processes: [{ id: "pt", operator: { package: "local/st-temporal-probes", symbol: "taps-op" }, enabled: true, parameters: {} }],
+        processes: [{ id: "pt", operator: "taps-op", enabled: true, parameters: {} }],
         tracks: [{
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "bar", kind: "present", source: "component",
-            component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+            component: "elements/shape",
             start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
             parameters: { kind: "rectangle", fill: { color: "#ffffff", opacity: 1 } },
             picture: {
@@ -1199,7 +1240,7 @@ export async function runSpacetimeDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [mediaItem("tv", assets.r2MovingBox, sec(0), sec(2, 3), {
             width: w, height: h,
-            processes: [{ id: "pt", operator: { package: "local/st-temporal-probes", symbol: "taps-op" }, enabled: true, parameters: {} }],
+            processes: [{ id: "pt", operator: "taps-op", enabled: true, parameters: {} }],
           })],
         }],
         check: ({ exec }) => ctx.enforceWebCodecsDecode("spacetime.taps-video", exec, { allowWarmL2: true }),
@@ -1209,8 +1250,8 @@ export async function runSpacetimeDimension(ctx) {
       await ctx.writeTimeline("timeline-st-range.svml", {
         id: "st-range", name: "st-range", width: w, height: h,
         pictureTracks: [
-          { id: "v0", kind: "picture", enabled: true, items: [{ id: "ut", kind: "present", source: "component", component: { package: "local/st-temporal-probes", symbol: "utime-gen" }, start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1), parameters: {}, picture: { frame: { width: w, height: h, fit: "fill" } } }] },
-          { id: "v1", kind: "picture", enabled: true, items: [{ id: "yb", kind: "present", source: "component", component: { package: "@hypit.elements/picture-elements", symbol: "shape" }, start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1), parameters: { kind: "rectangle", fill: { color: "#ffe020", opacity: 1 } }, picture: { frame: { width: 24, height: 40, fit: "fill" }, transform: { x: 20, y: 70 }, animations: { position: { type: "vec2", keyframes: [{ at: sec(0), value: [20, 70] }, { at: sec(2), value: [260, 70] }] } } } }] },
+          { id: "v0", kind: "picture", enabled: true, items: [{ id: "ut", kind: "present", source: "component", component: "utime-gen", start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1), parameters: {}, picture: { frame: { width: w, height: h, fit: "fill" } } }] },
+          { id: "v1", kind: "picture", enabled: true, items: [{ id: "yb", kind: "present", source: "component", component: "elements/shape", start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1), parameters: { kind: "rectangle", fill: { color: "#ffe020", opacity: 1 } }, picture: { frame: { width: 24, height: 40, fit: "fill" }, transform: { x: 20, y: 70 }, animations: { position: { type: "vec2", keyframes: [{ at: sec(0), value: [20, 70] }, { at: sec(2), value: [260, 70] }] } } } }] },
         ],
       });
       const fullR = await ctx.awaitDelivery(await delivery.start({
@@ -1231,12 +1272,12 @@ export async function runSpacetimeDimension(ctx) {
       const mkFbTracks = (decay, mixMode = "lighten", scaled = false, outerShutter = false) => {
         const inner = {
           id: "stk-fb", kind: "stack", isolate: true, enabled: true,
-          processes: [{ id: "p-fb", operator: { package: "@hypit.motion/motion-fine", symbol: "trail-feedback" }, enabled: true, parameters: { decay, mixMode, prerollSeconds: 2 } }],
+          processes: [{ id: "p-fb", operator: "effects/trail-feedback", enabled: true, parameters: { decay, mixMode, prerollSeconds: 2 } }],
           tracks: [{
             id: "v1", kind: "picture", enabled: true,
             items: [{
               id: "sq", kind: "present", source: "component",
-              component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+              component: "elements/shape",
               start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
               parameters: { kind: "rectangle", fill: { color: "#ffaa22", opacity: 1 } },
               picture: {
@@ -1294,7 +1335,7 @@ export async function runSpacetimeDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [mediaItem("fbv", assets.r2MovingBox, sec(0), sec(1, 2), {
             width: w, height: h,
-            processes: [{ id: "p-fbv", operator: { package: "@hypit.motion/motion-fine", symbol: "trail-feedback" }, enabled: true, parameters: { decay: 0.85, mixMode: "blend", prerollSeconds: 1 } }],
+            processes: [{ id: "p-fbv", operator: "effects/trail-feedback", enabled: true, parameters: { decay: 0.85, mixMode: "blend", prerollSeconds: 1 } }],
           })],
         }],
       });
@@ -1315,7 +1356,7 @@ export async function runSpacetimeDimension(ctx) {
           id: "v1", kind: "picture", enabled: true,
           items: [{
             id: "sc", kind: "present", source: "component",
-            component: { package: "local/st-temporal-probes", symbol: "seq-counter" },
+            component: "seq-counter",
             start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2),
             parameters: { stepGain: 1 },
             animations: { stepGain: { keyframes: [{ at: sec(0), value: 1 }, { at: sec(1, 2), value: 20 }] } },
@@ -1349,7 +1390,7 @@ export async function runSpacetimeDimension(ctx) {
         id: "st-seq-short", name: "st-seq-short", width: w, height: h,
         pictureTracks: [{
           id: "v1", kind: "picture", enabled: true,
-          items: [{ id: "ss", kind: "present", source: "component", component: { package: "local/st-temporal-probes", symbol: "seq-short" }, start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1), parameters: {}, picture: { frame: { width: w, height: h, fit: "fill" } } }],
+          items: [{ id: "ss", kind: "present", source: "component", component: "seq-short", start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1), parameters: {}, picture: { frame: { width: w, height: h, fit: "fill" } } }],
         }],
       });
       const shortProg = (await ctx.prepareProject(shortProj, { pictureOnly: true }))
@@ -1376,7 +1417,7 @@ export async function runSpacetimeDimension(ctx) {
                 id: "sig-feed", enabled: true,
                 items: [{
                   id: "feed", kind: "present", source: "component",
-                  component: { package: "@hypit.elements/picture-elements", symbol: "shape" },
+                  component: "elements/shape",
                   start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2),
                   parameters: { kind: "rectangle", fill: { color: feedColor, opacity: 1 } },
                   picture: { frame: { width: 160, height: 180, fit: "fill" } },
@@ -1387,7 +1428,7 @@ export async function runSpacetimeDimension(ctx) {
                   id: "v-l", kind: "picture", enabled: true,
                   items: [{
                     id: "l-sh", kind: "present", source: "component",
-                    component: { package: "local/st-seq-live", symbol: "st-seq-live" },
+                    component: "st-seq-live",
                     start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2), parameters: {},
                     pictureInputs: { feed: { source: "signal", signal: "sig-feed" } },
                     picture: { frame: { width: 160, height: 180, fit: "fill" }, motionBlur: { shutterAngle: 180, anchor: "centered" } },
@@ -1397,7 +1438,7 @@ export async function runSpacetimeDimension(ctx) {
                   id: "v-r", kind: "picture", enabled: true,
                   items: [{
                     id: "r-plain", kind: "present", source: "component",
-                    component: { package: "local/st-seq-live", symbol: "st-seq-live" },
+                    component: "st-seq-live",
                     start: sec(0), duration: sec(1, 2), enabled: true, sourceTime: linearMap(1, 2), parameters: {},
                     pictureInputs: { feed: { source: "signal", signal: "sig-feed" } },
                     picture: { frame: { width: 160, height: 180, fit: "fill" }, transform: { x: 160, y: 0 } },
@@ -1423,8 +1464,7 @@ export async function runSpacetimeDimension(ctx) {
       assert(Math.abs(darkL - darkR) <= 2 && darkL >= 24 && darkL <= 52 && brightL >= 220 && Math.abs(brightL - brightR) <= 2,
         `spacetime.seq-live: dark=(${darkL},${darkR}) bright=(${brightL},${brightR})`);
     } finally {
-      await ctx.removeLocalComponent("st-temporal-probes", docsT);
-      await ctx.removeLocalComponent("st-seq-live");
+      await ctx.removeLocalComponent(temporalProbeNames, docsT);
     }
 
     const wallMs = Math.round(performance.now() - t0);

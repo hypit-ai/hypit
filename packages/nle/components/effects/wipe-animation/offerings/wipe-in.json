@@ -1,0 +1,36 @@
+{
+  "title": {
+    "zh-CN": "擦入",
+    "zh-TW": "擦入",
+    "en": "Wipe in",
+    "ja": "ワイプイン",
+    "ko": "와이프 인",
+    "es": "Barrido de entrada",
+    "fr": "Volet entrant",
+    "de": "Einwischen",
+    "pt": "Varredura de entrada"
+  },
+  "timing": {
+    "edge": "start",
+    "duration": {
+      "ticks": "1",
+      "timeBase": {
+        "numerator": 1,
+        "denominator": 2
+      }
+    },
+    "controlDuration": {
+      "ticks": "1",
+      "timeBase": {
+        "numerator": 1,
+        "denominator": 2
+      }
+    }
+  },
+  "parameters": {
+    "direction": "right",
+    "from": 0,
+    "to": 100,
+    "easing": "ease-out"
+  }
+}

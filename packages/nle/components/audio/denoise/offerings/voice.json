@@ -1,0 +1,18 @@
+{
+  "title": {
+    "zh-CN": "人声降噪",
+    "zh-TW": "人聲降噪",
+    "en": "Voice Denoise",
+    "ja": "音声ノイズ除去",
+    "ko": "음성 노이즈 제거",
+    "es": "Limpieza de voz",
+    "fr": "Débruitage vocal",
+    "de": "Sprachentrauschung",
+    "pt": "Redução vocal"
+  },
+  "parameters": {
+    "reductionDb": 14,
+    "noiseFloorDb": -45,
+    "gateThresholdDb": -80
+  }
+}

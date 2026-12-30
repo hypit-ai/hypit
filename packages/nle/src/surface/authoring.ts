@@ -1,6 +1,6 @@
 import type { DescribeNleParameters, NleDeclaredAssetSlot, NleParameterSchema } from "./parameter-description.js";
 import type { NleAnimationAuthoring } from "./animation-authoring.js";
-import { assertImplementationBinding, type PackageSymbol } from "../implementation.js";
+import { assertImplementationBinding, type ComponentId } from "../implementation.js";
 import { indexNleProject } from "../indexing.js";
 import { assertNleParameterGroups, isSubtreePath, planNleComponentParameters, planNleProcessParameters, resolveNleComponentItem, resolveNleProcess, resolveNleTransition } from "../managed-parameters.js";
 import type { NleComponentDefinitions } from "./component-definition.js";
@@ -31,7 +31,7 @@ import {
   type NleTrack,
 } from "../types.js";
 import { applyNleTransaction, type NleCommand, type NleTransaction } from "../transaction.js";
-import { assertContributionOwner, packageSymbolKey } from "./symbol.js";
+import { assertContributionOwner } from "./symbol.js";
 
 export const nleAuthoringContributionKind = "hypit.nle-authoring";
 
@@ -69,7 +69,7 @@ export type NleTransitionAuthoringContext = {
 export type NleTransitionAuthoring = {
   readonly describeParameters?: DescribeNleParameters;
   readonly animation?: NleAnimationAuthoring;
-  readonly operator: PackageSymbol;
+  readonly operator: ComponentId;
   readonly parameterGroups?: readonly NleParameterGroup[];
   readonly declaredAssetSlots?: readonly NleDeclaredAssetSlot[];
   readonly editParameters: (operation: unknown, context: NleTransitionAuthoringContext) => Readonly<Record<string, unknown>>;
@@ -79,9 +79,9 @@ export type NleTransitionAuthoring = {
 export type NleComponentAuthoring = {
   readonly describeParameters?: DescribeNleParameters;
   readonly animation?: NleAnimationAuthoring;
-  readonly component: PackageSymbol;
+  readonly component: ComponentId;
   readonly declaredAssetSlots?: readonly NleDeclaredAssetSlot[];
-  /** Package-owned parameter operation. The returned closed parameters replace this occurrence's parameters. */
+  /** Component-owned parameter operation. The returned closed parameters replace this occurrence's parameters. */
   readonly editParameters?: (
     operation: unknown,
     context: NleComponentAuthoringContext,
@@ -93,7 +93,7 @@ export type NleComponentAuthoring = {
 export type NleOperatorParameterAuthoring = {
   readonly describeParameters?: DescribeNleParameters;
   readonly animation?: NleAnimationAuthoring;
-  readonly operator: PackageSymbol;
+  readonly operator: ComponentId;
   readonly parameterGroups?: readonly NleParameterGroup[];
   readonly declaredAssetSlots?: readonly NleDeclaredAssetSlot[];
   readonly editParameters: (
@@ -127,10 +127,10 @@ export type NleProcessAddress =
       readonly process: string;
     };
 
-/** One explicitly selected npm package's process-local NLE authoring contribution. */
+/** One project component's process-local NLE authoring contribution. */
 export type NleAuthoringContribution = {
   readonly kind: typeof nleAuthoringContributionKind;
-  readonly package: string;
+  readonly component: ComponentId;
   readonly components: readonly NleComponentAuthoring[];
   readonly operators: readonly NleOperatorParameterAuthoring[];
   readonly transitions?: readonly NleTransitionAuthoring[];
@@ -138,19 +138,19 @@ export type NleAuthoringContribution = {
 
 type AnimatedInstance = NleComponentItem | NleProcess | NlePictureTransition;
 export type NleAuthoringHost = {
-  readonly describeParameters: (kind: "component" | "operator" | "transition", symbol: PackageSymbol,
+  readonly describeParameters: (kind: "component" | "operator" | "transition", component: ComponentId,
     parameters: Readonly<Record<string, unknown>>) => NleParameterSchema;
   readonly animationAuthoring: (instance: AnimatedInstance) => NleAnimationAuthoring | undefined;
-  readonly parameterGroups: (kind: "component" | "operator" | "transition", symbol: PackageSymbol) => readonly NleParameterGroup[];
-  readonly declaredAssetSlots: (kind: "component" | "operator" | "transition", symbol: PackageSymbol) => readonly NleDeclaredAssetSlot[];
+  readonly parameterGroups: (kind: "component" | "operator" | "transition", component: ComponentId) => readonly NleParameterGroup[];
+  readonly declaredAssetSlots: (kind: "component" | "operator" | "transition", component: ComponentId) => readonly NleDeclaredAssetSlot[];
   readonly componentAssetSlots: (context: NleComponentAuthoringContext) => readonly string[];
   readonly operatorAssetSlots: (context: NleProcessAuthoringContext) => readonly string[];
   readonly transitionAssetSlots: (context: NleTransitionAuthoringContext) => readonly string[];
-  readonly hasComponentParameterAuthoring: (component: PackageSymbol) => boolean;
-  readonly hasOperatorParameterAuthoring: (operator: PackageSymbol) => boolean;
-  readonly hasTransitionParameterAuthoring: (operator: PackageSymbol) => boolean;
-  readonly operatorParameterGroups: (operator: PackageSymbol) => readonly NleParameterGroup[];
-  readonly transitionParameterGroups: (operator: PackageSymbol) => readonly NleParameterGroup[];
+  readonly hasComponentParameterAuthoring: (component: ComponentId) => boolean;
+  readonly hasOperatorParameterAuthoring: (operator: ComponentId) => boolean;
+  readonly hasTransitionParameterAuthoring: (operator: ComponentId) => boolean;
+  readonly operatorParameterGroups: (operator: ComponentId) => readonly NleParameterGroup[];
+  readonly transitionParameterGroups: (operator: ComponentId) => readonly NleParameterGroup[];
   readonly assertOperatorParameterRecords: (project: NleProject) => void;
   readonly planTransitionParameterEdit: (context: NleTransitionAuthoringContext, operation: unknown) => NleTransaction;
   readonly planComponentParameterEdit: (
@@ -214,7 +214,7 @@ function assertContribution(value: NleAuthoringContribution): void {
     throw new Error("NLE authoring contribution must be an object.");
   }
   for (const key of Object.keys(value)) {
-    if (!["kind", "package", "components", "operators", "transitions"].includes(key)) {
+    if (!["kind", "component", "components", "operators", "transitions"].includes(key)) {
       throw new Error(`Unknown NLE authoring contribution field: ${key}.`);
     }
   }
@@ -222,7 +222,7 @@ function assertContribution(value: NleAuthoringContribution): void {
     || !Array.isArray(value.operators) || (value.transitions !== undefined && !Array.isArray(value.transitions))) {
     throw new Error("NLE authoring contribution declarations must be arrays.");
   }
-  assertContributionOwner(value.package, [
+  assertContributionOwner(value.component, [
     ...value.components.map((entry) => entry.component),
     ...value.operators.map((entry) => entry.operator),
     ...(value.transitions ?? []).map(entry => entry.operator),
@@ -239,7 +239,7 @@ function assertContribution(value: NleAuthoringContribution): void {
   }
   const keys = new Set<string>();
   for (const entry of value.components) {
-    const key = `component:${packageSymbolKey(entry.component)}`;
+    const key = `component:${entry.component}`;
     if (Object.keys(entry).some(field => !["component", "editParameters", "assetSlots", "declaredAssetSlots", "animation", "describeParameters"].includes(field))) {
       throw new Error(`NLE authoring contribution ${key} has invalid fields.`);
     }
@@ -254,7 +254,7 @@ function assertContribution(value: NleAuthoringContribution): void {
     }
   }
   for (const entry of value.operators) {
-    const key = `operator:${packageSymbolKey(entry.operator)}`;
+    const key = `operator:${entry.operator}`;
     if (Object.keys(entry).some(field => !["operator", "parameterGroups", "editParameters", "assetSlots", "declaredAssetSlots", "animation", "describeParameters"].includes(field))) {
       throw new Error(`NLE authoring contribution ${key} has invalid fields.`);
     }
@@ -270,7 +270,7 @@ function assertContribution(value: NleAuthoringContribution): void {
     }
   }
   for (const entry of value.transitions ?? []) {
-    const key = `transition:${packageSymbolKey(entry.operator)}`;
+    const key = `transition:${entry.operator}`;
     if (Object.keys(entry).some(field => !["operator", "parameterGroups", "editParameters", "assetSlots", "declaredAssetSlots", "animation", "describeParameters"].includes(field))) {
       throw new Error(`NLE authoring contribution ${key} has invalid fields.`);
     }
@@ -287,14 +287,14 @@ function assertContribution(value: NleAuthoringContribution): void {
 }
 
 export function createNleAuthoringContribution(value: {
-  readonly package: string;
+  readonly component: ComponentId;
   readonly components?: readonly NleComponentAuthoring[];
   readonly operators?: readonly NleOperatorParameterAuthoring[];
   readonly transitions?: readonly NleTransitionAuthoring[];
 }): NleAuthoringContribution {
   const contribution: NleAuthoringContribution = {
     kind: nleAuthoringContributionKind,
-    package: value.package,
+    component: value.component,
     components: [...(value.components ?? [])],
     operators: [...(value.operators ?? [])],
     ...(value.transitions === undefined ? {} : { transitions: [...value.transitions] }),
@@ -303,7 +303,7 @@ export function createNleAuthoringContribution(value: {
   return contribution;
 }
 
-/** Assemble only caller-selected installed contributions; missing and duplicate symbols stay observable. */
+/** Assemble only caller-selected installed contributions; missing and duplicate components stay observable. */
 export function createNleAuthoringHost(
   contributions: readonly NleAuthoringContribution[],
   componentDefinitions?: NleComponentDefinitions,
@@ -314,53 +314,51 @@ export function createNleAuthoringHost(
   for (const contribution of contributions) {
     assertContribution(contribution);
     for (const entry of contribution.components) {
-      const key = packageSymbolKey(entry.component);
+      const key = entry.component;
       if (components.has(key)) throw new Error(`NLE authoring Host has multiple Component declarations for ${key}.`);
       components.set(key, entry);
     }
     for (const entry of contribution.operators) {
-      const key = packageSymbolKey(entry.operator);
+      const key = entry.operator;
       if (operators.has(key)) throw new Error(`NLE authoring Host has multiple Operator declarations for ${key}.`);
       operators.set(key, entry);
     }
     for (const entry of contribution.transitions ?? []) {
-      const key = packageSymbolKey(entry.operator);
+      const key = entry.operator;
       if (transitions.has(key)) throw new Error(`NLE authoring Host has multiple Transition declarations for ${key}.`);
       transitions.set(key, entry);
     }
   }
   const host: NleAuthoringHost = {
-    describeParameters(kind, symbol, parameters) {
-      const key = packageSymbolKey(symbol);
-      const entry = kind === "component" ? components.get(key) : kind === "operator" ? operators.get(key) : transitions.get(key);
-      const groups = host.parameterGroups(kind, symbol);
-      if (!entry?.describeParameters) return { status: "undeclared", symbol, groups };
+    describeParameters(kind, component, parameters) {
+      const entry = kind === "component" ? components.get(component) : kind === "operator" ? operators.get(component) : transitions.get(component);
+      const groups = host.parameterGroups(kind, component);
+      if (!entry?.describeParameters) return { status: "undeclared", component, groups };
       try {
-        return { ...entry.describeParameters(parameters), status: "described", symbol, groups };
+        return { ...entry.describeParameters(parameters), status: "described", component, groups };
       } catch (error) {
-        return { status: "unavailable", symbol, groups, diagnostic: error instanceof Error ? error.message : String(error) };
+        return { status: "unavailable", component, groups, diagnostic: error instanceof Error ? error.message : String(error) };
       }
     },
     animationAuthoring(instance) {
-      if ("component" in instance) return components.get(packageSymbolKey(instance.component))?.animation;
+      if ("component" in instance) return components.get(instance.component)?.animation;
       if ("outgoing" in instance) {
-        return transitions.get(packageSymbolKey(instance.operator))?.animation
-          ?? operators.get(packageSymbolKey(instance.operator))?.animation;
+        return transitions.get(instance.operator)?.animation
+          ?? operators.get(instance.operator)?.animation;
       }
-      return operators.get(packageSymbolKey(instance.operator))?.animation;
+      return operators.get(instance.operator)?.animation;
     },
-    parameterGroups(kind, symbol) {
-      if (kind === "component") return componentDefinitions?.definition(symbol).parameterGroups ?? [];
-      return kind === "operator" ? host.operatorParameterGroups(symbol) : host.transitionParameterGroups(symbol);
+    parameterGroups(kind, component) {
+      if (kind === "component") return componentDefinitions?.definition(component).parameterGroups ?? [];
+      return kind === "operator" ? host.operatorParameterGroups(component) : host.transitionParameterGroups(component);
     },
-    declaredAssetSlots(kind, symbol) {
-      const key = packageSymbolKey(symbol);
-      const entry = kind === "component" ? components.get(key) : kind === "operator" ? operators.get(key) : transitions.get(key);
+    declaredAssetSlots(kind, component) {
+      const entry = kind === "component" ? components.get(component) : kind === "operator" ? operators.get(component) : transitions.get(component);
       return entry?.declaredAssetSlots ?? [];
     },
     componentAssetSlots(context) {
       const { item } = context;
-      const declare = components.get(packageSymbolKey(item.component))?.assetSlots;
+      const declare = components.get(item.component)?.assetSlots;
       if (declare === undefined) return [];
       const slots = declare({ ...context, item: resolveNleComponentItem(context.project, item) });
       if (!Array.isArray(slots)) throw new Error(`NLE Component ${item.id} assetSlots must be an array.`);
@@ -376,7 +374,7 @@ export function createNleAuthoringHost(
     },
     operatorAssetSlots(context) {
       const { process } = context;
-      const declare = operators.get(packageSymbolKey(process.operator))?.assetSlots;
+      const declare = operators.get(process.operator)?.assetSlots;
       if (declare === undefined) return [];
       const resolved = resolveNleProcess(context.project, process);
       const slots = declare({ ...context, process: resolved, parameters: resolved.parameters });
@@ -393,7 +391,7 @@ export function createNleAuthoringHost(
     },
     transitionAssetSlots(context) {
       const { transition } = context;
-      const declare = transitions.get(packageSymbolKey(transition.operator))?.assetSlots;
+      const declare = transitions.get(transition.operator)?.assetSlots;
       if (declare === undefined) return [];
       const resolved = resolveNleTransition(context.project, transition);
       const slots = declare({ ...context, transition: resolved });
@@ -409,30 +407,28 @@ export function createNleAuthoringHost(
       return [...slots];
     },
     hasComponentParameterAuthoring(component) {
-      return components.get(packageSymbolKey(component))?.editParameters !== undefined;
+      return components.get(component)?.editParameters !== undefined;
     },
     hasOperatorParameterAuthoring(operator) {
-      return operators.has(packageSymbolKey(operator));
+      return operators.has(operator);
     },
     hasTransitionParameterAuthoring(operator) {
-      return transitions.has(packageSymbolKey(operator));
+      return transitions.has(operator);
     },
     operatorParameterGroups(operator) {
-      return operators.get(packageSymbolKey(operator))?.parameterGroups ?? [];
+      return operators.get(operator)?.parameterGroups ?? [];
     },
     transitionParameterGroups(operator) {
-      return transitions.get(packageSymbolKey(operator))?.parameterGroups ?? [];
+      return transitions.get(operator)?.parameterGroups ?? [];
     },
     assertOperatorParameterRecords(project) {
       const records = new Map<string, NleParameterRecord>((project.parameterRecords ?? []).map(record => [record.id, record]));
-      const groupsFor = (symbol: PackageSymbol, kind: "operator" | "transition") =>
+      const groupsFor = (component: ComponentId, kind: "operator" | "transition") =>
         kind === "transition"
-          ? transitions.get(packageSymbolKey(symbol))?.parameterGroups
-          : operators.get(packageSymbolKey(symbol))?.parameterGroups;
+          ? transitions.get(component)?.parameterGroups
+          : operators.get(component)?.parameterGroups;
       for (const record of project.parameterRecords ?? []) {
-        if (record.target !== "operator") continue;
-        const symbolKey = packageSymbolKey(record.component);
-        const owner = operators.get(symbolKey) ?? transitions.get(symbolKey);
+        const owner = operators.get(record.component) ?? transitions.get(record.component);
         if (owner === undefined) continue;
         const declared = owner.parameterGroups ?? [];
         const group = declared.find(candidate => candidate.id === record.group);
@@ -524,29 +520,29 @@ export function createNleAuthoringHost(
     planTransitionParameterEdit(context, operation) {
       const { transition } = context;
       const authored = context.composition.picture.transitions.find(candidate => candidate.id === transition.id) ?? transition;
-      const key = packageSymbolKey(authored.operator);
+      const key = authored.operator;
       const contribution = transitions.get(key);
       if (contribution === undefined) throw new Error(`NLE Transition parameter authoring ${key} is not installed.`);
-      assertImplementationBinding({ implementation: authored.operator, parameters: { operation } },
+      assertImplementationBinding({ component: authored.operator, parameters: { operation } },
         `NLE Transition ${authored.id} parameter operation`);
       const resolved = resolveNleTransition(context.project, authored);
       const parameters = contribution.editParameters(structuredClone(operation), { ...context, transition: resolved });
-      assertImplementationBinding({ implementation: authored.operator, parameters }, `NLE Transition ${authored.id} edited parameters`);
+      assertImplementationBinding({ component: authored.operator, parameters }, `NLE Transition ${authored.id} edited parameters`);
       return planNleProcessParameters(context.project, authored, structuredClone(parameters), local => ({
         kind: "picture-transition.replace",
         transition: { ...structuredClone(authored), parameters: local },
       }), contribution.parameterGroups);
     },
     planComponentParameterEdit(context, operation) {
-      const key = packageSymbolKey(context.item.component);
+      const key = context.item.component;
       const edit = components.get(key)?.editParameters;
       if (edit === undefined) throw new Error(`NLE Component parameter authoring ${key} is not installed.`);
-      assertImplementationBinding({ implementation: context.item.component, parameters: { operation } },
+      assertImplementationBinding({ component: context.item.component, parameters: { operation } },
         `NLE Component ${key} parameter operation`);
       const parameters = edit(structuredClone(operation), {
         ...context, item: structuredClone(resolveNleComponentItem(context.project, context.item)),
       });
-      assertImplementationBinding({ implementation: context.item.component, parameters },
+      assertImplementationBinding({ component: context.item.component, parameters },
         `NLE Component ${key} edited parameters`);
       const componentGroups = componentDefinitions?.definition(context.item.component).parameterGroups;
       const plan = planNleComponentParameters(context.project, context.item, parameters, componentGroups);
@@ -575,16 +571,16 @@ export function createNleAuthoringHost(
         ...replacements.values()] };
     },
     planProcessParameterEdit(context, address, operation) {
-      const key = packageSymbolKey(context.process.operator);
+      const key = context.process.operator;
       const contribution = operators.get(key);
       const edit = contribution?.editParameters;
       if (edit === undefined) throw new Error(`NLE Operator parameter authoring ${key} is not installed.`);
       const groups = contribution?.parameterGroups;
-      assertImplementationBinding({ implementation: context.process.operator, parameters: { operation } },
+      assertImplementationBinding({ component: context.process.operator, parameters: { operation } },
         `NLE Operator ${key} parameter operation`);
       const resolved = resolveNleProcess(context.project, context.process);
       const parameters = edit(structuredClone(operation), { ...context, process: resolved, parameters: resolved.parameters });
-      assertImplementationBinding({ implementation: context.process.operator, parameters },
+      assertImplementationBinding({ component: context.process.operator, parameters },
         `NLE Operator ${key} edited parameters`);
       if (address.kind === "stack") {
         const stackProcesses = context.stack?.isolate ? context.stack.processes : undefined;

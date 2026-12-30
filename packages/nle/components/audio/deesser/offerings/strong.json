@@ -1,0 +1,19 @@
+{
+  "title": {
+    "zh-CN": "强效削减齿音",
+    "zh-TW": "強效削減齒音",
+    "en": "Strong Sibilance Cut",
+    "ja": "強め歯擦音カット",
+    "ko": "강한 치찰음 컷",
+    "es": "Corte fuerte de sibilancia",
+    "fr": "Coupe sibilance fort",
+    "de": "Starke Zischlaut-Reduktion",
+    "pt": "Corte forte de sibilância"
+  },
+  "parameters": {
+    "intensity": 75,
+    "maxReduction": 75,
+    "frequency": 55,
+    "listenSibilance": false
+  }
+}

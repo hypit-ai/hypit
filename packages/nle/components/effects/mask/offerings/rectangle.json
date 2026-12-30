@@ -1,0 +1,51 @@
+{
+  "title": {
+    "zh-CN": "矩形遮罩",
+    "zh-TW": "矩形遮罩",
+    "en": "Rectangle Mask",
+    "ja": "長方形マスク",
+    "ko": "사각형 마스크",
+    "es": "Máscara rectangular",
+    "fr": "Masque rectangulaire",
+    "de": "Rechteckmaske",
+    "pt": "Máscara retangular"
+  },
+  "parameters": {
+    "masks": [
+      {
+        "mode": "add",
+        "path": {
+          "closed": true,
+          "points": [
+            {
+              "p": [
+                0.15,
+                0.15
+              ]
+            },
+            {
+              "p": [
+                0.85,
+                0.15
+              ]
+            },
+            {
+              "p": [
+                0.85,
+                0.85
+              ]
+            },
+            {
+              "p": [
+                0.15,
+                0.85
+              ]
+            }
+          ]
+        },
+        "opacity": 100,
+        "invert": false
+      }
+    ]
+  }
+}

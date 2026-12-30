@@ -1,16 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   createApplicationJobTracker,
   openApplicationHost,
-  parsePackPackageName,
   type ApplicationAccountController,
   type ApplicationCapabilitiesInput,
   type ApplicationExecutionService,
   type ApplicationHost,
   type ApplicationJobTracker,
+  type ApplicationPacksService,
   type ApplicationProductProvider,
   type ApplicationStateStore,
 } from "@hypit/application";
@@ -20,10 +19,7 @@ import {
   openNodeApplicationPacks,
   openNodeApplicationServer,
   openNodeApplicationStateStore,
-  type BundledPackSpec,
-  type ExternalPackComponentReference,
   type NodeApplicationExecutionAdapter,
-  type NodeApplicationPacksService,
   type NodeApplicationProductAdapter,
   type NodeApplicationRenderStageAdapter,
   type NodeApplicationRenderWorkerAdapter,
@@ -33,8 +29,9 @@ import { createStudioAppNodeAdapter } from "@hypit/studio/node";
 import { ensureNodeCanvas, openNodeCanvas, type NodeCanvas } from "@hypit/canvas/node";
 import { createCanvasStudioProductProvider } from "@hypit/canvas/session";
 import { canvasStudioNodeProductAdapter } from "@hypit/canvas/session/node";
-import { collectNleProjectPackageSymbols, createNleProject, readNleProject, serializeNleProject } from "@hypit/nle";
+import { createNleProject, serializeNleProject } from "@hypit/nle";
 import { projectRenderCacheScope } from "@hypit/nle/delivery";
+import { seedBuiltinComponents } from "@hypit/nle/node";
 import {
   projectCanvasFile,
   projectCommentsFile,
@@ -47,12 +44,9 @@ import {
   createNleStudioProductProvider,
 } from "@hypit/nle/session";
 import {
-  createNleShelfCatalog,
-  extractNleAdoptedPackageDependencies,
   inspectNleProjectComponents,
   nleStudioNodeProductAdapter,
 } from "@hypit/nle/session/node";
-import type { NleShelfCatalog } from "@hypit/nle/session/protocol";
 import { prepareNodeProjectFile } from "@hypit/project/node";
 import {
   openLocalRenderRuntime,
@@ -84,8 +78,7 @@ export type OpenNodeHypitApplicationOptions = {
   readonly state?: ApplicationStateStore;
   readonly account?: ApplicationAccountController;
   readonly credential?: HypiHubCredentialSource;
-  readonly packs?: NodeApplicationPacksService;
-  readonly shelf?: NleShelfCatalog;
+  readonly packs?: ApplicationPacksService;
   readonly jobs?: ApplicationJobTracker;
   readonly execution?: ApplicationExecutionService;
   readonly closeExecution?: boolean;
@@ -193,104 +186,6 @@ async function ensureCanonicalDocument(project: ProjectHost, product: string, do
   }
 }
 
-function bundledHypitPacks(): readonly BundledPackSpec[] {
-  const resolveDir = (specifier: string) => dirname(dirname(fileURLToPath(import.meta.resolve(specifier))));
-  return [
-    {
-      manifest: {
-        format: "hypit.pack.v1",
-        id: "hypit.text",
-        title: { en: "Hypit Text", "zh-CN": "Hypit 文本", "zh-TW": "Hypit 文字", ja: "Hypit テキスト", ko: "Hypit 텍스트" },
-        description: { en: "Built-in typography and caption components." },
-        minEngineVersion: "0.1.0",
-      },
-      packages: [{ slug: "text-fine", directory: resolveDir("@hypit/text-fine/hypit") }],
-    },
-    {
-      manifest: {
-        format: "hypit.pack.v1",
-        id: "hypit.elements",
-        title: { en: "Hypit Elements", "zh-CN": "Hypit 图形元素", "zh-TW": "Hypit 圖形元素", ja: "Hypit エレメント", ko: "Hypit 요소" },
-        description: { en: "Built-in vector shapes and brand elements." },
-        minEngineVersion: "0.1.0",
-      },
-      packages: [{ slug: "picture-elements", directory: resolveDir("@hypit/picture-elements/hypit") }],
-    },
-    {
-      manifest: {
-        format: "hypit.pack.v1",
-        id: "hypit.color",
-        title: { en: "Hypit Color", "zh-CN": "Hypit 调色", "zh-TW": "Hypit 調色", ja: "Hypit カラー", ko: "Hypit 컬러" },
-        description: { en: "Built-in color grading, optical bloom, and film halation." },
-        minEngineVersion: "0.1.0",
-      },
-      packages: [{ slug: "color-fine", directory: resolveDir("@hypit/color-fine/hypit") }],
-    },
-    {
-      manifest: {
-        format: "hypit.pack.v1",
-        id: "hypit.motion",
-        title: { en: "Hypit Motion", "zh-CN": "Hypit 动效与转场", "zh-TW": "Hypit 動效與轉場", ja: "Hypit モーション", ko: "Hypit 모션" },
-        description: { en: "Built-in animations, visual effects, masks, and transitions." },
-        minEngineVersion: "0.1.0",
-      },
-      packages: [{ slug: "motion-fine", directory: resolveDir("@hypit/motion-fine/hypit") }],
-    },
-    {
-      manifest: {
-        format: "hypit.pack.v1",
-        id: "hypit.audio",
-        title: { en: "Hypit Audio", "zh-CN": "Hypit 音频处理", "zh-TW": "Hypit 音訊處理", ja: "Hypit オーディオ", ko: "Hypit 오디오" },
-        description: { en: "Built-in audio mixing and signal processing operators." },
-        minEngineVersion: "0.1.0",
-      },
-      packages: [{ slug: "audio-fine", directory: resolveDir("@hypit/audio-fine/hypit") }],
-    },
-  ];
-}
-
-function collectExternalPackComponents(input: {
-  readonly svmlText?: string;
-  readonly canvasText?: string;
-}): readonly ExternalPackComponentReference[] {
-  const refs = new Map<string, ExternalPackComponentReference>();
-  if (input.svmlText !== undefined) {
-    const project = readNleProject(input.svmlText);
-    for (const symbol of collectNleProjectPackageSymbols(project)) {
-      const parsed = parsePackPackageName(symbol.package);
-      if (parsed !== undefined) {
-        refs.set(`${parsed.packId}/${parsed.slug}`, parsed);
-      }
-    }
-  }
-  if (input.canvasText !== undefined) {
-    try {
-      const parsedCanvas = JSON.parse(input.canvasText) as unknown;
-      const visit = (value: unknown) => {
-        if (value === null || typeof value !== "object") return;
-        if (Array.isArray(value)) {
-          value.forEach(visit);
-          return;
-        }
-        for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-          if (key === "package" && typeof entry === "string") {
-            const parsed = parsePackPackageName(entry);
-            if (parsed !== undefined) {
-              refs.set(`${parsed.packId}/${parsed.slug}`, parsed);
-            }
-          } else {
-            visit(entry);
-          }
-        }
-      };
-      visit(parsedCanvas);
-    } catch {
-      // Canvas validation belongs to @hypit/canvas.
-    }
-  }
-  return [...refs.values()];
-}
-
 const applicationRenderStageAdapters = new WeakMap<ApplicationHost, NodeApplicationRenderStageAdapter>();
 const applicationRenderWorkerAdapters = new WeakMap<ApplicationHost, NodeApplicationRenderWorkerAdapter>();
 
@@ -304,25 +199,17 @@ export function openNodeHypitApplication(
     defaultProjectsDir: nodeHypitDefaultProjectsDir(),
   });
   const jobs = options.jobs ?? createApplicationJobTracker();
-  const bundledPacks = bundledHypitPacks();
   const ownsPacks = options.packs === undefined;
+  const seedBuiltins = async (projectRoot: string): Promise<void> => {
+    await seedBuiltinComponents(projectRoot);
+  };
   const packs = options.packs ?? openNodeApplicationPacks({
-    dataRoot,
     cacheRoot,
-    bundledPacks,
     engineVersion: hypitRelease,
     jobs,
     resolveGrant: createNodePackContentGrantResolver(
       options.credential === undefined ? {} : { credential: options.credential },
     ),
-    inspectAdoptedPackage: extractNleAdoptedPackageDependencies,
-    collectExternalPackComponents,
-  });
-  const ownsShelf = options.shelf === undefined;
-  const shelf = options.shelf ?? createNleShelfCatalog({
-    dataRoot,
-    cacheRoot,
-    packs,
   });
   const ownsRenderRuntime = options.renderRuntime === undefined;
   const renderRuntime = options.renderRuntime ?? openLocalRenderRuntime({
@@ -376,6 +263,7 @@ export function openNodeHypitApplication(
       mediaRuntime: trackedMediaRuntime,
       projectIdForRoot: root => state.projectByRoot(root)?.id,
       documentProbes: canonicalProjectDocumentProbes,
+      seedNewProject: seedBuiltins,
     }),
     products: [createNleStudioProductProvider({
       deliveryExecutor: renderRuntime.video,
@@ -447,9 +335,6 @@ export function openNodeHypitApplication(
         preferredBackend: renderRuntime.tools.preferredBackend,
       }),
       removeAssets: true,
-      shelf,
-      closeShelf: ownsShelf,
-      allowedDependencyPackIds: packs.bundledPackIds,
       mediaTools: renderRuntime.mediaTools(),
       onPreviewActivity: (viewport, active) => renderRuntime.setPreviewActive(viewport, active),
     }), createCanvasStudioProductProvider({
@@ -488,10 +373,6 @@ export function openNodeHypitApplication(
   let lastPrerender = state.settings().prerender;
   let lastPreviewQuality = state.settings().previewQuality;
   host.subscribe((event) => {
-    if (event.kind === "packs.changed" && event.catalogUpdated === true) {
-      shelf.checkNow?.();
-      return;
-    }
     if (event.kind !== "settings.changed") return;
     const settings = host.settings();
     const nextPrerender = settings.prerender;
@@ -525,7 +406,6 @@ export function openNodeHypitApplicationServer(
     ?? options.renderRuntime?.remoteBridge
     ?? applicationRenderWorkerAdapters.get(application);
   const home = createStudioAppNodeAdapter({
-    packOrigins: () => [process.env.HYPIT_PACKS_CATALOG_URL, process.env.HYPIT_SHELF_CATALOG_URL],
     // Hypit Desktop owns the theme of its Studio tabs through `prefers-color-scheme`.
     theme: () => {
       const { managedHost, deployment } = application.capabilities();
@@ -539,12 +419,7 @@ export function openNodeHypitApplicationServer(
     home,
     assertMediaUnused: assertProjectMediaUnused,
     rewriteAssetPaths: rewriteProjectAssetPaths,
-    componentInspector: input => inspectNleProjectComponents(
-      input,
-      application.packs?.bundledPackIds === undefined
-        ? {}
-        : { allowedDependencyPackIds: application.packs.bundledPackIds },
-    ),
+    componentInspector: inspectNleProjectComponents,
     release: hypitRelease,
     products: [nleStudioNodeProductAdapter, canvasStudioNodeProductAdapter, ...(options.productAdapters ?? [])],
     ...(options.executionAdapter === undefined ? {} : { executionAdapter: options.executionAdapter }),

@@ -12,31 +12,11 @@ import type {
 } from "@hypit/nle/session/protocol";
 import { mediaFileLabel } from "@hypit/nle/session/shared";
 import type { TimelineIndex } from "@hypit/nle/timeline";
-import { parsePackPackageName } from "@hypit/project";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import {
-  ApplicationApiError,
-  cancelApplicationJob,
-  extractPackIdFromJob,
-  fetchApplicationJobs,
-  isPackAuthError,
-  launchAccountLoginInNewTab,
-  openExternalUrl,
-  packUnlockUrl,
-  subscribeApplicationEvents,
-  type StudioPackInstallJob,
-} from "../api.js";
-import {
-  adoptPackItems,
-  installPack,
-  packCardKey,
-  type NleAudioMixInspectorScene,
-  type NleSessionClient,
-  type StudioShelfAssetCard,
-  type StudioShelfCard,
-  type StudioShelfOfferingCard,
-  type StudioShelfProjection,
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import type {
+  NleAudioMixInspectorScene,
+  NleSessionClient,
 } from "./api.js";
 import {
   catalogDragId,
@@ -103,9 +83,8 @@ export type CatalogAndMediaActionsOptions = {
 };
 
 /**
- * Owns NLE Shelf feed sync (`GET /sessions/:handle/api/shelf`), asset/preset drag-and-drop preview preflight,
- * audiovisual media import/library mutations, pure-local batch Pack adoption (`POST /api/packs/adopt`),
- * and unidirectional component/process/adjust/transition materialization into the active composition.
+ * Owns asset/preset drag-and-drop preview preflight, audiovisual media import/library mutations,
+ * and component/process/adjust/transition materialization into the active composition.
  */
 export function useCatalogAndMediaActions({
   client,
@@ -141,11 +120,6 @@ export function useCatalogAndMediaActions({
   requestInspectorTab,
   onFailure,
 }: CatalogAndMediaActionsOptions) {
-  const [shelf, setShelf] = useState<StudioShelfProjection>();
-  const [ensuringKey, setEnsuringKey] = useState<string>();
-  const [localInstallingPacks, setLocalInstallingPacks] = useState<ReadonlySet<string>>(() => new Set());
-  const [installingPackJobs, setInstallingPackJobs] = useState<ReadonlyMap<string, StudioPackInstallJob>>(() => new Map());
-  const installingPacksRef = useRef<Set<string>>(new Set());
   const [fileDragOverTimeline, setFileDragOverTimeline] = useState(false);
   const [filePlacement, setFilePlacement] = useState<MediaPlacementAt>();
   const [pendingMediaDrop, setPendingMediaDrop] = useState<{ composition: string; draft: TimelinePlacementDraft; item?: string }>();
@@ -157,64 +131,6 @@ export function useCatalogAndMediaActions({
   const moveDraggedMediaRef = useRef<(asset: string, folder: string | null) => void>(() => {});
   const waitingMediaDrop = useRef<{ key: string; scope: string } | undefined>(undefined);
   const readingMediaDrop = useRef(false);
-
-  const refreshShelf = useCallback(async (refresh = false) => {
-    const next = await client.readShelf(refresh);
-    if (next !== undefined) setShelf(next);
-  }, [client]);
-
-  useEffect(() => {
-    let active = true;
-    void client.readShelf().then(result => {
-      if (active && result !== undefined) setShelf(result);
-    });
-    return () => {
-      active = false;
-    };
-  }, [client]);
-
-  const refreshPackJobs = useCallback(async () => {
-    try {
-      const jobs = await fetchApplicationJobs();
-      const next = new Map<string, StudioPackInstallJob>();
-      for (const job of jobs) {
-        const packId = extractPackIdFromJob(job);
-        if (packId === undefined) continue;
-        next.set(packId, {
-          id: job.id,
-          packId,
-          title: job.title,
-          status: job.status,
-          ...(job.progress === undefined ? {} : { progress: job.progress }),
-          cancellable: job.cancellable,
-        });
-      }
-      setInstallingPackJobs(next);
-    } catch {
-      // Ignore transient host job lookup failures.
-    }
-  }, []);
-
-  useEffect(() => {
-    void refreshPackJobs();
-    const kinds = new Set(["jobs.changed"]);
-    return subscribeApplicationEvents(() => {
-      void refreshPackJobs();
-    }, { kinds });
-  }, [refreshPackJobs]);
-
-  const installingPacks = useMemo(() => {
-    if (installingPackJobs.size === 0) return localInstallingPacks;
-    const merged = new Set(localInstallingPacks);
-    for (const packId of installingPackJobs.keys()) merged.add(packId);
-    return merged;
-  }, [localInstallingPacks, installingPackJobs]);
-
-  const cancelPackInstall = useCallback((packId: string) => {
-    const job = installingPackJobs.get(packId);
-    if (job === undefined || !job.cancellable) return;
-    void cancelApplicationJob(job.id).catch(() => undefined);
-  }, [installingPackJobs]);
 
   const assetDrag = useAssetDrag(
     timelineIndex,
@@ -347,51 +263,6 @@ export function useCatalogAndMediaActions({
       || (allowAdjust && item.kind === "adjust"));
   };
 
-  const downloadShelfCard = (card: StudioShelfCard, options?: { readonly force?: boolean }) => {
-    const { packId } = card;
-    if (installingPacksRef.current.has(packId)) return;
-    installingPacksRef.current.add(packId);
-    setLocalInstallingPacks(new Set(installingPacksRef.current));
-    onFailure(undefined);
-    void (async () => {
-      try {
-        await installPack({ packId, ...(options?.force === true ? { force: true } : {}) });
-        await refreshShelf();
-      } catch (error) {
-        if (isPackAuthError(error)) {
-          onFailure(nleT("bin.packError.signIn"), {
-            label: nleT("bin.packError.signInAction"),
-            onClick: () => {
-              onFailure(undefined);
-              void launchAccountLoginInNewTab().catch(loginError => {
-                onFailure(loginError instanceof Error ? loginError.message : String(loginError));
-              });
-            },
-          });
-          return;
-        }
-        if (error instanceof ApplicationApiError && error.code === "entitlement_required") {
-          const unlockUrl = packUnlockUrl(error);
-          onFailure(
-            unlockUrl !== undefined ? nleT("bin.packError.unlock") : error.message,
-            unlockUrl === undefined ? undefined : {
-              label: nleT("bin.packError.unlockAction"),
-              onClick: () => {
-                onFailure(undefined);
-                openExternalUrl(unlockUrl);
-              },
-            },
-          );
-          return;
-        }
-        onFailure(error instanceof Error ? error.message : String(error));
-      } finally {
-        installingPacksRef.current.delete(packId);
-        setLocalInstallingPacks(new Set(installingPacksRef.current));
-      }
-    })();
-  };
-
   const materialize = (
     entry: NleStudioCatalogEntry,
     drop: MediaDrop | undefined,
@@ -399,7 +270,7 @@ export function useCatalogAndMediaActions({
   ) => place({
     ...placement(drop),
     kind: "component.materialize",
-    package: entry.package,
+    component: entry.component,
     offering: entry.offering,
   }, drop !== undefined, run);
 
@@ -416,7 +287,7 @@ export function useCatalogAndMediaActions({
       const receipt = await client.operate({
         ...catalogOperationContext(),
         kind: "process.materialize",
-        package: entry.package,
+        component: entry.component,
         offering: entry.offering,
         target: { kind: "items", items },
         expectedRevision: status.revision,
@@ -438,7 +309,7 @@ export function useCatalogAndMediaActions({
     const receipt = await client.operate({
       ...catalogOperationContext(),
       kind: "process.materialize",
-      package: entry.package,
+      component: entry.component,
       offering: entry.offering,
       target: { kind: "stack", stack: stackId },
       expectedRevision: status.revision,
@@ -460,7 +331,7 @@ export function useCatalogAndMediaActions({
     const receipt = await client.operate({
       ...catalogOperationContext(),
       kind: "process.materialize",
-      package: entry.package,
+      component: entry.component,
       offering: entry.offering,
       target: { kind: "audio-track", track: trackId },
       expectedRevision: status.revision,
@@ -482,7 +353,7 @@ export function useCatalogAndMediaActions({
     const receipt = await client.operate({
       ...catalogOperationContext(),
       kind: "process.materialize",
-      package: entry.package,
+      component: entry.component,
       offering: entry.offering,
       target: { kind: "audio-bus", bus: busId },
       expectedRevision: current.status.revision,
@@ -501,7 +372,7 @@ export function useCatalogAndMediaActions({
   ) => place({
     ...placement(drop),
     kind: "adjust.materialize",
-    package: entry.package,
+    component: entry.component,
     offering: entry.offering,
   }, drop !== undefined, run);
 
@@ -526,7 +397,7 @@ export function useCatalogAndMediaActions({
     const transitionId = drop === undefined ? editableActiveTransition ?? cut?.transition : cut?.transition;
     const offering = {
       ...catalogOperationContext(),
-      package: entry.package,
+      component: entry.component,
       offering: entry.offering,
     };
     if (transitionId !== undefined) return place({ ...offering, kind: "transition.replace", transition: transitionId }, drop !== undefined, run);
@@ -581,47 +452,6 @@ export function useCatalogAndMediaActions({
     }
   };
 
-  const handlePackAdoptMismatch = (card: StudioShelfCard, error: unknown): boolean => {
-    if (error instanceof ApplicationApiError && error.code === "pack-item-missing") {
-      void refreshShelf(true).catch(() => undefined);
-      onFailure(error.message, {
-        label: nleT("bin.packError.reinstallAction"),
-        onClick: () => {
-          onFailure(undefined);
-          downloadShelfCard(card, { force: true });
-        },
-      });
-      return true;
-    }
-    return false;
-  };
-
-  const adoptShelfOffering = (card: StudioShelfOfferingCard) => {
-    const parsed = parsePackPackageName(card.package);
-    if (parsed === undefined) return;
-    const key = packCardKey(card.packId, card.id);
-    void perform(async () => {
-      setEnsuringKey(key);
-      try {
-        const adopted = await adoptPackItems({
-          projectId: client.projectId,
-          items: [{ kind: "component", packId: parsed.packId, slug: parsed.slug, offering: card.offering }],
-        });
-        const current = sessionRef.current;
-        if (current === undefined) return;
-        const invalidated: NleStudioInvalidation[] = adopted.assets.length > 0
-          ? ["catalog", "media"]
-          : ["catalog"];
-        storeSession(await client.refreshOpen(current, { status: current.status, invalidated }));
-      } catch (error) {
-        if (handlePackAdoptMismatch(card, error)) return;
-        throw error;
-      } finally {
-        setEnsuringKey(prev => (prev === key ? undefined : prev));
-      }
-    });
-  };
-
   const addProjectMedia = (entry: NleStudioMediaEntry) => {
     const at = mediaPlacementAtPlayhead();
     void perform(async () => { await acceptMediaPlacement(await placeMediaOnNewTracks([entry.id], at)); });
@@ -673,27 +503,6 @@ export function useCatalogAndMediaActions({
         setPendingMediaDrop(undefined);
       }
     }, { afterGestures: true });
-  };
-
-  const adoptShelfAsset = (card: StudioShelfAssetCard) => {
-    const key = packCardKey(card.packId, card.id);
-    void perform(async () => {
-      setEnsuringKey(key);
-      try {
-        await adoptPackItems({
-          projectId: client.projectId,
-          items: [{ kind: "asset", packId: card.packId, path: card.asset }],
-        });
-        const current = sessionRef.current;
-        if (current === undefined) return;
-        storeSession(await client.refreshOpen(current, { status: current.status, invalidated: ["media"] }));
-      } catch (error) {
-        if (handlePackAdoptMismatch(card, error)) return;
-        throw error;
-      } finally {
-        setEnsuringKey(prev => (prev === key ? undefined : prev));
-      }
-    });
   };
 
   const importProjectMedia = (files: readonly File[], folder: string | null, targetPlacement?: MediaPlacementAt) =>
@@ -784,12 +593,6 @@ export function useCatalogAndMediaActions({
   };
 
   return {
-    shelf,
-    refreshShelf,
-    ensuringKey,
-    installingPacks,
-    installingPackJobs,
-    cancelPackInstall,
     assetDrag,
     catalogDrag,
     floatingDrag,
@@ -801,9 +604,6 @@ export function useCatalogAndMediaActions({
     filePlacement,
     mediaPlacementAtPlayhead,
     processTargets,
-    downloadShelfCard,
-    adoptShelfOffering,
-    adoptShelfAsset,
     addProjectMedia,
     importProjectMedia,
     changeMediaAsset,

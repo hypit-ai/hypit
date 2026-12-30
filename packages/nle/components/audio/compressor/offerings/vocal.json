@@ -1,0 +1,23 @@
+{
+  "title": {
+    "zh-CN": "口播动态压缩",
+    "zh-TW": "口播動態壓縮",
+    "en": "Vocal Compressor",
+    "ja": "ボーカルコンプ",
+    "ko": "보컬 컴프레서",
+    "es": "Compresor vocal",
+    "fr": "Compresseur vocal",
+    "de": "Sprachkompressor",
+    "pt": "Compressor vocal"
+  },
+  "parameters": {
+    "compressor": {
+      "thresholdDb": -18,
+      "ratio": 4,
+      "attackMs": 12,
+      "releaseMs": 180,
+      "makeupDb": 3.5,
+      "mix": 100
+    }
+  }
+}

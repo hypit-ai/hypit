@@ -263,7 +263,7 @@ function defaultGrantErrorMessage(
     case "auth_required":
     case "missing_token":
     case "invalid_token":
-      return `Sign in to Hypit to install Pack "${packId}".`;
+      return `Sign in to Hypit to download Pack "${packId}".`;
     case "invalid_api_key":
     case "key_expired":
     case "key_disabled":
