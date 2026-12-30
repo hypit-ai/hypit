@@ -201,7 +201,7 @@ export const canvasEn = {
   "library.deleteFolder": "Delete folder",
   "library.deleteMedia": "Delete media",
   "library.deleteFolderConfirm": "Deleting \"{name}\" permanently removes this folder and all unreferenced files inside it.",
-  "library.deleteMediaConfirm": "Remove \"{name}\" from Project Media? Media files and attachments remain intact.",
+  "library.deleteMediaConfirm": "Deleting \"{name}\" permanently removes the file from the project.",
 
   // Media player & lightbox controls
   "player.play": "Play",

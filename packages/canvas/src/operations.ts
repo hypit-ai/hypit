@@ -1517,7 +1517,7 @@ export class CanvasOperations {
         ? entry.displayName
         : (output.media.path.split("/").at(-1) ?? output.media.path);
       const mediaType = entry !== undefined && entry.state !== "invalid" ? entry.mediaType : undefined;
-      const publishedAt = output.createdAt ?? (entry !== undefined && entry.state !== "invalid" ? entry.adoptedAt : undefined);
+      const publishedAt = output.createdAt ?? (entry !== undefined && entry.state !== "invalid" ? entry.createdAt : undefined);
       return {
         index,
         file: {

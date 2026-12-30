@@ -1,4 +1,4 @@
-import { assertSystemFontFamily, isSystemFontFamily, resolveLocalizedLabel, type LocalizedLabel, type SupportedLocale } from "@hypit/project";
+import { assertProjectAssetPath, assertSystemFontFamily, isSystemFontFamily, resolveLocalizedLabel, type LocalizedLabel, type SupportedLocale } from "@hypit/project";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { fontAssetSlotName } from "../delivery/text.js";
 import { assertIdentity } from "../implementation.js";
@@ -348,7 +348,7 @@ export const p = {
     }
     if (options.defaultAssets !== undefined) {
       for (const rel of options.defaultAssets) {
-        assertCleanDefaultAssetPath(rel, "SDK font field defaultAssets");
+        assertProjectAssetPath(rel, "SDK font field defaultAssets");
       }
     }
     return {
@@ -384,7 +384,7 @@ export const p = {
     readonly defaultAsset?: string;
   }): SdkAssetField & (Required extends true ? { readonly required: true } : { readonly required?: Required }) {
     if (options.defaultAsset !== undefined) {
-      assertCleanDefaultAssetPath(options.defaultAsset, "SDK asset field defaultAsset");
+      assertProjectAssetPath(options.defaultAsset, "SDK asset field defaultAsset");
     }
     return {
       kind: "asset",
@@ -497,14 +497,6 @@ export const p = {
 } as const;
 
 const hexColorPattern = /^#[\da-f]{6}$/iu;
-
-function assertCleanDefaultAssetPath(value: string, label: string): void {
-  if (typeof value !== "string" || value.trim().length === 0 || value !== value.trim()
-    || value.startsWith("/") || value.startsWith("assets/")
-    || value.includes("..") || value.includes(":") || value.includes("\\")) {
-    throw new Error(`${label} must be a clean Pack/project relative asset path (got ${JSON.stringify(value)}).`);
-  }
-}
 
 function clampNumber(value: number, field: { readonly min?: number; readonly max?: number }): number {
   let result = value;

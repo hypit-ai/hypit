@@ -98,7 +98,7 @@ export type CanvasSessionClient = {
     options?: { readonly quiet?: boolean },
   ) => Promise<CanvasStudioOperationReceipt>;
   readonly editHistory: (direction: "undo" | "redo") => Promise<void>;
-  readonly importMedia: (file: File, folder?: string | null) => Promise<MediaReference>;
+  readonly importMedia: (file: File, folder?: string) => Promise<MediaReference>;
   readonly editMediaAsset: (edit: ProjectAssetEdit) => Promise<ProjectAssetEditResult>;
   readonly quote: (input: CanvasQuoteRequest, signal?: AbortSignal) => Promise<CanvasQuoteReceipt>;
   readonly invoke: (node: string, receipt: CanvasQuoteReceipt) => Promise<CanvasInvokeReceipt>;
@@ -333,7 +333,7 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
       if (result.nodes.length > 0) await refreshBoard();
     });
 
-  const importMedia = async (file: File, folder?: string | null): Promise<MediaReference> => {
+  const importMedia = async (file: File, folder?: string): Promise<MediaReference> => {
     try {
       const result = await importProjectMediaFile(projectId, file, folder);
       return result.reference;

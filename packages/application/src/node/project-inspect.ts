@@ -341,15 +341,10 @@ export async function importProjectAssetFile(
   options?: { readonly signal?: AbortSignal },
 ) {
   const sourcePath = resolve(request.sourcePath);
-  let target: { readonly path: string } | undefined;
-  if (request.target !== undefined) {
-    const cleaned = request.target.replaceAll("\\", "/").replace(/^\.\//u, "").replace(/\/+$/u, "");
-    target = { path: cleaned.startsWith("assets/") ? cleaned : `assets/${cleaned}` };
-  }
   const adopted = await host.assets.adopt({
     sourcePath,
     ...(request.sourceName === undefined ? {} : { sourceName: request.sourceName }),
-    ...(target === undefined ? {} : { target }),
+    ...(request.target === undefined ? {} : { target: { path: request.target } }),
     ...(request.folder === undefined ? {} : { folder: request.folder }),
   }, options);
   const entry = adopted.catalog.entries.find(item => item.reference.path === adopted.reference.path);
@@ -540,20 +535,17 @@ function normalizeComponentRelPath(raw: string): string {
     throw new HypitError("invalid-request", "invalid-component-path", "Component file path must not be empty.");
   }
   if (cleaned.startsWith("/") || isAbsolute(cleaned) || /^[A-Za-z]:/u.test(cleaned)) {
-    throw new HypitError("invalid-request", "invalid-component-path", "Component path must be relative to components/.");
+    throw new HypitError("invalid-request", "invalid-component-path", "Component path must be project-relative, such as components/badge.ts.");
   }
-  const prefixed = cleaned === "components" || cleaned.startsWith("components/")
-    ? cleaned
-    : `components/${cleaned}`;
-  assertProjectRelativePath(prefixed, "Component file");
-  if (prefixed === "components" || !prefixed.startsWith("components/")) {
-    throw new HypitError("invalid-request", "invalid-component-path", "Component path must stay inside components/.");
+  assertProjectRelativePath(cleaned, "Component file");
+  if (!cleaned.startsWith("components/")) {
+    throw new HypitError("invalid-request", "invalid-component-path", "Component path must be project-relative and inside components/, such as components/badge.ts.");
   }
-  const segments = prefixed.split("/");
+  const segments = cleaned.split("/");
   if (segments.some(seg => SKIPPED_COMPONENT_DIRS.has(seg))) {
-    throw new HypitError("invalid-request", "invalid-component-path", `Component path cannot reference restricted segment: ${prefixed}`);
+    throw new HypitError("invalid-request", "invalid-component-path", `Component path cannot reference restricted segment: ${cleaned}`);
   }
-  return prefixed;
+  return cleaned;
 }
 
 async function resolveSafeComponentsRoot(root: string): Promise<{
@@ -633,7 +625,7 @@ export async function listProjectComponentFiles(
     }
   };
   if (rawName !== undefined && rawName.length > 0) {
-    const normalizedRel = normalizeComponentRelPath(rawName);
+    const normalizedRel = normalizeComponentRelPath(`components/${rawName}`);
     const name = normalizedRel.slice("components/".length);
     const dirTarget = resolve(componentsRoot, name);
     if (!isWithinDirectory(componentsRoot, dirTarget, false)) {

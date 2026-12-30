@@ -246,7 +246,7 @@ const de: NleMessages = {
   "library.sort": "Sortieren",
   "library.sortBy": "Sortieren nach",
   "library.sortDirection": "Reihenfolge",
-  "library.sort.adoptedAt": "Importzeit",
+  "library.sort.createdAt": "Importzeit",
   "library.sort.name": "Name",
   "library.sort.duration": "Dauer",
   "library.sort.oldestNewest": "Älteste zuerst",
@@ -320,7 +320,7 @@ const de: NleMessages = {
   "bin.media.deleteFolderTitle": "Ordner löschen",
   "bin.media.deleteMediaTitle": "Medium löschen",
   "bin.media.deleteFolderBody": "Beim Löschen von „{name}“ werden dieser Ordner und alle darin enthaltenen ungenutzten Dateien dauerhaft entfernt.",
-  "bin.media.deleteMediaBody": "„{name}“ aus der Projektbibliothek entfernen? Dateien auf der Festplatte bleiben erhalten.",
+  "bin.media.deleteMediaBody": "Beim Löschen von „{name}“ wird die Datei dauerhaft aus dem Projekt entfernt.",
 
   "clipMenu.split": "Am Abspielkopf teilen",
   "clipMenu.trimStart": "Vor Abspielkopf kürzen",

@@ -126,8 +126,7 @@ async function selectContent({ project, only, include = [] }: PackFilesInput): P
     problems.push(...await checkImports(component, shownPath(root, component)));
     const named = await Promise.all(component.files.filter(file => isComponentCode(file.path))
       .map(async ({ path, address }) => (await readComponentCode(path, await readFile(address, "utf8")))?.defaultAssets ?? []));
-    for (const asset of [...componentAssets(project.componentEnvironment, component.name), ...named.flat()]) {
-      const path = `assets/${asset}`;
+    for (const path of [...componentAssets(project.componentEnvironment, component.name), ...named.flat()]) {
       if (!wanted.has(path)) wanted.set(path, `"${component.name}" uses ${path}, which is not in the project.`);
     }
   }

@@ -209,7 +209,7 @@ async function load(input: LoadInput, directory: string): Promise<string> {
     const timeline = join(contents, packTimelineFile);
     const loaded = await loadPackComponents({
       directory: contents,
-      files: files.filter(file => file.path.startsWith("assets/")).map(file => file.path.slice("assets/".length)),
+      files: files.map(file => file.path).filter(path => path.startsWith("assets/")),
       ...(existsSync(timeline) ? { timeline: await readFile(timeline, "utf8") } : {}),
     });
     problems.addAll(loaded.problems);

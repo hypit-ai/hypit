@@ -48,7 +48,7 @@ function clampProgress(value: number | undefined): number | undefined {
 
 /**
  * Lightweight host-scoped registry for active long-running local/background jobs
- * (library downloads, proxy transcodes, exports, invocations).
+ * (Pack downloads, proxy transcodes, exports, invocations).
  * Feeds both live UI/Agent observation and ApplicationHost idle-exit protection.
  */
 export class ApplicationJobTracker {

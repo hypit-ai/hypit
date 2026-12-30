@@ -13,7 +13,7 @@ export type AdoptExecutionAssetRequest = {
   readonly resource?: string;
   /** Optional project-relative destination path (`assets/...`) for single-resource adoption, or directory prefix for multi-resource adoption. */
   readonly target?: string;
-  /** Optional destination subfolder path relative to `assets/` (ignored when `target` is given). */
+  /** Optional project-relative destination folder such as `assets/shots` (ignored when `target` is given). */
   readonly folder?: string;
   /** Release the Execution Delivery Spool immediately once all selected resources are adopted (default: `true`). */
   readonly release?: boolean;
@@ -49,11 +49,10 @@ function normalizeTargetPrefix(raw: string): string {
   if (cleaned.length === 0) {
     throw new HypitError("invalid-request", "invalid-target", "Adoption target path cannot be empty.");
   }
-  const prefixed = cleaned.startsWith("assets/") ? cleaned : `assets/${cleaned}`;
-  if (prefixed.split("/").some(segment => segment === "" || segment === "." || segment === "..")) {
+  if (cleaned.split("/").some(segment => segment === "" || segment === "." || segment === "..")) {
     throw new HypitError("invalid-request", "invalid-target", `Adoption target path ${raw} is invalid.`);
   }
-  return prefixed;
+  return cleaned;
 }
 
 function resolveExecutionClient(project: ProjectHost): ExecutionClient {

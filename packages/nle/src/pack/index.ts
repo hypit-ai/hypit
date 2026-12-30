@@ -68,7 +68,7 @@ function usedComponents(timeline: string | undefined): readonly string[] {
  */
 export async function loadPackComponents(input: {
   readonly directory: string;
-  /** Files under `assets/` of the Pack, relative to it. */
+  /** Paths of the files in `assets/`, relative to the Pack. */
   readonly files: readonly string[];
   /** The timeline of the Pack as text. */
   readonly timeline?: string;

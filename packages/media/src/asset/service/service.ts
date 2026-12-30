@@ -40,9 +40,8 @@ export class ProjectAssetService {
   readonly #adapter: ProjectAssetCollectionAdapter;
   readonly #listeners = new Set<ProjectAssetServiceListener>();
   #writes: Promise<void> = Promise.resolve();
-  #catalog: ProjectAssetCatalog = { generation: 0, entries: [], root: { folders: [], assets: [] } };
+  #catalog: ProjectAssetCatalog | undefined;
   #lastSnapshotKey: string | undefined;
-  #observed = false;
   #refreshing: Promise<ProjectAssetCatalog> | undefined;
   #closed = false;
 
@@ -71,7 +70,7 @@ export class ProjectAssetService {
 
   async observe(): Promise<ProjectAssetCatalog> {
     this.#assertOpen();
-    if (!this.#observed) return await this.refresh();
+    if (this.#catalog === undefined) return await this.refresh();
     return structuredClone(this.#catalog);
   }
 
@@ -90,16 +89,15 @@ export class ProjectAssetService {
     const task = this.#adapter.scan().then(({ entries, root }) => {
       this.#assertOpen();
       const snapshotKey = JSON.stringify([entries, root]);
-      if (onlyIfChanged && this.#observed && snapshotKey === this.#lastSnapshotKey) {
+      if (onlyIfChanged && this.#catalog !== undefined && snapshotKey === this.#lastSnapshotKey) {
         return structuredClone(this.#catalog);
       }
       this.#lastSnapshotKey = snapshotKey;
       this.#catalog = {
-        generation: this.#catalog.generation + 1,
+        generation: (this.#catalog?.generation ?? 0) + 1,
         entries: structuredClone(entries),
         root: structuredClone(root),
       };
-      this.#observed = true;
       const snapshot = structuredClone(this.#catalog);
       for (const listener of this.#listeners) {
         try {

@@ -5,6 +5,7 @@ import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  assertProjectAssetPath,
   createProjectComponentEnvironment,
   defineHypitComponent,
   formatComponentMediaVersion,
@@ -551,14 +552,12 @@ async function scanComponentOfferings(options: {
       let assets: Readonly<Record<string, string>> | undefined;
       if (record.assets !== undefined) {
         if (record.assets === null || typeof record.assets !== "object" || Array.isArray(record.assets)) {
-          throw new Error("Offering assets must be a record of slot -> relative asset path.");
+          throw new Error("Offering assets must be a record of slot -> project-relative asset path.");
         }
         const out: Record<string, string> = {};
         for (const [slot, value] of Object.entries(record.assets as Readonly<Record<string, unknown>>)) {
-          if (typeof value !== "string" || value.trim().length === 0) {
-            throw new Error(`Offering asset "${slot}" must be a non-empty string.`);
-          }
-          out[slot] = value.trim();
+          assertProjectAssetPath(value, `Offering asset "${slot}"`);
+          out[slot] = value;
         }
         if (Object.keys(out).length > 0) assets = out;
       }

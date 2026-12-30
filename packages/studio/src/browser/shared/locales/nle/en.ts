@@ -261,7 +261,7 @@ export const nleEn = {
   "library.sort": "Sort",
   "library.sortBy": "Sort by",
   "library.sortDirection": "Sort direction",
-  "library.sort.adoptedAt": "Import time",
+  "library.sort.createdAt": "Import time",
   "library.sort.name": "Name",
   "library.sort.duration": "Duration",
   "library.sort.oldestNewest": "Oldest–newest",
@@ -338,7 +338,7 @@ export const nleEn = {
   "bin.media.deleteFolderTitle": "Delete folder",
   "bin.media.deleteMediaTitle": "Delete media",
   "bin.media.deleteFolderBody": "Deleting “{name}” permanently removes this folder and all unreferenced files inside it.",
-  "bin.media.deleteMediaBody": "Remove “{name}” from the project library? Media files on disk are kept.",
+  "bin.media.deleteMediaBody": "Deleting “{name}” permanently removes the file from the project.",
 
   // Context menus
   "clipMenu.split": "Split at playhead",

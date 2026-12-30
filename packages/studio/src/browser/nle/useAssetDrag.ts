@@ -42,7 +42,7 @@ export function useAssetDrag(
   playheadTime: ExactTemporalValue,
   busy: boolean,
   place: (drop: MediaDrop) => void,
-  moveToFolder: (asset: string, folder: string | null) => void,
+  moveToFolder: (asset: string, folder: string) => void,
   onStopPlayback?: () => void,
 ) {
   const scene = index?.scene;
@@ -51,7 +51,7 @@ export function useAssetDrag(
     y: number;
     appearance: NleTimelineAppearance;
     drop?: MediaDrop;
-    folder?: string | null;
+    folder?: string;
     position?: TimelinePlacementPosition;
   }>();
 
@@ -68,7 +68,7 @@ export function useAssetDrag(
     let drop: MediaDrop | undefined;
     let heldSnap: TimelineSnap | undefined;
     let snapDestination: string | undefined;
-    let folder: string | null | undefined;
+    let folder: string | undefined;
     let pointer = { x, y, alt: event.altKey };
     let viewport: HTMLElement | undefined;
     const boundaries = index.boundaries;
@@ -250,8 +250,7 @@ export function useAssetDrag(
       if (!viewport && !drop) {
         const hit = document.elementFromPoint(pointer.x, pointer.y);
         if (asset) {
-          const folderId = hit?.closest<HTMLElement>("[data-media-folder-drop]")?.dataset.mediaFolderDrop;
-          folder = folderId === "" ? null : folderId;
+          folder = hit?.closest<HTMLElement>("[data-media-folder-drop]")?.dataset.mediaFolderDrop;
         }
         if (offering?.kind === "process" && offering.medium === "audio" && offering.scopes.includes("bus")) {
           const bus = hit?.closest<HTMLElement>("[data-bus-process-drop]")?.dataset.busProcessDrop;

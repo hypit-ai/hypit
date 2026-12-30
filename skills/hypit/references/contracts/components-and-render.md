@@ -75,7 +75,7 @@ Import from `@hypit/sdk` (bridged automatically by `ProjectComponentService`):
     `p.time` (`unit: "frames"`, `positive`), `p.timeRange`
   - Composites: `p.vec2` (`prefixes`, `animatable`), `p.path` (cubic Bezier, `animatable`)
   - Assets, Pictures & Fonts:
-    - `p.asset({ label, kinds?, required?, defaultAsset? })` (`kinds`: `"video" | "image" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data"`) — wires SVML `<asset-input>` and resolves in `render({ assets })` as a typed `SdkBoundAsset` (`asMediaInput`, `asDependency(id?)`, `readBytes()`, `readText()`, `readJson()`, `asLut(amount?)`, `asFont(options?)`).
+    - `p.asset({ label, kinds?, required?, defaultAsset? })` (`kinds`: `"video" | "image" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data"`) — wires SVML `<asset-input>` and resolves in `render({ assets })` as a typed `SdkBoundAsset` (`asMediaInput`, `asDependency(id?)`, `readBytes()`, `readText()`, `readJson()`, `asLut(amount?)`, `asFont(options?)`). `defaultAsset` and an Offering's `assets` values are project asset paths written exactly as in `timeline.svml` (for example `assets/fonts/title.ttf`).
     - `p.picture({ label, required?, defaultFit?, space?: "frame" | "source" })` — declares a named
       live timeline Picture input port (SVML `<picture-input>`), readable via `render({ pictures })`
       as `{ bound, defaultFit, space, sourceSize? }`. Not allowed on audio processes; port names

@@ -246,7 +246,7 @@ const zhCN: NleMessages = {
   "library.sort": "排序",
   "library.sortBy": "排序字段",
   "library.sortDirection": "排序方向",
-  "library.sort.adoptedAt": "导入时间",
+  "library.sort.createdAt": "导入时间",
   "library.sort.name": "名称",
   "library.sort.duration": "时长",
   "library.sort.oldestNewest": "远-近",
@@ -320,7 +320,7 @@ const zhCN: NleMessages = {
   "bin.media.deleteFolderTitle": "删除文件夹",
   "bin.media.deleteMediaTitle": "删除素材",
   "bin.media.deleteFolderBody": "删除「{name}」将永久移除该文件夹及其内部未被使用的所有素材文件。",
-  "bin.media.deleteMediaBody": "从项目素材库删除「{name}」。媒体文件和附件会保留。",
+  "bin.media.deleteMediaBody": "删除「{name}」将从项目中永久移除该素材文件。",
 
   "clipMenu.split": "在播放头分割",
   "clipMenu.trimStart": "删除播放头左侧",

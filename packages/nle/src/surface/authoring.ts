@@ -1,3 +1,4 @@
+import { assertProjectAssetPath } from "@hypit/project";
 import type { DescribeNleParameters, NleDeclaredAssetSlot, NleParameterSchema } from "./parameter-description.js";
 import type { NleAnimationAuthoring } from "./animation-authoring.js";
 import { assertImplementationBinding, type ComponentId } from "../implementation.js";
@@ -200,11 +201,7 @@ function assertDeclaredAssetSlots(slots: readonly NleDeclaredAssetSlot[] | undef
       throw new Error(`${label} declaredAssetSlots.${entry.slot}.required must be boolean.`);
     }
     if (entry.defaultAsset !== undefined) {
-      if (typeof entry.defaultAsset !== "string" || entry.defaultAsset.trim().length === 0
-        || entry.defaultAsset.startsWith("/") || entry.defaultAsset.startsWith("assets/")
-        || entry.defaultAsset.includes("..") || entry.defaultAsset.includes(":") || entry.defaultAsset.includes("\\")) {
-        throw new Error(`${label} declaredAssetSlots.${entry.slot}.defaultAsset must be a clean relative asset path.`);
-      }
+      assertProjectAssetPath(entry.defaultAsset, `${label} declaredAssetSlots.${entry.slot}.defaultAsset`);
     }
   }
 }

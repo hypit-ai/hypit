@@ -17,7 +17,7 @@ import { resolveNleComponentDefinitions } from "../surface/component-definition.
 export type LoadedPackComponents = {
   /** Offerings of the components that belong to the Pack. */
   readonly offerings: readonly PackOffering[];
-  /** Files that the Offerings and defaults of each component name, relative to `assets/`. */
+  /** Project-relative paths of the asset files that the Offerings and defaults of each component name. */
   readonly assets: Readonly<Record<string, readonly string[]>>;
   readonly problems: readonly PackProblem[];
 };
@@ -27,7 +27,7 @@ export type StagedPackComponents = {
   readonly root: string;
   /** Components that belong to the Pack. */
   readonly own: readonly string[];
-  /** Files under `assets/` of the Pack, relative to it. */
+  /** Paths of the files in `assets/`, relative to the Pack. */
   readonly files: readonly string[];
   /** The timeline of the Pack as text. */
   readonly timeline?: string;
@@ -52,7 +52,7 @@ export function componentOfferingTitle(environment: ProjectComponentEnvironment,
   return translated.length === 0 ? offering.title : Object.fromEntries(translated);
 }
 
-/** Files that a component names in its Offerings and as defaults of its fields, relative to `assets/`. */
+/** Project-relative paths of the asset files that a component names in its Offerings and as defaults of its fields. */
 export function componentAssets(environment: ProjectComponentEnvironment, component: string): readonly string[] {
   const { authoring } = createNleStudioComponentBridge(environment);
   return [...new Set([
@@ -131,7 +131,7 @@ export async function loadStagedPackComponents(input: StagedPackComponents): Pro
     if (problems.length === 0) {
       for (const component of loaded) {
         assets[component] = componentAssets(environment, component);
-        for (const path of assets[component]) if (!files.has(path)) problem(component, `The component uses assets/${path}, which is not in the Pack.`);
+        for (const path of assets[component]) if (!files.has(path)) problem(component, `The component uses ${path}, which is not in the Pack.`);
       }
       if (input.timeline !== undefined) problems.push(...timelineProblems(environment, input.timeline));
     }

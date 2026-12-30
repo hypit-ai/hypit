@@ -297,7 +297,7 @@ async function checkComponentCode({ directory, files, texts, problems, imports }
         `The component uses "${api}" of a web page. Components draw in a Worker, which does not have it.`);
     }
     for (const asset of facts.defaultAssets) {
-      if (!files.has(`assets/${asset}`)) problems.add(file, atLine(lineOf(text, asset)), `The default asset assets/${asset} is not in the Pack.`);
+      if (!files.has(asset)) problems.add(file, atLine(lineOf(text, asset)), `The default asset ${asset} is not in the Pack.`);
     }
   }
 }

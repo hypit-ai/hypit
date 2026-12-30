@@ -844,13 +844,9 @@ export class NleStudioProductSession {
         }
         if (entry.family === undefined) {
           const asset = {
-            id: entry.reference.path, name, kind: entry.kind, mediaType: entry.mediaType, adoptedAt: entry.adoptedAt,
+            id: entry.reference.path, name, kind: entry.kind, mediaType: entry.mediaType, createdAt: entry.createdAt,
             ...(entry.fileExtension === undefined ? {} : { fileExtension: entry.fileExtension }),
           };
-          if (entry.state === "missing") {
-            return { ...asset, state: "missing" as const,
-              ...(entry.diagnostic === undefined ? {} : { diagnostic: entry.diagnostic }) };
-          }
           try {
             const resource = await this.#openAssetResource(entry.reference.path);
             return { ...asset, state: "available" as const,
@@ -869,7 +865,7 @@ export class NleStudioProductSession {
         const durationFrames = projectedFrames !== undefined && Number.isSafeInteger(projectedFrames)
           && projectedFrames > 0 ? projectedFrames : undefined;
         const media = {
-          id: entry.reference.path, name, kind, mediaType: entry.mediaType, adoptedAt: entry.adoptedAt,
+          id: entry.reference.path, name, kind, mediaType: entry.mediaType, createdAt: entry.createdAt,
           ...(entry.fileExtension === undefined ? {} : { fileExtension: entry.fileExtension }),
           ...(entry.picture === undefined ? {} : {
             pictureKind: entry.picture.kind,
@@ -881,10 +877,6 @@ export class NleStudioProductSession {
           ...(entry.duration === undefined ? {} : { duration: entry.duration }),
           ...(durationFrames === undefined ? {} : { durationFrames }),
         };
-        if (entry.state === "missing") {
-          return { ...media, state: "missing" as const,
-            ...(entry.diagnostic === undefined ? {} : { diagnostic: entry.diagnostic }) };
-        }
         try {
           const resource = await this.#openMediaResource(entry.reference.path);
           return { ...media, state: "available" as const,
@@ -2831,20 +2823,17 @@ export class NleStudioProductSession {
           if (rec !== undefined) ownedGroups.add(rec.group);
         }
       }
-      const normalizeProjectAssetCandidate = (relPath: string): string =>
-        relPath.startsWith("assets/") ? relPath : `assets/${relPath}`;
       if (offeringAssets !== undefined) {
         for (const [slot, relPath] of Object.entries(offeringAssets)) {
           if (Object.hasOwn(merged, slot)) continue;
           const dot = slot.indexOf(".");
           if (dot > 0 && ownedGroups.has(slot.slice(0, dot))) continue;
-          const candidate = normalizeProjectAssetCandidate(relPath);
           try {
-            const asset = await this.#project.assets.resolveAsset({ path: candidate });
+            const asset = await this.#project.assets.resolveAsset({ path: relPath });
             merged[slot] = { path: asset.reference.path };
           } catch {
             throw new Error(
-              `Component ${component} requires offering asset "${relPath}" for slot "${slot}" (checked ${candidate}).`,
+              `Component ${component} requires offering asset "${relPath}" for slot "${slot}".`,
             );
           }
         }
@@ -2855,14 +2844,13 @@ export class NleStudioProductSession {
         if (Object.hasOwn(merged, decl.slot)) continue;
         const dot = decl.slot.indexOf(".");
         if (dot > 0 && ownedGroups.has(decl.slot.slice(0, dot))) continue;
-        const candidate = normalizeProjectAssetCandidate(decl.defaultAsset);
         try {
-          const asset = await this.#project.assets.resolveAsset({ path: candidate });
+          const asset = await this.#project.assets.resolveAsset({ path: decl.defaultAsset });
           merged[decl.slot] = { path: asset.reference.path };
         } catch {
           if (decl.required === true) {
             throw new Error(
-              `Component ${component} requires default asset "${decl.defaultAsset}" for slot "${decl.slot}" (checked ${candidate}).`,
+              `Component ${component} requires default asset "${decl.defaultAsset}" for slot "${decl.slot}".`,
             );
           }
         }

@@ -128,7 +128,7 @@ export function useCatalogAndMediaActions({
   }>();
 
   const dropAssetRef = useRef<(drop: MediaDrop) => void>(() => {});
-  const moveDraggedMediaRef = useRef<(asset: string, folder: string | null) => void>(() => {});
+  const moveDraggedMediaRef = useRef<(asset: string, folder: string) => void>(() => {});
   const waitingMediaDrop = useRef<{ key: string; scope: string } | undefined>(undefined);
   const readingMediaDrop = useRef(false);
 
@@ -505,7 +505,7 @@ export function useCatalogAndMediaActions({
     }, { afterGestures: true });
   };
 
-  const importProjectMedia = (files: readonly File[], folder: string | null, targetPlacement?: MediaPlacementAt) =>
+  const importProjectMedia = (files: readonly File[], folder: string | undefined, targetPlacement?: MediaPlacementAt) =>
     void perform(async () => {
       if (targetPlacement !== undefined) setFilePlacement(targetPlacement);
       const media: string[] = [];

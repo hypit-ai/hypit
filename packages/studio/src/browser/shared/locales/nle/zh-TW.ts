@@ -246,7 +246,7 @@ const zhTW: NleMessages = {
   "library.sort": "排序",
   "library.sortBy": "排序欄位",
   "library.sortDirection": "排序方向",
-  "library.sort.adoptedAt": "匯入時間",
+  "library.sort.createdAt": "匯入時間",
   "library.sort.name": "名稱",
   "library.sort.duration": "時長",
   "library.sort.oldestNewest": "舊到新",
@@ -320,7 +320,7 @@ const zhTW: NleMessages = {
   "bin.media.deleteFolderTitle": "刪除資料夾",
   "bin.media.deleteMediaTitle": "刪除素材",
   "bin.media.deleteFolderBody": "刪除「{name}」將永久移除該資料夾及其內部未被使用的所有素材檔案。",
-  "bin.media.deleteMediaBody": "從專案素材庫移除「{name}」？磁碟上的媒體檔案會保留。",
+  "bin.media.deleteMediaBody": "刪除「{name}」將從專案中永久移除該素材檔案。",
 
   "clipMenu.split": "在播放頭分割",
   "clipMenu.trimStart": "刪除播放頭左側",

@@ -122,7 +122,7 @@ export const componentActions: readonly ActionDefinition[] = [
     cli: { group: "component", action: "read", positional: "path" },
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
-      path: s.id("File path inside components/ (e.g. components/badge.ts or badge/index.ts)."),
+      path: s.id("Project-relative file path inside components/ (e.g. components/badge.ts or components/badge/index.ts)."),
     }, { required: ["path"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
@@ -150,7 +150,7 @@ export const componentActions: readonly ActionDefinition[] = [
     cli: { group: "component", action: "write", positional: "path", textFileField: "content" },
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
-      path: s.id("File path inside components/ (e.g. components/callout-badge.ts or components/globe/scene.ts)."),
+      path: s.id("Project-relative file path inside components/ (e.g. components/callout-badge.ts or components/globe/scene.ts)."),
       content: s.string({ description: "Full UTF-8 source file content." }),
     }, { required: ["path", "content"] }),
     async execute(ctx, input) {
@@ -195,7 +195,7 @@ export const componentActions: readonly ActionDefinition[] = [
     cli: { group: "component", action: "remove", positional: "path" },
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
-      path: s.id("Component file or folder path inside components/ to remove."),
+      path: s.id("Project-relative component file or folder path to remove (e.g. components/badge.ts or components/globe)."),
     }, { required: ["path"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();

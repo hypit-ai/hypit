@@ -33,7 +33,7 @@ export type NleStudioMediaEntry = {
   readonly mediaType?: string;
   readonly fileExtension?: string;
   /** Present when the Asset metadata was read successfully. */
-  readonly adoptedAt?: string;
+  readonly createdAt?: string;
   readonly pictureKind?: "constant" | "signal";
   readonly displayAspectRatio?: number;
   readonly averageFrameRate?: MediaRational;

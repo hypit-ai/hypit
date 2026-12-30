@@ -144,18 +144,20 @@ Supports `video`, `image`, `audio`, `lut` (`.cube`), `font`, `lottie`, `model-3d
 ```sh
 hypit asset inspect [--kind video|image|audio|lut|font|lottie|model-3d|data] --json
 hypit asset inspect assets/take-1.mp4 --json   # Dimensions, averageFrameRate, colorimetry, alpha, audioStreams
-hypit asset import /path/to/clip.mp4 [--to assets/takes/take-1.mp4] [--folder takes]
+hypit asset import /path/to/clip.mp4 [--to assets/takes/take-1.mp4] [--folder assets/takes]
 hypit asset import /path/to/look.cube --to assets/looks/film.cube
-hypit asset adopt <invocation-id> [--wait] [--output <name>] [--resource <name>] [--to assets/shots/hero] [--folder shots] [--keep]
-hypit asset remove-folder <folder-path>        # Permanently removes real folder under assets/ (blocked if any file inside is referenced)
+hypit asset adopt <invocation-id> [--wait] [--output <name>] [--resource <name>] [--to assets/shots/hero] [--folder assets/shots] [--keep]
+hypit asset remove-folder assets/old-takes     # Permanently removes a real folder (blocked if any file inside is referenced)
 hypit asset remove assets/unused.mp4           # Refuses removal if strongly referenced by timeline.svml or canvas.json
 ```
 
 All project assets are plain bare files stored directly inside `<project>/assets/` (or any real
 subfolder under `assets/`); copying or dropping files directly into `assets/` is picked up
-automatically and probed into `.hypit/cache/assets/probe.json`. `--to` sets the explicit target
-file path under `assets/` (for multi-output `asset adopt`, `--to` acts as a directory prefix under
-`assets/`), and `--folder` places the file inside a real subfolder under `assets/`. `asset adopt`
+automatically and probed into `.hypit/cache/assets/probe.json`. Every path that names an asset file
+or folder is relative to the project root, for example `assets/takes/take-1.mp4`, and stays inside
+`assets/`. `--to` sets the target file path (for multi-output `asset adopt`, `--to` acts as a
+directory prefix), and `--folder` places the file inside a real folder such as `assets/takes`.
+`asset adopt`
 streams completed Execution outputs directly into `assets/` without scratch files and releases the
 Execution Delivery Spool by default (pass `--keep` only when another consumer still needs the same
 Invocation). `asset remove` and `asset remove-folder` protect all `timeline.svml` references (including

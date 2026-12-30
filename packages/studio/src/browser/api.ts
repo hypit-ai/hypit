@@ -203,10 +203,10 @@ export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> 
 export async function importProjectMediaFile(
   projectId: string,
   file: File,
-  folder?: string | null,
+  folder?: string,
 ): Promise<{ readonly reference: MediaAssetReference }> {
   const query = new URLSearchParams({ name: file.name });
-  if (folder !== undefined && folder !== null && folder.length > 0) query.set("folder", folder);
+  if (folder !== undefined) query.set("folder", folder);
   const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/assets/import?${query}`, {
     method: "POST",
     headers: {

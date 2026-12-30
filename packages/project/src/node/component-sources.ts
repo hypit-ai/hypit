@@ -103,7 +103,7 @@ const inlinePageUse = /\b(document|window)(?=\.[A-Za-z_$])|\b(getComputedStyle)(
 export type ComponentCodeFacts = {
   /** Web page APIs the code uses, such as `document`. */
   readonly pageApis: readonly string[];
-  /** Files named as `defaultAsset` or in `defaultAssets`, relative to `assets/`. Computed names are not found here. */
+  /** Project-relative paths named as `defaultAsset` or in `defaultAssets`. Computed names are not found here. */
   readonly defaultAssets: readonly string[];
 };
 

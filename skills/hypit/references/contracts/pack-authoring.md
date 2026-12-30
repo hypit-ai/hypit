@@ -178,7 +178,8 @@ The [component contract](components-and-render.md) applies. In a Pack also:
 - The folders of Hypit (`components/audio`, `color`, `effects`, `elements`, `transitions`, `typography`)
   can hold further components, but cannot be a component themselves.
 - Fonts, images, sounds and tables of a component are files in `assets/`, bound with
-  `p.asset({ label, defaultAsset: "fonts/title.woff2" })`. The path is relative to `assets/`.
+  `p.asset({ label, defaultAsset: "assets/fonts/title.woff2" })`. The path is relative to the
+  project, as in `timeline.svml`. The `assets` of an Offering are written the same way.
 - Components draw in a Worker, without `document`, `window` and other parts of a web page.
 
 ## 5. Timeline, Canvas and Scripts

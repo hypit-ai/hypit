@@ -91,7 +91,7 @@ export async function projectPackContents(project: ProjectHost): Promise<PackCon
     })),
     assets: shownAssets(files, new Set([
       ...sources.documentAssets,
-      ...names.filter(name => sources.used.has(name)).flatMap(name => componentAssets(environment, name)).map(path => `assets/${path}`),
+      ...names.filter(name => sources.used.has(name)).flatMap(name => componentAssets(environment, name)),
     ])),
   };
 }
@@ -120,7 +120,7 @@ export async function loadDirectoryComponents(input: {
   readonly signal?: AbortSignal;
 }): Promise<LoadedPackComponents> {
   const { directory, files, signal } = input;
-  const assets = files.filter(file => file.path.startsWith("assets/")).map(file => file.path.slice("assets/".length));
+  const assets = files.map(file => file.path).filter(path => path.startsWith("assets/"));
   const sources = files.filter(file => file.path.startsWith("components/") || file.path === packTimelineFile);
   const signature = JSON.stringify([assets, await Promise.all(sources.map(async ({ path, address, bytes }) => [path, bytes, (await stat(address)).mtimeMs]))]);
   const timeline = await readText(join(directory, packTimelineFile));
@@ -166,7 +166,7 @@ export async function directoryPackContents(directory: string): Promise<PackCont
     assets: shownAssets(files, new Set([
       ...(timeline === undefined ? [] : indexNleProject(timeline).assetPaths()),
       ...(canvas === undefined ? [] : canvasMediaPaths(canvas)),
-      ...names.filter(name => used.has(name)).flatMap(name => assets[name] ?? []).map(path => `assets/${path}`),
+      ...names.filter(name => used.has(name)).flatMap(name => assets[name] ?? []),
     ])),
   };
 }

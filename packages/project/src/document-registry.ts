@@ -15,6 +15,13 @@ export function assertProjectRelativePath(value: string, label = "Project docume
     `${label} contains an invalid path segment.`);
 }
 
+/** An asset file as every document and component names it: relative to the project, inside `assets/`. */
+export function assertProjectAssetPath(value: unknown, label: string): asserts value is string {
+  assert(typeof value === "string" && value === value.trim(), `${label} must be a project-relative path (got ${JSON.stringify(value)}).`);
+  assertProjectRelativePath(value, label);
+  assert(value.startsWith("assets/"), `${label} must name a file in the project's assets/ directory, such as assets/fonts/title.ttf (got ${JSON.stringify(value)}).`);
+}
+
 export type ProjectDocumentStateObservation = {
   readonly exists: boolean;
   readonly revision?: string;

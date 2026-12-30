@@ -31,7 +31,7 @@ type ExactTemporal = {
 };
 
 type AssetCatalogEntry = {
-  readonly state: "available" | "missing" | "invalid";
+  readonly state: "available" | "invalid";
   readonly reference: { readonly path: string };
   readonly kind?: string;
   readonly mediaType?: string;
@@ -93,8 +93,7 @@ function formatAssetRow(entry: AssetCatalogEntry): string {
   const audioCount = entry.audioStreams?.length ?? 0;
   const audio = entry.audio ? (audioCount > 1 ? `audio(${audioCount})` : "audio") : "";
   const meta = [dims, fps, dur, audio].filter(Boolean).join(" · ");
-  const missingTag = entry.state === "missing" ? "[MISSING] " : "";
-  return `${missingTag}${kind} ${entry.reference.path}${meta ? `  (${meta})` : ""}`;
+  return `${kind} ${entry.reference.path}${meta ? `  (${meta})` : ""}`;
 }
 
 function formatInspectLines(response: {
