@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Component, type ReactNode, lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import {
   ApplicationApiError,
@@ -45,6 +45,27 @@ function isTransientAttachFailure(cause: unknown): boolean {
   if (!(cause instanceof ApplicationApiError)) return true;
   if (cause.category === "unavailable") return true;
   return cause.status === 429 || cause.status === 502 || cause.status === 503 || cause.status === 504;
+}
+
+function WorkspaceFailure({ message }: { readonly message: string }) {
+  const { t } = useI18n();
+  return (
+    <div className="workspace-status-center" role="alert">
+      <p className="studio-field-error">{message}</p>
+      <button type="button" className="studio-btn-primary" onClick={() => window.location.reload()}>{t("app.retry")}</button>
+    </div>
+  );
+}
+
+// Keep project navigation available even when an editor fails during mount.
+class WorkspaceBoundary extends Component<{ children: ReactNode }, { error?: string }> {
+  override state: { error?: string } = {};
+  static getDerivedStateFromError(cause: unknown) {
+    return { error: cause instanceof Error ? cause.message : String(cause) };
+  }
+  override render() {
+    return this.state.error === undefined ? this.props.children : <WorkspaceFailure message={this.state.error} />;
+  }
 }
 
 function KeepAliveWorkspaceStage({
@@ -189,11 +210,7 @@ function KeepAliveWorkspaceStage({
       ) : null;
     }
     if (slot.error) {
-      return (
-        <div className="workspace-status-center">
-          <p className="studio-field-error">{slot.error}</p>
-        </div>
-      );
+      return <WorkspaceFailure message={slot.error} />;
     }
     if (!slot.handle) {
       return (
@@ -268,7 +285,9 @@ function KeepAliveWorkspaceStage({
           data-active={activeProduct === "nle" ? "true" : "false"}
           aria-hidden={activeProduct !== "nle"}
         >
-          {renderSlot("nle", nleSlot, activeProduct === "nle")}
+          <WorkspaceBoundary key={projectId}>
+            {renderSlot("nle", nleSlot, activeProduct === "nle")}
+          </WorkspaceBoundary>
         </div>
       )}
     </>

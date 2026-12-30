@@ -1,5 +1,5 @@
-import { assertExactTemporalValue, compareExactTemporalValues, exactTemporalZero, type ExactTemporalValue } from "@hypit/temporal/algebra";
-import { studioFrameTime } from "@hypit/nle/session/shared";
+import { assertExactTemporalValue, exactTemporalZero, type ExactTemporalValue } from "@hypit/temporal/algebra";
+import { clampStudioTime, studioFramePosition, studioPositionTime } from "@hypit/nle/session/shared";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import type { NleStudioOpenProjection } from "@hypit/nle/session/protocol";
 import { editableSelection } from "./selection.js";
@@ -33,11 +33,13 @@ export function useEditorPosition(session: NleStudioOpenProjection | undefined, 
     restoring.current = true;
     const frame = navigationFrame.current;
     navigationFrame.current = undefined;
-    if (frame !== undefined) at = studioFrameTime(frame, session.timeline.scene.editRate);
-    const end = studioFrameTime(Math.max(session.timeline.scene.programmeEndFrame, session.timeline.scene.editEndFrame), session.timeline.scene.editRate);
-    if (compareExactTemporalValues(at, exactTemporalZero()) < 0) at = exactTemporalZero();
-    if (compareExactTemporalValues(at, end) > 0) at = end;
-    restoreRef.current({ at,
+    const { scene } = session.timeline;
+    // Returning from a nested composition can restore a fractional position.
+    // Keep its original exact time if the saved playhead already matches.
+    if (frame !== undefined && frame !== studioFramePosition(at, scene.editRate)) {
+      at = studioPositionTime(frame, scene.editRate);
+    }
+    restoreRef.current({ at: clampStudioTime(at, scene),
       selection: editableSelection(session.timeline.scene, Array.isArray(position?.selection) ? position.selection.filter(id => typeof id === "string") : []),
       previewExpanded: initial ? saved.previewExpanded : value.previewExpanded,
     });

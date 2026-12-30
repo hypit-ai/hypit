@@ -710,6 +710,7 @@ export function projectNleTimeline(
       }))),
     tracks,
     programmeEndFrame: exactTemporalFrameCount(programmeEnd, project.editRate),
+    editEnd,
     editEndFrame: frames(editEnd, project.editRate),
   };
 }
