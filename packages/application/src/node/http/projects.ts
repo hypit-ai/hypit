@@ -220,6 +220,24 @@ export async function handleUnifiedProjectRoutes(
     return true;
   }
 
+  if (namespace === "pack-contents" && rest === "" && request.method === "GET") {
+    if (!ctx.security.authorized(request, trustedSocket)) {
+      fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+      return true;
+    }
+    if (ctx.application.packAuthoring === undefined) {
+      fail(response, "unavailable", "packs-unavailable", "Packs cannot be made on this Host.");
+      return true;
+    }
+    const lease = await ctx.application.openProject({ id: projectId });
+    try {
+      sendJson(response, 200, await ctx.application.packAuthoring.projectContents(lease.host));
+    } finally {
+      await lease.close().catch(() => undefined);
+    }
+    return true;
+  }
+
   if (namespace === "reveal" && rest === "" && request.method === "POST") {
     if (!ctx.security.authorized(request, trustedSocket)) {
       fail(response, "unauthorized", "authorization-required", "Application authorization is required.");

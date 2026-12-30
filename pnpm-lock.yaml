@@ -9,34 +9,34 @@ importers:
   .:
     dependencies:
       '@hypit/application':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:packages/application
       '@hypit/canvas':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:packages/canvas
       '@hypit/execution':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:packages/execution
       '@hypit/hypihub':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:packages/hypihub
       '@hypit/media':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:packages/media
       '@hypit/nle':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:packages/nle
       '@hypit/picture-program':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:packages/picture-program
       '@hypit/project':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:packages/project
       '@hypit/render-local':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:packages/render-local
       '@hypit/studio':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:packages/studio
       fflate:
         specifier: 0.8.4
@@ -55,28 +55,28 @@ importers:
   packages/application:
     dependencies:
       '@hypit/execution':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../execution
       '@hypit/media':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../media
       '@hypit/project':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../project
 
   packages/canvas:
     dependencies:
       '@hypit/application':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../application
       '@hypit/execution':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../execution
       '@hypit/media':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../media
       '@hypit/project':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../project
 
   packages/execution: {}
@@ -84,34 +84,34 @@ importers:
   packages/hypihub:
     dependencies:
       '@hypit/execution':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../execution
 
   packages/media:
     dependencies:
       '@hypit/temporal':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../temporal
 
   packages/nle:
     dependencies:
       '@hypit/application':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../application
       '@hypit/media':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../media
       '@hypit/picture-program':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../picture-program
       '@hypit/project':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../project
       '@hypit/render-local':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../render-local
       '@hypit/temporal':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../temporal
       typebox:
         specifier: 1.4.9
@@ -120,10 +120,10 @@ importers:
   packages/picture-program:
     dependencies:
       '@hypit/media':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../media
       '@hypit/temporal':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../temporal
       naga-wasm:
         specifier: 31.1.0
@@ -132,13 +132,13 @@ importers:
   packages/project:
     dependencies:
       '@hypit/execution':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../execution
       '@hypit/media':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../media
       '@hypit/temporal':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../temporal
       esbuild:
         specifier: 0.28.2
@@ -147,19 +147,19 @@ importers:
   packages/ranking-board:
     dependencies:
       '@hypit/nle':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../nle
 
   packages/render-local:
     dependencies:
       '@hypit/media':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../media
       '@hypit/picture-program':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../picture-program
       '@hypit/temporal':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../temporal
     devDependencies:
       '@types/node':
@@ -169,28 +169,28 @@ importers:
   packages/studio:
     dependencies:
       '@hypit/application':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../application
       '@hypit/canvas':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../canvas
       '@hypit/execution':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../execution
       '@hypit/media':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../media
       '@hypit/nle':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../nle
       '@hypit/picture-program':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../picture-program
       '@hypit/project':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../project
       '@hypit/temporal':
-        specifier: workspace:^1.0.0
+        specifier: workspace:^1.1.0
         version: link:../temporal
     devDependencies:
       '@base-ui/react':

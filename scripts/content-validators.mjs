@@ -5,10 +5,8 @@ import {
   isCapabilityProtocolId,
   readCapabilityDescriptor,
 } from "../packages/execution/src/model.ts";
-import {
-  parsePackManifest,
-  parsePacksIndex,
-} from "../packages/application/src/node/packs/parse.ts";
+import { parsePackManifest } from "../packages/application/src/node/packs/parse.ts";
+import { parsePacksIndex } from "./packs-index.ts";
 import {
   assertPackId,
   assertRemotePackId,

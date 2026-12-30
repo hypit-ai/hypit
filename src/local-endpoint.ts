@@ -130,6 +130,8 @@ export function localHttpFetch(
         const bodyInit = method === "HEAD" || status === 204 || status === 304
           ? null
           : Readable.toWeb(res) as ReadableStream<Uint8Array>;
+        // Nobody reads an answer without a body. Its connection would keep this process alive until the Host closes it.
+        if (bodyInit === null) res.resume();
         resolveResponse(new Response(bodyInit, { status, headers: responseHeaders }));
       });
       req.once("error", reject);

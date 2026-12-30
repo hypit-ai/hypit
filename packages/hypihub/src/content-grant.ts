@@ -15,8 +15,8 @@ const PROTECTED_PACK_FILE_PATTERN = /^[0-9a-f]{12}\.zip$/u;
 
 export type HypiHubContentGrantRequest = {
   readonly packId: string;
-  readonly revision?: string;
-  readonly claimCode?: string;
+  /** The current version when absent. */
+  readonly version?: number;
 };
 
 export type HypiHubGrantedObject = {
@@ -28,36 +28,21 @@ export type HypiHubGrantedObject = {
 export type HypiHubContentGrantResponse = {
   readonly format: "hypit.content-grant.v1";
   readonly packId: string;
-  readonly revision: string;
+  readonly version: number;
   readonly expiresAt: string;
   readonly object: HypiHubGrantedObject;
 };
 
-export type HypiHubContentGrantErrorCode =
-  | "invalid_request"
-  | "auth_required"
-  | "missing_token"
-  | "invalid_token"
-  | "invalid_api_key"
-  | "key_expired"
-  | "key_disabled"
-  | "account_disabled"
-  | "insufficient_scope"
-  | "entitlement_required"
-  | "content_not_found"
-  | "content_revision_mismatch"
-  | "content_taken_down"
-  | "rate_limited"
-  | "grant_unavailable"
-  | "identity_unavailable"
-  | "grant_failed";
-
 export class HypiHubContentGrantError extends Error {
   constructor(
-    readonly code: HypiHubContentGrantErrorCode,
+    /** The code HypiHub answered with, for example `entitlement_required` or `content_taken_down`. */
+    readonly code: string,
     message: string,
     readonly status: number,
+    /** Page where the needed subscription can be taken out. */
     readonly unlockUrl?: string,
+    /** The subscription that `entitlement_required` asks for: `pro`, `ultra` or `invite`. */
+    readonly access?: string,
     readonly retryAfterSeconds?: number,
     readonly requestId?: string,
   ) {
@@ -187,24 +172,23 @@ function parseGrantedObject(
 function parseGrantResponse(
   raw: unknown,
   expectedPackId: string,
-  expectedRevision: string | undefined,
+  expectedVersion: number | undefined,
   expectedCdnOrigin: string,
 ): HypiHubContentGrantResponse {
   const obj = asRecord(raw);
   if (
     obj === undefined
     || obj.format !== "hypit.content-grant.v1"
-    || typeof obj.packId !== "string"
-    || obj.packId.trim() !== expectedPackId
-    || typeof obj.revision !== "string"
-    || !SHA256_HEX_PATTERN.test(obj.revision)
+    || obj.packId !== expectedPackId
+    || typeof obj.version !== "number"
+    || !Number.isSafeInteger(obj.version)
     || typeof obj.expiresAt !== "string"
     || obj.expiresAt.trim().length === 0
   ) {
     throw new Error("Invalid HypiHub content grant response.");
   }
-  if (expectedRevision !== undefined && obj.revision !== expectedRevision) {
-    throw new Error("HypiHub content grant revision did not match requested catalog revision.");
+  if (expectedVersion !== undefined && obj.version !== expectedVersion) {
+    throw new Error("HypiHub granted another version than the one asked for.");
   }
   const expiresAt = obj.expiresAt.trim();
   const expiresMs = Date.parse(expiresAt);
@@ -215,78 +199,41 @@ function parseGrantResponse(
   return {
     format: "hypit.content-grant.v1",
     packId: expectedPackId,
-    revision: obj.revision,
+    version: obj.version,
     expiresAt,
     object,
   };
 }
 
-function resolveGrantErrorCode(status: number, rawCode: string | undefined): HypiHubContentGrantErrorCode {
-  if (status === 409 && rawCode === "content_revision_mismatch") {
-    return "content_revision_mismatch";
-  }
-  switch (rawCode) {
-    case "invalid_request":
-    case "auth_required":
-    case "missing_token":
-    case "invalid_token":
-    case "invalid_api_key":
-    case "key_expired":
-    case "key_disabled":
-    case "account_disabled":
-    case "insufficient_scope":
-    case "entitlement_required":
-    case "content_not_found":
-    case "content_taken_down":
-    case "rate_limited":
-    case "grant_unavailable":
-    case "identity_unavailable":
-      return rawCode;
-    default:
-      break;
-  }
-  if (status === 400) return "invalid_request";
-  if (status === 401) return "auth_required";
-  if (status === 410) return "content_taken_down";
-  if (status === 429) return "rate_limited";
-  if (status === 503) return "grant_unavailable";
-  return "grant_failed";
-}
+/** Codes for an answer that does not carry one, such as the error page of a gateway. */
+const fallbackCodes: Readonly<Record<number, string>> = {
+  400: "invalid_request", 401: "missing_token", 404: "not_found", 410: "content_taken_down", 429: "rate_limited", 503: "grant_unavailable",
+};
 
-function defaultGrantErrorMessage(
-  code: HypiHubContentGrantErrorCode,
-  status: number,
-  packId: string,
-  unlockUrl: string | undefined,
-): string {
-  switch (code) {
-    case "auth_required":
-    case "missing_token":
-    case "invalid_token":
-      return `Sign in to Hypit to download Pack "${packId}".`;
-    case "invalid_api_key":
-    case "key_expired":
-    case "key_disabled":
-    case "account_disabled":
-      return `Hypit credentials cannot access Pack "${packId}" (${code}).`;
-    case "insufficient_scope":
-      return `Current credential scope cannot download Pack "${packId}". Sign in with a user account.`;
-    case "entitlement_required":
-      return `Access to Pack "${packId}" is locked.${unlockUrl ? ` Unlock at ${unlockUrl}` : ""}`;
-    case "content_revision_mismatch":
-      return "Refresh the Pack list and retry.";
-    case "content_not_found":
-      return `Pack "${packId}" was not found in the current catalog.`;
-    case "content_taken_down":
-      return `Pack "${packId}" is no longer available.`;
-    case "rate_limited":
-      return `Too many Pack download requests. Try again shortly.`;
-    case "grant_unavailable":
-    case "identity_unavailable":
-      return `Hypit content authorization is temporarily unavailable (${code}).`;
-    default:
-      return `Content grant failed (HTTP ${status}) for Pack "${packId}".`;
+const neededSubscription: Readonly<Record<string, string>> = {
+  pro: "a Pro or Ultra subscription, or a redeem code",
+  ultra: "an Ultra subscription or a redeem code",
+  invite: "a redeem code or an invitation",
+};
+
+function grantErrorMessage(input: {
+  readonly code: string;
+  readonly status: number;
+  readonly packId: string;
+  readonly version: number | undefined;
+  readonly answered: string | undefined;
+  readonly access: string | undefined;
+  readonly unlockUrl: string | undefined;
+}): string {
+  const { code, status, packId, version, answered, access, unlockUrl } = input;
+  if (code === "entitlement_required") {
+    return `Pack "${packId}" needs ${neededSubscription[access ?? ""] ?? "a subscription or a redeem code"}.`
+      + `${unlockUrl === undefined || access === "invite" ? "" : ` Subscribe at ${unlockUrl}.`} Use a code with \`hypit pack redeem <code>\`.`;
   }
+  if (status === 401) return `Sign in to Hypit to download Pack "${packId}". Run \`hypit auth login\`.`;
+  if (status === 404) return version === undefined ? `Pack "${packId}" does not exist.` : `Pack "${packId}" has no version ${version} that can be downloaded.`;
+  if (status === 410) return `${version === undefined ? "" : `Version ${version} of `}Pack "${packId}" has been taken down.`;
+  return answered ?? `Pack "${packId}" cannot be downloaded right now (HTTP ${status}).`;
 }
 
 function isTransientStatus(status: number): boolean {
@@ -301,49 +248,24 @@ function transientBackoffMs(attemptIndex: number): number {
 }
 
 /**
- * Exchange HypiHub authentication / entitlement for a short-lived Cloud CDN Signed URL
- * scoped strictly to the requested Pack `.zip` archive.
+ * Ask HypiHub for a Pack. An account that may download it gets a short-lived Cloud CDN Signed URL for exactly its
+ * archive, together with the version and what the server knows about the contents.
  */
 export async function requestHypiHubContentGrant(
   request: HypiHubContentGrantRequest,
   options: RequestHypiHubContentGrantOptions = {},
 ): Promise<HypiHubContentGrantResponse> {
   const packId = validatePackId(request.packId);
-  let revision: string | undefined;
-  if (request.revision !== undefined) {
-    if (typeof request.revision !== "string" || !SHA256_HEX_PATTERN.test(request.revision)) {
-      throw new HypiHubContentGrantError(
-        "invalid_request",
-        "Content grant revision must be a 64-character lowercase hex SHA-256.",
-        400,
-      );
-    }
-    revision = request.revision;
-  }
-  let claimCode: string | undefined;
-  if (request.claimCode !== undefined) {
-    const trimmed = request.claimCode.trim();
-    if (trimmed.length > 0) {
-      if (trimmed.length > 128) {
-        throw new HypiHubContentGrantError(
-          "invalid_request",
-          "Content grant claimCode exceeds 128 characters.",
-          400,
-        );
-      }
-      claimCode = trimmed;
-    }
+  const { version } = request;
+  if (version !== undefined && (!Number.isSafeInteger(version) || version < 1)) {
+    throw new HypiHubContentGrantError("invalid_request", "A Pack version is a positive integer.", 400);
   }
 
   const base = hypiHubBaseUrl(options.baseUrl ?? options.credential?.origin);
   const expectedCdnOrigin = resolveAllowedCdnOrigin(options.expectedCdnOrigin);
   const target = new URL("/v1/content/grant", base).toString();
   const fetcher = options.fetch ?? globalThis.fetch;
-  const body = JSON.stringify({
-    packId,
-    ...(revision === undefined ? {} : { revision }),
-    ...(claimCode === undefined ? {} : { claimCode }),
-  });
+  const body = JSON.stringify({ packId, ...(version === undefined ? {} : { version }) });
   const headers: Record<string, string> = {
     accept: "application/json",
     "content-type": "application/json",
@@ -382,7 +304,7 @@ export async function requestHypiHubContentGrant(
         await delay(transientBackoffMs(attempt), undefined, options.signal === undefined ? undefined : { signal: options.signal });
         continue;
       }
-      throw error;
+      throw new HypiHubContentGrantError("grant_unavailable", `HypiHub cannot be reached. ${error.message}`, 503);
     }
   }
 
@@ -397,28 +319,23 @@ export async function requestHypiHubContentGrant(
 
   if (!response.ok) {
     const errObj = asRecord(parsed?.error);
-    const rawCode = typeof errObj?.code === "string" ? errObj.code : undefined;
-    const code = resolveGrantErrorCode(response.status, rawCode);
-    const unlockUrl = code === "entitlement_required"
-      ? validateUnlockUrl(errObj?.unlockUrl, base.origin)
-      : undefined;
-    const retryAfterHeader = response.headers.get("retry-after");
-    const retryAfterNum = retryAfterHeader !== null ? Number(retryAfterHeader) : Number.NaN;
-    const retryAfterSeconds = Number.isFinite(retryAfterNum) && retryAfterNum > 0
-      ? Math.ceil(retryAfterNum)
-      : undefined;
-    const rawMessage = typeof errObj?.message === "string" && errObj.message.trim().length > 0
+    const code = typeof errObj?.code === "string" ? errObj.code : fallbackCodes[response.status] ?? "grant_failed";
+    const unlockUrl = validateUnlockUrl(errObj?.unlockUrl, base.origin);
+    const access = typeof errObj?.access === "string" ? errObj.access : undefined;
+    const retryAfter = Number(response.headers.get("retry-after") ?? Number.NaN);
+    const answered = typeof errObj?.message === "string" && errObj.message.trim().length > 0
       ? safeHypiHubReason(errObj.message.trim())
-      : defaultGrantErrorMessage(code, response.status, packId, unlockUrl);
+      : undefined;
     throw new HypiHubContentGrantError(
       code,
-      rawMessage,
+      grantErrorMessage({ code, status: response.status, packId, version, answered, access, unlockUrl }),
       response.status,
       unlockUrl,
-      retryAfterSeconds,
+      access,
+      Number.isFinite(retryAfter) && retryAfter > 0 ? Math.ceil(retryAfter) : undefined,
       requestId,
     );
   }
 
-  return parseGrantResponse(parsed, packId, revision, expectedCdnOrigin);
+  return parseGrantResponse(parsed, packId, version, expectedCdnOrigin);
 }
