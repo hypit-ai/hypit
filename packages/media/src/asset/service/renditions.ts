@@ -1,11 +1,9 @@
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import type {
-  MediaProxyProfile,
   MediaResource,
   ResolvedVideoRendition,
   VideoPackedAlpha,
   VideoPictureInterpretation,
-  VideoRenditionIntent,
 } from "../../index.js";
 import type { MediaAssetReference } from "../index.js";
 import type { ProjectMediaFiles } from "./types.js";
@@ -33,8 +31,6 @@ export type ProjectMediaRemuxExecutor = {
 
 export type ResolveProjectVideoRenditionRequest = {
   readonly reference: MediaAssetReference;
-  readonly intent: VideoRenditionIntent;
-  readonly profile?: MediaProxyProfile;
   readonly files?: ProjectMediaFiles;
   readonly signal?: AbortSignal;
 };

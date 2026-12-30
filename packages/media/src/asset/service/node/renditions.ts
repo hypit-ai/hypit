@@ -32,8 +32,8 @@ export class NodeProjectMediaRenditions implements ProjectMediaRenditions {
       throw new Error(`Project Media Asset ${request.reference.path} has no moving picture.`);
     }
 
-    if (request.intent === "interactive" && this.proxies !== undefined && request.profile !== undefined) {
-      const proxy = await this.proxies.resolve(request.reference, request.profile, request.files);
+    if (this.proxies !== undefined) {
+      const proxy = await this.proxies.resolve(request.reference, request.files);
       request.signal?.throwIfAborted();
       if (proxy.state === "proxy" && proxy.media.interpretation.picture?.kind === "signal") {
         const pic = proxy.media.interpretation.picture;
