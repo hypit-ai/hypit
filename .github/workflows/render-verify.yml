@@ -72,15 +72,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
 
       - name: Detect PR render-backend changes
         id: pr_scope
         if: github.event_name == 'pull_request'
         shell: bash
         run: |
-          CHANGED=$(git diff --name-only "origin/${GITHUB_BASE_REF}...HEAD" || true)
-          if echo "$CHANGED" | grep -qE '^(packages/picture-program/|packages/render-local/|packages/motion-fine/|packages/color-fine/|scripts/verify-render)'; then
+          CHANGED=$(git diff --name-only "origin/${GITHUB_BASE_REF}...HEAD")
+          if grep -qE '^(packages/picture-program/|packages/render-local/|packages/motion-fine/|packages/color-fine/|scripts/verify-render)' <<< "$CHANGED"; then
             echo "render_core=true" >> "$GITHUB_OUTPUT"
           else
             echo "render_core=false" >> "$GITHUB_OUTPUT"
