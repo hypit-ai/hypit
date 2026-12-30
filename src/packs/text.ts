@@ -21,7 +21,7 @@ const secretPatterns: readonly { readonly name: string; readonly pattern: RegExp
   { name: "an API key", pattern: /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{24,}\b/gu },
 ];
 
-const personalPath = /(?:\/Users\/|\/home\/|\b[A-Za-z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/))(?!Shared\b)[A-Za-z0-9._-]+(?:\\|\/)/gu;
+const personalPath = /(?:(?<![\p{L}\p{N}._~-])(?:\/Users\/|\/home\/)|\b[A-Za-z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/))(?!Shared\b)[A-Za-z0-9._-]+(?:\\|\/)/gu;
 
 function lineCounter(text: string): (index: number) => number {
   let at = 0;

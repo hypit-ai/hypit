@@ -43,7 +43,7 @@ type LoadInput = {
   readonly step: "load";
   readonly packId: string;
   readonly source: { readonly url: string };
-  readonly output: { readonly url: string };
+  readonly output: { readonly url: string; readonly headers: Readonly<Record<string, string>> };
 };
 
 /** Failures of this computer. Anything else that goes wrong while an archive is read is a fault of the archive. */
@@ -194,7 +194,9 @@ async function load(input: LoadInput, directory: string): Promise<string> {
   const result = JSON.stringify({ format: resultFormat, step: "load", ok: found.length === 0, problems: found, offerings });
   const address = join(directory, "load.json");
   await writeFile(address, result, "utf8");
-  await uploadFile({ url: input.output.url, address, bytes: Buffer.byteLength(result), headers: { "content-type": "application/json" } });
+  await uploadFile({
+    url: input.output.url, address, bytes: Buffer.byteLength(result), headers: { "content-type": "application/json", ...input.output.headers },
+  });
   return found.length === 0 ? `loaded ${offerings.length} Offerings` : `refused with ${found.length} problems`;
 }
 
@@ -208,7 +210,8 @@ function readInput(): InspectInput | LoadInput {
 
 async function main(): Promise<void> {
   const input = readInput();
-  // The components run in this process later. What it was told stays out of their reach.
+  // The components run in this process later. They can still read the environment that Linux keeps of its start, so
+  // the addresses in it are limited to what the step may store.
   delete process.env.HYPIT_CHECK_INPUT;
   const directory = await realpath(await mkdtemp(join(tmpdir(), "hypit-pack-check-")));
   try {

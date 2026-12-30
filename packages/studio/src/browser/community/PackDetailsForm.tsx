@@ -119,7 +119,7 @@ export function PackDetailsForm({ draft, tags, access, disabled, errorsOf, onAcc
   const url = (path: string | undefined) => (path === undefined ? undefined : draftFileUrl(directory, path, version));
   const changeDisplay = (field: string, change: (display: PackDisplayDraft) => PackDisplayDraft) =>
     onChange(current => ({ ...current, display: change(current.display) }), field);
-  const changeVideo = (id: string, patch: Partial<PackDisplayVideo>) => changeDisplay(`video:${id}`, current => ({
+  const changeVideo = (id: string, patch: Partial<PackDisplayVideo>) => changeDisplay(`video:${id}${"poster" in patch ? ":poster" : ""}`, current => ({
     ...current,
     videos: (current.videos ?? []).map(video => (video.id === id ? { ...video, ...patch } : video)),
   }));
@@ -174,7 +174,7 @@ export function PackDetailsForm({ draft, tags, access, disabled, errorsOf, onAcc
   };
 
   const pickPoster = (id: string, file: File | Blob) =>
-    upload(`${id}:poster`, `video:${id}`, `${id}-poster`, file, poster => changeVideo(id, { poster }));
+    upload(`${id}:poster`, `video:${id}:poster`, `${id}-poster`, file, poster => changeVideo(id, { poster }));
 
   const textField = (field: "title" | "summary" | "description" | "prompt", rows: number | undefined) => {
     const value = field === "title" || field === "description" ? manifest[field] : field === "summary" ? display.summary : community.prompt;
@@ -271,7 +271,7 @@ export function PackDetailsForm({ draft, tags, access, disabled, errorsOf, onAcc
                 <MediaInput label={t("submit.video")} kind="video" source={url(video.src)} busy={uploading.has(video.id)} disabled={disabled}
                   onPick={file => void pickVideo(file, video.id)}/>
               </Field>
-              <Field label={t("submit.poster")}>
+              <Field label={t("submit.poster")} errors={errorsOf(`video:${video.id}:poster`)}>
                 <MediaInput label={t("submit.poster")} kind="image" source={url(video.poster)} busy={uploading.has(`${video.id}:poster`)}
                   disabled={disabled} onPick={file => void pickPoster(video.id, file)}/>
               </Field>
@@ -290,8 +290,9 @@ export function PackDetailsForm({ draft, tags, access, disabled, errorsOf, onAcc
       <Reveal show={videos.length > 0 && videos.length < maxVideos}>
         <AddVideoButton busy={uploading.has("new-video")} disabled={disabled} onPick={file => void pickVideo(file)}/>
       </Reveal>
+      <FieldErrors messages={videos.length > 0 ? errorsOf("videos") : []}/>
 
-      {choices.length > 0 && (
+      {choices.length === 0 ? <FieldErrors messages={errorsOf("cards")}/> : (
         <Field label={t("submit.cards")} errors={errorsOf("cards")}>
           <div className="studio-choices is-editable">
             {choices.map(choice => {

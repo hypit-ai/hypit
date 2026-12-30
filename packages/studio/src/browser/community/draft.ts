@@ -183,7 +183,7 @@ export function missingFields(draft: Pick<PackDraft, "manifest" | "display" | "c
     ...(community.prompt === undefined ? ["prompt"] : []),
     ...(display.cover?.poster === undefined ? ["cover"] : []),
     ...(contents.hasTimeline && videos.length === 0 ? ["videos"] : []),
-    ...videos.flatMap(video => (video.poster === undefined ? [`video:${video.id}`] : [])),
+    ...videos.flatMap(video => (video.poster === undefined ? [`video:${video.id}:poster`] : [])),
     // Without a timeline the cards are all that an installed Pack shows in the editor.
     ...(!contents.hasTimeline && cards.length === 0 ? ["cards"] : []),
     ...cards.flatMap(card => (card.title === "" || cardNeedsPreview(card, restricted) ? [`card:${card.id}`] : [])),
@@ -199,7 +199,7 @@ function cardNeedsPreview(card: PackCard, restricted: boolean): boolean {
 /** The form field a problem belongs to, or undefined when no field can fix it. */
 export function problemField(problem: PackProblem, display: PackDisplayDraft): string | undefined {
   const { file, path } = problem;
-  const videoField = (index: number) => (display.videos?.[index] === undefined ? "videos" : `video:${display.videos[index].id}`);
+  const videoField = (index: number, part = "") => (display.videos?.[index] === undefined ? "videos" : `video:${display.videos[index].id}${part}`);
   const cardField = (index: number) => (display.cards?.[index] === undefined ? "cards" : `card:${display.cards[index].id}`);
   switch (file) {
     case "pack.json":
@@ -207,8 +207,9 @@ export function problemField(problem: PackProblem, display: PackDisplayDraft): s
     case "community.json":
       return /^(category|prompt|tags)\b/u.exec(path)?.[1];
     case "display.json": {
-      const entry = /^(videos|cards)\[(\d+)\]/u.exec(path);
-      if (entry !== null) return (entry[1] === "videos" ? videoField : cardField)(Number(entry[2]));
+      const entry = /^(videos|cards)\[(\d+)\](?:\.(poster)\b)?/u.exec(path);
+      if (entry?.[1] === "videos") return videoField(Number(entry[2]), entry[3] === undefined ? "" : ":poster");
+      if (entry !== null) return cardField(Number(entry[2]));
       if (path.startsWith("cover.preview")) return "coverPreview";
       return /^(summary|cover|videos|cards)\b/u.exec(path)?.[1];
     }
@@ -216,7 +217,7 @@ export function problemField(problem: PackProblem, display: PackDisplayDraft): s
   if (display.cover?.poster === file) return "cover";
   if (display.cover?.preview === file) return "coverPreview";
   const video = display.videos?.findIndex(entry => entry.src === file || entry.poster === file) ?? -1;
-  if (video >= 0) return videoField(video);
+  if (video >= 0) return videoField(video, display.videos![video]!.src === file ? "" : ":poster");
   const card = display.cards?.findIndex(entry => Object.values(entry.preview ?? {}).includes(file)) ?? -1;
   return card >= 0 ? cardField(card) : undefined;
 }

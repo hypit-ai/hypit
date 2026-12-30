@@ -21,7 +21,7 @@ import {
 import { componentCodeExtensions, readComponentCode, readComponentImports, resolveNodeProjectFile } from "@hypit/project/node";
 import { bundledPackageNames } from "./bundled.js";
 import { componentUses, type SourceComponent } from "./components.js";
-import { componentDefaultAssets, defaultAssetCandidates, readProjectPackSources } from "./contents.js";
+import { componentDefaultAssets, defaultAssetCandidates, loadDirectoryComponents, readProjectPackSources } from "./contents.js";
 import { classifyPackFile, isPortablePackPath, listPackFiles, packCanvasFile, packTimelineFile } from "./files.js";
 import { errorText } from "./problems.js";
 import { followComponents, replaceMentions } from "./references.js";
@@ -42,8 +42,11 @@ export type PackFilesInput = {
   readonly bundledPacks: readonly BundledPackSpec[];
   /** Folder names that components got in an earlier build, by their name in the project. */
   readonly previousNames: ReadonlyMap<string, string>;
-  /** Finds an asset of an installed Pack. A project has only the default assets of the Offerings it uses. */
-  readonly installedAsset: (packId: string, path: string) => Promise<string | undefined>;
+  /**
+   * Finds a default asset of a component in the installed Pack it came from, as long as the Pack still has the same
+   * component. A project has only the default assets of the Offerings it uses.
+   */
+  readonly installedAsset: (component: string, asset: string) => Promise<string | undefined>;
   readonly signal?: AbortSignal;
   readonly onProgress?: (fraction: number) => void;
 };
@@ -60,12 +63,16 @@ function refuse(problems: readonly string[]): never {
     : `The Pack cannot be built yet:\n${problems.map(problem => `- ${problem}`).join("\n")}`);
 }
 
+function refuseIfAny(problems: readonly string[]): void {
+  if (problems.length > 0) refuse(problems);
+}
+
 /** A name that means the same file on every system. */
 function portablePath(path: string): string {
   const normal = path.normalize("NFC");
   if (isPortablePackPath(normal)) return normal;
   return normal.split("/").map(name => {
-    const plain = name.replace(/[<>:"|?*#%\\\u0000-\u001f\u007f]/gu, "-").replace(/[. ]+$/u, "");
+    const plain = name.replace(/[<>:"|?*#%\\\u0000-\u001f\u007f]/gu, "-").replace(/^\s+|[. ]+$/gu, "");
     return isPortablePackPath(plain) ? plain : `_${plain}`;
   }).join("/");
 }
@@ -114,9 +121,11 @@ function nameComponents(names: Iterable<string>, packId: string, previous: Reado
   };
   const taken = new Set<string>();
   return new Map([...names].sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : 1)).map(name => {
-    const base = previous.get(name) ?? name.slice(name.lastIndexOf("/") + 1);
-    let slug = base;
-    for (let number = 2; taken.has(slug) || !isValidPackComponentSlug(slug); number += 1) slug = `${base.slice(0, 60)}-${number}`;
+    const wanted = previous.get(name) ?? name.slice(name.lastIndexOf("/") + 1);
+    const short = wanted.slice(0, 60).replace(/-+$/u, "");
+    const base = isValidPackComponentSlug(`${short}-2`) ? short : "component";
+    let slug = isValidPackComponentSlug(wanted) ? wanted : base;
+    for (let number = 2; taken.has(slug); number += 1) slug = `${base}-${number}`;
     taken.add(slug);
     return [name, slug];
   }));
@@ -167,10 +176,11 @@ function renameInFile(input: {
   readonly assets: ReadonlyMap<string, string>;
 }): string {
   let text = replaceMentions(input.text, input.names);
-  if (!componentCodeExtensions.has(extname(input.path))) return text;
+  const isCode = componentCodeExtensions.has(extname(input.path));
+  if (!isCode && extname(input.path) !== ".json") return text;
   // Some components put their package name together from the ID of their Pack.
   const source = parsePackPackageName(input.component)?.packId;
-  if (source !== undefined && source !== input.packId) {
+  if (isCode && source !== undefined && source !== input.packId) {
     text = text.replace(new RegExp(`(?<![A-Za-z0-9.-])${escapeRegExp(source)}(?![A-Za-z0-9-])`, "gu"), input.packId);
   }
   for (const [from, to] of input.assets) {
@@ -271,6 +281,7 @@ type CollectedAssets = {
   readonly moved: ReadonlyMap<string, string>;
   /** Default assets that got another name, by component and relative to `assets/`. */
   readonly renamedDefaults: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  readonly warnings: readonly string[];
 };
 
 /** Finds a file for every asset and a name for it in the one `assets/` folder of the Pack. */
@@ -279,6 +290,7 @@ async function collectAssets({ project, installedAsset }: PackFilesInput, select
   const moved = new Map<string, string>();
   const renamedDefaults = new Map<string, Map<string, string>>();
   const problems: string[] = [];
+  const warnings: string[] = [];
   // Defaults come first, because the code that names them would have to change with their names.
   for (const { package: component } of selection.components) {
     const source = parsePackPackageName(component)?.packId;
@@ -286,14 +298,18 @@ async function collectAssets({ project, installedAsset }: PackFilesInput, select
     for (const asset of selection.defaultAssets.get(component)!) {
       const candidates = defaultAssetCandidates(component, asset);
       let path = candidates[0]!;
-      let address: string | undefined;
-      for (const candidate of candidates) {
-        address = await assetAddress(project, candidate);
-        if (address === undefined) continue;
-        path = candidate;
-        break;
+      let address = await assetAddress(project, path);
+      if (address === undefined && source !== undefined) {
+        // A project that was made from a Pack has the assets of the Pack in assets/. The author may also have an own
+        // file with this name there, which nobody has chosen for the Pack.
+        const shared = candidates.at(-1)!;
+        address = selection.assets.has(shared) ? await assetAddress(project, shared) : await installedAsset(component, asset);
+        if (address === undefined) {
+          address = await assetAddress(project, shared);
+          if (address !== undefined) warnings.push(`"${component}" needs ${shared}, so the Pack contains this file of the project.`);
+        }
+        if (address !== undefined) path = shared;
       }
-      if (address === undefined && source !== undefined) address = await installedAsset(source, asset);
       if (address === undefined) {
         problems.push(`"${component}" needs ${path}, which is not in the project${source === undefined ? "" : `. Install ${source} to take it from there`}.`);
         continue;
@@ -318,7 +334,7 @@ async function collectAssets({ project, installedAsset }: PackFilesInput, select
       if (entry.isFile() && licenseName.test(entry.name) && "kind" in classifyPackFile(`assets/${path}`)) await folder.add(path, join(from, entry.name));
     }
   }
-  return { files: folder.entries(), moved, renamedDefaults };
+  return { files: folder.entries(), moved, renamedDefaults, warnings };
 }
 
 async function writeComponents(
@@ -343,6 +359,24 @@ async function writeComponents(
     }
     if (component.isFolder && component.package.startsWith("local/")) await keepEntry(component, folder, shownPath(project.boundary.root, component));
   }
+}
+
+/**
+ * Refuses components that put the name of a renamed default asset together themselves. They would show the file of
+ * another component, which has that name now.
+ */
+async function assertRenamedDefaults(
+  { packId, target, bundledPacks }: PackFilesInput,
+  slugs: ReadonlyMap<string, string>,
+  renamedDefaults: CollectedAssets["renamedDefaults"],
+): Promise<void> {
+  if ([...renamedDefaults.values()].every(renamed => renamed.size === 0)) return;
+  const { files } = await listPackFiles(target, { local: false });
+  const { defaultAssets } = await loadDirectoryComponents({ directory: target, packId, files, bundledPacks });
+  const names = packNames(packId, slugs);
+  refuseIfAny([...renamedDefaults].flatMap(([component, renamed]) => [...renamed.keys()]
+    .filter(asset => defaultAssets[names.get(component)!]?.includes(asset) === true)
+    .map(asset => `"${component}" and another component both have a default asset ${asset}, and its code puts this name together. Rename one of the two files in the project.`)));
 }
 
 /** Writes the timeline, the canvas and the asset overrides with the names of the Pack. */
@@ -386,6 +420,7 @@ export async function writePackFiles(input: PackFilesInput): Promise<{
   readonly adopted: readonly AdoptedPackContent[];
   /** Components of the bundled Packs that the Pack uses. */
   readonly bundled: ReadonlySet<string>;
+  readonly warnings: readonly string[];
 }> {
   const { target, packId, signal, onProgress } = input;
   const scripts = join(input.project.boundary.root, "scripts");
@@ -393,7 +428,7 @@ export async function writePackFiles(input: PackFilesInput): Promise<{
   signal?.throwIfAborted();
   onProgress?.(0.1);
   const slugs = nameComponents(selection.components.map(component => component.package), packId, input.previousNames);
-  const { files, moved, renamedDefaults } = await collectAssets(input, selection);
+  const { files, moved, renamedDefaults, warnings } = await collectAssets(input, selection);
 
   for (const [index, { path, address }] of files.entries()) {
     signal?.throwIfAborted();
@@ -405,6 +440,7 @@ export async function writePackFiles(input: PackFilesInput): Promise<{
   if (input.only === undefined && existsSync(scripts)) {
     for (const { path, address } of (await listPackFiles(scripts, { local: true })).files) await copy(address, join(target, "scripts", path));
   }
+  await assertRenamedDefaults(input, slugs, renamedDefaults);
   onProgress?.(0.9);
 
   const adopted = [
@@ -417,7 +453,7 @@ export async function writePackFiles(input: PackFilesInput): Promise<{
       return source === undefined ? [] : [{ kind: "asset", name: name!, packId: source }];
     }),
   ];
-  return { names: slugs, adopted, bundled: selection.bundled };
+  return { names: slugs, adopted, bundled: selection.bundled, warnings };
 }
 
 function readObject(text: string): Readonly<Record<string, unknown>> {

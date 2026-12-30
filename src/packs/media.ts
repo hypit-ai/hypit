@@ -101,7 +101,9 @@ export async function readPackMedia(
   signal?: AbortSignal,
 ): Promise<PackMediaFacts | undefined> {
   const input = { address, tools, ...(signal === undefined ? {} : { signal }) };
-  const picture = kind === "audio" ? undefined : await probe({ ...input, stream: "v", complete: kind === "image" });
+  // FFmpeg calls a TIFF incomplete when it has a tag that FFmpeg does not know, such as the orientation.
+  const complete = kind === "image" && !/\.tiff?$/iu.test(address);
+  const picture = kind === "audio" ? undefined : await probe({ ...input, stream: "v", complete });
   if (kind === "image") return picture === undefined ? undefined : { picture: true, sound: false };
   const sound = await probe({ ...input, stream: "a" });
   const main = picture ?? sound;

@@ -93,6 +93,14 @@ const maxDocumentBytes = 512 * 1024;
 const concurrency = 8;
 const maxNotices = 500;
 
+/** The lines a person has to read, those of the components first. A shortened list says so. */
+function shownNotices(code: readonly PackTextNotice[], instructions: readonly PackTextNotice[]): readonly PackTextNotice[] {
+  const all = [...code, ...instructions];
+  if (all.length <= maxNotices) return all;
+  const last = all[maxNotices - 1]!;
+  return [...all.slice(0, maxNotices - 1), { ...last, text: `${all.length - maxNotices + 1} more lines are not listed here.` }];
+}
+
 const useLimits: Readonly<Record<PackMediaUse, { readonly bytes?: number; readonly seconds?: number }>> = {
   poster: { bytes: 1024 * 1024 },
   cover: { bytes: 5 * 1024 * 1024 },
@@ -144,7 +152,8 @@ type Scope = {
   readonly kinds: ReadonlyMap<string, PackFileKind>;
   /** Code, and the text files beside the folders. */
   readonly texts: ReadonlyMap<string, string>;
-  readonly notices: PackTextNotice[];
+  /** Lines of components that import more than a harmless module. */
+  readonly imports: PackTextNotice[];
 };
 
 function classifyFiles(input: InspectPackInput, problems: PackProblemList): ReadonlyMap<string, PackFileKind> {
@@ -159,7 +168,7 @@ function classifyFiles(input: InspectPackInput, problems: PackProblemList): Read
     if (same !== undefined) problems.add(path, "", `The name differs from ${same} only in upper and lower case. Rename one of them.`);
     folded.set(path.toLowerCase(), path);
     if (!isPortablePackPath(path)) {
-      problems.add(path, "", 'The name does not work everywhere. Avoid < > : " | ? * # % and \\, control characters, decomposed accents, a dot or a space at the end, and very long paths.');
+      problems.add(path, "", 'The name does not work everywhere. Avoid < > : " | ? * # % and \\, control characters, decomposed accents, a space at the start, a dot or a space at the end, and very long paths.');
     }
     const classified = classifyPackFile(path);
     if ("refused" in classified) problems.add(path, "", classified.refused);
@@ -183,13 +192,19 @@ async function readTexts(input: InspectPackInput, kinds: ReadonlyMap<string, Pac
       problems.add(path, "", `The file has ${megabytes(bytes)}, at most ${megabytes(maxTextBytes)} are allowed for text.`);
       continue;
     }
-    const text = decodePackText(await readFile(address));
+    const raw = await readFile(address);
+    const text = decodePackText(raw);
     if (text === undefined || (svg && !isSvgText(text))) {
       problems.add(path, "", svg ? "The file is not an SVG image." : "The file is not UTF-8 text. Only text, images, videos, audio and fonts are allowed here.");
       continue;
     }
+    if (!path.includes("/") && path.endsWith(".json") && bytes >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf) {
+      problems.add(path, "", "The file starts with a byte order mark (BOM), which not every program can read. Save it as UTF-8 without one.");
+    }
     for (const { line, message } of findPrivateText(text)) problems.add(path, `line ${line}`, message);
-    if (path === packSkillFile || path.startsWith("agents/") || path.startsWith("references/")) notices.push(...findInstructionNotices(path, text));
+    if (path === packSkillFile || path.startsWith("agents/") || path.startsWith("references/")) {
+      for (const notice of findInstructionNotices(path, text)) notices.push(notice);
+    }
     if (kind === "code" || !path.includes("/")) texts.set(path, text);
   }
   return { texts, notices };
@@ -286,7 +301,7 @@ function findComponents({ directory, files, kinds, texts, problems }: Scope): {
 
 /** Rules for the code of a component that can be checked without running it. */
 async function checkComponentCode(scope: Scope, component: PackComponent, checkPackageName: CheckPackageName): Promise<void> {
-  const { directory, files, texts, problems, notices } = scope;
+  const { directory, files, texts, problems, imports } = scope;
   const { folder, code } = component;
   const imported = new Map<string, Set<string>>();
   for (const { file, specifier, kind } of await readComponentImports({
@@ -298,7 +313,7 @@ async function checkComponentCode(scope: Scope, component: PackComponent, checkP
       case "sdk":
         break;
       case "builtin":
-        if (!harmlessModules.has(specifier.replace(/^node:/u, "").split("/")[0]!)) notices.push({ file, line, text: `import "${specifier}"` });
+        if (!harmlessModules.has(specifier.replace(/^node:/u, "").split("/")[0]!)) imports.push({ file, line, text: `import "${specifier}"` });
         break;
       case "package": {
         const name = specifier.split("/").slice(0, 2).join("/");
@@ -489,7 +504,7 @@ export async function inspectPack(input: InspectPackInput): Promise<PackInspecti
   const { texts, notices } = await readTexts(input, kinds, problems);
   const files = new Map(input.files.map(file => [file.path, file]));
   const directory = await realpath(input.directory);
-  const scope: Scope = { input, directory, problems, files, kinds, texts, notices };
+  const scope: Scope = { input, directory, problems, files, kinds, texts, imports: [] };
 
   for (const file of Object.values(packDocumentFiles)) {
     const bytes = files.get(file)?.bytes;
@@ -553,7 +568,7 @@ export async function inspectPack(input: InspectPackInput): Promise<PackInspecti
         ...(packId === undefined ? [] : await fingerprintComponents(directory, packId, components)),
         ...await fingerprintAssets(scope),
       ],
-      notices: notices.slice(0, maxNotices),
+      notices: shownNotices(scope.imports, notices),
     },
     cards: shown.cards,
     media: shown.media,

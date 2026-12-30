@@ -414,22 +414,22 @@ export function createPackAdoption(options: PackAdoptionOptions): (input: AdoptP
     const chosen: PlannedAsset[] = [];
     for (const { packId, path } of request.assets) chosen.push(await findAsset(packs.get(packId)!, path));
 
-    let components: readonly AdoptedPackComponentEntry[] = [];
-    let companions: readonly PlannedAsset[] = [];
-    if (request.components.size > 0) {
-      if (project.components === undefined) throw new Error("Project Component Service is unavailable on this Host.");
-      const rehearsal = new Rehearsal(project, project.components);
-      try {
-        const planned = await planComponents(input, request.components, packs, rehearsal);
-        companions = planned.assets;
-        components = await copyComponents(project, planned.components);
-      } finally {
-        await rehearsal.close();
-      }
+    const selected = new Map(chosen.map(asset => [assetKey(asset), asset]));
+    const copy = async (planned: readonly PlannedComponent[]): Promise<AdoptPackItemsResult> => {
+      // Files can be large and are opened first, so they are what fails. The components change only after that.
+      const assets = await copyAssets(project, selected.values(), input.existing === "replace");
+      return { components: planned.length === 0 ? [] : await copyComponents(project, planned), assets };
+    };
+    if (request.components.size === 0) return await copy([]);
+    if (project.components === undefined) throw new Error("Project Component Service is unavailable on this Host.");
+    const rehearsal = new Rehearsal(project, project.components);
+    try {
+      const planned = await planComponents(input, request.components, packs, rehearsal);
+      for (const asset of planned.assets) if (!selected.has(assetKey(asset))) selected.set(assetKey(asset), asset);
+      return await copy(planned.components);
+    } finally {
+      await rehearsal.close();
     }
-    const assets = new Map(chosen.map(asset => [assetKey(asset), asset]));
-    for (const asset of companions) if (!assets.has(assetKey(asset))) assets.set(assetKey(asset), asset);
-    return { components, assets: await copyAssets(project, assets.values(), input.existing === "replace") };
   }
 
   return async input => {

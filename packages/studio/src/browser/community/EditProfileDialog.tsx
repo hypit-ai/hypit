@@ -71,7 +71,8 @@ export function EditProfileDialog({ open, avatarUrl, onClose, onSaved }: {
     try {
       let current = me;
       if (current.handle === null) {
-        current = await setHandle(username);
+        // The answer has the username where no name was chosen, which is not a name to keep.
+        current = { ...await setHandle(username), name: me.name };
         // Kept, so that a retry after a later step fails does not choose the username again.
         setMe(current);
       }
@@ -133,7 +134,7 @@ export function EditProfileDialog({ open, avatarUrl, onClose, onSaved }: {
           <FooterProgress label={saving ? t("profile.saving") : undefined}/>
           <button type="button" className="studio-btn-secondary" onClick={onClose}>{base("common.cancel")}</button>
           <button type="submit" className="studio-btn-primary"
-            disabled={me === undefined || saving || name.trim().length === 0 || (me.handle === null && handle.trim().length === 0)}>
+            disabled={me === undefined || saving || (name.trim().length === 0 && me.name !== "") || (me.handle === null && handle.trim().length === 0)}>
             {base("common.save")}
           </button>
         </footer>

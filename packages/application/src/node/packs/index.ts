@@ -1,6 +1,5 @@
-import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { cp, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { classifyProjectAssetFile } from "@hypit/media";
 import { projectAssetOverridesFile } from "@hypit/media/asset";
@@ -84,6 +83,7 @@ import {
   type BundledPackComponent,
   type BundledPackSpec,
 } from "./seed.js";
+import { recoverStaged, replacePath, stagedPath } from "./replace.js";
 import { downloadFile, TransferHttpError, TransferMismatchError, uploadFile, type UploadFileInput } from "./transfer.js";
 import { extractZipSafely, packArchiveLimits, sha256File, writePackArchive, type PackArchiveEntry } from "./zip.js";
 
@@ -226,6 +226,7 @@ export function openNodeApplicationPacks(
     if (localCache !== undefined) return Promise.resolve(localCache);
     if (initTask !== undefined) return initTask;
     initTask = (async () => {
+      await recoverStaged(packsDir);
       if (bundledPacks.length > 0) {
         await seedBundledPacks({
           packsDir,
@@ -453,10 +454,8 @@ export function openNodeApplicationPacks(
     await assertVersionSupported(packId, installOptions.version, signal);
     await mkdir(packsDir, { recursive: true });
     const targetDir = join(packsDir, packId);
-    const staged = (kind: string) => join(packsDir, `.${packId}.${kind}.${randomUUID()}.tmp`);
-    const archive = staged("zip");
-    const stageDir = staged("next");
-    const backupDir = staged("prev");
+    const archive = stagedPath(targetDir, "zip");
+    const stageDir = stagedPath(targetDir, "next");
     try {
       const granted = await download({
         packId, version: installOptions.version, archive, signal, onProgress: fraction => onProgress(fraction * 0.9),
@@ -477,14 +476,7 @@ export function openNodeApplicationPacks(
       signal.throwIfAborted();
       onProgress(0.98);
 
-      const hadPrevious = existsSync(targetDir);
-      if (hadPrevious) await rename(targetDir, backupDir);
-      try {
-        await rename(stageDir, targetDir);
-      } catch (error) {
-        if (hadPrevious && !existsSync(targetDir)) await rename(backupDir, targetDir).catch(() => undefined);
-        throw error;
-      }
+      await replacePath(stageDir, targetDir);
       const indexed = await readLocalPackDirectory(targetDir, packId);
       if (indexed !== undefined) cache.set(packId, indexed);
       const status = statuses.get(packId);
@@ -497,7 +489,7 @@ export function openNodeApplicationPacks(
       emit({ packId });
       return { packId, version: granted.version, directory: realpathSync(targetDir), downloaded: true, bytes: granted.bytes };
     } finally {
-      await Promise.all([archive, stageDir, backupDir].map(path => rm(path, { recursive: true, force: true }).catch(() => undefined)));
+      await Promise.all([archive, stageDir].map(path => rm(path, { recursive: true, force: true }).catch(() => undefined)));
     }
   }
 

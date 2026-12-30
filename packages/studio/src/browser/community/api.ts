@@ -4,6 +4,7 @@ import type {
   CommunityMyPackState,
   CommunityPackDetail,
   CommunityPackItem,
+  CommunityPackVersion,
   CommunitySubmission,
   CommunityTag,
   PackContentsProjection,
@@ -101,15 +102,25 @@ export async function fetchMySubmissions(): Promise<readonly CommunitySubmission
   return [...submissions].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-/** Hidden Packs answer 404 publicly and are found with the login. Returns undefined when neither has the Pack. */
-export async function fetchCommunityPack(packId: string): Promise<CommunityPack | undefined> {
-  const id = encodeURIComponent(packId);
-  const missing = (error: unknown) => {
+/** Hidden Packs answer 404 publicly and are found with the login. */
+function whenVisible<T>(answer: Promise<T>): Promise<T | undefined> {
+  return answer.catch((error: unknown) => {
     if (error instanceof ApplicationApiError && [401, 403, 404, 410].includes(error.status)) return undefined;
     throw error;
-  };
-  return await community<CommunityPack>("GET", `packs/${id}`).catch(missing)
-    ?? await community<CommunityPack>("GET", `me/packs/${id}`).catch(missing);
+  });
+}
+
+/** Undefined when the Pack does not exist for this account. */
+export async function fetchCommunityPack(packId: string): Promise<CommunityPack | undefined> {
+  const id = encodeURIComponent(packId);
+  return await whenVisible(community<CommunityPack>("GET", `packs/${id}`)) ?? await whenVisible(community<CommunityPack>("GET", `me/packs/${id}`));
+}
+
+export async function fetchPackVersion(packId: string, version: number): Promise<CommunityPackVersion | undefined> {
+  type Answer = { readonly versions: readonly CommunityPackVersion[] };
+  const id = encodeURIComponent(packId);
+  const answer = await whenVisible(community<Answer>("GET", `packs/${id}/versions`)) ?? await whenVisible(community<Answer>("GET", `me/packs/${id}`));
+  return answer?.versions.find(entry => entry.version === version);
 }
 
 export function saveProfile(profile: { readonly name?: string; readonly bio?: string }): Promise<{ readonly account: ApplicationAccountProjection }> {

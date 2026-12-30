@@ -54,7 +54,7 @@ const maxPathBytes = 900;
 /** Whether a path means the same file on every system and in an address. */
 export function isPortablePackPath(path: string): boolean {
   return Buffer.byteLength(path) <= maxPathBytes && path === path.normalize("NFC") && !/[<>:"|?*#%\\\u0000-\u001f\u007f-\u009f]/u.test(path)
-    && path.split("/").every(name => !/[. ]$/u.test(name) && !/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/iu.test(name));
+    && path.split("/").every(name => !/^\s|[. ]$/u.test(name) && !/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/iu.test(name));
 }
 
 export type PackFileKind = "text" | "code" | "font" | "lut" | PackMediaKind;

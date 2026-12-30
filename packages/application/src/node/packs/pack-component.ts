@@ -1,6 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   assertPackComponentSlug,
@@ -11,6 +11,7 @@ import {
   packComponentPackageName,
 } from "@hypit/project";
 import { componentCodeExtensions } from "@hypit/project/node";
+import { replacePath, stagedPath } from "./replace.js";
 
 export { packComponentBrowserEntryCandidates, packComponentEntryCandidates };
 
@@ -119,12 +120,27 @@ export async function listPackComponentFiles(source: string): Promise<readonly s
   return files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-/** SHA-256 of what would be copied into a project. */
+/** Documents, licenses, type declarations and source maps. The component behaves the same with others or without them. */
+const describesComponent = /(?:\.(?:md|txt|map|d\.[cm]?ts)|(?:^|\/)(?:licen[cs]e|notice)(?:[-_][^/.]*)?)$/iu;
+
+/** What `package.json` says about loading the component. The version of a bundled one changes with every Hypit. */
+function loadingFacts(text: string): string {
+  try {
+    const { exports, imports, type, sideEffects } = JSON.parse(text) as Readonly<Record<string, unknown>>;
+    return JSON.stringify({ exports, imports, type, sideEffects });
+  } catch {
+    return text;
+  }
+}
+
+/** SHA-256 of what decides how a component behaves. */
 async function hashPackComponent(source: string): Promise<string> {
   const hash = createHash("sha256");
   if ((await stat(source)).isFile()) return hash.update(extname(source)).update(await readFile(source)).digest("hex");
   for (const file of await listPackComponentFiles(source)) {
-    const content = await readFile(join(source, file));
+    if (describesComponent.test(file)) continue;
+    const bytes = await readFile(join(source, file));
+    const content = file === "package.json" ? Buffer.from(loadingFacts(bytes.toString("utf8"))) : bytes;
     hash.update(`${file}\0${content.length}\0`).update(content);
   }
   return hash.digest("hex");
@@ -157,22 +173,6 @@ function findProjectCopy(packParent: string, slug: string): string | undefined {
   return [slug, ...codeExtensions.map(extension => `${slug}${extension}`)]
     .map(name => join(packParent, name))
     .find(path => existsSync(path));
-}
-
-async function copyDirectoryAtomic(sourceDir: string, targetDir: string, parentDir: string, label: string): Promise<void> {
-  await mkdir(parentDir, { recursive: true });
-  const tmpDir = join(parentDir, `.${label}.${randomUUID()}.tmp`);
-  try {
-    await cp(sourceDir, tmpDir, {
-      recursive: true,
-      filter: src => shouldCopyPackComponentPath(sourceDir, src),
-    });
-    await rm(targetDir, { recursive: true, force: true });
-    await rename(tmpDir, targetDir);
-  } catch (error) {
-    await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
-    throw error;
-  }
 }
 
 export type CopyPackComponentIntoProjectRequest = {
@@ -262,20 +262,16 @@ export async function copyPackComponentIntoProject(
   const targetName = isSingleFile ? `${request.slug}${fileExt}` : request.slug;
   const targetPath = join(packParent, targetName);
   await mkdir(packParent, { recursive: true });
-  if (isSingleFile) {
-    const tmpFile = join(packParent, `.${targetName}.${randomUUID()}.tmp`);
-    try {
-      await copyFile(sourceReal, tmpFile);
-      if (existing !== undefined) await rm(existing, { recursive: true, force: true });
-      await rename(tmpFile, targetPath);
-    } catch (error) {
-      await rm(tmpFile, { force: true }).catch(() => undefined);
-      throw error;
-    }
-  } else {
-    await copyDirectoryAtomic(sourceReal, targetPath, packParent, request.slug);
-    if (existing !== undefined && existing !== targetPath) await rm(existing, { recursive: true, force: true });
+  const next = stagedPath(targetPath, "next");
+  try {
+    if (isSingleFile) await copyFile(sourceReal, next);
+    else await cp(sourceReal, next, { recursive: true, filter: src => shouldCopyPackComponentPath(sourceReal, src) });
+    await replacePath(next, targetPath);
+  } finally {
+    await rm(next, { recursive: true, force: true }).catch(() => undefined);
   }
+  // The copy may have been a folder and is a file now, or the other way round.
+  if (existing !== undefined && existing !== targetPath) await rm(existing, { recursive: true, force: true });
   await writeCopiedFrom(packParent, request.slug, offered);
   return { package: packageName, adoptedPath: packComponentAdoptedPath(request.packId, request.slug, fileExt), reused: false };
 }

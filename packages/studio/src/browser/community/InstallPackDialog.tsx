@@ -12,7 +12,7 @@ import {
 } from "../api.js";
 import { useI18n } from "../shared/i18n.js";
 import { StudioDialog } from "../shared/StudioDialog.js";
-import { fetchCommunityPack, redeemCode, useJobProgress, type CommunityPack } from "./api.js";
+import { fetchCommunityPack, fetchPackVersion, redeemCode, useJobProgress, type CommunityPack } from "./api.js";
 import { errorCode, errorText } from "./errors.js";
 import { DialogHeader, FieldErrors, FooterProgress, Loading, Reveal, Swap } from "./fields.js";
 import { useCommunityT } from "./i18n.js";
@@ -63,7 +63,18 @@ export function InstallPackDialog({ open, request, signedIn, onClose, onSignIn, 
     let active = true;
     setPack(undefined);
     setLoadError(undefined);
-    void Promise.all([fetchCommunityPack(packId), fetchPacks().catch(() => [])]).then(([detail, packs]) => {
+    const chosen = request.packId === packId ? request.version : undefined;
+    void Promise.all([
+      // What an earlier version brings can differ from the current one.
+      fetchCommunityPack(packId).then(async detail => {
+        if (detail === undefined || chosen === undefined || chosen === detail.version) return detail;
+        const version = await fetchPackVersion(packId, chosen);
+        if (version === undefined) return undefined;
+        const { hasComponents, hasSkill, hasAgentFiles } = version;
+        return { ...detail, contents: { ...detail.contents, hasComponents, hasSkill, hasAgentFiles } };
+      }),
+      fetchPacks().catch(() => []),
+    ]).then(([detail, packs]) => {
       if (!active) return;
       const local = packs.find(entry => entry.id === packId && entry.state === "ready");
       setInstalled(local === undefined ? undefined : { version: local.version });
@@ -96,6 +107,8 @@ export function InstallPackDialog({ open, request, signedIn, onClose, onSignIn, 
       }
       const { name } = request.project;
       const created = await createProjectFromPack(packId, name === undefined ? {} : { name });
+      // The project is in the list, but whoever has left the window is busy with something else.
+      if (signal.aborted || !openRef.current) return;
       onDone({
         title,
         project: {
@@ -198,7 +211,11 @@ export function InstallPackDialog({ open, request, signedIn, onClose, onSignIn, 
               {action}
             </button>
           ) : (
-            <button type="button" className="studio-btn-primary" disabled={work !== undefined} onClick={() => openExternalUrl(locked.unlockUrl!)}>
+            <button type="button" className="studio-btn-primary" disabled={work !== undefined} onClick={() => {
+              openExternalUrl(locked.unlockUrl!);
+              // Back from there the Pack may be unlocked, which the next attempt finds out.
+              setLocked(undefined);
+            }}>
               {base("discover.packError.unlockAction")}
             </button>
           )}

@@ -74,6 +74,8 @@ export type CommunityMe = {
   readonly avatarUrl: string | null;
   readonly bio: string;
   readonly blocked: boolean;
+  /** False while the community takes no submissions from this account. */
+  readonly canSubmit: boolean;
   readonly canPublishRestricted: boolean;
 };
 
@@ -100,6 +102,9 @@ export type CommunityPackVersion = {
   readonly bytes: number;
   readonly minEngineVersion: string;
   readonly live: boolean;
+  readonly hasComponents: boolean;
+  readonly hasSkill: boolean;
+  readonly hasAgentFiles: boolean;
 };
 
 export type CommunityPackDetail = {

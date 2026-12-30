@@ -187,8 +187,9 @@ function submissionLines(submission: CommunitySubmission): readonly string[] {
 }
 
 async function mySubmissions(host: LocalHostClient, signal: AbortSignal, packId?: string): Promise<readonly CommunitySubmission[]> {
-  const { submissions } = await askCommunity<{ readonly submissions: readonly CommunitySubmission[] }>(host, "me/submissions", { signal });
-  return submissions.filter(entry => packId === undefined || entry.packId === packId).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const path = packId === undefined ? "me/submissions" : `me/submissions?${new URLSearchParams({ packId })}`;
+  const { submissions } = await askCommunity<{ readonly submissions: readonly CommunitySubmission[] }>(host, path, { signal });
+  return [...submissions].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 const pollMs = 3_000;

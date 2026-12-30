@@ -78,6 +78,9 @@ function projectOptions(projects: readonly RegisteredProject[]): readonly { read
   });
 }
 
+/** Whether a project makes a Pack as a whole. A canvas alone does not, only with files that it uses. */
+const isShareable = ({ hasTimeline, assets }: PackContentsProjection) => hasTimeline || assets.some(asset => asset.used);
+
 export type SubmitOutcome = {
   readonly title: string;
   readonly status: "in-review" | "invalid" | "failed";
@@ -152,6 +155,10 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
     setError(undefined);
     void Promise.all([fetchMe(), fetchMyPacks(), fetchMySubmissions()]).then(([account, packs, earlier]) => {
       if (!alive.current) return;
+      if (!account.canSubmit) {
+        setError(t(account.blocked ? "error.blocked" : "error.submissionsClosed"));
+        return;
+      }
       const owned = new Map(packs.filter(pack => pack.owned).map(pack => [pack.id, pack]));
       setMe(account);
       setPublished(owned);
@@ -170,8 +177,11 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
     void fetchProjectPackContents(source).then(next => {
       if (!active) return;
       setContents(next);
-      // Without a timeline or a canvas there is no project to share, only single items.
-      if (!next.hasTimeline && !next.hasCanvas) setOnly(current => current ?? new Set());
+      // A remembered item may have been renamed or deleted since.
+      const present = new Set([...next.components.map(entry => entry.package), ...next.assets.map(asset => asset.path)]);
+      setOnly(current => (current === undefined
+        ? isShareable(next) ? undefined : new Set()
+        : new Set([...current].filter(name => present.has(name)))));
     }, (failure: unknown) => { if (active) setError(errorText(failure, t)); });
     return () => { active = false; };
   }, [source]);
@@ -407,7 +417,7 @@ export function SubmitPackDialog({ open, packId, projects, onClose, onChanged, o
                 <Field label={t("submit.content")}>
                   <SelectField label={t("submit.content")} value={only === undefined ? "project" : "items"} disabled={busy || contents === undefined}
                     options={[
-                      ...(contents === undefined || contents.hasTimeline || contents.hasCanvas
+                      ...(contents === undefined || isShareable(contents)
                         ? [{ value: "project", label: t("submit.wholeProject") }] : []),
                       { value: "items", label: t("submit.selectedItems") },
                     ]}

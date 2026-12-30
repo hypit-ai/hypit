@@ -150,8 +150,10 @@ export function MultiSelectField({ label, value, options, limit, placeholder, se
   const byValue = new Map(options.map(option => [option.value, option]));
   const selected = value.map(id => byValue.get(id) ?? { value: id, label: id, keywords: id });
   const text = selected.map(option => option.label).join(", ");
+  // What was chosen elsewhere and is not on offer has to be in the list, or nobody could take it out.
+  const items = [...selected.filter(option => !byValue.has(option.value)), ...options];
   return (
-    <Combobox.Root multiple items={options} value={selected} disabled={disabled} modal={false} autoHighlight
+    <Combobox.Root multiple items={items} value={selected} disabled={disabled} modal={false} autoHighlight
       itemToStringLabel={(option: Option) => option.label}
       isItemEqualToValue={(a: Option, b: Option) => a.value === b.value}
       filter={(option: Option, query: string) => option.keywords.toLowerCase().includes(query.trim().toLowerCase())}

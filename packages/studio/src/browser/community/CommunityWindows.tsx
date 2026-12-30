@@ -243,8 +243,9 @@ const updateKey = (pack: StudioPackStateEntry) => `${pack.id}@${pack.latestVersi
 const removalKey = (pack: StudioPackStateEntry) => `${pack.id}:removed`;
 
 function hasUpdate(pack: StudioPackStateEntry): boolean {
-  const { version, latestVersion } = pack;
-  return pack.state === "ready" && pack.removed !== true && version !== undefined && latestVersion !== undefined
+  // Packs that an earlier Hypit installed have no version.
+  const { version = 0, latestVersion } = pack;
+  return pack.state === "ready" && pack.removed !== true && latestVersion !== undefined
     && (latestVersion > version || (pack.versionRemoved === true && latestVersion !== version));
 }
 

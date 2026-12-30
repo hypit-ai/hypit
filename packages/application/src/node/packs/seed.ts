@@ -1,10 +1,11 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import type { PackManifest } from "@hypit/project";
 import { bundledPackFilesFolder, isBundledPackFilesFolder } from "./pack-component.js";
 import { parsePackManifest } from "./parse.js";
+import { replacePath, stagedPath } from "./replace.js";
 
 export type BundledPackComponent = {
   /** Component slug under `<packsDir>/<packId>/components/<slug>` (e.g. `text-fine` -> `@hypit.text/text-fine`). */
@@ -110,8 +111,7 @@ async function seedSingleBundledPack(
   }
 
   await mkdir(packsDir, { recursive: true });
-  const stageDir = join(packsDir, `.${manifest.id}.seed.${randomUUID()}.tmp`);
-  const backupDir = join(packsDir, `.${manifest.id}.prev.${randomUUID()}.tmp`);
+  const stageDir = stagedPath(targetDir, "seed");
   try {
     await mkdir(join(stageDir, "components"), { recursive: true });
     await writeFile(join(stageDir, "pack.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
@@ -131,21 +131,7 @@ async function seedSingleBundledPack(
         });
       }
     }
-    const hadPrevious = existsSync(targetDir);
-    if (hadPrevious) {
-      await rename(targetDir, backupDir);
-    }
-    try {
-      await rename(stageDir, targetDir);
-    } catch (error) {
-      if (hadPrevious && existsSync(backupDir) && !existsSync(targetDir)) {
-        await rename(backupDir, targetDir).catch(() => undefined);
-      }
-      throw error;
-    }
-    if (hadPrevious) {
-      await rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
-    }
+    await replacePath(stageDir, targetDir);
     return true;
   } catch (error) {
     await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);

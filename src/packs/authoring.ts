@@ -45,6 +45,7 @@ import {
   packComponentPackageName,
   packTagPattern,
   parsePackId,
+  parsePackPackageName,
   type PackAccess,
 } from "@hypit/project";
 import type { LocalMediaToolchain } from "@hypit/render-local/media";
@@ -56,7 +57,7 @@ import { addLoadedComponents, inspectPack } from "./validate.js";
 
 export type OpenPackAuthoringOptions = {
   readonly community: ApplicationCommunityService;
-  readonly packs: Pick<ApplicationPacksService, "resolveLocalAsset">;
+  readonly packs: Pick<ApplicationPacksService, "observe" | "resolveLocalAsset">;
   readonly grants: PackContentGrantResolver;
   readonly bundledPacks: readonly BundledPackSpec[];
   readonly engineVersion: string;
@@ -284,6 +285,16 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
     return other;
   }
 
+  async function installedAsset(projectRoot: string, component: string, asset: string): Promise<string | undefined> {
+    const { packId, slug } = parsePackPackageName(component)!;
+    const pack = (await options.packs.observe()).packs.find(entry => entry.id === packId && entry.state === "ready");
+    const source = pack?.components?.find(entry => entry.slug === slug);
+    if (pack?.directory === undefined || source === undefined) return undefined;
+    const state = await comparePackComponent({ projectRoot, packId, slug, sourcePath: join(pack.directory, source.path) });
+    if (state !== "same" && state !== "settled") return undefined;
+    return (await options.packs.resolveLocalAsset(packId, asset).catch(() => undefined))?.absPath;
+  }
+
   async function build(input: BuildPackInput): Promise<BuildPackResult> {
     const { root } = input.project.boundary;
     // Without an answer an existing directory can still be updated. It says whose Pack it is.
@@ -330,7 +341,7 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
       const staged = await realpath(await mkdtemp(join(dirname(directory), `.${basename(directory)}.`)));
       try {
         const record = await readBuildRecord(directory);
-        const { names, adopted, bundled } = await writePackFiles({
+        const { names, adopted, bundled, warnings: taken } = await writePackFiles({
           project,
           packId,
           target: staged,
@@ -338,7 +349,7 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
           ...(input.include === undefined ? {} : { include: input.include }),
           bundledPacks,
           previousNames: new Map(Object.entries(record.components)),
-          installedAsset: async (source, path) => (await options.packs.resolveLocalAsset(source, path).catch(() => undefined))?.absPath,
+          installedAsset: (component, asset) => installedAsset(project.boundary.root, component, asset),
           signal,
           onProgress: progress,
         });
@@ -369,7 +380,7 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
         return {
           ...await readDraft(directory),
           created: before === undefined,
-          warnings: [...warnings, ...(other.length === 0 ? [] : [
+          warnings: [...taken, ...warnings, ...(other.length === 0 ? [] : [
             `The project has a different copy of ${other.join(", ")}. The Pack uses the components that come with Hypit, so look at the result before you submit it.`,
           ])],
         };
@@ -382,9 +393,11 @@ export function openPackAuthoring(options: OpenPackAuthoringOptions): Applicatio
   /** Who may install the Pack when a submission does not say so: the same people as for the submission before. */
   async function lastAccess(packId: string): Promise<PackAccess> {
     if (!await community.signedIn()) return "free";
-    const { submissions } = await community.request<{ readonly submissions: readonly CommunitySubmission[] }>("/v1/community/me/submissions")
+    const { submissions } = await community.request<{ readonly submissions: readonly CommunitySubmission[] }>(
+      `/v1/community/me/submissions?packId=${encodeURIComponent(packId)}`,
+    )
       .catch(() => ({ submissions: [] }));
-    return submissions.filter(entry => entry.packId === packId).reduce<CommunitySubmission | undefined>(
+    return submissions.reduce<CommunitySubmission | undefined>(
       (latest, entry) => (latest === undefined || entry.createdAt > latest.createdAt ? entry : latest), undefined)?.access ?? "free";
   }
 
