@@ -24,6 +24,7 @@ import { computeMipLevelCount } from "./gpu-ledger.js";
 import type { OpticalFlowEngine } from "./optical-flow.js";
 import type { ShaderAndGradePasses } from "./passes.js";
 import type { CompositorPresentation } from "./presentation.js";
+import { extractMediaSourceDimensions } from "./quad-geometry.js";
 import type { CompositorSessionMetrics } from "./session-metrics.js";
 import {
   FLOAT16_FORMAT,
@@ -94,21 +95,6 @@ export type MediaSurfaces = {
   pruneLive(liveNodeIds: ReadonlySet<string>, liveSourceIds: ReadonlySet<string>): void;
   dispose(): void;
 };
-
-function getVideoSourceDims(src: VideoSourceLike): { readonly w: number; readonly h: number } {
-  const s = src as {
-    readonly visibleRect?: { readonly width: number; readonly height: number };
-    readonly codedWidth?: number;
-    readonly codedHeight?: number;
-    readonly displayWidth?: number;
-    readonly displayHeight?: number;
-    readonly width?: number;
-    readonly height?: number;
-  };
-  const w = s.visibleRect?.width || s.codedWidth || s.displayWidth || s.width || 0;
-  const h = s.visibleRect?.height || s.codedHeight || s.displayHeight || s.height || 0;
-  return { w, h };
-}
 
 type CachedImageTextureEntry = {
   readonly key: string;
@@ -502,9 +488,7 @@ export function createMediaSurfaces(
     const src = input.source;
     const planarYuv = input.planarYuv;
     if (!src && !planarYuv) return null;
-    const { w, h } = planarYuv !== null
-      ? { w: planarYuv.width, h: planarYuv.height }
-      : getVideoSourceDims(src!);
+    const { width: w, height: h } = planarYuv ?? extractMediaSourceDimensions(src);
     if (w <= 0 || h <= 0) return null;
 
     const isStackedAlpha = input.packedAlpha === "vertical-stack" && h >= 2;
