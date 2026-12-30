@@ -273,8 +273,15 @@ export function createWebCodecsL1Cache(deps: WebCodecsL1CacheDeps): WebCodecsL1C
     for (const s of streams.values()) {
       if (s === keepStream || s.activeOps > 0 || s.waiters.size > 0 || s.l1Frames.size === 0) continue;
       const keepFloor = Number.isFinite(s.minKeepPtsUs) ? s.minKeepPtsUs : -Infinity;
+      // The frame read last is still the current one: a held or slowed clip, or one whose first frame
+      // was prepared early, reads it again.
+      let lastReadSeq = -Infinity;
+      for (const entry of s.l1Frames.values()) {
+        if (entry.lastAccessSeq > entry.insertedSeq) lastReadSeq = Math.max(lastReadSeq, entry.lastAccessSeq);
+      }
       for (const [decodeIndex, entry] of [...s.l1Frames.entries()]) {
-        if (onlyConsumedOrPast && entry.ptsUs >= keepFloor && entry.lastAccessSeq <= entry.insertedSeq) {
+        const isUnread = entry.lastAccessSeq <= entry.insertedSeq;
+        if (onlyConsumedOrPast && entry.ptsUs >= keepFloor && (isUnread || entry.lastAccessSeq === lastReadSeq)) {
           continue;
         }
         s.l1Frames.delete(decodeIndex);
