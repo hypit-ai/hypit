@@ -67,7 +67,7 @@ export async function runDualBackendParity() {
     name: "verify-parity-project",
     private: true,
     type: "module",
-    dependencies: { "@hypit/ranking-board": "1.0.0" },
+    dependencies: { "@hypit/ranking-board": "1.1.0" },
   }, null, 2));
 
   const lease = await app.openProject({ id: reg.id });

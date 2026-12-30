@@ -14,7 +14,7 @@ function readReleaseVersion(): string {
       // Try next candidate manifest path.
     }
   }
-  return "1.0.0";
+  return "1.1.0";
 }
 
 /** The Hypit distribution release this module belongs to, from the root package manifest. */
