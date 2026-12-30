@@ -20,7 +20,7 @@ import {
   type ProjectCoverExtension,
   type ProjectCoverMeta,
 } from "@hypit/project/node";
-import { NO_RENDER_CLIENT_CONNECTED_CODE, type LocalRenderRuntime } from "@hypit/render-local";
+import { NoRenderClientError, type LocalRenderRuntime } from "@hypit/render-local";
 
 const DEFAULT_EDIT_DEBOUNCE_MS = 2_500;
 const DEFAULT_OPEN_CHECK_DELAY_MS = 1_500;
@@ -53,11 +53,6 @@ export type CreateProjectCoverCoordinatorOptions = {
 
 function isAbortError(error: unknown): boolean {
   return error !== null && typeof error === "object" && (error as { name?: unknown }).name === "AbortError";
-}
-
-function isNoRenderClientError(error: unknown): boolean {
-  return error !== null && typeof error === "object"
-    && (error as { code?: unknown }).code === NO_RENDER_CLIENT_CONNECTED_CODE;
 }
 
 function posterExtension(mediaType: string): ProjectCoverExtension | undefined {
@@ -285,6 +280,8 @@ export function createProjectCoverCoordinator(
             }
           }
 
+          // Covers are drawn by an open Studio and wait for one, instead of starting a browser in the background.
+          if (!renderRuntime.remoteBridge.hasConnectedClient()) throw new NoRenderClientError();
           let chosenBytes = await renderRuntime.captureBackgroundFrame(primary.request, {
             format: "jpg",
             quality: COVER_JPEG_QUALITY,
@@ -326,14 +323,8 @@ export function createProjectCoverCoordinator(
           return;
         } catch (error) {
           if (isAbortError(error) || signal.aborted) throw error;
-          if (isNoRenderClientError(error)) {
-            // Cloud/headless mode without a connected browser worker: fall back to a poster cover
-            // marked deferred so the next opened browser session upgrades it to a true NLE render.
-            deferredNle = "nle";
-          } else {
-            // Broken NLE reference/component/media: fall back cleanly to Canvas or Assets poster.
-            deferredNle = "nle";
-          }
+          // No open Studio, or a broken reference: use a poster for now. The next opened Studio draws the real cover.
+          deferredNle = "nle";
         }
       }
     }

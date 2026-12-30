@@ -58,7 +58,6 @@ export type BrowserVisualExportDeps = {
     signal: AbortSignal,
   ) => Promise<number>;
   readonly discardPackedSlot: (slot: 0 | 1) => void;
-  readonly clearPrefetch?: () => void;
   readonly waitSubmittedWorkDone?: () => Promise<void>;
   readonly isPaused?: () => boolean;
   readonly waitIfPaused?: (signal: AbortSignal) => Promise<void>;
@@ -89,6 +88,41 @@ export type BrowserVisualExportDeps = {
     readonly builtinEvaluatorCalls?: number;
   };
 };
+
+type ExportStep = "rendering a frame" | "finishing GPU work" | "waiting for the encoder" | "flushing the encoder"
+  | "waiting for uploads" | "reading a frame back";
+
+const STEP_TIMEOUT_MS: Readonly<Record<ExportStep, number>> = {
+  "rendering a frame": 60_000,
+  "finishing GPU work": 30_000,
+  "waiting for the encoder": 20_000,
+  "flushing the encoder": 30_000,
+  "waiting for uploads": 60_000,
+  "reading a frame back": 30_000,
+};
+
+/** The one way an export waits: for its result, its cancellation, or a stall that names the step. */
+function createExportWaiter(signal: AbortSignal, describe: () => string) {
+  return async <T>(step: ExportStep, work: Promise<T>): Promise<T> => {
+    signal.throwIfAborted();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+      return await Promise.race([work, new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error(`Export stalled while ${step} for ${STEP_TIMEOUT_MS[step] / 1000}s (${describe()}).`);
+          error.name = step.endsWith("the encoder") ? "WebCodecsEncoderError" : "ExportStalledError";
+          reject(error);
+        }, STEP_TIMEOUT_MS[step]);
+        onAbort = () => reject(signal.reason ?? new DOMException("Export aborted.", "AbortError"));
+        signal.addEventListener("abort", onAbort, { once: true });
+      })]);
+    } finally {
+      clearTimeout(timer);
+      if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
+    }
+  };
+}
 
 /**
  * Browser visual export driver supporting two orthogonal output sinks over the
@@ -170,6 +204,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
   async function driveExportFrames(opts: {
     readonly totalFrames: number;
     readonly frameAt: (ordinal: number) => number;
+    readonly frameAfter?: number | undefined;
     readonly isBackground: boolean;
     readonly progressUrl: string | undefined;
     readonly reportProgress: (completedFrames: number, force?: boolean) => void;
@@ -216,7 +251,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
 
       const frame = opts.frameAt(ordinal);
       const staticKey = deps.getStaticSignature(frame);
-      const nextFrame = ordinal + 1 < opts.totalFrames ? opts.frameAt(ordinal + 1) : undefined;
+      const nextFrame = ordinal + 1 < opts.totalFrames ? opts.frameAt(ordinal + 1) : opts.frameAfter;
       const nextStaticKey = nextFrame !== undefined ? deps.getStaticSignature(nextFrame) : null;
       const isStaticReuse = staticKey !== null && staticKey === lastStaticKey && opts.canReuseStatic();
       const prefetchTarget = !isStaticReuse && !opts.isBackground && nextFrame !== undefined && !(staticKey !== null && nextStaticKey === staticKey)
@@ -286,7 +321,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     const timestampAt = (ordinal: number): number => frameTimestampUs(ordinal, input.frameRate);
     const gop = Math.max(1, Math.round(input.gopFrames));
     const dest = input.destination;
-    const localMp4Mode = dest.kind === "opfs" || dest.kind === "inline";
+    const localMp4Mode = dest.kind === "opfs";
     const uploadUrl = dest.kind === "upload" ? dest.uploadChunkUrl : null;
     const { width: encWidth, height: encHeight } = encodeDims(input);
 
@@ -294,13 +329,16 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       throw new Error("encoded-h264 upload destination requires a non-empty uploadChunkUrl.");
     }
 
+    const waitFor = createExportWaiter(signal, () =>
+      `frame ${encodedCount} of ${totalFrames} encoded, ${pendingEncode.length} waiting, encoder queue ${encoder.encodeQueueSize}, ${inFlightUploadBytes} bytes uploading`);
+
     if (resetStream && uploadUrl !== null) {
       const sep = uploadUrl.includes("?") ? "&" : "?";
       const resetRes = await fetch(`${uploadUrl}${sep}reset=1`, {
         method: "POST",
         headers: { "content-type": "application/octet-stream" },
         body: new Uint8Array(0),
-        signal,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(STEP_TIMEOUT_MS["waiting for uploads"])]),
       });
       if (!resetRes.ok) throw new Error(`Export chunk stream reset failed (${resetRes.status}).`);
     }
@@ -427,27 +465,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     };
     signal.addEventListener("abort", abortListener, { once: true });
 
-    const ENCODER_BACKPRESSURE_TIMEOUT_MS = 20_000;
-    const ENCODER_FLUSH_TIMEOUT_MS = 30_000;
-    const waitForNotify = (timeoutMs?: number, timeoutMessage?: string): Promise<void> =>
-      new Promise<void>((resolve, reject) => {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const wake = (): void => {
-          if (timer !== undefined) clearTimeout(timer);
-          resolve();
-        };
-        waiters.add(wake);
-        if (timeoutMs !== undefined && timeoutMessage !== undefined) {
-          timer = setTimeout(() => {
-            waiters.delete(wake);
-            const stallErr = tagEncoderError(new Error(timeoutMessage));
-            if (failure === null) failure = stallErr;
-            try { if (encoder.state !== "closed") encoder.close(); } catch { /* ignore */ }
-            notify();
-            reject(stallErr);
-          }, timeoutMs);
-        }
-      });
+    const changed = (): Promise<void> => new Promise(resolve => { waiters.add(resolve); });
 
     const isBackground = input.pacing === "background";
     const maxEncodeQueue = isBackground ? 2 : MAX_ENCODE_QUEUE;
@@ -462,10 +480,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         && (encoder.encodeQueueSize >= (isRealtimeMode && encodedCount === 0 ? 1 : maxEncodeQueue)
           || inFlightUploadBytes >= MAX_INFLIGHT_H264_BYTES)) {
         const encoderBusy = encoder.encodeQueueSize >= (isRealtimeMode && encodedCount === 0 ? 1 : maxEncodeQueue);
-        await waitForNotify(
-          encoderBusy ? ENCODER_BACKPRESSURE_TIMEOUT_MS : undefined,
-          encoderBusy ? `WebCodecs encoder stalled under backpressure (queue=${encoder.encodeQueueSize}).` : undefined,
-        );
+        await waitFor(encoderBusy ? "waiting for the encoder" : "waiting for uploads", changed());
       }
       if (failure !== null) throw failure;
       signal.throwIfAborted();
@@ -500,10 +515,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         const bufferFull = pendingEncode.length >= maxDoubleBuffer;
         if (!coldStartBlocked && !bufferFull) break;
         const encoderBusy = coldStartBlocked || encoder.encodeQueueSize > 0;
-        await waitForNotify(
-          encoderBusy ? ENCODER_BACKPRESSURE_TIMEOUT_MS : undefined,
-          encoderBusy ? `WebCodecs encoder stalled waiting for producer slot (queue=${encoder.encodeQueueSize}).` : undefined,
-        );
+        await waitFor(encoderBusy ? "waiting for the encoder" : "waiting for uploads", changed());
       }
       if (failure !== null) throw failure;
       if (pumpError !== null) throw pumpError;
@@ -552,6 +564,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       const driver = await driveExportFrames({
         totalFrames,
         frameAt: ordinal => input.startFrame + ordinal,
+        frameAfter: input.nextFrame,
         isBackground,
         progressUrl: input.progressUrl,
         reportProgress,
@@ -569,7 +582,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
             return;
           }
           closeCachedStatic();
-          const rendered = await deps.renderFrameToCanvas(step.frame, signal, step.prefetchTarget);
+          const rendered = await waitFor("rendering a frame", deps.renderFrameToCanvas(step.frame, signal, step.prefetchTarget));
           metrics.addDecodeMs(rendered.decodeMs);
           metrics.addRenderMs(rendered.renderMs);
           if (failure !== null) throw failure;
@@ -598,13 +611,14 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
           notify();
           if (isBackground) {
             // Bound shared GPU queue depth to 1 frame so Chromium's UI/Timeline compositor never starves.
-            await deps.waitSubmittedWorkDone?.();
+            await waitFor("finishing GPU work", Promise.resolve(deps.waitSubmittedWorkDone?.()));
           }
         },
       });
 
       producerDone = true;
       notify();
+      // Every wait inside the pump is bounded, so it always ends.
       await encodePump;
       if (failure !== null) throw failure;
       if (pumpError !== null) throw pumpError;
@@ -612,47 +626,12 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
 
       const flushStart = performance.now();
       if (encoderConfigured) {
-        await new Promise<void>((resolveFlush, rejectFlush) => {
-          let settled = false;
-          let flushTimer: ReturnType<typeof setTimeout> | undefined;
-          const finish = (cb: () => void) => {
-            if (settled) return;
-            settled = true;
-            if (flushTimer !== undefined) clearTimeout(flushTimer);
-            signal.removeEventListener("abort", onFlushAbort);
-            cb();
-          };
-          const onFlushAbort = () => {
-            finish(() => {
-              try { if (encoder.state !== "closed") encoder.close(); } catch { /* ignore */ }
-              rejectFlush(signal.reason ?? new DOMException("Export aborted during encoder flush.", "AbortError"));
-            });
-          };
-          if (signal.aborted) {
-            onFlushAbort();
-            return;
-          }
-          signal.addEventListener("abort", onFlushAbort, { once: true });
-          flushTimer = setTimeout(() => {
-            finish(() => {
-              try { if (encoder.state !== "closed") encoder.close(); } catch { /* ignore */ }
-              rejectFlush(tagEncoderError(new Error(`WebCodecs encoder flush timed out after ${ENCODER_FLUSH_TIMEOUT_MS}ms.`)));
-            });
-          }, ENCODER_FLUSH_TIMEOUT_MS);
-          encoder.flush().then(
-            () => {
-              finish(() => resolveFlush());
-            },
-            (err: unknown) => {
-              finish(() => rejectFlush(signal.aborted ? (signal.reason ?? err) : tagEncoderError(err)));
-            },
-          );
-        });
+        await waitFor("flushing the encoder", encoder.flush().catch((err: unknown) => { throw tagEncoderError(err); }));
       }
       driver.addEncodeMs(pumpEncodeMs + (performance.now() - flushStart));
       scheduleUpload(true);
-      await uploadChain;
-      await deps.waitSubmittedWorkDone?.();
+      await waitFor("waiting for uploads", uploadChain);
+      await waitFor("finishing GPU work", Promise.resolve(deps.waitSubmittedWorkDone?.()));
       if (failure !== null) throw failure;
       signal.throwIfAborted();
 
@@ -661,8 +640,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         err.name = "WebCodecsEncoderError";
         throw err;
       }
-      let inlineMp4: ArrayBuffer | undefined;
-      if (localMp4Mode) {
+      if (dest.kind === "opfs") {
         const mp4Bytes = await muxAnnexBFramesToMp4({
           width: encWidth,
           height: encHeight,
@@ -671,11 +649,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
           frames: collectedLocalFrames,
         });
         bytesWritten = mp4Bytes.byteLength;
-        if (dest.kind === "opfs") {
-          await writeOpfsFile(dest.opfsKey, mp4Bytes);
-        } else {
-          inlineMp4 = mp4Bytes.buffer.slice(mp4Bytes.byteOffset, mp4Bytes.byteOffset + mp4Bytes.byteLength) as ArrayBuffer;
-        }
+        await writeOpfsFile(dest.opfsKey, mp4Bytes);
       }
       return {
         sink: "encoded-h264",
@@ -686,23 +660,20 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         bytesWritten,
         ...(observedColorimetry === undefined ? {} : { colorimetry: observedColorimetry }),
         ...(dest.kind === "opfs" ? { opfsKey: dest.opfsKey } : {}),
-        ...(inlineMp4 === undefined ? {} : { inlineMp4 }),
         timings: driver.toTimings(),
       };
     } finally {
       producerDone = true;
+      if (failure === null) failure = new DOMException("Export ended.", "AbortError");
       notify();
-      await encodePump.catch(() => undefined);
+      await encodePump;
       while (pendingEncode.length > 0) {
         try { pendingEncode.pop()!.frame.close(); } catch { /* ignore */ }
       }
       closeCachedStatic();
-      deps.clearPrefetch?.();
       signal.removeEventListener("abort", abortListener);
       encoder.removeEventListener("dequeue", notify);
       await closeVideoEncoderSafely(encoder, encoderConfigured);
-      await deps.waitSubmittedWorkDone?.().catch(() => undefined);
-      await uploadChain.catch(() => undefined);
     }
   }
 
@@ -722,6 +693,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     let inFlightUploads = 0;
     let uploadedFrames = 0;
     let submittedFrames = 0;
+    const waitFor = createExportWaiter(signal, () => `frame ${submittedFrames} of ${totalFrames}, ${inFlightUploads} uploads`);
     let bytesWritten = 0;
     let uploadChain: Promise<void> = Promise.resolve();
     const waiters = new Set<() => void>();
@@ -739,7 +711,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     const waitUploadSlot = async (requireBuffer: boolean): Promise<void> => {
       while (failure === null && !signal.aborted
         && (inFlightUploads >= MAX_INFLIGHT_RAW_UPLOADS || (requireBuffer && freeBuffers.length === 0))) {
-        await new Promise<void>((resolve) => waiters.add(resolve));
+        await waitFor("waiting for uploads", new Promise<void>((resolve) => waiters.add(resolve)));
       }
       if (failure !== null) throw failure;
       signal.throwIfAborted();
@@ -809,7 +781,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       await waitUploadSlot(true);
       const buf = freeBuffers.pop()!;
       try {
-        const readLen = await deps.readPackedSlot(slotToDrain, buf, signal);
+        const readLen = await waitFor("reading a frame back", deps.readPackedSlot(slotToDrain, buf, signal));
         enqueueBufferUpload(buf, readLen);
       } catch (err) {
         freeBuffers.push(buf);
@@ -862,7 +834,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
 
           const slot: 0 | 1 = nextSlot;
           nextSlot = slot === 0 ? 1 : 0;
-          const rendered = await deps.renderFrameToPackSlot(
+          const rendered = await waitFor("rendering a frame", deps.renderFrameToPackSlot(
             step.frame,
             slot,
             input.alpha,
@@ -870,7 +842,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
             input.background,
             signal,
             step.prefetchTarget,
-          );
+          ));
           metrics.addDecodeMs(rendered.decodeMs);
           metrics.addRenderMs(rendered.renderMs);
           if (failure !== null) throw failure;
@@ -894,8 +866,8 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         await flushPendingRepeats();
       }
       const flushStart = performance.now();
-      await uploadChain;
-      await deps.waitSubmittedWorkDone?.();
+      await waitFor("waiting for uploads", uploadChain);
+      await waitFor("finishing GPU work", Promise.resolve(deps.waitSubmittedWorkDone?.()));
       driver.addEncodeMs(rawEncodeMs + (performance.now() - flushStart));
       if (failure !== null) throw failure;
       signal.throwIfAborted();
@@ -914,9 +886,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       pendingSlot = null;
       deps.discardPackedSlot(0);
       deps.discardPackedSlot(1);
-      deps.clearPrefetch?.();
       signal.removeEventListener("abort", abortListener);
-      await uploadChain.catch(() => undefined);
     }
   }
 
@@ -962,6 +932,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     }
 
     const reportProgress = createProgressReporter(input.progressUrl, totalFrames);
+    const waitFor = createExportWaiter(signal, () => `${encodedOutputs} images written`);
     const frameScratch = new Uint8Array(frameBytes);
     const sheet = input.sheet;
     const geometry = sheet === undefined
@@ -991,7 +962,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         method: "POST",
         headers: { "content-type": contentType },
         body: bytes as unknown as BodyInit,
-        signal,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(STEP_TIMEOUT_MS["waiting for uploads"])]),
       });
       if (!res.ok) throw new Error(`Still image upload failed (${res.status}).`);
       bytesWritten += bytes.byteLength;
@@ -1010,7 +981,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         canReuseStatic: () => hasLastFrame,
         async onFrame(step, metrics) {
           if (!step.isStaticReuse) {
-            const rendered = await deps.renderFrameToPackSlot(
+            const rendered = await waitFor("rendering a frame", deps.renderFrameToPackSlot(
               step.frame,
               0,
               input.alpha,
@@ -1018,12 +989,12 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
               input.background,
               signal,
               step.prefetchTarget,
-            );
+            ));
             metrics.addDecodeMs(rendered.decodeMs);
             metrics.addRenderMs(rendered.renderMs);
             signal.throwIfAborted();
             const readStart = performance.now();
-            await deps.readPackedSlot(0, frameScratch, signal);
+            await waitFor("reading a frame back", deps.readPackedSlot(0, frameScratch, signal));
             metrics.addEncodeMs(performance.now() - readStart);
             hasLastFrame = true;
             cachedStillBlob = null;
@@ -1071,7 +1042,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         },
       });
 
-      await deps.waitSubmittedWorkDone?.();
+      await waitFor("finishing GPU work", Promise.resolve(deps.waitSubmittedWorkDone?.()));
       return {
         encodedOutputs,
         bytesWritten,
@@ -1079,7 +1050,6 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       };
     } finally {
       deps.discardPackedSlot(0);
-      deps.clearPrefetch?.();
     }
   }
 

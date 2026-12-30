@@ -156,6 +156,10 @@ export type WebCodecsVideoPool = {
   /** Synchronous exact rational typical coded frame duration in seconds when parsed. */
   getTrackFrameDurationRat(url: string): Rational | null;
   prefetch(url: string, target?: WebCodecsPrefetchTarget): void;
+  /** Identity of the decoder stream that a clip, or a cached segment without `streamKey`, uses. */
+  streamKeyFor(url: string, streamKey?: string): string;
+  /** Clips on screen or coming up. Preparing ahead never takes their decoders. */
+  keepClipStreams(keys: Iterable<string>): void;
   cancelPrefetches(): void;
   /** Synchronous exact-rational sample index lookup when the track container has already been parsed. */
   resolveSampleAtTime(

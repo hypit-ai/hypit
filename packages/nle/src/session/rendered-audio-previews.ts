@@ -151,13 +151,14 @@ export class RenderedAudioPreviews {
         end: (blockIndex + 1) >= total / blockSamples ? program.domain.duration : sampleTime((blockIndex + 1) * blockSamples),
       };
       pending = (async () => {
-        const envelope = await readAudioProgramWaveformPeaksLocally({
+        const read = () => readAudioProgramWaveformPeaksLocally({
           program,
           samplesPerPeak,
           tools: this.tools,
           signal: this.#lifetime.signal,
           range,
         });
+        const envelope = await (this.tools.runBackground?.(read, this.#lifetime.signal) ?? read());
         if (fingerprint(program, resourceVersion) !== programVersion) {
           throw new Error("An Audio resource changed during sampling.");
         }

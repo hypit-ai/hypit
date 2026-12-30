@@ -165,6 +165,10 @@ export type HostMediaProfile = {
 /** Render-client GPU, concurrency, and codec profile (strictly Browser/Worker execution side). */
 export type RenderClientProfile = {
   readonly clientId: string;
+  /** The browser this tab belongs to. Tabs of one browser share its storage. */
+  readonly browserId: string;
+  readonly visible?: boolean;
+  readonly focused?: boolean;
   readonly locality: "loopback" | "remote";
   readonly capabilityStage?: GpuCapabilityStage;
   readonly platform?: string;
@@ -479,6 +483,7 @@ export function enrichRenderClientProfile(
 export function localRenderClientProfile(gpuInfo?: GpuRendererInfo, clientId = "local"): RenderClientProfile {
   return {
     clientId,
+    browserId: clientId,
     locality: "loopback",
     capabilityStage: gpuInfo !== undefined ? "verified" : "probed",
     platform: process.platform,
@@ -509,6 +514,8 @@ export function buildLocalH264EncoderArgs(input: {
   readonly colorimetry?: FfmpegColorimetryInput;
   readonly faststart?: boolean;
   readonly threads?: number;
+  /** `vfPrefix` already yields GPU frames the encoder accepts directly (VideoToolbox). */
+  readonly gpuFrames?: boolean;
 }): BuiltH264EncoderArgs {
   const bitrate = computeH264TargetBitrate(input.quality, input.width, input.height, input.fps);
   const canonicalTimescale = input.videoTrackTimescale
@@ -537,7 +544,7 @@ export function buildLocalH264EncoderArgs(input: {
       return {
         inputArgs: [],
         outputArgs: [
-          "-vf", colorFilter, "-pix_fmt", "yuv420p",
+          "-vf", colorFilter, ...(input.gpuFrames === true ? [] : ["-pix_fmt", "yuv420p"]),
           "-c:v", "h264_videotoolbox", "-profile:v", "high",
           "-b:v", String(bitrate),
           "-maxrate", String(Math.round(bitrate * 1.5)),

@@ -90,6 +90,8 @@ export type ShaderEvalContext = {
   readonly rootDensityKey: number;
   readonly compInstanceSeq: number;
   readonly feedbackSubtreeFingerprint: (nodeId: string) => string;
+  /** Motion already measured for this frame, shared by its shutter samples. */
+  readonly frameMotion: Map<string, { readonly outputs: readonly (readonly [string, CompositorSurface])[]; readonly release: () => void }>;
   readonly requestedDepthNodes: Map<string, CompositorSurface | null>;
   readonly producedDepthByKey: Map<string, CompositorSurface>;
   readonly isNodeActive: (nodeId: string, df: number) => boolean;
@@ -154,6 +156,7 @@ export async function evalShaderNode(
     rootDensityKey,
     compInstanceSeq,
     feedbackSubtreeFingerprint,
+    frameMotion,
     requestedDepthNodes,
     producedDepthByKey,
     isNodeActive,
@@ -566,6 +569,20 @@ export async function evalShaderNode(
             buffers.set(aovName, handle.flowSurf);
             if (aov.cut !== undefined) buffers.set(aov.cut, handle.cutSurf);
           } else {
+            const motionKey = policy?.motionPerFrame === true && stepInst.shutterHost !== undefined
+              ? [nodeId, aovName, stepInst.shutterHost.progFrame, qWork.width, qWork.height, qWork.region.x, qWork.region.y].join("|")
+              : null;
+            const measured = motionKey === null ? undefined : frameMotion.get(motionKey);
+            if (measured !== undefined) {
+              for (const [name, surface] of measured.outputs) buffers.set(name, surface);
+              continue;
+            }
+            const keepMotion = (handle: { readonly release: () => void }, outputs: readonly (readonly [string | undefined, CompositorSurface])[]): void => {
+              const named = outputs.flatMap(([name, surface]) => name === undefined ? [] : [[name, surface] as const]);
+              for (const [name, surface] of named) buffers.set(name, surface);
+              if (motionKey === null) aovReleases.push(handle.release);
+              else frameMotion.set(motionKey, { outputs: named, release: handle.release });
+            };
             const currSurf = buffers.get(aov.input)!;
             const inputLinear = nodeIsLinear(node.inputs[aov.input]!);
             if (aov.direction === "centered") {
@@ -599,12 +616,11 @@ export async function evalShaderNode(
                   velocityScale,
                   maxRadiusPx,
                 });
-                aovReleases.push(handle.release);
-                buffers.set(aovName, handle.flowSurf);
-                if (aov.neighborMax !== undefined) {
-                  buffers.set(aov.neighborMax, handle.neighborMaxSurf ?? makeEmptyAovSurface(qWork.region));
-                }
-                if (aov.cut !== undefined) buffers.set(aov.cut, handle.cutSurf);
+                keepMotion(handle, [
+                  [aovName, handle.flowSurf],
+                  [aov.neighborMax, handle.neighborMaxSurf ?? makeEmptyAovSurface(qWork.region)],
+                  [aov.cut, handle.cutSurf],
+                ]);
               }
             } else if ((aov.direction ?? DEFAULT_MOTION_AOV_DIRECTION) === "forward") {
               const nextSurf = await getMotionNeighbor(aov.input, "next");
@@ -618,9 +634,7 @@ export async function evalShaderNode(
                   ? `aovFlow:${cTok}\0${nTok}:${currSurf.width}x${currSurf.height}:${inputLinear ? 1 : 0}`
                   : null;
                 const handle = opticalFlow.computeFlowAov({ cacheKey: fwdKey, surfA: currSurf, surfB: nextSurf, isLinear: inputLinear });
-                aovReleases.push(handle.release);
-                buffers.set(aovName, handle.flowSurf);
-                if (aov.cut !== undefined) buffers.set(aov.cut, handle.cutSurf);
+                keepMotion(handle, [[aovName, handle.flowSurf], [aov.cut, handle.cutSurf]]);
               }
             } else {
               const prevSurf = await getMotionNeighbor(aov.input, "prev");
@@ -634,9 +648,7 @@ export async function evalShaderNode(
                   ? `aovFlow:${pTok}\0${cTok}:${currSurf.width}x${currSurf.height}:${inputLinear ? 1 : 0}`
                   : null;
                 const handle = opticalFlow.computeFlowAov({ cacheKey: bwdKey, surfA: prevSurf, surfB: currSurf, isLinear: inputLinear });
-                aovReleases.push(handle.release);
-                buffers.set(aovName, handle.flowSurf);
-                if (aov.cut !== undefined) buffers.set(aov.cut, handle.cutSurf);
+                keepMotion(handle, [[aovName, handle.flowSurf], [aov.cut, handle.cutSurf]]);
               }
             }
           }

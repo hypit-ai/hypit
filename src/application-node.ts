@@ -56,10 +56,10 @@ import type { NleShelfCatalog } from "@hypit/nle/session/protocol";
 import { prepareNodeProjectFile } from "@hypit/project/node";
 import {
   openLocalRenderRuntime,
+  type LocalRenderRuntimeOptions,
   type LocalRenderRuntime,
   type PictureWorkerBackend,
 } from "@hypit/render-local";
-import { type LocalPictureVideoTools } from "@hypit/render-local/video";
 
 import { createNodePackContentGrantResolver } from "./content-grant-node.js";
 import { nodeHypitCacheRoot, nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
@@ -90,7 +90,7 @@ export type OpenNodeHypitApplicationOptions = {
   readonly execution?: ApplicationExecutionService;
   readonly closeExecution?: boolean;
   /** Local audiovisual tools supplied to the default NLE Studio executors. */
-  readonly localPictureVideo?: LocalPictureVideoTools;
+  readonly localPictureVideo?: Pick<LocalRenderRuntimeOptions, "ffmpegPath" | "ffprobePath" | "chromePath">;
   /** Optional custom loopback PictureWorkerBackend (e.g. Electron WebContents) replacing headless Chrome fallback. */
   readonly localPictureBackend?: PictureWorkerBackend;
   /** Disable local headless Chromium fallback (cloud/headless host mode). */
@@ -338,18 +338,17 @@ export function openNodeHypitApplication(
     openMediaViewExecutor: renderRuntime.openMediaViewExecutor.bind(renderRuntime),
     mediaRemuxExecutor: renderRuntime.mediaRemuxExecutor,
     mediaProxyExecutor: {
+      ...renderRuntime.mediaProxyExecutor,
       generate: (generation: Parameters<typeof renderRuntime.generateMediaProxy>[0]) => {
         const controller = new AbortController();
         const upstream = generation.signal;
         const signal = upstream === undefined ? controller.signal : AbortSignal.any([upstream, controller.signal]);
-        const label = generation.address.split(/[\\/]/u).at(-1) ?? "media";
         return jobs.track({
           kind: "proxy",
-          title: `Generating preview proxy (${label})`,
+          title: `Generating preview proxy (${generation.label})`,
           cancel: () => controller.abort(new Error("Preview proxy generation cancelled.")),
         }, () => renderRuntime.generateMediaProxy({ ...generation, signal }, signal));
       },
-      close: () => renderRuntime.mediaProxyExecutor.close(),
     },
   };
   const prerenderListeners = new Set<(enabled: boolean) => void>();
@@ -381,13 +380,13 @@ export function openNodeHypitApplication(
     products: [createNleStudioProductProvider({
       deliveryExecutor: renderRuntime.video,
       frameExecutor: renderRuntime.video,
-      trackDelivery: async ({ projectRoot, handle, destination, service }) => {
+      trackDelivery: async ({ projectRoot, handle, title, service }) => {
         await host.runProjectBackgroundTask(
           projectRoot,
           {
             id: `export:${handle}`,
             kind: "export",
-            title: `Exporting ${destination}`,
+            title,
             cancel: () => {
               service.cancel(handle);
             },
@@ -424,12 +423,8 @@ export function openNodeHypitApplication(
           },
         );
       },
-      ...(renderRuntime.segmentStore === undefined ? {} : {
-        segmentStore: renderRuntime.segmentStore,
-      }),
-      ...(renderRuntime.audioMixdownStore === undefined ? {} : {
-        audioMixdownStore: renderRuntime.audioMixdownStore,
-      }),
+      segmentStore: renderRuntime.segmentStore,
+      audioMixdownStore: renderRuntime.audioMixdownStore,
       prerender: {
         enabled: () => state.settings().prerender,
         previewQuality: () => state.settings().previewQuality,
@@ -442,10 +437,8 @@ export function openNodeHypitApplication(
           return () => { previewQualityListeners.delete(listener); };
         },
       },
-      ...(renderRuntime.picturePreviewCacheRoot === undefined ? {} : {
-        picturePreviewCacheDir: project => renderRuntime.picturePreviewDirectory(projectRenderCacheScope(project)),
-        onPicturePreviewWrite: () => renderRuntime.notifyPicturePreviewWrite(),
-      }),
+      picturePreviewCacheDir: project => renderRuntime.picturePreviewDirectory(projectRenderCacheScope(project)),
+      onPicturePreviewWrite: () => renderRuntime.notifyPicturePreviewWrite(),
       initialPreviewTier: () => {
         const quality = state.settings().previewQuality;
         return quality === "half" || quality === "quarter" ? quality : "full";
@@ -457,7 +450,8 @@ export function openNodeHypitApplication(
       shelf,
       closeShelf: ownsShelf,
       allowedDependencyPackIds: packs.bundledPackIds,
-      ...(options.localPictureVideo === undefined ? {} : { mediaTools: options.localPictureVideo }),
+      mediaTools: renderRuntime.mediaTools(),
+      onPreviewActivity: (viewport, active) => renderRuntime.setPreviewActive(viewport, active),
     }), createCanvasStudioProductProvider({
       subscribeCatalogChanged: listener => host.subscribe(event => {
         if (event.kind === "execution.changed") listener();

@@ -3,6 +3,8 @@ import { runBoundedMediaProcess } from "./process.js";
 export type LocalMediaToolchainOptions = {
   readonly ffmpegPath?: string;
   readonly ffprobePath?: string;
+  /** Host scheduler for short background reads such as thumbnails and waveforms. */
+  readonly runBackground?: <T>(operation: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
 };
 
 export type LocalMediaToolchain = {

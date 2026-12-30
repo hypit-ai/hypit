@@ -86,6 +86,11 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
   const activeAcquireStreams = new Map<string, number>();
   const activeProbeUrls = new Map<string, number>();
   const slotWaiters: Array<() => void> = [];
+  /** Streams that a prefetch must not take a decoder from: clips in use or coming up, and cached segments. */
+  let wantedClips: ReadonlySet<string> = new Set();
+  let wantedSegments: ReadonlySet<string> = new Set();
+  let presentedSegment: string | undefined;
+  const streamKeyFor = (url: string, streamKey?: string): string => streamKey ? `${streamKey}\u0000${url}` : url;
   const activePrefetches = new Map<string, Set<{ readonly controller: AbortController; readonly decodeIndex: number }>>();
 
   const l1Cache = createWebCodecsL1Cache({
@@ -176,11 +181,12 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     }
   }
 
-  function evictOneIdleDecoder(keep?: DecoderStream): boolean {
+  function evictOneIdleDecoder(keep?: DecoderStream, finishedOnly = false): boolean {
     let victim: DecoderStream | undefined;
     let victimSeq = Infinity;
     for (const candidate of activeDecoders) {
       if (candidate === keep || candidate.activeOps > 0 || candidate.waiters.size > 0) continue;
+      if (finishedOnly && (wantedClips.has(candidate.key) || wantedSegments.has(candidate.key))) continue;
       if (candidate.lastUsedSeq < victimSeq) {
         victimSeq = candidate.lastUsedSeq;
         victim = candidate;
@@ -1297,7 +1303,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     isPrefetch = false,
   ): Promise<WebCodecsAcquiredFrame | null> {
     if (!supported || !url) return null;
-    const ownKey = streamKey ? `${streamKey}\u0000${url}` : url;
+    const ownKey = streamKeyFor(url, streamKey);
     if (!isPrefetch) {
       activeAcquireStreams.set(ownKey, (activeAcquireStreams.get(ownKey) ?? 0) + 1);
     }
@@ -1468,8 +1474,13 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     getTrackFrameDurationRat(url) {
       return computeTrackFrameDurationRat(tracks.get(url)?.track);
     },
+    streamKeyFor,
+    keepClipStreams(keys) {
+      wantedClips = new Set(keys);
+    },
     prefetch(url, target) {
       if (!supported || !url) return;
+      if (target === undefined) wantedSegments = new Set([...(presentedSegment === undefined ? [] : [presentedSegment]), url]);
       const tc = getOrCreateTrack(url);
       if (tc.unsupported) return;
       const runPrefetch = (track: WebCodecsParsedTrack): void => {
@@ -1483,7 +1494,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
             )?.primaryDecodeIndex ?? track.presentOrder[0]!)
           : track.presentOrder[0]!;
         const streamKey = target?.streamKey;
-        const ownKey = streamKey ? `${streamKey}\u0000${url}` : url;
+        const ownKey = streamKeyFor(url, streamKey);
         const own = streams.get(ownKey);
         if (own) {
           if (own.l1Frames.has(decodeIdx) || own.activeOps > 0 || own.waiters.size > 0) return;
@@ -1495,9 +1506,10 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         for (const key of tc.inFlightDecodes.keys()) {
           if (key.startsWith(inFlightPrefix)) return;
         }
-        // Non-preemptive slot and L1 headroom guard: never evict or pressure active live tracks.
-        if (activeDecoders.size + pendingDecoderSlots.size >= maxActiveDecoders) return;
-        if (l1Cache.totalGlobalL1Count() + 4 > maxGlobalL1Frames) return;
+        // Preparing ahead may only replace what has finished playing.
+        while (activeDecoders.size + pendingDecoderSlots.size >= maxActiveDecoders || l1Cache.totalGlobalL1Count() + 4 > maxGlobalL1Frames) {
+          if (!evictOneIdleDecoder(own, true)) return;
+        }
         const decodeMode: WebCodecsDecodeMode = target?.mode ?? "sequential";
         const parentSignal = target?.signal;
         if (parentSignal?.aborted) return;
@@ -1566,6 +1578,10 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     },
     async presentAtIndex(url, presentIndex, density, signal) {
       if (!deps.presentExternalFrame) return false;
+      if (presentedSegment !== url) {
+        presentedSegment = url;
+        wantedSegments = new Set([url]);
+      }
       const acquired = await this.decodeAtIndex(url, presentIndex, signal, undefined, "sequential");
       if (!acquired) return false;
       try {

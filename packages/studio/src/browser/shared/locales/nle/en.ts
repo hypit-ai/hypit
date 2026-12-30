@@ -520,6 +520,8 @@ export const nleEn = {
   "monitor.cache": "Cache",
   "monitor.prerender": "Idle prerender",
   "monitor.clearCache": "Clear cache",
+  "monitor.proxyFailed": "Smooth playback copy failed: {reason}",
+  "monitor.cacheFailed": "Cache failed: {reason}",
   "monitor.backToTimeline": "Back to timeline preview",
   "monitor.restorePreview": "Restore preview",
   "monitor.expandPreview": "Expand preview",

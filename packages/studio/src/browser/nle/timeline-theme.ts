@@ -80,7 +80,7 @@ export function readTimelineCanvasTheme(scroller: HTMLElement): TimelineCanvasTh
       clean: c("--nle-seg-clean"),
       rendering: c("--nle-seg-rendering"),
       queued: c("--nle-seg-queued"),
-      dirty: c("--nle-seg-queued"),
+      dirty: c("--nle-seg-dirty"),
       failed: c("--nle-seg-failed"),
     },
     clipBg: {

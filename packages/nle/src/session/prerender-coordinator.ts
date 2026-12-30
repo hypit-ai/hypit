@@ -1,7 +1,14 @@
 import type { MediaResource } from "@hypit/media";
 import type { AudioMixdownStore, AudioProgram } from "@hypit/picture-program/audio";
 import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
-import type { PictureRenderSegmentArtifact, PictureRenderSegmentEvent, PictureRenderSegmentPriority, PictureRenderSegmentStore } from "@hypit/picture-program/video";
+import {
+  groupPictureSegments,
+  pictureSegmentJob,
+  type PictureRenderSegmentArtifact,
+  type PictureRenderSegmentEvent,
+  type PictureRenderSegmentPriority,
+  type PictureRenderSegmentStore,
+} from "@hypit/picture-program/video";
 import { ProjectFileReads, type ProjectHost } from "@hypit/project";
 import type { TemporalRate } from "@hypit/temporal/algebra";
 import {
@@ -42,84 +49,37 @@ export type ProjectPrerenderPreference = {
 
 const segmentPlanDeferMs = 150;
 
-export type PlannedSegmentEnqueue =
-  | {
-    readonly kind: "sequential";
-    readonly group: readonly NleRenderSegmentDescriptor[];
-    readonly priority: PictureRenderSegmentPriority;
-    readonly order: number;
-    readonly rank: number;
-  }
-  | {
-    readonly kind: "single";
-    readonly segment: NleRenderSegmentDescriptor;
-    readonly priority: PictureRenderSegmentPriority;
-    readonly order: number;
-    readonly rank: number;
-  };
+export type PlannedSegmentEnqueue = {
+  /** Segments rendered in one pass. */
+  readonly group: readonly NleRenderSegmentDescriptor[];
+  readonly priority: PictureRenderSegmentPriority;
+  readonly order: number;
+  readonly rank: number;
+};
 
 /**
- * Single-owner pure planner for idle prerender enqueue order across the full timeline.
- * Returns all eligible uncached segments sorted strictly by `(rank, order)`: playhead first,
- * then forward ascending, then backward ascending. Disk budget is enforced independently by
- * `LocalDiskCacheQuotaManager`.
+ * Prerender order across the full timeline: the playhead first, then forward, then backward.
+ * Disk space is limited separately by `LocalDiskCacheQuotaManager`.
  */
 export function planEligibleSegmentEnqueues(input: {
   readonly segments: readonly NleRenderSegmentDescriptor[];
   readonly playheadFrame: number;
-  readonly cachedSignatures: { readonly has: (signature: string) => boolean };
+  /** Already stored, or failed with the same content. */
+  readonly settled: (signature: string) => boolean;
   readonly runtimeHeavySignatures: { readonly has: (signature: string) => boolean };
 }): readonly PlannedSegmentEnqueue[] {
-  const { segments, playheadFrame, cachedSignatures, runtimeHeavySignatures } = input;
-  if (segments.length === 0) return [];
-
-  let playheadIdx = segments.findIndex(s => playheadFrame >= s.startFrame && playheadFrame < s.endFrameExclusive);
-  if (playheadIdx < 0) playheadIdx = 0;
-
-  const priorityOf = (seg: NleRenderSegmentDescriptor): { readonly priority: PictureRenderSegmentPriority; readonly order: number; readonly rank: number } => {
-    if (seg.index === playheadIdx) return { priority: "playhead", order: 0, rank: 0 };
-    if (seg.index > playheadIdx) return { priority: "forward", order: seg.index - playheadIdx, rank: 1 };
-    return { priority: "backward", order: playheadIdx - seg.index, rank: 2 };
-  };
-
-  const enqueues: PlannedSegmentEnqueue[] = [];
-
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i]!;
-    // Group consecutive sequential sub-segments sharing the same natural span into one
-    // unbroken rollout job so stateful simulations never cold-start at slice boundaries.
-    if (seg.hasSequential) {
-      const group: NleRenderSegmentDescriptor[] = [seg];
-      while (
-        i + 1 < segments.length
-        && segments[i + 1]!.hasSequential
-        && segments[i + 1]!.spanKey === seg.spanKey
-        && segments[i + 1]!.startFrame === group.at(-1)!.endFrameExclusive
-      ) {
-        i += 1;
-        group.push(segments[i]!);
-      }
-      if (group.length > 1) {
-        const hasUncached = group.some(entry => !cachedSignatures.has(entry.signature));
-        if (hasUncached) {
-          let best = priorityOf(group[0]!);
-          for (const entry of group) {
-            const cand = priorityOf(entry);
-            if (cand.rank < best.rank || (cand.rank === best.rank && cand.order < best.order)) best = cand;
-          }
-          enqueues.push({ kind: "sequential", group, priority: best.priority, order: best.order, rank: best.rank });
-        }
-        continue;
-      }
-    }
-    if (cachedSignatures.has(seg.signature)) continue;
-    if (seg.kind !== "heavy" && !runtimeHeavySignatures.has(seg.signature)) continue;
-    const { priority, order, rank } = priorityOf(seg);
-    enqueues.push({ kind: "single", segment: seg, priority, order, rank });
-  }
-
-  enqueues.sort((a, b) => a.rank - b.rank || a.order - b.order);
-  return enqueues;
+  const { segments, playheadFrame, settled, runtimeHeavySignatures } = input;
+  const playhead = Math.max(0, segments.findIndex(s => playheadFrame >= s.startFrame && playheadFrame < s.endFrameExclusive));
+  const priorityOf = ({ index }: NleRenderSegmentDescriptor): Omit<PlannedSegmentEnqueue, "group"> =>
+    index === playhead ? { priority: "playhead", order: 0, rank: 0 }
+      : index > playhead ? { priority: "forward", order: index - playhead, rank: 1 }
+        : { priority: "backward", order: playhead - index, rank: 2 };
+  const first = (a: Omit<PlannedSegmentEnqueue, "group">, b: Omit<PlannedSegmentEnqueue, "group">) => a.rank - b.rank || a.order - b.order;
+  return groupPictureSegments(segments)
+    .filter(group => group.some(({ signature }) => !settled(signature))
+      && (group.length > 1 || group[0]!.kind === "heavy" || runtimeHeavySignatures.has(group[0]!.signature)))
+    .map(group => ({ group, ...group.map(priorityOf).sort(first)[0]! }))
+    .sort(first);
 }
 
 type ActiveCompositionState = {
@@ -166,6 +126,7 @@ export class ProjectPrerenderCoordinator {
   readonly #activeSignatures = new Set<string>();
   readonly #artifacts = new Map<string, PictureRenderSegmentArtifact>();
   readonly #statusBySignature = new Map<string, NleStudioRenderSegmentStatus>();
+  readonly #failures = new Map<string, string>();
   readonly #runtimeHeavy = new Set<string>();
   readonly #planAborts = new Map<string, AbortController>();
   readonly #planTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -511,9 +472,10 @@ export class ProjectPrerenderCoordinator {
     this.#cancelPendingPlan(key);
 
     if (previous !== undefined) {
-      // Never serve an obsolete segment plan from an earlier snapshot while replanning or probing cached disk hits.
+      // Keep showing the last known states until the new plan is ready. Without a location they cannot be played.
+      const shown = this.#published.get(key);
       this.#states.delete(key);
-      this.#publish(input.documentPath, input.composition, undefined, effectiveRevision, true);
+      this.#publish(input.documentPath, input.composition, undefined, effectiveRevision, true, shown);
     }
 
     const applyState = async (nextState: ActiveCompositionState, signal: AbortSignal): Promise<void> => {
@@ -703,15 +665,16 @@ export class ProjectPrerenderCoordinator {
     composition: string,
     revision: number,
     projectRevision?: string,
+    shown?: NleStudioRenderSegmentsProjection,
   ): NleStudioRenderSegmentsProjection {
     const resolvedRevision = state?.projectRevision ?? projectRevision;
     if (state === undefined) {
       return {
         composition,
         ...(resolvedRevision === undefined ? {} : { projectRevision: resolvedRevision }),
-        totalFrames: 0,
+        totalFrames: shown?.totalFrames ?? 0,
         revision,
-        segments: [],
+        segments: shown?.segments.map(({ location: _location, ...segment }) => segment) ?? [],
       };
     }
     const entries: NleStudioRenderSegmentEntry[] = state.plan.segments.map((seg, index) => {
@@ -725,14 +688,9 @@ export class ProjectPrerenderCoordinator {
         }
       }
       if (resolvedArtifact !== undefined) {
-        const location: NleStudioRenderSegmentEntry["location"] =
-          resolvedArtifact.location?.kind === "client-opfs"
-            ? {
-                kind: "client-opfs",
-                clientId: resolvedArtifact.location.clientId,
-                opfsUrl: resolvedArtifact.resource.address,
-              }
-            : { kind: "host-disk" };
+        const location: NonNullable<NleStudioRenderSegmentEntry["location"]> = resolvedArtifact.location.kind === "client-opfs"
+          ? resolvedArtifact.location
+          : { kind: "host-disk", url: `api/programme-segments/${resolvedArtifact.signature}.mp4` };
         return {
           index: seg.index,
           startFrame: seg.startFrame,
@@ -740,7 +698,6 @@ export class ProjectPrerenderCoordinator {
           signature: resolvedArtifact.signature,
           kind: seg.kind,
           status: "clean",
-          url: `api/programme-segments/${resolvedArtifact.signature}.mp4`,
           location,
         };
       }
@@ -748,6 +705,7 @@ export class ProjectPrerenderCoordinator {
       const status: NleStudioRenderSegmentStatus = tracked !== undefined
         ? tracked
         : this.#needsBackgroundCache(seg) ? "dirty" : "light";
+      const diagnostic = this.#failures.get(seg.signature);
       return {
         index: seg.index,
         startFrame: seg.startFrame,
@@ -755,6 +713,7 @@ export class ProjectPrerenderCoordinator {
         signature: seg.signature,
         kind: seg.kind,
         status,
+        ...(status === "failed" && diagnostic !== undefined ? { diagnostic } : {}),
       };
     });
     return {
@@ -776,10 +735,11 @@ export class ProjectPrerenderCoordinator {
     state: ActiveCompositionState | undefined,
     projectRevision?: string,
     immediate = false,
+    shown?: NleStudioRenderSegmentsProjection,
   ): void {
     const key = `${documentPath}\u0000${composition}`;
     this.#revision += 1;
-    const projection = this.#buildProjection(state, composition, this.#revision, projectRevision);
+    const projection = this.#buildProjection(state, composition, this.#revision, projectRevision, shown);
     this.#published.set(key, projection);
     if (immediate) {
       this.#pendingNotifyKeys.delete(key);
@@ -791,46 +751,16 @@ export class ProjectPrerenderCoordinator {
     this.#scheduleNotify(key);
   }
 
+  /** The stored file of one segment on Host disk. A remote browser plays its segments from its own storage. */
   async segmentResource(signature: string): Promise<MediaResource | undefined> {
-    const cached = this.#artifacts.get(signature);
-    if (cached !== undefined) {
-      if (cached.location?.kind !== "client-opfs") return cached.resource;
-      const materialized = await this.#store?.materializeToHostDisk?.(this.#scope, signature);
-      if (materialized !== undefined) {
-        this.#artifacts.set(signature, materialized);
-        for (const state of this.#states.values()) {
-          if (state.satisfiedBySignatures.some(sigs => sigs.includes(signature))) {
-            this.#publish(state.documentPath, state.composition, state);
-          }
-        }
-        return materialized.resource;
-      }
-      // OPFS segment could not be materialized (evicted or client lost it):
-      // remove the stale clean artifact and notify subscribers so UI does not stay stuck green.
-      this.#artifacts.delete(signature);
-      this.#statusBySignature.delete(signature);
-      for (const state of this.#states.values()) {
-        if (state.satisfiedBySignatures.some(sigs => sigs.includes(signature))) {
-          this.#publish(state.documentPath, state.composition, state);
-        }
-      }
-      return undefined;
-    }
-    if (this.#store === undefined) return undefined;
-    let hit = await this.#store.lookup(this.#scope, signature);
-    if (hit === undefined) return undefined;
-    if (hit.location?.kind === "client-opfs") {
-      hit = await this.#store.materializeToHostDisk?.(this.#scope, signature);
-      if (hit === undefined) return undefined;
-    }
-    this.#artifacts.set(signature, hit);
-    this.#statusBySignature.set(signature, "clean");
-    for (const state of this.#states.values()) {
-      if (state.satisfiedBySignatures.some(sigs => sigs.includes(signature))) {
-        this.#publish(state.documentPath, state.composition, state);
-      }
-    }
-    return hit.resource;
+    const hit = await this.#store?.lookup(this.#scope, signature);
+    return hit?.location.kind === "host-disk" ? hit.resource : undefined;
+  }
+
+  /** A player could not read a stored segment: discard it, so it is rendered again. */
+  async reportBrokenSegment(signature: string): Promise<void> {
+    await this.#store?.invalidate(this.#scope, signature);
+    this.#enqueuePrimaryViewport();
   }
 
   reportSlowFrame(documentPath: string, composition: string, frame: number, durationMs: number): void {
@@ -847,7 +777,7 @@ export class ProjectPrerenderCoordinator {
     if (!this.#runtimeHeavy.has(seg.signature)) {
       this.#runtimeHeavy.add(seg.signature);
       if (this.#prerenderEnabled && this.#store?.isSoftwareGpu?.() !== true) {
-        this.#enqueueOne(state, seg, "playhead", 0);
+        this.#enqueue(state, { group: [seg], priority: "playhead", order: 0 });
       }
       this.#publish(documentPath, composition, state);
     }
@@ -856,6 +786,7 @@ export class ProjectPrerenderCoordinator {
   async clearCache(): Promise<void> {
     this.#artifacts.clear();
     this.#statusBySignature.clear();
+    this.#failures.clear();
     this.#runtimeHeavy.clear();
     await Promise.all([
       this.#store?.clearScope(this.#scope),
@@ -892,99 +823,24 @@ export class ProjectPrerenderCoordinator {
     // On software-GPU hosts (WARP / SwiftShader), skip automatic idle background pre-rendering
     // so live interactive editing is not starved.
     if (this.#store.isSoftwareGpu?.() === true) return;
-    const enqueues = planEligibleSegmentEnqueues({
+    for (const item of planEligibleSegmentEnqueues({
       segments: state.plan.segments,
       playheadFrame,
-      cachedSignatures: { has: sig => this.#isSatisfiedByCachedArtifact(state, sig) },
+      settled: signature => this.#failures.has(signature) || this.#isSatisfiedByCachedArtifact(state, signature),
       runtimeHeavySignatures: this.#runtimeHeavy,
-    });
-    for (const item of enqueues) {
-      if (item.kind === "sequential") {
-        this.#enqueueSequentialSpan(state, item.group, item.priority, item.order);
-      } else {
-        this.#enqueueOne(state, item.segment, item.priority, item.order);
-      }
-    }
+    })) this.#enqueue(state, item);
   }
 
-  #enqueueSequentialSpan(
-    state: ActiveCompositionState,
-    group: readonly NleRenderSegmentDescriptor[],
-    priority: PictureRenderSegmentPriority,
-    order: number,
-  ): void {
-    if (this.#store === undefined || group.length === 0) return;
-    const { plan, compilation } = state;
-    const first = group[0]!;
-    const last = group.at(-1)!;
-    const totalFrames = last.endFrameExclusive - first.startFrame;
-    const frames = Array.from({ length: totalFrames }, (_, idx) => first.startFrame + idx);
-    const compiledFrames = compilation.expandTemporalFrames(plan.frameRate, frames);
-    const slices = group.map(seg => ({
-      signature: seg.signature,
-      startFrame: seg.startFrame,
-      frameCount: seg.frameCount,
-    }));
-    void this.#store.enqueue({
-      scope: this.#scope,
-      signature: first.signature,
-      kind: "video",
-      priority,
-      order,
-      width: plan.canvas.width,
-      height: plan.canvas.height,
-      startFrame: first.startFrame,
-      frameCount: totalFrames,
-      frameRate: { numerator: plan.frameRate.numerator, denominator: plan.frameRate.denominator },
-      quality: plan.quality,
-      bitrate: plan.bitrate,
-      spanKey: first.spanKey,
-      slices,
-      compileProgram: async signal => {
-        signal.throwIfAborted();
-        return compilation.compilePicture({
-          frameRate: plan.frameRate,
-          frames: compiledFrames,
-          canvas: plan.canvas,
-          quality: plan.quality,
-        });
-      },
-    }).catch(() => undefined);
-  }
-
-  #enqueueOne(
-    state: ActiveCompositionState,
-    seg: NleRenderSegmentDescriptor,
-    priority: PictureRenderSegmentPriority,
-    order: number,
-  ): void {
-    if (this.#store === undefined) return;
-    const { plan, compilation } = state;
-    const frames = Array.from({ length: seg.frameCount }, (_, i) => seg.startFrame + i);
-    const compiledFrames = compilation.expandTemporalFrames(plan.frameRate, frames);
-    void this.#store.enqueue({
-      scope: this.#scope,
-      signature: seg.signature,
-      kind: seg.kind === "still" ? "still" : "video",
-      priority,
-      order,
-      width: plan.canvas.width,
-      height: plan.canvas.height,
-      startFrame: seg.startFrame,
-      frameCount: seg.frameCount,
-      frameRate: { numerator: plan.frameRate.numerator, denominator: plan.frameRate.denominator },
-      quality: plan.quality,
-      bitrate: plan.bitrate,
-      spanKey: seg.spanKey,
-      compileProgram: async signal => {
-        signal.throwIfAborted();
-        return compilation.compilePicture({
-          frameRate: plan.frameRate,
-          frames: compiledFrames,
-          canvas: plan.canvas,
-          quality: plan.quality,
-        });
-      },
+  #enqueue({ plan, compilation }: ActiveCompositionState, item: Omit<PlannedSegmentEnqueue, "rank">): void {
+    const { canvas, frameRate, quality, bitrate } = plan;
+    void this.#store?.enqueue({
+      ...pictureSegmentJob(item.group, {
+        scope: this.#scope, width: canvas.width, height: canvas.height, frameRate, quality, bitrate,
+      }, async frames => compilation.compilePicture({
+        frameRate, frames: compilation.expandTemporalFrames(frameRate, frames), canvas, quality,
+      })),
+      priority: item.priority,
+      order: item.order,
     }).catch(() => undefined);
   }
 
@@ -995,6 +851,8 @@ export class ProjectPrerenderCoordinator {
     } else if (event.status === "dirty" || event.status === "failed") {
       this.#artifacts.delete(event.signature);
     }
+    if (event.status === "failed") this.#failures.set(event.signature, event.diagnostic ?? "The segment could not be rendered.");
+    else this.#failures.delete(event.signature);
     this.#statusBySignature.set(event.signature, event.status);
     for (const state of this.#states.values()) {
       if (state.satisfiedBySignatures.some(sigs => sigs.includes(event.signature))) {

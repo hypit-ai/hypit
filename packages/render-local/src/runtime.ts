@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { ProjectMediaRemuxExecutor, ProjectMediaRemuxRequest } from "@hypit/media/asset/service";
+import type { ProjectMediaProxyExecutor, ProjectMediaRemuxExecutor, ProjectMediaRemuxRequest } from "@hypit/media/asset/service";
 import type { CompositorBackendPreference, PictureRuntimeConfig } from "@hypit/picture-program";
 import type { AudioMixdownStore } from "@hypit/picture-program/audio";
 import type { PictureRenderSegmentStore, PictureVideoHardwareProfile } from "@hypit/picture-program/video";
@@ -15,6 +15,7 @@ import {
 } from "./hardware.js";
 import { HostCpuGate, RenderClientGpuGate } from "./hardware-gate.js";
 import type { generateLocalMediaProxy, LocalMediaToolchainOptions } from "./media/index.js";
+import { PICTURE_TRANSCODE_RECIPE } from "./media/transcode.js";
 import {
   buildHardwareProfile,
   createLocalAudioExecutor,
@@ -58,22 +59,8 @@ export type LocalRenderRuntimeOptions = LocalMediaToolchainOptions & {
   readonly cpuGate?: HostCpuGate;
   /** Optional render-client GPU gate governing preview/prerender/export preemption. */
   readonly gpuGate?: RenderClientGpuGate;
-  /** Base host cache directory (`<cacheRoot>`) deriving render-segments, render-remux, and media-proxies roots. */
-  readonly cacheRoot?: string;
-  /** ApplicationHost-owned cache directory for content-addressed render segments (e.g. `<cacheRoot>/render-segments`). */
-  readonly segmentCacheRoot?: string;
-  readonly maxSegmentCacheBytes?: number;
-  /** ApplicationHost-owned cache directory for content-addressed f32le audio mixdowns (e.g. `<cacheRoot>/render-audio`). */
-  readonly audioCacheRoot?: string;
-  readonly maxAudioCacheBytes?: number;
-  /** ApplicationHost-owned LRU cache directory for lossless container remuxes (e.g. `<cacheRoot>/render-remux`). */
-  readonly remuxCacheRoot?: string;
-  /** ApplicationHost-owned cache directory for derived media preview proxies (e.g. `<cacheRoot>/media-proxies`). */
-  readonly mediaProxyCacheRoot?: string;
-  /** ApplicationHost-owned cache directory for rendered component/composition timeline thumbnails (e.g. `<cacheRoot>/picture-previews`). */
-  readonly picturePreviewCacheRoot?: string;
-  /** ApplicationHost-owned cache directory for derived source media previews (waveforms, filmstrips, posters; e.g. `<cacheRoot>/source-previews`). */
-  readonly sourcePreviewCacheRoot?: string;
+  /** Host cache directory. Every derived file of this runtime lives in one subdirectory of it per kind. */
+  readonly cacheRoot: string;
   readonly onGpuObserved?: (info: GpuRendererInfo) => void;
 };
 
@@ -95,17 +82,14 @@ export class LocalRenderRuntime {
   readonly muxer: ContainerMuxer;
   readonly picture: PictureExecutor;
   readonly video: LocalPictureVideoExecutorHandle;
-  readonly segmentStore: PictureRenderSegmentStore | undefined;
-  readonly audioMixdownStore: AudioMixdownStore | undefined;
+  readonly segmentStore: LocalRenderSegmentStore;
+  readonly audioMixdownStore: LocalAudioMixdownStore;
   readonly diskCacheQuota: LocalDiskCacheQuotaManager;
-  readonly mediaProxyCacheRoot: string | undefined;
-  readonly picturePreviewCacheRoot: string | undefined;
-  readonly sourcePreviewCacheRoot: string | undefined;
-  readonly remuxCacheRoot: string | undefined;
-  readonly mediaProxyExecutor: {
-    generate(generation: Parameters<typeof generateLocalMediaProxy>[0]): ReturnType<typeof generateLocalMediaProxy>;
-    close(): Promise<void>;
-  };
+  readonly mediaProxyCacheRoot: string;
+  readonly picturePreviewCacheRoot: string;
+  readonly sourcePreviewCacheRoot: string;
+  readonly remuxCacheRoot: string;
+  readonly mediaProxyExecutor: ProjectMediaProxyExecutor;
   readonly mediaRemuxExecutor: ProjectMediaRemuxExecutor;
 
   readonly #ownsCpuGate: boolean;
@@ -114,55 +98,27 @@ export class LocalRenderRuntime {
   readonly #ownsRemoteBridge: boolean;
   readonly #ownsBackend: boolean;
   readonly #backend: PictureWorkerBackend;
-  readonly #segmentStoreImpl: LocalRenderSegmentStore | undefined;
-  readonly #audioMixdownStoreImpl: LocalAudioMixdownStore | undefined;
   readonly #warmWorker: LocalWarmRenderWorker;
-  readonly #unsubLoopbackPreempt: () => void;
-  readonly #unsubLoopbackIdle: () => void;
   readonly #unsubTopology: (() => void) | undefined;
   readonly #bootSweep: ReturnType<typeof setTimeout>;
 
-  constructor(tools: LocalRenderRuntimeOptions = {}) {
+  constructor(tools: LocalRenderRuntimeOptions) {
     this.tools = { ...tools };
-    const baseCacheRoot = tools.cacheRoot?.trim() ? tools.cacheRoot.trim() : undefined;
-    const segmentCacheRoot = tools.segmentCacheRoot?.trim()
-      || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "render-segments"));
-    const audioCacheRoot = tools.audioCacheRoot?.trim()
-      || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "render-audio"));
-    const remuxCacheRoot = tools.remuxCacheRoot?.trim()
-      || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "render-remux"));
+    const cacheDirectory = (kind: string) => join(tools.cacheRoot, kind);
+    const segmentCacheRoot = cacheDirectory("render-segments");
+    const audioCacheRoot = cacheDirectory("render-audio");
+    const remuxCacheRoot = cacheDirectory("render-remux");
     this.remuxCacheRoot = remuxCacheRoot;
-    this.mediaProxyCacheRoot = tools.mediaProxyCacheRoot?.trim()
-      || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "media-proxies"));
-    this.picturePreviewCacheRoot = tools.picturePreviewCacheRoot?.trim()
-      || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "picture-previews"));
-    this.sourcePreviewCacheRoot = tools.sourcePreviewCacheRoot?.trim()
-      || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "source-previews"));
+    this.mediaProxyCacheRoot = cacheDirectory("media-proxies");
+    this.picturePreviewCacheRoot = cacheDirectory("picture-previews");
+    this.sourcePreviewCacheRoot = cacheDirectory("source-previews");
     this.diskCacheQuota = new LocalDiskCacheQuotaManager({
-      ...(segmentCacheRoot === undefined ? {} : {
-        renderSegments: {
-          directory: segmentCacheRoot,
-          ...(tools.maxSegmentCacheBytes === undefined ? {} : { maxBytes: tools.maxSegmentCacheBytes }),
-        },
-      }),
-      ...(audioCacheRoot === undefined ? {} : {
-        renderAudio: {
-          directory: audioCacheRoot,
-          ...(tools.maxAudioCacheBytes === undefined ? {} : { maxBytes: tools.maxAudioCacheBytes }),
-        },
-      }),
-      ...(this.picturePreviewCacheRoot === undefined ? {} : {
-        picturePreviews: { directory: this.picturePreviewCacheRoot },
-      }),
-      ...(this.mediaProxyCacheRoot === undefined ? {} : {
-        mediaProxies: { directory: this.mediaProxyCacheRoot },
-      }),
-      ...(remuxCacheRoot === undefined ? {} : {
-        renderRemux: { directory: remuxCacheRoot },
-      }),
-      ...(this.sourcePreviewCacheRoot === undefined ? {} : {
-        sourcePreviews: { directory: this.sourcePreviewCacheRoot },
-      }),
+      renderSegments: { directory: segmentCacheRoot },
+      renderAudio: { directory: audioCacheRoot },
+      picturePreviews: { directory: this.picturePreviewCacheRoot },
+      mediaProxies: { directory: this.mediaProxyCacheRoot },
+      renderRemux: { directory: remuxCacheRoot },
+      sourcePreviews: { directory: this.sourcePreviewCacheRoot },
     });
     // Schedule one gentle background startup sweep so stale caches from closed projects are reclaimed automatically.
     this.#bootSweep = setTimeout(() => { void this.diskCacheQuota.enforceNow(); }, 10_000);
@@ -174,7 +130,7 @@ export class LocalRenderRuntime {
     this.stageRegistry = tools.stageRegistry ?? createRenderStageRegistry();
 
     const recordObservedGpu = (info: GpuRendererInfo) => {
-      this.#segmentStoreImpl?.setSoftwareGpu(!info.hardwareAccelerated);
+      this.segmentStore?.setSoftwareGpu(!info.hardwareAccelerated);
       tools.onGpuObserved?.(info);
     };
 
@@ -213,32 +169,31 @@ export class LocalRenderRuntime {
     this.media = createLocalMediaToolchain({
       ...(tools.ffmpegPath === undefined ? {} : { ffmpegPath: tools.ffmpegPath }),
       ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),
-      ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
-      ...(this.mediaProxyCacheRoot === undefined ? {} : { proxyCacheRoot: this.mediaProxyCacheRoot }),
+      remuxCacheRoot,
+      proxyCacheRoot: this.mediaProxyCacheRoot,
       cpuGate: this.cpuGate,
       allowHevcDirect: allowHevcDirectForClient,
       onRemuxWrite: () => this.diskCacheQuota.notifyWrite("render-remux"),
       onProxyWrite: () => this.diskCacheQuota.notifyWrite("media-proxies"),
       onSourcePreviewWrite: () => this.diskCacheQuota.notifyWrite("source-previews"),
     });
-    if (audioCacheRoot !== undefined) {
-      this.#audioMixdownStoreImpl = new LocalAudioMixdownStore({
-        directory: audioCacheRoot,
-        ffmpegPath: this.media.paths.ffmpegPath,
-        cpuGate: this.cpuGate,
-        diskCacheQuota: this.diskCacheQuota,
-      });
-      this.audioMixdownStore = this.#audioMixdownStoreImpl;
-    }
+    this.audioMixdownStore = new LocalAudioMixdownStore({
+      directory: audioCacheRoot,
+      ffmpegPath: this.media.paths.ffmpegPath,
+      cpuGate: this.cpuGate,
+      diskCacheQuota: this.diskCacheQuota,
+    });
     this.audio = createLocalAudioExecutor({
       media: this.media,
       cpuGate: this.cpuGate,
-      ...(this.audioMixdownStore === undefined ? {} : { mixdownStore: this.audioMixdownStore }),
+      mixdownStore: this.audioMixdownStore,
     });
     this.muxer = createLocalContainerMuxer({ media: this.media });
 
     this.mediaProxyExecutor = {
+      recipe: PICTURE_TRANSCODE_RECIPE,
       generate: (generation) => this.generateMediaProxy(generation),
+      hasRoom: () => this.diskCacheQuota.hasRoom("media-proxies"),
       close: async () => {},
     };
     this.mediaRemuxExecutor = {
@@ -253,61 +208,32 @@ export class LocalRenderRuntime {
       ...(tools.chromePath === undefined ? {} : { chromePath: tools.chromePath }),
       ...(tools.ffmpegPath === undefined ? {} : { ffmpegPath: tools.ffmpegPath }),
       ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),
-      ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
+      remuxCacheRoot,
       onRemuxWrite: () => this.diskCacheQuota.notifyWrite("render-remux"),
       onGpuObserved: recordObservedGpu,
     });
 
-    // Single-owner GPU preemption policy:
-    // Link GPU preemption to HostCpuGate only when the active backend runs loopback on this
-    // physical machine; remote browser clients never stall host-side CPU proxies.
-    // Idle auxiliary warm workers already release all VideoEncoder/VideoDecoder/surface resources
-    // on job preemption and are naturally reaped by their idle timeout without D3D12 churn.
-    this.#unsubLoopbackPreempt = this.gpuGate.onPreempt((reason, detail) => {
-      const activeClientId = this.#backend.clientProfile()?.clientId;
-      const matchesActive = detail?.clientId === undefined
-        || activeClientId === undefined
-        || detail.clientId === activeClientId;
-      if (this.#backend.locality === "loopback" && matchesActive) {
-        this.cpuGate.setExternalBusy(true, reason);
-      }
+    this.segmentStore = new LocalRenderSegmentStore({
+      directory: segmentCacheRoot,
+      gpuGate: this.gpuGate,
+      stageRegistry: this.stageRegistry,
+      warmWorker: this.#warmWorker,
+      diskCacheQuota: this.diskCacheQuota,
+      remuxCacheRoot,
+      onRemuxWrite: () => this.diskCacheQuota.notifyWrite("render-remux"),
+      ...(tools.chromePath === undefined ? {} : { chromePath: tools.chromePath }),
+      ...(tools.ffmpegPath === undefined ? {} : { ffmpegPath: tools.ffmpegPath }),
+      ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),
+      onGpuObserved: recordObservedGpu,
     });
-    this.#unsubLoopbackIdle = this.gpuGate.onIdle(() => {
-      if (
-        this.#backend.locality !== "loopback"
-        || this.gpuGate.canRunBackground(this.#backend.clientProfile()?.clientId)
-      ) {
-        this.cpuGate.setExternalBusy(false);
-      }
+    this.remoteBridge.setOpfsHandlers({
+      onInventory: (browserId, segments) => { this.segmentStore.hydrateBrowserSegments(browserId, segments); },
+      onEvicted: (browserId, opfsKeys) => this.segmentStore.evictBrowserSegments(browserId, opfsKeys),
     });
-
-    if (segmentCacheRoot !== undefined) {
-      this.#segmentStoreImpl = new LocalRenderSegmentStore({
-        directory: segmentCacheRoot,
-        gpuGate: this.gpuGate,
-        stageRegistry: this.stageRegistry,
-        warmWorker: this.#warmWorker,
-        diskCacheQuota: this.diskCacheQuota,
-        ...(tools.maxSegmentCacheBytes === undefined ? {} : { maxBytes: tools.maxSegmentCacheBytes }),
-        ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
-        onRemuxWrite: () => this.diskCacheQuota.notifyWrite("render-remux"),
-        ...(tools.chromePath === undefined ? {} : { chromePath: tools.chromePath }),
-        ...(tools.ffmpegPath === undefined ? {} : { ffmpegPath: tools.ffmpegPath }),
-        ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),
-        onGpuObserved: recordObservedGpu,
-      });
-      this.segmentStore = this.#segmentStoreImpl;
-      this.remoteBridge.setOpfsInventoryHandler((clientId, segments) => {
-        this.#segmentStoreImpl?.hydrateClientOpfs(clientId, segments);
-      });
-    }
 
     this.#unsubTopology = this.#backend.onTopologyChanged?.(() => {
       const profile = this.#backend.clientProfile();
-      this.#segmentStoreImpl?.setSoftwareGpu(profile?.hardwareGpu === false);
-      if (this.#backend.locality !== "loopback" || this.gpuGate.canRunBackground(profile?.clientId)) {
-        this.cpuGate.setExternalBusy(false);
-      }
+      this.segmentStore.setSoftwareGpu(profile?.hardwareGpu === false);
     });
 
     // Port 4: transport-agnostic GPU PictureExecutor over dynamic PictureWorkerBackend.
@@ -321,7 +247,7 @@ export class LocalRenderRuntime {
       backend: this.#backend,
       warmWorker: this.#warmWorker,
       ...(tools.preferredBackend === undefined ? {} : { preferredBackend: tools.preferredBackend }),
-      ...(this.segmentStore === undefined ? {} : { segmentStore: this.segmentStore }),
+      segmentStore: this.segmentStore,
       onGpuObserved: recordObservedGpu,
     });
 
@@ -330,9 +256,6 @@ export class LocalRenderRuntime {
       audio: this.audio,
       muxer: this.muxer,
       picture: this.picture,
-      cpuGate: this.cpuGate,
-      gpuGate: this.gpuGate,
-      stageRegistry: this.stageRegistry,
     });
   }
 
@@ -386,6 +309,19 @@ export class LocalRenderRuntime {
     return this.media.generateProxy(generation, signal);
   }
 
+  /** Pause background media work while a preview on this machine plays. Remote previews use their own machine. */
+  setPreviewActive(viewportId: string, active: boolean): void {
+    if (this.tools.disableLocalBrowser !== true) this.cpuGate.setPreviewActive(viewportId, active);
+  }
+
+  /** Media tools for project sessions, with short background reads scheduled by the host CPU gate. */
+  mediaTools(): LocalMediaToolchainOptions {
+    return {
+      ...this.media.paths,
+      runBackground: (operation, signal) => this.cpuGate.runBackground("sample", operation, signal),
+    };
+  }
+
   openMediaViewExecutor(directory: string): MediaViewExecutor {
     return this.media.openMediaViews(directory);
   }
@@ -394,12 +330,12 @@ export class LocalRenderRuntime {
     return this.media.proxyDirectory(projectId);
   }
 
-  picturePreviewDirectory(projectId: string): string | undefined {
-    return this.picturePreviewCacheRoot === undefined ? undefined : join(this.picturePreviewCacheRoot, projectId);
+  picturePreviewDirectory(projectId: string): string {
+    return join(this.picturePreviewCacheRoot, projectId);
   }
 
-  sourcePreviewDirectory(projectId: string): string | undefined {
-    return this.sourcePreviewCacheRoot === undefined ? undefined : join(this.sourcePreviewCacheRoot, projectId);
+  sourcePreviewDirectory(projectId: string): string {
+    return join(this.sourcePreviewCacheRoot, projectId);
   }
 
   notifyPicturePreviewWrite(): void {
@@ -408,17 +344,11 @@ export class LocalRenderRuntime {
 
   async clearProjectCache(projectId: string): Promise<void> {
     await Promise.all([
-      this.segmentStore?.clearScope(projectId).catch(() => undefined),
-      this.audioMixdownStore?.clearScope(projectId).catch(() => undefined),
-      this.mediaProxyCacheRoot === undefined
-        ? Promise.resolve()
-        : rm(join(this.mediaProxyCacheRoot, projectId), { recursive: true, force: true }).catch(() => undefined),
-      this.picturePreviewCacheRoot === undefined
-        ? Promise.resolve()
-        : rm(join(this.picturePreviewCacheRoot, projectId), { recursive: true, force: true }).catch(() => undefined),
-      this.sourcePreviewCacheRoot === undefined
-        ? Promise.resolve()
-        : rm(join(this.sourcePreviewCacheRoot, projectId), { recursive: true, force: true }).catch(() => undefined),
+      this.segmentStore.clearScope(projectId).catch(() => undefined),
+      this.audioMixdownStore.clearScope(projectId).catch(() => undefined),
+      rm(join(this.mediaProxyCacheRoot, projectId), { recursive: true, force: true }).catch(() => undefined),
+      rm(join(this.picturePreviewCacheRoot, projectId), { recursive: true, force: true }).catch(() => undefined),
+      rm(join(this.sourcePreviewCacheRoot, projectId), { recursive: true, force: true }).catch(() => undefined),
     ]);
   }
 
@@ -426,14 +356,11 @@ export class LocalRenderRuntime {
     clearTimeout(this.#bootSweep);
     this.diskCacheQuota.close();
     this.#unsubTopology?.();
-    this.#unsubLoopbackPreempt();
-    this.#unsubLoopbackIdle();
     if (this.#ownsGpuGate) this.gpuGate.close();
     if (this.#ownsCpuGate) this.cpuGate.close();
     await Promise.all([
-      this.#segmentStoreImpl?.close(),
-      this.#audioMixdownStoreImpl?.close(),
-      this.video.close(),
+      this.segmentStore.close(),
+      this.audioMixdownStore.close(),
       this.picture.close(),
     ]);
     await this.#warmWorker.close();
@@ -443,6 +370,6 @@ export class LocalRenderRuntime {
   }
 }
 
-export function openLocalRenderRuntime(tools: LocalRenderRuntimeOptions = {}): LocalRenderRuntime {
+export function openLocalRenderRuntime(tools: LocalRenderRuntimeOptions): LocalRenderRuntime {
   return new LocalRenderRuntime(tools);
 }

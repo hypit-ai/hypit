@@ -17,6 +17,8 @@ import type {
   ParentToProgrammeMessage,
   ProgrammeToParentMessage,
 } from "@hypit/nle/session/protocol";
+import { toOpfsUrl } from "@hypit/picture-program";
+import { getBrowserId } from "../api.js";
 import type { GpuLeaseCoordinator } from "../gpu-lease-coordinator.js";
 import { createPictureWorkerRpcClient } from "../picture-worker-rpc.js";
 import {
@@ -45,6 +47,8 @@ type ActiveOp =
       readonly request: FrameRequest;
       readonly controller: AbortController;
     };
+
+const SLOW_FRAME_MS = 250;
 
 export type ProgrammeWorkerHost = {
   readonly isConnected: boolean;
@@ -109,6 +113,11 @@ export function createProgrammeWorkerHost(input: {
   let segmentMap: NleStudioRenderSegmentsProjection | null = null;
   let segmentMapVersion = 0;
   const reportedSlowSegments = new Set<string>();
+  const brokenSegments = new Set<string>();
+  /** A frame that misses its time by this much is dropped for a newer one, but never two in a row. */
+  let abandonTimer: number | undefined;
+  let abandonDue = false;
+  let abandonedLast = false;
 
   let pending: FrameRequest | undefined;
   let active: ActiveOp | undefined;
@@ -401,19 +410,14 @@ export function createProgrammeWorkerHost(input: {
     return changes;
   }
 
-  function resolveSegmentUrl(seg: NleStudioRenderSegmentEntry): string {
-    if (
-      seg.location?.kind === "client-opfs"
-      && seg.location.opfsUrl.startsWith("hypit-opfs://")
-      && seg.location.clientId === gpuLease.getActiveBridgeClientId()
-    ) {
-      return seg.location.opfsUrl;
+  /** Where the player reads a finished segment, or undefined when this browser cannot play it. */
+  function playableSegmentUrl(seg: NleStudioRenderSegmentEntry | null | undefined): string | undefined {
+    const location = seg?.location;
+    if (!supportsSegmentDecode || seg?.status !== "clean" || location === undefined || brokenSegments.has(seg.signature)) return undefined;
+    if (location.kind === "client-opfs") {
+      return location.browserId === getBrowserId() ? toOpfsUrl(location.opfsKey) : undefined;
     }
-    const rel = seg.url;
-    if (!rel) return "";
-    if (rel.startsWith("hypit-opfs://")) return rel;
-    const relFromProgramme = rel.startsWith("api/") ? `../../${rel.slice(4)}` : rel;
-    return new URL(relFromProgramme, base).href;
+    return new URL(`../../${location.url.replace(/^api\//u, "")}`, base).href;
   }
 
   function segmentAt(frame: number): NleStudioRenderSegmentEntry | null {
@@ -446,11 +450,11 @@ export function createProgrammeWorkerHost(input: {
   }
 
   function prefetchUpcomingSegment(frame: number, currentSeg: NleStudioRenderSegmentEntry): void {
-    if (!segmentMap?.segments || !supportsSegmentDecode) return;
+    if (!segmentMap?.segments) return;
     if (currentSeg.endFrameExclusive - frame > Math.ceil(fps * 1.5)) return;
     const next = segmentMap.segments[currentSeg.index + 1];
-    if (next && next.status === "clean" && (next.url || next.location?.kind === "client-opfs")) {
-      const url = resolveSegmentUrl(next);
+    const url = playableSegmentUrl(next);
+    if (next && url !== undefined) {
       const key = `${next.signature}\u0000${url}`;
       if (lastPrefetchedSegmentKey === key) return;
       lastPrefetchedSegmentKey = key;
@@ -615,6 +619,13 @@ export function createProgrammeWorkerHost(input: {
     },
   });
 
+  function abandonSlowFrame(): void {
+    if (!abandonDue || abandonedLast || pending?.kind !== "programme-play"
+      || active?.kind !== "frame" || active.request.kind !== "programme-play") return;
+    abandonedLast = true;
+    abortActiveIfInterruptible();
+  }
+
   async function drain(): Promise<void> {
     if (disposed || !initialized) return;
 
@@ -719,17 +730,20 @@ export function createProgrammeWorkerHost(input: {
     const frameOp: ActiveOp = { kind: "frame", phase: "run", request, controller };
     active = frameOp;
     const releaseBackgroundPause = gpuLease.acquireBackgroundPrerenderPause();
+    if (request.kind === "programme-play") {
+      abandonTimer = window.setTimeout(() => { abandonDue = true; abandonSlowFrame(); }, SLOW_FRAME_MS);
+    }
     try {
       const frame = Math.max(0, Math.min(request.frame, coverage.frameCount - 1));
       lastWasPlaying = request.kind === "programme-play";
       let presentedBySegment = false;
-      if (seg && seg.status === "clean" && (seg.url || seg.location?.kind === "client-opfs") && supportsSegmentDecode) {
+      const segmentUrl = playableSegmentUrl(seg);
+      if (seg && segmentUrl !== undefined) {
         const segVersionAtStart = segmentMapVersion;
         try {
-          const url = resolveSegmentUrl(seg);
           presentedBySegment = await callWorker<boolean>(
             "presentSegmentFrame",
-            { signature: seg.signature, url, localFrame: frame - seg.startFrame },
+            { signature: seg.signature, url: segmentUrl, localFrame: frame - seg.startFrame },
             controller.signal,
           );
           if (presentedBySegment && segmentMapVersion !== segVersionAtStart) {
@@ -742,8 +756,10 @@ export function createProgrammeWorkerHost(input: {
           if (presentedBySegment && lastWasPlaying) prefetchUpcomingSegment(frame, seg);
         } catch (error) {
           const err = error as { code?: string } | null;
-          if (err?.code === "GPU_DEVICE_LOST") throw error;
-          presentedBySegment = false;
+          if (err?.code === "GPU_DEVICE_LOST" || controller.signal.aborted || isAbortLikeError(error)) throw error;
+          brokenSegments.add(seg.signature);
+          recordStudioRenderDiagnostic("preview-segment-broken", error, { frame });
+          report({ kind: "programme-segment-broken", generation, signature: seg.signature });
         }
       }
       let didPresent = presentedBySegment;
@@ -798,6 +814,7 @@ export function createProgrammeWorkerHost(input: {
         }
       }
       if (didPresent) {
+        abandonedLast = false;
         lastPresentedFrame = frame;
         lastPresentedSegmentSignature = presentedBySegment ? seg?.signature : undefined;
       }
@@ -837,7 +854,6 @@ export function createProgrammeWorkerHost(input: {
       }
       if (
         request.kind === "programme-play"
-        && !presentedBySegment
         && coverage.end < coverage.frameCount
         && frame >= coverage.end - Math.ceil(options.lookAhead)
         && prefetched !== coverage.end
@@ -917,6 +933,8 @@ export function createProgrammeWorkerHost(input: {
       }
     } finally {
       releaseBackgroundPause();
+      window.clearTimeout(abandonTimer);
+      abandonDue = false;
       active = undefined;
       if (!disposed) {
         if (pending || desiredUpdate || fatalReason() !== undefined) void drain();
@@ -964,6 +982,8 @@ export function createProgrammeWorkerHost(input: {
       }
       if (request.kind === "programme-segments" && request.generation === generation) {
         segmentMap = request.segments ?? null;
+        // A segment that is being rendered again is no longer the broken one.
+        for (const { signature, status } of segmentMap?.segments ?? []) if (status !== "clean") brokenSegments.delete(signature);
         segmentMapVersion += 1;
         if (lastPresentedSegmentSignature !== undefined && !lastWasPlaying && lastPresentedFrame !== undefined && !pending && !active && !desiredUpdate) {
           const currentSeg = segmentAt(lastPresentedFrame);
@@ -1007,6 +1027,7 @@ export function createProgrammeWorkerHost(input: {
       ) {
         abortActiveIfInterruptible();
       }
+      abandonSlowFrame();
       void drain();
     },
     dispose() {
@@ -1017,6 +1038,7 @@ export function createProgrammeWorkerHost(input: {
       initController.abort();
       active?.controller.abort();
       prefetchController?.abort();
+      window.clearTimeout(abandonTimer);
       if (overrideRaf !== undefined) {
         cancelAnimationFrame(overrideRaf);
         overrideRaf = undefined;

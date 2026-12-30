@@ -100,6 +100,7 @@ export type BakeVideoFrameInput = {
   readonly interpretation: PictureProgramVideoSourceState["interpretation"] | undefined;
   readonly packedAlpha: VideoPackedAlpha | undefined;
   readonly outputLinear: boolean;
+  readonly maxEdge?: number | undefined;
   /** Optional lookahead frame retention horizon (e.g. reverse block-window prefill). */
   readonly retainFrames?: number;
   /** When true, caller keeps `source` open and will invoke `flushPendingWork()` before releasing it. */
@@ -119,6 +120,8 @@ export type VideoFrameSlot = {
   readonly blendAlpha?: number;
   readonly interpretation: PictureProgramVideoSourceState["interpretation"];
   readonly packedAlpha?: VideoPackedAlpha | undefined;
+  /** Longest side kept when the frame is copied. Smaller sources are untouched. */
+  readonly maxEdge?: number | undefined;
   readonly contentToken: string;
   readonly primaryToken?: string;
   readonly secondaryToken?: string;
@@ -281,6 +284,10 @@ export type RenderTarget = {
 
 export type CompositorPolicy = {
   readonly motionBlurSamplesCap?: number;
+  /** Longest side at which video frames are kept on the GPU. */
+  readonly maxVideoEdge?: number;
+  /** Measure motion once per frame instead of once per shutter sample. */
+  readonly motionPerFrame?: boolean;
   readonly holdOnProvisional?: boolean;
   readonly nodeOverrides?: readonly PictureNodeOverride[];
 };

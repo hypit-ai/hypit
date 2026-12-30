@@ -259,6 +259,9 @@ export function supportsWebCodecsEncodedH264(
   return spec.primarySink === "encoded-h264" && spec.supportsEncodedReuse && alpha !== "straight";
 }
 
+export * from "./segment-jobs.js";
+import type { PictureSegmentSpan } from "./segment-jobs.js";
+
 export type PictureVideoContactSheetSpec = {
   readonly columns: number;
   readonly rows: number;
@@ -326,11 +329,8 @@ export type PictureDeliveryProfile =
 
 export type PictureVideoDeliveryCacheHint = {
   readonly scope: string;
-  readonly segments: readonly {
-    readonly startFrame: number;
-    readonly endFrameExclusive: number;
-    readonly signature: string;
-  }[];
+  /** Consecutive spans covering the whole delivery range. */
+  readonly segments: readonly PictureSegmentSpan[];
 };
 
 export type PictureVideoDeliveryPlan = {
@@ -505,6 +505,14 @@ export type PictureVideoExecutionReport = {
   readonly throughputFps?: number;
   readonly timings?: PictureVideoExecutionTimings;
   readonly fallbackReason?: string;
+  /** Stored segments rendered again because their encoding could not be joined with the rest. */
+  readonly replacedSegments?: number;
+};
+
+/** What one render pass reports about how it ran. */
+export type PictureVideoExecutionDetail = Omit<PictureVideoExecutionReport, "renderer" | "throughputFps" | "hardwareEncoder"> & {
+  readonly frames: number;
+  readonly hardwareEncoder: boolean;
 };
 
 export type PictureAudioStemResult = {
@@ -532,13 +540,14 @@ export type PictureVideoExecutionResult = {
 };
 
 export type PictureVideoExecutionProgress =
-  | { readonly phase: "visual"; readonly attempt: "initial" | "retry";
-      readonly completedFrames: number; readonly totalFrames: number }
+  | { readonly phase: "visual"; readonly completedFrames: number; readonly totalFrames: number }
   | { readonly phase: "audio"; readonly completedStems?: number; readonly totalStems?: number }
   | { readonly phase: "mux" };
 
 export type PictureVideoExecutionOptions = {
   readonly destination: string;
+  /** Browser tab that asked for the delivery. Absent for CLI and Agent requests. */
+  readonly clientId?: string;
   readonly overwrite?: boolean;
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: PictureVideoExecutionProgress) => void;
@@ -549,52 +558,31 @@ export interface PictureVideoExecution {
   execute(plan: PictureVideoDeliveryPlan, options: PictureVideoExecutionOptions): Promise<PictureVideoExecutionResult>;
 }
 
-export type PictureClientDownloadSegment =
-  | {
-      readonly kind: "client-opfs";
-      readonly startFrame: number;
-      readonly endFrameExclusive: number;
-      readonly signature: string;
-      readonly clientId: string;
-      readonly opfsKey: string;
-    }
-  | {
-      readonly kind: "host-mp4";
-      readonly startFrame: number;
-      readonly endFrameExclusive: number;
-      /** Same-origin `/__render-stage/:stageId/...` URL serving a closed-GOP MP4 segment or passthrough clip. */
-      readonly url: string;
-    }
-  | {
-      readonly kind: "gpu-render";
-      readonly startFrame: number;
-      readonly endFrameExclusive: number;
-    };
+/** One MP4 piece of a delivery that the requesting browser joins itself. */
+export type PictureBrowserDeliverySegment =
+  /** Rendered by that browser and still in its own storage. */
+  | { readonly kind: "browser"; readonly opfsKey: string; readonly frameCount: number }
+  /** Copied losslessly from project Media by the Host and served from a same-origin URL. */
+  | { readonly kind: "host"; readonly url: string; readonly frameCount: number };
 
-export type PictureClientDownloadPlan = {
-  readonly sessionId: string;
-  /** Same-origin `/__render-stage/:stageId/` path (present whenever GPU rendering is required). */
-  readonly stagePath?: string;
-  /** Same-origin `/__render-stage/:stageId/...` URL to Host-rendered ADTS AAC audio stream (~1 MB/min). */
-  readonly audioUrl?: string;
+/** Everything a remote browser needs to write the finished MP4 without uploading video. */
+export type PictureBrowserDelivery = {
   readonly width: number;
   readonly height: number;
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
   readonly totalFrames: number;
-  readonly quality: PictureRasterRequest["quality"];
-  readonly bitrate: number;
-  readonly gopFrames: number;
   readonly colorimetry?: PictureOutputColorimetry;
-  readonly segments: readonly PictureClientDownloadSegment[];
-  readonly cachedOpfsFrames: number;
-  readonly passthroughFrames: number;
-  readonly gpuFrames: number;
+  /** Same-origin URL of the Host-mixed ADTS AAC audio. */
+  readonly audioUrl?: string;
+  readonly segments: readonly PictureBrowserDeliverySegment[];
+  readonly execution: PictureVideoExecutionReport;
 };
 
-export type PictureClientDownloadSession = {
-  readonly plan: PictureClientDownloadPlan;
-  /** Optional hook invoked on HTTP activity against the staged download assets to keep sliding leases alive. */
-  onActivity?(listener: () => void): () => void;
+/** Keeps the Host files of one browser delivery available until the browser has read them. */
+export type PictureBrowserDeliveryHandle = {
+  readonly delivery: PictureBrowserDelivery;
+  /** Called whenever the browser reads one of the files. */
+  onActivity(listener: () => void): () => void;
   close(): Promise<void>;
 };
 
@@ -605,14 +593,11 @@ export interface PictureVideoExecutor {
   executeAudio?(plan: PictureAudioDeliveryPlan, options: PictureVideoExecutionOptions): Promise<PictureVideoExecutionResult>;
   executeAudioStems?(plan: PictureAudioStemsDeliveryPlan, options: PictureVideoExecutionOptions): Promise<PictureVideoExecutionResult>;
   validateAudio?(program: AudioProgram, range?: TemporalRange): void;
-  /**
-   * Prepare a browser-local zero-video-upload MP4 download session sharing the identical Stage 3
-   * `ExecutionPlan` and Host `AudioExecutor` AAC stream over a same-origin mounted `RenderStage`.
-   */
-  prepareClientDownload?(
+  /** Render every missing segment in the requesting remote browser, for that browser to join. */
+  executeForBrowser?(
     plan: PictureVideoDeliveryPlan,
-    options?: { readonly clientId?: string; readonly signal?: AbortSignal },
-  ): Promise<PictureClientDownloadSession>;
+    options: Pick<PictureVideoExecutionOptions, "signal" | "onProgress"> & { readonly clientId: string },
+  ): Promise<PictureBrowserDeliveryHandle>;
 }
 
 export type PictureRenderSegmentPriority = "playhead" | "forward" | "backward";
@@ -621,7 +606,7 @@ export type PictureRenderSegmentStatus = "clean" | "dirty" | "queued" | "renderi
 
 export type PictureRenderSegmentLocation =
   | { readonly kind: "host-disk"; readonly path: string }
-  | { readonly kind: "client-opfs"; readonly clientId: string; readonly opfsKey: string };
+  | { readonly kind: "client-opfs"; readonly browserId: string; readonly opfsKey: string };
 
 export type PictureRenderSegmentArtifact = {
   readonly signature: string;
@@ -639,8 +624,8 @@ export type PictureRenderSegmentArtifact = {
   readonly codec?: string;
   readonly colorimetry?: PictureOutputColorimetry;
   readonly hardwareEncoder?: boolean;
-  /** Explicit physical storage location (`host-disk` vs `client-opfs(clientId)`). */
-  readonly location?: PictureRenderSegmentLocation;
+  /** Host disk for renders on this machine, or the storage of the remote browser that rendered it. */
+  readonly location: PictureRenderSegmentLocation;
 };
 
 export type PictureRenderSegmentSlice = {
@@ -684,29 +669,41 @@ export type PictureRenderSegmentEvent = {
   readonly diagnostic?: string;
 };
 
+export type PictureRenderImmediateOptions = {
+  readonly signal?: AbortSignal;
+  /** Browser tab that has to render, when the request came from one. */
+  readonly clientId?: string;
+  /** Render again even though the segment is stored. */
+  readonly replace?: boolean;
+  readonly onProgress?: (completedFrames: number) => void;
+  readonly onRendered?: (detail: PictureVideoExecutionDetail) => void;
+};
+
 /**
  * Host-owned content-addressed closed-GOP MP4 segment store and single-slot background prerender queue.
  * Lives under ApplicationHost / LocalRenderRuntime (never inside ProjectHost or browser main thread).
  */
 export interface PictureRenderSegmentStore {
-  lookup(scope: string, signature: string): Promise<PictureRenderSegmentArtifact | undefined>;
   /**
-   * Ensure a cached segment stored in a connected browser's OPFS is materialized onto host disk
-   * (e.g. for Host/CLI FFmpeg delivery) without re-rendering on the GPU. Returns `undefined` if
-   * the segment is unavailable or the owning client is disconnected.
+   * Find a stored segment. `reader` limits the result to what its caller can read directly: Host disk,
+   * and the storage of `browserId`.
    */
-  materializeToHostDisk?(
+  lookup(
     scope: string,
     signature: string,
-    signal?: AbortSignal,
+    reader?: { readonly browserId?: string },
   ): Promise<PictureRenderSegmentArtifact | undefined>;
+  /** Copy a segment out of the browser that stores it, for the Host to join. False when the browser no longer has it. */
+  copyFromBrowser(artifact: PictureRenderSegmentArtifact, destination: string, signal?: AbortSignal): Promise<boolean>;
   /** Pin a cached host-disk artifact against background LRU disk eviction until the returned release callback runs. */
-  pinArtifact?(artifact: PictureRenderSegmentArtifact): () => void;
-  /** Render immediately for delivery (bypasses idle gate, preempts background work, writes atomically to store). */
+  pinArtifact(artifact: PictureRenderSegmentArtifact): () => void;
+  /** Render ahead of all background work and keep the result, exactly like a prerendered segment. */
   renderImmediate(
     job: Omit<PictureRenderSegmentJob, "priority" | "order">,
-    signal?: AbortSignal,
-  ): Promise<PictureRenderSegmentArtifact>;
+    options?: PictureRenderImmediateOptions,
+  ): Promise<readonly PictureRenderSegmentArtifact[]>;
+  /** Forget one stored segment that could not be read, so it is rendered again. */
+  invalidate(scope: string, signature: string): Promise<void>;
   enqueue(job: PictureRenderSegmentJob): Promise<PictureRenderSegmentArtifact>;
   cancel(scope: string, signature: string): void;
   cancelScope(scope: string): void;

@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  mediaProxyNeeded, mediaProxySupported, resolveMedia, verifyMediaInterpretation, verifyMediaProxyProfile,
-  type MediaInterpretation, type MediaProxyProfile, type ResolvedMedia,
+  mediaProxyNeeded, mediaProxySupported, resolveMedia, verifyMediaInterpretation,
+  type MediaInterpretation, type ResolvedMedia,
 } from "../../../index.js";
 import type { MediaAssetReference } from "../../index.js";
 import { compareExactTemporalValues, exactTemporalZero } from "@hypit/temporal/algebra";
@@ -15,13 +15,13 @@ import type { ProjectAssetService } from "../service.js";
 import type { ProjectMediaFiles } from "../types.js";
 import { readFileVersion } from "./file-version.js";
 
+/** The outcome of one generation, stored beside the proxy file. */
 type ProxyRecord = {
-  readonly profile: MediaProxyProfile;
-  readonly sourceVersion: string;
-  /** Fingerprint of the accepted source picture interpretation so `asset.reinterpret` invalidates stale proxies. */
-  readonly sourceInterpretation?: string;
-  readonly interpretation: MediaInterpretation;
-};
+  /** Source file version, accepted picture interpretation and encoding recipe this outcome belongs to. */
+  readonly identity: string;
+} & ({ readonly interpretation: MediaInterpretation } | { readonly failure: string });
+
+type ProxyLookup = { readonly media: ResolvedMedia } | { readonly failure: string } | undefined;
 
 function sourcePictureInterpretationKey(source: ResolvedMedia): string {
   const picture = source.interpretation.picture;
@@ -32,287 +32,226 @@ function sourcePictureInterpretationKey(source: ResolvedMedia): string {
   });
 }
 
-type ProxyAction = {
-  readonly key: string;
-  readonly directory: string;
-  readonly controller: AbortController;
-  state: ProjectMediaProxyObservation;
-  sourceIdentityKey?: string;
-  task?: Promise<void>;
-};
-
-const maxConcurrentProxyGenerations = 2;
-
-/** A proxy keeps the accepted media domain; otherwise frames would be sampled at the wrong times. */
-function sameDomain(source: MediaInterpretation, proxy: MediaInterpretation): boolean {
-  const accepted = source.domain?.duration;
-  const derived = proxy.domain?.duration;
-  if (accepted === undefined || derived === undefined) return accepted === derived;
-  return compareExactTemporalValues(accepted, derived) === 0;
+function unsupportedReason(source: ResolvedMedia): string | undefined {
+  const picture = source.interpretation.picture;
+  if (picture === undefined || picture.kind !== "signal") return undefined;
+  if (!mediaProxySupported(source.interpretation)) {
+    return "Accepted Media carries alpha; an opaque proxy would change the picture.";
+  }
+  if (compareExactTemporalValues(picture.presentationStart, exactTemporalZero()) !== 0) {
+    return "Accepted Media does not start at its own clock origin; a re-encoded proxy would shift its frames.";
+  }
+  return undefined;
 }
 
-function sameProfile(left: MediaProxyProfile, right: MediaProxyProfile): boolean {
-  return left.id === right.id
-    && left.maxWidth === right.maxWidth
-    && left.maxHeight === right.maxHeight
-    && left.maxGopFrames === right.maxGopFrames;
-}
-
-/** Rebuildable preview proxies owned by one open Project Media Service. */
+/** Owner of one open project's preview proxies: decides what to build, builds it, and records the outcome. */
 export class NodeProjectMediaProxies implements ProjectMediaProxies {
-  readonly #actions = new Map<string, ProxyAction>();
-  readonly #listeners = new Set<(change: {
-    readonly reference: MediaAssetReference;
-    readonly profile: MediaProxyProfile;
-  }) => void>();
+  readonly #states = new Map<string, ProjectMediaProxyObservation>();
+  readonly #listeners = new Set<(reference: MediaAssetReference) => void>();
   readonly #directory: string;
   readonly #executor: ProjectMediaProxyExecutor;
-  readonly #onWrite: (() => void) | undefined;
-  readonly #work = new Set<Promise<void>>();
-  readonly #waiters: Array<() => void> = [];
-  #activeGenerations = 0;
-  #closed = false;
+  /** Source identities already encoded by this service, so a full cache or disk cannot cause endless rebuilding. */
+  readonly #attempted = new Map<string, string>();
+  readonly #lifetime = new AbortController();
+  #unsubscribeAssets: (() => void) | undefined;
+  #priority: readonly string[] = [];
+  #rescan = false;
+  #worker: Promise<void> | undefined;
 
   constructor(private readonly service: ProjectAssetService, options: ProjectMediaProxyOptions) {
     this.#directory = options.directory;
     this.#executor = options.executor;
-    this.#onWrite = options.onWrite;
   }
 
   #assertOpen(): void {
-    if (this.#closed) throw new Error("Project Media proxies are closed.");
+    if (this.#lifetime.signal.aborted) throw new Error("Project Media proxies are closed.");
   }
 
-  #key(reference: MediaAssetReference, profile: MediaProxyProfile): string {
-    return `${reference.path}\u0000${profile.id}\u0000${profile.maxWidth}x${profile.maxHeight}\u0000g${profile.maxGopFrames ?? ""}`;
+  #assetDirectory(path: string): string {
+    const segments = path.split("/").map(segment => encodeURIComponent(segment));
+    return join(this.#directory, ...segments.slice(0, -1), `${segments.at(-1)!}.preview`);
   }
 
-  #assetDirectory(reference: MediaAssetReference, profile: MediaProxyProfile): string {
-    const segments = reference.path.split("/").map(segment => encodeURIComponent(segment));
-    const gopSuffix = profile.maxGopFrames === undefined ? "" : `.g${profile.maxGopFrames}`;
-    return join(this.#directory, ...segments.slice(0, -1), `${segments.at(-1)!}.${profile.id}${gopSuffix}`);
+  async #identity(source: ResolvedMedia): Promise<string> {
+    return `${this.#executor.recipe}|${await readFileVersion(source.resource.address)}|${sourcePictureInterpretationKey(source)}`;
   }
 
-  async #acquireGenerationSlot(signal: AbortSignal): Promise<void> {
-    signal.throwIfAborted();
-    if (this.#activeGenerations < maxConcurrentProxyGenerations) {
-      this.#activeGenerations += 1;
-      return;
-    }
-    await new Promise<void>((resolve, reject) => {
-      const wake = () => {
-        signal.removeEventListener("abort", onAbort);
-        this.#activeGenerations += 1;
-        resolve();
-      };
-      const onAbort = () => {
-        const index = this.#waiters.indexOf(wake);
-        if (index >= 0) this.#waiters.splice(index, 1);
-        reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
-      };
-      this.#waiters.push(wake);
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
-  }
-
-  #releaseGenerationSlot(): void {
-    this.#activeGenerations = Math.max(0, this.#activeGenerations - 1);
-    const next = this.#waiters.shift();
-    if (next !== undefined) next();
-  }
-
-  async #readRecord(reference: MediaAssetReference, profile: MediaProxyProfile, source: ResolvedMedia,
-    currentIdentityKey?: string): Promise<
-    { readonly address: string; readonly interpretation: MediaInterpretation } | undefined> {
-    const directory = this.#assetDirectory(reference, profile);
-    const address = join(directory, "proxy.mp4");
+  async #lookup(path: string, identity: string): Promise<ProxyLookup> {
+    const directory = this.#assetDirectory(path);
     try {
+      const record = JSON.parse(await readFile(join(directory, "proxy.json"), "utf8")) as ProxyRecord;
+      if (record.identity !== identity) return undefined;
+      if ("failure" in record) return { failure: record.failure };
+      const address = join(directory, "proxy.mp4");
       const information = await stat(address);
       if (!information.isFile() || information.size === 0) return undefined;
-      const record = JSON.parse(await readFile(join(directory, "proxy.json"), "utf8")) as Partial<ProxyRecord>;
-      if (record.profile === undefined || !sameProfile(record.profile, profile)) return undefined;
-      const expected = currentIdentityKey ?? await readFileVersion(source.resource.address);
-      if (record.sourceVersion !== expected) return undefined;
-      if (record.sourceInterpretation !== sourcePictureInterpretationKey(source)) return undefined;
-      const interpretation = record.interpretation;
-      verifyMediaInterpretation(interpretation);
-      if (!sameDomain(source.interpretation, interpretation)) return undefined;
+      verifyMediaInterpretation(record.interpretation);
       const now = new Date();
       void utimes(address, now, now).catch(() => undefined);
-      return { address, interpretation };
+      return { media: resolveMedia({ address, mediaType: "video/mp4" }, record.interpretation) };
     } catch {
       return undefined;
     }
   }
 
-  #unsupported(source: ResolvedMedia): string | undefined {
-    const picture = source.interpretation.picture;
-    if (picture === undefined || picture.kind !== "signal") return undefined;
-    if (!mediaProxySupported(source.interpretation)) {
-      return "Accepted Media carries alpha; an opaque proxy would change the picture.";
+  async #writeRecord(path: string, record: ProxyRecord): Promise<void> {
+    const directory = this.#assetDirectory(path);
+    await mkdir(directory, { recursive: true });
+    const address = join(directory, "proxy.json");
+    const temporary = `${address}.${randomUUID()}.tmp`;
+    await writeFile(temporary, JSON.stringify(record));
+    await rename(temporary, address);
+  }
+
+  #settle(path: string, state: ProjectMediaProxyObservation): void {
+    this.#states.set(path, state);
+    if (state.state !== "ready" && state.state !== "failed") return;
+    for (const listener of [...this.#listeners]) {
+      try { listener({ path }); } catch { /* A listener cannot undo a finished proxy. */ }
     }
-    if (compareExactTemporalValues(picture.presentationStart, exactTemporalZero()) !== 0) {
-      return "Accepted Media does not start at its own clock origin; a re-encoded proxy would shift its frames.";
+  }
+
+  /** Classify one Media from its record. Returns its source when a proxy still has to be generated. */
+  async #pendingSource(path: string): Promise<{ readonly source: ResolvedMedia; readonly identity: string } | undefined> {
+    const source = await this.service.resolveMedia({ path });
+    const unsupported = unsupportedReason(source);
+    if (unsupported !== undefined || !mediaProxyNeeded(source.interpretation)) {
+      this.#states.set(path, { state: "not-applicable", ...(unsupported === undefined ? {} : { diagnostic: unsupported }) });
+      return undefined;
     }
+    const identity = await this.#identity(source);
+    const found = await this.#lookup(path, identity);
+    if (found === undefined) {
+      if (this.#attempted.get(path) !== identity) return { source, identity };
+      if (this.#states.get(path)?.state === "ready") this.#states.set(path, { state: "absent" });
+      return undefined;
+    }
+    const next: ProjectMediaProxyObservation = "media" in found
+      ? { state: "ready", media: found.media }
+      : { state: "failed", diagnostic: found.failure };
+    if (this.#states.get(path)?.state !== next.state) this.#settle(path, next);
     return undefined;
   }
 
-  #start(reference: MediaAssetReference, profile: MediaProxyProfile, initialSourceIdentityKey?: string): void {
-    const key = this.#key(reference, profile);
-    if (this.#actions.has(key)) return;
-    const directory = this.#assetDirectory(reference, profile);
-    const action: ProxyAction = {
-      key,
-      directory,
-      controller: new AbortController(),
-      state: { state: "queued", progress: 0 },
-      ...(initialSourceIdentityKey === undefined ? {} : { sourceIdentityKey: initialSourceIdentityKey }),
-    };
-    this.#actions.set(key, action);
-    const task = this.#generate(action, reference, profile).catch(error => {
-      action.state = { state: "failed", diagnostic: error instanceof Error ? error.message : String(error) };
-    }).finally(() => {
-      this.#work.delete(task);
-    });
-    action.task = task;
-    this.#work.add(task);
+  async #movingPictures(): Promise<readonly string[]> {
+    const catalog = await this.service.observe();
+    return catalog.entries
+      .filter(entry => entry.state === "available" && "picture" in entry && entry.picture?.kind === "signal")
+      .map(entry => entry.reference.path);
   }
 
-  async #generate(action: ProxyAction, reference: MediaAssetReference, profile: MediaProxyProfile): Promise<void> {
-    await this.#acquireGenerationSlot(action.controller.signal);
-    const directory = action.directory;
-    const address = join(directory, "proxy.mp4");
-    const temporary = join(directory, `.${randomUUID()}.mp4`);
-    try {
-      // Do not inherit a caller's ProjectFileReads tracker into background proxy generation.
-      const source = await this.service.resolveMedia(reference);
-      const beforeIdentityKey = await readFileVersion(source.resource.address);
-      const beforeInterpKey = sourcePictureInterpretationKey(source);
-      action.sourceIdentityKey = `${beforeIdentityKey}|${beforeInterpKey}`;
-      action.state = { state: "running", progress: 0 };
-      await mkdir(directory, { recursive: true });
-      const interpretation = await this.#executor.generate({
-        media: source, profile, address: temporary, signal: action.controller.signal,
-      });
-      const picture = interpretation.picture;
-      if (picture === undefined || picture.kind !== "signal" || !mediaProxySupported(interpretation)) {
-        throw new Error(`Proxy for ${reference.path} at ${profile.id} has no opaque moving picture.`);
+  /** The most urgent Media without an outcome, re-evaluated before every generation. */
+  async #next(): Promise<{ readonly path: string; readonly source: ResolvedMedia; readonly identity: string } | undefined> {
+    const available = await this.#movingPictures();
+    const known = new Set(available);
+    const urgent = this.#priority.filter(path => known.has(path));
+    const used = new Set(urgent);
+    const visit = async (paths: readonly string[]) => {
+      for (const path of paths) {
+        this.#lifetime.signal.throwIfAborted();
+        // An unreadable Media has nothing to transcode; the catalog already reports it.
+        const pending = await this.#pendingSource(path).catch(() => undefined);
+        if (pending !== undefined) return { path, ...pending };
       }
-      if (!sameDomain(source.interpretation, interpretation)) {
-        throw new Error(`Proxy for ${reference.path} at ${profile.id} changed the accepted media domain.`);
-      }
-      action.controller.signal.throwIfAborted();
-      const afterSource = await this.service.resolveMedia(reference);
-      const afterIdentityKey = await readFileVersion(afterSource.resource.address);
-      const afterInterpKey = sourcePictureInterpretationKey(afterSource);
-      if (afterIdentityKey !== beforeIdentityKey || afterInterpKey !== beforeInterpKey) {
-        throw new Error(`Proxy source or interpretation for ${reference.path} changed during proxy generation.`);
-      }
-      await rename(temporary, address);
-      const record: ProxyRecord = {
-        profile: { ...profile },
-        sourceVersion: beforeIdentityKey,
-        sourceInterpretation: beforeInterpKey,
-        interpretation,
-      };
-      const recordAddress = join(directory, "proxy.json");
-      const recordTemporary = `${recordAddress}.${randomUUID()}.tmp`;
-      await writeFile(recordTemporary, JSON.stringify(record));
-      await rename(recordTemporary, recordAddress);
-      action.state = { state: "ready", media: resolveMedia({ address, mediaType: "video/mp4" }, interpretation) };
-      for (const listener of [...this.#listeners]) {
-        try {
-          listener({ reference, profile });
-        } catch {
-          // Listener failure must never roll back a ready proxy or skip quota notification.
+      return undefined;
+    };
+    return await visit(urgent)
+      ?? (await this.#executor.hasRoom() ? await visit(available.filter(path => !used.has(path))) : undefined);
+  }
+
+  #wake(): void {
+    this.#rescan = true;
+    if (this.#worker !== undefined || this.#lifetime.signal.aborted) return;
+    this.#worker = (async () => {
+      while (this.#rescan && !this.#lifetime.signal.aborted) {
+        this.#rescan = false;
+        for (let next = await this.#next(); next !== undefined; next = await this.#next()) {
+          await this.#generate(next.path, next.source, next.identity);
         }
       }
-      this.#onWrite?.();
+    })().catch(() => undefined).finally(() => {
+      this.#worker = undefined;
+      if (this.#rescan) this.#wake();
+    });
+  }
+
+  async #generate(path: string, source: ResolvedMedia, identity: string): Promise<void> {
+    const directory = this.#assetDirectory(path);
+    const temporary = join(directory, `.${randomUUID()}.mp4`);
+    const signal = this.#lifetime.signal;
+    this.#attempted.set(path, identity);
+    this.#states.set(path, { state: "running" });
+    try {
+      await mkdir(directory, { recursive: true });
+      const interpretation = await this.#executor.generate({ label: path, media: source, address: temporary, signal });
+      signal.throwIfAborted();
+      if (await this.#identity(await this.service.resolveMedia({ path })) !== identity) {
+        // The source changed while encoding. The next scan starts over from the new file.
+        this.#attempted.delete(path);
+        this.#states.set(path, { state: "absent" });
+        return;
+      }
+      const address = join(directory, "proxy.mp4");
+      await rename(temporary, address);
+      await this.#writeRecord(path, { identity, interpretation });
+      this.#settle(path, { state: "ready", media: resolveMedia({ address, mediaType: "video/mp4" }, interpretation) });
+    } catch (error) {
+      if (signal.aborted) throw error;
+      const failure = error instanceof Error ? error.message : String(error);
+      await this.#writeRecord(path, { identity, failure }).catch(() => undefined);
+      this.#settle(path, { state: "failed", diagnostic: failure });
     } finally {
-      this.#releaseGenerationSlot();
       await rm(temporary, { force: true }).catch(() => undefined);
     }
   }
 
-  async resolve(reference: MediaAssetReference, profile: MediaProxyProfile, files?: ProjectMediaFiles): Promise<ProjectMediaProxyResolution> {
+  prioritize(paths: readonly string[]): void {
+    if (this.#lifetime.signal.aborted) return;
+    this.#priority = [...new Set(paths)];
+    this.#unsubscribeAssets ??= this.service.subscribe(() => this.#wake());
+    this.#wake();
+  }
+
+  async retry(reference: MediaAssetReference): Promise<void> {
     this.#assertOpen();
-    verifyMediaProxyProfile(profile);
+    await rm(join(this.#assetDirectory(reference.path), "proxy.json"), { force: true });
+    this.#states.delete(reference.path);
+    this.#attempted.delete(reference.path);
+    this.#wake();
+  }
+
+  async resolve(reference: MediaAssetReference, files?: ProjectMediaFiles): Promise<ProjectMediaProxyResolution> {
+    this.#assertOpen();
     const source = await this.service.resolveMedia(reference, files);
-    const currentIdentityKey = await readFileVersion(source.resource.address).catch(() => undefined);
-    const currentFullKey = currentIdentityKey === undefined ? undefined : `${currentIdentityKey}|${sourcePictureInterpretationKey(source)}`;
-    const record = await this.#readRecord(reference, profile, source, currentIdentityKey);
-    const key = this.#key(reference, profile);
-    const directory = this.#assetDirectory(reference, profile);
-    if (record !== undefined) {
-      const media = resolveMedia({ address: record.address, mediaType: "video/mp4" }, record.interpretation);
-      const action = this.#actions.get(key);
-      if (action !== undefined) action.state = { state: "ready", media };
-      return { state: "proxy", media };
+    if (unsupportedReason(source) !== undefined || !mediaProxyNeeded(source.interpretation)) {
+      return { state: "source", media: source };
     }
-    const picture = source.interpretation.picture;
-    if (picture === undefined || picture.kind !== "signal") {
-      this.#actions.set(key, {
-        key, directory, controller: new AbortController(), state: { state: "not-applicable" },
-      });
-      return { state: "source", media: source, reason: "not-needed" };
-    }
-    const unsupported = this.#unsupported(source);
-    if (unsupported !== undefined) {
-      this.#actions.set(key, {
-        key, directory, controller: new AbortController(),
-        state: { state: "not-applicable", diagnostic: unsupported },
-      });
-      return { state: "source", media: source, reason: "unsupported", diagnostic: unsupported };
-    }
-    if (!mediaProxyNeeded(source.interpretation, profile)) {
-      this.#actions.set(key, {
-        key, directory, controller: new AbortController(), state: { state: "not-applicable" },
-      });
-      return { state: "source", media: source, reason: "not-needed" };
-    }
-    const action = this.#actions.get(key);
-    if (action !== undefined) {
-      if (action.state.state === "queued" || action.state.state === "running") {
-        return { state: "source", media: source, reason: "generating" };
-      }
-      if (action.state.state === "failed") {
-        // Retry automatically when the accepted source file or interpretation changed since the failure.
-        if (currentFullKey !== undefined && action.sourceIdentityKey !== undefined
-          && currentFullKey !== action.sourceIdentityKey) {
-          this.#actions.delete(action.key);
-        } else {
-          return { state: "source", media: source, reason: "failed", diagnostic: action.state.diagnostic };
-        }
-      } else {
-        // A ready or not-applicable observation cannot outlive its cache file or source identity.
-        this.#actions.delete(action.key);
-      }
-    }
-    this.#start(reference, profile, currentFullKey);
-    return { state: "source", media: source, reason: "generating" };
+    const found = await this.#lookup(reference.path, await this.#identity(source));
+    if (found !== undefined && "media" in found) return { state: "proxy", media: found.media };
+    // A missing file may have been evicted since the last scan.
+    if (found === undefined && this.#unsubscribeAssets !== undefined) this.#wake();
+    return { state: "source", media: source };
   }
 
-  observe(reference: MediaAssetReference, profile: MediaProxyProfile): ProjectMediaProxyObservation {
+  observe(reference: MediaAssetReference): ProjectMediaProxyObservation {
     this.#assertOpen();
-    verifyMediaProxyProfile(profile);
-    return structuredClone(this.#actions.get(this.#key(reference, profile))?.state ?? { state: "absent" });
+    const state = this.#states.get(reference.path);
+    if (state !== undefined) return structuredClone(state);
+    return { state: this.#worker === undefined ? "absent" : "queued" };
   }
 
-  subscribe(listener: (change: {
-    readonly reference: MediaAssetReference;
-    readonly profile: MediaProxyProfile;
-  }) => void): () => void {
+  subscribe(listener: (reference: MediaAssetReference) => void): () => void {
     this.#assertOpen();
     this.#listeners.add(listener);
     return () => { this.#listeners.delete(listener); };
   }
 
   async close(): Promise<void> {
-    if (this.#closed) return;
-    this.#closed = true;
+    if (this.#lifetime.signal.aborted) return;
+    this.#lifetime.abort();
+    this.#unsubscribeAssets?.();
     this.#listeners.clear();
-    for (const action of this.#actions.values()) action.controller.abort();
-    await Promise.allSettled([...this.#work]);
+    await this.#worker?.catch(() => undefined);
     await this.#executor.close();
   }
 }

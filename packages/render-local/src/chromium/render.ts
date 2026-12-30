@@ -6,7 +6,8 @@ import {
   type GpuRendererInfo,
 } from "../hardware.js";
 import type { PictureWorkerBackend } from "../types.js";
-import { ChromiumPicturePage, SharedChromiumBrowser } from "./page.js";
+import { openPictureWorkerSession } from "../picture-worker-session.js";
+import { SharedChromiumBrowser } from "./page.js";
 
 export { SharedChromiumBrowser };
 
@@ -15,31 +16,6 @@ export async function inspectChromiumExecutable(chromePath?: string): Promise<st
   if (!(await stat(resolved)).isFile()) throw new Error(`Chromium executable is not a file: ${resolved}.`);
   await access(resolved, process.platform === "win32" ? constants.F_OK : constants.X_OK);
   return resolved;
-}
-
-function wrapChromiumPage(page: ChromiumPicturePage, signal?: AbortSignal) {
-  let closing: Promise<void> | undefined;
-  const close = () => closing ??= page.close();
-  const abort = () => { void close().catch(() => undefined); };
-  signal?.addEventListener("abort", abort, { once: true });
-  return {
-    update: (update: import("@hypit/picture-program").PictureProgramUpdate) => page.update(update),
-    capture: (
-      frame: number,
-      transparent: boolean,
-      callSignal?: AbortSignal,
-      captureOptions?: import("../types.js").PictureFrameCaptureFormatOptions,
-    ) => page.capture(frame, transparent, callSignal, captureOptions),
-    exportVisualRange: (exportReq: import("../types.js").WorkerVisualExportRequest, callSignal?: AbortSignal) =>
-      page.exportVisualRange(exportReq, callSignal),
-    exportStills: (stillReq: import("../types.js").WorkerStillExportRequest, callSignal?: AbortSignal) =>
-      page.exportStills(stillReq, callSignal),
-    ...(page.gpuInfo === undefined ? {} : { gpuInfo: page.gpuInfo }),
-    close: () => {
-      signal?.removeEventListener("abort", abort);
-      return close();
-    },
-  };
 }
 
 export type LocalChromiumPictureBackendOptions = {
@@ -106,7 +82,7 @@ export function localChromiumPictureBackend(
         await page.close();
         renderOptions.signal.throwIfAborted();
       }
-      return wrapChromiumPage(page, renderOptions.signal);
+      return openPictureWorkerSession(page.workerTransport(), renderOptions.signal);
     },
     async close() {
       const current = ownedBrowser;

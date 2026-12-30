@@ -497,6 +497,8 @@ const zhCN: NleMessages = {
   "monitor.cache": "缓存",
   "monitor.prerender": "闲时预渲染",
   "monitor.clearCache": "清除缓存",
+  "monitor.proxyFailed": "流畅播放版本创建失败：{reason}",
+  "monitor.cacheFailed": "缓存失败：{reason}",
   "monitor.backToTimeline": "返回时间线预览",
   "monitor.restorePreview": "恢复预览",
   "monitor.expandPreview": "放大预览",

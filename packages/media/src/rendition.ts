@@ -11,9 +11,6 @@ export type VideoRenditionOrigin = "source" | "remux" | "transcode" | "proxy";
 /** Optional alpha-channel packing inside an opaque 8-bit H.264 container stream (top = RGB, bottom = Alpha luma). */
 export type VideoPackedAlpha = "vertical-stack";
 
-/** Caller intent for selecting a playable video rendition. */
-export type VideoRenditionIntent = "interactive" | "delivery";
-
 /** Closed display geometry and color interpretation attached to one video rendition. */
 export type VideoPictureInterpretation = {
   readonly codedWidth: number;
