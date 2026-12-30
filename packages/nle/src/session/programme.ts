@@ -9,7 +9,7 @@ import {
   type PictureProgramState,
 } from "@hypit/picture-program";
 import type { PictureFrameExecutor, PictureRenderSegmentStore } from "@hypit/picture-program/video";
-import type { MediaProxyProfile, MediaResource } from "@hypit/media";
+import type { MediaResource } from "@hypit/media";
 import type { LocalMediaToolchainOptions } from "@hypit/render-local/media";
 import { ProjectFileReads, type ProjectHost } from "@hypit/project";
 import { exactTemporalFrameCount, type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
@@ -55,7 +55,6 @@ import {
   prepareWindowProgram,
   previewCanvas,
   previewCanvasExtent,
-  previewMediaProfile,
   resolveWindowRenditions,
   type PictureWindow,
   type ProgrammeEntry,
@@ -64,7 +63,7 @@ import {
 } from "./programme-window-compiler.js";
 import { studioFramePosition } from "./timeline-time.js";
 
-export { previewCanvas, previewCanvasExtent, previewMediaProfile };
+export { previewCanvas, previewCanvasExtent };
 export type { ProgrammeAudioBufferResult, ProgrammeAudioPlan, ProgrammeWebAudioCue };
 
 const compilationCachesByProject = new WeakMap<ProjectHost, NleCompilationCache>();
@@ -144,9 +143,7 @@ export class NleStudioProgramme {
       releaseOwnerResources: (owner) => this.#releaseOwnerResources(owner),
       trackRetiring: (promise) => this.#trackRetiring(promise),
     });
-    this.#unsubscribeProxies = host.assets.proxies?.subscribe(change => {
-      this.#scheduleProxyRefresh(change.reference, change.profile);
-    });
+    this.#unsubscribeProxies = host.assets.proxies?.subscribe(reference => this.#scheduleProxyRefresh(reference.path));
   }
 
   get viewportId(): string {
@@ -158,46 +155,30 @@ export class NleStudioProgramme {
   }
 
   #proxyRefresh: ReturnType<typeof setTimeout> | undefined;
-  readonly #proxyChanges = new Map<string, {
-    readonly reference: { readonly path: string };
-    readonly profile: MediaProxyProfile;
-  }>();
+  readonly #proxyChanges = new Set<string>();
 
   /** Coalesce finished proxies into one low-priority re-read of the Media the current compilation uses. */
-  #scheduleProxyRefresh(reference: { readonly path: string }, profile: MediaProxyProfile): void {
-    this.#proxyChanges.set(`${reference.path}\u0000${profile.id}`, { reference, profile });
+  #scheduleProxyRefresh(path: string): void {
+    this.#proxyChanges.add(path);
     if (this.#proxyRefresh !== undefined) return;
     this.#proxyRefresh = setTimeout(() => {
       this.#proxyRefresh = undefined;
-      const changes = [...this.#proxyChanges.values()];
+      const changes = [...this.#proxyChanges];
       this.#proxyChanges.clear();
       this.#refreshProxies(changes);
     }, 400);
     this.#proxyRefresh.unref();
   }
 
-  #refreshProxies(changes: readonly {
-    readonly reference: { readonly path: string };
-    readonly profile: MediaProxyProfile;
-  }[]): void {
+  #refreshProxies(paths: readonly string[]): void {
     const value = this.#current;
     const proxies = this.host.assets.proxies;
     if (value === undefined || proxies === undefined) return;
-    const composition = value.snapshot.compositions.find(entry => entry.id === value.projection.composition);
-    if (composition === undefined) return;
-    const expectedProfile = previewMediaProfile(composition.picture.canvas);
-    let changed = false;
-    for (const change of changes) {
-      if (change.profile.id !== expectedProfile.id
-        || change.profile.maxWidth !== expectedProfile.maxWidth
-        || change.profile.maxHeight !== expectedProfile.maxHeight
-        || change.profile.maxGopFrames !== expectedProfile.maxGopFrames) continue;
-      if (!value.usedMedia.has(change.reference.path)) continue;
-      const observation = proxies.observe(change.reference, change.profile);
-      if (observation.state !== "ready") continue;
-      if (value.resolvedMedia.get(change.reference.path) === observation.media.resource.address) continue;
-      changed = true;
-    }
+    const changed = paths.some(path => {
+      if (!value.usedMedia.has(path)) return false;
+      const observation = proxies.observe({ path });
+      return observation.state === "ready" && value.resolvedMedia.get(path) !== observation.media.resource.address;
+    });
     if (!changed) return;
     this.#proxyGeneration += 1;
     (this.onProxyReady ?? this.onInputsChanged)?.();

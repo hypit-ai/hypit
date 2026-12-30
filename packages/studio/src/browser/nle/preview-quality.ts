@@ -11,14 +11,17 @@ export type PreviewQualityOptions = {
   readonly onTier: (tier: NleStudioPreviewTier) => void;
 };
 
-const windowMs = 2_000;
-const tickMs = 500;
-const warmupMs = 1_500;
+const windowMs = 1_000;
+const tickMs = 250;
+const warmupMs = 500;
 const downgradeRatio = 0.8;
 const upgradeRatio = 0.95;
-const downgradeWindows = 5;
-const upgradeWindows = 20;
-const cooldownMs = 5_000;
+/** Two slow windows after the warm-up lower the quality about a second into playback. */
+const downgradeWindows = 2;
+const upgradeWindows = 40;
+/** Time a new quality gets before it is judged. Raising it again waits longer than lowering it. */
+const downgradeCooldownMs = 1_500;
+const upgradeCooldownMs = 10_000;
 const changeLimit = 6;
 const changeWindowMs = 60_000;
 
@@ -46,16 +49,10 @@ export function usePreviewQuality(options: PreviewQualityOptions) {
   }, []);
 
   useEffect(() => {
-    if (!options.auto || !options.playing) {
-      samples.current = [];
-      misses.current = 0;
-      steady.current = 0;
-      startedAt.current = undefined;
-      return;
-    }
+    // Frame times of a pause say nothing about speed. The chosen quality and how long it has held stay.
     samples.current = [];
-    misses.current = 0;
-    steady.current = 0;
+    startedAt.current = undefined;
+    if (!options.auto || !options.playing) return;
     startedAt.current = performance.now();
     const onVisibility = () => {
       if (document.visibilityState !== "visible") {
@@ -87,7 +84,6 @@ export function usePreviewQuality(options: PreviewQualityOptions) {
       while (list.length > 0 && list[0]! < cutoff) list.shift();
       const span = Math.min(windowMs, now - Math.max(started, cutoff)) / 1_000;
       if (span <= 0) return;
-      if (now - changedAt.current < cooldownMs) return;
       const recent = changes.current.filter(at => now - at < changeWindowMs);
       changes.current = recent;
       const measured = list.length / span;
@@ -105,6 +101,7 @@ export function usePreviewQuality(options: PreviewQualityOptions) {
         : steady.current >= upgradeWindows ? previewTierAbove(active.tier) : undefined;
       const maxScale = active.maxTier === undefined ? Infinity : nleStudioPreviewTierScale[active.maxTier];
       const next = candidate !== undefined && nleStudioPreviewTierScale[candidate] <= maxScale ? candidate : undefined;
+      if (now - changedAt.current < (steady.current >= upgradeWindows ? upgradeCooldownMs : downgradeCooldownMs)) return;
       if (next === undefined || recent.length >= changeLimit) return;
       changedAt.current = now;
       changes.current.push(now);
@@ -117,10 +114,6 @@ export function usePreviewQuality(options: PreviewQualityOptions) {
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
       window.clearInterval(timer);
-      samples.current = [];
-      misses.current = 0;
-      steady.current = 0;
-      startedAt.current = undefined;
     };
   }, [options.auto, options.playing]);
 

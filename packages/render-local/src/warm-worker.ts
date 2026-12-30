@@ -39,6 +39,8 @@ class WarmWorkerSlot {
   #stage: WarmLiveStage | undefined;
   #worker: PictureFrameCaptureWorker | undefined;
   #workerController: AbortController | undefined;
+  /** The Programme object the worker holds. Several segments of one export share it. */
+  #installedProgram: PictureProgram | undefined;
   #installedState: PictureProgramState | undefined;
   #installedRevision = 0;
   #installedBackendId: string | undefined;
@@ -137,9 +139,11 @@ class WarmWorkerSlot {
     await this.#resetWorker();
   }
 
-  releaseWhenIdle(): void {
+  /** Release the worker once idle if the browser it runs in is gone. Other browsers coming and going do not matter. */
+  releaseIfClientGone(): void {
+    if (this.#closed || this.#installedClientId === undefined) return;
+    if (this.#backend.clientProfileFor?.(this.#installedClientId) !== undefined) return;
     this.#clearIdleTimer();
-    if (this.#closed || (this.#pending === 0 && this.#worker === undefined && this.#stage === undefined)) return;
     const cleanup = this.#lock.then(async () => {
       if (this.#closed || this.#pending > 0 || (this.#worker === undefined && this.#stage === undefined)) return;
       await this.#resetWorker();
@@ -184,6 +188,7 @@ class WarmWorkerSlot {
     this.#workerController = undefined;
     this.#worker = undefined;
     this.#stage = undefined;
+    this.#installedProgram = undefined;
     this.#installedState = undefined;
     this.#installedRevision = 0;
     this.#installedBackendId = undefined;
@@ -214,7 +219,7 @@ class WarmWorkerSlot {
       ?? (currentProfile?.platform !== undefined ? currentProfile.platform === "darwin" : process.platform === "darwin");
     if (
       this.#workerDirty
-      || this.#worker === undefined
+      || this.#worker?.alive !== true
       || this.#stage === undefined
       || this.#installedState === undefined
       || this.#installedBackendId !== currentBackendId
@@ -242,6 +247,7 @@ class WarmWorkerSlot {
         throw err;
       }
       if (this.#worker.gpuInfo !== undefined) this.#onGpuObserved(this.#worker.gpuInfo);
+      this.#installedProgram = program;
       this.#installedState = this.#stage.state;
       this.#installedRevision = 0;
       this.#installedBackendId = currentBackendId;
@@ -250,17 +256,23 @@ class WarmWorkerSlot {
       this.#onLaunch();
       return { worker: this.#worker, stage: this.#stage };
     }
+    if (this.#installedProgram === program) {
+      this.#onReuse();
+      return { worker: this.#worker, stage: this.#stage };
+    }
     const next = await this.#stage.update(program, signal);
     signal.throwIfAborted();
     const update = diffPictureProgramState(this.#installedState, next.state, this.#installedRevision, this.#installedRevision + 1);
     this.#workerDirty = true;
+    this.#installedProgram = undefined;
     try {
-      await this.#worker.update(update);
+      await this.#worker.update(update, signal);
     } catch {
       await this.#resetWorker();
       signal.throwIfAborted();
       return await this.#ensureWarmWorker(program, signal, targetClientId);
     }
+    this.#installedProgram = program;
     this.#installedState = next.state;
     this.#installedRevision = update.revision;
     this.#workerDirty = false;
@@ -309,7 +321,7 @@ export class LocalWarmRenderWorker {
     });
     this.#unsubTopology = this.#backend.onTopologyChanged?.(() => {
       this.#observedGpu = undefined;
-      this.#slot.releaseWhenIdle();
+      this.#slot.releaseIfClientGone();
     });
   }
 

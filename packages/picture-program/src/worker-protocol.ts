@@ -30,10 +30,6 @@ export type PictureWorkerEncodedH264Destination =
       readonly kind: "opfs";
       /** Write a faststart BT.709 MP4 directly into browser OPFS under this key with zero video upload. */
       readonly opfsKey: string;
-    }
-  | {
-      /** Return the muxed faststart BT.709 MP4 inline as a transferable ArrayBuffer (for client local-download). */
-      readonly kind: "inline";
     };
 
 export type PictureWorkerExportRequest =
@@ -50,6 +46,8 @@ export type PictureWorkerExportRequest =
       readonly progressUrl?: string;
       /** Optional pacing profile: `"background"` yields GPU queue depth to 1 and honors worker `setPaused` gates. */
       readonly pacing?: "background";
+      /** Frame the next request starts with. Its video is decoded while this one finishes. */
+      readonly nextFrame?: number;
     }
   | {
       readonly sink: "raw-rgba";
@@ -125,8 +123,6 @@ export type PictureWorkerExportResult = {
   readonly encoderFallback?: string;
   /** Set when `encoded-h264` wrote a faststart MP4 directly into browser OPFS. */
   readonly opfsKey?: string;
-  /** Set when `encoded-h264` was invoked with `destination: { kind: "inline" }` (local client-side muxing). */
-  readonly inlineMp4?: ArrayBuffer;
 };
 
 export type PictureWorkerStillExportResult = {
@@ -229,7 +225,6 @@ export type PictureWorkerRpcRequest =
   | { readonly id: number; readonly kind: "playFrame"; readonly frame: number; readonly options?: PictureWorkerPresentOptions }
   | { readonly id: number; readonly kind: "prefetchSegment"; readonly signature: string; readonly url: string }
   | { readonly id: number; readonly kind: "presentSegmentFrame"; readonly signature: string; readonly url: string; readonly localFrame: number }
-  | { readonly id: number; readonly kind: "clearSegmentDecoders" }
   | { readonly id: number; readonly kind: "captureFrame"; readonly frame: number; readonly transparent: boolean; readonly format?: "png" | "jpg"; readonly quality?: number }
   | { readonly id: number; readonly kind: "exportVisualRange"; readonly request: PictureWorkerExportRequest }
   | { readonly id: number; readonly kind: "exportStills"; readonly request: PictureWorkerStillExportRequest }
@@ -247,7 +242,7 @@ export type PictureWorkerRpcMessage =
 // Host <-> Remote Browser Render Worker Bridge Wire Protocol (`/api/render-worker`)
 // ---------------------------------------------------------------------------
 
-export const RENDER_WORKER_BRIDGE_PROTOCOL_VERSION = 1 as const;
+export const RENDER_WORKER_BRIDGE_PROTOCOL_VERSION = 2 as const;
 
 /**
  * Capability truth stage for a browser render client profile:
@@ -257,7 +252,12 @@ export const RENDER_WORKER_BRIDGE_PROTOCOL_VERSION = 1 as const;
 export type GpuCapabilityStage = "probed" | "verified";
 
 export type RemoteRenderClientProfileWire = {
+  /** One browser tab. */
   readonly clientId: string;
+  /** One browser profile. Its tabs share the same storage. */
+  readonly browserId: string;
+  readonly visible: boolean;
+  readonly focused: boolean;
   readonly capabilityStage?: GpuCapabilityStage;
   readonly platform?: string;
   readonly arch?: string;
@@ -362,8 +362,14 @@ export type RenderWorkerClientMessage =
       readonly code?: string;
     }
   | {
+      /** Segments a remote browser stores, in batches. An empty batch ends the report. */
       readonly type: "opfs.inventory";
       readonly segments: readonly OpfsSegmentMetaWire[];
+    }
+  | {
+      /** The browser removed these files to stay within its storage budget. */
+      readonly type: "opfs.evicted";
+      readonly opfsKeys: readonly string[];
     }
   | {
       readonly type: "gpu.lease.ack";
@@ -376,6 +382,8 @@ export type RenderWorkerHostMessage =
       readonly type: "welcome";
       readonly protocolVersion: typeof RENDER_WORKER_BRIDGE_PROTOCOL_VERSION;
       readonly clientId: string;
+      /** Whether this tab runs on the Host's own machine. */
+      readonly locality: "loopback" | "remote";
     }
   | {
       readonly type: "ping";
@@ -406,6 +414,8 @@ export type RenderWorkerHostMessage =
   | {
       readonly type: "worker.close";
       readonly workerId: string;
+      /** Terminate without waiting for the worker to finish. */
+      readonly immediate?: boolean;
     }
   | {
       readonly type: "opfs.upload";

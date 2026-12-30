@@ -2,7 +2,7 @@
  * Dimension 1 — `ingest`:
  * Container remuxing, Tier A transcode, canonical bigint rational clocks,
  * non-zero start_pts/elst alignment, 10-bit HDR/Log/16-bit PNG ingest & proxy preservation,
- * and long-GOP (`maxGopFrames`) scrub-proxy triggering.
+ * and proxies for oversized and long-GOP sources.
  */
 import { mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -36,14 +36,15 @@ export const DIMENSION = {
   ],
 };
 
-async function resolveProxyReady(host, assetPath, profile) {
-  let res = await host.assets.proxies.resolve({ path: assetPath }, profile);
+async function resolveProxyReady(host, assetPath) {
+  const { proxies } = host.assets;
+  proxies.prioritize([assetPath]);
   const deadline = Date.now() + 60_000;
-  while (res.state === "source" && res.reason === "generating" && Date.now() < deadline) {
+  while (["absent", "queued", "running"].includes(proxies.observe({ path: assetPath }).state) && Date.now() < deadline) {
     await new Promise(r => setTimeout(r, 150));
-    res = await host.assets.proxies.resolve({ path: assetPath }, profile);
   }
-  return res;
+  const res = await proxies.resolve({ path: assetPath });
+  return res.state === "proxy" ? res : { ...res, observation: proxies.observe({ path: assetPath }) };
 }
 
 export async function runIngestDimension(ctx) {
@@ -182,15 +183,21 @@ export async function runIngestDimension(ctx) {
     const elstMeta = await probePacketDurations(elstMp4Path);
     assert(Number(elstMeta.stream?.start_pts) > 0, `ingest.elst: expected positive start_pts, got ${JSON.stringify(elstMeta.stream)}`);
 
-    const [ntsc24Asset, offsetTsAsset, elstAsset, mkvAacAsset] = await Promise.all([
+    const ntsc24LargePath = join(tmpDir, "ntsc24-1440p.mp4");
+    await ffmpeg([
+      "-i", ntsc24Path, "-vf", "scale=2560:1440", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-bf", "0",
+      "-video_track_timescale", "24000", ntsc24LargePath,
+    ]);
+    const [ntsc24Asset, ntsc24LargeAsset, offsetTsAsset, elstAsset, mkvAacAsset] = await Promise.all([
       ctx.adopt(ntsc24Path, "video/mp4"),
+      ctx.adopt(ntsc24LargePath, "video/mp4"),
       ctx.adopt(offsetTsPath, "video/mp2t"),
       ctx.adopt(elstMp4Path, "video/mp4"),
       ctx.adopt(mkvAacPath, "video/x-matroska"),
     ]);
 
     // 2a. Exact NTSC 24000/1001 proxy, forward, reverse, and 60000/1001 cadence
-    const proxyRes = await resolveProxyReady(host, ntsc24Asset, { id: "ingest-ntsc24-90p", maxWidth: 160, maxHeight: 90 });
+    const proxyRes = await resolveProxyReady(host, ntsc24LargeAsset);
     assert(proxyRes.state === "proxy", `ingest.ntsc24-proxy: expected proxy ready, got ${JSON.stringify(proxyRes)}`);
     const proxyPkts = await probePacketDurations(proxyRes.media.resource.address);
     assert(
@@ -479,7 +486,7 @@ export async function runIngestDimension(ctx) {
     const vp9PqPath = join(tmpDir, "pq-vp9-10.mp4");
     const proresLogPath = join(tmpDir, "prores-applelog.mov");
     const png16Path = join(tmpDir, "ramp16.png");
-    const hdrProxySrcPath = join(tmpDir, "hdr-pq-640x360.mp4");
+    const hdrProxySrcPath = join(tmpDir, "hdr-pq-2560x1440.mp4");
 
     await Promise.all([
       ffmpeg([
@@ -513,8 +520,8 @@ export async function runIngestDimension(ctx) {
         "-frames:v", "1", "-pix_fmt", "rgb48be", png16Path,
       ]),
       ffmpeg([
-        "-f", "lavfi", "-i", "color=c=white:s=640x360:r=24:d=0.5",
-        "-vf", "format=yuv420p10le,geq=lum='if(lt(X,320),740,830)':cb='512':cr='512',setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv",
+        "-f", "lavfi", "-i", "color=c=white:s=2560x1440:r=24:d=0.5",
+        "-vf", "format=yuv420p10le,geq=lum='if(lt(X,1280),740,830)':cb='512':cr='512',setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv",
         "-c:v", "libvpx-vp9", "-profile:v", "2", "-pix_fmt", "yuv420p10le",
         "-deadline", "realtime", "-cpu-used", "6", "-row-mt", "1", "-lag-in-frames", "0", "-auto-alt-ref", "0",
         "-crf", "6", "-b:v", "0", "-g", "12",
@@ -600,17 +607,17 @@ export async function runIngestDimension(ctx) {
     const png16Ramp = analyze10BitRamp(await decodeFrameRgba16(png16Res.resource.address, 0), 512, 32, 16, 496, 0);
     assert(png16Ramp.unique >= 135, `ingest.png16: expected >=135 unique 10-bit values, got ${png16Ramp.unique}`);
 
-    // 10-bit HDR proxy preservation (640x360 VP9 PQ -> 320x180 10-bit PQ/BT.2020 proxy matching source within ±8)
-    const hdrProxyRes = await resolveProxyReady(host, hdrProxySrcAsset, { id: "ingest-hdr-p320", maxWidth: 320, maxHeight: 180 });
+    // 10-bit HDR proxy preservation (2560x1440 VP9 PQ -> 1920x1080 10-bit PQ/BT.2020 proxy matching source within ±8)
+    const hdrProxyRes = await resolveProxyReady(host, hdrProxySrcAsset);
     assert(hdrProxyRes.state === "proxy", `ingest.hdr-proxy: expected proxy ready, got ${JSON.stringify(hdrProxyRes)}`);
     const proxyPic = hdrProxyRes.media.interpretation.picture;
     assert(
       proxyPic?.kind === "signal"
-      && proxyPic.interpretation.codedWidth === 320 && proxyPic.interpretation.codedHeight === 180
+      && proxyPic.interpretation.codedWidth === 1920 && proxyPic.interpretation.codedHeight === 1080
       && proxyPic.interpretation.picture.bitDepth === 10
       && proxyPic.interpretation.picture.colorTransfer === "smpte2084"
       && proxyPic.interpretation.picture.colorPrimaries === "bt2020",
-      `ingest.hdr-proxy: expected 320x180 10-bit smpte2084/bt2020 proxy, got ${JSON.stringify(proxyPic?.interpretation)}`,
+      `ingest.hdr-proxy: expected 1920x1080 10-bit smpte2084/bt2020 proxy, got ${JSON.stringify(proxyPic?.interpretation)}`,
     );
     const hdrProxyAdopted = await ctx.adopt(hdrProxyRes.media.resource.address, "video/mp4");
     const srcPull = await runHdrPull("hdr-proxy-src", hdrProxySrcAsset, -4, 320, 180);
@@ -683,17 +690,16 @@ export async function runIngestDimension(ctx) {
     assert(shortMp4Gop === 60, `ingest.long-gop: expected short MP4 maxGopFrames=60, got ${shortMp4Gop}`);
     assert(longMkvGop === 180, `ingest.long-gop: expected MKV maxGopFrames=180 (streaming ffprobe), got ${longMkvGop}`);
 
-    const profile = { id: "preview-gop60", maxWidth: 640, maxHeight: 360, maxGopFrames: 60 };
     assert(
-      mediaProxyNeeded(longMp4Res.interpretation, profile) === true,
-      `ingest.long-gop: expected same-res 320x180 g=180 to trigger proxy under maxGopFrames=60`,
+      mediaProxyNeeded(longMp4Res.interpretation) === true,
+      `ingest.long-gop: expected same-res 320x180 g=180 to need a proxy`,
     );
     assert(
-      mediaProxyNeeded(shortMp4Res.interpretation, profile) === false,
-      `ingest.long-gop: expected same-res 320x180 g=60 NOT to trigger proxy under maxGopFrames=60`,
+      mediaProxyNeeded(shortMp4Res.interpretation) === false,
+      `ingest.long-gop: expected same-res 320x180 g=60 NOT to need a proxy`,
     );
 
-    const gopProxy = await resolveProxyReady(host, longMp4Ref, profile);
+    const gopProxy = await resolveProxyReady(host, longMp4Ref);
     assert(gopProxy.state === "proxy", `ingest.long-gop: expected generated scrub proxy, got ${JSON.stringify(gopProxy)}`);
     const proxyGop = gopProxy.media.interpretation.picture?.kind === "signal"
       ? gopProxy.media.interpretation.picture.maxGopFrames
@@ -706,22 +712,8 @@ export async function runIngestDimension(ctx) {
     assert(proxyProbe.video?.width === 320 && proxyProbe.video?.height === 180,
       `ingest.long-gop: proxy should keep native 320x180 extent, got ${proxyProbe.video?.width}x${proxyProbe.video?.height}`);
 
-    // P0-7 regression guard: two proxy profiles sharing the same `id` but differing in
-    // `maxGopFrames` must NOT collide on disk or invalidate each other.
-    const sameIdWithGop = { id: "preview-320x180", maxWidth: 320, maxHeight: 180, maxGopFrames: 60 };
-    const sameIdNoGop = { id: "preview-320x180", maxWidth: 320, maxHeight: 180 };
-    const pWithGop = await resolveProxyReady(host, longMp4Ref, sameIdWithGop);
-    assert(pWithGop.state === "proxy", `ingest.long-gop-collision: expected proxy ready for sameIdWithGop`);
-    const obsNoGop = host.assets.proxies.observe({ path: longMp4Ref }, sameIdNoGop);
-    assert(obsNoGop.state !== "ready", `ingest.long-gop-collision: profile without maxGopFrames should not falsely match .g60 directory`);
-    const obsWithGopAfter = host.assets.proxies.observe({ path: longMp4Ref }, sameIdWithGop);
-    assert(
-      obsWithGopAfter.state === "ready" && obsWithGopAfter.media.resource.address === pWithGop.media.resource.address,
-      `ingest.long-gop-collision: sameIdWithGop proxy was invalidated`,
-    );
-
     const wallMs = Math.round(performance.now() - t0);
-    console.log(`  PASS ingest.long-gop-proxy-trigger | mp4=${longMp4Gop}f mkv=${longMkvGop}f short=${shortMp4Gop}f -> proxy=${proxyGop}f + gopDirIsol=ok | ${(wallMs / 1000).toFixed(2)}s`);
+    console.log(`  PASS ingest.long-gop-proxy-trigger | mp4=${longMp4Gop}f mkv=${longMkvGop}f short=${shortMp4Gop}f -> proxy=${proxyGop}f | ${(wallMs / 1000).toFixed(2)}s`);
     ctx.recordResult("ingest.long-gop-proxy-trigger", wallMs, { frames: 186 });
   }
 }

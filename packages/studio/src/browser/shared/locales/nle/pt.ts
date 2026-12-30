@@ -486,6 +486,8 @@ const pt: NleMessages = {
   "monitor.cache": "Cache",
   "monitor.prerender": "Pré-renderizar ocioso",
   "monitor.clearCache": "Limpar cache",
+  "monitor.proxyFailed": "Falha ao criar a cópia para reprodução fluida: {reason}",
+  "monitor.cacheFailed": "Falha no cache: {reason}",
   "monitor.backToTimeline": "Voltar à prévia da linha do tempo",
   "monitor.restorePreview": "Restaurar prévia",
   "monitor.expandPreview": "Ampliar prévia",

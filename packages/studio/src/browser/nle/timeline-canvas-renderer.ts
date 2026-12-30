@@ -541,7 +541,7 @@ type SnappedRenderSegmentBar = CoalescedRenderSegmentRun & {
 
 /**
  * Coalesce contiguous segments sharing the same visual fill & pulse behavior (e.g. adjacent
- * `clean` segments or `queued` + `dirty` segments) into single solid runs so subpixel DPR edges
+ * `clean` segments) into single solid runs so subpixel DPR edges
  * and semi-transparent alpha blending can never create hairline seams between segments.
  */
 export function coalesceRenderSegmentRuns(

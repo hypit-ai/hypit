@@ -3,15 +3,15 @@ import type { PictureRenderSegmentArtifact, PictureRenderSegmentJob } from "@hyp
 import { sanitizeSegmentKey } from "./host-segment-storage.js";
 
 /**
- * Single-authority in-memory index of browser `client-opfs(clientId)` segments with reconnect
- * hydration, liveness pruning, and sidecar metadata write hooks.
+ * Which connected browser stores which segment. Two browsers can each hold their own copy of one
+ * segment, and only the browser that holds a copy can play or join it.
  */
 
 export type OpfsCommitInput = {
   readonly scope: string;
   readonly signature: string;
   readonly opfsKey: string;
-  readonly clientId: string;
+  readonly browserId: string;
   readonly width: number;
   readonly height: number;
   readonly frameCount: number;
@@ -26,13 +26,14 @@ export type OpfsCommitInput = {
 };
 
 export class OpfsSegmentIndex {
-  readonly #segments = new Map<string, PictureRenderSegmentArtifact>();
+  /** By scope and signature, then by browser. */
+  readonly #segments = new Map<string, Map<string, PictureRenderSegmentArtifact>>();
 
   constructor(
     private readonly deps: {
-      readonly isClientAlive: (clientId: string) => boolean;
+      readonly isBrowserConnected: (browserId: string) => boolean;
       readonly persistOpfsMeta?: (input: {
-        readonly clientId: string;
+        readonly browserId: string;
         readonly opfsKey: string;
         readonly meta: OpfsSegmentMetaWire;
       }) => void;
@@ -51,19 +52,27 @@ export class OpfsSegmentIndex {
     return this.#segments.has(this.entryKey(scope, signature));
   }
 
-  lookupAlive(scope: string, signature: string): PictureRenderSegmentArtifact | undefined {
-    const key = this.entryKey(scope, signature);
-    const opfs = this.#segments.get(key);
-    if (opfs === undefined) return undefined;
-    if (opfs.location?.kind === "client-opfs" && !this.deps.isClientAlive(opfs.location.clientId)) {
-      this.#segments.delete(key);
-      return undefined;
+  /** The copy of one browser, or of any connected browser. */
+  lookupAlive(scope: string, signature: string, browserId?: string): PictureRenderSegmentArtifact | undefined {
+    const copies = this.#segments.get(this.entryKey(scope, signature));
+    if (copies === undefined) return undefined;
+    for (const [holder, artifact] of copies) {
+      if ((browserId === undefined || holder === browserId) && this.deps.isBrowserConnected(holder)) return artifact;
     }
-    return opfs;
+    return undefined;
   }
 
-  delete(scope: string, signature: string): void {
-    this.#segments.delete(this.entryKey(scope, signature));
+  /** Every connected browser that holds a copy. */
+  browsersStoring(scope: string, signature: string): readonly string[] {
+    const copies = this.#segments.get(this.entryKey(scope, signature));
+    return [...copies?.keys() ?? []].filter(browserId => this.deps.isBrowserConnected(browserId));
+  }
+
+  delete(scope: string, signature: string, browserId: string): void {
+    const key = this.entryKey(scope, signature);
+    const copies = this.#segments.get(key);
+    copies?.delete(browserId);
+    if (copies?.size === 0) this.#segments.delete(key);
   }
 
   clearScope(scope: string): void {
@@ -78,18 +87,24 @@ export class OpfsSegmentIndex {
   }
 
   pruneDisconnected(): readonly { readonly scope: string; readonly signature: string }[] {
-    const evicted: { readonly scope: string; readonly signature: string }[] = [];
-    for (const [key, artifact] of [...this.#segments.entries()]) {
-      const loc = artifact.location;
-      if (loc?.kind === "client-opfs" && !this.deps.isClientAlive(loc.clientId)) {
-        this.#segments.delete(key);
-        const sep = key.indexOf("\u0000");
-        if (sep > 0) {
-          evicted.push({ scope: key.slice(0, sep), signature: artifact.signature });
-        }
+    return this.#remove(browserId => !this.deps.isBrowserConnected(browserId));
+  }
+
+  #remove(
+    matches: (browserId: string, artifact: PictureRenderSegmentArtifact) => boolean,
+  ): readonly { readonly scope: string; readonly signature: string }[] {
+    const removed: { readonly scope: string; readonly signature: string }[] = [];
+    for (const [key, copies] of [...this.#segments]) {
+      const separator = key.indexOf("\u0000");
+      const scope = key.slice(0, separator);
+      const signature = key.slice(separator + 1);
+      for (const [browserId, artifact] of [...copies]) {
+        if (!matches(browserId, artifact)) continue;
+        this.delete(scope, signature, browserId);
+        removed.push({ scope, signature });
       }
     }
-    return evicted;
+    return removed;
   }
 
   commit(
@@ -112,12 +127,14 @@ export class OpfsSegmentIndex {
       ...(input.codec === undefined ? {} : { codec: input.codec }),
       ...(input.colorimetry === undefined ? {} : { colorimetry: input.colorimetry }),
       hardwareEncoder: input.hardwareEncoder,
-      location: { kind: "client-opfs", clientId: input.clientId, opfsKey: input.opfsKey },
+      location: { kind: "client-opfs", browserId: input.browserId, opfsKey: input.opfsKey },
     };
-    this.#segments.set(key, artifact);
+    const copies = this.#segments.get(key) ?? new Map<string, PictureRenderSegmentArtifact>();
+    copies.set(input.browserId, artifact);
+    this.#segments.set(key, copies);
     if (options?.persistMeta !== false) {
       this.deps.persistOpfsMeta?.({
-        clientId: input.clientId,
+        browserId: input.browserId,
         opfsKey: input.opfsKey,
         meta: {
           scope: input.scope,
@@ -140,41 +157,46 @@ export class OpfsSegmentIndex {
     return artifact;
   }
 
+  /** Drop entries one browser no longer stores. */
+  evict(browserId: string, opfsKeys: readonly string[]): readonly { readonly scope: string; readonly signature: string }[] {
+    const gone = new Set(opfsKeys);
+    return this.#remove((holder, { location }) =>
+      holder === browserId && location.kind === "client-opfs" && gone.has(location.opfsKey));
+  }
+
   allJobSlicesCached(
     job: Pick<PictureRenderSegmentJob, "scope" | "signature" | "slices">,
   ): PictureRenderSegmentArtifact | undefined {
     const slices = job.slices;
     if (slices === undefined || slices.length === 0) {
-      return this.#segments.get(this.entryKey(job.scope, job.signature));
+      return this.lookupAlive(job.scope, job.signature);
     }
     let primary: PictureRenderSegmentArtifact | undefined;
     for (const slice of slices) {
-      const hit = this.#segments.get(this.entryKey(job.scope, slice.signature));
+      const hit = this.lookupAlive(job.scope, slice.signature);
       if (hit === undefined) return undefined;
       if (slice.signature === job.signature || primary === undefined) primary = hit;
     }
     return primary;
   }
 
-  hydrateClientSegments(
-    clientId: string,
+  hydrateBrowserSegments(
+    browserId: string,
     segments: readonly OpfsSegmentMetaWire[],
   ): readonly { readonly scope: string; readonly artifact: PictureRenderSegmentArtifact }[] {
-    if (!this.deps.isClientAlive(clientId) || segments.length === 0) return [];
+    if (!this.deps.isBrowserConnected(browserId) || segments.length === 0) return [];
     const hydrated: { readonly scope: string; readonly artifact: PictureRenderSegmentArtifact }[] = [];
     for (const seg of segments) {
       const expectedKey = this.segmentOpfsKey(seg.scope, seg.signature);
       if (seg.opfsKey !== expectedKey) continue;
-      const key = this.entryKey(seg.scope, seg.signature);
-      const existing = this.#segments.get(key);
-      if (existing?.location?.kind === "client-opfs" && existing.location.clientId === clientId) continue;
+      if (this.lookupAlive(seg.scope, seg.signature, browserId) !== undefined) continue;
 
       const artifact = this.commit(
         {
           scope: seg.scope,
           signature: seg.signature,
           opfsKey: seg.opfsKey,
-          clientId,
+          browserId,
           width: seg.width,
           height: seg.height,
           frameCount: seg.frameCount,

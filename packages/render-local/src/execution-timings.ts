@@ -1,10 +1,8 @@
-import type { PictureFrameRate, PictureFrameSpan } from "@hypit/picture-program";
+import type { PictureFrameRate } from "@hypit/picture-program";
 import type { PictureVideoExecutionTimings } from "@hypit/picture-program/video";
-import type { DeliveryExecutionPlan } from "./execution-plan.js";
 
 /**
- * Pure execution timing aggregation, FFmpeg rawvideo stdin argument builder,
- * and full-GPU fallback plan helper extracted from `render.ts`.
+ * Pure execution timing aggregation and FFmpeg rawvideo stdin argument builder.
  */
 
 export function mergeDecoderMode(
@@ -195,20 +193,4 @@ export function buildRawRgbaFfmpegArgs(input: {
     ...input.outputArgs,
     input.destination,
   ];
-}
-
-export function buildFullGpuPlan(range: PictureFrameSpan): DeliveryExecutionPlan {
-  const frames = Math.max(0, range.endFrameExclusive - range.startFrame);
-  if (frames === 0) return { range, segments: [], cachedFrames: 0, passthroughFrames: 0, gpuFrames: 0 };
-  return {
-    range,
-    segments: [{
-      kind: "gpu-render",
-      startFrame: range.startFrame,
-      endFrameExclusive: range.endFrameExclusive,
-    }],
-    cachedFrames: 0,
-    passthroughFrames: 0,
-    gpuFrames: frames,
-  };
 }

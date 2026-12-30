@@ -58,7 +58,9 @@ import {
   type PictureAudioStemEntry,
   type PictureAudioStemsDeliveryPlan,
   type PictureAudioStemsDeliveryProfile,
-  type PictureClientDownloadSession,
+  type PictureBrowserDelivery,
+  type PictureBrowserDeliveryHandle,
+  type PictureSegmentSpan,
   type PictureDeliveryProfile,
   type PictureStillFrameMetadata,
   type PictureVideoCapabilities,
@@ -707,7 +709,7 @@ export async function prepareNleCompilation(input: NleCompilationInput): Promise
       };
     },
     compileAudio: audioProgram,
-    compileVideo(profile, range, validateAudio) {
+    compileVideo(profile, range, validateAudio): PictureVideoDeliveryPlan {
       if (input.pictureDemand !== undefined) throw new Error("Video delivery requires complete preparation.");
       const format = profile.picture.format ?? "mp4";
       const spec = videoDeliveryFormatSpec(format);
@@ -781,22 +783,31 @@ export async function prepareNleCompilation(input: NleCompilationInput): Promise
             : {}),
       }, input.cache?.picture);
       const scope = projectRenderCacheScope(input.host);
-      let cacheSegments: readonly { readonly startFrame: number; readonly endFrameExclusive: number; readonly signature: string }[] = [];
+      let cacheSegments: readonly PictureSegmentSpan[] = [];
       if (format === "mp4" && alpha === "opaque") {
-        const segmentPlan = planNleRenderSegments(program, {
+        const { segments } = planNleRenderSegments(program, {
           composition: input.composition ?? program.id,
           frameRate,
           canvas: { width: renderWidth, height: renderHeight, background, alpha },
           quality,
           resourceVersion: address => input.host.files.resourceVersion(address),
         });
-        cacheSegments = segmentPlan.segments
-          .filter(seg => seg.startFrame >= rangeSpan.startFrame && seg.endFrameExclusive <= rangeSpan.endFrameExclusive)
-          .map(seg => ({
-            startFrame: seg.startFrame,
-            endFrameExclusive: seg.endFrameExclusive,
-            signature: seg.signature,
-          }));
+        cacheSegments = segments.flatMap((segment): readonly PictureSegmentSpan[] => {
+          const startFrame = Math.max(segment.startFrame, rangeSpan.startFrame);
+          const endFrameExclusive = Math.min(segment.endFrameExclusive, rangeSpan.endFrameExclusive);
+          if (startFrame >= endFrameExclusive) return [];
+          const whole = startFrame === segment.startFrame && endFrameExclusive === segment.endFrameExclusive;
+          return [{
+            startFrame,
+            endFrameExclusive,
+            // A range that ends inside a segment stores its partial segment under the exact frames it holds.
+            signature: whole ? segment.signature
+              : createHash("sha256").update(`${segment.signature}:${startFrame}:${endFrameExclusive}`).digest("hex").slice(0, 32),
+            kind: segment.kind,
+            spanKey: segment.spanKey,
+            hasSequential: segment.hasSequential,
+          }];
+        });
       }
       return {
         visual: {
@@ -842,6 +853,8 @@ export type NleDeliveryActionObservation = { readonly handle: NleDeliveryActionH
   | { readonly state: "queued"; readonly cancelling?: true }
   | { readonly state: "running"; readonly progress: NleDeliveryProgress; readonly cancelling?: true }
   | { readonly state: "complete"; readonly result: PictureVideoExecutionResult; readonly warnings?: readonly NleRenderFidelityWarning[] }
+  /** Rendered in the requesting remote browser, which joins the pieces into the finished file. */
+  | { readonly state: "ready"; readonly browser: PictureBrowserDelivery; readonly warnings?: readonly NleRenderFidelityWarning[] }
   | { readonly state: "failed"; readonly diagnostic: string }
   | { readonly state: "cancelled" }
 );
@@ -849,8 +862,11 @@ export type NleDeliveryActionListener = (observation: NleDeliveryActionObservati
 
 export type NleDeliveryRequest = {
   readonly document: string;
-  readonly destination: string;
+  /** Project-relative output path, or a file that the requesting remote browser saves itself. */
+  readonly destination: string | { readonly kind: "browser" };
   readonly profile: PictureDeliveryProfile;
+  /** Browser tab that asked for the delivery. Absent for CLI and Agent requests. */
+  readonly clientId?: string;
   readonly composition?: string;
   readonly range?: TemporalRange;
   readonly renderer?: PictureVideoRenderer;
@@ -861,7 +877,7 @@ export type NleDeliveryRequest = {
 export type NleDeliveryStartHook = (entry: {
   readonly projectRoot: string;
   readonly handle: NleDeliveryActionHandle;
-  readonly destination: string;
+  readonly title: string;
   readonly service: NleDeliveryService;
 }) => Promise<void> | void;
 
@@ -872,16 +888,13 @@ export interface NleDeliveryService {
   has(handle: NleDeliveryActionHandle): boolean;
   observe(handle: NleDeliveryActionHandle): NleDeliveryActionObservation;
   subscribe(handle: NleDeliveryActionHandle, listener: NleDeliveryActionListener): () => void;
+  /**
+   * Deliveries that have not finished, oldest first. A file that a browser saves itself is only
+   * reported to the tab that asked for it, until that tab has taken it over.
+   */
+  active(clientId?: string): readonly NleDeliveryActionObservation[];
+  /** Stop a running delivery, or release the files a finished browser delivery still holds. */
   cancel(handle: NleDeliveryActionHandle): NleDeliveryActionObservation;
-  prepareClientDownload?(request: {
-    readonly document: string;
-    readonly profile: PictureVideoDeliveryProfile;
-    readonly composition?: string;
-    readonly range?: TemporalRange;
-    readonly snapshot?: NleProject;
-    readonly clientId?: string;
-    readonly signal?: AbortSignal;
-  }): Promise<PictureClientDownloadSession>;
   close(): void;
 }
 
@@ -889,7 +902,14 @@ type Action = {
   observation: NleDeliveryActionObservation;
   readonly abort: AbortController;
   readonly listeners: Set<NleDeliveryActionListener>;
+  /** Tab that saves the file itself. */
+  readonly savedBy?: string;
+  /** Host files a finished browser delivery is still reading. */
+  release?: () => void;
 };
+
+/** How long a finished browser delivery keeps its Host files after the browser last read one. */
+const BROWSER_DELIVERY_IDLE_MS = 5 * 60_000;
 
 class ProjectNleDeliveryService implements NleDeliveryService {
   readonly #host: ProjectHost;
@@ -923,25 +943,26 @@ class ProjectNleDeliveryService implements NleDeliveryService {
     const isStems = !("picture" in request.profile) && "stems" in request.profile && request.profile.stems;
     const isStill = "picture" in request.profile
       && videoDeliveryFormatSpec(request.profile.picture.format ?? "mp4").kind === "still-image";
-    const isStillDirectory = isStill && !/\.(?:png|jpe?g)$/iu.test(request.destination);
-    const { address: destination } = (isStems || isStillDirectory)
+    const isStillDirectory = isStill && typeof request.destination === "string" && !/\.(?:png|jpe?g)$/iu.test(request.destination);
+    const destination = typeof request.destination !== "string" ? undefined : (isStems || isStillDirectory
       ? await prepareNodeProjectDirectory(root, request.destination, "NLE delivery destination")
       : await prepareNodeProjectFile(root, request.destination, {
           label: "NLE delivery destination", createDirectories: true,
-        });
+        })).address;
     if (this.#closed) throw new Error("NLE Delivery Service is closed.");
     const handle = randomUUID();
     const action: Action = {
       observation: { handle, state: "queued" },
       abort: new AbortController(),
       listeners: new Set(),
+      ...(typeof request.destination === "string" || request.clientId === undefined ? {} : { savedBy: request.clientId }),
     };
     this.#actions.set(handle, action);
     if (this.#onStart !== undefined) {
       await this.#onStart({
         projectRoot: root,
         handle,
-        destination: request.destination,
+        title: typeof request.destination === "string" ? `Exporting ${request.destination}` : "Exporting for download",
         service: this,
       });
     }
@@ -969,45 +990,31 @@ class ProjectNleDeliveryService implements NleDeliveryService {
         this.#publish(action, { ...action.observation, cancelling: true });
       }
     }
+    action.release?.();
     return structuredClone(action.observation);
   }
 
-  async prepareClientDownload(request: {
-    readonly document: string;
-    readonly profile: PictureVideoDeliveryProfile;
-    readonly composition?: string;
-    readonly range?: TemporalRange;
-    readonly snapshot?: NleProject;
-    readonly clientId?: string;
-    readonly signal?: AbortSignal;
-  }): Promise<PictureClientDownloadSession> {
-    if (this.#closed) throw new Error("NLE Delivery Service is closed.");
-    if (this.#executor.prepareClientDownload === undefined) {
-      throw new Error("Browser local download is unavailable on this delivery executor.");
-    }
-    const { path: document } = await resolveNodeProjectFile(
-      this.#host.boundary.root,
-      request.document,
-      "NLE delivery document",
-    );
-    const compilation = await prepareNleCompilation({
-      host: this.#host,
-      document,
-      frameRate: request.profile.picture.frameRate,
-      ...(request.signal === undefined ? {} : { signal: request.signal }),
-      ...(request.composition === undefined ? {} : { composition: request.composition }),
-      ...(request.snapshot === undefined ? {} : { snapshot: request.snapshot }),
+  active(clientId?: string): readonly NleDeliveryActionObservation[] {
+    return [...this.#actions.values()]
+      .filter(({ observation, savedBy, release }) => (savedBy === undefined || savedBy === clientId)
+        && (observation.state === "queued" || observation.state === "running" || release !== undefined))
+      .map(({ observation }) => structuredClone(observation));
+  }
+
+  /** Hold the Host files of a finished browser delivery until it is released or stops reading them. */
+  #lease(action: Action, delivery: PictureBrowserDeliveryHandle): void {
+    const release = () => {
+      clearTimeout(timer);
+      unsubscribe();
+      delete action.release;
+      void delivery.close().catch(() => undefined);
+    };
+    let timer = setTimeout(release, BROWSER_DELIVERY_IDLE_MS).unref();
+    const unsubscribe = delivery.onActivity(() => {
+      clearTimeout(timer);
+      timer = setTimeout(release, BROWSER_DELIVERY_IDLE_MS).unref();
     });
-    const plan = compilation.compileVideo(
-      request.profile,
-      request.range,
-      this.#executor.validateAudio?.bind(this.#executor),
-    );
-    request.signal?.throwIfAborted();
-    return await this.#executor.prepareClientDownload(plan, {
-      ...(request.clientId === undefined ? {} : { clientId: request.clientId }),
-      ...(request.signal === undefined ? {} : { signal: request.signal }),
-    });
+    action.release = release;
   }
 
   close(): void {
@@ -1015,6 +1022,7 @@ class ProjectNleDeliveryService implements NleDeliveryService {
     this.#closed = true;
     for (const action of this.#actions.values()) {
       if (action.observation.state === "queued" || action.observation.state === "running") action.abort.abort();
+      action.release?.();
     }
   }
 
@@ -1029,7 +1037,7 @@ class ProjectNleDeliveryService implements NleDeliveryService {
     for (const listener of action.listeners) listener(structuredClone(observation));
   }
 
-  async #run(action: Action, request: NleDeliveryRequest, destination: string): Promise<void> {
+  async #run(action: Action, request: NleDeliveryRequest, destination: string | undefined): Promise<void> {
     const handle = action.observation.handle;
     const onProgress = (progress: PictureVideoExecutionProgress) => {
       if (!action.abort.signal.aborted && action.observation.state === "running") {
@@ -1043,6 +1051,7 @@ class ProjectNleDeliveryService implements NleDeliveryService {
       }
       this.#publish(action, { handle, state: "running", progress: { phase: "prepare" } });
       if (!("picture" in request.profile)) {
+        if (destination === undefined) throw new Error("Audio deliveries are saved to the project.");
         if ("stems" in request.profile && request.profile.stems) {
           if (this.#executor.executeAudioStems === undefined) {
             throw new Error("Audio Bus Stems delivery is unavailable on this executor.");
@@ -1090,7 +1099,9 @@ class ProjectNleDeliveryService implements NleDeliveryService {
         this.#publish(action, { handle, state: "complete", result });
         return;
       }
-      const execution = await this.#executor.prepare(request.renderer, action.abort.signal);
+      const { clientId } = request;
+      const execution = destination === undefined ? undefined
+        : await this.#executor.prepare(request.renderer, action.abort.signal);
       const compilation = await prepareNleCompilation({
         host: this.#host, document: request.document, signal: action.abort.signal,
         frameRate: request.profile.picture.frameRate,
@@ -1103,8 +1114,23 @@ class ProjectNleDeliveryService implements NleDeliveryService {
         this.#executor.validateAudio?.bind(this.#executor),
       );
       action.abort.signal.throwIfAborted();
+      const warnings = compilation.warnings.length > 0 ? { warnings: compilation.warnings } : {};
+      if (execution === undefined || destination === undefined) {
+        if (this.#executor.executeForBrowser === undefined || clientId === undefined) {
+          throw new Error("A browser delivery requires a connected remote browser.");
+        }
+        const delivery = await this.#executor.executeForBrowser(plan, { clientId, signal: action.abort.signal, onProgress });
+        if (action.abort.signal.aborted) {
+          await delivery.close();
+          action.abort.signal.throwIfAborted();
+        }
+        this.#lease(action, delivery);
+        this.#publish(action, { handle, state: "ready", browser: delivery.delivery, ...warnings });
+        return;
+      }
       const result = await execution.execute(plan, {
         destination,
+        ...(clientId === undefined ? {} : { clientId }),
         ...(request.overwrite === true ? { overwrite: true } : {}),
         signal: action.abort.signal,
         onProgress,
@@ -1113,7 +1139,7 @@ class ProjectNleDeliveryService implements NleDeliveryService {
         handle,
         state: "complete",
         result,
-        ...(compilation.warnings.length > 0 ? { warnings: compilation.warnings } : {}),
+        ...warnings,
       });
     } catch (error) {
       this.#publish(action, action.abort.signal.aborted

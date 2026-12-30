@@ -486,6 +486,8 @@ const ko: NleMessages = {
   "monitor.cache": "캐시",
   "monitor.prerender": "유휴 사전 렌더링",
   "monitor.clearCache": "캐시 지우기",
+  "monitor.proxyFailed": "부드러운 재생용 파일을 만들지 못했습니다: {reason}",
+  "monitor.cacheFailed": "캐시 실패: {reason}",
   "monitor.backToTimeline": "타임라인 미리보기로 돌아가기",
   "monitor.restorePreview": "미리보기 복원",
   "monitor.expandPreview": "미리보기 확대",

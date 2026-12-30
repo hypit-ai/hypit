@@ -20,7 +20,6 @@ import type {
   PictureVideoFormat,
 } from "@hypit/picture-program/video";
 import type { GpuRendererInfo, RenderClientProfile } from "./hardware.js";
-import type { ContainerMuxer } from "./ports.js";
 import type {
   ExportStreamHandle,
   ExportStreamTarget,
@@ -71,24 +70,13 @@ export type LocalPictureRenderOptions = {
   readonly warmWorker?: LocalWarmRenderWorker;
   /** Optional host-owned RenderCache store for closed-GOP segment reuse during delivery. */
   readonly segmentStore?: PictureRenderSegmentStore;
-  /** Optional delivery cache hint (scope + segment signatures) supplied by NLE compilation. */
-  readonly cache?: PictureVideoDeliveryCacheHint;
-  /** Allow lossless H.264 stream-copy pass-through on unmodified IDR-aligned spans (defaults to true for standard/high MP4). */
-  readonly smartRender?: boolean;
   /** Whether the executing WebCodecs client supports direct 8-bit HEVC decoding (defaults to client profile platform). */
   readonly allowHevcDirect?: boolean;
   /** Optional pinned render client ID matching the GPU gate reservation acquired for this export/render. */
   readonly targetClientId?: string;
-  readonly videoEncoder?: PictureVideoEncoder;
   readonly format?: PictureVideoFormat;
   /** Optional loop count for animated image formats ("gif" | "webp"). Defaults to 0 (infinite). */
   readonly loop?: number;
-  /** Optional rendered audio WAV path promise for single-pass MP4 muxing. */
-  readonly audioPathPromise?: Promise<string | undefined>;
-  /** Invoked when visual delivery already muxed `audioPathPromise` into `destination`. */
-  readonly onAudioMuxed?: () => void;
-  /** Optional Stage 4 ContainerMuxer port (remux/extract/concat/mux) injected by LocalRenderRuntime. */
-  readonly muxer?: ContainerMuxer;
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: PictureRenderProgress) => void;
   readonly onGpuObserved?: (info: GpuRendererInfo) => void;
@@ -122,8 +110,10 @@ export type PictureFrameCaptureFormatOptions = {
 };
 
 export type PictureFrameCaptureWorker = {
+  /** False once the worker was closed or terminated. A new one has to be opened. */
+  readonly alive: boolean;
   /** Apply a versioned program update at a frame boundary, preserving unaffected instances. */
-  readonly update: (update: PictureProgramUpdate) => Promise<void>;
+  readonly update: (update: PictureProgramUpdate, signal?: AbortSignal) => Promise<void>;
   readonly capture: (
     frame: number,
     transparent: boolean,
@@ -213,25 +203,29 @@ export type PictureWorkerBackend = {
     staged: StagedPictureProgram,
     options: LocalPictureRenderOptions,
   ): Promise<PictureFrameCaptureWorker>;
-  /** Optional check whether a specific remote render client ID is currently connected. */
-  isClientConnected?(clientId: string): boolean;
-  /** Optional on-demand upload of a cached OPFS file from a connected browser client to Host disk. */
+  /** A tab of one remote browser that can continue its work, after a page reload for example. */
+  clientProfileOfBrowser?(browserId: string): RenderClientProfile | undefined;
+  /** Whether a Studio tab is connected. Absent on backends that are a browser themselves. */
+  hasConnectedBrowser?(): boolean;
+  /** Optional check whether any tab of a remote browser is currently connected. */
+  isBrowserConnected?(browserId: string): boolean;
+  /** Optional on-demand upload of a cached OPFS file from a connected browser to Host disk. */
   uploadOpfsToFile?(input: {
-    readonly clientId: string;
+    readonly browserId: string;
     readonly opfsKey: string;
     readonly destinationPath: string;
     readonly stageRegistry: RenderStageRegistry;
     readonly signal?: AbortSignal;
   }): Promise<{ readonly bytesWritten: number }>;
-  /** Optional best-effort eviction of OPFS cached entries on connected browser client(s). */
+  /** Optional best-effort eviction of OPFS cached entries on connected browser(s). */
   deleteOpfs?(input: {
-    readonly clientId?: string;
+    readonly browserId?: string;
     readonly opfsKey?: string;
     readonly scopePrefix?: string;
   }): void;
   /** Optional best-effort persistence of OPFS segment metadata sidecars for cross-reload recovery. */
   writeOpfsMeta?(input: {
-    readonly clientId: string;
+    readonly browserId: string;
     readonly opfsKey: string;
     readonly meta: OpfsSegmentMetaWire;
   }): void;

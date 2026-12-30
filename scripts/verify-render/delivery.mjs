@@ -549,7 +549,7 @@ export async function runDeliveryDimension(ctx) {
     const remoteDelivery = openNleDeliveryService({ host, executor: remoteRuntime.video });
     const awaitObs = (svc, hdl) => new Promise(resolveDone => {
       const unsub = svc.subscribe(hdl, obs => {
-        if (obs.state === "complete" || obs.state === "failed" || obs.state === "cancelled") { unsub(); resolveDone(obs); }
+        if (obs.state === "complete" || obs.state === "ready" || obs.state === "failed" || obs.state === "cancelled") { unsub(); resolveDone(obs); }
       });
     });
 
@@ -603,7 +603,7 @@ export async function runDeliveryDimension(ctx) {
         priority: "playhead", order: 0, width: 320, height: 180, startFrame: seg0.startFrame, frameCount: seg0.frameCount, frameRate: { numerator: 30, denominator: 1 }, quality: "standard",
         compileProgram: () => compR.compilePicture({ frameRate: { numerator: 30, denominator: 1 }, frames: Array.from({ length: seg0.frameCount }, (_, i) => seg0.startFrame + i), canvas: { width: 320, height: 180, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND }, quality: "standard" }),
       });
-      assert(opfsRec?.location?.kind === "client-opfs" && opfsRec.location.clientId === prof.clientId,
+      assert(opfsRec?.location?.kind === "client-opfs" && opfsRec.location.browserId === prof.browserId,
         `delivery.remote-opfs: expected client-opfs commit, got ${JSON.stringify(opfsRec)}`);
 
       const mp4Obs = await awaitObs(remoteDelivery, await remoteDelivery.start({
@@ -629,6 +629,20 @@ export async function runDeliveryDimension(ctx) {
           `delivery.remote-mp4: explicit --backend=${ctx.backend} required, got ${mp4Res.execution.gpuBackend ?? "unknown"} (${mp4Res.execution.gpuBackendReason ?? ""})`,
         );
       }
+
+      // The same movie for the browser to save itself: every segment stays in its storage, only audio is served
+      const dlObs = await awaitObs(remoteDelivery, await remoteDelivery.start({
+        document: docRemote, destination: { kind: "browser" }, clientId: prof.clientId,
+        profile: { picture: { width: 320, height: 180, frameRate: { numerator: 30, denominator: 1 }, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND, quality: "standard" }, audio: { sampleRate: 48000, channels: 2 } },
+      }));
+      assert(dlObs.state === "ready"
+        && dlObs.browser.segments.every(segment => segment.kind === "browser")
+        && dlObs.browser.segments.reduce((total, segment) => total + segment.frameCount, 0) === 180
+        && (dlObs.browser.execution.timings?.cachedSegmentFrames ?? 0) === 180,
+        `delivery.remote-browser-delivery: unexpected ${JSON.stringify(dlObs)}`);
+      const dlAudio = await fetch(new URL(dlObs.browser.audioUrl, addr.origin));
+      assert(dlAudio.status === 200 && (await dlAudio.arrayBuffer()).byteLength > 1024, `delivery.remote-browser-delivery: missing audio`);
+      remoteDelivery.cancel(dlObs.handle);
 
       // Single PNG + 2x2 contact sheet over remote Studio Worker
       const pngProg = compR.compilePicture({ frameRate: { numerator: 30, denominator: 1 }, frames: [15], canvas: { width: 320, height: 180, background: "#000000", alpha: "opaque" } });
@@ -665,7 +679,7 @@ export async function runDeliveryDimension(ctx) {
       await remoteRuntime.close();
     }
 
-    // 3c. Loopback Studio OPFS parity
+    // 3c. Loopback Studio stores segments on Host disk
     const lbCacheDir = join(workDir, "cache-del-lb");
     const lbDataDir = join(workDir, "data-del-lb");
     const lbProfileDir = join(workDir, "chrome-del-lb");
@@ -681,7 +695,7 @@ export async function runDeliveryDimension(ctx) {
       lbBrowser = spawnHeadlessStudio(chromeExe, lbProfileDir, `${lbAddr.origin}/projects`, lbGpuArgs);
       await waitForBridgeConnected(lbRuntime.remoteBridge, true, 45_000, "delivery.loopback");
       const lbProf = lbRuntime.renderClientProfile();
-      assert(lbProf?.locality === "loopback" && lbProf.opfsAvailable === true, `delivery.loopback: expected loopback+OPFS, got ${JSON.stringify(lbProf)}`);
+      assert(lbProf?.locality === "loopback", `delivery.loopback: expected loopback, got ${JSON.stringify(lbProf)}`);
 
       const compLb = await prepareNleCompilation({ host, document: docRemote, snapshot: remoteProj, composition: remoteProj.compositions[0].id });
       const segLb = compLb.planSegments({ frameRate: { numerator: 30, denominator: 1 }, canvas: { width: 320, height: 180, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND }, quality: "standard" }).segments[0];
@@ -690,8 +704,8 @@ export async function runDeliveryDimension(ctx) {
         priority: "playhead", order: 0, width: 320, height: 180, startFrame: segLb.startFrame, frameCount: segLb.frameCount, frameRate: { numerator: 30, denominator: 1 }, quality: "standard",
         compileProgram: () => compLb.compilePicture({ frameRate: { numerator: 30, denominator: 1 }, frames: Array.from({ length: segLb.frameCount }, (_, i) => segLb.startFrame + i), canvas: { width: 320, height: 180, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND }, quality: "standard" }),
       });
-      assert(lbRec?.location?.kind === "client-opfs" && lbRec.location.clientId === lbProf.clientId,
-        `delivery.loopback-opfs: expected client-opfs, got ${JSON.stringify(lbRec)}`);
+      assert(lbRec?.location?.kind === "host-disk",
+        `delivery.loopback-segment: expected host-disk, got ${JSON.stringify(lbRec)}`);
       const lbObs = await awaitObs(lbDelivery, await lbDelivery.start({
         document: docRemote, destination: "exports/del-lb-180f.mp4",
         profile: { picture: { width: 320, height: 180, frameRate: { numerator: 30, denominator: 1 }, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND, quality: "standard" }, audio: { sampleRate: 48000, channels: 2 } },
@@ -712,7 +726,7 @@ export async function runDeliveryDimension(ctx) {
       await lbRuntime.close();
     }
 
-    // 3d. trustedProxy HTTPS CSP, loopback/remote runtime-config isolation, auth-gated capability routes & client-download parity
+    // 3d. trustedProxy HTTPS CSP, loopback/remote runtime-config isolation & auth-gated capability routes
     const proxyCacheDir = join(workDir, "cache-del-proxy");
     const proxyDataDir = join(workDir, "data-del-proxy");
     const proxyRuntime = openLocalRenderRuntime({ cacheRoot: proxyCacheDir, preferredBackend: "webgl2" });
@@ -723,8 +737,6 @@ export async function runDeliveryDimension(ctx) {
       port: 0,
       trustedProxy: true,
     });
-    const proxyDelivery = openNleDeliveryService({ host, executor: proxyRuntime.video });
-    let dlSession;
     try {
       const proxyAddr = await proxyServer.listen();
       const proxyProjReg = await proxyApp.registerProject(host.boundary.root);
@@ -785,31 +797,14 @@ export async function runDeliveryDimension(ctx) {
         wasmVerRes.status === 200 && (wasmVerRes.headers.get("cache-control") ?? "").includes("immutable"),
         `delivery.proxy-wasm-versioned: expected 200 immutable, got ${wasmVerRes.status} (${wasmVerRes.headers.get("cache-control")})`,
       );
-
-      // Client-download session must stage runtime-config.json with matching preferredBackend and trustedProxy isolation
-      dlSession = await proxyDelivery.prepareClientDownload({
-        document: docRemote,
-        profile: { picture: { width: 320, height: 180, frameRate: { numerator: 30, denominator: 1 }, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND, quality: "standard" } },
-      });
-      const hasGpuSeg = dlSession.plan.segments.some(s => s.kind === "gpu-render");
-      assert(hasGpuSeg && typeof dlSession.plan.stagePath === "string", `delivery.proxy-client-download: expected staged gpu-render plan`);
-      const dlCfgRes = await fetch(new URL("__hypit_runtime/runtime-config.json", new URL(dlSession.plan.stagePath, proxyAddr.origin)), { headers: proxyHeaders });
-      assert(dlCfgRes.status === 200, `delivery.proxy-client-download-config: expected 200, got ${dlCfgRes.status}`);
-      const dlCfgJson = await dlCfgRes.json();
-      assert(
-        dlCfgJson.preferredBackend === "webgl2" && dlCfgJson.hostGpuDriverInfo === undefined,
-        `delivery.proxy-client-download-config: unexpected ${JSON.stringify(dlCfgJson)}`,
-      );
     } finally {
-      await dlSession?.close?.().catch(() => undefined);
-      proxyDelivery.close();
       await proxyServer.close();
       await proxyApp.close();
       await proxyRuntime.close();
     }
 
     const wallMs = Math.round(performance.now() - t0);
-    console.log(`  PASS delivery.upload-stage-and-remote-studio-worker | upload404 + remote180f(${mp4Fps}fps,opfs)+png+sheet+rawGuard + loopbackOpfs + trustedProxyCsp+clientDl | ${(wallMs / 1000).toFixed(2)}s`);
+    console.log(`  PASS delivery.upload-stage-and-remote-studio-worker | upload404 + remote180f(${mp4Fps}fps,opfs)+browserDelivery+png+sheet+rawGuard + loopbackDisk + trustedProxyCsp | ${(wallMs / 1000).toFixed(2)}s`);
     ctx.recordResult("delivery.upload-stage-and-remote-studio-worker", wallMs, { frames: 360, fps: mp4Fps, capture: "remote+loopback" });
   }
 
@@ -988,7 +983,7 @@ export async function runDeliveryDimension(ctx) {
       onMsg({
         type: "hello",
         protocolVersion: RENDER_WORKER_BRIDGE_PROTOCOL_VERSION,
-        profile: { clientId, hardwareGpu: true, hardwareConcurrency: 8, opfsAvailable: true },
+        profile: { clientId, browserId: `browser_${clientId}`, visible: true, focused: false, hardwareGpu: true, hardwareConcurrency: 8, opfsAvailable: true },
       });
       received.length = 0; // discard welcome
       return { received, close: () => sock.close() };

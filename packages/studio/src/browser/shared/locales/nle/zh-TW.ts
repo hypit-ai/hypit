@@ -486,6 +486,8 @@ const zhTW: NleMessages = {
   "monitor.cache": "快取",
   "monitor.prerender": "閒時預算繪",
   "monitor.clearCache": "清除快取",
+  "monitor.proxyFailed": "流暢播放版本建立失敗：{reason}",
+  "monitor.cacheFailed": "快取失敗：{reason}",
   "monitor.backToTimeline": "返回時間軸預覽",
   "monitor.restorePreview": "恢復預覽",
   "monitor.expandPreview": "放大預覽",

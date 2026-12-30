@@ -486,6 +486,8 @@ const ja: NleMessages = {
   "monitor.cache": "キャッシュ",
   "monitor.prerender": "アイドル時プリレンダー",
   "monitor.clearCache": "キャッシュをクリア",
+  "monitor.proxyFailed": "スムーズ再生用ファイルを作成できませんでした: {reason}",
+  "monitor.cacheFailed": "キャッシュに失敗しました: {reason}",
   "monitor.backToTimeline": "タイムラインプレビューに戻る",
   "monitor.restorePreview": "プレビューを戻す",
   "monitor.expandPreview": "プレビューを拡大",

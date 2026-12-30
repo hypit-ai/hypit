@@ -486,6 +486,8 @@ const fr: NleMessages = {
   "monitor.cache": "Cache",
   "monitor.prerender": "Prerendu en veille",
   "monitor.clearCache": "Vider le cache",
+  "monitor.proxyFailed": "Échec de la copie pour une lecture fluide : {reason}",
+  "monitor.cacheFailed": "Échec du cache : {reason}",
   "monitor.backToTimeline": "Revenir à l’aperçu de la timeline",
   "monitor.restorePreview": "Restaurer l’aperçu",
   "monitor.expandPreview": "Agrandir l’aperçu",

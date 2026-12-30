@@ -12,7 +12,6 @@ export {
 export {
   buildFfmpegAudioMuxArgs,
   createLocalContainerMuxer,
-  muxLocalVideo,
   publishDeliveryFile,
   type ContainerMuxer,
 } from "./ports/muxer-port.js";

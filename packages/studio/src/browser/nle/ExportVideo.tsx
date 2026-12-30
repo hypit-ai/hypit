@@ -6,17 +6,17 @@ import { computeH264TargetBitrate, type PictureAudioFormat, type PictureDelivery
 import { assertProjectRelativePath } from "@hypit/project";
 import type { TemporalRate } from "@hypit/temporal/algebra";
 import { ArrowUpFromLine, Check as CheckIcon, CircleAlert, Download, Link2, LoaderCircle, Unlink2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import type { NleStudioActionObservation, NleStudioDeliveryActionObservation, NleStudioOpenProjection } from "@hypit/nle/session/protocol";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { NleStudioActionObservation, NleStudioActionRequest, NleStudioDeliveryActionObservation, NleStudioOpenProjection } from "@hypit/nle/session/protocol";
 import { useNleClient } from "./api.js";
 import { revealProjectPath } from "../api.js";
 import { useGpuLeaseCoordinator } from "../gpu-lease-coordinator.js";
 import {
-  executeClientLocalDownload,
+  MissingDeliverySegmentError,
   pickLocalMp4FileHandle,
-  type ClientDownloadProgress,
+  saveBrowserDelivery,
   type LocalSaveFileHandleLike,
-} from "./client-download.js";
+} from "./browser-delivery.js";
 import { Check, NumberField, Row, SelectField, Toggle } from "./controls.js";
 import { FrameRateField } from "./FrameRateField.js";
 import { nleT, useNleT, type NleMessageKey } from "./i18n.js";
@@ -203,11 +203,17 @@ export function ExportVideo({
   const [cancelSubmitting, setCancelSubmitting] = useState(false);
   const [openingFolder, setOpeningFolder] = useState(false);
   const [submittedRevision, setSubmittedRevision] = useState<string>();
-  const [localDownloadBusy, setLocalDownloadBusy] = useState(false);
-  const [localDownloadCancelling, setLocalDownloadCancelling] = useState(false);
-  const [localDownloadProgress, setLocalDownloadProgress] = useState<ClientDownloadProgress>();
-  const [localDownloadDone, setLocalDownloadDone] = useState<{ readonly filename: string; readonly bytes: number }>();
-  const localDownloadAbortRef = useRef<AbortController | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState<{ readonly filename: string; readonly bytes: number }>();
+  /** The browser download in progress. Its file handle and request do not survive a page reload. */
+  const download = useRef<{
+    readonly request?: NleStudioActionRequest;
+    readonly fileHandle: LocalSaveFileHandleLike | null;
+    readonly filename: string;
+    readonly controller: AbortController;
+    retries: number;
+  } | undefined>(undefined);
+  const remoteBrowser = useSyncExternalStore(gpuLease.subscribeBridge, gpuLease.getBridgeLocality) === "remote";
 
   const [modality, setModality] = useState<ExportModality>("video");
   const [compositionId, setCompositionId] = useState<string>();
@@ -263,9 +269,47 @@ export function ExportVideo({
     }
   }, [action?.state, submittedRevision, session.status.revision]);
 
-  useEffect(() => () => {
-    localDownloadAbortRef.current?.abort(new DOMException("Export closed.", "AbortError"));
-  }, []);
+  // An export keeps running while the page is reloaded. Show it again, with its progress and cancel button.
+  useEffect(() => {
+    let mounted = true;
+    void client.activeActions().then(actions => {
+      const latest = actions.at(-1);
+      if (mounted && latest !== undefined) setAction(current => current ?? deliveryAction(latest));
+    }).catch(() => undefined);
+    return () => {
+      mounted = false;
+      download.current?.controller.abort(new DOMException("Export closed.", "AbortError"));
+    };
+  }, [client]);
+
+  // The Host has everything ready: join it here, then let the Host remove its files.
+  const ready = action?.state === "ready" ? action : undefined;
+  useEffect(() => {
+    if (ready === undefined) return;
+    const current = download.current ??= { fileHandle: null, filename: `${defaultExportStem(session.project.name)}.mp4`, controller: new AbortController(), retries: 0 };
+    setSaving(true);
+    void (async () => {
+      try {
+        const { bytesWritten } = await saveBrowserDelivery({ delivery: ready.browser, ...current, signal: current.controller.signal });
+        setSaved({ filename: current.fileHandle?.name || current.filename, bytes: bytesWritten });
+        setAction(undefined);
+      } catch (error) {
+        if (error instanceof MissingDeliverySegmentError && current.request !== undefined && current.retries < 2) {
+          current.retries += 1;
+          setAction(deliveryAction(await client.startAction(current.request)));
+          return;
+        }
+        setAction(undefined);
+        if (!current.controller.signal.aborted) setFailure(error instanceof Error ? error.message : String(error));
+      }
+    })().catch(error => {
+      setAction(undefined);
+      setFailure(error instanceof Error ? error.message : String(error));
+    }).finally(() => {
+      setSaving(false);
+      void client.cancelAction(ready.handle).catch(() => undefined);
+    });
+  }, [client, ready?.handle]);
 
   const delivery = session.delivery;
   if (delivery.state !== "available") return null;
@@ -335,19 +379,17 @@ export function ExportVideo({
   const activeStem = stemDraft ?? defaultExportStem(session.project.name);
   const destination = resolveExportDestination(activeStem, activeExtension);
   const actionCancelling = pending && (cancelSubmitting || action?.cancelling === true);
-  const cancelling = actionCancelling || (localDownloadBusy && localDownloadCancelling);
-  const busy = starting || pending || cancelling || localDownloadBusy;
-  const canDirectDownload = modality === "video" && videoFormat === "mp4" && effectiveAlpha === "opaque"
-    && typeof Worker === "function" && typeof VideoEncoder === "function";
+  const busy = starting || pending || actionCancelling || saving;
+  const canDirectDownload = remoteBrowser && modality === "video" && videoFormat === "mp4" && effectiveAlpha === "opaque";
   const nameError = stemValidationError(activeStem, destination, t);
   const rawRgbaError = modality === "video" && !supportsRawRgba && (videoFormat !== "mp4" || effectiveAlpha === "straight")
     ? t("export.remoteMp4Only")
     : undefined;
   const commonValidation = (!targetHasProgramme ? t("export.noProgramme") : undefined)
     ?? (modality === "video" && (width % 2 !== 0 || height % 2 !== 0) ? t("export.evenDimensions") : undefined);
-  const localDownloadStem = stripKnownExtension(activeStem).split("/").at(-1)?.trim() ?? "";
+  const downloadStem = stripKnownExtension(activeStem).split("/").at(-1)?.trim() ?? "";
   const directDownloadValidation = commonValidation
-    ?? (localDownloadStem.length === 0 ? t("export.enterFilename") : undefined);
+    ?? (downloadStem.length === 0 ? t("export.enterFilename") : undefined);
 
   const validation = rendererError
     ?? nameError
@@ -358,7 +400,7 @@ export function ExportVideo({
 
   const clearCompletedReceipt = () => {
     if (!busy && action !== undefined) setAction(undefined);
-    if (!busy && localDownloadDone !== undefined) setLocalDownloadDone(undefined);
+    if (!busy && saved !== undefined) setSaved(undefined);
   };
 
   const resolutionOptions = [
@@ -420,6 +462,40 @@ export function ExportVideo({
     setSelectedBuses(targetBuses.map(bus => bus.id).filter(id => current.has(id)));
   };
 
+  const submit = async (request: Pick<NleStudioActionRequest, "destination" | "profile">): Promise<void> => {
+    const clientId = gpuLease.getActiveBridgeClientId();
+    const complete: NleStudioActionRequest = {
+      kind: "delivery",
+      expectedRevision: session.status.revision,
+      ...(renderer === undefined ? {} : { renderer }),
+      ...(targetComp === undefined ? {} : { composition: targetComp.id }),
+      ...(clientId === undefined ? {} : { clientId }),
+      ...request,
+    };
+    if (download.current !== undefined) download.current = { ...download.current, request: complete };
+    setStarting(true);
+    setAction(undefined);
+    setSaved(undefined);
+    setSubmittedRevision(session.status.revision);
+    setFailure("");
+    try { setAction(deliveryAction(await client.startAction(complete))); }
+    catch (error) { setFailure(error instanceof Error ? error.message : String(error)); }
+    finally { setStarting(false); }
+  };
+
+  const videoProfile = (): PictureVideoDeliveryProfile => ({
+    picture: {
+      width,
+      height,
+      frameRate,
+      background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+      quality,
+      format: videoFormat,
+      ...(effectiveAlpha === "straight" ? { alpha: "straight" } : {}),
+    },
+    ...(effectiveIncludeAudio ? { audio: { channels: 2, sampleRate: AUDIO_SAMPLE_RATE } } : {}),
+  });
+
   const begin = async () => {
     if (busy || disabled || validation !== undefined || renderer === undefined) return;
     let targetStem = activeStem;
@@ -430,18 +506,7 @@ export function ExportVideo({
       setStemDraft(targetStem);
     }
     const profile: PictureDeliveryProfile = modality === "video"
-      ? {
-          picture: {
-            width,
-            height,
-            frameRate,
-            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
-            quality,
-            format: videoFormat,
-            ...(effectiveAlpha === "straight" ? { alpha: "straight" } : {}),
-          },
-          ...(effectiveIncludeAudio ? { audio: { channels: 2, sampleRate: AUDIO_SAMPLE_RATE } } : {}),
-        }
+      ? videoProfile()
       : isStems
         ? {
             stems: true,
@@ -462,29 +527,14 @@ export function ExportVideo({
             },
           };
 
-    setStarting(true);
-    setAction(undefined);
     setSubmittedPath(targetDestination);
-    setSubmittedRevision(session.status.revision);
-    setFailure("");
-    try {
-      setAction(deliveryAction(await client.startAction({
-        kind: "delivery",
-        expectedRevision: session.status.revision,
-        destination: targetDestination,
-        renderer,
-        ...(targetComp === undefined ? {} : { composition: targetComp.id }),
-        profile,
-      })));
-    } catch (error) { setFailure(error instanceof Error ? error.message : String(error)); }
-    finally { setStarting(false); }
+    download.current = undefined;
+    await submit({ destination: targetDestination, profile });
   };
 
   const stop = async () => {
-    if (localDownloadBusy) {
-      if (localDownloadCancelling) return;
-      setLocalDownloadCancelling(true);
-      localDownloadAbortRef.current?.abort(new DOMException("Cancelled by user.", "AbortError"));
+    if (saving) {
+      download.current?.controller.abort(new DOMException("Cancelled by user.", "AbortError"));
       return;
     }
     if (action === undefined || actionCancelling) return;
@@ -494,70 +544,18 @@ export function ExportVideo({
     finally { setCancelSubmitting(false); }
   };
 
-  const beginLocalDownload = async () => {
+  const beginDownload = async () => {
     if (busy || disabled || !canDirectDownload || directDownloadValidation !== undefined) return;
-    const baseName = localDownloadStem || "Hypit";
-    const filename = `${baseName}.mp4`;
+    const filename = `${downloadStem || "Hypit"}.mp4`;
     let fileHandle: LocalSaveFileHandleLike | null = null;
     try {
       fileHandle = await pickLocalMp4FileHandle(filename);
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
-      // Fall back cleanly to Blob download if save picker fails unexpectedly.
-      fileHandle = null;
+      // Without the save dialog the finished file is downloaded like any other.
     }
-
-    const controller = new AbortController();
-    localDownloadAbortRef.current = controller;
-    setLocalDownloadBusy(true);
-    setLocalDownloadCancelling(false);
-    setLocalDownloadDone(undefined);
-    setLocalDownloadProgress({ phase: "prepare", completedFrames: 0, totalFrames: 0 });
-    setAction(undefined);
-    setFailure("");
-    const releaseGpuLease = await gpuLease.acquireLocalExportGpuLease("Local browser video export.");
-    let sessionId: string | undefined;
-    try {
-      const profile: PictureVideoDeliveryProfile = {
-        picture: {
-          width,
-          height,
-          frameRate,
-          background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
-          quality,
-          format: "mp4",
-        },
-        ...(effectiveIncludeAudio ? { audio: { channels: 2, sampleRate: AUDIO_SAMPLE_RATE } } : {}),
-      };
-      const activeClientId = gpuLease.getActiveBridgeClientId();
-      const plan = await client.prepareClientDownload({
-        expectedRevision: session.status.revision,
-        profile,
-        ...(targetComp === undefined ? {} : { composition: targetComp.id }),
-        ...(activeClientId === undefined ? {} : { clientId: activeClientId }),
-      }, controller.signal);
-      controller.signal.throwIfAborted();
-      sessionId = plan.sessionId;
-      const result = await executeClientLocalDownload({
-        plan,
-        fileHandle,
-        filename,
-        onProgress: setLocalDownloadProgress,
-        signal: controller.signal,
-      });
-      setLocalDownloadDone({ filename: fileHandle?.name || filename, bytes: result.bytesWritten });
-    } catch (error) {
-      if (!(controller.signal.aborted && error instanceof DOMException && error.name === "AbortError")) {
-        setFailure(error instanceof Error ? error.message : String(error));
-      }
-    } finally {
-      releaseGpuLease();
-      if (sessionId !== undefined) void client.releaseClientDownload(sessionId);
-      localDownloadAbortRef.current = null;
-      setLocalDownloadBusy(false);
-      setLocalDownloadCancelling(false);
-      setLocalDownloadProgress(undefined);
-    }
+    download.current = { fileHandle, filename, controller: new AbortController(), retries: 0 };
+    await submit({ destination: { kind: "browser" }, profile: videoProfile() });
   };
 
   const canRevealFolder = localFilesystem && projectId !== undefined;
@@ -572,21 +570,13 @@ export function ExportVideo({
   };
 
   const progress = action?.state === "running" ? action.progress : undefined;
-  const visual = localDownloadBusy && localDownloadProgress?.phase === "visual" && localDownloadProgress.totalFrames > 0
-    ? { completedFrames: localDownloadProgress.completedFrames, totalFrames: localDownloadProgress.totalFrames }
-    : progress?.phase === "visual" ? progress : undefined;
-  const stageLabel = cancelling
+  const visual = progress?.phase === "visual" ? progress : undefined;
+  const stageLabel = actionCancelling
     ? t("export.cancelling")
-    : localDownloadBusy
-      ? (localDownloadProgress?.phase === "visual"
-          ? t("export.phase.rendering")
-          : localDownloadProgress?.phase === "mux"
-            ? t("export.phase.mux")
-            : t("export.phase.preparing"))
-      : visual !== undefined
-        ? t("export.phase.rendering")
-        : progress?.phase === "audio" ? t("export.phase.audio")
-        : progress?.phase === "mux" ? t("export.phase.mux") : t("export.phase.preparing");
+    : visual !== undefined
+      ? t("export.phase.rendering")
+      : progress?.phase === "audio" ? t("export.phase.audio")
+      : saving || progress?.phase === "mux" ? t("export.phase.mux") : t("export.phase.preparing");
   const percent = visual && visual.totalFrames > 0
     ? Math.min(100, Math.round((visual.completedFrames / visual.totalFrames) * 100))
     : undefined;
@@ -600,7 +590,7 @@ export function ExportVideo({
   const hasCompletedStems = completedStems !== undefined && completedStems.length > 0;
   const statusTone = alertMessage
     ? "error"
-    : !busy && (action?.state === "complete" || localDownloadDone !== undefined)
+    : !busy && (action?.state === "complete" || saved !== undefined)
       ? "complete"
       : undefined;
 
@@ -760,7 +750,7 @@ export function ExportVideo({
                 <CircleAlert size={14} className="nle-export-status-icon is-error" aria-hidden="true"/>
                 <p className="nle-export-alert" role="alert" title={alertMessage}>{alertMessage}</p>
               </div>
-            ) : (starting || pending || localDownloadBusy) ? (
+            ) : busy ? (
               <div className="nle-export-progress">
                 <div className="nle-export-progress-label">
                   <span className="nle-export-progress-stage">
@@ -773,12 +763,12 @@ export function ExportVideo({
                   aria-valuetext={progressLabel}
                   value={visual.completedFrames} max={visual.totalFrames}/>}
               </div>
-            ) : localDownloadDone !== undefined ? (
+            ) : saved !== undefined ? (
               <div className="nle-export-complete-block">
                 <div className="nle-export-status-row">
                   <CheckIcon size={14} className="nle-export-status-icon is-success" aria-hidden="true"/>
-                  <p className="nle-export-complete" role="status" title={localDownloadDone.filename}>
-                    {t("export.download")}: <code>{localDownloadDone.filename}</code> ({formatBytes(localDownloadDone.bytes)})
+                  <p className="nle-export-complete" role="status" title={saved.filename}>
+                    {t("export.download")}: <code>{saved.filename}</code> ({formatBytes(saved.bytes)})
                   </p>
                 </div>
               </div>
@@ -837,7 +827,7 @@ export function ExportVideo({
           <footer className="nle-export-footer">
             <div className="nle-export-footer-actions">
               <Dialog.Close className="button">{t("common.close")}</Dialog.Close>
-              {(pending || localDownloadBusy) ? <button type="button" className="button" disabled={cancelling} onClick={() => void stop()}>{t("export.cancel")}</button>
+              {(pending || saving) ? <button type="button" className="button" disabled={actionCancelling} onClick={() => void stop()}>{t("export.cancel")}</button>
                 : <>
                   {action?.state === "complete" && !hasCompletedStems && (
                     <a className="button" href={client.resolveUrl(action.result.resource)}
@@ -848,7 +838,7 @@ export function ExportVideo({
                       type="button"
                       className="button"
                       disabled={busy || disabled || directDownloadValidation !== undefined}
-                      onClick={() => void beginLocalDownload()}
+                      onClick={() => void beginDownload()}
                     >
                       <Download size={12} aria-hidden="true"/>
                       <span>{t("export.download")}</span>

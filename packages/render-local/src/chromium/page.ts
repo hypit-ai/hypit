@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { chromiumGpuLaunchArgs, probeHostGpuDriverInfo, type GpuRendererInfo } from "../hardware.js";
+import type { PictureWorkerTransport } from "../picture-worker-session.js";
 import { terminateLocalProcessTree } from "../process-tree.js";
 
 type PendingCall = { readonly resolve: (value: unknown) => void; readonly reject: (reason: unknown) => void };
@@ -488,120 +489,20 @@ export class ChromiumPicturePage {
     }
   }
 
-  async #awaitWithCancelDeadline<T>(
-    operation: Promise<T>,
-    signal?: AbortSignal,
-    cancelGraceMs = 2_500,
-  ): Promise<T> {
-    if (signal === undefined) return await operation;
-    signal.throwIfAborted();
-    let graceTimer: ReturnType<typeof setTimeout> | undefined;
-    const cancelRace = new Promise<never>((_resolve, reject) => {
-      const onAbort = () => {
-        void this.#evaluate("window.__hypitWorkerHost.cancel()", true).catch(() => undefined);
-        graceTimer = setTimeout(() => {
-          graceTimer = undefined;
-          reject(signal.reason ?? new DOMException("Chromium operation timed out after abort.", "AbortError"));
-        }, cancelGraceMs);
-        graceTimer.unref();
-      };
-      if (signal.aborted) onAbort();
-      else signal.addEventListener("abort", onAbort, { once: true });
-    });
-    // Suppress unhandled rejection if `operation` rejects after `cancelRace` wins.
-    void operation.catch(() => undefined);
-    try {
-      return await Promise.race([operation, cancelRace]);
-    } finally {
-      if (graceTimer !== undefined) clearTimeout(graceTimer);
-    }
-  }
-
-  async capture(
-    frame: number,
-    transparent: boolean,
-    signal?: AbortSignal,
-    options?: import("../types.js").PictureFrameCaptureFormatOptions,
-  ): Promise<Buffer> {
-    signal?.throwIfAborted();
-    const format = options?.format === "jpg" ? "jpg" : "png";
-    const quality = typeof options?.quality === "number" && Number.isFinite(options.quality)
-      ? Math.max(0.1, Math.min(1, options.quality))
-      : 0.92;
-    const captured = this.#evaluate(
-      `window.__hypitWorkerHost.captureBase64(${frame}, ${Boolean(transparent)}, ${JSON.stringify(format)}, ${quality})`,
-      true,
-    );
-    try {
-      const data = await this.#awaitWithCancelDeadline(captured, signal);
-      signal?.throwIfAborted();
-      if (typeof data !== "string" || data.length === 0) throw new Error("Picture Worker returned no frame image.");
-      return Buffer.from(data, "base64");
-    } catch (error) {
-      if (signal?.aborted) {
-        if (error instanceof Error && error.message.includes("DevTools connection closed")) throw error;
-        signal.throwIfAborted();
-      }
-      throw error;
-    }
-  }
-
-  async exportVisualRange(
-    request: import("../types.js").WorkerVisualExportRequest,
-    signal?: AbortSignal,
-  ): Promise<import("../types.js").WorkerVisualExportResult> {
-    signal?.throwIfAborted();
-    const exported = this.#evaluate(
-      `window.__hypitWorkerHost.call("exportVisualRange", ${JSON.stringify({ request })})`,
-      true,
-    );
-    try {
-      const value = await this.#awaitWithCancelDeadline(exported, signal) as import("../types.js").WorkerVisualExportResult | undefined;
-      signal?.throwIfAborted();
-      if (value === undefined || typeof value.encodedFrames !== "number") {
-        throw new Error("Picture Worker visual export returned no summary.");
-      }
-      return value;
-    } catch (error) {
-      if (signal?.aborted) {
-        if (error instanceof Error && error.message.includes("DevTools connection closed")) throw error;
-        signal.throwIfAborted();
-      }
-      throw error;
-    }
-  }
-
-  async exportStills(
-    request: import("../types.js").WorkerStillExportRequest,
-    signal?: AbortSignal,
-  ): Promise<import("../types.js").WorkerStillExportResult> {
-    signal?.throwIfAborted();
-    const exported = this.#evaluate(
-      `window.__hypitWorkerHost.call("exportStills", ${JSON.stringify({ request })})`,
-      true,
-    );
-    try {
-      const value = await this.#awaitWithCancelDeadline(exported, signal) as import("../types.js").WorkerStillExportResult | undefined;
-      signal?.throwIfAborted();
-      if (value === undefined || typeof value.encodedOutputs !== "number") {
-        throw new Error("Picture Worker still export returned no summary.");
-      }
-      return value;
-    } catch (error) {
-      if (signal?.aborted) {
-        if (error instanceof Error && error.message.includes("DevTools connection closed")) throw error;
-        signal.throwIfAborted();
-      }
-      throw error;
-    }
-  }
-
-  async update(update: import("@hypit/picture-program").PictureProgramUpdate): Promise<void> {
-    const result = await this.#evaluate(
-      `window.__hypitWorkerHost.call("update", ${JSON.stringify({ update })})`,
-      true,
-    ) as { revision?: number };
-    if (result?.revision !== update.revision) throw new Error("Picture Worker did not acknowledge the installed program.");
+  /** Message delivery for the Picture Worker inside this page. */
+  workerTransport(): PictureWorkerTransport {
+    return {
+      allowsRawFrames: true,
+      ...(this.gpuInfo === undefined ? {} : { gpuInfo: this.gpuInfo }),
+      stageUrl: url => url,
+      request: (kind, payload) => ({
+        result: this.#evaluate(kind === "captureFrame"
+          ? `window.__hypitWorkerHost.captureBase64(${["frame", "transparent", "format", "quality"].map(key => JSON.stringify(payload[key])).join(", ")})`
+          : `window.__hypitWorkerHost.call(${JSON.stringify(kind)}, ${JSON.stringify(payload)})`, true),
+        cancel: () => { void this.#evaluate("window.__hypitWorkerHost.cancel()", true).catch(() => undefined); },
+      }),
+      terminate: immediate => this.close(immediate),
+    };
   }
 
   async #initializeLoadedProgram(
@@ -668,16 +569,12 @@ export class ChromiumPicturePage {
     }
   }
 
-  async close(): Promise<void> {
-    if (this.#closing !== undefined) {
-      await this.#closing;
-      return;
-    }
-    this.#closing = this.#closeOnce();
-    await this.#closing;
+  close(immediate = false): Promise<void> {
+    this.#closing ??= this.#closeOnce(immediate);
+    return this.#closing;
   }
 
-  async #closeOnce(): Promise<void> {
+  async #closeOnce(immediate: boolean): Promise<void> {
     const withDeadline = async (promise: Promise<unknown>, ms = 2_000): Promise<void> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -692,7 +589,7 @@ export class ChromiumPicturePage {
         if (timer !== undefined) clearTimeout(timer);
       }
     };
-    await withDeadline(this.#disposeWorkerGracefully(), 2_000);
+    if (!immediate) await withDeadline(this.#disposeWorkerGracefully(), 2_000);
     try {
       if (this.#transport.isOpen) {
         if (this.#targetId.length > 0) {

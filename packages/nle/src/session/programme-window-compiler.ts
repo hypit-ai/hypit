@@ -7,7 +7,7 @@ import {
   type PictureProgram,
   type PictureProgramState,
 } from "@hypit/picture-program";
-import { evenDimension, type MediaProxyProfile, type MediaResource } from "@hypit/media";
+import { evenDimension, type MediaResource } from "@hypit/media";
 import type { ProjectFileReads, ProjectHost } from "@hypit/project";
 import { exactTemporalZero, type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
 import {
@@ -123,21 +123,6 @@ function previewCanvasAtScale(source: { readonly width: number; readonly height:
     width: Math.min(maxWidth, evenDimension(source.width * boundedScale, { rounding: "floor" })),
     height: Math.min(maxHeight, evenDimension(source.height * boundedScale, { rounding: "floor" })),
     background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
-  };
-}
-
-const PREVIEW_PROXY_MAX_GOP_FRAMES = 60;
-
-/**
- * Preview Media never displays larger than the Composition canvas and stays rapidly scrubbable,
- * so the canvas extent plus a bounded keyframe interval define the preview proxy profile.
- */
-export function previewMediaProfile(canvas: { readonly width: number; readonly height: number }): MediaProxyProfile {
-  return {
-    id: `preview-${canvas.width}x${canvas.height}`,
-    maxWidth: canvas.width,
-    maxHeight: canvas.height,
-    maxGopFrames: PREVIEW_PROXY_MAX_GOP_FRAMES,
   };
 }
 
@@ -445,8 +430,6 @@ export async function resolveWindowRenditions(input: {
 }): Promise<ResolvedRenditions> {
   const { host, value, program, window, leaseResource } = input;
   const renditions = host.assets.renditions;
-  const composition = value.snapshot.compositions.find(entry => entry.id === value.projection.composition);
-  const profile = composition === undefined ? undefined : previewMediaProfile(composition.picture.canvas);
   const sourceRenditions: Record<string, NleStudioProgrammeSourceRendition> = {};
   const signal = AbortSignal.any([value.controller.signal, window.controller.signal]);
   for (const source of program.videoSources) {
@@ -477,8 +460,6 @@ export async function resolveWindowRenditions(input: {
       const resolved = source.assetPath !== undefined
         ? await renditions.resolveVideo({
             reference: { path: source.assetPath },
-            intent: "interactive",
-            ...(profile === undefined ? {} : { profile }),
             signal,
           })
         : await renditions.resolveVideoResource({

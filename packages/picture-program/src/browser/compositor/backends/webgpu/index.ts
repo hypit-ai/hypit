@@ -246,7 +246,7 @@ export async function createWebGpuBackend(
       maxTexSize: resources.maxTexSize,
       maxCubeSize: resources.maxCubeSize,
       hasFloat16Render: true,
-      supportsZeroCopyExternalVideo: !requiresCpuImageUpload,
+      bindsVideoFrames: !requiresCpuImageUpload,
       requiresCpuReadbackPresentation,
       empty2dView: resources.empty2dView,
       emptyLutView: resources.emptyLutView,

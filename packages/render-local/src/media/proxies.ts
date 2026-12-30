@@ -1,29 +1,19 @@
-import { mkdir, rename, rm } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
   defaultMediaSelection, interpretMedia, mediaProxyExtent, pictureNeedsColorSpaceTransform, selectMediaStreams,
   type MediaInterpretation, type MediaProxyGeneration,
 } from "@hypit/media";
-import { computeCanonicalVideoTiming } from "@hypit/picture-program";
-import { buildLocalH264EncoderArgs, probeLocalVideoEncoder } from "../hardware.js";
+import type { BackgroundPause } from "../hardware-gate.js";
 import { inspectMediaFileFromContainerIndex } from "./inspection.js";
-import { build10BitPreserveCodecArgs, localPicturePreserve10BitFilters, localPictureProxyFilters } from "./picture-decode.js";
-import { runBoundedMediaProcess } from "./process.js";
+import { localPicturePreserve10BitFilters } from "./picture-decode.js";
 import { resolveLocalMediaToolchain, type LocalMediaToolchainOptions } from "./toolchain.js";
+import { opaquePictureAttempts, transcodePicture } from "./transcode.js";
 
-const ffmpegPrefix = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"];
-
-/**
- * Encode one opaque closed-GOP preview proxy at the profile's displayed extent and interpret the result.
- * - 8-bit SDR BT.709 sources encode to hardware-accelerated (or libx264) H.264.
- * - High-bit-depth, HDR (PQ/HLG), Log, or wide-gamut sources encode to 10-bit VP9 Profile 2 (`yuv420p10le`,
- *   with `libsvtav1` fallback) preserving source primaries, transfer, and scene-linear `> 1.0` headroom
- *   without destructive SDR `.cube` LUT baking.
- * Writes atomically via a temporary file so preemption never leaves a corrupt proxy on disk.
- */
+/** Encode one opaque closed-GOP preview proxy and interpret the result. */
 export async function generateLocalMediaProxy(
   generation: MediaProxyGeneration,
-  options: LocalMediaToolchainOptions = {},
+  options: LocalMediaToolchainOptions & { readonly pause?: BackgroundPause } = {},
 ): Promise<MediaInterpretation> {
   const tools = resolveLocalMediaToolchain(options);
   const picture = generation.media.interpretation.picture;
@@ -33,102 +23,28 @@ export async function generateLocalMediaProxy(
   if (picture.interpretation.picture.alphaMode !== "opaque") {
     throw new Error("Opaque media proxy cannot represent a video with an alpha channel.");
   }
-  const extent = mediaProxyExtent(picture, generation.profile);
+  const extent = mediaProxyExtent(picture);
   const sourcePicture = picture.interpretation.picture;
-  const preserve10Bit = sourcePicture.bitDepth > 8 || pictureNeedsColorSpaceTransform(sourcePicture);
-  const preservePlan = preserve10Bit
+  const preservePlan = sourcePicture.bitDepth > 8 || pictureNeedsColorSpaceTransform(sourcePicture)
     ? localPicturePreserve10BitFilters(sourcePicture, extent, picture.interpretation.rotationDegrees)
     : undefined;
-  const rate = picture.averageFrameRate;
-  const canonicalTimescale = rate === undefined ? undefined : computeCanonicalVideoTiming(rate).timescale;
-  const timescaleArgs = canonicalTimescale === undefined ? [] : ["-video_track_timescale", String(canonicalTimescale)];
-
-  const targetGopFrames = Math.max(1, Math.min(15, generation.profile.maxGopFrames ?? 15));
-
   await mkdir(dirname(generation.address), { recursive: true });
-  const tempAddress = `${generation.address}.tmp-${process.pid}-${Date.now()}.mp4`;
-
-  const encode10Bit = async (encoder: "libvpx-vp9" | "libsvtav1") => {
-    const plan = preservePlan!;
-    const codecArgs = build10BitPreserveCodecArgs(encoder, encoder === "libvpx-vp9" ? 16 : 22, targetGopFrames);
-    await runBoundedMediaProcess({
-      executable: tools.ffmpegPath,
-      argv: [
-        ...ffmpegPrefix,
-        "-noautorotate",
-        "-i", generation.media.resource.address,
-        "-map", `0:${picture.streamIndex}`,
-        "-vf", ["setpts=PTS-STARTPTS", ...plan.filters].join(","),
-        "-fps_mode", "passthrough",
-        ...codecArgs,
-        ...timescaleArgs,
-        ...plan.colorimetry.ffmpegColorArgs,
-        "-an", "-sn", "-dn", "-map_metadata", "-1",
-        "-movflags", "+faststart",
-        tempAddress,
-      ],
-      timeoutMs: 30 * 60_000,
-      maxStdoutBytes: 1024 * 1024,
-      ...(generation.signal === undefined ? {} : { signal: generation.signal }),
-    });
-  };
-
-  const encode8BitSdr = async (encoder: Awaited<ReturnType<typeof probeLocalVideoEncoder>>["encoder"]) => {
-    const vfPrefix = ["setpts=PTS-STARTPTS", ...localPictureProxyFilters(sourcePicture, extent, picture.interpretation.rotationDegrees)].join(",");
-    const built = buildLocalH264EncoderArgs({
-      encoder,
-      quality: "standard",
-      width: extent.width,
-      height: extent.height,
-      fps: rate === undefined ? 30 : rate.numerator / rate.denominator,
-      ...(rate === undefined ? {} : { frameRate: rate }),
-      gopFrames: targetGopFrames,
-      vfPrefix,
-    });
-    await runBoundedMediaProcess({
-      executable: tools.ffmpegPath,
-      argv: [
-        ...ffmpegPrefix,
-        ...built.inputArgs,
-        "-noautorotate",
-        "-i", generation.media.resource.address,
-        "-map", `0:${picture.streamIndex}`,
-        "-fps_mode", "passthrough",
-        ...built.outputArgs,
-        "-an", "-map_metadata", "-1",
-        tempAddress,
-      ],
-      timeoutMs: 30 * 60_000,
-      maxStdoutBytes: 1024 * 1024,
-      ...(generation.signal === undefined ? {} : { signal: generation.signal }),
-    });
-  };
-
-  try {
-    if (preserve10Bit) {
-      try {
-        await encode10Bit("libvpx-vp9");
-      } catch (error) {
-        if (generation.signal?.aborted) throw error;
-        await rm(tempAddress, { force: true }).catch(() => undefined);
-        await encode10Bit("libsvtav1");
-      }
-    } else {
-      const probed = await probeLocalVideoEncoder(tools.ffmpegPath);
-      try {
-        await encode8BitSdr(probed.encoder);
-      } catch (error) {
-        if (generation.signal?.aborted || !probed.hardware) throw error;
-        await rm(tempAddress, { force: true }).catch(() => undefined);
-        await encode8BitSdr("libx264");
-      }
-    }
-    generation.signal?.throwIfAborted();
-    await rename(tempAddress, generation.address);
-  } catch (error) {
-    await rm(tempAddress, { force: true }).catch(() => undefined);
-    throw error;
-  }
+  await transcodePicture({
+    sourcePath: generation.media.resource.address,
+    streamIndex: picture.streamIndex,
+    destination: generation.address,
+    attempts: await opaquePictureAttempts({
+      interpretation: picture.interpretation,
+      extent,
+      frameRate: picture.averageFrameRate,
+      streamIndex: picture.streamIndex,
+      use: "preview",
+      ffmpegPath: tools.ffmpegPath,
+    }),
+    tools,
+    signal: generation.signal,
+    ...(options.pause === undefined ? {} : { pause: options.pause }),
+  });
 
   const inspection = await inspectMediaFileFromContainerIndex(generation.address, {
     ffprobePath: tools.ffprobePath,

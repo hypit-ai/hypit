@@ -37,6 +37,7 @@
   --nle-seg-clean: color-mix(in srgb, rgb(16 150 98 / 86%), rgb(52 211 153 / 78%) var(--studio-theme-weight));
   --nle-seg-rendering: color-mix(in srgb, rgb(14 140 212 / 92%), rgb(56 189 248 / 92%) var(--studio-theme-weight));
   --nle-seg-queued: color-mix(in srgb, rgb(208 134 12 / 72%), rgb(251 191 36 / 58%) var(--studio-theme-weight));
+  --nle-seg-dirty: color-mix(in srgb, rgb(120 124 134 / 60%), rgb(160 164 176 / 46%) var(--studio-theme-weight));
   --nle-seg-failed: color-mix(in srgb, rgb(216 62 62 / 84%), rgb(248 113 113 / 74%) var(--studio-theme-weight));
 }
 .nle-workspace { display: flex; flex: 1; height: 100%; min-height: 0; min-width: 0; overflow: hidden; background: var(--bg); color: var(--text); }

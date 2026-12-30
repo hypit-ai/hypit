@@ -27,7 +27,6 @@ import {
   type DeliveryExecutionPlan,
 } from "./execution-plan.js";
 import {
-  buildFullGpuPlan,
   buildRawRgbaFfmpegArgs,
   mergeExecutionTimings,
 } from "./execution-timings.js";
@@ -71,93 +70,10 @@ function extensionForFormat(format: PictureVideoFormat): string {
   return videoDeliveryFormatSpec(format).extension;
 }
 
-function isWebCodecsOnlyError(error: unknown): boolean {
+export function isWebCodecsUnavailableError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   if (error.name === "WebCodecsUnavailableError") return true;
   return /^(?:WebCodecs|All WebCodecs)\b/u.test(error.message);
-}
-
-/**
- * Stage 4 Sink A (`encoded-h264`): zero-copy WebCodecs H.264 Annex-B export chunk runner.
- */
-async function runEncodedH264ExportChunk(input: {
-  readonly worker: PictureFrameCaptureWorker;
-  readonly request: PictureRasterRequest;
-  readonly staged: StagedPictureProgram;
-  readonly destination: string;
-  readonly rawH264Destination?: string;
-  readonly options: LocalPictureRenderOptions;
-  readonly faststart?: boolean;
-  readonly muxAudio?: boolean;
-  readonly signal: AbortSignal;
-}): Promise<VisualExportChunkResult> {
-  const range = input.request.range ?? { startFrame: 0, endFrameExclusive: input.request.program.frameCount };
-  const frameCount = range.endFrameExclusive - range.startFrame;
-  const { width, height } = input.request.program.canvas;
-  const gopFrames = computeClosedGopFrames(input.request.program.frameRate, frameCount);
-  const keepRawH264 = input.rawH264Destination !== undefined;
-
-  try {
-    const encoded = await encodeWebCodecsH264Chunk({
-      worker: input.worker,
-      staged: input.staged,
-      startFrame: range.startFrame,
-      endFrameExclusive: range.endFrameExclusive,
-      width,
-      height,
-      frameRate: input.request.program.frameRate,
-      quality: input.request.quality,
-      gopFrames,
-      destination: input.destination,
-      ...(input.rawH264Destination === undefined ? {} : { h264Path: input.rawH264Destination, keepRawH264: true }),
-      ...(input.options.ffmpegPath === undefined ? {} : { ffmpegPath: input.options.ffmpegPath }),
-      ...(input.faststart === undefined ? {} : { faststart: input.faststart }),
-      ...(input.muxAudio && input.options.audioPathPromise !== undefined
-        ? { audioPathPromise: input.options.audioPathPromise }
-        : {}),
-      ...(input.options.onAudioMuxed === undefined ? {} : { onAudioMuxed: input.options.onAudioMuxed }),
-      ...(input.options.onProgress === undefined ? {} : { onProgress: input.options.onProgress }),
-      signal: input.signal,
-    });
-    const { summary } = encoded;
-
-    const gpuInfo = input.worker.gpuInfo;
-    const timings = summary.timings;
-    const detail: PictureVisualExecutionTelemetry = {
-      capture: "webcodecs",
-      encoder: "webcodecs",
-      ...(summary.codec === undefined ? {} : { codec: summary.codec }),
-      hardwareEncoder: summary.hardwareEncoder,
-      ...(summary.latencyMode === undefined ? {} : { latencyMode: summary.latencyMode }),
-      ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
-      ...(timings === undefined ? {} : { timings }),
-      ...(summary.encoderFallback === undefined ? {} : { fallbackReason: summary.encoderFallback }),
-      ...(gpuInfo === undefined ? {} : {
-        ...(gpuInfo.backend === undefined ? {} : { gpuBackend: gpuInfo.backend }),
-        ...(gpuInfo.backendReason === undefined ? {} : { gpuBackendReason: gpuInfo.backendReason }),
-        gpuRenderer: gpuInfo.renderer,
-        hardwareGpu: gpuInfo.hardwareAccelerated,
-      }),
-    };
-    const outPath = encoded.outputPath;
-    const information = await stat(outPath);
-    return {
-      rendered: {
-        resource: { address: outPath, mediaType: keepRawH264 ? "video/h264" : "video/mp4", size: information.size },
-        frameRate: structuredClone(input.request.program.frameRate),
-        frameCount,
-        width,
-        height,
-      },
-      detail,
-      ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
-    };
-  } catch (error) {
-    if (input.signal.aborted && !(error instanceof Error && error.message.includes("DevTools connection closed"))) {
-      input.signal.throwIfAborted();
-    }
-    throw error;
-  }
 }
 
 /**
@@ -311,569 +227,36 @@ export async function runRawRgbaExportChunk(input: {
   }
 }
 
-type DeliverySinkSpec =
-  | { readonly kind: "encoded-h264" }
-  | {
-      readonly kind: "raw-rgba";
-      readonly format: PictureVideoFormat;
-      readonly encoder: PictureVideoEncoder;
-      readonly hardwareEncoder: boolean;
-      readonly fallbackReason?: string;
-    };
-
-type DeliveryPlanOutcome =
-  | { readonly status: "ok"; readonly rendered: RenderedVisual }
-  | { readonly status: "homogeneity-mismatch" }
-  | { readonly status: "webcodecs-unavailable"; readonly reason: string };
-
 /**
- * Stage 3 Unified Delivery Plan Executor: executes any `DeliveryExecutionPlan`
- * (`passthrough-copy` / `cached-segment` / `gpu-render`) over one persistent warm worker
- * and one orthogonal Stage 4 output sink (`encoded-h264` or `raw-rgba`).
+ * Render formats that H.264 segments cannot hold (HEVC, ProRes, VP9, alpha, GIF, WebP), and H.264 when
+ * the browser has no usable encoder. Uncompressed frames only travel to a browser on this machine.
  */
-async function executeDeliveryPlan(input: {
-  readonly backend?: PictureWorkerBackend;
+export async function renderRawVisualLocally(input: {
+  readonly backend: PictureWorkerBackend | undefined;
   readonly request: PictureRasterRequest;
-  readonly plan: DeliveryExecutionPlan;
-  readonly format: PictureVideoFormat;
-  readonly sink: DeliverySinkSpec;
   readonly destination: string;
   readonly options: LocalPictureRenderOptions;
-  readonly signal: AbortSignal;
-}): Promise<DeliveryPlanOutcome> {
-  const { backend, request, plan, format, sink, destination, options, signal } = input;
-  const totalFrames = plan.range.endFrameExclusive - plan.range.startFrame;
-  const ffmpegPath = options.ffmpegPath ?? "ffmpeg";
-  const extractSegment = (req: Omit<Parameters<typeof extractPassthroughMp4Segment>[0], "ffmpegPath">) =>
-    options.muxer !== undefined
-      ? options.muxer.extractPassthroughSegment(req)
-      : extractPassthroughMp4Segment({ ...req, ffmpegPath });
-  const concatSegments = (req: Omit<Parameters<typeof concatMediaSegmentsLosslessly>[0], "ffmpegPath">) =>
-    options.muxer !== undefined
-      ? options.muxer.concatSegmentsLosslessly(req)
-      : concatMediaSegmentsLosslessly({ ...req, ffmpegPath });
-  const remuxAnnexB = (req: Omit<Parameters<typeof remuxAnnexBToMp4>[0], "ffmpegPath">) =>
-    options.muxer !== undefined
-      ? options.muxer.remuxAnnexBToMp4(req)
-      : remuxAnnexBToMp4({ ...req, ffmpegPath });
-
-  // Zero-GPU path A: 100% Smart Render stream-copy passthrough (never launches Chromium).
-  if (plan.gpuFrames === 0 && plan.passthroughFrames > 0 && plan.cachedFrames === 0) {
-    const passthroughSegs = plan.segments.filter(
-      (seg): seg is Extract<typeof seg, { readonly kind: "passthrough-copy" }> => seg.kind === "passthrough-copy",
-    );
-    if (passthroughSegs.length !== plan.segments.length) return { status: "homogeneity-mismatch" };
-    const tmpDir = await mkdtemp(join(tmpdir(), "hypit-passthrough-"));
-    try {
-      if (passthroughSegs.length === 1) {
-        const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
-        signal.throwIfAborted();
-        await extractSegment({
-          segment: passthroughSegs[0]!,
-          frameRate: request.program.frameRate,
-          destination,
-          ...(audioPath === undefined ? {} : { audioPath }),
-          faststart: true,
-          signal,
-        });
-        if (audioPath !== undefined) options.onAudioMuxed?.();
-      } else {
-        const firstTimeBase = passthroughSegs[0]!.timeBaseKey;
-        const canDirectConcatAll = firstTimeBase !== undefined
-          && passthroughSegs.every(seg =>
-            seg.coversFullSource
-            && seg.startAtOrigin
-            && seg.streamIndex === 0
-            && seg.singleVideoStreamOnly === true
-            && seg.timeBaseKey === firstTimeBase,
-          );
-        const partPaths = canDirectConcatAll
-          ? passthroughSegs.map(seg => seg.sourceAddress)
-          : await Promise.all(passthroughSegs.map(async (segment, index) => {
-              signal.throwIfAborted();
-              const partPath = join(tmpDir, `copy-${index}.mp4`);
-              await extractSegment({
-                segment,
-                frameRate: request.program.frameRate,
-                destination: partPath,
-                faststart: false,
-                signal,
-              });
-              return partPath;
-            }));
-        const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
-        signal.throwIfAborted();
-        await concatSegments({
-          format,
-          segmentPaths: partPaths,
-          destination,
-          frameRate: request.program.frameRate,
-          ...(audioPath === undefined ? {} : { audioPath }),
-          signal,
-        });
-        if (audioPath !== undefined) options.onAudioMuxed?.();
-      }
-      options.onProgress?.({ completedFrames: totalFrames, totalFrames });
-      options.onExecutionDetail?.({
-        capture: "stream-copy",
-        encoder: "stream-copy",
-        codec: "h264",
-        hardwareEncoder: false,
-        timings: mergeExecutionTimings([], { passthroughFrames: plan.passthroughFrames }),
-      });
-      const info = await stat(destination);
-      return {
-        status: "ok",
-        rendered: {
-          resource: { address: destination, mediaType: mediaTypeForFormat(format), size: info.size },
-          frameRate: structuredClone(request.program.frameRate),
-          frameCount: totalFrames,
-          width: request.program.canvas.width,
-          height: request.program.canvas.height,
-        },
-      };
-    } finally {
-      await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
-    }
-  }
-
-  // Zero-GPU path B: 100% cached-segment splice (never launches Chromium).
-  if (plan.gpuFrames === 0 && plan.cachedFrames > 0) {
-    const firstCached = plan.segments.find(
-      (seg): seg is Extract<typeof seg, { readonly kind: "cached-segment" }> => seg.kind === "cached-segment",
-    );
-    if (firstCached === undefined) return { status: "homogeneity-mismatch" };
-    const segmentPaths = plan.segments.map(seg => {
-      if (seg.kind !== "cached-segment") throw new Error("Unexpected non-cached segment in fully cached plan.");
-      return seg.artifact.resource.address;
-    });
-    const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
-    signal.throwIfAborted();
-    await concatSegments({
-      format,
-      segmentPaths,
-      destination,
-      frameRate: request.program.frameRate,
-      ...(audioPath === undefined ? {} : { audioPath }),
-      signal,
-    });
-    if (audioPath !== undefined) options.onAudioMuxed?.();
-    options.onProgress?.({ completedFrames: totalFrames, totalFrames });
-    options.onExecutionDetail?.({
-      capture: "webcodecs",
-      encoder: "webcodecs",
-      ...(plan.expectedCodec === undefined ? {} : { codec: plan.expectedCodec }),
-      hardwareEncoder: firstCached.artifact.hardwareEncoder ?? true,
-      timings: mergeExecutionTimings([], {
-        cachedSegmentFrames: plan.cachedFrames,
-      }),
-    });
-    const info = await stat(destination);
-    return {
-      status: "ok",
-      rendered: {
-        resource: { address: destination, mediaType: mediaTypeForFormat(format), size: info.size },
-        frameRate: structuredClone(request.program.frameRate),
-        frameCount: totalFrames,
-        width: request.program.canvas.width,
-        height: request.program.canvas.height,
-      },
-    };
-  }
-
-  // Unified single-worker GPU execution: render all uncached `gpu-render` spans sequentially
-  // on the persistent warm worker (one GPUDevice + one hardware encoder session, zero VRAM multiplication).
-  if (backend === undefined) {
-    throw new NoRenderClientError();
-  }
-  type GpuTask = {
-    readonly taskId: number;
-    readonly segIdx: number;
-    readonly span: PictureFrameSpan;
-    readonly path: string;
-  };
-  type GpuTaskOutput = {
-    readonly task: GpuTask;
-    readonly res: VisualExportChunkResult;
-  };
-
-  const gpuSegs: { readonly segIdx: number; readonly span: PictureFrameSpan }[] = [];
-  for (let segIdx = 0; segIdx < plan.segments.length; segIdx += 1) {
-    const seg = plan.segments[segIdx]!;
-    if (seg.kind === "gpu-render") {
-      gpuSegs.push({ segIdx, span: { startFrame: seg.startFrame, endFrameExclusive: seg.endFrameExclusive } });
-    } else if (seg.kind !== "cached-segment") {
-      return { status: "homogeneity-mismatch" };
-    }
-  }
-  if (gpuSegs.length === 0) return { status: "homogeneity-mismatch" };
-
-  const tmpDir = await mkdtemp(join(tmpdir(), "hypit-delivery-"));
-  try {
-    const chunkExt = sink.kind === "encoded-h264" ? ".h264" : extensionForFormat(format);
-    const gpuTasks: GpuTask[] = gpuSegs.map(({ segIdx, span }, taskId) => ({
-      taskId,
-      segIdx,
-      span,
-      path: join(tmpDir, `task-${taskId}${chunkExt}`),
-    }));
-    const directSingleOutput = plan.cachedFrames === 0 && gpuTasks.length === 1;
-    const perTaskCompleted = new Array<number>(gpuTasks.length).fill(0);
-    const reportProgress = () => {
-      const gpuCompleted = perTaskCompleted.reduce((sum, count) => sum + count, 0);
-      options.onProgress?.({ completedFrames: Math.min(totalFrames, plan.cachedFrames + gpuCompleted), totalFrames });
-    };
-    if (plan.cachedFrames > 0) reportProgress();
-
-    const outputs: GpuTaskOutput[] = [];
-    const runTasksOnWorker = async (
-      worker: PictureFrameCaptureWorker,
-      stage: StagedPictureProgram,
-    ): Promise<void> => {
-      if (worker.gpuInfo !== undefined) options.onGpuObserved?.(worker.gpuInfo);
-      for (const task of gpuTasks) {
-        signal.throwIfAborted();
-        const taskRequest: PictureRasterRequest = { ...request, range: task.span };
-        const taskOptions: LocalPictureRenderOptions = {
-          ...options,
-          onProgress: (p) => {
-            perTaskCompleted[task.taskId] = p.completedFrames;
-            reportProgress();
-          },
-        };
-        const res = sink.kind === "encoded-h264"
-          ? await runEncodedH264ExportChunk({
-              worker,
-              request: taskRequest,
-              staged: stage,
-              destination: directSingleOutput ? destination : task.path,
-              ...(directSingleOutput ? { muxAudio: true, faststart: true } : { rawH264Destination: task.path }),
-              options: taskOptions,
-              signal,
-            })
-          : await runRawRgbaExportChunk({
-              worker,
-              request: taskRequest,
-              staged: stage,
-              destination: directSingleOutput ? destination : task.path,
-              format: sink.format,
-              encoder: sink.encoder,
-              hardwareEncoder: sink.hardwareEncoder,
-              faststart: directSingleOutput,
-              ...(videoDeliveryFormatSpec(sink.format).usesCanonicalVideoTimescale
-                ? { videoTrackTimescale: computeCanonicalVideoTiming(request.program.frameRate).timescale }
-                : {}),
-              ...(sink.fallbackReason === undefined ? {} : { fallbackReason: sink.fallbackReason }),
-              options: taskOptions,
-              signal,
-            });
-        perTaskCompleted[task.taskId] = task.span.endFrameExclusive - task.span.startFrame;
-        reportProgress();
-        outputs.push({ task, res });
-      }
-    };
-
-    const gpuSelections: readonly PictureFrameSpan[] = gpuSegs.map(item => item.span);
-    const canUseWarmWorker = options.warmWorker !== undefined
-      && (backend === options.warmWorker.backend || backend.id === options.warmWorker.backend.id);
-    let webcodecsUnavailableReason: string | undefined;
-    if (canUseWarmWorker) {
-      await options.warmWorker!.run(
-        request.program,
-        signal,
-        async ({ worker, stage }) => {
-          try {
-            await runTasksOnWorker(worker, stage);
-          } catch (error) {
-            if (sink.kind === "encoded-h264" && !signal.aborted && isWebCodecsOnlyError(error)) {
-              // Preserve the healthy warm Chromium/WebGPU tab for immediate raw-rgba fallback.
-              webcodecsUnavailableReason = error instanceof Error ? error.message : String(error);
-              return;
-            }
-            throw error;
-          }
-        },
-        options.targetClientId === undefined ? undefined : { targetClientId: options.targetClientId },
-      );
-    } else {
-      await withStagedPictureProgram(request.program, gpuSelections, options, async (files) => {
-        const primaryWorker = await backend.createWorker({ ...request, range: plan.range }, files, { ...options, signal });
-        try {
-          await runTasksOnWorker(primaryWorker, files);
-        } catch (error) {
-          if (sink.kind === "encoded-h264" && !signal.aborted && isWebCodecsOnlyError(error)) {
-            webcodecsUnavailableReason = error instanceof Error ? error.message : String(error);
-            return;
-          }
-          throw error;
-        } finally {
-          await primaryWorker.close().catch(() => undefined);
-        }
-      });
-    }
-    if (webcodecsUnavailableReason !== undefined) {
-      return { status: "webcodecs-unavailable", reason: webcodecsUnavailableReason };
-    }
-    if (outputs.length !== gpuTasks.length) {
-      return { status: "homogeneity-mismatch" };
-    }
-
-    // Fast path: single contiguous GPU export wrote straight to destination (zero concat pass).
-    if (directSingleOutput) {
-      const only = outputs[0]!.res;
-      options.onExecutionDetail?.(only.detail);
-      return { status: "ok", rendered: only.rendered };
-    }
-
-    // Partial cache hit or multi-gap packaging.
-    const outputBySeg = new Map<number, GpuTaskOutput>();
-    for (const out of outputs) outputBySeg.set(out.task.segIdx, out);
-    const firstOut = outputs[0]!.res;
-
-    if (sink.kind === "encoded-h264") {
-      // Enforce strict codec, hardware tier, latency mode, and colorimetry homogeneity before lossless MP4 splice.
-      const requiredCodec = plan.expectedCodec ?? firstOut.detail.codec;
-      const requiredHardware = plan.expectedHardwareEncoder ?? firstOut.detail.hardwareEncoder;
-      const requiredLatencyMode = firstOut.detail.latencyMode;
-      const requiredColor = plan.expectedColorimetry !== undefined
-        ? colorimetryKey(plan.expectedColorimetry)
-        : colorimetryKey(firstOut.colorimetry);
-      for (const out of outputs) {
-        if (
-          (requiredCodec !== undefined && out.res.detail.codec !== requiredCodec)
-          || out.res.detail.hardwareEncoder !== requiredHardware
-          || (requiredLatencyMode !== undefined && out.res.detail.latencyMode !== requiredLatencyMode)
-          || colorimetryKey(out.res.colorimetry) !== requiredColor
-        ) {
-          return { status: "homogeneity-mismatch" };
-        }
-      }
-
-      const gapMp4BySeg = new Map<number, string>();
-      await Promise.all(outputs.map(async (out) => {
-        signal.throwIfAborted();
-        const gapMp4Path = join(tmpDir, `gap-${out.task.segIdx}.mp4`);
-        await remuxAnnexB({
-          h264Path: out.task.path,
-          destination: gapMp4Path,
-          frameRate: request.program.frameRate,
-          ...(firstOut.colorimetry === undefined ? {} : { colorimetry: firstOut.colorimetry }),
-          faststart: false,
-          signal,
-        });
-        gapMp4BySeg.set(out.task.segIdx, gapMp4Path);
-      }));
-      const segmentPaths: string[] = [];
-      for (let segIdx = 0; segIdx < plan.segments.length; segIdx += 1) {
-        const seg = plan.segments[segIdx]!;
-        if (seg.kind === "cached-segment") {
-          segmentPaths.push(seg.artifact.resource.address);
-        } else {
-          const gapPath = gapMp4BySeg.get(segIdx);
-          if (gapPath === undefined) return { status: "homogeneity-mismatch" };
-          segmentPaths.push(gapPath);
-        }
-      }
-      const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
-      signal.throwIfAborted();
-      await concatSegments({
-        format,
-        segmentPaths,
-        destination,
-        frameRate: request.program.frameRate,
-        ...(audioPath === undefined ? {} : { audioPath }),
-        signal,
-      });
-      if (audioPath !== undefined) options.onAudioMuxed?.();
-
-      options.onExecutionDetail?.({
-        capture: "webcodecs",
-        encoder: "webcodecs",
-        ...(requiredCodec === undefined ? {} : { codec: requiredCodec }),
-        hardwareEncoder: firstOut.detail.hardwareEncoder,
-        ...(firstOut.detail.latencyMode === undefined ? {} : { latencyMode: firstOut.detail.latencyMode }),
-        ...(firstOut.detail.gpuBackend === undefined ? {} : { gpuBackend: firstOut.detail.gpuBackend }),
-        ...(firstOut.detail.gpuBackendReason === undefined ? {} : { gpuBackendReason: firstOut.detail.gpuBackendReason }),
-        ...(firstOut.detail.gpuRenderer === undefined ? {} : { gpuRenderer: firstOut.detail.gpuRenderer }),
-        ...(firstOut.detail.hardwareGpu === undefined ? {} : { hardwareGpu: firstOut.detail.hardwareGpu }),
-        ...(firstOut.detail.fallbackReason === undefined ? {} : { fallbackReason: firstOut.detail.fallbackReason }),
-        timings: mergeExecutionTimings(
-          outputs.map(out => ({
-            frames: out.task.span.endFrameExclusive - out.task.span.startFrame,
-            ...(out.res.detail.timings === undefined ? {} : { timings: out.res.detail.timings }),
-          })),
-          {
-            cachedSegmentFrames: plan.cachedFrames,
-          },
-        ),
-      });
-    } else {
-      const orderedChunkPaths: string[] = [];
-      for (let segIdx = 0; segIdx < plan.segments.length; segIdx += 1) {
-        const out = outputBySeg.get(segIdx);
-        if (out !== undefined) orderedChunkPaths.push(out.task.path);
-      }
-      const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
-      signal.throwIfAborted();
-      await concatSegments({
-        format,
-        segmentPaths: orderedChunkPaths,
-        destination,
-        frameRate: request.program.frameRate,
-        ...(audioPath === undefined ? {} : { audioPath }),
-        signal,
-      });
-      if (audioPath !== undefined) options.onAudioMuxed?.();
-      options.onExecutionDetail?.({
-        ...firstOut.detail,
-        timings: mergeExecutionTimings(
-          outputs.map(out => ({
-            frames: out.task.span.endFrameExclusive - out.task.span.startFrame,
-            ...(out.res.detail.timings === undefined ? {} : { timings: out.res.detail.timings }),
-          })),
-          {},
-        ),
-      });
-    }
-
-    const info = await stat(destination);
-    return {
-      status: "ok",
-      rendered: {
-        resource: { address: destination, mediaType: mediaTypeForFormat(format), size: info.size },
-        frameRate: structuredClone(request.program.frameRate),
-        frameCount: totalFrames,
-        width: request.program.canvas.width,
-        height: request.program.canvas.height,
-      },
-    };
-  } finally {
-    await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
-  }
-}
-
-export async function renderPictureVisualLocally(input: {
-  readonly backend?: PictureWorkerBackend;
-  readonly request: PictureRasterRequest;
-  readonly destination: string;
-  readonly options?: LocalPictureRenderOptions;
+  /** Why the browser's own H.264 encoder was not used. */
+  readonly encoderFailure?: string;
 }): Promise<RenderedVisual> {
-  const range = input.request.range ?? { startFrame: 0, endFrameExclusive: input.request.program.frameCount };
-  const baseOptions: LocalPictureRenderOptions = { ...input.options };
-  const format = baseOptions.format ?? "mp4";
-  const alpha = input.request.picture.alpha;
+  const { options, request, encoderFailure } = input;
+  const range = request.range ?? { startFrame: 0, endFrameExclusive: request.program.frameCount };
+  const format = options.format ?? "mp4";
+  const { alpha } = request.picture;
   const controller = new AbortController();
-  const signal = baseOptions.signal === undefined
-    ? controller.signal
-    : AbortSignal.any([controller.signal, baseOptions.signal]);
+  const signal = options.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, options.signal]);
   const formatSpec = videoDeliveryFormatSpec(format);
   if (formatSpec.primarySink === "worker-still") {
     throw new Error(`Still image format "${format}" must be executed via renderPictureStillDeliveryLocally.`);
   }
-  const preferWebCodecs = supportsWebCodecsEncodedH264(format, alpha)
-    && (baseOptions.videoEncoder === undefined || baseOptions.videoEncoder === "webcodecs");
-
-  // Stage 3a: Single delivery planner across all formats (Smart Render + RenderCache + GPU spans).
-  let plan = await planDeliveryExecution({
-    program: input.request.program,
-    range,
-    quality: input.request.quality,
-    format,
-    alpha,
-    allowEncodedReuse: preferWebCodecs,
-    ...(baseOptions.smartRender === undefined ? {} : { smartRender: baseOptions.smartRender }),
-    ...(baseOptions.segmentStore === undefined ? {} : { segmentStore: baseOptions.segmentStore }),
-    ...(baseOptions.cache === undefined ? {} : { cache: baseOptions.cache }),
-    ...(baseOptions.ffprobePath === undefined ? {} : { ffprobePath: baseOptions.ffprobePath }),
-    signal,
-  });
-  const releasePlannedPins = plan.releasePins;
-  try {
-
-  // Zero-GPU shortcut (100% passthrough or 100% cached-segment): skip Chromium entirely.
-  if (plan.gpuFrames === 0 && (plan.passthroughFrames > 0 || plan.cachedFrames > 0)) {
-    try {
-      const outcome = await executeDeliveryPlan({
-        ...(input.backend === undefined ? {} : { backend: input.backend }),
-        request: input.request,
-        plan,
-        format,
-        sink: { kind: "encoded-h264" },
-        destination: input.destination,
-        options: baseOptions,
-        signal,
-      });
-      if (outcome.status === "ok") return outcome.rendered;
-    } catch (error) {
-      if (signal.aborted) throw error;
-      await rm(input.destination, { force: true }).catch(() => undefined);
-    }
-    plan = buildFullGpuPlan(range);
+  if (input.backend === undefined || input.backend.clientProfile() === undefined) throw new NoRenderClientError();
+  const backend = resolveRawRgbaPictureBackend(input.backend);
+  if (backend === undefined || (backend !== input.backend && !(await backend.observeAvailability()).available)) {
+    throw new RemoteRawRgbaDisallowedError(encoderFailure === undefined
+      ? `REMOTE_RAW_RGBA_DISALLOWED: Delivery format "${format}"${alpha === "straight" ? " (straight alpha)" : ""} requires uncompressed raw-rgba streaming, which is disabled on remote render clients. Use opaque "mp4", "png", "jpg", contact sheets, pure audio, or Smart Render passthrough.`
+      : `REMOTE_RAW_RGBA_DISALLOWED: Remote browser WebCodecs H.264 encoding failed (${encoderFailure}); raw-rgba fallback over network is disabled.`);
   }
-
-  if (input.backend === undefined || input.backend.clientProfile() === undefined) {
-    throw new NoRenderClientError();
-  }
-  const backend = input.backend;
-
-  // Stage 3b + 3c: Unified execution over `encoded-h264` (opaque MP4) with clean `raw-rgba` fallback.
-  let webcodecsFallbackReason: string | undefined;
-  if (preferWebCodecs) {
-    try {
-      const outcome = await executeDeliveryPlan({
-        backend,
-        request: input.request,
-        plan,
-        format,
-        sink: { kind: "encoded-h264" },
-        destination: input.destination,
-        options: baseOptions,
-        signal,
-      });
-      if (outcome.status === "ok") return outcome.rendered;
-      if (outcome.status === "homogeneity-mismatch" && plan.cachedFrames > 0) {
-        await rm(input.destination, { force: true }).catch(() => undefined);
-        const fullGpu = buildFullGpuPlan(range);
-        const retry = await executeDeliveryPlan({
-          backend,
-          request: input.request,
-          plan: fullGpu,
-          format,
-          sink: { kind: "encoded-h264" },
-          destination: input.destination,
-          options: baseOptions,
-          signal,
-        });
-        if (retry.status === "ok") return retry.rendered;
-        if (retry.status === "webcodecs-unavailable") webcodecsFallbackReason = retry.reason;
-      } else if (outcome.status === "webcodecs-unavailable") {
-        webcodecsFallbackReason = outcome.reason;
-      }
-    } catch (error) {
-      if (signal.aborted || isFatalGpuRenderError(error)) throw error;
-      await rm(input.destination, { force: true }).catch(() => undefined);
-      webcodecsFallbackReason = error instanceof Error ? error.message : String(error);
-    }
-  }
-
-  // Stage 4 Sink B (`raw-rgba`): all non-H.264 video/animated formats (HEVC, ProRes 422 HQ / 4444, VP9, GIF, WebP) + H.264 fallback.
-  // Route strictly through the capability-resolved loopback backend so local Studio hosts with a connected
-  // browser render worker still support local HEVC/ProRes/VP9/alpha exports, while remote-only hosts cleanly reject raw-rgba.
-  const rawRgbaBackend = resolveRawRgbaPictureBackend(backend);
-  if (
-    rawRgbaBackend === undefined
-    || (rawRgbaBackend !== backend && !(await rawRgbaBackend.observeAvailability()).available)
-  ) {
-    const detail = formatSpec.primarySink === "encoded-h264" && webcodecsFallbackReason !== undefined
-      ? `REMOTE_RAW_RGBA_DISALLOWED: Remote browser WebCodecs H.264 encoding failed (${webcodecsFallbackReason}); raw-rgba fallback over network is disabled.`
-      : `REMOTE_RAW_RGBA_DISALLOWED: Delivery format "${format}"${alpha === "straight" ? " (straight alpha)" : ""} requires uncompressed raw-rgba streaming, which is disabled on remote render clients. Use opaque "mp4", "png", "jpg", contact sheets, pure audio, or Smart Render passthrough.`;
-    throw new RemoteRawRgbaDisallowedError(detail);
-  }
-  const rawRequest = input.request;
-  const rawPlan = plan.cachedFrames > 0
-    ? buildFullGpuPlan(range)
-    : plan;
-  const ffmpegPath = baseOptions.ffmpegPath ?? "ffmpeg";
+  const ffmpegPath = options.ffmpegPath ?? "ffmpeg";
   if (
     formatSpec.requiredFfmpegEncoder !== undefined
     && !(await probeLocalFfmpegEncoderAvailable(ffmpegPath, formatSpec.requiredFfmpegEncoder))
@@ -881,80 +264,72 @@ export async function renderPictureVisualLocally(input: {
     throw new Error(`Delivery format "${format}" requires a host FFmpeg compiled with the "${formatSpec.requiredFfmpegEncoder}" encoder.`);
   }
 
-  let primaryEncoder: { readonly encoder: PictureVideoEncoder; readonly hardware: boolean };
+  let primary: { readonly encoder: PictureVideoEncoder; readonly hardware: boolean };
   if (formatSpec.hardwareProbeFamily === "h264") {
-    primaryEncoder = baseOptions.videoEncoder !== undefined && baseOptions.videoEncoder !== "webcodecs"
-      ? { encoder: baseOptions.videoEncoder, hardware: baseOptions.videoEncoder !== formatSpec.softwareFallbackEncoder }
-      : await probeLocalVideoEncoder(ffmpegPath);
+    primary = await probeLocalVideoEncoder(ffmpegPath);
   } else if (formatSpec.hardwareProbeFamily === "hevc") {
     const probedHevc = await probeLocalHevcEncoder(ffmpegPath);
     if (probedHevc === undefined) {
       throw new Error('HEVC ("mp4-hevc") delivery requires a host FFmpeg with hardware HEVC or libx265 encoder support.');
     }
-    primaryEncoder = probedHevc;
+    primary = probedHevc;
   } else {
-    primaryEncoder = { encoder: formatSpec.defaultEncoder, hardware: false };
+    primary = { encoder: formatSpec.defaultEncoder, hardware: false };
   }
 
-  const initialFallbackReason = formatSpec.primarySink === "encoded-h264" ? webcodecsFallbackReason : undefined;
+  const totalFrames = range.endFrameExclusive - range.startFrame;
+  const encode = async (encoder: PictureVideoEncoder, hardwareEncoder: boolean, fallbackReason: string | undefined) => {
+    const run = async (worker: PictureFrameCaptureWorker, staged: StagedPictureProgram) => {
+      if (worker.gpuInfo !== undefined) options.onGpuObserved?.(worker.gpuInfo);
+      return await runRawRgbaExportChunk({
+        worker,
+        request: { ...request, range },
+        staged,
+        destination: input.destination,
+        format,
+        encoder,
+        hardwareEncoder,
+        faststart: true,
+        ...(formatSpec.usesCanonicalVideoTimescale
+          ? { videoTrackTimescale: computeCanonicalVideoTiming(request.program.frameRate).timescale }
+          : {}),
+        ...(fallbackReason === undefined ? {} : { fallbackReason }),
+        options: {
+          ...options,
+          onProgress: ({ completedFrames }) => options.onProgress?.({ completedFrames, totalFrames }),
+        },
+        signal,
+      });
+    };
+    const { warmWorker } = options;
+    const result = warmWorker !== undefined && backend.id === warmWorker.backend.id
+      ? await warmWorker.run(request.program, signal, ({ worker, stage }) => run(worker, stage))
+      : await withStagedPictureProgram(request.program, [range], options, async (files) => {
+          const worker = await backend.createWorker({ ...request, range }, files, {
+            ...options, targetClientId: backend.clientProfile()!.clientId, signal,
+          });
+          try {
+            return await run(worker, files);
+          } finally {
+            await worker.close().catch(() => undefined);
+          }
+        });
+    options.onProgress?.({ completedFrames: totalFrames, totalFrames });
+    options.onExecutionDetail?.(result.detail);
+    return result.rendered;
+  };
+
   try {
-    const outcome = await executeDeliveryPlan({
-      backend: rawRgbaBackend,
-      request: rawRequest,
-      plan: rawPlan,
-      format,
-      sink: {
-        kind: "raw-rgba",
-        format,
-        encoder: primaryEncoder.encoder,
-        hardwareEncoder: primaryEncoder.hardware,
-        ...(initialFallbackReason === undefined ? {} : { fallbackReason: initialFallbackReason }),
-      },
-      destination: input.destination,
-      options: baseOptions,
-      signal,
-    });
-    if (outcome.status === "ok") return outcome.rendered;
-    throw new Error(`Delivery plan failed for ${format} (${primaryEncoder.encoder}).`);
+    return await encode(primary.encoder, primary.hardware, encoderFailure);
   } catch (error) {
-    const fallbackEncoder = formatSpec.softwareFallbackEncoder;
-    if (
-      !primaryEncoder.hardware
-      || fallbackEncoder === undefined
-      || primaryEncoder.encoder === fallbackEncoder
-      || signal.aborted
-      || isFatalGpuRenderError(error)
-    ) {
+    const fallback = formatSpec.softwareFallbackEncoder;
+    if (!primary.hardware || fallback === undefined || primary.encoder === fallback || signal.aborted || isFatalGpuRenderError(error)
+      || (formatSpec.hardwareProbeFamily !== "h264" && !(await probeLocalFfmpegEncoderAvailable(ffmpegPath, fallback)))) {
       throw error;
     }
-    if (formatSpec.hardwareProbeFamily !== "h264" && !(await probeLocalFfmpegEncoderAvailable(ffmpegPath, fallbackEncoder))) {
-      throw error;
-    }
-    const reason = error instanceof Error ? error.message : String(error);
     await rm(input.destination, { force: true }).catch(() => undefined);
-    const combinedReason = [initialFallbackReason, `${primaryEncoder.encoder} failed, fell back to ${fallbackEncoder}: ${reason}`]
-      .filter(Boolean).join(" | ");
-    const retry = await executeDeliveryPlan({
-      backend: rawRgbaBackend,
-      request: rawRequest,
-      plan: rawPlan,
-      format,
-      sink: {
-        kind: "raw-rgba",
-        format,
-        encoder: fallbackEncoder,
-        hardwareEncoder: false,
-        fallbackReason: combinedReason,
-      },
-      destination: input.destination,
-      options: baseOptions,
-      signal,
-    });
-    if (retry.status === "ok") return retry.rendered;
-    throw error;
-  }
-  } finally {
-    releasePlannedPins?.();
+    const reason = `${primary.encoder} failed, fell back to ${fallback}: ${error instanceof Error ? error.message : String(error)}`;
+    return await encode(fallback, false, [encoderFailure, reason].filter(Boolean).join(" | "));
   }
 }
 

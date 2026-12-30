@@ -1,3 +1,4 @@
+import { resolveFramePolicy } from "./frame-policy.js";
 import { isOpfsUrl } from "./opfs-cache.js";
 import {
   exactTemporalRational,
@@ -180,16 +181,6 @@ function createPictureRuntime(input: {
   let videos: WorkerVideoEntry[] = sourcePlans.map(createVideo);
   let videosById = new Map<string, WorkerVideoEntry>(videos.map(entry => [entry.id, entry]));
 
-  function computeMotionBlurSamplesCap(options?: PictureWorkerPresentOptions): number | undefined {
-    const density = gpuDevice.getEffectiveDensity(options?.density ?? 1);
-    const isDraftCap = Boolean(
-      options?.nodeOverrides?.length
-      || options?.draft
-      || (options?.policyMode === "realtime" && density < 1),
-    );
-    return isDraftCap ? PICTURE_MOTION_BLUR_SAMPLES.draft : undefined;
-  }
-
   const EMPTY_FOOTPRINT: FrameTemporalFootprint = {
     videosBySource: new Map(),
     activeImageIds: new Set(),
@@ -203,11 +194,9 @@ function createPictureRuntime(input: {
   ): FrameTemporalFootprint {
     const comp = state.document?.compositor;
     if (!comp || !comp.nodes || !comp.root) return EMPTY_FOOTPRINT;
-    const cap = computeMotionBlurSamplesCap(options);
     const liveComp = getCurrentCompositor();
-    const policy: CompositorPolicy | null = options?.nodeOverrides?.length
-      ? { nodeOverrides: options.nodeOverrides }
-      : null;
+    const policy = resolveFramePolicy(options);
+    const cap = policy?.motionBlurSamplesCap;
     const shaderUniformOverrides = options?.nodeOverrides?.length
       ? new Map(
           options.nodeOverrides
@@ -678,11 +667,7 @@ function createPictureRuntime(input: {
     const nodeOverrides = options?.nodeOverrides;
     const density = gpuDevice.getEffectiveDensity(options?.density ?? 1);
     const comp = (await gpuDevice.ensureReady(signal)) as PictureCompositor;
-    const framePolicy: CompositorPolicy | null = nodeOverrides?.length
-      ? { nodeOverrides, motionBlurSamplesCap: PICTURE_MOTION_BLUR_SAMPLES.draft, ...(playing ? { holdOnProvisional: true } : {}) }
-      : options?.draft || (options?.policyMode === "realtime" && density < 1)
-        ? { motionBlurSamplesCap: PICTURE_MOTION_BLUR_SAMPLES.draft, ...(playing ? { holdOnProvisional: true } : {}) }
-        : playing ? { holdOnProvisional: true } : null;
+    const framePolicy = resolveFramePolicy(options);
     try {
       if (nodeOverrides?.length && interactiveFrame?.frame === frame && interactiveFrame.comp === comp) {
         signal.throwIfAborted();
@@ -1186,7 +1171,6 @@ function createPictureRuntime(input: {
     discardPackedSlot(slot) {
       try { gpuDevice.getCurrentCompositor()?.discardPackedSlot?.(slot); } catch {}
     },
-    clearPrefetch() { clearCapturePrefetch(); },
     waitSubmittedWorkDone() {
       return gpuDevice.getCurrentCompositor()?.waitSubmittedWorkDone?.() ?? Promise.resolve();
     },
@@ -1377,10 +1361,6 @@ function createPictureRuntime(input: {
         releaseInteractiveFrame();
         return videoPool.presentAtIndex(resolveRuntimeUrl(url), localFrame, 1, signal);
       }, signal),
-    clearSegmentDecoders: () => scheduler.runSerialized(() => {
-      videoPool.clear();
-      getCurrentCompositor()?.clearVideoFrameCache();
-    }),
     captureFrame: (
       frame: number,
       transparent: boolean,
@@ -1572,10 +1552,6 @@ function installPictureWorkerHost(workerScope: PictureWorkerScope): void {
             postWorkerMessage({ kind: "result", id: req.id, value: ok });
             return;
           }
-          case "clearSegmentDecoders":
-            await runtime.clearSegmentDecoders();
-            postWorkerMessage({ kind: "result", id: req.id, value: true });
-            return;
           case "captureFrame": {
             const buffer = await runtime.captureFrame(
               req.frame,
@@ -1589,8 +1565,7 @@ function installPictureWorkerHost(workerScope: PictureWorkerScope): void {
           }
           case "exportVisualRange": {
             const summary = await runtime.exportVisualRange(req.request, controller.signal);
-            const transfer = summary.inlineMp4 !== undefined ? [summary.inlineMp4] : undefined;
-            postWorkerMessage({ kind: "result", id: req.id, value: summary }, transfer);
+            postWorkerMessage({ kind: "result", id: req.id, value: summary });
             return;
           }
           case "exportStills": {

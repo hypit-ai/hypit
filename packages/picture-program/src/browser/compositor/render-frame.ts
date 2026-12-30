@@ -514,11 +514,13 @@ export function createFrameRenderer(
       renderIntoTarget,
     };
 
+    const directFastPath = !rootIsLinear && presentToScreen && packOutput === null && !gpu.requiresCpuReadbackPresentation && comp.canRenderDirectToScreen === true;
     const temporalEvalCtx: TemporalEvalContext = {
       gpu,
       metrics,
       media,
       signal,
+      canYield: !directFastPath,
       compInstanceSeq,
       activeDiscreteFrame,
       instantCacheKey,
@@ -538,6 +540,7 @@ export function createFrameRenderer(
       renderIntoTarget,
     };
 
+    const frameMotion: ShaderEvalContext["frameMotion"] = new Map();
     const shaderEvalCtx: ShaderEvalContext = {
       gpu,
       metrics,
@@ -558,6 +561,7 @@ export function createFrameRenderer(
       rootDensityKey,
       compInstanceSeq,
       feedbackSubtreeFingerprint: id => feedbackSubtreeFingerprintForState(state, id),
+      frameMotion,
       requestedDepthNodes,
       producedDepthByKey,
       isNodeActive,
@@ -1232,7 +1236,6 @@ export function createFrameRenderer(
     const workingBgRgba = rootIsLinear ? srgbToLinearRgba(bgRgba) : bgRgba;
     const rootFormat: OffscreenSurfaceFormat = rootIsLinear ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
     const canvasRegion: PictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
-    const directFastPath = !rootIsLinear && presentToScreen && packOutput === null && !gpu.requiresCpuReadbackPresentation && comp.canRenderDirectToScreen === true;
 
     if (directFastPath && policy?.holdOnProvisional) {
       const isSlotReady = (hit: {
@@ -1355,6 +1358,8 @@ export function createFrameRenderer(
     } finally {
       gpu.discardPendingWork();
       releaseDagCache();
+      for (const { release } of frameMotion.values()) release();
+      frameMotion.clear();
       releaseRequestedDepthNodes();
       gpu.endFrame();
     }

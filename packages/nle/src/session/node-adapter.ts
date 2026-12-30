@@ -414,8 +414,11 @@ function actionRequest(value: unknown): NleStudioActionRequest {
   };
   if (!identity(request.expectedRevision)) throw new Error("NLE Studio Action requires an expectedRevision.");
   if (request.kind !== "delivery") throw new Error("NLE Studio Action kind is invalid.");
-  if (!fields(request, "kind", "expectedRevision", "destination", "profile", "composition", "range", "renderer", "overwrite")
-    || !identity(request.destination) || !renderer(request.renderer)
+  const browserDestination = typeof request.destination === "object"
+    && record(request.destination, "NLE Studio delivery destination").kind === "browser";
+  if (!fields(request, "kind", "expectedRevision", "destination", "profile", "composition", "range", "renderer", "overwrite", "clientId")
+    || !(identity(request.destination) || browserDestination)
+    || (request.clientId !== undefined && !identity(request.clientId)) || (browserDestination && request.clientId === undefined) || !renderer(request.renderer)
     || (request.overwrite !== undefined && typeof request.overwrite !== "boolean")
     || (request.composition !== undefined && !identity(request.composition))) {
     throw new Error("NLE Studio delivery Action fields are invalid.");
@@ -793,40 +796,8 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         sendJson(response, 202, await studio.startAction(actionRequest(await jsonBody(request))));
         return true;
       }
-      if (request.method === "POST" && pathname === "/api/delivery/client-download") {
-        const body = record(await jsonBody(request), "NLE Studio client download request");
-        const validated = actionRequest({
-          kind: "delivery",
-          expectedRevision: body.expectedRevision,
-          destination: "exports/client-download.mp4",
-          profile: body.profile,
-          ...(body.composition === undefined ? {} : { composition: body.composition }),
-          ...(body.range === undefined ? {} : { range: body.range }),
-        });
-        if (!("picture" in validated.profile)) {
-          throw new Error("Browser local download requires a video delivery profile.");
-        }
-        const clientId = typeof body.clientId === "string" && body.clientId.trim().length > 0
-          ? body.clientId.trim()
-          : undefined;
-        const plan = await studio.prepareClientDownload({
-          expectedRevision: validated.expectedRevision,
-          profile: validated.profile,
-          ...(validated.composition === undefined ? {} : { composition: validated.composition }),
-          ...(validated.range === undefined ? {} : { range: validated.range }),
-          ...(clientId === undefined ? {} : { clientId }),
-        });
-        sendJson(response, 200, plan);
-        return true;
-      }
-      if (request.method === "DELETE" && pathname.startsWith("/api/delivery/client-download/")) {
-        const sessionId = decodeURIComponent(pathname.slice("/api/delivery/client-download/".length));
-        if (sessionId.length === 0 || sessionId.includes("/")) {
-          throw new Error("NLE Studio client download sessionId is invalid.");
-        }
-        await studio.releaseClientDownload(sessionId);
-        response.writeHead(204, { "cache-control": "no-store" });
-        response.end();
+      if (request.method === "GET" && pathname === "/api/actions") {
+        sendJson(response, 200, studio.activeActions(url.searchParams.get("clientId") ?? undefined));
         return true;
       }
       if ((request.method === "GET" || request.method === "DELETE")
@@ -863,9 +834,18 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         const body = record(await jsonBody(request), "Preview playhead report");
         studio.reportPreviewPlayhead({
           ...(typeof body.playheadFrame === "number" ? { playheadFrame: body.playheadFrame } : {}),
+          ...(typeof body.active === "boolean" ? { active: body.active } : {}),
           ...(typeof body.slowFrame === "number" ? { slowFrame: body.slowFrame } : {}),
           ...(typeof body.durationMs === "number" ? { durationMs: body.durationMs } : {}),
         });
+        response.writeHead(204, { "cache-control": "no-store" }).end();
+        return true;
+      }
+      if (request.method === "POST" && (pathname === "/api/preview/broken-segment" || pathname === "/api/media/proxy/retry")) {
+        const body = record(await jsonBody(request), "NLE Studio request");
+        const subject = pathname === "/api/media/proxy/retry" ? body.media : body.signature;
+        if (!identity(subject)) throw new Error("NLE Studio request fields are invalid.");
+        await (pathname === "/api/media/proxy/retry" ? studio.retryMediaProxy(subject) : studio.reportBrokenSegment(subject));
         response.writeHead(204, { "cache-control": "no-store" }).end();
         return true;
       }

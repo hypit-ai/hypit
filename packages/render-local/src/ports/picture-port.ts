@@ -1,12 +1,15 @@
 import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { CompositorBackendPreference, PictureFrameRequest } from "@hypit/picture-program";
 import {
   videoDeliveryFormatSpec,
-  type PictureClientDownloadSession,
+  type PictureBrowserDeliveryHandle,
+  type PictureBrowserDeliverySegment,
   type PictureDeliveryOutputFile,
   type PictureFrameCapture,
   type PictureFrameCaptureRequest,
+  type PictureRenderSegmentArtifact,
   type PictureRenderSegmentStore,
   type PictureVideoCapabilities,
   type PictureVideoDeliveryPlan,
@@ -28,12 +31,18 @@ import {
   capturePictureFramesLocally,
   openPictureFrameCaptureLocally,
   renderPictureStillDeliveryLocally,
-  renderPictureVisualLocally,
+  isWebCodecsUnavailableError,
+  renderRawVisualLocally,
 } from "../render.js";
+import { findDeliverySegment, planDeliveryExecution, type PlanDeliveryExecutionInput } from "../execution-plan.js";
+import { mergeExecutionTimings } from "../execution-timings.js";
+import { resolveRenderRoute, type RenderRoute } from "../render-route.js";
+import { extractPassthroughSegments, renderDeliverySegments } from "../segment-delivery.js";
 import type { RenderStageRegistry } from "../server.js";
 import {
   NO_RENDER_CLIENT_CONNECTED_CODE,
   NoRenderClientError,
+  RemoteRawRgbaDisallowedError,
   resolveRawRgbaPictureBackend,
   type PictureFrameCaptureFormatOptions,
   type PictureVisualExecutionTelemetry,
@@ -41,11 +50,13 @@ import {
 } from "../types.js";
 import type { LocalWarmRenderWorker } from "../warm-worker.js";
 import type { AudioExecutor } from "./audio-port.js";
-import { prepareClientDownloadSession } from "./client-download.js";
 import { buildHardwareProfile, type MediaToolchain } from "./media-port.js";
 import { publishDeliveryFile, type ContainerMuxer } from "./muxer-port.js";
 
 /** Port 4: Transport-agnostic GPU picture scheduling, still/video export, and capture. */
+
+/** How long an export waits for its browser after the page was closed or reloaded. */
+const BROWSER_RETURN_MS = 30_000;
 
 function stripImageExtension(filePath: string): string {
   const match = /\.(?:png|jpe?g)$/iu.exec(filePath);
@@ -75,10 +86,10 @@ export type PictureExecutor = {
     request: PictureFrameCaptureRequest,
     signal?: AbortSignal,
   ): Promise<PictureFrameCapture>;
-  prepareClientDownload(
+  executeForBrowser(
     plan: PictureVideoDeliveryPlan,
-    options?: { readonly clientId?: string; readonly signal?: AbortSignal },
-  ): Promise<PictureClientDownloadSession>;
+    options: Pick<PictureVideoExecutionOptions, "signal" | "onProgress"> & { readonly clientId: string },
+  ): Promise<PictureBrowserDeliveryHandle>;
   close(): Promise<void>;
 };
 
@@ -90,9 +101,9 @@ export type LocalPictureExecutorOptions = {
   readonly gpuGate: RenderClientGpuGate;
   readonly stageRegistry: RenderStageRegistry;
   readonly backend?: PictureWorkerBackend;
-  readonly warmWorker?: LocalWarmRenderWorker;
+  readonly warmWorker: LocalWarmRenderWorker;
   readonly preferredBackend?: CompositorBackendPreference;
-  readonly segmentStore?: PictureRenderSegmentStore;
+  readonly segmentStore: PictureRenderSegmentStore;
   readonly onGpuObserved?: (info: GpuRendererInfo) => void;
 };
 
@@ -110,7 +121,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
 
   const clientProfile = (): RenderClientProfile | undefined => {
     if (backend === undefined) return undefined;
-    return enrichRenderClientProfile(backend.clientProfile(), warmWorker?.gpuInfo ?? observedGpu);
+    return enrichRenderClientProfile(backend.clientProfile(), warmWorker.gpuInfo ?? observedGpu);
   };
 
   const requireBackend = (): PictureWorkerBackend => {
@@ -167,13 +178,18 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     readonly targetBackend: PictureWorkerBackend | undefined;
     readonly reason: string;
     readonly forceLocalHeadless?: boolean;
+    /** Browser tab that has to render, when the request came from one. */
+    readonly clientId?: string;
     readonly signal?: AbortSignal;
   }): Promise<{ readonly targetClientId?: string; readonly release: () => void }> => {
     const activeBackend = input.targetBackend;
-    const profile = activeBackend?.clientProfile();
+    const profile = input.clientId === undefined
+      ? activeBackend?.clientProfile()
+      : activeBackend?.clientProfileFor?.(input.clientId);
+    if (input.forceLocalHeadless !== true && profile === undefined) throw new NoRenderClientError();
     const isLocalHeadless = input.forceLocalHeadless === true
       || activeBackend?.id === "hypit.picture.chromium-local";
-    const isLoopback = isLocalHeadless || activeBackend?.locality === "loopback";
+    const isLoopback = isLocalHeadless || profile?.locality === "loopback";
     const targetClientId = isLocalHeadless ? undefined : profile?.clientId;
     const releaseCpu = cpuGate.beginPriorityWork(input.reason);
     const releaseGpu = gpuGate.beginExport(input.reason, isLoopback ? undefined : targetClientId);
@@ -204,6 +220,201 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
         releaseCpu();
       },
     };
+  };
+
+  const renderOptions = () => ({
+    ffmpegPath: media.paths.ffmpegPath,
+    ffprobePath: media.paths.ffprobePath,
+    stageRegistry,
+    ...(preferredBackend === undefined ? {} : { preferredBackend }),
+    ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
+    ...(media.onRemuxWrite === undefined ? {} : { onRemuxWrite: media.onRemuxWrite }),
+    allowHevcDirect: allowHevcDirectForClient(),
+    warmWorker,
+    onGpuObserved: recordGpu,
+  });
+
+  const clientOption = (clientId: string | undefined) => clientId === undefined ? {} : { clientId };
+
+  /** Resolve once a browser can go on with an export whose browser went away. */
+  const awaitSuccessor = async (lost: RenderClientProfile, signal: AbortSignal): Promise<RenderClientProfile> => {
+    // A remote movie lives in one browser, so only that browser can continue it. Here any browser can.
+    const find = () => lost.locality === "remote"
+      ? backend?.clientProfileOfBrowser?.(lost.browserId)
+      : backend?.clientProfileFor?.(lost.clientId) ?? backend?.clientProfile();
+    return await new Promise((resolve, reject) => {
+      const finish = (settle: () => void) => {
+        clearTimeout(timer);
+        unsubscribe?.();
+        signal.removeEventListener("abort", onAbort);
+        settle();
+      };
+      const check = () => {
+        const profile = find();
+        if (profile !== undefined) finish(() => resolve(profile));
+      };
+      const onAbort = () => finish(() => reject(signal.reason));
+      const timer = setTimeout(() => finish(() => reject(new NoRenderClientError())), BROWSER_RETURN_MS);
+      const unsubscribe = backend?.onTopologyChanged?.(check);
+      signal.addEventListener("abort", onAbort, { once: true });
+      check();
+    });
+  };
+
+  /** One export's hold on the GPU. Taken when the first frame has to be rendered, released once. */
+  const gpuReservation = (input: { readonly reason: string; readonly signal: AbortSignal; readonly client: RenderClientProfile | undefined; readonly clientId?: string }) => {
+    let held: ReturnType<typeof acquireGpuExecutionGates> | undefined;
+    let { client, clientId } = input;
+    const release = () => {
+      void held?.then(gates => gates.release(), () => undefined);
+      held = undefined;
+    };
+    return {
+      /** Move to the browser that can continue. Rejects with `error` when no browser went away. */
+      recover: async (error: unknown): Promise<void> => {
+        const gone = client !== undefined && backend?.clientProfileFor?.(client.clientId) === undefined;
+        if (client === undefined || !(gone || error instanceof NoRenderClientError || (error instanceof Error && error.name === "AbortError"))) throw error;
+        release();
+        client = await awaitSuccessor(client, input.signal);
+        clientId = clientId === undefined ? undefined : client.clientId;
+      },
+      reserve: async (options: { readonly forceLocalHeadless?: boolean } = {}): Promise<{ readonly clientId?: string }> => {
+        held ??= acquireGpuExecutionGates({
+          targetBackend: backend, reason: input.reason, signal: input.signal, ...clientOption(clientId), ...options,
+        });
+        return clientOption((await held).targetClientId);
+      },
+      release,
+    };
+  };
+
+  type H264Part = { readonly path: string; readonly opfsKey?: string; readonly frameCount: number };
+
+  /** Everything an H.264 movie is joined from: lossless copies of project Media, or stored segments. */
+  const prepareH264Parts = async (input: {
+    readonly plan: PictureVideoDeliveryPlan;
+    readonly directory: string;
+    readonly signal: AbortSignal;
+    readonly gpu: ReturnType<typeof gpuReservation>;
+    readonly onProgress: (progress: { readonly completedFrames: number; readonly totalFrames: number }) => void;
+    /** Browser that renders and stores this movie's segments. */
+    readonly route: RenderRoute;
+    /** `host` needs every part as a file. `browser` reads its own segments from its own storage. */
+    readonly target: "host" | "browser";
+  }): Promise<{
+    readonly parts: readonly H264Part[];
+    readonly detail: PictureVisualExecutionTelemetry;
+    readonly replacedSegments: number;
+    readonly colorimetry?: PictureRenderSegmentArtifact["colorimetry"];
+    readonly release: () => void;
+  }> => {
+    const { plan, signal } = input;
+    const { program, quality } = plan.visual;
+    const { cache } = plan;
+    if (cache === undefined) throw new Error("H.264 delivery requires a segment plan.");
+    const range = plan.visual.range ?? { startFrame: 0, endFrameExclusive: program.frameCount };
+    const request: PlanDeliveryExecutionInput = {
+      program, range, quality, segmentStore, cache, signal, ffprobePath: media.paths.ffprobePath,
+      ...(input.route.kind === "browser" ? { browserId: input.route.browserId } : {}),
+      ...(plan.smartRender === undefined ? {} : { smartRender: plan.smartRender }),
+    };
+    const execution = await planDeliveryExecution(request);
+    if (execution.kind === "passthrough") {
+      const paths = await extractPassthroughSegments({
+        segments: execution.segments, frameRate: program.frameRate, directory: input.directory, muxer, signal,
+      });
+      const frames = range.endFrameExclusive - range.startFrame;
+      input.onProgress({ completedFrames: frames, totalFrames: frames });
+      return {
+        parts: paths.map((path, index) => ({ path, frameCount: execution.segments[index]!.frameCount })),
+        detail: {
+          capture: "stream-copy", encoder: "stream-copy", codec: "h264", hardwareEncoder: false,
+          timings: mergeExecutionTimings([], { passthroughFrames: frames }),
+        },
+        replacedSegments: 0,
+        release: () => {},
+      };
+    }
+    const rendered = await renderDeliverySegments({
+      segments: execution.segments, plan, scope: cache.scope, store: segmentStore,
+      reserveGpu: () => input.gpu.reserve(), recover: error => input.gpu.recover(error),
+      findStored: span => findDeliverySegment(request, span), signal, onProgress: input.onProgress,
+    });
+    try {
+      const parts: H264Part[] = [];
+      for (const artifact of rendered.artifacts) {
+        const { frameCount, location } = artifact;
+        if (location.kind === "host-disk") {
+          parts.push({ path: location.path, frameCount });
+        } else if (input.target === "browser") {
+          parts.push({ path: "", opfsKey: location.opfsKey, frameCount });
+        } else {
+          const path = join(input.directory, `segment-${parts.length}.mp4`);
+          if (!await segmentStore.copyFromBrowser(artifact, path, signal)) {
+            const missing = new Error("The browser no longer stores part of this movie. Export again to render it.");
+            // The page may only be reloading.
+            await input.gpu.recover(missing);
+            if (!await segmentStore.copyFromBrowser(artifact, path, signal)) throw missing;
+          }
+          parts.push({ path, frameCount });
+        }
+      }
+      const { colorimetry } = rendered.artifacts[0] ?? {};
+      return {
+        parts,
+        detail: rendered.detail,
+        replacedSegments: rendered.replacedSegments,
+        ...(colorimetry === undefined ? {} : { colorimetry }),
+        release: rendered.release,
+      };
+    } catch (error) {
+      rendered.release();
+      throw error;
+    }
+  };
+
+  const executionReport = (
+    renderer: PictureVideoRenderer,
+    detail: PictureVisualExecutionTelemetry,
+    totalFrames: number,
+    startedAt: number,
+    replacedSegments: number,
+  ): PictureVideoExecutionReport => {
+    const seconds = Math.max(0.001, (performance.now() - startedAt) / 1000);
+    const { capture, encoder, codec, hardwareEncoder, gpuBackend, gpuBackendReason, gpuRenderer, hardwareGpu, timings, fallbackReason } = detail;
+    const execution: PictureVideoExecutionReport = {
+      renderer,
+      capture,
+      encoder,
+      hardwareEncoder,
+      throughputFps: Number((totalFrames / seconds).toFixed(2)),
+      ...(codec === undefined ? {} : { codec }),
+      ...(gpuBackend === undefined ? {} : { gpuBackend }),
+      ...(gpuBackendReason === undefined ? {} : { gpuBackendReason }),
+      ...(gpuRenderer === undefined ? {} : { gpuRenderer }),
+      ...(hardwareGpu === undefined ? {} : { hardwareGpu }),
+      ...(timings === undefined ? {} : { timings }),
+      ...(fallbackReason === undefined ? {} : { fallbackReason }),
+      ...(replacedSegments === 0 ? {} : { replacedSegments }),
+    };
+    const facts = [
+      `[hypit:export] ${totalFrames}f in ${seconds.toFixed(1)}s (${execution.throughputFps} fps)`,
+      `${capture} ${encoder}(${hardwareEncoder ? "hw" : "sw"}${codec === undefined ? "" : `:${codec}`})`,
+      gpuRenderer === undefined ? "" : `gpu=${gpuRenderer}${gpuBackend === undefined ? "" : `(${gpuBackend})`}`,
+      timings === undefined ? "" : [
+        `decode=${timings.decodeMs}ms${timings.decoderMode === undefined || timings.decoderMode === "none" ? "" : `(${timings.decoderMode})`}`,
+        `render=${timings.renderMs}ms encode=${timings.encodeMs}ms`,
+        timings.decoderResets === undefined ? "" : `resets=${timings.decoderResets}`,
+        (timings.peakSurfaces ?? 0) > 0 ? `surf=${timings.peakSurfaces}` : "",
+        (timings.leafRasterizations ?? 0) > 0 ? `leafRast=${timings.leafRasterizations}` : "",
+        (timings.cachedSegmentFrames ?? 0) > 0 ? `cached=${timings.cachedSegmentFrames}f` : "",
+        (timings.passthroughFrames ?? 0) > 0 ? `copy=${timings.passthroughFrames}f` : "",
+      ].filter(Boolean).join(" "),
+      replacedSegments === 0 ? "" : `reencoded=${replacedSegments} segments`,
+      fallbackReason === undefined ? "" : `fallback=${fallbackReason}`,
+    ];
+    process.stderr.write(`${facts.filter(Boolean).join(", ")}\n`);
+    return execution;
   };
 
   const executeStill = async (
@@ -287,7 +498,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
       releaseGates = gates.release;
       const targetClientId = gates.targetClientId;
       const onProgress = (frames: { completedFrames: number; totalFrames: number }) =>
-        execOptions.onProgress?.({ phase: "visual", attempt: "initial", ...frames });
+        execOptions.onProgress?.({ phase: "visual", ...frames });
       onProgress({ completedFrames: 0, totalFrames });
       const rendered = await renderPictureStillDeliveryLocally({
         backend: activeBackend,
@@ -306,8 +517,8 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           ...(media.onRemuxWrite === undefined ? {} : { onRemuxWrite: media.onRemuxWrite }),
           allowHevcDirect: allowHevcDirectForClient(),
           ...(targetClientId === undefined ? {} : { targetClientId }),
-          ...(warmWorker === undefined ? {} : { warmWorker }),
-          ...(segmentStore === undefined ? {} : { segmentStore }),
+          warmWorker,
+          segmentStore,
           ...(plan.cache === undefined ? {} : { cache: plan.cache }),
           onGpuObserved: recordGpu,
           onExecutionDetail: (next: PictureVisualExecutionTelemetry) => { detail = next; },
@@ -399,156 +610,200 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
       }
     }
     await mkdir(dirname(execOptions.destination), { recursive: true });
+    const requester = execOptions.clientId === undefined ? undefined : backend?.clientProfileFor?.(execOptions.clientId);
+    const client = requester ?? backend?.clientProfile();
+    const route = resolveRenderRoute(client);
     const videoExt = formatSpec.extension;
     const directory = await mkdtemp(join(dirname(execOptions.destination), ".hypit-picture-video-"));
     const visualPath = join(directory, `visual${videoExt}`);
-    const audioPath = join(directory, "audio.wav");
-    const outputPath = join(directory, `delivery${videoExt}`);
+    let outputPath = join(directory, `delivery${videoExt}`);
     const exportStartedAt = performance.now();
     const runController = new AbortController();
-    const combinedSignal = execOptions.signal === undefined
+    const signal = execOptions.signal === undefined
       ? runController.signal
       : AbortSignal.any([runController.signal, execOptions.signal]);
-    let audioAlreadyMuxed = false;
+    const range = plan.visual.range ?? { startFrame: 0, endFrameExclusive: plan.visual.program.frameCount };
+    const totalFrames = range.endFrameExclusive - range.startFrame;
+    const { frameRate } = plan.visual.program;
+    const onProgress = (frames: { completedFrames: number; totalFrames: number }) =>
+      execOptions.onProgress?.({ phase: "visual", ...frames });
+
     const effectiveAudio = formatSpec.supportsAudio ? plan.audio : undefined;
     let audioPending = effectiveAudio !== undefined;
-    // Start audioTask before beginPriorityWork so materializeAudioFile synchronously claims any
-    // matching in-flight prewarm stream before synchronous CPU priority preemption aborts idle streams.
+    // Start audio before reserving the GPU, so it can take over a matching mixdown that is already streaming.
     const audioTask = effectiveAudio === undefined
       ? Promise.resolve(undefined)
       : audio.renderAudio({
           program: effectiveAudio,
-          destination: audioPath,
+          destination: join(directory, "audio.wav"),
           format: formatSpec.audioFormat ?? "wav-16",
           ...(plan.cache?.scope === undefined ? {} : { cacheScope: plan.cache.scope }),
           ...(plan.range === undefined ? {} : { range: plan.range }),
-          signal: combinedSignal,
-        }).then(value => {
-          audioPending = false;
-          return value;
-        });
-    const forceLocalHeadless = format !== "mp4" || plan.visual.picture.alpha === "straight";
-    const audioPathPromise = effectiveAudio !== undefined
-      ? audioTask.then(value => value?.resource.address)
-      : undefined;
-    void audioPathPromise?.catch(() => undefined);
+          signal,
+        }).finally(() => { audioPending = false; });
+    audioTask.catch(error => runController.abort(error));
 
-    let releaseGates: (() => void) | undefined;
-    let targetClientId: string | undefined;
-
-    const renderVisual = async () => {
-      const range = plan.visual.range;
-      const totalFrames = range === undefined ? plan.visual.program.frameCount : range.endFrameExclusive - range.startFrame;
-      let detail: PictureVisualExecutionTelemetry | undefined;
-      const onProgress = (frames: { completedFrames: number; totalFrames: number }) =>
-        execOptions.onProgress?.({ phase: "visual", attempt: "initial", ...frames });
-      onProgress({ completedFrames: 0, totalFrames });
-      const visual = await renderPictureVisualLocally({
-        ...(backend === undefined ? {} : { backend }),
-        request: plan.visual,
-        destination: visualPath,
-        options: {
-          ffmpegPath: media.paths.ffmpegPath,
-          ffprobePath: media.paths.ffprobePath,
-          format,
-          stageRegistry,
-          ...(preferredBackend === undefined ? {} : { preferredBackend }),
-          ...(plan.loop === undefined ? {} : { loop: plan.loop }),
-          ...(audioPathPromise === undefined ? {} : { audioPathPromise, onAudioMuxed: () => { audioAlreadyMuxed = true; } }),
-          ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
-          ...(media.onRemuxWrite === undefined ? {} : { onRemuxWrite: media.onRemuxWrite }),
-          allowHevcDirect: allowHevcDirectForClient(),
-          ...(targetClientId === undefined ? {} : { targetClientId }),
-          ...(warmWorker === undefined ? {} : { warmWorker }),
-          ...(segmentStore === undefined ? {} : { segmentStore }),
-          ...(plan.cache === undefined ? {} : { cache: plan.cache }),
-          ...(plan.smartRender === undefined ? {} : { smartRender: plan.smartRender }),
-          muxer,
-          onGpuObserved: recordGpu,
-          onExecutionDetail: (next: PictureVisualExecutionTelemetry) => { detail = next; },
-          onProgress,
-          signal: combinedSignal,
-        },
-      });
-      const elapsedSec = Math.max(0.001, (performance.now() - exportStartedAt) / 1000);
-      const execution: PictureVideoExecutionReport = {
-        renderer,
-        capture: detail?.capture ?? "webcodecs",
-        encoder: detail?.encoder ?? "webcodecs",
-        ...(detail?.codec === undefined ? {} : { codec: detail.codec }),
-        hardwareEncoder: detail?.hardwareEncoder ?? false,
-        ...(detail?.gpuBackend === undefined ? {} : { gpuBackend: detail.gpuBackend }),
-        ...(detail?.gpuBackendReason === undefined ? {} : { gpuBackendReason: detail.gpuBackendReason }),
-        ...(detail?.gpuRenderer === undefined ? {} : { gpuRenderer: detail.gpuRenderer }),
-        ...(detail?.hardwareGpu === undefined ? {} : { hardwareGpu: detail.hardwareGpu }),
-        throughputFps: Number((totalFrames / elapsedSec).toFixed(2)),
-        ...(detail?.timings === undefined ? {} : { timings: detail.timings }),
-        ...(detail?.fallbackReason === undefined ? {} : { fallbackReason: detail.fallbackReason }),
-      };
-      const timingSummary = execution.timings === undefined
-        ? ""
-        : ` · decode=${execution.timings.decodeMs}ms`
-          + `${execution.timings.decoderMode && execution.timings.decoderMode !== "none" ? `(${execution.timings.decoderMode})` : ""}`
-          + ` render=${execution.timings.renderMs}ms encode=${execution.timings.encodeMs}ms`
-          + `${execution.timings.decoderResets !== undefined ? ` resets=${execution.timings.decoderResets}` : ""}`
-          + `${execution.timings.peakSurfaces !== undefined && execution.timings.peakSurfaces > 0 ? ` surf=${execution.timings.peakSurfaces}` : ""}`
-          + `${execution.timings.leafRasterizations !== undefined && execution.timings.leafRasterizations > 0 ? ` leafRast=${execution.timings.leafRasterizations}` : ""}`
-          + `${execution.timings.cachedSegmentFrames !== undefined && execution.timings.cachedSegmentFrames > 0 ? ` cached=${execution.timings.cachedSegmentFrames}f` : ""}`
-          + `${execution.timings.passthroughFrames !== undefined && execution.timings.passthroughFrames > 0 ? ` copy=${execution.timings.passthroughFrames}f` : ""}`;
-      const encSummary = `${execution.encoder}(${execution.hardwareEncoder ? "hw" : "sw"}${execution.codec ? `:${execution.codec}` : ""})`;
-      const gpuSummary = execution.gpuRenderer
-        ? ` · gpu=${execution.gpuRenderer}${execution.gpuBackend ? `(${execution.gpuBackend})` : ""}`
-        : "";
-      const fallbackSummary = execution.fallbackReason ? ` · fallback=${execution.fallbackReason}` : "";
-      process.stderr.write(
-        `[hypit:export] ${totalFrames}f in ${elapsedSec.toFixed(1)}s (${execution.throughputFps} fps) · ${execution.capture} ${encSummary}${gpuSummary}${timingSummary}${fallbackSummary}\n`,
-      );
-      return { visual, execution };
-    };
-
+    const gpu = gpuReservation({ reason: "Preempted by active video export.", signal, client, ...clientOption(execOptions.clientId) });
     try {
-      const gates = await acquireGpuExecutionGates({
-        targetBackend: backend,
-        reason: "Preempted by active video export.",
-        forceLocalHeadless,
-        signal: combinedSignal,
-      });
-      releaseGates = gates.release;
-      targetClientId = gates.targetClientId;
-      const [{ visual, execution }, audioResult] = await Promise.all([
-        renderVisual().then(value => {
-          if (audioPending) execOptions.onProgress?.({ phase: "audio" });
-          return value;
-        }, (error) => {
-          runController.abort(error);
-          throw error;
-        }),
-        audioTask,
-      ]);
-      execOptions.signal?.throwIfAborted();
-      execOptions.onProgress?.({ phase: "mux" });
-      if (audioAlreadyMuxed || audioResult === undefined) {
-        const info = await stat(visual.resource.address);
-        await publishDeliveryFile(visual.resource.address, execOptions.destination, execOptions.overwrite === true);
-        return { resource: { ...visual.resource, size: info.size, address: execOptions.destination }, execution };
+      onProgress({ completedFrames: 0, totalFrames });
+      let detail: PictureVisualExecutionTelemetry | undefined;
+      let replacedSegments = 0;
+      /** Files to join, or one finished picture track in another format. */
+      let parts: readonly string[] | undefined;
+      let encoderFailure: string | undefined;
+      let releaseSegments = () => {};
+      if (formatSpec.primarySink === "encoded-h264" && plan.visual.picture.alpha !== "straight") {
+        try {
+          const prepared = await prepareH264Parts({ plan, directory, signal, onProgress, gpu, route, target: "host" });
+          releaseSegments = prepared.release;
+          detail = prepared.detail;
+          replacedSegments = prepared.replacedSegments;
+          parts = prepared.parts.map(part => part.path);
+        } catch (error) {
+          if (signal.aborted || !isWebCodecsUnavailableError(error) || route.kind === "browser") {
+            throw error;
+          }
+          encoderFailure = error instanceof Error ? error.message : String(error);
+        }
       }
-      const result = await muxer.muxVideoAudio({
-        visual,
-        format,
-        audio: audioResult,
-        destination: outputPath,
-        ...(execOptions.signal === undefined ? {} : { signal: execOptions.signal }),
-      });
-      execOptions.signal?.throwIfAborted();
+      try {
+        if (parts === undefined) {
+          if (resolveRenderRoute(requester).kind === "browser") throw new RemoteRawRgbaDisallowedError();
+          await gpu.reserve({ forceLocalHeadless: true });
+          const rendered = await renderRawVisualLocally({
+            backend,
+            request: plan.visual,
+            destination: visualPath,
+            ...(encoderFailure === undefined ? {} : { encoderFailure }),
+            options: {
+              ...renderOptions(),
+              format,
+              ...(plan.loop === undefined ? {} : { loop: plan.loop }),
+              onExecutionDetail: (next: PictureVisualExecutionTelemetry) => { detail = next; },
+              onProgress,
+              signal,
+            },
+          });
+          parts = [rendered.resource.address];
+        }
+        gpu.release();
+        if (audioPending) execOptions.onProgress?.({ phase: "audio" });
+        const audioPath = (await audioTask)?.resource.address;
+        signal.throwIfAborted();
+        execOptions.onProgress?.({ phase: "mux" });
+        // A finished track that needs no audio is the delivery itself.
+        if (audioPath === undefined && parts.length === 1 && dirname(parts[0]!) === directory) {
+          outputPath = parts[0]!;
+        } else {
+          await muxer.concatSegmentsLosslessly({
+            format, segmentPaths: parts, destination: outputPath, frameRate, ...(audioPath === undefined ? {} : { audioPath }), signal,
+          });
+        }
+      } finally {
+        releaseSegments();
+      }
+      signal.throwIfAborted();
       await publishDeliveryFile(outputPath, execOptions.destination, execOptions.overwrite === true);
-      return { resource: { ...result, address: execOptions.destination }, execution };
+      const { size } = await stat(execOptions.destination);
+      const execution = executionReport(renderer, detail!, totalFrames, exportStartedAt, replacedSegments);
+      return { resource: { address: execOptions.destination, mediaType: formatSpec.mediaType, size }, execution };
     } catch (error) {
       runController.abort(error);
       throw error;
     } finally {
+      gpu.release();
       await audioTask.catch(() => undefined);
-      releaseGates?.();
       await rm(directory, { recursive: true, force: true });
+    }
+  };
+
+  const executeForBrowser: PictureExecutor["executeForBrowser"] = async (plan, options) => {
+    const { clientId } = options;
+    const client = backend?.clientProfileFor?.(clientId);
+    if (client === undefined) throw new NoRenderClientError();
+    const route = resolveRenderRoute(client);
+    if (route.kind !== "browser") throw new Error("This browser runs on the Host's machine. Export the video to a file instead.");
+    const format = plan.format ?? "mp4";
+    if (videoDeliveryFormatSpec(format).primarySink !== "encoded-h264" || plan.visual.picture.alpha === "straight") {
+      throw new RemoteRawRgbaDisallowedError();
+    }
+    if (plan.audio !== undefined) audio.validateAudio(plan.audio, plan.range);
+    await media.checkReady();
+    const startedAt = performance.now();
+    const controller = new AbortController();
+    const signal = options.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, options.signal]);
+    const { program } = plan.visual;
+    const range = plan.visual.range ?? { startFrame: 0, endFrameExclusive: program.frameCount };
+    const totalFrames = range.endFrameExclusive - range.startFrame;
+    const directory = await mkdtemp(join(tmpdir(), "hypit-browser-delivery-"));
+    const files = new Map<string, string>();
+    const activity = new Set<() => void>();
+    const gpu = gpuReservation({ reason: "Preempted by active video export.", signal, client, clientId });
+    let mounted: Awaited<ReturnType<RenderStageRegistry["mount"]>> | undefined;
+    let releaseSegments = () => {};
+    let closing: Promise<void> | undefined;
+    const close = () => closing ??= (async () => {
+      activity.clear();
+      releaseSegments();
+      await mounted?.close().catch(() => undefined);
+      await rm(directory, { recursive: true, force: true });
+    })();
+    const audioPath = join(directory, "audio.aac");
+    const audioTask = plan.audio === undefined ? Promise.resolve() : audio.executeAudio({
+      audio: plan.audio,
+      format: "aac",
+      bitrateKbps: 192,
+      ...(plan.cache === undefined ? {} : { cache: { scope: plan.cache.scope } }),
+      ...(plan.range === undefined ? {} : { range: plan.range }),
+    }, { destination: audioPath, overwrite: true, signal }).then(() => { files.set("/audio.aac", audioPath); });
+    audioTask.catch(error => controller.abort(error));
+    try {
+      const prepared = await prepareH264Parts({
+        plan, directory, signal, gpu, route, target: "browser",
+        onProgress: frames => options.onProgress?.({ phase: "visual", ...frames }),
+      });
+      releaseSegments = prepared.release;
+      gpu.release();
+      options.onProgress?.({ phase: "audio" });
+      await audioTask;
+      signal.throwIfAborted();
+      const segments = prepared.parts.map((part, index): PictureBrowserDeliverySegment => {
+        if (part.opfsKey !== undefined) return { kind: "browser", opfsKey: part.opfsKey, frameCount: part.frameCount };
+        files.set(`/segment-${index}.mp4`, part.path);
+        return { kind: "host", url: `segment-${index}.mp4`, frameCount: part.frameCount };
+      });
+      if (files.size > 0) {
+        mounted = await stageRegistry.mount(directory, {
+          getState: () => { throw new Error("A browser delivery has no picture programme."); },
+          referencedArtifacts: files,
+          onAccess: () => { for (const listener of activity) listener(); },
+        });
+      }
+      const located = (name: string) => new URL(name, mounted!.url).pathname;
+      return {
+        delivery: {
+          width: program.canvas.width,
+          height: program.canvas.height,
+          frameRate: program.frameRate,
+          totalFrames,
+          ...(prepared.colorimetry === undefined ? {} : { colorimetry: prepared.colorimetry }),
+          ...(files.has("/audio.aac") ? { audioUrl: located("audio.aac") } : {}),
+          segments: segments.map(segment => segment.kind === "host" ? { ...segment, url: located(segment.url) } : segment),
+          execution: executionReport("chromium", prepared.detail, totalFrames, startedAt, prepared.replacedSegments),
+        },
+        onActivity(listener) {
+          activity.add(listener);
+          return () => { activity.delete(listener); };
+        },
+        close,
+      };
+    } catch (error) {
+      controller.abort(error);
+      await audioTask.catch(() => undefined);
+      await close();
+      throw error;
+    } finally {
+      gpu.release();
     }
   };
 
@@ -611,22 +866,6 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
       if (request.program.videoSources.length > 0) await media.checkReady();
       const format = captureOptions.format ?? "jpg";
       const quality = captureOptions.quality ?? 0.85;
-      if (warmWorker === undefined) {
-        const [captured] = await capturePictureFramesLocally({
-          backend: activeBackend,
-          request,
-          options: {
-            ffmpegPath: media.paths.ffmpegPath,
-            ffprobePath: media.paths.ffprobePath,
-            stageRegistry,
-            ...(preferredBackend === undefined ? {} : { preferredBackend }),
-            ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
-            allowHevcDirect: allowHevcDirectForClient(),
-            ...(callerSignal === undefined ? {} : { signal: callerSignal }),
-          },
-        });
-        return captured!;
-      }
       while (true) {
         callerSignal?.throwIfAborted();
         const clientId = activeBackend.clientProfile()?.clientId;
@@ -778,23 +1017,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
         throw error;
       }
     },
-    prepareClientDownload(plan, dlOptions) {
-      return prepareClientDownloadSession(
-        {
-          media,
-          audio,
-          muxer,
-          gpuGate,
-          stageRegistry,
-          ...(preferredBackend === undefined ? {} : { preferredBackend }),
-          ...(backend === undefined ? {} : { backend }),
-          ...(segmentStore === undefined ? {} : { segmentStore }),
-          allowHevcDirectForClient,
-        },
-        plan,
-        dlOptions,
-      );
-    },
+    executeForBrowser,
     async close() {
       unsubTopology?.();
     },

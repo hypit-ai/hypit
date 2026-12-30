@@ -17,10 +17,10 @@ import {
 } from "@hypit/picture-program";
 import {
   computeH264TargetBitrate,
-  supportsWebCodecsEncodedH264,
   videoDeliveryFormatSpec,
   type PictureRenderSegmentArtifact,
   type PictureRenderSegmentStore,
+  type PictureSegmentSpan,
   type PictureVideoDeliveryCacheHint,
   type PictureVideoFormat,
 } from "@hypit/picture-program/video";
@@ -36,61 +36,41 @@ import {
 } from "./media/index.js";
 import { buildFfmpegAudioMuxArgs } from "./media/audio-mux-args.js";
 
-export type DeliveryExecutionSegment =
-  | {
-      readonly kind: "cached-segment";
-      readonly startFrame: number;
-      readonly endFrameExclusive: number;
-      readonly signature: string;
-      readonly artifact: PictureRenderSegmentArtifact;
-    }
-  | {
-      readonly kind: "passthrough-copy";
-      readonly startFrame: number;
-      readonly endFrameExclusive: number;
-      readonly sourceAddress: string;
-      readonly streamIndex: number;
-      readonly sourceStartSec: number;
-      readonly startAtOrigin: boolean;
-      readonly coversFullSource: boolean;
-      readonly frameCount: number;
-      readonly codec: string;
-      readonly timeBaseKey?: string;
-      readonly singleVideoStreamOnly?: boolean;
-    }
-  | {
-      readonly kind: "gpu-render";
-      readonly startFrame: number;
-      readonly endFrameExclusive: number;
-    };
-
-export type DeliveryExecutionPlan = {
-  readonly range: PictureFrameSpan;
-  readonly segments: readonly DeliveryExecutionSegment[];
-  readonly cachedFrames: number;
-  readonly passthroughFrames: number;
-  readonly gpuFrames: number;
-  /** Observed codec/hardware/colorimetry required for bitstream-homogeneous lossless concat when cached segments are present. */
-  readonly expectedCodec?: string;
-  readonly expectedHardwareEncoder?: boolean;
-  readonly expectedColorimetry?: PictureOutputColorimetry;
-  /** Releases host-disk cache eviction pins acquired for `cached-segment` artifacts in this plan. */
-  readonly releasePins?: () => void;
+/** A lossless copy of project Media that needs no rendering. */
+export type DeliveryPassthroughSegment = {
+  readonly kind: "passthrough-copy";
+  readonly startFrame: number;
+  readonly endFrameExclusive: number;
+  readonly sourceAddress: string;
+  readonly streamIndex: number;
+  readonly sourceStartSec: number;
+  readonly startAtOrigin: boolean;
+  readonly coversFullSource: boolean;
+  readonly frameCount: number;
+  readonly codec: string;
+  readonly timeBaseKey?: string;
+  readonly singleVideoStreamOnly?: boolean;
 };
+
+/** One rendered stretch of the movie. Without an artifact it still has to be rendered. */
+export type DeliveryRenderedSegment = {
+  readonly span: PictureSegmentSpan;
+  readonly artifact?: PictureRenderSegmentArtifact;
+};
+
+export type DeliveryExecutionPlan =
+  | { readonly kind: "passthrough"; readonly segments: readonly DeliveryPassthroughSegment[] }
+  | { readonly kind: "rendered"; readonly segments: readonly DeliveryRenderedSegment[] };
 
 export type PlanDeliveryExecutionInput = {
   readonly program: PictureProgram;
   readonly range: PictureFrameSpan;
   readonly quality: PictureRasterRequest["quality"];
-  readonly format: PictureVideoFormat;
-  readonly alpha: "opaque" | "straight";
-  /** Allow stream-copy passthrough and cached MP4 segment reuse (true for opaque WebCodecs MP4). */
-  readonly allowEncodedReuse?: boolean;
   readonly smartRender?: boolean;
-  readonly segmentStore?: PictureRenderSegmentStore;
-  readonly cache?: PictureVideoDeliveryCacheHint;
-  /** Materialize `client-opfs` cached segments onto host disk via on-demand upload (defaults to true for Host delivery; false for client-side local muxing). */
-  readonly materializeClientOpfs?: boolean;
+  readonly segmentStore: PictureRenderSegmentStore;
+  readonly cache: PictureVideoDeliveryCacheHint;
+  /** Remote browser whose storage can be read besides Host disk. */
+  readonly browserId?: string;
   readonly ffprobePath?: string;
   readonly signal?: AbortSignal;
 };
@@ -206,7 +186,7 @@ async function tryPlanFullPassthrough(input: {
   readonly range: PictureFrameSpan;
   readonly ffprobePath: string;
   readonly signal?: AbortSignal;
-}): Promise<readonly Extract<DeliveryExecutionSegment, { readonly kind: "passthrough-copy" }>[] | undefined> {
+}): Promise<readonly DeliveryPassthroughSegment[] | undefined> {
   const { program, range, ffprobePath, signal } = input;
   if (program.document.compositor.workingSpace?.colorSpace === "linear-srgb") return undefined;
   const boundaries = new Set<number>([range.startFrame, range.endFrameExclusive]);
@@ -267,7 +247,7 @@ async function tryPlanFullPassthrough(input: {
 
   const progNum = BigInt(program.frameRate.numerator);
   const progDen = BigInt(program.frameRate.denominator);
-  const segments: Extract<DeliveryExecutionSegment, { readonly kind: "passthrough-copy" }>[] = [];
+  const segments: DeliveryPassthroughSegment[] = [];
 
   for (const span of rawSpans) {
     signal?.throwIfAborted();
@@ -360,7 +340,7 @@ async function tryPlanFullPassthrough(input: {
  * Losslessly extract an IDR-aligned H.264 segment into an MP4 via `-c:v copy` (zero re-encoding).
  */
 export async function extractPassthroughMp4Segment(input: {
-  readonly segment: Extract<DeliveryExecutionSegment, { readonly kind: "passthrough-copy" }>;
+  readonly segment: DeliveryPassthroughSegment;
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
   readonly destination: string;
   readonly ffmpegPath: string;
@@ -580,28 +560,35 @@ export async function concatMediaSegmentsLosslessly(input: {
   }
 }
 
-/**
- * Stage 3 Execution Planner: maps any compiled PictureProgram + delivery range + RenderCache
- * into an ordered sequence of `passthrough-copy`, `cached-segment`, and `gpu-render` segments.
- */
+/** Whether a stored segment was encoded for exactly this output. */
+function matchesOutput(artifact: PictureRenderSegmentArtifact, span: PictureSegmentSpan, input: PlanDeliveryExecutionInput): boolean {
+  const { program, quality } = input;
+  const { canvas, frameRate } = program;
+  const colorSpace = program.document.compositor.workingSpace?.colorSpace === "linear-srgb" ? "linear-srgb" : "srgb";
+  return artifact.width === canvas.width
+    && artifact.height === canvas.height
+    && artifact.frameCount === span.endFrameExclusive - span.startFrame
+    && artifact.frameRate.numerator === frameRate.numerator
+    && artifact.frameRate.denominator === frameRate.denominator
+    && artifact.quality === quality
+    && (artifact.bitrate === undefined
+      || artifact.bitrate === computeH264TargetBitrate(quality, canvas.width, canvas.height, frameRate.numerator / frameRate.denominator))
+    && (artifact.colorSpace ?? "srgb") === colorSpace;
+}
+
+/** Look up one stretch of the movie, encoded for this output and readable by whoever joins it. */
+export async function findDeliverySegment(input: PlanDeliveryExecutionInput, span: PictureSegmentSpan): Promise<PictureRenderSegmentArtifact | undefined> {
+  const reader = input.browserId === undefined ? {} : { browserId: input.browserId };
+  const artifact = await input.segmentStore.lookup(input.cache.scope, span.signature, reader);
+  return artifact !== undefined && matchesOutput(artifact, span, input) ? artifact : undefined;
+}
+
+/** Decide what an H.264 delivery is made of: untouched project Media, or segments of which some are already stored. */
 export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): Promise<DeliveryExecutionPlan> {
-  const { program, range, quality, format, alpha, segmentStore, cache, signal } = input;
-  const totalFrames = range.endFrameExclusive - range.startFrame;
-  if (totalFrames <= 0) {
-    return { range, segments: [], cachedFrames: 0, passthroughFrames: 0, gpuFrames: 0 };
-  }
+  const { program, range, quality, cache, signal } = input;
+  if (range.endFrameExclusive <= range.startFrame) return { kind: "rendered", segments: [] };
 
-  const canUseEncodedH264 = supportsWebCodecsEncodedH264(format, alpha);
-  const allowEncodedReuse = input.allowEncodedReuse ?? canUseEncodedH264;
-
-  // Stage 3 Smart Render: lossless H.264 stream-copy on unmodified IDR-aligned spans (zero re-encoding).
-  const allowSmartRender = input.smartRender ?? (quality !== "draft");
-  if (
-    allowEncodedReuse
-    && allowSmartRender
-    && canUseEncodedH264
-    && program.videoSources.length > 0
-  ) {
+  if ((input.smartRender ?? (quality !== "draft")) && program.videoSources.length > 0) {
     const passthrough = await tryPlanFullPassthrough({
       program,
       range,
@@ -611,124 +598,14 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
       if (signal?.aborted) throw error;
       return undefined;
     });
-    if (passthrough !== undefined && passthrough.length > 0) {
-      return {
-        range,
-        segments: passthrough,
-        cachedFrames: 0,
-        passthroughFrames: totalFrames,
-        gpuFrames: 0,
-        expectedCodec: "h264",
-      };
-    }
+    if (passthrough !== undefined && passthrough.length > 0) return { kind: "passthrough", segments: passthrough };
   }
 
-  const hits: Extract<DeliveryExecutionSegment, { readonly kind: "cached-segment" }>[] = [];
-  const pinReleasers: (() => void)[] = [];
-  const releasePins = () => {
-    while (pinReleasers.length > 0) {
-      try { pinReleasers.pop()!(); } catch { /* ignore */ }
-    }
-  };
-  let expectedCodec: string | undefined;
-  let expectedHardwareEncoder: boolean | undefined;
-  let expectedColorimetry: PictureOutputColorimetry | undefined;
-
-  try {
-    if (allowEncodedReuse && canUseEncodedH264 && segmentStore !== undefined && cache !== undefined && cache.segments.length > 0) {
-      const candidates = cache.segments
-        .filter(seg =>
-          seg.startFrame >= range.startFrame
-          && seg.endFrameExclusive <= range.endFrameExclusive
-          && seg.endFrameExclusive > seg.startFrame,
-        )
-        .sort((a, b) => a.startFrame - b.startFrame);
-
-      const targetFps = program.frameRate.numerator / program.frameRate.denominator;
-      const targetBitrate = computeH264TargetBitrate(quality, program.canvas.width, program.canvas.height, targetFps);
-      const targetColorSpace: "srgb" | "linear-srgb" = program.document.compositor.workingSpace?.colorSpace === "linear-srgb" ? "linear-srgb" : "srgb";
-      let cursor = range.startFrame;
-      for (const candidate of candidates) {
-        signal?.throwIfAborted();
-        if (candidate.startFrame < cursor) continue;
-        let artifact = await segmentStore.lookup(cache.scope, candidate.signature);
-        if (artifact === undefined) continue;
-        const expectedFrames = candidate.endFrameExclusive - candidate.startFrame;
-        const matchesSpec = artifact.width === program.canvas.width
-          && artifact.height === program.canvas.height
-          && artifact.frameCount === expectedFrames
-          && artifact.frameRate.numerator === program.frameRate.numerator
-          && artifact.frameRate.denominator === program.frameRate.denominator
-          && artifact.quality === quality
-          && (artifact.bitrate === undefined || artifact.bitrate === targetBitrate)
-          && (artifact.colorSpace ?? "srgb") === targetColorSpace
-          && artifact.encoder === "webcodecs";
-        if (!matchesSpec) continue;
-        if (hits.length === 0) {
-          expectedCodec = artifact.codec;
-          expectedHardwareEncoder = artifact.hardwareEncoder;
-          expectedColorimetry = artifact.colorimetry;
-        } else if (
-          artifact.codec !== expectedCodec
-          || (expectedHardwareEncoder !== undefined && artifact.hardwareEncoder !== undefined && artifact.hardwareEncoder !== expectedHardwareEncoder)
-          || colorimetryKey(artifact.colorimetry) !== colorimetryKey(expectedColorimetry)
-        ) {
-          continue;
-        }
-        if (artifact.location?.kind === "client-opfs" && input.materializeClientOpfs !== false) {
-          const materialized = await segmentStore.materializeToHostDisk?.(cache.scope, candidate.signature, signal);
-          if (materialized === undefined) continue;
-          artifact = materialized;
-        }
-        const unpin = segmentStore.pinArtifact?.(artifact);
-        if (unpin !== undefined) pinReleasers.push(unpin);
-        hits.push({
-          kind: "cached-segment",
-          startFrame: candidate.startFrame,
-          endFrameExclusive: candidate.endFrameExclusive,
-          signature: candidate.signature,
-          artifact,
-        });
-        cursor = candidate.endFrameExclusive;
-      }
-    }
-  } catch (error) {
-    releasePins();
-    throw error;
+  const segments: DeliveryRenderedSegment[] = [];
+  for (const span of cache.segments) {
+    signal?.throwIfAborted();
+    const artifact = await findDeliverySegment(input, span);
+    segments.push(artifact === undefined ? { span } : { span, artifact });
   }
-
-  const segments: DeliveryExecutionSegment[] = [];
-  let cachedFrames = 0;
-  let gpuFrames = 0;
-
-  const pushGpuGap = (startFrame: number, endFrameExclusive: number): void => {
-    if (endFrameExclusive <= startFrame) return;
-    segments.push({
-      kind: "gpu-render",
-      startFrame,
-      endFrameExclusive,
-    });
-    gpuFrames += endFrameExclusive - startFrame;
-  };
-
-  let cursor = range.startFrame;
-  for (const hit of hits) {
-    if (hit.startFrame > cursor) pushGpuGap(cursor, hit.startFrame);
-    segments.push(hit);
-    cachedFrames += hit.endFrameExclusive - hit.startFrame;
-    cursor = hit.endFrameExclusive;
-  }
-  if (cursor < range.endFrameExclusive) pushGpuGap(cursor, range.endFrameExclusive);
-
-  return {
-    range,
-    segments,
-    cachedFrames,
-    passthroughFrames: 0,
-    gpuFrames,
-    ...(expectedCodec === undefined ? {} : { expectedCodec }),
-    ...(expectedHardwareEncoder === undefined ? {} : { expectedHardwareEncoder }),
-    ...(expectedColorimetry === undefined ? {} : { expectedColorimetry }),
-    ...(pinReleasers.length > 0 ? { releasePins } : {}),
-  };
+  return { kind: "rendered", segments };
 }

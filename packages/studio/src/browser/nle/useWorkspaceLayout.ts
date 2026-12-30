@@ -1,4 +1,4 @@
-import { previewTierFor, type NleStudioPreviewPreference, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
+import { isNleStudioPreviewTier, previewTierFor, type NleStudioPreviewPreference, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { readApplicationHardware } from "./api.js";
 import type { ProgrammePlaybackMode } from "./programme-playback.js";
@@ -11,6 +11,7 @@ export type PanelSide = keyof typeof defaultPanelWidths;
 
 const panelSizesKey = "hypit:nle:panel-sizes";
 const timelineShareKey = "hypit:nle:timeline-share";
+const autoTierKey = "hypit.nle.auto-preview-tier";
 
 function readPanelWidths(): typeof defaultPanelWidths {
   try {
@@ -30,6 +31,18 @@ function readTimelineShare(): number {
     if (share > 0 && share < 1) return share;
   } catch { /* Layout remains usable without storage. */ }
   return .44;
+}
+
+/** The quality automatic measurement last settled on in this browser. */
+function rememberedAutoTier(): NleStudioPreviewTier | undefined {
+  try {
+    const value = localStorage.getItem(autoTierKey);
+    return isNleStudioPreviewTier(value) ? value : undefined;
+  } catch { return undefined; }
+}
+
+function startingTier(preference: NleStudioPreviewPreference): NleStudioPreviewTier {
+  return (preference === "auto" ? rememberedAutoTier() : undefined) ?? previewTierFor(preference);
 }
 
 export type WorkspaceLayoutOptions = {
@@ -58,7 +71,7 @@ export function useWorkspaceLayout({
   const [panelWidths, setPanelWidths] = useState(readPanelWidths);
   const [timelineShare, setTimelineShare] = useState(readTimelineShare);
   const [previewExpanded, setPreviewExpanded] = useState(false);
-  const [previewTier, setPreviewTierState] = useState<NleStudioPreviewTier>(() => previewTierFor(previewQuality));
+  const [previewTier, setPreviewTierState] = useState<NleStudioPreviewTier>(() => startingTier(previewQuality));
   const [softwareGpu, setSoftwareGpu] = useState(false);
 
   const previewTierRef = useRef<NleStudioPreviewTier>(previewTier);
@@ -70,12 +83,13 @@ export function useWorkspaceLayout({
     previewTierRef.current = tier;
     setPreviewTierState(tier);
     onReportPreview(tier);
+    try { localStorage.setItem(autoTierKey, tier); } catch { /* The current quality has already been applied. */ }
   }, [onReportPreview]);
 
   const changePreviewPreference = useCallback((preference: NleStudioPreviewPreference) => {
     lastPreferenceRef.current = preference;
     onSetPreviewQuality?.(preference);
-    const tier = previewTierFor(preference);
+    const tier = startingTier(preference);
     previewTierRef.current = tier;
     setPreviewTierState(tier);
     onReportPreview(tier);
@@ -88,7 +102,7 @@ export function useWorkspaceLayout({
   useEffect(() => {
     if (lastPreferenceRef.current === previewQuality) return;
     lastPreferenceRef.current = previewQuality;
-    const tier = previewTierFor(previewQuality);
+    const tier = startingTier(previewQuality);
     if (previewTierRef.current === tier) return;
     previewTierRef.current = tier;
     setPreviewTierState(tier);
@@ -119,7 +133,7 @@ export function useWorkspaceLayout({
     if (sessionTier === undefined) return;
     if (!syncedInitialTier.current) {
       syncedInitialTier.current = true;
-      if (previewQuality !== "auto" && previewTierRef.current !== sessionTier) {
+      if ((previewQuality !== "auto" || rememberedAutoTier() !== undefined) && previewTierRef.current !== sessionTier) {
         onReportPreview(previewTierRef.current);
         return;
       }
