@@ -89,7 +89,7 @@ export type CommunityPackItem = {
   readonly category: string;
   readonly tags: readonly string[];
   readonly access: PackAccess;
-  readonly stats: { readonly installs: number; readonly likes: number; readonly views: number };
+  readonly stats: { readonly installs: number; readonly likes: number; readonly favorites: number; readonly views: number };
   readonly version: number;
   readonly bytes: number;
   readonly approvedAt: string;
