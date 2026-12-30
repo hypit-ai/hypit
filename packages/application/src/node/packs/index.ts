@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { projectCanvasFile, projectTimelineFile } from "@hypit/project";
 import type { ApplicationCommunityService, CommunityMyPackState, CommunityPackItem, CommunityPackVersion } from "../../community.js";
 import type { ApplicationJobTracker } from "../../jobs.js";
@@ -76,6 +77,8 @@ class PackDownloadError extends Error {
   }
 }
 
+const maxDownloadAttempts = 3;
+
 /** Downloads the archive of a Pack into a new file. */
 export async function downloadPackArchive(input: {
   readonly grants: PackContentGrantResolver;
@@ -86,6 +89,7 @@ export async function downloadPackArchive(input: {
   readonly onProgress: (fraction: number) => void;
 }): Promise<PackGrantedObject> {
   const { grants, packId, version, target, signal, onProgress } = input;
+  let refused = false;
   for (let attempt = 1; ; attempt += 1) {
     const granted = await grants.resolvePack({ packId, ...(version === undefined ? {} : { version }), signal });
     try {
@@ -93,9 +97,18 @@ export async function downloadPackArchive(input: {
       return granted;
     } catch (error) {
       await rm(target, { force: true });
-      if (!(error instanceof TransferHttpError) || error.status !== 403) throw error;
-      // The CDN refuses an address after it expires. A new one is asked for once.
-      if (attempt === 2) throw new PackDownloadError("download_forbidden", `The download of Pack "${packId}" was refused (HTTP 403). Try again.`, 502);
+      if (error instanceof TransferHttpError && error.status === 403) {
+        // The CDN refuses an address after it expires. A new one is asked for once.
+        if (refused) throw new PackDownloadError("download_forbidden", `The download of Pack "${packId}" was refused (HTTP 403). Try again.`, 502);
+        refused = true;
+        continue;
+      }
+      // `fetch` reports a connection that failed or broke off as a TypeError.
+      if (signal.aborted || !(error instanceof TypeError)) throw error;
+      if (attempt >= maxDownloadAttempts) {
+        throw new PackDownloadError("download_interrupted", `The connection broke off while Pack "${packId}" was downloaded. Check the network and try again.`, 502);
+      }
+      await delay(attempt * 1_000, undefined, { signal });
     }
   }
 }

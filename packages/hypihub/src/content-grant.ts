@@ -31,7 +31,6 @@ export type HypiHubContentGrantResponse = {
   readonly version: number;
   readonly expiresAt: string;
   readonly object: HypiHubGrantedObject;
-  /** What the server extracted from the Pack: its project facts, and the category, duration and waveform of its cards. */
 };
 
 export class HypiHubContentGrantError extends Error {
@@ -231,10 +230,10 @@ function grantErrorMessage(input: {
     return `Pack "${packId}" needs ${neededSubscription[access ?? ""] ?? "a subscription or a redeem code"}.`
       + `${unlockUrl === undefined || access === "invite" ? "" : ` Subscribe at ${unlockUrl}.`} Use a code with \`hypit pack redeem <code>\`.`;
   }
-  if (status === 401) return `Sign in to Hypit to install Pack "${packId}". Run \`hypit auth login\`.`;
-  if (status === 404) return version === undefined ? `Pack "${packId}" does not exist.` : `Pack "${packId}" has no version ${version} that can be installed.`;
-  if (status === 410) return `Pack "${packId}" has been taken down.`;
-  return answered ?? `Pack "${packId}" cannot be installed right now (HTTP ${status}).`;
+  if (status === 401) return `Sign in to Hypit to download Pack "${packId}". Run \`hypit auth login\`.`;
+  if (status === 404) return version === undefined ? `Pack "${packId}" does not exist.` : `Pack "${packId}" has no version ${version} that can be downloaded.`;
+  if (status === 410) return `${version === undefined ? "" : `Version ${version} of `}Pack "${packId}" has been taken down.`;
+  return answered ?? `Pack "${packId}" cannot be downloaded right now (HTTP ${status}).`;
 }
 
 function isTransientStatus(status: number): boolean {
@@ -249,7 +248,7 @@ function transientBackoffMs(attemptIndex: number): number {
 }
 
 /**
- * Ask HypiHub for a Pack. An account that may install it gets a short-lived Cloud CDN Signed URL for exactly its
+ * Ask HypiHub for a Pack. An account that may download it gets a short-lived Cloud CDN Signed URL for exactly its
  * archive, together with the version and what the server knows about the contents.
  */
 export async function requestHypiHubContentGrant(

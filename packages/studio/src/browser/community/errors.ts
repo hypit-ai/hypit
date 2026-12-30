@@ -16,6 +16,8 @@ const messages: Readonly<Record<string, CommunityMessageKey>> = {
   content_taken_down: "error.takenDown",
   "pack-incompatible": "error.incompatible",
   grant_unavailable: "error.unavailable",
+  download_forbidden: "error.unavailable",
+  download_interrupted: "error.unavailable",
   community_unavailable: "error.unavailable",
   community_disabled: "error.unavailable",
   community_unreachable: "error.unavailable",
