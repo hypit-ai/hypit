@@ -288,6 +288,7 @@ function findComponents({ directory, files, kinds, texts, problems }: Scope): {
 async function checkComponentCode(scope: Scope, component: PackComponent, checkPackageName: CheckPackageName): Promise<void> {
   const { directory, files, texts, problems, notices } = scope;
   const { folder, code } = component;
+  const imported = new Map<string, Set<string>>();
   for (const { file, specifier, kind } of await readComponentImports({
     root: directory, directory: folder === undefined ? undefined : join(directory, folder), files: code,
   })) {
@@ -299,11 +300,15 @@ async function checkComponentCode(scope: Scope, component: PackComponent, checkP
       case "builtin":
         if (!harmlessModules.has(specifier.replace(/^node:/u, "").split("/")[0]!)) notices.push({ file, line, text: `import "${specifier}"` });
         break;
-      case "package":
+      case "package": {
+        const name = specifier.split("/").slice(0, 2).join("/");
+        const isComponent = parsePackPackageName(name) !== undefined;
+        if (isComponent) imported.set(file, (imported.get(file) ?? new Set()).add(name));
         refuse(specifier.startsWith("@hypit/")
           ? `The component imports "${specifier}". Of Hypit it may only use @hypit/sdk.`
-          : `The component imports the npm package "${specifier}". Copy the code it needs into the component.`);
+          : `The component imports the ${isComponent ? "component" : "npm package"} "${specifier}". Copy the code it needs into the component.`);
         break;
+      }
       case "outside":
         refuse(`The component imports "${specifier}", which is outside its folder. Move the file into the component.`);
         break;
@@ -323,7 +328,9 @@ async function checkComponentCode(scope: Scope, component: PackComponent, checkP
     for (const asset of facts.defaultAssets) {
       if (!files.has(`assets/${asset}`)) problems.add(file, atLine(lineOf(text, asset)), `The default asset assets/${asset} is not in the Pack.`);
     }
-    for (const used of facts.packages) checkPackageName(used, file, atLine(lineOf(text, used)));
+    for (const used of facts.packages) {
+      if (!imported.get(file)?.has(used)) checkPackageName(used, file, atLine(lineOf(text, used)));
+    }
   }
 }
 

@@ -147,7 +147,7 @@ async function checkImports(component: SourceComponent, shownAs: string): Promis
       case "builtin": return [];
       case "package": return [specifier.startsWith("@hypit/")
         ? `${shown(file)} imports "${specifier}". Of Hypit a component may only use @hypit/sdk.`
-        : `${shown(file)} imports the npm package "${specifier}". Copy the code it needs into the component.`];
+        : `${shown(file)} imports the ${parsePackPackageName(specifier.split("/").slice(0, 2).join("/")) === undefined ? "npm package" : "component"} "${specifier}". Copy the code it needs into the component.`];
       case "outside": return [`${shown(file)} imports "${specifier}", which is outside the folder of the component. Move the file into it.`];
       case "url": return [`${shown(file)} imports code from "${specifier}". Copy the code into the component.`];
     }

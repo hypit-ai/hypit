@@ -68,18 +68,26 @@ export function openNodeCommunity(access: NodeHypiHubAccess): ApplicationCommuni
   async function send(path: string, init: CommunityRequestInit = {}): Promise<Response> {
     const address = communityAddress(access.origin, path);
     const timeout = AbortSignal.timeout(publicationChange.test(path) ? publicationTimeoutMs : requestTimeoutMs);
+    const signal = init.signal === undefined ? timeout : AbortSignal.any([init.signal, timeout]);
     const request: RequestInit = {
       method: init.method ?? "GET",
       headers: { accept: "application/json", ...(init.contentType === undefined ? {} : { "content-type": init.contentType }) },
       ...(init.body === undefined ? {} : { body: init.body as NonNullable<RequestInit["body"]> }),
-      signal: init.signal === undefined ? timeout : AbortSignal.any([init.signal, timeout]),
+      signal,
       redirect: "error",
     };
-    try {
+    const ask = async () => {
       const credential = await access.current();
       return credential === undefined
         ? await fetch(address, request)
         : await fetchWithHypiHubCredential(fetch, credential, address, request);
+    };
+    try {
+      return await ask().catch((error: unknown) => {
+        // The server may close an idle connection just as it is used again.
+        if (request.method !== "GET" || signal.aborted || error instanceof HypiHubOAuthError) throw error;
+        return ask();
+      });
     } catch (error) {
       init.signal?.throwIfAborted();
       if (error instanceof HypiHubOAuthError && error.code === "hypihub-authorization-required") {
