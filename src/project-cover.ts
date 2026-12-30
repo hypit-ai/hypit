@@ -362,7 +362,7 @@ export function createProjectCoverCoordinator(
       }
     }
 
-    // Tier 3: Most recent project visual asset (user assets preferred over adopted library assets).
+    // Tier 3: Most recent project visual asset (newest first).
     const rankedAssets = await rankVisualAssets(slot.root, catalog.entries);
     signal.throwIfAborted();
     for (const entry of rankedAssets.slice(0, 4)) {

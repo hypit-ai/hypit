@@ -30,6 +30,8 @@ const zhCN: StudioMessages = {
   "language.switchTitle": "语言：{current}",
 
   "account.label": "账号信息",
+  "account.myPage": "我的主页",
+  "account.redeemCode": "使用兑换码",
   "account.signInShort": "登录",
   "account.defaultName": "Hypit 账号",
   "account.signedInSubtitle": "已登录 Hypit 账号",
@@ -66,7 +68,6 @@ const zhCN: StudioMessages = {
   "discover.defaultProjectName": "未命名项目",
   "discover.packError.signIn": "登录 Hypit 账号后即可下载此 Pack。",
   "discover.packError.signInAction": "去登录",
-  "discover.packError.unlock": "此 Pack 需要解锁或升级权益后下载。",
   "discover.packError.unlockAction": "去解锁",
 
   "home.projects.heading": "我的项目",

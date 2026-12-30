@@ -246,7 +246,7 @@ const fr: NleMessages = {
   "library.sort": "Trier",
   "library.sortBy": "Trier par",
   "library.sortDirection": "Ordre",
-  "library.sort.adoptedAt": "Date d’import",
+  "library.sort.createdAt": "Date d’import",
   "library.sort.name": "Nom",
   "library.sort.duration": "Durée",
   "library.sort.oldestNewest": "Plus anciens",
@@ -320,7 +320,7 @@ const fr: NleMessages = {
   "bin.media.deleteFolderTitle": "Supprimer le dossier",
   "bin.media.deleteMediaTitle": "Supprimer le média",
   "bin.media.deleteFolderBody": "La suppression de « {name} » supprime définitivement ce dossier ainsi que tous les fichiers non référencés qu'il contient.",
-  "bin.media.deleteMediaBody": "Retirer « {name} » de la bibliothèque ? Les fichiers sur disque sont conservés.",
+  "bin.media.deleteMediaBody": "La suppression de « {name} » supprime définitivement le fichier du projet.",
 
   "clipMenu.split": "Couper à la tête de lecture",
   "clipMenu.trimStart": "Couper avant la tête",

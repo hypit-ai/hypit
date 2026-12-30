@@ -49,11 +49,11 @@ function LibraryOptions({ listView, onToggleView, sort, onSort, filter, onFilter
 }) {
   const t = useCanvasT();
   const sortFields: readonly Choice<LibrarySort["field"]>[] = [
-    { value: "adoptedAt", label: t("library.sort.importTime") },
+    { value: "createdAt", label: t("library.sort.importTime") },
     { value: "name", label: t("common.name") },
     { value: "duration", label: t("library.sort.duration") },
   ];
-  const sortDirections: readonly Choice<LibrarySort["direction"]>[] = sort.field === "adoptedAt"
+  const sortDirections: readonly Choice<LibrarySort["direction"]>[] = sort.field === "createdAt"
     ? [
       { value: "descending", label: t("library.sort.newestOldest") },
       { value: "ascending", label: t("library.sort.oldestNewest") },
@@ -126,7 +126,7 @@ function stripAssetExtension(name: string, fileExtension?: string): string {
 }
 
 type LibraryDialogState =
-  | { readonly kind: "create"; readonly parent: string | null; readonly initialName: string }
+  | { readonly kind: "create"; readonly parent: string; readonly initialName: string }
   | { readonly kind: "rename"; readonly target: LibraryTarget }
   | { readonly kind: "remove"; readonly target: LibraryTarget };
 
@@ -183,21 +183,21 @@ export function MediaPicker({
   panel?: boolean;
   dragType?: string;
   usedMedia?: ReadonlySet<string> | undefined;
-  onImportFiles?: (files: readonly File[], folder: string | null) => Promise<void>;
+  onImportFiles?: (files: readonly File[], folder: string) => Promise<void>;
 }) {
   const t = useCanvasT();
   const session = useCanvasSessionClient();
   const [query, setQuery] = useState("");
-  const [folderId, setFolderId] = useState<string | null>(null);
+  const [openedFolder, setOpenedFolder] = useState<string>();
   const [listView, setListView] = useState(false);
-  const [sort, setSort] = useState<LibrarySort>({ field: "adoptedAt", direction: "descending" });
+  const [sort, setSort] = useState<LibrarySort>({ field: "createdAt", direction: "descending" });
   const [filter, setFilter] = useState<LibraryFilter>(media ?? "all");
   const [picked, setPicked] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [fileDragging, setFileDragging] = useState(false);
-  const [dropFolder, setDropFolder] = useState<string | null | undefined>(undefined);
+  const [dropFolder, setDropFolder] = useState<string | undefined>(undefined);
   const [dialog, setDialog] = useState<LibraryDialogState>();
   const locked = useRef(false);
   const breadcrumbs = useRef<HTMLElement>(null);
@@ -226,8 +226,9 @@ export function MediaPicker({
     () => folderLocations(rootTree.folders),
     [rootTree.folders],
   );
-  const currentLocation = locations.find(loc => loc.folder.id === folderId);
-  const activeFolder = currentLocation?.folder.id ?? null;
+  const rootFolder = rootTree.path;
+  const currentLocation = locations.find(loc => loc.folder.path === openedFolder);
+  const activeFolder = currentLocation?.folder.path ?? rootFolder;
   const currentFolders = useMemo(
     () => currentLocation?.folder.folders ?? rootTree.folders,
     [currentLocation, rootTree.folders],
@@ -274,8 +275,8 @@ export function MediaPicker({
     }
   }
 
-  const openFolder = (next: string | null) => {
-    setFolderId(next);
+  const openFolder = (next: string) => {
+    setOpenedFolder(next);
     setQuery("");
   };
 
@@ -287,7 +288,7 @@ export function MediaPicker({
     setDialog({ kind: "create", parent: activeFolder, initialName: next });
   };
 
-  const moveIntoFolder = async (folderTarget: string | null, assetPath: string | null, draggedFolderId: string | null) => {
+  const moveIntoFolder = async (folderTarget: string, assetPath: string | undefined, draggedFolder: string | undefined) => {
     if (saving) return;
     if (assetPath) {
       try {
@@ -298,19 +299,19 @@ export function MediaPicker({
           folder: folderTarget,
         });
       } catch (err) { session.report(err); }
-    } else if (draggedFolderId && draggedFolderId !== folderTarget) {
+    } else if (draggedFolder && draggedFolder !== folderTarget) {
       try {
         await session.editMediaAsset({
           kind: "folder.move",
           expectedGeneration: catalog.media.generation,
-          folder: draggedFolderId,
+          folder: draggedFolder,
           parent: folderTarget,
         });
       } catch (err) { session.report(err); }
     }
   };
 
-  const folderDropProps = (targetFolder: string | null) => !canEditLibrary ? {} : {
+  const folderDropProps = (targetFolder: string) => !canEditLibrary ? {} : {
     "data-drop-active": dropFolder === targetFolder ? "true" : undefined,
     onDragOver: (event: React.DragEvent) => {
       if (event.dataTransfer.types.includes(internalAssetDragType) || event.dataTransfer.types.includes(internalFolderDragType)) {
@@ -330,7 +331,7 @@ export function MediaPicker({
       event.preventDefault();
       event.stopPropagation();
       setDropFolder(undefined);
-      void moveIntoFolder(targetFolder, assetPath || null, draggedFolder || null);
+      void moveIntoFolder(targetFolder, assetPath || undefined, draggedFolder || undefined);
     },
   };
 
@@ -342,7 +343,7 @@ export function MediaPicker({
       ? t("library.dropToImport")
       : term || effectiveFilter !== "all"
         ? t("library.noMatching")
-        : activeFolder !== null
+        : activeFolder !== rootFolder
           ? t("library.folderEmpty")
           : t("library.empty");
 
@@ -405,12 +406,12 @@ export function MediaPicker({
 
     {showBreadcrumbs && <div className="canvas-media-heading">
       <nav className="canvas-media-breadcrumb" aria-label={t("library.foldersAria")} ref={breadcrumbs}>
-        <button type="button" onClick={() => openFolder(null)} {...folderDropProps(null)}>
+        <button type="button" onClick={() => openFolder(rootFolder)} {...folderDropProps(rootFolder)}>
           {t("common.all")}
         </button>
-        {currentLocation?.trail.map(part => <span key={part.id}>
+        {currentLocation?.trail.map(part => <span key={part.path}>
           <ChevronRight size={12} aria-hidden="true"/>
-          <button type="button" title={part.name} onClick={() => openFolder(part.id)} {...folderDropProps(part.id)}>
+          <button type="button" title={part.name} onClick={() => openFolder(part.path)} {...folderDropProps(part.path)}>
             {part.name}
           </button>
         </span>)}
@@ -423,16 +424,16 @@ export function MediaPicker({
           {items.map(item => {
             if (item.kind === "folder") {
               const folder = item.value;
-              return <ContextMenu.Root key={`folder:${folder.id}`} disabled={!canEditLibrary}>
+              return <ContextMenu.Root key={`folder:${folder.path}`} disabled={!canEditLibrary}>
                 <ContextMenu.Trigger render={<button type="button" className="canvas-media-folder"
                   aria-label={t("library.openFolderAria", { name: folder.name })}
                   draggable={canEditLibrary}
                   onDragStart={event => {
                     event.dataTransfer.effectAllowed = "move";
-                    event.dataTransfer.setData(internalFolderDragType, folder.id);
+                    event.dataTransfer.setData(internalFolderDragType, folder.path);
                   }}
-                  onClick={() => openFolder(folder.id)}
-                  {...folderDropProps(folder.id)}/>}>
+                  onClick={() => openFolder(folder.path)}
+                  {...folderDropProps(folder.path)}/>}>
                   <span className="canvas-media-thumb canvas-folder-thumb" aria-hidden="true"/>
                   <span className="canvas-media-folder-name" title={folder.name}>{folder.name}</span>
                 </ContextMenu.Trigger>
@@ -493,7 +494,7 @@ export function MediaPicker({
                   {available && <ContextMenu.Item className="dropdown-item" onClick={() => void confirm([entry])}>
                     {t("library.addToCanvas")}
                   </ContextMenu.Item>}
-                  <ContextMenu.Item className="dropdown-item" disabled={!entry.adoptedAt}
+                  <ContextMenu.Item className="dropdown-item" disabled={!entry.createdAt}
                     onClick={() => setDialog({ kind: "rename", target: { kind: "asset", value: entry } })}>
                     {t("common.rename")}
                   </ContextMenu.Item>
@@ -550,7 +551,7 @@ export function MediaPicker({
         onSubmit={async name => {
           if (dialog.target.kind === "folder") {
             if (name === dialog.target.value.name) return;
-            await session.editMediaAsset({ kind: "folder.rename", expectedGeneration: catalog.media.generation, folder: dialog.target.value.id, name });
+            await session.editMediaAsset({ kind: "folder.rename", expectedGeneration: catalog.media.generation, folder: dialog.target.value.path, name });
           } else {
             if (name === initialName || name === dialog.target.value.displayName) return;
             await session.editMediaAsset({ kind: "asset.rename", expectedGeneration: catalog.media.generation, asset: dialog.target.value.reference, name });
@@ -575,8 +576,8 @@ export function MediaPicker({
             void (async () => {
               try {
                 if (target.kind === "folder") {
-                  await session.editMediaAsset({ kind: "folder.remove", expectedGeneration: catalog.media.generation, folder: target.value.id });
-                  if (folderId === target.value.id || folderId?.startsWith(`${target.value.id}/`)) setFolderId(null);
+                  await session.editMediaAsset({ kind: "folder.remove", expectedGeneration: catalog.media.generation, folder: target.value.path });
+                  if (openedFolder === target.value.path || openedFolder?.startsWith(`${target.value.path}/`)) setOpenedFolder(undefined);
                 } else {
                   await session.editMediaAsset({ kind: "asset.remove", expectedGeneration: catalog.media.generation, asset: target.value.reference });
                 }

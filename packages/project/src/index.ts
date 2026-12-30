@@ -39,6 +39,7 @@ export {
 } from "./component-environment.js";
 export {
   ProjectDocumentRegistry,
+  assertProjectAssetPath,
   assertProjectRelativePath,
   type OpenProjectDocumentObservation,
   type ProjectDocumentLease,

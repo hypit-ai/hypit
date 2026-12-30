@@ -2,7 +2,7 @@ import { compareExactTemporalValues, type ExactTemporalValue } from "@hypit/temp
 import type { ProjectAssetFolder } from "@hypit/media/asset/service";
 
 export type SharedLibrarySort = {
-  readonly field: "adoptedAt" | "name" | "duration";
+  readonly field: "createdAt" | "name" | "duration";
   readonly direction: "ascending" | "descending";
 };
 
@@ -13,7 +13,7 @@ export type SharedLibraryListItem<Entry> =
 export type LibraryEntryAccessors<Entry, MediaType extends string> = {
   readonly id: (entry: Entry) => string;
   readonly name: (entry: Entry) => string;
-  readonly adoptedAt: (entry: Entry) => string | undefined;
+  readonly createdAt: (entry: Entry) => string | undefined;
   readonly duration: (entry: Entry) => ExactTemporalValue | undefined;
   readonly mediaType: (entry: Entry) => MediaType | undefined;
 };
@@ -60,13 +60,13 @@ export function arrangeLibraryItemsBySort<Entry, MediaType extends string>(
   return items.sort((left, right) => {
     const leftName = left.kind === "folder" ? left.value.name : accessors.name(left.value);
     const rightName = right.kind === "folder" ? right.value.name : accessors.name(right.value);
-    const leftId = left.kind === "folder" ? left.value.id : accessors.id(left.value);
-    const rightId = right.kind === "folder" ? right.value.id : accessors.id(right.value);
+    const leftId = left.kind === "folder" ? left.value.path : accessors.id(left.value);
+    const rightId = right.kind === "folder" ? right.value.path : accessors.id(right.value);
     const byName = collator.compare(leftName, rightName) || compareText(leftId, rightId);
     switch (sort.field) {
-      case "adoptedAt": {
-        const leftTime = left.kind === "folder" ? left.value.createdAt : accessors.adoptedAt(left.value);
-        const rightTime = right.kind === "folder" ? right.value.createdAt : accessors.adoptedAt(right.value);
+      case "createdAt": {
+        const leftTime = left.kind === "folder" ? left.value.createdAt : accessors.createdAt(left.value);
+        const rightTime = right.kind === "folder" ? right.value.createdAt : accessors.createdAt(right.value);
         return compareKnown(leftTime, rightTime, compareText, direction) || byName;
       }
       case "name":

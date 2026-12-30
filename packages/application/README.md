@@ -15,12 +15,21 @@ project feedback (`GET/POST /api/projects/:id/comments`, forwarding `ProjectHost
 In-flight Execution Invocations mirror into `ApplicationHost.jobs` (`kind: "invocation"`), and
 `ApplicationHost.runProjectBackgroundTask` keeps project leases alive for post-disconnect Canvas materialization.
 
-[Application Packs](src/node/packs/index.ts) syncs `https://cdn.hypit.ai/packs/v1/latest.json` via the shared CDN
-Channel Syncer (ETag `304`, SHA-256 snapshot verification, atomic cache under `<HYPIT_CACHE_ROOT>/channels/packs/`),
-downloads single-archive `1 Pack = 1 .zip` packages on demand with streaming progress in `ApplicationHost.jobs`,
-and extracts a Pack as-is into an empty directory (`packs.download`). A downloaded Pack becomes a project through the
-ordinary `initializeDirectory` path. There is no machine-global `<HYPIT_DATA_ROOT>/packs/` store; use `HYPIT_PACKS_CATALOG_URL` to override
-the Pack catalog source.
+[Application Packs](src/node/packs/index.ts) searches the Hypit community and downloads a Pack into an empty directory
+(`GET /api/packs`, `POST /api/packs/:id/download`), with streaming progress in `ApplicationHost.jobs`. A download asks
+HypiHub for the current published archive, checks its size and SHA-256, tries again when the connection breaks off, and
+stops when no data arrives for 60 seconds. An archive that unpacks to more than 1 GB or 2,000 files, or that leads out
+of its directory, is refused. The uploaded Pack archive is pure and delivered unchanged (`pack.zip === install.zip`),
+while storefront cover images and demo videos live outside the Pack in the external listing namespace. A downloaded Pack
+becomes a project through the ordinary `initializeDirectory` path.
+
+The host product supplies two services that the HTTP server exposes. [Community](src/community.ts) sends requests to
+HypiHub with the account's access token: `/api/community/*` passes `/v1/community/*` through unchanged, and
+`PATCH /api/application/account/profile` and `POST /api/application/account/avatar` edit the profile. The token stays
+in the Host. [Pack authoring](src/pack-authoring.ts) serves `GET /api/projects/:id/pack-contents` and
+`/api/packs/{build,checkout,validate,submit,draft,draft/media,draft/cover,draft/file}`, which turn a project into a
+pure Pack directory, manage its `pack.json`, Offering covers and external storefront listing drafts, check them and
+submit them.
 
 The Host stores per-protocol Agent model preferences in `application/settings.json` under `settings.defaultModels`.
 `GET /api/application/execution/defaults` queries the embedded Execution Runtime's live catalog and official

@@ -131,7 +131,7 @@ export type NleSessionClient = {
   readonly operate: (value: NleStudioOperation) => Promise<NleStudioOperationReceipt>;
   readonly applyBatch: (value: NleStudioApplyRequest) => Promise<NleStudioApplyResponse>;
   readonly editMediaAsset: (value: ProjectAssetEdit) => Promise<ProjectAssetEditResult>;
-  readonly importMedia: (file: File, folder: string | null) => Promise<{ readonly reference: MediaAssetReference }>;
+  readonly importMedia: (file: File, folder: string | undefined) => Promise<{ readonly reference: MediaAssetReference }>;
   readonly startAction: (value: NleStudioActionRequest) => Promise<NleStudioActionObservation>;
   readonly readAction: (handle: string) => Promise<NleStudioActionObservation>;
   readonly readPlayableMedia: (media: string) => Promise<NleStudioPlayableMediaProjection>;
@@ -442,7 +442,7 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
   const editMediaAsset = (value: ProjectAssetEdit): Promise<ProjectAssetEditResult> =>
     editProjectMediaAsset(projectId, value);
 
-  const importMedia = (file: File, folder: string | null): Promise<{ readonly reference: MediaAssetReference }> =>
+  const importMedia = (file: File, folder: string | undefined): Promise<{ readonly reference: MediaAssetReference }> =>
     importProjectMediaFile(projectId, file, folder);
 
   const startAction = (value: NleStudioActionRequest): Promise<NleStudioActionObservation> =>

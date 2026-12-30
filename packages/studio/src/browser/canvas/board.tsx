@@ -874,7 +874,7 @@ function Canvas({ board, catalog, revision, busy, active = true, windowFocused =
     setLocating({ ids, fresh: createdIds.length > 0, origin, first: !board.nodes.length });
   }
 
-  async function importFiles(files: readonly File[], at?: XYPosition, folder?: string | null) {
+  async function importFiles(files: readonly File[], at?: XYPosition, folder?: string) {
     if (!files.length || importing) return;
     setImporting(true);
     const settledEntries = await Promise.allSettled(files.map(file => session.importMedia(file, folder)));

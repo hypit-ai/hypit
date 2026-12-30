@@ -8,12 +8,12 @@ import type { LibraryFilter, LibrarySort } from "./library-media.js";
 type Choice<T extends string> = { readonly value: T; readonly labelKey?: NleMessageKey; readonly literal?: string };
 
 const sortFields: readonly Choice<LibrarySort["field"]>[] = [
-  { value: "adoptedAt", labelKey: "library.sort.adoptedAt" },
+  { value: "createdAt", labelKey: "library.sort.createdAt" },
   { value: "name", labelKey: "library.sort.name" },
   { value: "duration", labelKey: "library.sort.duration" },
 ];
 const sortDirections = {
-  adoptedAt: [{ value: "ascending", labelKey: "library.sort.oldestNewest" }, { value: "descending", labelKey: "library.sort.newestOldest" }],
+  createdAt: [{ value: "ascending", labelKey: "library.sort.oldestNewest" }, { value: "descending", labelKey: "library.sort.newestOldest" }],
   name: [{ value: "ascending", literal: "A–Z" }, { value: "descending", literal: "Z–A" }],
   duration: [{ value: "ascending", labelKey: "library.sort.shortLong" }, { value: "descending", labelKey: "library.sort.longShort" }],
 } satisfies Record<LibrarySort["field"], readonly Choice<LibrarySort["direction"]>[]>;

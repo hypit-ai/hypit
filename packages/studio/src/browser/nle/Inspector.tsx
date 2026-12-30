@@ -491,7 +491,7 @@ function InlineAssetInput({ section, field, disabled, onEdit }: Pick<FieldProps,
   const handleImport = async (file: File) => {
     setUploading(true);
     try {
-      const imported = await client.importMedia(file, null);
+      const imported = await client.importMedia(file, undefined);
       await onEdit(section, field.id, imported.reference.path);
     } finally {
       setUploading(false);

@@ -246,7 +246,7 @@ const pt: NleMessages = {
   "library.sort": "Ordenar",
   "library.sortBy": "Ordenar por",
   "library.sortDirection": "Ordem",
-  "library.sort.adoptedAt": "Data de importação",
+  "library.sort.createdAt": "Data de importação",
   "library.sort.name": "Nome",
   "library.sort.duration": "Duração",
   "library.sort.oldestNewest": "Mais antigos",
@@ -320,7 +320,7 @@ const pt: NleMessages = {
   "bin.media.deleteFolderTitle": "Excluir pasta",
   "bin.media.deleteMediaTitle": "Excluir mídia",
   "bin.media.deleteFolderBody": "Excluir “{name}” remove permanentemente esta pasta e todos os arquivos não referenciados dentro dela.",
-  "bin.media.deleteMediaBody": "Remover “{name}” da biblioteca? Os arquivos em disco serão mantidos.",
+  "bin.media.deleteMediaBody": "Excluir “{name}” remove permanentemente o arquivo do projeto.",
 
   "clipMenu.split": "Dividir na agulha",
   "clipMenu.trimStart": "Cortar antes da agulha",

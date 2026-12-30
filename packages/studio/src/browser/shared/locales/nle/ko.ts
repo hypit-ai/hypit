@@ -246,7 +246,7 @@ const ko: NleMessages = {
   "library.sort": "정렬",
   "library.sortBy": "정렬 기준",
   "library.sortDirection": "정렬 순서",
-  "library.sort.adoptedAt": "가져온 시간",
+  "library.sort.createdAt": "가져온 시간",
   "library.sort.name": "이름",
   "library.sort.duration": "길이",
   "library.sort.oldestNewest": "오래된 순",
@@ -320,7 +320,7 @@ const ko: NleMessages = {
   "bin.media.deleteFolderTitle": "폴더 삭제",
   "bin.media.deleteMediaTitle": "미디어 삭제",
   "bin.media.deleteFolderBody": "“{name}” 폴더를 삭제하면 해당 폴더와 내부의 참조되지 않은 모든 파일이 영구 삭제됩니다.",
-  "bin.media.deleteMediaBody": "프로젝트 라이브러리에서 “{name}”을(를) 제거할까요? 디스크 파일은 유지됩니다.",
+  "bin.media.deleteMediaBody": "“{name}”을(를) 삭제하면 파일이 프로젝트에서 영구 삭제됩니다.",
 
   "clipMenu.split": "재생 헤드에서 분할",
   "clipMenu.trimStart": "재생 헤드 앞부분 삭제",

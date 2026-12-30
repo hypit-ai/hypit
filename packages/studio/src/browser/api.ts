@@ -88,10 +88,27 @@ export class ApplicationApiError extends Error {
     readonly code?: string,
     readonly category?: string,
     readonly unlockUrl?: string,
+    /** Fields that only some errors carry, such as the subscription a Pack needs. */
+    readonly details?: Readonly<Record<string, unknown>>,
   ) {
     super(message);
     this.name = "ApplicationApiError";
   }
+}
+
+/** Reads a Host error. The community routes pass HypiHub's answer through, which nests its code and message. */
+function toApiError(status: number, body: unknown): ApplicationApiError {
+  const record = body !== null && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {};
+  const nested = record.error !== null && typeof record.error === "object" ? record.error as Record<string, unknown> : undefined;
+  const text = (value: unknown) => (typeof value === "string" && value.length > 0 ? value : undefined);
+  return new ApplicationApiError(
+    text(nested === undefined ? record.error : nested.message) ?? text(record.message) ?? `Request failed (${status})`,
+    status,
+    text(nested?.code ?? record.code),
+    text(record.category),
+    text(nested?.unlockUrl ?? record.unlockUrl),
+    nested ?? record,
+  );
 }
 
 export function isPackAuthError(error: unknown): boolean {
@@ -167,7 +184,7 @@ export function getRenderClientId(): string {
   return `studio_${getTabSurfaceId()}`;
 }
 
-async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     ...init,
     headers: {
@@ -178,28 +195,18 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (response.status === 204) return undefined as T;
   const text = await response.text();
-  const data = text.length > 0
-    ? JSON.parse(text) as T & { error?: string; message?: string; code?: string; category?: string; unlockUrl?: string }
-    : undefined;
-  if (!response.ok) {
-    throw new ApplicationApiError(
-      data?.error ?? data?.message ?? `Request failed (${response.status})`,
-      response.status,
-      typeof data?.code === "string" ? data.code : undefined,
-      typeof data?.category === "string" ? data.category : undefined,
-      typeof data?.unlockUrl === "string" ? data.unlockUrl : undefined,
-    );
-  }
+  const data = text.length > 0 ? JSON.parse(text) as T : undefined;
+  if (!response.ok) throw toApiError(response.status, data);
   return data as T;
 }
 
 export async function importProjectMediaFile(
   projectId: string,
   file: File,
-  folder?: string | null,
+  folder?: string,
 ): Promise<{ readonly reference: MediaAssetReference }> {
   const query = new URLSearchParams({ name: file.name });
-  if (folder !== undefined && folder !== null && folder.length > 0) query.set("folder", folder);
+  if (folder !== undefined) query.set("folder", folder);
   const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/assets/import?${query}`, {
     method: "POST",
     headers: {
@@ -264,19 +271,6 @@ export async function fetchApplicationJobs(): Promise<readonly ApplicationJobEnt
   return Array.isArray(data.jobs) ? data.jobs : [];
 }
 
-export async function cancelApplicationJob(jobId: string): Promise<boolean> {
-  try {
-    const data = await fetchJson<{ readonly cancelled?: boolean }>(
-      `/api/application/jobs/${encodeURIComponent(jobId)}/cancel`,
-      { method: "POST", body: JSON.stringify({}) },
-    );
-    return data.cancelled === true;
-  } catch (error) {
-    if (error instanceof ApplicationApiError && error.status === 404) return false;
-    throw error;
-  }
-}
-
 export function componentMediaUrl(
   projectId: string,
   component: string,
@@ -288,14 +282,9 @@ export function componentMediaUrl(
   return `/api/projects/${encodeURIComponent(projectId)}/components/media?${params}`;
 }
 
-export function downloadPack(
-  packId: string,
-  input: { readonly claimCode?: string } = {},
-): Promise<DownloadPackResult> {
-  return fetchJson(`/api/packs/${encodeURIComponent(packId)}/download`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
+/** Downloads a Pack into a new folder for projects. Aborting the request stops the download. */
+export function downloadPack(packId: string, signal: AbortSignal): Promise<DownloadPackResult> {
+  return fetchJson(`/api/packs/${encodeURIComponent(packId)}/download`, { method: "POST", body: "{}", signal });
 }
 
 export function registerProject(root: string): Promise<RegisteredProject> {

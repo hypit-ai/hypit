@@ -32,7 +32,7 @@ place):
 - **Audio DSP (`audio/`)**: `audio/gain`, `audio/filter`, `audio/eq`, `audio/channel-map`,
   `audio/compressor`, `audio/limiter`, `audio/deesser`, `audio/reverb`, `audio/delay`, `audio/pitch`,
   `audio/denoise`, `audio/loudness`, and bus sidechain `audio/duck`
-- **Remote Packs**: search `hypit pack search [query]`, download one with
+- **Packs of the community**: search `hypit pack search [query]`, download one with
   `hypit pack download <packId>`, then copy the components and assets you need into
   `<project>/components/` and `<project>/assets/` as ordinary editable source.
 
@@ -75,7 +75,7 @@ Import from `@hypit/sdk` (bridged automatically by `ProjectComponentService`):
     `p.time` (`unit: "frames"`, `positive`), `p.timeRange`
   - Composites: `p.vec2` (`prefixes`, `animatable`), `p.path` (cubic Bezier, `animatable`)
   - Assets, Pictures & Fonts:
-    - `p.asset({ label, kinds?, required?, defaultAsset? })` (`kinds`: `"video" | "image" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data"`) — wires SVML `<asset-input>` and resolves in `render({ assets })` as a typed `SdkBoundAsset` (`asMediaInput`, `asDependency(id?)`, `readBytes()`, `readText()`, `readJson()`, `asLut(amount?)`, `asFont(options?)`).
+    - `p.asset({ label, kinds?, required?, defaultAsset? })` (`kinds`: `"video" | "image" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data"`) — wires SVML `<asset-input>` and resolves in `render({ assets })` as a typed `SdkBoundAsset` (`asMediaInput`, `asDependency(id?)`, `readBytes()`, `readText()`, `readJson()`, `asLut(amount?)`, `asFont(options?)`). `defaultAsset` and an Offering's `assets` values are project asset paths written exactly as in `timeline.svml` (for example `assets/fonts/title.ttf`).
     - `p.picture({ label, required?, defaultFit?, space?: "frame" | "source" })` — declares a named
       live timeline Picture input port (SVML `<picture-input>`), readable via `render({ pictures })`
       as `{ bound, defaultFit, space, sourceSize? }`. Not allowed on audio processes; port names

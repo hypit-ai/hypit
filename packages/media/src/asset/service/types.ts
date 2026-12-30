@@ -68,11 +68,11 @@ export type ProjectMediaCatalogAudioStream = {
 
 export type ProjectMediaCatalogEntry =
   | {
-      readonly state: "available" | "missing";
+      readonly state: "available";
       readonly reference: ProjectAssetReference;
       readonly kind: ProjectMediaFamily;
       readonly mediaType: string;
-      readonly adoptedAt: string;
+      readonly createdAt: string;
       readonly displayName: string;
       readonly family: ProjectMediaFamily;
       readonly fileExtension?: string;
@@ -85,11 +85,11 @@ export type ProjectMediaCatalogEntry =
       readonly diagnostic?: string;
     }
   | {
-      readonly state: "available" | "missing";
+      readonly state: "available";
       readonly reference: ProjectAssetReference;
       readonly kind: ProjectProductionAssetKind;
       readonly mediaType: string;
-      readonly adoptedAt: string;
+      readonly createdAt: string;
       readonly displayName: string;
       readonly family?: never;
       readonly fileExtension?: string;
@@ -162,14 +162,14 @@ export type ProjectAssetCollectionAdapter = {
   ): Promise<ReadonlyMap<string, string> | undefined>;
   moveAsset(
     reference: ProjectAssetReference,
-    folder: string | null,
+    folder: string,
     hooks: ProjectAssetMutationHooks,
   ): Promise<ReadonlyMap<string, string> | undefined>;
   removeAsset(
     reference: ProjectAssetReference,
     hooks: ProjectAssetMutationHooks,
   ): Promise<boolean>;
-  createFolder(parent: string | null, name: string): Promise<string>;
+  createFolder(parent: string, name: string): Promise<string>;
   renameFolder(
     folder: string,
     name: string,
@@ -177,7 +177,7 @@ export type ProjectAssetCollectionAdapter = {
   ): Promise<ReadonlyMap<string, string> | undefined>;
   moveFolder(
     folder: string,
-    parent: string | null,
+    parent: string,
     hooks: ProjectAssetMutationHooks,
   ): Promise<ReadonlyMap<string, string> | undefined>;
   removeFolder(
@@ -219,8 +219,8 @@ export type AdoptProjectStreamRequest = {
   readonly sourceName?: string;
   /** Optional explicit project-relative destination path under `assets/`. */
   readonly target?: ProjectAssetReference;
-  /** Optional destination subfolder path relative to `assets/` (created if absent; ignored when `target` is given). */
-  readonly folder?: string | null;
+  /** Optional project-relative destination folder such as `assets/shots` (created if absent; ignored when `target` is given). */
+  readonly folder?: string;
   /** When `target` already exists and is available, reuse it idempotently without consuming or overwriting it. */
   readonly reuseIfPresent?: boolean;
 };

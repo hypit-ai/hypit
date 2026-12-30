@@ -30,6 +30,8 @@ const ko: StudioMessages = {
   "language.switchTitle": "언어: {current}",
 
   "account.label": "계정",
+  "account.myPage": "내 프로필",
+  "account.redeemCode": "코드 등록",
   "account.signInShort": "로그인",
   "account.defaultName": "Hypit 계정",
   "account.signedInSubtitle": "Hypit에 로그인됨",
@@ -66,7 +68,6 @@ const ko: StudioMessages = {
   "discover.defaultProjectName": "제목 없는 프로젝트",
   "discover.packError.signIn": "이 팩을 다운로드하려면 Hypit에 로그인하세요.",
   "discover.packError.signInAction": "로그인",
-  "discover.packError.unlock": "이 팩을 다운로드하려면 업그레이드하거나 획득해야 합니다.",
   "discover.packError.unlockAction": "잠금 해제",
 
   "home.projects.heading": "프로젝트",

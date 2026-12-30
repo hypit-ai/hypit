@@ -120,18 +120,22 @@ the sole runtime truth.
 ### Packs
 
 ```sh
-hypit pack search [query] [--refresh] [--json]
-hypit pack download <packId> [--dir <path>] [--claim-code <code>]
+hypit pack search [query] [--author <username>] [--category <category>] [--tag <id>] [--access <level>] [--sort popular|installs|newest] [--cursor <cursor>] [--json]
+hypit pack download <packId> [--dir <path>]
+hypit pack redeem <code>
 ```
 
-- `pack search` queries the remote `cdn.hypit.ai/packs/v1` catalog (cached in `<HYPIT_CACHE_ROOT>/channels/packs/`).
-- `pack download` downloads and verifies the Pack `.zip` archive (streaming progress in
-  `ApplicationHost.jobs`) and extracts it as-is into an empty directory (default `./<packId>`). A Pack
-  is shaped like a project: `pack.json`, optional `components/`, `assets/`, `timeline.svml`,
+- `pack search` lists the Packs of the Hypit community, and with a login also the hidden Packs of the account.
+- `pack download` needs a login. It downloads and verifies the Pack (streaming progress in
+  `ApplicationHost.jobs`) and extracts it into an empty directory (default `./<packId>`). A Pack is
+  shaped like a project: `pack.json`, optional `components/`, `assets/`, `timeline.svml`,
   `canvas.json`, `SKILL.md` and `scripts/`. Read its `SKILL.md`, then either copy the components and
   assets you need into a project with ordinary file operations, or turn the downloaded directory
   itself into a project with `hypit project setup init --directory <path>` (a Pack that carries
   `timeline.svml` is a starter project).
+- Some Packs need a subscription or a redeem code. The error says which, and `pack redeem` unlocks
+  the Pack of a code.
+- [Making & Publishing Packs](pack-authoring.md) describes the commands for authors.
 
 ### Project Assets (`assets/`)
 
@@ -140,18 +144,20 @@ Supports `video`, `image`, `audio`, `lut` (`.cube`), `font`, `lottie`, `model-3d
 ```sh
 hypit asset inspect [--kind video|image|audio|lut|font|lottie|model-3d|data] --json
 hypit asset inspect assets/take-1.mp4 --json   # Dimensions, averageFrameRate, colorimetry, alpha, audioStreams
-hypit asset import /path/to/clip.mp4 [--to assets/takes/take-1.mp4] [--folder takes]
+hypit asset import /path/to/clip.mp4 [--to assets/takes/take-1.mp4] [--folder assets/takes]
 hypit asset import /path/to/look.cube --to assets/looks/film.cube
-hypit asset adopt <invocation-id> [--wait] [--output <name>] [--resource <name>] [--to assets/shots/hero] [--folder shots] [--keep]
-hypit asset remove-folder <folder-path>        # Permanently removes real folder under assets/ (blocked if any file inside is referenced)
+hypit asset adopt <invocation-id> [--wait] [--output <name>] [--resource <name>] [--to assets/shots/hero] [--folder assets/shots] [--keep]
+hypit asset remove-folder assets/old-takes     # Permanently removes a real folder (blocked if any file inside is referenced)
 hypit asset remove assets/unused.mp4           # Refuses removal if strongly referenced by timeline.svml or canvas.json
 ```
 
 All project assets are plain bare files stored directly inside `<project>/assets/` (or any real
 subfolder under `assets/`); copying or dropping files directly into `assets/` is picked up
-automatically and probed into `.hypit/cache/assets/probe.json`. `--to` sets the explicit target
-file path under `assets/` (for multi-output `asset adopt`, `--to` acts as a directory prefix under
-`assets/`), and `--folder` places the file inside a real subfolder under `assets/`. `asset adopt`
+automatically and probed into `.hypit/cache/assets/probe.json`. Every path that names an asset file
+or folder is relative to the project root, for example `assets/takes/take-1.mp4`, and stays inside
+`assets/`. `--to` sets the target file path (for multi-output `asset adopt`, `--to` acts as a
+directory prefix), and `--folder` places the file inside a real folder such as `assets/takes`.
+`asset adopt`
 streams completed Execution outputs directly into `assets/` without scratch files and releases the
 Execution Delivery Spool by default (pass `--keep` only when another consumer still needs the same
 Invocation). `asset remove` and `asset remove-folder` protect all `timeline.svml` references (including
@@ -195,7 +201,7 @@ re-run without `--compact` only when you need the full default parameters or Ins
 | Root / Env override | Default OS path | Contents |
 | --- | --- | --- |
 | `HYPIT_DATA_ROOT` | macOS: `~/Library/Application Support/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit`<br>Linux: `~/.local/share/hypit` | `application/{settings,projects}.json` (shared settings, `defaultModels`, project registry)<br>`credentials/` (OS-backed OAuth credential metadata, `0o600`)<br>`execution/hypihub/` (KB-level Invocation checkpoints, idempotency tombstones & public rate cache; ephemeral runtime endpoint files, UDS sockets & single-instance locks live in the OS runtime temp dir, never in `HYPIT_DATA_ROOT`) |
-| `HYPIT_CACHE_ROOT` | macOS: `~/Library/Caches/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit\cache`<br>Linux: `~/.cache/hypit` | Rebuildable `media-proxies/`, `render-segments/`, `render-remux/`, thumbnails, programme preview caches, `channels/{models,packs}/` CDN channel snapshot caches & ephemeral `execution-spool/` delivery buffers (safe to wipe when idle) |
+| `HYPIT_CACHE_ROOT` | macOS: `~/Library/Caches/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit\cache`<br>Linux: `~/.cache/hypit` | Rebuildable `media-proxies/`, `render-segments/`, `render-remux/`, thumbnails, programme preview caches, the `channels/models/` CDN snapshot cache & ephemeral `execution-spool/` delivery buffers (safe to wipe when idle) |
 | `HYPIT_PROJECTS_DIR` | `~/Documents/Hypit/Projects` | Default parent directory for `hypit project setup create` |
 
 ### All Local Environment Overrides
@@ -205,8 +211,10 @@ re-run without `--compact` only when you need the full default parameters or Ins
   (Chromium auto-discovers Chrome/Chromium/Edge/Brave when unset)
 - **Official CDN endpoints**:
   - `HYPIT_MODELS_CATALOG_URL` (default `https://cdn.hypit.ai/models/v1/latest.json`; set `off` for offline-only)
-  - `HYPIT_PACKS_CATALOG_URL` (default `https://cdn.hypit.ai/packs/v1/latest.json`; set `off` for offline-only)
-  - `HYPIT_DISCOVER_URL` (default `https://cdn.hypit.ai/discover/`)
+  - `HYPIT_CDN_ORIGIN` (default `https://cdn.hypit.ai`; the origin Packs are downloaded from)
+  - `HYPIT_DISCOVER_URL` (default `https://cdn.hypit.ai/community/`; the community page in Studio)
+- **HypiHub**: `HYPIHUB_BASE_URL` (default `https://hypit.ai`) and `HYPIHUB_CLIENT_ID` select another HypiHub, such as
+  a test environment. Each has a sign-in of its own. They are read when the Host starts.
 - **Host lifecycle**: `HYPIT_IDLE_TIMEOUT_MS` (idle exit grace period in ms; default `600000`, `0` disables auto-exit)
 
 ### Transport, Hardware Gate & Error Contract

@@ -17,26 +17,26 @@ const assetFolderEditSchema = s.anyOf([
   s.object({
     kind: s.literal("folder.create"),
     expectedGeneration: s.integer({ minimum: 0, description: "Optional current asset catalog generation for optimistic concurrency." }),
-    parent: s.nullable(s.id("Parent folder path relative to assets/, or null for assets/ root.")),
+    parent: s.id("Project-relative parent folder path (e.g. assets or assets/shots)."),
     name: s.id("New folder name."),
   }, { required: ["kind", "parent", "name"] }),
   s.object({
     kind: s.literal("folder.rename"),
     expectedGeneration: s.integer({ minimum: 0, description: "Optional current asset catalog generation for optimistic concurrency." }),
-    folder: s.id("Folder path relative to assets/ (e.g. shots/scene-1)."),
+    folder: s.id("Project-relative folder path (e.g. assets/shots/scene-1)."),
     name: s.id("Updated folder name."),
   }, { required: ["kind", "folder", "name"] }),
   s.object({
     kind: s.literal("folder.move"),
     expectedGeneration: s.integer({ minimum: 0, description: "Optional current asset catalog generation for optimistic concurrency." }),
-    folder: s.id("Folder path relative to assets/."),
-    parent: s.nullable(s.id("Destination parent folder path relative to assets/, or null for assets/ root.")),
+    folder: s.id("Project-relative folder path (e.g. assets/shots/scene-1)."),
+    parent: s.id("Project-relative destination parent folder path (e.g. assets or assets/shots)."),
   }, { required: ["kind", "folder", "parent"] }),
   s.object({
     kind: s.literal("asset.move"),
     expectedGeneration: s.integer({ minimum: 0, description: "Optional current asset catalog generation for optimistic concurrency." }),
     asset: s.object({ path: s.id("Project-relative asset path (e.g. assets/take-1.mp4).") }, { required: ["path"] }),
-    folder: s.nullable(s.id("Destination folder path relative to assets/, or null for assets/ root.")),
+    folder: s.id("Project-relative destination folder path (e.g. assets or assets/shots)."),
   }, { required: ["kind", "asset", "folder"] }),
 ], "Real directory organization edit under <project>/assets/ (automatically rewrites timeline.svml, canvas.json, and assets.json references).");
 
@@ -85,7 +85,7 @@ export const assetActions: readonly ActionDefinition[] = [
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
       sourceFile: s.id("Local filesystem path to import."),
       to: s.string({ minLength: 1, description: "Optional explicit destination file path under assets/ (e.g. assets/shots/hero.mp4)." }),
-      folder: s.string({ minLength: 1, description: "Optional destination subfolder path relative to assets/ (e.g. shots/scene-1)." }),
+      folder: s.string({ minLength: 1, description: "Optional project-relative destination folder path (e.g. assets/shots/scene-1)." }),
     }, { required: ["sourceFile"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
@@ -113,8 +113,8 @@ export const assetActions: readonly ActionDefinition[] = [
       wait: s.boolean("Wait for the invocation to complete before adopting."),
       output: s.string({ minLength: 1, description: "Optional output port name filter." }),
       resource: s.string({ minLength: 1, description: "Optional specific resource name filter." }),
-      to: s.string({ minLength: 1, description: "Optional destination path/prefix under assets/." }),
-      folder: s.string({ minLength: 1, description: "Optional destination subfolder path relative to assets/." }),
+      to: s.string({ minLength: 1, description: "Optional project-relative destination path or prefix (e.g. assets/shots/hero)." }),
+      folder: s.string({ minLength: 1, description: "Optional project-relative destination folder path (e.g. assets/shots)." }),
       keep: s.boolean("Keep Execution Delivery Spool intact after adopting (defaults to false for full adoption, true when filtering by output/resource)."),
     }, { required: ["invocation"] }),
     async execute(ctx, input) {
@@ -252,7 +252,7 @@ export const assetActions: readonly ActionDefinition[] = [
     cli: { group: "asset", action: "remove-folder", positional: "folder" },
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
-      folder: s.id("Folder path relative to assets/ to delete (e.g. shots/old)."),
+      folder: s.id("Project-relative folder path to delete (e.g. assets/shots/old)."),
       expectedGeneration: s.integer({ minimum: 0, description: "Optional current asset catalog generation for optimistic concurrency." }),
     }, { required: ["folder"] }),
     async execute(ctx, input) {
@@ -279,7 +279,7 @@ export const assetActions: readonly ActionDefinition[] = [
             },
             signal: ctx.signal,
           });
-          return { value: updated, text: `Removed folder assets/${String(input.folder)}.` };
+          return { value: updated, text: `Removed folder ${String(input.folder)}.` };
         },
       );
     },

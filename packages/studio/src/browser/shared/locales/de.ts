@@ -30,6 +30,8 @@ const de: StudioMessages = {
   "language.switchTitle": "Sprache: {current}",
 
   "account.label": "Konto",
+  "account.myPage": "Mein Profil",
+  "account.redeemCode": "Code einlösen",
   "account.signInShort": "Anmelden",
   "account.defaultName": "Hypit-Konto",
   "account.signedInSubtitle": "Bei Hypit angemeldet",
@@ -66,7 +68,6 @@ const de: StudioMessages = {
   "discover.defaultProjectName": "Unbenanntes Projekt",
   "discover.packError.signIn": "Melde dich bei Hypit an, um dieses Pack herunterzuladen.",
   "discover.packError.signInAction": "Anmelden",
-  "discover.packError.unlock": "Für den Download dieses Packs ist ein Upgrade oder Anspruch erforderlich.",
   "discover.packError.unlockAction": "Freischalten",
 
   "home.projects.heading": "Projekte",

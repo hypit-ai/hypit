@@ -752,7 +752,7 @@ export function Studio({
             event.preventDefault();
             if (!sync.busyRef.current && isTimelineFileTarget(event.target)) {
               stopPlayback();
-              catalogCtrl.importProjectMedia(Array.from(event.dataTransfer.files), null, catalogCtrl.mediaPlacementAtPlayhead());
+              catalogCtrl.importProjectMedia(Array.from(event.dataTransfer.files), undefined, catalogCtrl.mediaPlacementAtPlayhead());
             }
           }}
         >

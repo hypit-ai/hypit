@@ -33,17 +33,22 @@ export {
   type CreateCdnChannelSyncerOptions,
 } from "./cdn-channel.js";
 export {
-  defaultOfficialPacksCatalogUrl,
+  downloadFile,
+  downloadPackArchive,
   extractZipSafely,
-  isEngineVersionSatisfied,
   openNodeApplicationPacks,
+  packArchiveLimits,
   parsePackManifest,
-  parsePacksIndex,
-  sha256Hex,
+  sha256File,
+  TransferHttpError,
+  TransferMismatchError,
+  uploadFile,
+  writePackArchive,
   type OpenNodeApplicationPacksOptions,
+  type PackArchiveEntry,
   type PackContentGrantResolver,
   type PackGrantedObject,
-  type ParsePackOptions,
+  type UploadFileInput,
 } from "./packs/index.js";
 export {
   openNodeApplicationStateStore,

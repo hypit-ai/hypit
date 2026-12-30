@@ -23,7 +23,6 @@ import type {
   ProjectAssetCatalogEntry,
   ProjectAssetCollectionAdapter,
   ProjectAssetFolder,
-  ProjectAssetFolderTree,
   ProjectAssetMutationHooks,
   ProjectAssetScanResult,
   ProjectMediaFiles,
@@ -170,7 +169,10 @@ export function createNodeProjectAssetCollection(
 
   const folderInCollection = (folderPath: string): string => {
     const normalized = normalizeAssetFolderPath(folderPath, "Asset folder");
-    const target = inside(directory, resolve(directory, normalized), `Asset folder ${normalized}`);
+    const target = resolve(root, normalized);
+    if (target !== directory && !target.startsWith(`${directory}${sep}`)) {
+      throw new Error(`Asset folder ${normalized} is outside ${directoryName}/.`);
+    }
     return target;
   };
 
@@ -184,6 +186,13 @@ export function createNodeProjectAssetCollection(
     if (!info.isFile() || await realpath(target) !== target) {
       throw new Error(`Project Asset ${reference.path} must be a regular file in the Project Asset collection.`);
     }
+    return target;
+  };
+
+  /** A folder below the collection root, which itself cannot be renamed, moved or removed. */
+  const editableSubdirectory = async (folderPath: string): Promise<string> => {
+    const target = await editableDirectory(folderPath);
+    if (target === directory) throw new Error(`Asset folder ${folderPath} is the Project Asset collection root.`);
     return target;
   };
 
@@ -213,7 +222,7 @@ export function createNodeProjectAssetCollection(
     try {
       const resolved = files.resolve(rel);
       const fileInfo = await stat(filePath);
-      const adoptedAt = fileInfo.birthtimeMs > 0 ? new Date(fileInfo.birthtimeMs).toISOString() : fileInfo.mtime.toISOString();
+      const createdAt = fileInfo.birthtimeMs > 0 ? new Date(fileInfo.birthtimeMs).toISOString() : fileInfo.mtime.toISOString();
       const baseInterpretation = await probeCache.probe(rel, resolved.address, mediaType, resolved.version);
       const effective = applyMediaInterpretationOverride(baseInterpretation, override, rel);
       const picture = effective.picture;
@@ -227,7 +236,7 @@ export function createNodeProjectAssetCollection(
         reference,
         kind: family,
         mediaType,
-        adoptedAt,
+        createdAt,
         displayName: basename(filePath),
         family,
         ...(fileExtension.length > 1 ? { fileExtension } : {}),
@@ -279,7 +288,7 @@ export function createNodeProjectAssetCollection(
         return structuredClone(cached.entry);
       }
       const info = await stat(filePath);
-      const adoptedAt = info.birthtimeMs > 0 ? new Date(info.birthtimeMs).toISOString() : info.mtime.toISOString();
+      const createdAt = info.birthtimeMs > 0 ? new Date(info.birthtimeMs).toISOString() : info.mtime.toISOString();
       const baseName = basename(filePath);
       let displayName = baseName;
       const extra: Record<string, unknown> = {};
@@ -303,7 +312,7 @@ export function createNodeProjectAssetCollection(
         reference,
         kind: classified.kind,
         mediaType: classified.mediaType,
-        adoptedAt,
+        createdAt,
         displayName,
         fileExtension: classified.extension,
         size: resolved.size,
@@ -389,7 +398,7 @@ export function createNodeProjectAssetCollection(
         readonly info: NonNullable<ReturnType<typeof classifyProductionAssetFile>>;
       }> = [];
 
-      const scanDir = async (currentAbs: string): Promise<ProjectAssetFolderTree> => {
+      const scanDir = async (currentAbs: string): Promise<Pick<ProjectAssetFolder, "folders" | "assets">> => {
         const dirEntries = await readdir(currentAbs, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
           if (error.code === "ENOENT" && currentAbs === directory) return [];
           throw error;
@@ -404,10 +413,9 @@ export function createNodeProjectAssetCollection(
             const dirStat = await stat(full).catch(() => undefined);
             if (dirStat === undefined) continue;
             const child = await scanDir(full);
-            const relFromAssets = portable(relative(directory, full));
             const createdAt = dirStat.birthtimeMs > 0 ? new Date(dirStat.birthtimeMs).toISOString() : dirStat.mtime.toISOString();
             folders.push({
-              id: relFromAssets,
+              path: portable(relative(root, full)),
               name: entry.name,
               createdAt,
               folders: child.folders,
@@ -447,7 +455,7 @@ export function createNodeProjectAssetCollection(
 
       const entries = [...mediaEntries, ...productionEntries]
         .sort((a, b) => a.reference.path.localeCompare(b.reference.path));
-      return { entries, root: rootTree };
+      return { entries, root: { path: directoryName, ...rootTree } };
     },
 
     async interpret(reference, files = options.files): Promise<MediaInterpretation> {
@@ -562,9 +570,7 @@ export function createNodeProjectAssetCollection(
       const oldAbs = await editableFile(reference);
       if (oldAbs === undefined) throw new Error(`Project Asset ${reference.path} does not exist.`);
       const oldRel = portable(relative(root, oldAbs));
-      const destDirAbs = destinationFolder === null
-        ? directory
-        : await editableDirectory(destinationFolder);
+      const destDirAbs = await editableDirectory(destinationFolder);
       const newAbs = inside(directory, resolve(destDirAbs, basename(oldAbs)), `Moved asset ${basename(oldAbs)}`);
       if (newAbs === oldAbs) return undefined;
       const newRel = portable(relative(root, newAbs));
@@ -592,24 +598,24 @@ export function createNodeProjectAssetCollection(
 
     async createFolder(parent, name): Promise<string> {
       const cleanName = normalizeAssetEntryName(name, "Asset folder name");
-      const parentAbs = parent === null ? directory : await editableDirectory(parent);
+      const parentAbs = await editableDirectory(parent);
       const targetAbs = inside(directory, resolve(parentAbs, cleanName), `Asset folder ${cleanName}`);
+      const rel = portable(relative(root, targetAbs));
       if (await pathExists(targetAbs)) {
-        const rel = portable(relative(directory, targetAbs));
         throw new Error(`Asset folder ${rel} already exists.`);
       }
       await mkdir(targetAbs, { recursive: true });
-      return portable(relative(directory, targetAbs));
+      return rel;
     },
 
     async renameFolder(folder, name, hooks): Promise<ReadonlyMap<string, string> | undefined> {
-      const oldAbs = await editableDirectory(folder);
+      const oldAbs = await editableSubdirectory(folder);
       const cleanName = normalizeAssetEntryName(name, "Asset folder name");
       const oldBase = basename(oldAbs);
       if (cleanName === oldBase) return undefined;
       const newAbs = inside(directory, resolve(dirname(oldAbs), cleanName), `Renamed folder ${cleanName}`);
       if (await pathExists(newAbs) && !await sameFileNode(oldAbs, newAbs)) {
-        const newFolderRel = portable(relative(directory, newAbs));
+        const newFolderRel = portable(relative(root, newAbs));
         throw new Error(`Asset folder ${newFolderRel} already exists.`);
       }
       const oldPrefix = `${portable(relative(root, oldAbs))}/`;
@@ -624,15 +630,15 @@ export function createNodeProjectAssetCollection(
     },
 
     async moveFolder(folder, parent, hooks): Promise<ReadonlyMap<string, string> | undefined> {
-      const oldAbs = await editableDirectory(folder);
-      const destParentAbs = parent === null ? directory : await editableDirectory(parent);
+      const oldAbs = await editableSubdirectory(folder);
+      const destParentAbs = await editableDirectory(parent);
       if (destParentAbs === oldAbs || destParentAbs.startsWith(`${oldAbs}${sep}`)) {
         throw new Error("An asset folder cannot be moved into itself or one of its children.");
       }
       const newAbs = inside(directory, resolve(destParentAbs, basename(oldAbs)), `Moved folder ${basename(oldAbs)}`);
       if (newAbs === oldAbs) return undefined;
       if (await pathExists(newAbs)) {
-        const newFolderRel = portable(relative(directory, newAbs));
+        const newFolderRel = portable(relative(root, newAbs));
         throw new Error(`Asset folder ${newFolderRel} already exists.`);
       }
       const oldPrefix = `${portable(relative(root, oldAbs))}/`;
@@ -647,7 +653,7 @@ export function createNodeProjectAssetCollection(
     },
 
     async removeFolder(folder, hooks): Promise<boolean> {
-      const targetAbs = await editableDirectory(folder);
+      const targetAbs = await editableSubdirectory(folder);
       const contained = await collectSupportedFilesUnder(root, targetAbs);
       if (contained.length > 0) {
         await hooks.assertUnused(contained.map(path => ({ path })));

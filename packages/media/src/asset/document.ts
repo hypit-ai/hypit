@@ -79,8 +79,9 @@ export function normalizeAssetEntryName(value: unknown, subject = "Asset name"):
   return name;
 }
 
+/** Canonical project-relative folder path, such as `assets` or `assets/shots/scene-1`. */
 export function normalizeAssetFolderPath(value: unknown, subject = "Asset folder path"): string {
-  assert(typeof value === "string" && value.length > 0, `${subject} must be a non-empty relative path.`);
+  assert(typeof value === "string" && value.length > 0, `${subject} must be a non-empty project-relative path.`);
   assert(!value.includes("\\") && !value.startsWith("/") && !value.endsWith("/") && !/^[A-Za-z]:/u.test(value),
     `${subject} must be a canonical portable folder path.`);
   const segments = value.split("/");

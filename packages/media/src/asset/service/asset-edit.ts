@@ -13,19 +13,15 @@ export { readProjectMediaAssetReinterpretPatch, type ProjectMediaAssetReinterpre
 
 export type ProjectAssetChange =
   | { readonly kind: "asset.rename"; readonly asset: ProjectAssetReference; readonly name: string }
-  | { readonly kind: "asset.move"; readonly asset: ProjectAssetReference; readonly folder: string | null }
+  | { readonly kind: "asset.move"; readonly asset: ProjectAssetReference; readonly folder: string }
   | { readonly kind: "asset.reinterpret"; readonly asset: MediaAssetReference; readonly patch: ProjectMediaAssetReinterpretPatch }
   | { readonly kind: "asset.remove"; readonly asset: ProjectAssetReference }
-  | { readonly kind: "folder.create"; readonly parent: string | null; readonly name: string }
+  | { readonly kind: "folder.create"; readonly parent: string; readonly name: string }
   | { readonly kind: "folder.rename"; readonly folder: string; readonly name: string }
-  | { readonly kind: "folder.move"; readonly folder: string; readonly parent: string | null }
+  | { readonly kind: "folder.move"; readonly folder: string; readonly parent: string }
   | { readonly kind: "folder.remove"; readonly folder: string };
 
 export type ProjectAssetEdit = ProjectAssetChange & { readonly expectedGeneration: number };
-
-function nullableFolder(value: unknown, subject: string): string | null {
-  return value === null ? null : normalizeAssetFolderPath(value, subject);
-}
 
 function assertExactFields(value: Record<string, unknown>, keys: readonly string[], subject: string): void {
   if (Object.keys(value).length !== keys.length || keys.some(key => !Object.hasOwn(value, key))) {
@@ -61,7 +57,7 @@ export function readProjectAssetEdit(value: unknown): ProjectAssetEdit {
         kind,
         expectedGeneration,
         asset: request.asset,
-        folder: nullableFolder(request.folder, "Destination folder"),
+        folder: normalizeAssetFolderPath(request.folder, "Destination folder"),
       };
     }
     case "asset.reinterpret": {
@@ -84,7 +80,7 @@ export function readProjectAssetEdit(value: unknown): ProjectAssetEdit {
       return {
         kind,
         expectedGeneration,
-        parent: nullableFolder(request.parent, "Parent folder"),
+        parent: normalizeAssetFolderPath(request.parent, "Parent folder"),
         name: normalizeAssetEntryName(request.name, "Asset folder name"),
       };
     }
@@ -103,7 +99,7 @@ export function readProjectAssetEdit(value: unknown): ProjectAssetEdit {
         kind,
         expectedGeneration,
         folder: normalizeAssetFolderPath(request.folder, "Asset folder"),
-        parent: nullableFolder(request.parent, "Destination parent folder"),
+        parent: normalizeAssetFolderPath(request.parent, "Destination parent folder"),
       };
     }
     case "folder.remove": {

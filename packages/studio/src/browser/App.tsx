@@ -15,6 +15,7 @@ import {
   type ApplicationTheme,
   type WorkspaceMode,
 } from "./api.js";
+import { CommunityProvider } from "./community/CommunityWindows.js";
 import { DiscoverPage } from "./DiscoverPage.js";
 import { ProjectsPage } from "./ProjectsPage.js";
 import { ProjectWorkspace } from "./ProjectWorkspace.js";
@@ -154,59 +155,64 @@ function AppContent({
     );
   }
 
-  if (route.kind === "projects") {
-    return (
-      <ProjectsPage
-        app={app}
-        themeSetting={themeSetting}
-        onNavigate={onNavigate}
-        onRefresh={onRefresh}
-        onRemoveProject={onRemoveProject}
-        onSetTheme={onSetTheme}
-      />
-    );
-  }
-
-  if (route.kind === "settings") {
-    return (
-      <SettingsPage
-        app={app}
-        themeSetting={themeSetting}
-        onNavigate={onNavigate}
-        onRefresh={onRefresh}
-        onSetTheme={onSetTheme}
-      />
-    );
-  }
-
-  if (route.kind === "workspace") {
-    return (
-      <ProjectWorkspace
-        app={app}
-        themeSetting={themeSetting}
-        projectId={route.projectId}
-        mode={route.mode}
-        windowFocused={windowFocused}
-        onNavigate={onNavigate}
-        onRefresh={onRefresh}
-        onSetTheme={onSetTheme}
-        onSetPrerender={onSetPrerender}
-        onSetPreviewQuality={onSetPreviewQuality}
-        onSetPreviewTransport={onSetPreviewTransport}
-      />
-    );
-  }
+  const page = () => {
+    switch (route.kind) {
+      case "projects":
+        return (
+          <ProjectsPage
+            app={app}
+            themeSetting={themeSetting}
+            onNavigate={onNavigate}
+            onRefresh={onRefresh}
+            onRemoveProject={onRemoveProject}
+            onSetTheme={onSetTheme}
+          />
+        );
+      case "settings":
+        return (
+          <SettingsPage
+            app={app}
+            themeSetting={themeSetting}
+            onNavigate={onNavigate}
+            onRefresh={onRefresh}
+            onSetTheme={onSetTheme}
+          />
+        );
+      case "workspace":
+        return (
+          <ProjectWorkspace
+            app={app}
+            themeSetting={themeSetting}
+            projectId={route.projectId}
+            mode={route.mode}
+            windowFocused={windowFocused}
+            onNavigate={onNavigate}
+            onRefresh={onRefresh}
+            onSetTheme={onSetTheme}
+            onSetPrerender={onSetPrerender}
+            onSetPreviewQuality={onSetPreviewQuality}
+            onSetPreviewTransport={onSetPreviewTransport}
+          />
+        );
+      case "home":
+        return (
+          <DiscoverPage
+            app={app}
+            themeSetting={themeSetting}
+            resolvedTheme={resolvedTheme}
+            onNavigate={onNavigate}
+            onRefresh={onRefresh}
+            onRemoveProject={onRemoveProject}
+            onSetTheme={onSetTheme}
+          />
+        );
+    }
+  };
 
   return (
-    <DiscoverPage
-      app={app}
-      themeSetting={themeSetting}
-      resolvedTheme={resolvedTheme}
-      onNavigate={onNavigate}
-      onRefresh={onRefresh}
-      onRemoveProject={onRemoveProject}
-      onSetTheme={onSetTheme}
-    />
+    <CommunityProvider app={app} onNavigate={onNavigate} onRefresh={onRefresh}>
+      {page()}
+    </CommunityProvider>
   );
 }
 
@@ -305,9 +311,11 @@ function StudioAppShell() {
   }, []);
 
   const navigate = useCallback((nextRoute: string) => {
-    if (nextRoute === location.pathname) return;
+    if (nextRoute === location.pathname || nextRoute === `${location.pathname}${location.search}`) return;
     history.pushState(null, "", nextRoute);
-    setPathname(nextRoute);
+    setPathname(location.pathname);
+    // The community page follows its address through this event, the same way as for the back button.
+    if (location.search !== "") window.dispatchEvent(new PopStateEvent("popstate"));
   }, []);
 
   const themeSetting: ApplicationTheme = initialTransientTheme ?? (desktopBridge ? "system" : app?.settings.theme ?? "system");

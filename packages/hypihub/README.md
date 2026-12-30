@@ -8,4 +8,4 @@ An image or video family can publish separately priced operations on the same AP
 
 The [account catalog](src/catalog.ts) reads the account's live model catalog on demand with short-lived caching and invalidates automatically when authorization changes. When a signed-out quote is unavailable, `models.reference()` fetches HypiHub's unauthenticated public model catalogue with `If-None-Match` ETag revalidation and atomic local disk caching (`public-catalog.json`), returning explicit provenance (`origin`, `scope: "public-reference"`, `updatedAt`, `freshness: "live" | "cached"`, `fetchedAt`), or omitting `reference` when offline without a prior cache.
 
-- **Exports**: `.` (`createHypiHubBackend`, `HypiHubClient`, `createStaticHypiHubCredential`, `HypiHubCredentialSource`, OAuth credential store & authorization helpers, Pack content grant client).
+- **Exports**: `.` (`createHypiHubBackend`, `HypiHubClient`, `createStaticHypiHubCredential`, `HypiHubCredentialSource`, OAuth credential store & authorization helpers, and the [content grant client](src/content-grant.ts) that asks for the signed address of a version of a Pack).

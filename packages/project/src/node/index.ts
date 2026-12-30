@@ -39,3 +39,11 @@ export {
 } from "./host.js";
 export { createNodeProjectFiles, prepareNodeProjectDirectory, prepareNodeProjectFile, resolveNodeProjectFile, type NodeProjectFile } from "./files.js";
 export { observeSystemFontFamilies } from "./fonts.js";
+export {
+  componentCodeExtensions,
+  fingerprintComponent,
+  readComponentCode,
+  readComponentImports,
+  type ComponentCodeFacts,
+  type ComponentImport,
+} from "./component-sources.js";

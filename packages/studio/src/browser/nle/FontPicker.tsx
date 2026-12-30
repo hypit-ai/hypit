@@ -185,7 +185,7 @@ export function FontPicker({ label, value, disabled, onChange }: {
     setImporting(true);
     setFailure(undefined);
     try {
-      const imported = await client.importMedia(file, "fonts");
+      const imported = await client.importMedia(file, "assets/fonts");
       const path = imported.reference.path;
       const entryLabel = stemFromPath(path);
       setRecentImports(current => current.some(entry => entry.path === path) ? current : [{ path, label: entryLabel }, ...current]);

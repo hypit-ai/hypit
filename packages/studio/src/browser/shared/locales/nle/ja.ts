@@ -246,7 +246,7 @@ const ja: NleMessages = {
   "library.sort": "並び替え",
   "library.sortBy": "並び替え基準",
   "library.sortDirection": "並び順",
-  "library.sort.adoptedAt": "インポート日時",
+  "library.sort.createdAt": "インポート日時",
   "library.sort.name": "名前",
   "library.sort.duration": "長さ",
   "library.sort.oldestNewest": "古い順",
@@ -320,7 +320,7 @@ const ja: NleMessages = {
   "bin.media.deleteFolderTitle": "フォルダを削除",
   "bin.media.deleteMediaTitle": "メディアを削除",
   "bin.media.deleteFolderBody": "「{name}」を削除すると、このフォルダと中の未使用ファイルがすべて完全に削除されます。",
-  "bin.media.deleteMediaBody": "「{name}」をライブラリから削除しますか？ディスク上のファイルは残ります。",
+  "bin.media.deleteMediaBody": "「{name}」を削除すると、ファイルがプロジェクトから完全に削除されます。",
 
   "clipMenu.split": "再生ヘッドで分割",
   "clipMenu.trimStart": "再生ヘッドより前を削除",

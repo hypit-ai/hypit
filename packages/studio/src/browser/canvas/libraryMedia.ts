@@ -10,7 +10,7 @@ import {
 import { exactTemporalRational, rationalToNumber } from "@hypit/temporal/algebra";
 import { values } from "@hypit/canvas/board";
 
-export type PresentMediaEntry = Extract<ProjectAssetCatalogEntry, { readonly state: "available" | "missing"; readonly family: string }>;
+export type PresentMediaEntry = Extract<ProjectAssetCatalogEntry, { readonly state: "available"; readonly family: string }>;
 export type AvailableMediaEntry = PresentMediaEntry;
 
 export type LibraryMediaType = "image" | "video" | "audio";
@@ -77,7 +77,7 @@ export function folderLocations(
 const canvasAccessors: LibraryEntryAccessors<PresentMediaEntry, LibraryMediaType> = {
   id: entry => entry.reference.path,
   name: entry => entry.displayName,
-  adoptedAt: entry => entry.adoptedAt,
+  createdAt: entry => entry.createdAt,
   duration: entry => entry.duration,
   mediaType: libraryMediaType,
 };

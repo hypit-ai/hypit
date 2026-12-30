@@ -4,11 +4,11 @@ import { pipeline } from "node:stream/promises";
 import type { NodeApplicationHomeAdapter } from "@hypit/application/node";
 import { parseLocalePreference } from "@hypit/project";
 
-export const defaultStudioDiscoverUrl = "https://cdn.hypit.ai/discover/";
+export const defaultStudioDiscoverUrl = "https://cdn.hypit.ai/community/";
 const assetPattern = /^\/assets\/[\w.-]+\.(?:js|css|svg|woff2|woff|png|jpg|jpeg|webp)$/u;
 
 export type StudioAppNodeAdapterOptions = {
-  /** Override the Discover page URL embedded in `/new-tab` (defaults to `HYPIT_DISCOVER_URL` or `https://cdn.hypit.ai/discover/`). */
+  /** Override the community page URL embedded in `/new-tab` (defaults to `HYPIT_DISCOVER_URL` or `https://cdn.hypit.ai/community/`). */
   readonly discoverUrl?: string;
   /** Optional resolver returning the persisted application theme so `index.html` paints the right theme on byte 0. */
   readonly theme?: () => "light" | "dark" | "system" | undefined;

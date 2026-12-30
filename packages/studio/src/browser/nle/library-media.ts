@@ -23,7 +23,7 @@ export function libraryMediaType(entry: NleStudioMediaEntry): LibraryMediaType |
 const nleAccessors: LibraryEntryAccessors<NleStudioMediaEntry, LibraryMediaType> = {
   id: entry => entry.id,
   name: entry => entry.name,
-  adoptedAt: entry => entry.adoptedAt,
+  createdAt: entry => entry.createdAt,
   duration: entry => entry.duration,
   mediaType: libraryMediaType,
 };

@@ -75,8 +75,8 @@ export type AdoptProjectAssetRequest = {
   readonly sourcePath: string;
   readonly sourceName?: string;
   readonly mediaType?: string;
-  /** Optional subfolder relative to `assets/` (created if absent; ignored when `target` is given). */
-  readonly folder?: string | null;
+  /** Optional project-relative destination folder such as `assets/shots` (created if absent; ignored when `target` is given). */
+  readonly folder?: string;
   /** Optional explicit project-relative destination path under `assets/`. */
   readonly target?: ProjectAssetReference;
   /** When `target` already exists and is available, reuse it idempotently without overwriting it. */
@@ -321,7 +321,7 @@ export class NodeProjectAssetService extends ProjectAssetService {
 
   async #resolveDestination(request: {
     readonly target?: ProjectAssetReference;
-    readonly folder?: string | null;
+    readonly folder?: string;
     readonly fileName: string;
   }): Promise<ProjectAssetReference> {
     if (request.target !== undefined) {
@@ -329,9 +329,12 @@ export class NodeProjectAssetService extends ProjectAssetService {
       const targetAbs = inside(this.#directory, resolve(this.#root, request.target.path), `Project Asset ${request.target.path}`);
       return { path: portable(relative(this.#root, targetAbs)) };
     }
-    const baseDir = request.folder !== undefined && request.folder !== null && request.folder.trim().length > 0
-      ? inside(this.#directory, resolve(this.#directory, normalizeAssetFolderPath(request.folder.trim(), "Asset folder")), `Asset folder ${request.folder}`)
-      : this.#directory;
+    const baseDir = request.folder === undefined
+      ? this.#directory
+      : resolve(this.#root, normalizeAssetFolderPath(request.folder, "Asset folder"));
+    if (baseDir !== this.#directory && !baseDir.startsWith(`${this.#directory}${sep}`)) {
+      throw new Error(`Asset folder ${request.folder} is outside ${this.#directoryName}/.`);
+    }
     const { stem, extension } = splitAssetExtension(request.fileName);
     for (let suffix = 1; ; suffix += 1) {
       const candidateName = suffix === 1 ? `${stem}${extension}` : `${stem} (${suffix})${extension}`;

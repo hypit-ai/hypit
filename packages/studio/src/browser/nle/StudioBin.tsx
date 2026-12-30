@@ -524,7 +524,7 @@ type LibraryTarget =
   | { readonly kind: "asset"; readonly value: NleStudioMediaEntry };
 
 type LibraryDialog =
-  | { readonly kind: "create"; readonly parent: string | null; readonly name: string }
+  | { readonly kind: "create"; readonly parent: string; readonly name: string }
   | { readonly kind: "rename" | "remove"; readonly target: LibraryTarget };
 
 function LibraryItemMenu({ target, canRename = true, canRemove = true, onSelect }: {
@@ -550,8 +550,8 @@ function Assets({
   readonly media: NleStudioMediaProjection;
   readonly usedMedia: readonly string[];
   readonly disabled: boolean;
-  readonly folderDrop: string | null | undefined;
-  readonly onImport: (files: readonly File[], folder: string | null) => void;
+  readonly folderDrop: string | undefined;
+  readonly onImport: (files: readonly File[], folder: string) => void;
   readonly onEditMedia: (change: ProjectAssetChange) => void;
   readonly onPlace: (entry: NleStudioMediaEntry) => void;
   readonly onPreview: (entry: NleStudioMediaEntry) => void;
@@ -560,9 +560,10 @@ function Assets({
 }) {
   const t = useNleT();
   const [query, setQuery] = useState("");
-  const [folderId, setFolderId] = useState<string | null>(null);
+  const rootFolder = media.root.path;
+  const [openedFolder, setOpenedFolder] = useState(rootFolder);
   const [listView, setListView] = useState(false);
-  const [sort, setSort] = useState<LibrarySort>({ field: "adoptedAt", direction: "ascending" });
+  const [sort, setSort] = useState<LibrarySort>({ field: "createdAt", direction: "ascending" });
   const [filter, setFilter] = useState<LibraryFilter>("all");
   const [dialog, setDialog] = useState<LibraryDialog>();
   const [selection, setSelection] = useState<readonly string[]>([]);
@@ -574,8 +575,8 @@ function Assets({
   const search = query.trim().toLocaleLowerCase();
 
   const locations = useMemo(() => folderLocations(media.root.folders), [media.root.folders]);
-  const current = locations.find(({ folder }) => folder.id === folderId);
-  const activeFolder = current?.folder.id ?? null;
+  const current = locations.find(({ folder }) => folder.path === openedFolder);
+  const activeFolder = current?.folder.path ?? rootFolder;
   const currentFolders = useMemo(() => current?.folder.folders ?? media.root.folders,
     [current, media.root.folders]);
   const items = useMemo(() => {
@@ -608,7 +609,7 @@ function Assets({
     return () => workspace.removeEventListener("pointerdown", clearOutside, true);
   }, []);
   useEffect(() => {
-    const ids = new Set(items.map(item => item.value.id));
+    const ids = new Set(items.map(item => item.kind === "folder" ? item.value.path : item.value.id));
     setSelection(current => current.every(id => ids.has(id)) ? current : current.filter(id => ids.has(id)));
   }, [items]);
   useEffect(() => {
@@ -617,13 +618,13 @@ function Assets({
   }, [activeFolder]);
   const mediaSearchPlaceholder = t("bin.media.searchFilename");
   const emptyMessage = search || filter !== "all" ? t("bin.media.noMatch")
-    : activeFolder === null ? t("bin.media.empty") : t("bin.media.folderEmpty");
+    : activeFolder === rootFolder ? t("bin.media.empty") : t("bin.media.folderEmpty");
   const accept = (files: FileList | null) => {
     const selectedFiles = files === null ? [] : Array.from(files);
     if (selectedFiles.length > 0) onImport(selectedFiles, activeFolder);
   };
-  const openFolder = (next: string | null) => {
-    setFolderId(next);
+  const openFolder = (next: string) => {
+    setOpenedFolder(next);
     setQuery("");
     setSelection([]);
     onOpenFolder();
@@ -642,7 +643,7 @@ function Assets({
     setDialog({ kind: "create", parent: activeFolder, name });
   };
   const remove = (target: LibraryTarget) => {
-    if (target.kind === "folder") onEditMedia({ kind: "folder.remove", folder: target.value.id });
+    if (target.kind === "folder") onEditMedia({ kind: "folder.remove", folder: target.value.path });
     else onEditMedia({ kind: "asset.remove", asset: { path: target.value.id } });
   };
 
@@ -669,11 +670,11 @@ function Assets({
     </div>
     <div className="library-heading">
       <nav className="library-breadcrumb" aria-label={t("bin.media.foldersAria")} ref={breadcrumbs}>
-        <button type="button" onClick={() => openFolder(null)} data-media-folder-drop={canEdit ? "" : undefined}
-          data-drop-active={folderDrop === null}>{t("bin.all")}</button>
-        {current?.trail.map(part => <span key={part.id}><ChevronRight size={12} aria-hidden="true"/>
-          <button type="button" onClick={() => openFolder(part.id)} title={part.name}
-            data-media-folder-drop={canEdit ? part.id : undefined} data-drop-active={folderDrop === part.id}>{part.name}</button>
+        <button type="button" onClick={() => openFolder(rootFolder)} data-media-folder-drop={canEdit ? rootFolder : undefined}
+          data-drop-active={folderDrop === rootFolder}>{t("bin.all")}</button>
+        {current?.trail.map(part => <span key={part.path}><ChevronRight size={12} aria-hidden="true"/>
+          <button type="button" onClick={() => openFolder(part.path)} title={part.name}
+            data-media-folder-drop={canEdit ? part.path : undefined} data-drop-active={folderDrop === part.path}>{part.name}</button>
         </span>)}
       </nav>
     </div>
@@ -687,14 +688,14 @@ function Assets({
       {items.map(item => {
         if (item.kind === "folder") {
           const folder = item.value;
-          return <ContextMenu.Root key={folder.id} disabled={!canEdit}>
+          return <ContextMenu.Root key={folder.path} disabled={!canEdit}>
             <ContextMenu.Trigger render={<button type="button" className="library-folder"
-              data-selected={selected.has(folder.id) ? "true" : undefined}
-              aria-label={t("bin.media.openFolder", { name: folder.name })} aria-pressed={selected.has(folder.id)} data-library-entry={folder.id}
-              data-media-folder-drop={canEdit ? folder.id : undefined} data-drop-active={folderDrop === folder.id}
+              data-selected={selected.has(folder.path) ? "true" : undefined}
+              aria-label={t("bin.media.openFolder", { name: folder.name })} aria-pressed={selected.has(folder.path)} data-library-entry={folder.path}
+              data-media-folder-drop={canEdit ? folder.path : undefined} data-drop-active={folderDrop === folder.path}
               onClick={event => {
-                if (event.metaKey || event.ctrlKey) toggleSelection(folder.id);
-                else openFolder(folder.id);
+                if (event.metaKey || event.ctrlKey) toggleSelection(folder.path);
+                else openFolder(folder.path);
               }}/>}>
               <span className="nle-bin-thumb library-folder-thumbnail" aria-hidden="true"/>
               <span className="nle-bin-card-name library-folder-name" title={folder.name}>{folder.name}</span>
@@ -771,7 +772,7 @@ function Assets({
         initialName={initialName} onClose={() => setDialog(undefined)} onSubmit={name => {
           const { kind, value } = dialog.target;
           if (name === initialName || name === value.name) return;
-          if (kind === "folder") onEditMedia({ kind: "folder.rename", folder: value.id, name });
+          if (kind === "folder") onEditMedia({ kind: "folder.rename", folder: value.path, name });
           else onEditMedia({ kind: "asset.rename", asset: { path: value.id }, name });
         }}/>;
     })()}
@@ -801,10 +802,10 @@ export function StudioBin({
   readonly tab: BinTab;
   readonly catalog: NleStudioCatalogProjection;
   readonly media: NleStudioMediaProjection;
-  readonly folderDrop: string | null | undefined;
+  readonly folderDrop: string | undefined;
   readonly usedMedia: readonly string[];
   readonly disabled: boolean;
-  readonly onImportMedia: (files: readonly File[], folder: string | null) => void;
+  readonly onImportMedia: (files: readonly File[], folder: string) => void;
   readonly onEditMedia: (change: ProjectAssetChange) => void;
   readonly onPlaceMedia: (entry: NleStudioMediaEntry) => void;
   readonly onPreviewMedia: (entry: NleStudioMediaEntry) => void;
