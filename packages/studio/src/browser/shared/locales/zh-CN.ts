@@ -31,6 +31,10 @@ const zhCN: StudioMessages = {
 
   "account.label": "账号信息",
   "account.myPage": "我的主页",
+  "account.submissions": "我的投稿",
+  "account.saved": "我的收藏",
+  "account.following": "我的关注",
+  "account.redeemCode": "使用兑换码",
   "account.signInShort": "登录",
   "account.defaultName": "Hypit 账号",
   "account.signedInSubtitle": "已登录 Hypit 账号",

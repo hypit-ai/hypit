@@ -4,7 +4,6 @@ import type {
   CommunityMyPackState,
   CommunityPackDetail,
   CommunityPackItem,
-  CommunityPackVersion,
   CommunitySubmission,
   CommunityTag,
   PackContentsProjection,
@@ -114,13 +113,6 @@ function whenVisible<T>(answer: Promise<T>): Promise<T | undefined> {
 export async function fetchCommunityPack(packId: string): Promise<CommunityPack | undefined> {
   const id = encodeURIComponent(packId);
   return await whenVisible(community<CommunityPack>("GET", `packs/${id}`)) ?? await whenVisible(community<CommunityPack>("GET", `me/packs/${id}`));
-}
-
-export async function fetchPackVersion(packId: string, version: number): Promise<CommunityPackVersion | undefined> {
-  type Answer = { readonly versions: readonly CommunityPackVersion[] };
-  const id = encodeURIComponent(packId);
-  const answer = await whenVisible(community<Answer>("GET", `packs/${id}/versions`)) ?? await whenVisible(community<Answer>("GET", `me/packs/${id}`));
-  return answer?.versions.find(entry => entry.version === version);
 }
 
 export function saveProfile(profile: { readonly name?: string; readonly bio?: string }): Promise<{ readonly account: ApplicationAccountProjection }> {

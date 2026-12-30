@@ -13,7 +13,6 @@ const DISCOVER_ROUTE_QUERY_KEYS = [
   "handle",
   "q",
   "cat",
-  "tag",
   "access",
   "sort",
   "section",
@@ -96,7 +95,7 @@ export type ShellToDiscoverMessage =
 export type DiscoverAction =
   | { readonly action: "copyPrompt"; readonly text: string; readonly copied?: boolean; readonly send?: boolean }
   | { readonly action: "openExternal"; readonly url: string }
-  | { readonly action: "installPack"; readonly packId: string; readonly version?: number }
+  | { readonly action: "installPack"; readonly packId: string }
   | { readonly action: "newProjectFromPack"; readonly packId: string; readonly name?: string }
   | { readonly action: "openSubmit"; readonly packId?: string }
   | { readonly action: "editProfile" };
@@ -370,14 +369,7 @@ export function parseDiscoverMessage(raw: unknown): DiscoverToShellMessage | und
         }
         case "installPack": {
           const packId = parsePackId(record.packId);
-          if (packId === undefined) return undefined;
-          const { version } = record;
-          return {
-            type: "hypit:action",
-            action: "installPack",
-            packId,
-            ...(typeof version === "number" && Number.isSafeInteger(version) && version > 0 ? { version } : {}),
-          };
+          return packId === undefined ? undefined : { type: "hypit:action", action: "installPack", packId };
         }
         case "openSubmit": {
           const packId = parsePackId(record.packId);

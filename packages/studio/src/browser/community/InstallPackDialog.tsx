@@ -12,14 +12,13 @@ import {
 } from "../api.js";
 import { useI18n } from "../shared/i18n.js";
 import { StudioDialog } from "../shared/StudioDialog.js";
-import { fetchCommunityPack, fetchPackVersion, redeemCode, useJobProgress, type CommunityPack } from "./api.js";
+import { fetchCommunityPack, redeemCode, useJobProgress, type CommunityPack } from "./api.js";
 import { errorCode, errorText } from "./errors.js";
 import { DialogHeader, FieldErrors, FooterProgress, Loading, Reveal, Swap } from "./fields.js";
 import { useCommunityT } from "./i18n.js";
 
 export type InstallRequest = {
   readonly packId: string;
-  readonly version?: number;
   /** Creates a project from the Pack once it is installed. */
   readonly project?: { readonly name?: string };
 };
@@ -63,18 +62,7 @@ export function InstallPackDialog({ open, request, signedIn, onClose, onSignIn, 
     let active = true;
     setPack(undefined);
     setLoadError(undefined);
-    const chosen = request.packId === packId ? request.version : undefined;
-    void Promise.all([
-      // What an earlier version brings can differ from the current one.
-      fetchCommunityPack(packId).then(async detail => {
-        if (detail === undefined || chosen === undefined || chosen === detail.version) return detail;
-        const version = await fetchPackVersion(packId, chosen);
-        if (version === undefined) return undefined;
-        const { hasComponents, hasSkill, hasAgentFiles } = version;
-        return { ...detail, contents: { ...detail.contents, hasComponents, hasSkill, hasAgentFiles } };
-      }),
-      fetchPacks().catch(() => []),
-    ]).then(([detail, packs]) => {
+    void Promise.all([fetchCommunityPack(packId), fetchPacks().catch(() => [])]).then(([detail, packs]) => {
       if (!active) return;
       const local = packs.find(entry => entry.id === packId && entry.state === "ready");
       setInstalled(local === undefined ? undefined : { version: local.version });
@@ -85,7 +73,7 @@ export function InstallPackDialog({ open, request, signedIn, onClose, onSignIn, 
   }, [packId, signedIn, t]);
 
   const title = pack === undefined ? packId : resolvePackText(pack.manifest.title, locale) || packId;
-  const version = request.packId === packId && request.version !== undefined ? request.version : pack?.version;
+  const version = pack?.version;
   const upToDate = installed !== undefined && (version === undefined || installed.version === version);
 
   const run = async () => {
@@ -168,7 +156,6 @@ export function InstallPackDialog({ open, request, signedIn, onClose, onSignIn, 
     [t("install.name"), title],
     [t("install.packId"), packId],
     [t("install.author"), `${pack.author.name} @${pack.author.handle}`],
-    ...(request.version !== undefined && request.packId === packId ? [[t("install.version"), `v${request.version}`]] : []),
     [t("install.components"), pack.contents.hasComponents === true ? t("install.included") : t("install.none")],
     [t("install.instructions"),
       pack.contents.hasSkill === true || pack.contents.hasAgentFiles === true ? t("install.included") : t("install.none")],

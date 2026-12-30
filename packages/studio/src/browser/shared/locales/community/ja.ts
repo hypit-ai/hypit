@@ -21,7 +21,6 @@ const ja: CommunityMessages = {
   "install.name": "名前",
   "install.packId": "Pack ID",
   "install.author": "作者",
-  "install.version": "バージョン",
   "install.components": "コンポーネントのコード",
   "install.instructions": "Agent への指示",
   "install.included": "あり",

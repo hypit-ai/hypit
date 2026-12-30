@@ -21,7 +21,6 @@ const zhTW: CommunityMessages = {
   "install.name": "名稱",
   "install.packId": "Pack ID",
   "install.author": "作者",
-  "install.version": "版本",
   "install.components": "元件程式碼",
   "install.instructions": "Agent 指令",
   "install.included": "包含",

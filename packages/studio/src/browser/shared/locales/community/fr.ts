@@ -21,7 +21,6 @@ const fr: CommunityMessages = {
   "install.name": "Nom",
   "install.packId": "ID du Pack",
   "install.author": "Auteur",
-  "install.version": "Version",
   "install.components": "Code de composants",
   "install.instructions": "Instructions pour l’Agent",
   "install.included": "Inclus",

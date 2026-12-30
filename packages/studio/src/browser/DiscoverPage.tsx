@@ -333,10 +333,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
               break;
             }
             case "installPack": {
-              windows.install({
-                packId: message.packId,
-                ...(message.version === undefined ? {} : { version: message.version }),
-              });
+              windows.install({ packId: message.packId });
               break;
             }
             case "newProjectFromPack": {

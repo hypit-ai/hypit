@@ -23,14 +23,16 @@ import type { SubmitOutcome, SubmitWork } from "./SubmitPackDialog.js";
 const InstallPackDialog = lazy(() => import("./InstallPackDialog.js").then(module => ({ default: module.InstallPackDialog })));
 const SubmitPackDialog = lazy(() => import("./SubmitPackDialog.js").then(module => ({ default: module.SubmitPackDialog })));
 const EditProfileDialog = lazy(() => import("./EditProfileDialog.js").then(module => ({ default: module.EditProfileDialog })));
+const RedeemCodeDialog = lazy(() => import("./RedeemCodeDialog.js").then(module => ({ default: module.RedeemCodeDialog })));
 
 export type CommunityWindows = {
   readonly install: (request: InstallRequest) => void;
   /** Without a Pack ID it submits a new Pack. Opens the sign-in page first when nobody is signed in. */
   readonly submit: (packId?: string) => void;
   readonly editProfile: () => void;
-  /** Opens the user's own page. An account without a username chooses one first. */
-  readonly openMyPage: () => void;
+  /** Opens the user's profile, for which an account without a username chooses one first, or one of the other own pages. */
+  readonly openMyPage: (section?: "submissions" | "saved" | "following") => void;
+  readonly redeem: () => void;
   readonly signIn: () => void;
   /** Reports changes made here that the community page has to read again. */
   readonly subscribe: (listener: () => void) => () => void;
@@ -80,6 +82,7 @@ export function CommunityProvider({ app, browsing, onNavigate, onRefresh, childr
   /** The open window, and closed ones whose upload or check is still running. */
   const [submitting, setSubmitting] = useState<readonly SubmitWindow[]>([]);
   const [profile, setProfile] = useState<WindowState<{ readonly thenOpenPage: boolean }>>();
+  const [redeeming, setRedeeming] = useState<WindowState<undefined>>();
   const [notice, setNotice] = useState<WindowNotice>();
   const sequence = useRef(0);
   const submitAfterSignIn = useRef<{ readonly packId?: string }>(undefined);
@@ -127,12 +130,13 @@ export function CommunityProvider({ app, browsing, onNavigate, onRefresh, childr
       // These belong to the account that was signed in.
       setSubmitting([]);
       setProfile(undefined);
+      setRedeeming(undefined);
       if (!signingIn) submitAfterSignIn.current = undefined;
     }
   }, [signedIn, signingIn, openSubmit]);
 
-  const openUserPage = useCallback((handle: string) => {
-    onNavigate(`/new-tab?${new URLSearchParams({ view: "user", handle })}`);
+  const openPage = useCallback((route: Readonly<Record<string, string>>) => {
+    onNavigate(`/new-tab?${new URLSearchParams(route)}`);
   }, [onNavigate]);
 
   const windows = useMemo<CommunityWindows>(() => ({
@@ -149,19 +153,26 @@ export function CommunityProvider({ app, browsing, onNavigate, onRefresh, childr
       if (signedIn) setProfile(start({ thenOpenPage: false }));
       else signIn();
     },
-    openMyPage: () => void fetchMe().then(({ handle }) => {
-      if (handle === null) setProfile(start({ thenOpenPage: true }));
-      else openUserPage(handle);
-    }, (error: unknown) => {
-      if (isPackAuthError(error)) signIn();
-      else show(errorText(error, t), "error");
-    }),
+    openMyPage: section => {
+      if (section !== undefined) {
+        openPage({ view: "me", section });
+        return;
+      }
+      void fetchMe().then(({ handle }) => {
+        if (handle === null) setProfile(start({ thenOpenPage: true }));
+        else openPage({ view: "user", handle });
+      }, (error: unknown) => {
+        if (isPackAuthError(error)) signIn();
+        else show(errorText(error, t), "error");
+      });
+    },
+    redeem: () => setRedeeming(start(undefined)),
     signIn,
     subscribe: listener => {
       listeners.current.add(listener);
       return () => { listeners.current.delete(listener); };
     },
-  }), [openSubmit, openUserPage, show, signIn, signedIn, t]);
+  }), [openSubmit, openPage, show, signIn, signedIn, t]);
 
   const finishInstall = (session: number, { title, project }: InstallOutcome) => {
     // It may have been closed, and another one opened, while the Pack was downloading.
@@ -214,7 +225,15 @@ export function CommunityProvider({ app, browsing, onNavigate, onRefresh, childr
             const { thenOpenPage } = profile.request;
             setProfile(closed);
             void Promise.resolve(onRefresh()).then(changed);
-            if (isOpen && thenOpenPage && handle !== null) openUserPage(handle);
+            if (isOpen && thenOpenPage && handle !== null) openPage({ view: "user", handle });
+          }}/>
+      </Suspense>}
+      {redeeming !== undefined && <Suspense fallback={null}>
+        <RedeemCodeDialog key={redeeming.session} open={redeeming.open} onClose={() => setRedeeming(closed)}
+          onRedeemed={(packId, isOpen) => {
+            setRedeeming(closed);
+            changed();
+            if (isOpen) openPage({ view: "pack", id: packId });
           }}/>
       </Suspense>}
       <Notice message={notice?.message} kind={notice?.kind ?? "status"} noticeKey={notice?.id} onClose={() => setNotice(undefined)}>

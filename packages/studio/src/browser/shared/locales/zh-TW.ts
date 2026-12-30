@@ -31,6 +31,10 @@ const zhTW: StudioMessages = {
 
   "account.label": "帳號資訊",
   "account.myPage": "我的主頁",
+  "account.submissions": "我的投稿",
+  "account.saved": "我的收藏",
+  "account.following": "我的追蹤",
+  "account.redeemCode": "使用兌換碼",
   "account.signInShort": "登入",
   "account.defaultName": "Hypit 帳號",
   "account.signedInSubtitle": "已登入 Hypit 帳號",

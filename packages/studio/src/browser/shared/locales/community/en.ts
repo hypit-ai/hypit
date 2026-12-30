@@ -22,7 +22,6 @@ export const communityEn = {
   "install.name": "Name",
   "install.packId": "Pack ID",
   "install.author": "Author",
-  "install.version": "Version",
   "install.components": "Component code",
   "install.instructions": "Agent instructions",
   "install.included": "Included",

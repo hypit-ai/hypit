@@ -21,7 +21,6 @@ const ko: CommunityMessages = {
   "install.name": "이름",
   "install.packId": "Pack ID",
   "install.author": "제작자",
-  "install.version": "버전",
   "install.components": "컴포넌트 코드",
   "install.instructions": "Agent 지침",
   "install.included": "포함",

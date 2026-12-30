@@ -31,6 +31,10 @@ const es: StudioMessages = {
 
   "account.label": "Cuenta",
   "account.myPage": "Mi perfil",
+  "account.submissions": "Envíos",
+  "account.saved": "Guardados",
+  "account.following": "Siguiendo",
+  "account.redeemCode": "Canjear código",
   "account.signInShort": "Iniciar sesión",
   "account.defaultName": "Cuenta Hypit",
   "account.signedInSubtitle": "Sesión iniciada en Hypit",

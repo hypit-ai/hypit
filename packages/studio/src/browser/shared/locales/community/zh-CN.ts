@@ -21,7 +21,6 @@ const zhCN: CommunityMessages = {
   "install.name": "名称",
   "install.packId": "Pack ID",
   "install.author": "作者",
-  "install.version": "版本",
   "install.components": "组件代码",
   "install.instructions": "Agent 指令",
   "install.included": "包含",
