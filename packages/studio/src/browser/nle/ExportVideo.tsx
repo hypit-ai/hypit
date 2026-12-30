@@ -286,7 +286,7 @@ export function ExportVideo({
   const ready = action?.state === "ready" ? action : undefined;
   useEffect(() => {
     if (ready === undefined) return;
-    const current = download.current ??= { fileHandle: null, filename: "Hypit.mp4", controller: new AbortController(), retries: 0 };
+    const current = download.current ??= { fileHandle: null, filename: `${defaultExportStem(session.project.name)}.mp4`, controller: new AbortController(), retries: 0 };
     setSaving(true);
     void (async () => {
       try {

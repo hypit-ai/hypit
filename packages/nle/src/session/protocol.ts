@@ -134,10 +134,10 @@ export type NleStudioRenderSegmentEntry = {
   readonly signature: string;
   readonly kind: "still" | "light" | "heavy";
   readonly status: NleStudioRenderSegmentStatus;
-  /** Where the finished segment is stored: Host disk, or one remote browser's own storage. */
+  /** Where the finished segment is stored: Host disk, or the own storage of remote browsers. */
   readonly location?:
     | { readonly kind: "host-disk"; readonly url: string }
-    | { readonly kind: "client-opfs"; readonly browserId: string; readonly opfsKey: string };
+    | { readonly kind: "client-opfs"; readonly browserIds: readonly string[]; readonly opfsKey: string };
   /** Why rendering this segment failed. */
   readonly diagnostic?: string;
 };

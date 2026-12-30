@@ -576,9 +576,16 @@ function matchesOutput(artifact: PictureRenderSegmentArtifact, span: PictureSegm
     && (artifact.colorSpace ?? "srgb") === colorSpace;
 }
 
+/** Look up one stretch of the movie, encoded for this output and readable by whoever joins it. */
+export async function findDeliverySegment(input: PlanDeliveryExecutionInput, span: PictureSegmentSpan): Promise<PictureRenderSegmentArtifact | undefined> {
+  const reader = input.browserId === undefined ? {} : { browserId: input.browserId };
+  const artifact = await input.segmentStore.lookup(input.cache.scope, span.signature, reader);
+  return artifact !== undefined && matchesOutput(artifact, span, input) ? artifact : undefined;
+}
+
 /** Decide what an H.264 delivery is made of: untouched project Media, or segments of which some are already stored. */
 export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): Promise<DeliveryExecutionPlan> {
-  const { program, range, quality, segmentStore, cache, signal } = input;
+  const { program, range, quality, cache, signal } = input;
   if (range.endFrameExclusive <= range.startFrame) return { kind: "rendered", segments: [] };
 
   if ((input.smartRender ?? (quality !== "draft")) && program.videoSources.length > 0) {
@@ -595,11 +602,10 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
   }
 
   const segments: DeliveryRenderedSegment[] = [];
-  const reader = input.browserId === undefined ? {} : { browserId: input.browserId };
   for (const span of cache.segments) {
     signal?.throwIfAborted();
-    const artifact = await segmentStore.lookup(cache.scope, span.signature, reader);
-    segments.push(artifact !== undefined && matchesOutput(artifact, span, input) ? { span, artifact } : { span });
+    const artifact = await findDeliverySegment(input, span);
+    segments.push(artifact === undefined ? { span } : { span, artifact });
   }
   return { kind: "rendered", segments };
 }

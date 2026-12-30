@@ -362,6 +362,7 @@ export type RenderWorkerClientMessage =
       readonly code?: string;
     }
   | {
+      /** Segments a remote browser stores, in batches. An empty batch ends the report. */
       readonly type: "opfs.inventory";
       readonly segments: readonly OpfsSegmentMetaWire[];
     }

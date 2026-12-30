@@ -13,7 +13,7 @@ Internal workspace package owning Stage 4 audiovisual execution through four ort
 | Joins the MP4 | Host FFmpeg, without re-encoding | The browser for a download; Host FFmpeg for an export to the project |
 | ProRes, HEVC, VP9, alpha, GIF, WebP | Supported | `REMOTE_RAW_RGBA_DISALLOWED` |
 
-An export asks `renderDeliverySegments()` for every segment it needs. Stored ones are reused, missing ones are rendered with priority over prerendering and kept, so a cancelled or failed export continues where it stopped. Segments whose encoding differs from the rest are rendered again before joining.
+An export asks `renderDeliverySegments()` for every segment it needs. Stored ones are reused, missing ones are rendered with priority over prerendering and kept, so a cancelled or failed export continues where it stopped. When the rendering page is reloaded or closed, the export waits up to 30 seconds for a browser that can go on: the same remote browser, or any browser on the Host's machine. Segments whose encoding differs from the rest are rendered again before joining.
 
 Background work (prerendering, covers, thumbnails) runs while a Studio is connected. `HostCpuGate` pauses proxy transcodes while the preview plays or an export runs.
 

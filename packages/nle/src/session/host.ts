@@ -5281,9 +5281,9 @@ export class NleStudioProductSession {
   }
 
   /** Deliveries of this project that are still running, so a reopened page can show and cancel them. */
-  activeActions(): readonly NleStudioActionObservation[] {
+  activeActions(clientId?: string): readonly NleStudioActionObservation[] {
     this.#assertOpen();
-    return (this.#delivery?.active() ?? []).map(({ handle }) => this.#watchDelivery(handle));
+    return (this.#delivery?.active(clientId) ?? []).map(({ handle }) => this.#watchDelivery(handle));
   }
 
   #watchDelivery(handle: string): NleStudioActionObservation {

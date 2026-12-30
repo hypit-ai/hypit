@@ -888,8 +888,11 @@ export interface NleDeliveryService {
   has(handle: NleDeliveryActionHandle): boolean;
   observe(handle: NleDeliveryActionHandle): NleDeliveryActionObservation;
   subscribe(handle: NleDeliveryActionHandle, listener: NleDeliveryActionListener): () => void;
-  /** Deliveries that have not finished, oldest first. */
-  active(): readonly NleDeliveryActionObservation[];
+  /**
+   * Deliveries that have not finished, oldest first. A file that a browser saves itself is only
+   * reported to the tab that asked for it, until that tab has taken it over.
+   */
+  active(clientId?: string): readonly NleDeliveryActionObservation[];
   /** Stop a running delivery, or release the files a finished browser delivery still holds. */
   cancel(handle: NleDeliveryActionHandle): NleDeliveryActionObservation;
   close(): void;
@@ -899,6 +902,8 @@ type Action = {
   observation: NleDeliveryActionObservation;
   readonly abort: AbortController;
   readonly listeners: Set<NleDeliveryActionListener>;
+  /** Tab that saves the file itself. */
+  readonly savedBy?: string;
   /** Host files a finished browser delivery is still reading. */
   release?: () => void;
 };
@@ -950,6 +955,7 @@ class ProjectNleDeliveryService implements NleDeliveryService {
       observation: { handle, state: "queued" },
       abort: new AbortController(),
       listeners: new Set(),
+      ...(typeof request.destination === "string" || request.clientId === undefined ? {} : { savedBy: request.clientId }),
     };
     this.#actions.set(handle, action);
     if (this.#onStart !== undefined) {
@@ -988,9 +994,10 @@ class ProjectNleDeliveryService implements NleDeliveryService {
     return structuredClone(action.observation);
   }
 
-  active(): readonly NleDeliveryActionObservation[] {
+  active(clientId?: string): readonly NleDeliveryActionObservation[] {
     return [...this.#actions.values()]
-      .filter(({ observation }) => observation.state === "queued" || observation.state === "running")
+      .filter(({ observation, savedBy, release }) => (savedBy === undefined || savedBy === clientId)
+        && (observation.state === "queued" || observation.state === "running" || release !== undefined))
       .map(({ observation }) => structuredClone(observation));
   }
 

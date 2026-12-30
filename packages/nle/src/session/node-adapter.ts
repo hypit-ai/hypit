@@ -815,7 +815,7 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         return true;
       }
       if (request.method === "GET" && pathname === "/api/actions") {
-        sendJson(response, 200, studio.activeActions());
+        sendJson(response, 200, studio.activeActions(url.searchParams.get("clientId") ?? undefined));
         return true;
       }
       if ((request.method === "GET" || request.method === "DELETE")

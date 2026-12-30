@@ -180,6 +180,11 @@ export function getTabSurfaceId(): string {
   }
 }
 
+/** This tab, as the Host's render bridge knows it. Kept across page reloads. */
+export function getRenderClientId(): string {
+  return `studio_${getTabSurfaceId()}`;
+}
+
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     ...init,

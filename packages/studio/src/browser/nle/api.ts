@@ -19,6 +19,7 @@ import {
   installHostPack,
   packAssetMediaUrl,
   PackInstallError,
+  getRenderClientId,
 } from "../api.js";
 import { getActiveLocale } from "../shared/i18n.js";
 import { nleT } from "./i18n.js";
@@ -505,7 +506,7 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
   };
 
   const activeActions: NleSessionClient["activeActions"] = () =>
-    request<readonly NleStudioActionObservation[]>("api/actions");
+    request<readonly NleStudioActionObservation[]>(`api/actions?clientId=${encodeURIComponent(getRenderClientId())}`);
 
   const refreshSession = (): Promise<NleStudioStatus> => request("api/refresh", {});
 

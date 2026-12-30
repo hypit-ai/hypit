@@ -22,6 +22,8 @@ import type { PictureVisualExecutionTelemetry } from "./types.js";
 /** Rounds of rendering before giving up on one encoding for the whole movie. */
 const MAX_ENCODING_ROUNDS = 3;
 const MAX_JOB_FRAMES = 600;
+/** How often one export may lose its browser and continue. */
+const MAX_RECOVERIES = 5;
 
 export type RenderedDeliverySegments = {
   /** In timeline order, all encoded the same way, and pinned until `release`. */
@@ -71,6 +73,10 @@ export async function renderDeliverySegments(input: {
   readonly store: PictureRenderSegmentStore;
   /** Reserve the GPU for this export. Called only when something has to be rendered. */
   readonly reserveGpu: () => Promise<{ readonly clientId?: string }>;
+  /** Look a segment up again, after the browser came back. */
+  readonly findStored: (span: PictureSegmentSpan) => Promise<PictureRenderSegmentArtifact | undefined>;
+  /** Wait until a browser can continue after the one that rendered went away. Rejects with `error` when that was not the cause. */
+  readonly recover: (error: unknown) => Promise<void>;
   readonly signal: AbortSignal;
   readonly onProgress: (progress: { readonly completedFrames: number; readonly totalFrames: number }) => void;
 }): Promise<RenderedDeliverySegments> {
@@ -120,12 +126,45 @@ export async function renderDeliverySegments(input: {
     }
   };
 
+  let recoveries = 0;
+  /** Render, and after a page reload go on with what is still missing. */
+  const renderAll = async (missing: ReadonlySet<string>, replace: boolean, newestKey: { value?: string }) => {
+    const before = new Map(ready);
+    let left = missing;
+    while (left.size > 0) {
+      try {
+        await render(left, replace, newestKey);
+        return;
+      } catch (error) {
+        signal.throwIfAborted();
+        if (recoveries >= MAX_RECOVERIES) throw error;
+        recoveries += 1;
+        await input.recover(error);
+        signal.throwIfAborted();
+        const next = new Set<string>();
+        for (const span of spans) {
+          const { signature } = span;
+          if (!left.has(signature) || (ready.has(signature) && ready.get(signature) !== before.get(signature))) continue;
+          const stored = replace ? undefined : await input.findStored(span);
+          if (stored === undefined) {
+            next.add(signature);
+          } else {
+            ready.set(signature, stored);
+            pins.push(store.pinArtifact(stored));
+            newestKey.value = encodingKey(stored);
+          }
+        }
+        left = next;
+      }
+    }
+  };
+
   try {
     input.onProgress({ completedFrames: cachedFrames, totalFrames });
     const newestKey: { value?: string } = {};
     let missing = new Set(spans.filter(({ signature }) => !ready.has(signature)).map(({ signature }) => signature));
     for (let round = 0; ; round += 1) {
-      if (missing.size > 0) await render(missing, round > 0, newestKey);
+      await renderAll(missing, round > 0, newestKey);
       // What this machine encodes now is the only configuration further segments can match.
       const wanted = newestKey.value ?? mostFramesKey(ready.values());
       missing = new Set([...ready.values()].filter(artifact => encodingKey(artifact) !== wanted).map(({ signature }) => signature));

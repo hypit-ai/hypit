@@ -415,7 +415,7 @@ export function createProgrammeWorkerHost(input: {
     const location = seg?.location;
     if (!supportsSegmentDecode || seg?.status !== "clean" || location === undefined || brokenSegments.has(seg.signature)) return undefined;
     if (location.kind === "client-opfs") {
-      return location.browserId === getBrowserId() ? toOpfsUrl(location.opfsKey) : undefined;
+      return location.browserIds.includes(getBrowserId()) ? toOpfsUrl(location.opfsKey) : undefined;
     }
     return new URL(`../../${location.url.replace(/^api\//u, "")}`, base).href;
   }

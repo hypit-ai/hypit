@@ -3,7 +3,6 @@ import {
   clearOpfsScope,
   deleteOpfsFile,
   hasBrowserWebGl2Support,
-  isOpfsAvailable,
   listOpfsMetaEntries,
   readOpfsFileBytes,
   RENDER_WORKER_BRIDGE_PROTOCOL_VERSION,
@@ -18,7 +17,7 @@ import {
   type RenderWorkerClientMessage,
   type RenderWorkerHostMessage,
 } from "@hypit/picture-program";
-import { getBrowserId, getTabSurfaceId } from "./api.js";
+import { getBrowserId, getRenderClientId } from "./api.js";
 import type { BridgeGpuLeaseTarget, GpuLeaseCoordinator } from "./gpu-lease-coordinator.js";
 import {
   createPictureWorkerRpcClient,
@@ -84,7 +83,7 @@ function pageAttention(): { readonly visible: boolean; readonly focused: boolean
 
 /** Probe this browser tab's real WebGPU / WebGL 2, WebCodecs, CPU, and memory capabilities. */
 export async function probeBrowserRenderClientProfile(
-  clientId = `studio_${getTabSurfaceId()}`,
+  clientId = getRenderClientId(),
 ): Promise<RemoteRenderClientProfileWire> {
   const caps = await probeBrowserGraphicsCapabilities();
   return {
@@ -127,7 +126,7 @@ export function startStudioRenderWorkerHost(options: {
 }): StudioRenderWorkerHost {
   const { coordinator } = options;
   const noopHandle: StudioRenderWorkerHost = {
-    clientId: options.clientId ?? `studio_${getTabSurfaceId()}`,
+    clientId: options.clientId ?? getRenderClientId(),
     locality: undefined,
     syncGpuLeaseState() {},
     async hibernateBridgeWorkers() {},
@@ -148,7 +147,7 @@ export function startStudioRenderWorkerHost(options: {
   let locality: "loopback" | "remote" | undefined;
   const workers = new Map<string, ManagedWorker>();
   const pendingOpens = new Map<string, AbortController>();
-  let lockClientId = options.clientId ?? `studio_${getTabSurfaceId()}`;
+  let lockClientId = options.clientId ?? getRenderClientId();
 
   // Hold a Web Lock while any render worker is active so browsers do not freeze background export tabs.
   // Scope the lock name per clientId so multiple Studio tabs on one origin do not contend on a single lock.
@@ -523,11 +522,10 @@ export function startStudioRenderWorkerHost(options: {
     }
   };
 
+  /** Tell the Host what this browser stores. An empty list ends the report. */
   const syncOpfsInventory = async () => {
-    if (disposed || !isOpfsAvailable()) return;
     try {
       const entries = await listOpfsMetaEntries<OpfsSegmentMetaWire>();
-      if (disposed || socket === undefined || socket.readyState !== WebSocket.OPEN) return;
       const valid: OpfsSegmentMetaWire[] = [];
       for (const entry of entries) {
         const meta = entry.meta;
@@ -554,8 +552,9 @@ export function startStudioRenderWorkerHost(options: {
         });
       }
     } catch {
-      // Ignore transient OPFS enumeration errors.
+      // What cannot be listed is rendered again.
     }
+    sendMessage({ type: "opfs.inventory", segments: [] });
   };
 
   const handleHostMessage = (msg: RenderWorkerHostMessage) => {
