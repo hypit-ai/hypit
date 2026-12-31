@@ -292,7 +292,7 @@ function fallbackOfferingFromSpec(
   };
 }
 
-/** Assemble the NLE-facing capabilities of all flat components loaded in this Project Boundary. */
+/** Assemble the NLE-facing capabilities of all components loaded in this Project Boundary. */
 export function createNleStudioComponentBridge(
   environment: ProjectComponentEnvironment,
 ): NleStudioComponentBridge {

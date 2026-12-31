@@ -16,7 +16,7 @@ type ArchiveValidation = Omit<PackValidation, "access" | "publicPreview">;
 /** Inspect the actual upload in a private temporary directory. Only a local folder gets workspace exclusions. */
 export async function prepareArchive(
   source: string, temporary: string, tools: LocalMediaToolchain, signal: AbortSignal,
-  options: { expectedSha256?: string; packId?: string },
+  options: { expectedSha256?: string; packId?: string; onProgress?: (fraction: number) => void },
 ): Promise<ArchiveValidation & { archive?: Archive; covers?: readonly string[] }> {
   const address = join(temporary, "pack.zip");
   const directory = join(temporary, "contents");
@@ -40,7 +40,7 @@ export async function prepareArchive(
       if (total > limits.bytes || files.length > limits.files) {
         return fail(`Selected ${files.length} files (${total} bytes). Limit: ${limits.files} files and ${limits.bytes} bytes. Copy a subset to a separate folder.`);
       }
-      archive = { address, ...await writePackArchive(address, files, { signal }) };
+      archive = { address, ...await writePackArchive(address, files, { signal, ...(options.onProgress && { onProgress: options.onProgress }) }) };
     } else {
       if (!info.isFile()) return fail("Choose a regular ZIP file or directory.");
       if (info.size > limits.archiveBytes) return fail(`ZIP exceeds ${limits.archiveBytes} bytes.`);

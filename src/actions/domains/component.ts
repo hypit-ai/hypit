@@ -15,14 +15,14 @@ export const componentActions: readonly ActionDefinition[] = [
     mcpName: "component_inspect",
     title: "List, Inspect, and Check Project Components",
     description:
-      "Inspect flat project components under <project>/components/, their offerings, and esbuild compilation diagnostics. Pass target (component or component#offering) for full parameter/asset/picturePort/animation schemas, or omit to list all offerings.",
+      "Inspect project components under <project>/components/, their offerings, and esbuild compilation diagnostics. Pass target (component or component#offering) for full parameter/asset/picturePort/animation schemas, or omit to list all offerings.",
     domain: "component",
     tier: "core",
     annotations: READ_LOCAL,
     cli: { group: "component", action: "inspect", positional: "target" },
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
-      target: s.string({ minLength: 1, description: "Optional component name or component#offering key to inspect (e.g. text, shape#circle, grade)." }),
+      target: s.string({ minLength: 1, description: "Optional component name or component#offering key to inspect (e.g. typography/text, elements/shape#circle, color/grade)." }),
       mode: s.enum(["list", "inspect", "check"], "View mode: list offerings, inspect one target, or compile-check components. Inferred automatically when omitted."),
       role: s.enum(["component", "process", "transition"], "Filter offerings by role."),
       compact: s.boolean("Return compact offering metadata without full default parameter values or Inspector JSON."),

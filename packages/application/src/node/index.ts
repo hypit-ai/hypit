@@ -36,7 +36,7 @@ export {
 export {
   downloadFile,
   extractZipSafely,
-  openNodeApplicationPacks,
+  downloadPack,
   packArchiveLimits,
   parsePackManifest,
   sha256File,
@@ -44,7 +44,7 @@ export {
   TransferMismatchError,
   uploadFile,
   writePackArchive,
-  type OpenNodeApplicationPacksOptions,
+  type DownloadPackOptions,
   type PackArchiveEntry,
   type PackContentGrantResolver,
   type PackGrantedObject,

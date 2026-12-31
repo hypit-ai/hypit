@@ -50,7 +50,7 @@ export async function forwardCommunityRequest(request: {
 export const fetchMe = () => community<CommunityMe>("GET", "me");
 export const setHandle = (handle: string) => community<CommunityMe>("PUT", "me", { handle });
 export const redeemCode = (code: string) => community<{ readonly packId: string }>("POST", "redeem", { code });
-/** Hidden Packs answer 404 publicly and are found with the login. */
+/** The author may still retrieve a Pack that is off the public listing. */
 function whenVisible<T>(answer: Promise<T>): Promise<T | undefined> {
   return answer.catch((error: unknown) => {
     if (error instanceof ApplicationApiError && [401, 403, 404, 410].includes(error.status)) return undefined;

@@ -16,8 +16,8 @@ import {
 import type { InvocationObservation } from "@hypit/execution";
 import { ApplicationJobTracker, createApplicationJobTracker, type ApplicationJobHandle, type BeginApplicationJobInput } from "./jobs.js";
 import type { ApplicationCommunityService } from "./community.js";
-import type { ApplicationPackAuthoringService } from "./pack-authoring.js";
-import type { ApplicationPacksService } from "./packs.js";
+import type { PackInput, PackSubmit, PackUpdate, PackSubmissionResult, PackValidation } from "./pack-authoring.js";
+import type { DownloadPackInput, DownloadPackResult } from "./packs.js";
 import type { ApplicationHardwareProfile, ApplicationMediaRuntime } from "./runtime.js";
 import {
   defaultWorkspaceMode,
@@ -118,8 +118,9 @@ export type OpenApplicationHostOptions = {
   readonly products?: readonly ApplicationProductProvider[];
   readonly execution?: ApplicationExecutionService;
   readonly closeExecution?: boolean;
-  readonly packs?: ApplicationPacksService;
-  readonly packAuthoring?: ApplicationPackAuthoringService;
+  readonly downloadPack?: (input: DownloadPackInput) => Promise<DownloadPackResult>;
+  readonly validatePack?: (input: PackInput) => Promise<PackValidation>;
+  readonly submitPack?: (input: PackSubmit | PackUpdate) => Promise<PackSubmissionResult>;
   readonly community?: ApplicationCommunityService;
   readonly runtime?: ApplicationMediaRuntime;
   readonly closeRuntime?: boolean;
@@ -333,8 +334,9 @@ function createSignedOutAccountController(): ApplicationAccountController {
 export class ApplicationHost {
   readonly execution: ApplicationExecutionService;
   readonly #closeExecution: boolean;
-  readonly packs: ApplicationPacksService | undefined;
-  readonly packAuthoring: ApplicationPackAuthoringService | undefined;
+  readonly downloadPack: OpenApplicationHostOptions["downloadPack"];
+  readonly validatePack: OpenApplicationHostOptions["validatePack"];
+  readonly submitPack: OpenApplicationHostOptions["submitPack"];
   readonly community: ApplicationCommunityService | undefined;
   readonly runtime: ApplicationMediaRuntime | undefined;
   readonly #closeRuntime: boolean;
@@ -386,8 +388,9 @@ export class ApplicationHost {
     this.#covers = options.covers;
     this.execution = options.execution ?? openApplicationExecutionService();
     this.#closeExecution = options.execution === undefined || options.closeExecution === true;
-    this.packs = options.packs;
-    this.packAuthoring = options.packAuthoring;
+    this.downloadPack = options.downloadPack;
+    this.validatePack = options.validatePack;
+    this.submitPack = options.submitPack;
     this.community = options.community;
     this.runtime = options.runtime;
     this.#closeRuntime = options.closeRuntime === true;

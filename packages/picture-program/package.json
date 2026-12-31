@@ -33,7 +33,8 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && tsc -p tsconfig.browser.json --noEmit && node scripts/build-browser-runtime.mjs"
+    "build": "node ../../scripts/clean-dist.mjs && tsc -p tsconfig.build.json && tsc -p tsconfig.browser.json --noEmit && node scripts/build-browser-runtime.mjs",
+    "prepack": "pnpm run build"
   },
   "dependencies": {
     "@hypit/media": "workspace:^1.0.0",

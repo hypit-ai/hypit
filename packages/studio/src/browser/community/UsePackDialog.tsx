@@ -51,6 +51,8 @@ export function UsePackDialog({ open, request, signedIn, onClose, onSignIn, onDo
   // The text stays while the field for the code closes.
   const shownNeed = useRef<Exclude<PackAccess, "free">>("invite");
   if (locked !== undefined) shownNeed.current = locked.access;
+  // A transfer may finish before project initialization fails. Retry in the same directory.
+  const pending = useRef<Awaited<ReturnType<typeof downloadPack>>>(undefined);
   const cancellation = useRef<AbortController>(undefined);
   const progress = useJobProgress(work?.kind === "download" ? packJobPrefix.download + work.downloadId : undefined);
 
@@ -73,9 +75,12 @@ export function UsePackDialog({ open, request, signedIn, onClose, onSignIn, onDo
     setWork({ kind: "download", downloadId });
     setError(undefined);
     try {
-      const downloaded = await downloadPack(packId, downloadId, signal);
+      const downloaded = pending.current?.packId === packId
+        ? pending.current : await downloadPack(packId, downloadId, signal);
+      pending.current = downloaded;
       // The folder is on this computer now, so it becomes a project even when the window was closed in the meantime.
       const project = await initializeProject(downloaded.directory, request.name ?? title);
+      pending.current = undefined;
       if (signal.aborted || !openRef.current) onLeft();
       else onDone({ id: project.id, mode: downloaded.hasTimeline ? "timeline" : downloaded.hasCanvas ? "canvas" : "comments" });
     } catch (failure) {
@@ -116,6 +121,7 @@ export function UsePackDialog({ open, request, signedIn, onClose, onSignIn, onDo
     if (unlocked === packId) {
       await run();
     } else {
+      pending.current = undefined;
       setPackId(unlocked);
       setWork(undefined);
     }

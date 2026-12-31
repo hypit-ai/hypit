@@ -14,7 +14,7 @@
  *   3. 100% WGSL -> GLSL ES 300 Translation Contract via Shipped `naga-wasm`:
  *      - All 19 built-in shaders in `builtin-shaders.ts` (including YUV, PNG16, `fs_pack16`, `poly3d_depth`, `rgb_transfer`).
  *      - All 13 `@fragment` optical-flow kernels in `optical-flow-shaders.ts`.
- *      - All built-in flat WGSL fragment shader components under `packages/nle/builtin/components/`.
+ *      - All built-in WGSL fragment shader components under `packages/nle/builtin/components/`.
  *      - Synthetic custom WGSL shader covering every `wgsl-params.ts` type, custom samplers, and common helpers.
  *   4. Multi-Adapter Backend Policy, Runtime-Config Schema, WARP Host Classifier & VRAM Budget Matrix:
  *      - `compareDriverVersions`, `preselectBackendBeforeWebGpu`, `decideCompositorBackend` (including dual-GPU

@@ -7,8 +7,6 @@ import {
   communityErrorCategory,
   packAccessLevels,
   type ApplicationHost,
-  type ApplicationPackAuthoringService,
-  type CommunityPackQuery,
   type PackAccess,
 } from "../../index.js";
 import {
@@ -78,28 +76,15 @@ function names(value: unknown, subject: string): readonly string[] {
   return value as readonly string[];
 }
 
-const communityQueryNames = ["q", "author", "category", "tag", "access", "sort", "cursor"] as const;
-
-function communityQuery(parameters: URLSearchParams): CommunityPackQuery {
-  const limit = Number(parameters.get("limit") ?? Number.NaN);
-  return {
-    ...Object.fromEntries(communityQueryNames.flatMap(name => {
-      const value = parameters.get(name)?.trim();
-      return value ? [[name, value]] : [];
-    })),
-    ...(Number.isSafeInteger(limit) && limit > 0 ? { limit } : {}),
-  };
-}
-
 async function handleAuthoringRoutes(
-  service: ApplicationPackAuthoringService | undefined, request: IncomingMessage, response: ServerResponse,
+  host: ApplicationHost, request: IncomingMessage, response: ServerResponse,
   path: string, signal: AbortSignal,
 ): Promise<boolean> {
   if (request.method !== "POST" || (path !== "validate" && path !== "submit" && path !== "update")) return false;
-  if (!service) {
+  const unavailable = () => {
     fail(response, "unavailable", "pack-authoring-unavailable", "Pack authoring is unavailable on this Host.");
     return true;
-  }
+  };
   const body = record(await jsonBody(request), "Pack request");
   const allowed = ["source", "requireStaticCheck", ...(path === "validate" ? [] : ["expectedSha256"]), "cover", "preview", "videos", "tags", ...(path === "update"
     ? ["packId", "remove", "baseVersion", "appendVideos"] : ["access"])];
@@ -117,11 +102,12 @@ async function handleAuthoringRoutes(
     signal,
   };
   if (path === "update") {
+    if (!host.submitPack) return unavailable();
     const baseVersion = body.baseVersion;
     if (baseVersion !== undefined && (typeof baseVersion !== "number" || !Number.isSafeInteger(baseVersion) || baseVersion < 1)) {
       throw invalid("baseVersion must be a positive integer.");
     }
-    sendJson(response, 200, await service.update({
+    sendJson(response, 200, await host.submitPack({
       ...media, packId: packIdOf(body.packId),
       ...(baseVersion === undefined ? {} : { baseVersion }),
       ...(body.source === undefined ? {} : { source: localPathOf(body.source) }),
@@ -129,8 +115,10 @@ async function handleAuthoringRoutes(
       ...(body.appendVideos === undefined ? {} : { appendVideos: files(body.appendVideos) }),
     }));
   } else {
+    const action = path === "validate" ? host.validatePack : host.submitPack;
+    if (!action) return unavailable();
     const access = accessOf(body.access);
-    sendJson(response, 200, await service[path]({
+    sendJson(response, 200, await action({
       ...media, source: localPathOf(body.source), ...(access === undefined ? {} : { access }),
     }));
   }
@@ -144,35 +132,29 @@ export async function handlePacksRoutes(
   url: URL,
   trustedSocket: boolean,
 ): Promise<boolean> {
-  if (url.pathname !== "/api/packs" && !url.pathname.startsWith("/api/packs/")) {
+  if (!url.pathname.startsWith("/api/packs/")) {
     return false;
   }
   if (!ctx.security.authorized(request, trustedSocket)) {
     fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
     return true;
   }
-  const { packs, packAuthoring } = ctx.application;
+  const { downloadPack } = ctx.application;
   const disconnected = new AbortController();
   response.once("close", () => disconnected.abort());
 
   try {
     if (await handleAuthoringRoutes(
-      packAuthoring, request, response, url.pathname.slice("/api/packs/".length), disconnected.signal,
+      ctx.application, request, response, url.pathname.slice("/api/packs/".length), disconnected.signal,
     )) return true;
-
-    if (packs === undefined) {
-      fail(response, "unavailable", "packs-unavailable", "Packs service is unavailable on this Host.");
-      return true;
-    }
-    // GET /api/packs?q=...
-    if (request.method === "GET" && url.pathname === "/api/packs") {
-      sendJson(response, 200, await packs.observe(communityQuery(url.searchParams)));
-      return true;
-    }
 
     // POST /api/packs/:packId/download
     const downloadMatch = /^\/api\/packs\/([^/]+)\/download$/u.exec(url.pathname);
     if (downloadMatch !== null && request.method === "POST") {
+      if (!downloadPack) {
+        fail(response, "unavailable", "download-unavailable", "Pack download is unavailable on this Host.");
+        return true;
+      }
       const packId = packIdOf(decodeURIComponent(downloadMatch[1]!));
       const body = record(await jsonBody(request), "Pack download request");
       const downloadId = body.downloadId;
@@ -180,7 +162,7 @@ export async function handlePacksRoutes(
         || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(downloadId))) {
         throw invalid("downloadId must be a UUID.");
       }
-      sendJson(response, 201, await packs.download({
+      sendJson(response, 201, await downloadPack({
         packId,
         ...(downloadId === undefined ? {} : { downloadId }),
         destinationDir: body.root === undefined

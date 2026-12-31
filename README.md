@@ -19,7 +19,7 @@ Studio / CLI / Canvas -> NLE Project (timeline.svml) -> PictureProgram + AudioPr
 - `@hypit/media` — media interpretation (`averageFrameRate`, 10-bit/HDR/P3/Log/premultiplied/multi-audio streams, analytical CST, binary preview wire framing), portable bare-file Asset references (`./asset`) with optional sparse root `assets.json` overrides, and generalized Project Asset Service (`./asset/service`, indexing bare files and real directories under `assets/` for AV media, `.cube` LUTs, fonts, Lottie, 3D models & data, plus probe cache, non-temporal `asset.reinterpret`, atomic path rewriting, content-addressed derived previews, and playable renditions).
 - `@hypit/execution` — official Capability Catalog (JSON model descriptors), 10 protocols (`./model`), backend handler contract (`./backend`), and durable local Execution Invocations and Publications (`./node`).
 - `@hypit/hypihub` — official HypiHub cloud service package (unified `HypiHubCredentialSource` for OAuth / static API keys, live account catalog & pricing, Pack content grants, and 10 protocol wire adapters).
-- `@hypit/project` — Project Boundary (`hypit.project.json`), zero-`node_modules/` flat `ProjectComponentService` (`components/<name>/` or `components/<name>.{ts,tsx,js,mjs}`, per-component `offerings/<id>.json` + optional `poster`/`motion` covers, and esbuild browser `scene.ts` → `client.mjs` bundling), optional npm escape hatch, unified Error envelope, and project comments (`./comments`).
+- `@hypit/project` — Project Boundary (`hypit.project.json`), zero-`node_modules/` `ProjectComponentService` (path-based IDs such as `color/grade` for component folders or single files under `components/`, per-component `offerings/<id>.json` + optional `poster`/`motion` covers, and esbuild browser `scene.ts` → `client.mjs` bundling), optional npm escape hatch, unified Error envelope, and project comments (`./comments`).
 - `@hypit/picture-program` — picture, audio (`./audio`), and video (`./video`) terminal programme IR and unified WebGPU/WGSL compositor runtime (including on-demand `rgba16float` HDR surfaces, physical rotary-shutter motion blur, and non-destructive single-frame `policy.nodeOverrides` live overrides).
 - `@hypit/render-local` — local Chromium (`./chromium`, native `--remote-debugging-pipe` warm worker & Windows D3D12 acceleration) capture, dual-sink WebGPU & pure-FFmpeg video/audio/stems delivery (`./video`), and local media probing/16-bit CST decoding/proxy encoding (`./media`, `./media/probe`).
 - `@hypit/application` — single-engine `ApplicationHost` (UDS/HTTP/WS, handover, settings, per-Surface sessions, community access & Pack download, capability-gated local host actions, embedded HypiHub Execution Runtime).
@@ -28,6 +28,13 @@ Studio / CLI / Canvas -> NLE Project (timeline.svml) -> PictureProgram + AudioPr
 - `@hypit/studio` — unified browser SPA (`/new-tab`, `/projects`, `/projects/:projectId/{canvas,timeline,comments}`, `/settings`) with a single Vite build, 2-tab StudioBin (`Assets` + flat `Components` offering grid), pure imperative single Canvas 2D timeline surface, shared immutable preview cache, and shared design tokens.
 - `@hypit/ranking-board` — standalone reference component (`@hypit/ranking-board/hypit`) demonstrating variable-length `p.list` entries, per-row media binding, conditional `p.variant` timings, and configurable showcase fly-in geometry.
 - `@hypit/hypit` — unified Action Catalog (`./actions`), root CLI (`hypit`), stdio MCP server (`hypit-mcp` / `./mcp`), default local Engine distribution, and the [validation and submission of Packs](src/packs), which HypiHub runs on submitted Packs through [`dist/pack-check.js`](src/pack-check.ts).
+
+## Building from source
+
+Run `pnpm build` to build the workspace in dependency order. Each package clears its own generated
+output before compiling. Studio keeps the previous browser page available until Vite writes the new
+bundle, then removes files the new page no longer ships. After building dependencies, use
+`pnpm --filter @hypit/project build` to rebuild one package. Packing a workspace package also runs its build.
 
 ## Quick start
 

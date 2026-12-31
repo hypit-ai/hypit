@@ -39,7 +39,7 @@ Every Hypit project is a flat, self-contained local directory anchored by `hypit
 ├── assets.json                # Optional asset overrides and localized metadata
 ├── assets/                    # Bare project asset files & real subfolders (video, image, audio, .cube, fonts, Lottie, 3D, data)
 │   └── canvas/                # Materialized Canvas generation outputs (bare readable files)
-├── components/                # Flat pure-code components & operators — zero node_modules/ (47 built-ins seeded on creation)
+├── components/                # Project components & operators — zero node_modules/ (47 built-ins seeded on creation)
 │   └── <name>/                # Component folder (`index.ts`, optional `scene.ts`, optional `offerings/<id>.json` + covers) or `<name>.ts`
 ├── exports/                   # Delivered video, audio, stems, animated & still outputs
 └── .hypit/                    # Rebuildable local cache (compiled components, cover cache, scratch frames)

@@ -1,6 +1,6 @@
 # `@hypit/application`
 
-Internal workspace package owning the single-engine `ApplicationHost`: shell-independent project registry (`projects.json`), decoupled `SessionRegistry` (document-level Product Sessions) and `SurfaceRegistry` (transient live browser/shell viewport context over `WS /api/application/ws`, exposed via `GET /api/application/context`), one-way navigation intent (`POST /api/application/open` -> `surface.navigate`), UDS/HTTP/WS server and release handover, settings, direct-to-project Packs service (`ApplicationHost.packs`), active background jobs, and embedded official HypiHub Execution Runtime binding.
+Internal workspace package owning the single-engine `ApplicationHost`: shell-independent project registry (`projects.json`), decoupled `SessionRegistry` (document-level Product Sessions) and `SurfaceRegistry` (transient live browser/shell viewport context over `WS /api/application/ws`, exposed via `GET /api/application/context`), one-way navigation intent (`POST /api/application/open` -> `surface.navigate`), UDS/HTTP/WS server and release handover, settings, Pack download, validation and submission actions, active background jobs, and embedded official HypiHub Execution Runtime binding.
 
 The HTTP event stream sends keepalive comments during idle periods. Reconnecting clients read the
 current state on the ready event. A closed session can be attached again using the same tab identity.
@@ -15,21 +15,23 @@ project feedback (`GET/POST /api/projects/:id/comments`, forwarding `ProjectHost
 In-flight Execution Invocations mirror into `ApplicationHost.jobs` (`kind: "invocation"`), and
 `ApplicationHost.runProjectBackgroundTask` keeps project leases alive for post-disconnect Canvas materialization.
 
-[Application Packs](src/node/packs/index.ts) searches the Hypit community and downloads a Pack into an empty directory
-(`GET /api/packs`, `POST /api/packs/:id/download`), with streaming progress in `ApplicationHost.jobs`. A download asks
+Community searches use `GET /api/community/packs` with the server's order, count and cursor.
+[Pack downloads](src/node/packs/index.ts) write to an empty directory through
+`POST /api/packs/:id/download`, with streaming progress in `ApplicationHost.jobs`. A download asks
 HypiHub for the current published archive, checks its size and SHA-256, tries again when the connection breaks off, and
 stops when no data arrives for 60 seconds. An archive that unpacks to more than 1 GB or 2,000 files, or that leads out
 of its directory, is refused. The download contains the submitted archive. Storefront covers and demo videos remain separate.
-The download service reports the directory, whether it contains a timeline or canvas, and
+The download reports the directory, whether it contains a timeline or canvas, and
 `skillPath` when the archive includes a root `SKILL.md` file. Studio initializes each download
-as an independent project through `initializeDirectory`. Its optional
-`downloadId` UUID identifies one transfer for progress and cancellation. The Host generates a UUID
+as an independent project through `initializeDirectory`. If initialization fails, retrying in the same dialog reuses
+the downloaded directory. The optional `downloadId` UUID identifies one transfer for progress and cancellation. The Host generates a UUID
 when the caller omits it. The Pack ID identifies the community Pack across versions and local copies.
 
-The host product supplies two services that the HTTP server exposes. [Community](src/community.ts) sends requests to
+[Community](src/community.ts) sends requests to
 HypiHub with the account's access token: `/api/community/*` passes `/v1/community/*` through unchanged, and
 `PATCH /api/application/account/profile` and `POST /api/application/account/avatar` edit the profile. The token stays
 in the Host. [Pack authoring](src/pack-authoring.ts) serves `POST /api/packs/{validate,submit,update}`.
+The Host tracks submission from archive preparation through upload.
 Validation and submission take an absolute `source` path to a directory or ZIP. Validation runs
 locally, including tag format checks. Submission and updates check tag IDs against the community
 before creating a submission. The Host inspects the same private archive that it uploads.
@@ -55,7 +57,7 @@ Submission and updates require sign-in before local preparation. Supply the vali
 listing changes and an optional `baseVersion`. Only supplied files are uploaded.
 
 `GET /api/projects/:id/usage` uses the [Project usage inspector](src/node/project-inspect.ts)
-independently of community and Pack services. It reports authored components and available project
+independently of community and Pack operations. It reports authored components and available project
 assets, including formats without a community preview. Open documents supply current edits.
 
 The Host stores per-protocol Agent model preferences in `application/settings.json` under `settings.defaultModels`.

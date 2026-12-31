@@ -140,7 +140,6 @@ export type CommunityPackDetail = {
 export type CommunityMyPackState = {
   readonly owned: boolean;
   readonly status: "active" | "unpublished" | "removed";
-  readonly visibility: "public" | "entitled";
   readonly liveVersion: number | null;
   readonly reason: string | null;
 };
