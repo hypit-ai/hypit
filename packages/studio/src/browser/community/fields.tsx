@@ -34,14 +34,13 @@ export function Loading() {
   return <div className="studio-modal-loading" role="status"><LoaderCircle size={18} className="spin"/></div>;
 }
 
-/** Messages below a field or a form. A warning does not have to be solved. */
-export function FieldErrors({ messages, warning = false }: { readonly messages: readonly string[]; readonly warning?: boolean }) {
+export function FieldErrors({ messages }: { readonly messages: readonly string[] }) {
   const reduced = useReducedMotion();
   return (
     <AnimatePresence initial={false}>
       {messages.map(message => (
-        <motion.div key={message} className="studio-reveal" data-invalid={!warning || undefined} {...expandMotion(reduced)}>
-          <p className={`studio-field-error${warning ? " settings-default-warning" : ""}`} role={warning ? "status" : "alert"}>{message}</p>
+        <motion.div key={message} className="studio-reveal" {...expandMotion(reduced)}>
+          <p className="studio-field-error" role="alert">{message}</p>
         </motion.div>
       ))}
     </AnimatePresence>
@@ -50,23 +49,16 @@ export function FieldErrors({ messages, warning = false }: { readonly messages: 
 
 const noErrors: readonly string[] = [];
 
-/**
- * A labeled form field with its errors below. `action` sits at the end of the label row.
- * An input takes the id its label points to. Other content is labeled as a group.
- */
-export function Field({ label, errors = noErrors, action, children }: {
+export function Field({ label, errors = noErrors, children }: {
   readonly label: string;
   readonly errors?: readonly string[];
-  readonly action?: ReactNode;
-  readonly children: ReactNode | ((id: string) => ReactNode);
+  readonly children: (id: string) => ReactNode;
 }) {
   const id = useId();
-  const input = typeof children === "function";
   return (
-    <div className="studio-field" data-invalid={errors.length > 0 || undefined}
-      {...(input ? {} : { role: "group", "aria-label": label })}>
-      <span className="studio-field-label">{input ? <label htmlFor={id}>{label}</label> : label}{action}</span>
-      {input ? children(id) : children}
+    <div className="studio-field" data-invalid={errors.length > 0 || undefined}>
+      <span className="studio-field-label"><label htmlFor={id}>{label}</label></span>
+      {children(id)}
       <FieldErrors messages={errors}/>
     </div>
   );

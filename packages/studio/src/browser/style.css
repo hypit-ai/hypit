@@ -1987,9 +1987,7 @@ textarea,
   flex-direction: column;
   overflow: hidden;
 }
-.studio-modal.is-wide { width: min(520px, calc(100vw - 32px)); }
-.studio-modal.is-form > :not(header),
-.studio-modal-step > form {
+.studio-modal.is-form > :not(header) {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -2014,7 +2012,6 @@ textarea,
 }
 .studio-modal-body > :last-child,
 .studio-modal-body > :last-child > .studio-field { margin-bottom: 0; }
-.studio-modal-problems:not(:empty) { margin-bottom: 14px; }
 .studio-modal-avatar {
   display: flex;
   align-items: center;
@@ -2071,28 +2068,9 @@ textarea,
   min-height: 18px;
 }
 .studio-field > .studio-reveal { margin-top: -6px; }
-.studio-field > .studio-btn-secondary { align-self: flex-start; }
-.studio-field .settings-select {
-  flex: none;
-  width: 100%;
-  height: var(--control-height);
-  min-height: var(--control-height);
-  padding-inline: var(--control-inset);
-  border-radius: var(--radius-sm);
-  font-size: var(--font-size-body);
-}
 .studio-field textarea { line-height: 1.5; }
-.studio-field[data-invalid] > :is(input, textarea, .studio-prefix-input, .settings-select),
-.studio-field[data-invalid] > .studio-media-input::after {
+.studio-field[data-invalid] > :is(input, textarea, .studio-prefix-input) {
   box-shadow: inset 0 0 0 1.5px var(--error);
-}
-/* Above the picture, which fills the whole box. */
-.studio-field[data-invalid] > .studio-media-input::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 3;
-  border-radius: inherit;
 }
 
 .studio-prefix-input {
