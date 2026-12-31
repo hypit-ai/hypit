@@ -195,8 +195,19 @@ async function writeDocuments({ project, target }: PackFilesInput, { timeline, c
     refuse([`${projectAssetOverridesFile} of the project cannot be read. ${errorText(error)}`]);
   }
   const overrides = Object.fromEntries(Object.entries(document.overrides).filter(([path]) => assets.has(path)));
-  if (Object.keys(overrides).length > 0) {
-    await writeFile(join(target, projectAssetOverridesFile), serializeProjectAssetOverrides({ ...document, overrides }), "utf8");
+  const metadata = document.metadata === undefined
+    ? {}
+    : Object.fromEntries(Object.entries(document.metadata).filter(([path]) => assets.has(path)));
+  if (Object.keys(overrides).length > 0 || Object.keys(metadata).length > 0) {
+    await writeFile(
+      join(target, projectAssetOverridesFile),
+      serializeProjectAssetOverrides({
+        ...document,
+        overrides,
+        ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+      }),
+      "utf8",
+    );
   }
 }
 

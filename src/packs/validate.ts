@@ -10,7 +10,11 @@ import {
 } from "@hypit/application";
 import { packArchiveLimits, sha256File } from "@hypit/application/node";
 import { bindingValues, decodeCanvas, type CanvasDocument } from "@hypit/canvas";
-import { parseProjectAssetOverrides, projectAssetOverridesFile } from "@hypit/media/asset";
+import {
+  parseProjectAssetOverrides,
+  projectAssetOverridesFile,
+  type ProjectAssetMetadata,
+} from "@hypit/media/asset";
 import {
   collectNleProjectComponents,
   flattenNleAllItems,
@@ -370,8 +374,11 @@ function timelineFacts(timeline: NleProject): Omit<PackProjectFacts, "canvasNode
   };
 }
 
-/** Checks the timeline, the canvas and the asset overrides, and says what kind of project they make. */
-async function checkProjectDocuments(scope: Scope, components: ReadonlySet<string>): Promise<PackProjectFacts | null> {
+/** Checks the timeline, the canvas and `assets.json`, returning project facts and parsed asset metadata. */
+async function checkProjectDocuments(scope: Scope, components: ReadonlySet<string>): Promise<{
+  readonly project: PackProjectFacts | null;
+  readonly assetMetadata: Readonly<Record<string, ProjectAssetMetadata>> | undefined;
+}> {
   const { files, problems } = scope;
   const requireAssets = (paths: Iterable<string>, file: string) => {
     for (const path of paths) if (!files.has(path)) problems.add(file, "", `${path} is used, but it is not in the Pack.`);
@@ -394,13 +401,28 @@ async function checkProjectDocuments(scope: Scope, components: ReadonlySet<strin
     requireAssets(canvasMediaPaths(canvas), packCanvasFile);
     if (Object.keys(canvas.results).length > 0) problems.add(packCanvasFile, "results", "The canvas still has generation results. `hypit pack build` removes them.");
   }
-  const overrides = readDocument(scope, projectAssetOverridesFile, parseProjectAssetOverrides);
-  if (overrides !== undefined) requireAssets(Object.keys(overrides.overrides), projectAssetOverridesFile);
-  if (timeline === undefined && canvas === undefined) return null;
-  return {
-    ...(timeline?.facts ?? { width: null, height: null, durationSeconds: null, trackCount: null }),
-    canvasNodeCount: canvas?.nodes.length ?? null,
-  };
+  const assetDoc = readDocument(scope, projectAssetOverridesFile, parseProjectAssetOverrides);
+  if (assetDoc !== undefined) {
+    for (const path of Object.keys(assetDoc.overrides)) {
+      if (!path.startsWith("assets/") || !files.has(path)) {
+        problems.add(projectAssetOverridesFile, "", `${path} is used, but it is not an asset in the Pack.`);
+      }
+    }
+    if (assetDoc.metadata !== undefined) {
+      for (const path of Object.keys(assetDoc.metadata)) {
+        if (!path.startsWith("assets/") || !files.has(path)) {
+          problems.add(projectAssetOverridesFile, `metadata.${path}`, `${path} is named in metadata, but it is not an asset in the Pack.`);
+        }
+      }
+    }
+  }
+  const project = timeline === undefined && canvas === undefined
+    ? null
+    : {
+      ...(timeline?.facts ?? { width: null, height: null, durationSeconds: null, trackCount: null }),
+      canvasNodeCount: canvas?.nodes.length ?? null,
+    };
+  return { project, assetMetadata: assetDoc?.metadata };
 }
 
 /** Opens every image, video and audio file inside the Pack, and enforces Offering cover limits. */
@@ -441,6 +463,7 @@ async function openMedia({ input, kinds, problems }: Scope, covers: readonly Off
 async function extractShowableAssets(
   { input, kinds }: Scope,
   opened: ReadonlyMap<string, PackMediaFacts>,
+  assetMetadata: Readonly<Record<string, ProjectAssetMetadata>> | undefined,
 ): Promise<readonly PackInspectAsset[]> {
   const candidates = input.files.flatMap(file => {
     if (!file.path.startsWith("assets/")) return [];
@@ -459,10 +482,11 @@ async function extractShowableAssets(
     const waveform = kind === "audio" && durationSeconds !== undefined
       ? await readPackWaveform(file.address, durationSeconds, input.tools, input.signal)
       : undefined;
+    const title = assetMetadata?.[file.path]?.title ?? assetTitleFromPath(file.path);
     return {
       path: file.path,
       kind,
-      title: assetTitleFromPath(file.path),
+      title,
       bytes: file.bytes,
       ...(durationSeconds === undefined ? {} : { durationSeconds }),
       ...(waveform === undefined || waveform.length === 0 ? {} : { waveform }),
@@ -509,14 +533,14 @@ export async function inspectPack(input: InspectPackInput): Promise<PackInspecti
     await checkComponentCode(scope, component);
   }
   const covers = await findCovers(scope, components);
-  const project = await checkProjectDocuments(scope, names);
+  const { project, assetMetadata } = await checkProjectDocuments(scope, names);
   const hasTimeline = files.has(packTimelineFile);
   if (names.size === 0 && !hasTimeline && ![...kinds].some(([path, kind]) => path.startsWith("assets/") && kind !== "text")) {
     problems.add("", "", "The Pack needs a timeline, a component or an asset.");
   }
 
   const opened = await openMedia(scope, covers);
-  const assets = await extractShowableAssets(scope, opened);
+  const assets = await extractShowableAssets(scope, opened, assetMetadata);
   const totalBytes = input.files.reduce((sum, file) => sum + file.bytes, 0);
 
   return {

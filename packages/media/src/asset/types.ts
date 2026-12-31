@@ -34,9 +34,19 @@ export type ProjectMediaAssetReinterpretPatch = {
   readonly audioStreamIndex?: number;
 };
 
+/** Author-supplied localized text for an asset: either a single literal string or a BCP-47 locale map. */
+export type ProjectAssetLocalizedText = string | Readonly<Record<string, string>>;
+
+/** Display metadata for a Project Asset under `assets/` (for example multilingual titles in catalogs and Studio). */
+export type ProjectAssetMetadata = {
+  readonly title?: ProjectAssetLocalizedText;
+  readonly description?: ProjectAssetLocalizedText;
+};
+
 export type ProjectAssetOverridesDocument = {
   readonly format: typeof projectAssetOverridesFormat;
   readonly overrides: Readonly<Record<string, ProjectMediaAssetReinterpretPatch>>;
+  readonly metadata?: Readonly<Record<string, ProjectAssetMetadata>>;
 };
 
 export type MediaAdoptionProgress = {
