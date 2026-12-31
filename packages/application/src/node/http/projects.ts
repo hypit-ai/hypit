@@ -27,6 +27,7 @@ import {
   renameProjectAsset,
   writeProjectComponentFile,
   type ProjectComponentInspector,
+  type ProjectUsageInspector,
 } from "../project-inspect.js";
 import {
   fail,
@@ -61,6 +62,7 @@ export type ProjectRoutesContext = {
   readonly shutdownSignal: AbortSignal;
   readonly products: ReadonlyMap<string, ProjectRouteAdapter>;
   readonly componentInspector?: ProjectComponentInspector;
+  readonly usageInspector?: ProjectUsageInspector;
   readonly assertMediaUnused?: (project: ProjectHost, assets: readonly { readonly path: string }[]) => Promise<void>;
   readonly rewriteAssetPaths?: (project: ProjectHost, rewrites: ReadonlyMap<string, string>) => Promise<void>;
 };
@@ -220,18 +222,18 @@ export async function handleUnifiedProjectRoutes(
     return true;
   }
 
-  if (namespace === "pack-contents" && rest === "" && request.method === "GET") {
+  if (namespace === "usage" && rest === "" && request.method === "GET") {
     if (!ctx.security.authorized(request, trustedSocket)) {
       fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
       return true;
     }
-    if (ctx.application.packAuthoring === undefined) {
-      fail(response, "unavailable", "packs-unavailable", "Packs cannot be made on this Host.");
+    if (ctx.usageInspector === undefined) {
+      fail(response, "unavailable", "project-usage-unavailable", "Project usage is unavailable on this Host.");
       return true;
     }
     const lease = await ctx.application.openProject({ id: projectId });
     try {
-      sendJson(response, 200, await ctx.application.packAuthoring.projectContents(lease.host));
+      sendJson(response, 200, await ctx.usageInspector(lease.host));
     } finally {
       await lease.close().catch(() => undefined);
     }

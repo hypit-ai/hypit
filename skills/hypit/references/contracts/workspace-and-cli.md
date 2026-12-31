@@ -19,10 +19,10 @@ passed explicitly.
 hypit project list
 hypit project setup create --name "Product Launch" [--dir ~/Documents/Hypit/Projects]
 hypit project setup init [--directory <dir>] [--name "Product Launch"]
-hypit project inspect [directory-or-id] --json
+hypit project inspect [directory-or-id] [--usage] --json
 hypit project setup rename --name "Product Launch v2" [--project <directory>]
-hypit project unregister [directory-or-id]   # Removes from registry and clears project caches, keeps files on disk
-hypit project trash [directory-or-id]        # Moves project folder to OS Trash & clears caches (requires localFilesystem)
+hypit project unregister [root-or-id]   # Removes from registry and clears project caches, keeps files on disk
+hypit project trash [root-or-id]        # Moves project folder to OS Trash & clears caches (requires localFilesystem)
 ```
 
 To create a project in an exact custom directory path outside `defaultProjectsDir`, create the
@@ -109,33 +109,10 @@ hypit comments remove <comment-id>
 
 ---
 
-## 3. Symmetric Assets, Components & Packs (`1 Pack = 1 .zip`)
+## 3. Project Assets and Components
 
-`ProjectAssetService` (`assets/`) and `ProjectComponentService` (`components/`) keep every project
-100% self-contained: every new project is seeded directly with the
-47 built-in components organized by category in `<project>/components/`, and `ApplicationHost.packs`
-downloads remote Pack `.zip` archives on demand into an ordinary directory. The project directory is
-the sole runtime truth.
-
-### Packs
-
-```sh
-hypit pack search [query] [--author <username>] [--category <category>] [--tag <id>] [--access <level>] [--sort popular|installs|newest] [--cursor <cursor>] [--json]
-hypit pack download <packId> [--dir <path>]
-hypit pack redeem <code>
-```
-
-- `pack search` lists the Packs of the Hypit community, and with a login also the hidden Packs of the account.
-- `pack download` needs a login. It downloads and verifies the Pack (streaming progress in
-  `ApplicationHost.jobs`) and extracts it into an empty directory (default `./<packId>`). A Pack is
-  shaped like a project: `pack.json`, optional `components/`, `assets/`, `timeline.svml`,
-  `canvas.json`, `SKILL.md` and `scripts/`. Read its `SKILL.md`, then either copy the components and
-  assets you need into a project with ordinary file operations, or turn the downloaded directory
-  itself into a project with `hypit project setup init --directory <path>` (a Pack that carries
-  `timeline.svml` is a starter project).
-- Some Packs need a subscription or a redeem code. The error says which, and `pack redeem` unlocks
-  the Pack of a code.
-- [Making & Publishing Packs](pack-authoring.md) describes the commands for authors.
+Projects own the files in `assets/` and `components/`. New projects include editable built-in
+components. See [Community Packs](pack-authoring.md) to start from a Pack or share a project.
 
 ### Project Assets (`assets/`)
 

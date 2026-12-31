@@ -26,6 +26,7 @@ import {
   type TextureLedgerHandle,
 } from "../../gpu-ledger.js";
 import { createPendingClears, type PendingClears } from "../../pending-clears.js";
+import { extractMediaSourceDisplayDimensions } from "../../quad-geometry.js";
 import { createSamplerCache, type SamplerRequest } from "../../sampler-cache.js";
 import { createYuvScratchRing, type YuvPlaneViews } from "../../yuv-scratch.js";
 import {
@@ -133,6 +134,11 @@ export type WebGpuResources = {
     source: VideoSourceLike,
     opts?: { readonly opaque?: boolean; readonly premultiplied?: boolean },
   ): void;
+  uploadVideoToTexture(
+    existing: BackendTexture | undefined,
+    source: VideoSourceLike,
+    opts: { readonly opaque: boolean; readonly premultiplied: boolean; readonly evict: () => void },
+  ): BackendTexture;
   uploadFloatData(tex: BackendTexture, data: Float32Array): void;
   uploadRgba16Data(tex: BackendTexture, data: Uint16Array): void;
   uploadLut3dData(tex: BackendTexture, size: number, rgba16fData: Uint16Array): void;
@@ -672,6 +678,32 @@ export function createWebGpuResources(deps: {
     }
   }
 
+  function uploadVideoToTexture(
+    existing: BackendTexture | undefined,
+    source: VideoSourceLike,
+    opts: { readonly opaque: boolean; readonly premultiplied: boolean; readonly evict: () => void },
+  ): BackendTexture {
+    const { width, height } = extractMediaSourceDisplayDimensions(source);
+    const w = Math.max(1, Math.min(maxTexSize, width | 0));
+    const h = Math.max(1, Math.min(maxTexSize, height | 0));
+    let texture = existing;
+    let created: BackendTexture | undefined;
+    if (texture === undefined || texture.width !== w || texture.height !== h) {
+      texture = createPersistentTexture({ width: w, height: h, format: OFFSCREEN_FORMAT, evict: opts.evict });
+      created = texture;
+    } else {
+      texture.ledger.touch();
+    }
+    try {
+      uploadImage(texture, source, { opaque: opts.opaque, premultiplied: opts.premultiplied });
+    } catch (err) {
+      created?.destroy();
+      throw err;
+    }
+    if (created !== undefined) existing?.destroy();
+    return texture;
+  }
+
   function uploadFloatData(tex: BackendTexture, data: Float32Array): void {
     const rawTex = unwrapTexture(tex);
     const bpp = tex.format === "rgba32float" ? 16 : tex.format === "rg32float" ? 8 : 4;
@@ -775,6 +807,7 @@ export function createWebGpuResources(deps: {
 
     uploadPlanarYuv: yuvScratch.upload,
     uploadImage,
+    uploadVideoToTexture,
     uploadFloatData,
     uploadRgba16Data,
     uploadLut3dData,

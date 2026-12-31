@@ -14,7 +14,7 @@
  *   3. 100% WGSL -> GLSL ES 300 Translation Contract via Shipped `naga-wasm`:
  *      - All 19 built-in shaders in `builtin-shaders.ts` (including YUV, PNG16, `fs_pack16`, `poly3d_depth`, `rgb_transfer`).
  *      - All 13 `@fragment` optical-flow kernels in `optical-flow-shaders.ts`.
- *      - All built-in flat WGSL fragment shader components under `packages/nle/components/`.
+ *      - All built-in flat WGSL fragment shader components under `packages/nle/builtin/components/`.
  *      - Synthetic custom WGSL shader covering every `wgsl-params.ts` type, custom samplers, and common helpers.
  *   4. Multi-Adapter Backend Policy, Runtime-Config Schema, WARP Host Classifier & VRAM Budget Matrix:
  *      - `compareDriverVersions`, `preselectBackendBeforeWebGpu`, `decideCompositorBackend` (including dual-GPU
@@ -210,7 +210,7 @@ for (const [key, val] of Object.entries(flowMod)) {
 const { buildCustomFragmentWgsl } = await import(pathToFileURL(join(picPkgRoot, "dist/custom-shader-source.js")).href);
 const policyMod = await import(pathToFileURL(join(picPkgRoot, "dist/index.js")).href);
 const compGraphMod = await import(pathToFileURL(join(picPkgRoot, "dist/compositor-graph.js")).href);
-const { seedBuiltinComponents } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/node/index.js")).href);
+const { hydrateProject } = await import(pathToFileURL(join(repoRoot, "dist/packs/builtin.js")).href);
 const { createProjectManifest } = await import(pathToFileURL(join(repoRoot, "packages/project/dist/index.js")).href);
 const { openNodeProjectComponentService } = await import(pathToFileURL(join(repoRoot, "packages/project/dist/node/index.js")).href);
 const { createNleStudioComponentBridge } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/session/components.js")).href);
@@ -250,7 +250,7 @@ function verifyShaderProgram(opLabel, shader, availableInputs) {
 
 const tempComponentsRoot = await mkdtemp(join(tmpdir(), "hypit-webgl2-contract-"));
 try {
-  await seedBuiltinComponents(tempComponentsRoot);
+  await hydrateProject(tempComponentsRoot);
   const service = await openNodeProjectComponentService({
     root: tempComponentsRoot,
     manifest: createProjectManifest({ name: "WebGL2Contract" }),

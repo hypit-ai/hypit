@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import type { ApplicationProjection } from "@hypit/application";
 import { HypitError } from "@hypit/project";
-import { resolveProjectRoot, withProjectLease } from "../nle-helpers.js";
+import { projectTarget, withProjectLease } from "../nle-helpers.js";
 import { s } from "../schema.js";
 import {
   defineAction,
@@ -45,13 +45,16 @@ export const projectActions: readonly ActionDefinition[] = [
     cli: { group: "project", action: "inspect", positional: "target" },
     inputSchema: s.object({
       target: s.string({ minLength: 1, description: "Project directory path or registered project ID. Defaults to nearest ancestor project of cwd." }),
+      usage: s.boolean("Include authored components, offerings and all available project asset kinds with usage hints."),
     }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const target = typeof input.target === "string" && input.target.length > 0 ? input.target : undefined;
-      return await withProjectLease(host, target, ctx.signal, async ({ handle }) => {
-        const value = await host.request(`/api/application/project-leases/${encodeURIComponent(handle)}`, { signal: ctx.signal });
-        return { value };
+      return await withProjectLease(host, target, ctx.signal, async ({ handle, id }) => {
+        const value = await host.request<Record<string, unknown>>(`/api/application/project-leases/${encodeURIComponent(handle)}`, { signal: ctx.signal });
+        if (input.usage !== true) return { value };
+        const usage = await host.request(`/api/projects/${encodeURIComponent(id)}/usage`, { signal: ctx.signal });
+        return { value: { ...value, usage } };
       });
     },
   }),
@@ -134,20 +137,13 @@ export const projectActions: readonly ActionDefinition[] = [
     annotations: DESTRUCTIVE_LOCAL_IDEMPOTENT,
     cli: { group: "project", action: "unregister", positional: "target" },
     inputSchema: s.object({
-      target: s.string({ minLength: 1, description: "Project ID or directory path (defaults to nearest ancestor project)." }),
+      target: s.string({ minLength: 1, description: "Registered project ID or exact project root (defaults to cwd)." }),
     }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const target = typeof input.target === "string" && input.target.length > 0 ? input.target : undefined;
-      const app = await host.request<ApplicationProjection>("/api/application", { signal: ctx.signal });
-      let matched = target === undefined ? undefined : app.projects.find(item => item.id === target);
-      if (matched === undefined) {
-        const root = await resolveProjectRoot(target);
-        matched = app.projects.find(item => item.root === root);
-      }
-      if (matched === undefined) {
-        throw new HypitError("not-found", "project-not-found", `Registered project ${target ?? process.cwd()} was not found.`);
-      }
+      const matched = await projectTarget(host, target, ctx.signal, true);
+      if (matched.id === undefined) throw new HypitError("not-found", "project-not-found", "Not registered.");
       await host.request<void>(`/api/application/projects/${encodeURIComponent(matched.id)}`, {
         method: "DELETE",
         signal: ctx.signal,
@@ -170,20 +166,13 @@ export const projectActions: readonly ActionDefinition[] = [
     annotations: DESTRUCTIVE_LOCAL,
     cli: { group: "project", action: "trash", positional: "target" },
     inputSchema: s.object({
-      target: s.string({ minLength: 1, description: "Project ID or directory path (defaults to nearest ancestor project)." }),
+      target: s.string({ minLength: 1, description: "Registered project ID or exact project root (defaults to cwd)." }),
     }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const target = typeof input.target === "string" && input.target.length > 0 ? input.target : undefined;
-      const app = await host.request<ApplicationProjection>("/api/application", { signal: ctx.signal });
-      let matched = target === undefined ? undefined : app.projects.find(item => item.id === target);
-      if (matched === undefined) {
-        const root = await resolveProjectRoot(target);
-        matched = app.projects.find(item => item.root === root);
-      }
-      if (matched === undefined) {
-        throw new HypitError("not-found", "project-not-found", `Registered project ${target ?? process.cwd()} was not found.`);
-      }
+      const matched = await projectTarget(host, target, ctx.signal, true);
+      if (matched.id === undefined) throw new HypitError("not-found", "project-not-found", "Not registered.");
       await host.request<void>(`/api/application/projects/${encodeURIComponent(matched.id)}/trash`, {
         method: "POST",
         body: {},

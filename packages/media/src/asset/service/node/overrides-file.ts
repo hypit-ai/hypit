@@ -6,6 +6,7 @@ import {
   projectAssetOverridesFile,
   projectAssetOverridesFormat,
   serializeProjectAssetOverrides,
+  type ProjectAssetMetadata,
   type ProjectAssetOverridesDocument,
   type ProjectMediaAssetReinterpretPatch,
 } from "../../index.js";
@@ -79,21 +80,28 @@ export class ProjectAssetOverridesStore {
     await this.#writeRaw(snapshot.raw);
   }
 
-  async write(overrides: Readonly<Record<string, ProjectMediaAssetReinterpretPatch>>): Promise<void> {
-    if (Object.keys(overrides).length === 0) {
+  async write(
+    overrides: Readonly<Record<string, ProjectMediaAssetReinterpretPatch>>,
+    metadata?: Readonly<Record<string, ProjectAssetMetadata>>,
+  ): Promise<void> {
+    const hasOverrides = Object.keys(overrides).length > 0;
+    const hasMetadata = metadata !== undefined && Object.keys(metadata).length > 0;
+    if (!hasOverrides && !hasMetadata) {
       await rm(this.#filePath, { force: true });
       return;
     }
     const serialized = serializeProjectAssetOverrides({
       format: projectAssetOverridesFormat,
       overrides,
+      ...(hasMetadata ? { metadata } : {}),
     });
     await this.#writeRaw(serialized);
   }
 
   async setOverride(relPath: string, patch: ProjectMediaAssetReinterpretPatch): Promise<boolean> {
     const current = await this.read();
-    const prevSerialized = Object.keys(current.overrides).length === 0
+    const hadAny = Object.keys(current.overrides).length > 0 || Object.keys(current.metadata ?? {}).length > 0;
+    const prevSerialized = !hadAny
       ? ""
       : serializeProjectAssetOverrides(current);
     const nextDoc: ProjectAssetOverridesDocument = {
@@ -102,6 +110,7 @@ export class ProjectAssetOverridesStore {
         ...current.overrides,
         [relPath]: patch,
       },
+      ...(current.metadata === undefined ? {} : { metadata: current.metadata }),
     };
     const nextSerialized = serializeProjectAssetOverrides(nextDoc);
     if (nextSerialized === prevSerialized) return false;
@@ -112,38 +121,66 @@ export class ProjectAssetOverridesStore {
   async rewritePaths(rewrites: ReadonlyMap<string, string>): Promise<boolean> {
     if (rewrites.size === 0) return false;
     const current = await this.read();
-    if (Object.keys(current.overrides).length === 0) return false;
+    const hasOverrides = Object.keys(current.overrides).length > 0;
+    const hasMetadata = current.metadata !== undefined && Object.keys(current.metadata).length > 0;
+    if (!hasOverrides && !hasMetadata) return false;
     let changed = false;
-    const next: Record<string, ProjectMediaAssetReinterpretPatch> = {};
+    const nextOverrides: Record<string, ProjectMediaAssetReinterpretPatch> = {};
     for (const [key, value] of Object.entries(current.overrides)) {
       const mapped = rewrites.get(key);
       if (mapped !== undefined) {
-        next[mapped] = value;
+        nextOverrides[mapped] = value;
         changed = true;
       } else {
-        next[key] = value;
+        nextOverrides[key] = value;
+      }
+    }
+    let nextMetadata: Record<string, ProjectAssetMetadata> | undefined;
+    if (hasMetadata) {
+      nextMetadata = {};
+      for (const [key, value] of Object.entries(current.metadata!)) {
+        const mapped = rewrites.get(key);
+        if (mapped !== undefined) {
+          nextMetadata[mapped] = value;
+          changed = true;
+        } else {
+          nextMetadata[key] = value;
+        }
       }
     }
     if (!changed) return false;
-    await this.write(next);
+    await this.write(nextOverrides, nextMetadata);
     return true;
   }
 
   async deletePaths(paths: ReadonlySet<string>): Promise<boolean> {
     if (paths.size === 0) return false;
     const current = await this.read();
-    if (Object.keys(current.overrides).length === 0) return false;
+    const hasOverrides = Object.keys(current.overrides).length > 0;
+    const hasMetadata = current.metadata !== undefined && Object.keys(current.metadata).length > 0;
+    if (!hasOverrides && !hasMetadata) return false;
     let changed = false;
-    const next: Record<string, ProjectMediaAssetReinterpretPatch> = {};
+    const nextOverrides: Record<string, ProjectMediaAssetReinterpretPatch> = {};
     for (const [key, value] of Object.entries(current.overrides)) {
       if (paths.has(key)) {
         changed = true;
       } else {
-        next[key] = value;
+        nextOverrides[key] = value;
+      }
+    }
+    let nextMetadata: Record<string, ProjectAssetMetadata> | undefined;
+    if (hasMetadata) {
+      nextMetadata = {};
+      for (const [key, value] of Object.entries(current.metadata!)) {
+        if (paths.has(key)) {
+          changed = true;
+        } else {
+          nextMetadata[key] = value;
+        }
       }
     }
     if (!changed) return false;
-    await this.write(next);
+    await this.write(nextOverrides, nextMetadata);
     return true;
   }
 

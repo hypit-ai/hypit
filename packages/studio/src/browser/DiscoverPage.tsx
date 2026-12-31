@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { packJobPrefix } from "@hypit/application/projection";
 import { RefreshCw, WifiOff } from "lucide-react";
 import {
   fetchApplicationJobs,
@@ -9,6 +10,7 @@ import {
 } from "./api.js";
 import { forwardCommunityRequest } from "./community/api.js";
 import { useCommunityWindows } from "./community/CommunityWindows.js";
+import { useCommunityT } from "./community/i18n.js";
 import { desktopBridge } from "./desktop-bridge.js";
 import {
   buildDiscoverIframeUrl,
@@ -88,6 +90,7 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 
 export function DiscoverPage(props: DiscoverPageProps) {
   const { locale, t } = useI18n();
+  const communityT = useCommunityT();
   const target = useMemo(() => resolveClientDiscoverTarget(), []);
   const promptMode = resolveDiscoverPromptMode(desktopBridge !== undefined);
 
@@ -143,11 +146,11 @@ export function DiscoverPage(props: DiscoverPageProps) {
     contentWindow.postMessage(message, target.origin);
   }, [target.origin]);
 
-  // An Agent or the command line can also hand in a Pack while the page is open.
+  // An Agent or the command line can hand in a Pack while the page is open.
   const submittingRef = useRef(false);
   useEffect(() => {
     const refresh = () => void fetchApplicationJobs().then(jobs => {
-      const submitting = jobs.some(job => job.id.startsWith("pack.submit:"));
+      const submitting = jobs.some(job => job.id.startsWith(packJobPrefix.submit));
       if (submittingRef.current && !submitting) postToEmbed({ type: "hypit:community-changed" });
       submittingRef.current = submitting;
     }, () => undefined);
@@ -274,15 +277,20 @@ export function DiscoverPage(props: DiscoverPageProps) {
         }
         case "hypit:action": {
           switch (message.action) {
+            case "openSubmit":
             case "copyPrompt": {
+              // Community authoring requests can only draft a message, never authorize an upload.
+              const text = message.action === "copyPrompt" ? message.text
+                : message.packId === undefined ? communityT("prompt.new") : communityT("prompt.update", { packId: message.packId });
               const copyPrompt = async () => {
-                if (message.copied) return;
-                const ok = await copyTextToClipboard(message.text);
-                if (latestContextRef.current.promptMode !== "use") return;
+                if (message.action === "copyPrompt" && message.copied) return;
+                const ok = await copyTextToClipboard(text);
+                if (message.action === "copyPrompt" && latestContextRef.current.promptMode !== "use") return;
                 if (ok) showNotice(t("discover.copiedPrompt"), "success");
-                else showNotice("Clipboard access was denied.", "error");
+                else showNotice(t("settings.diagnostics.copyFailed"), "error");
               };
-              if (desktopBridge) void desktopBridge.submitPrompt({ action: message.send ? "send" : "draft", text: message.text }).catch(copyPrompt);
+              const action = message.action === "copyPrompt" && message.send ? "send" : "draft";
+              if (desktopBridge) void desktopBridge.submitPrompt({ action, text }).catch(copyPrompt);
               else void copyPrompt();
               break;
             }
@@ -292,10 +300,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
             }
             case "usePack": {
               windows.use({ packId: message.packId, ...(message.name === undefined ? {} : { name: message.name }) });
-              break;
-            }
-            case "openSubmit": {
-              windows.submit(message.packId);
               break;
             }
             case "editProfile": {
@@ -310,7 +314,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
 
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [target.origin, postToEmbed, showNotice, windows, t]);
+  }, [target.origin, postToEmbed, showNotice, windows, t, communityT]);
 
   const handleSelectTab = useCallback((tab: string | null) => {
     const resolved = tab === "community" ? "community" : "explore";

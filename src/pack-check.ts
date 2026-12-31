@@ -6,8 +6,7 @@
  * The process ends with 0 whenever it has a result, also when the Pack is refused. Any other end means that the check
  * has to be repeated.
  */
-import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import type { PackOffering, PackProblem } from "@hypit/application";
@@ -21,9 +20,12 @@ import {
 } from "@hypit/application/node";
 import { classifyProjectAssetFile } from "@hypit/media";
 import { loadPackComponents } from "@hypit/nle/pack/node";
+import { projectTimelineFile } from "@hypit/project";
 import { resolveLocalMediaToolchain, type LocalMediaToolchain } from "@hypit/render-local/media";
+import { loadDirectoryComponents } from "./packs/components.js";
 import { checkListingMediaFile, type ListingMediaUse } from "./packs/documents.js";
-import { classifyPackFile, listPackFiles, packTimelineFile, type PackFile } from "./packs/files.js";
+import { classifyPackFile, isPackTextFile, listPackFiles, offeringCoverKind, type PackFile } from "./packs/files.js";
+import { makeCardImage } from "./packs/media.js";
 import { errorText, PackProblemList } from "./packs/problems.js";
 import { inspectPack, mapLimit, type PackInspection } from "./packs/validate.js";
 import { hypitRelease } from "./release.js";
@@ -76,7 +78,7 @@ async function extract(archive: string, directory: string, problems: PackProblem
 /** Text is never served as a type that a browser would run. */
 function contentType(path: string): string {
   const classified = classifyPackFile(path);
-  const media = "refused" in classified || classified.kind === "text" || classified.kind === "code" || classified.kind === "lut" || /\.svg$/iu.test(path)
+  const media = "refused" in classified || classified.kind === "lut" || isPackTextFile(path, classified.kind)
     ? undefined
     : classifyProjectAssetFile(path)?.mediaType;
   return media ?? "text/plain; charset=utf-8";
@@ -87,7 +89,9 @@ async function verifyListingMedia(
   directory: string,
   tools: LocalMediaToolchain,
   problems: PackProblemList,
-): Promise<void> {
+  thumbnail: string,
+  hasThumbnail: boolean,
+): Promise<boolean> {
   for (const [index, item] of items.entries()) {
     const ext = extname(item.path).toLowerCase();
     const target = join(directory, `listing-media-${index}${ext}`);
@@ -101,6 +105,9 @@ async function verifyListingMedia(
         bytes: item.bytes,
         tools,
       }));
+      if (!hasThumbnail && (item.use === "cover-poster" || item.use === "video" || item.use === "cover-preview")) {
+        hasThumbnail = await makeCardImage(target, thumbnail, tools);
+      }
     } catch (error) {
       if (!(error instanceof TransferMismatchError)) throw error;
       problems.add("listing", item.field, `The uploaded file was damaged. ${error.message} Submit the Pack again.`);
@@ -108,6 +115,7 @@ async function verifyListingMedia(
       await rm(target, { force: true });
     }
   }
+  return hasThumbnail;
 }
 
 async function inspect(input: InspectInput, directory: string): Promise<string> {
@@ -150,6 +158,7 @@ async function inspect(input: InspectInput, directory: string): Promise<string> 
   readable &&= await extract(archive, contents, problems);
 
   let inspection: PackInspection | undefined;
+  let poster: PackFile | undefined;
   if (readable) {
     await mkdir(contents, { recursive: true });
     const { files, problems: unreadable } = await listPackFiles(contents, { local: false });
@@ -167,8 +176,9 @@ async function inspect(input: InspectInput, directory: string): Promise<string> 
     });
     await storeText("files.json", listed);
     if (inspection.contents.hasComponents) {
+      poster = files.find(file => offeringCoverKind(file.path) === "poster");
       await storeArchive("components.zip", files.filter(({ path }) => (
-        path.startsWith("components/") || path.startsWith("assets/") || path === packTimelineFile)));
+        path.startsWith("components/") || path.startsWith("assets/") || path === projectTimelineFile)));
     } else if (inspection.contents.hasTimeline) {
       // Without components there is no second step. The timeline opens here with those that come with Hypit. The
       // directory is empty, so nothing of the Pack can run.
@@ -177,14 +187,25 @@ async function inspect(input: InspectInput, directory: string): Promise<string> 
       problems.addAll((await loadPackComponents({
         directory: builtinOnly,
         files: [],
-        timeline: await readFile(join(contents, packTimelineFile), "utf8"),
+        timeline: await readFile(join(contents, projectTimelineFile), "utf8"),
       })).problems);
     }
   }
-  if (input.listingMedia !== undefined && input.listingMedia.length > 0) {
-    await verifyListingMedia(input.listingMedia, directory, tools, problems);
+  const thumbnail = join(directory, "card.webp");
+  const media = input.listingMedia ?? [];
+  // Only a confirmed Offering poster may be shown. The worker checks the path
+  // against the load step before publishing this derived file.
+  let posterSource: string | undefined;
+  let hasThumbnail = false;
+  if (poster && !media.some(item => item.use === "cover-poster") && await makeCardImage(poster.address, thumbnail, tools)) {
+    posterSource = poster.path;
+    hasThumbnail = true;
   }
+  hasThumbnail = await verifyListingMedia(media, directory, tools, problems, thumbnail, hasThumbnail);
   const found = problems.list();
+  if (hasThumbnail && found.length === 0) {
+    await store("listing/card.webp", thumbnail, (await stat(thumbnail)).size, "image/webp");
+  }
   // The result comes last, so whoever finds it also finds everything else.
   await storeText("inspect.json", {
     format: resultFormat,
@@ -192,6 +213,8 @@ async function inspect(input: InspectInput, directory: string): Promise<string> 
     ok: found.length === 0,
     engineVersion: hypitRelease,
     problems: found,
+    thumbnail: hasThumbnail && found.length === 0,
+    posterSource,
     manifest: inspection?.manifest ?? null,
     contents: inspection?.contents ?? null,
   });
@@ -206,12 +229,7 @@ async function load(input: LoadInput, directory: string): Promise<string> {
   let offerings: readonly PackOffering[] = [];
   if (await extract(archive, contents, problems)) {
     const { files } = await listPackFiles(contents, { local: false });
-    const timeline = join(contents, packTimelineFile);
-    const loaded = await loadPackComponents({
-      directory: contents,
-      files: files.map(file => file.path).filter(path => path.startsWith("assets/")),
-      ...(existsSync(timeline) ? { timeline: await readFile(timeline, "utf8") } : {}),
-    });
+    const loaded = await loadDirectoryComponents(contents, files);
     problems.addAll(loaded.problems);
     offerings = loaded.offerings;
   }

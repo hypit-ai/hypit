@@ -1987,9 +1987,7 @@ textarea,
   flex-direction: column;
   overflow: hidden;
 }
-.studio-modal.is-wide { width: min(520px, calc(100vw - 32px)); }
-.studio-modal.is-form > :not(header),
-.studio-modal-step > form {
+.studio-modal.is-form > :not(header) {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -2014,7 +2012,6 @@ textarea,
 }
 .studio-modal-body > :last-child,
 .studio-modal-body > :last-child > .studio-field { margin-bottom: 0; }
-.studio-modal-problems:not(:empty) { margin-bottom: 14px; }
 .studio-modal-avatar {
   display: flex;
   align-items: center;
@@ -2071,28 +2068,9 @@ textarea,
   min-height: 18px;
 }
 .studio-field > .studio-reveal { margin-top: -6px; }
-.studio-field > .studio-btn-secondary { align-self: flex-start; }
-.studio-field .settings-select {
-  flex: none;
-  width: 100%;
-  height: var(--control-height);
-  min-height: var(--control-height);
-  padding-inline: var(--control-inset);
-  border-radius: var(--radius-sm);
-  font-size: var(--font-size-body);
-}
 .studio-field textarea { line-height: 1.5; }
-.studio-field[data-invalid] > :is(input, textarea, .studio-prefix-input, .settings-select),
-.studio-field[data-invalid] > .studio-media-input::after {
+.studio-field[data-invalid] > :is(input, textarea, .studio-prefix-input) {
   box-shadow: inset 0 0 0 1.5px var(--error);
-}
-/* Above the picture, which fills the whole box. */
-.studio-field[data-invalid] > .studio-media-input::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 3;
-  border-radius: inherit;
 }
 
 .studio-prefix-input {
@@ -2124,78 +2102,6 @@ textarea,
   box-shadow: none;
 }
 
-.studio-media-input {
-  padding: 0;
-  background: var(--control-field-bg);
-}
-.studio-media-input:hover:not(:disabled) { background: var(--control-field-hover); }
-.studio-media-input:hover:not(:disabled) .project-card-placeholder { color: var(--studio-text-2); }
-.studio-media-input:disabled { opacity: 1; }
-.studio-media-input .project-card-cover {
-  position: absolute;
-  inset: 0;
-}
-.studio-media-input .project-card-placeholder {
-  z-index: 2;
-  transition: opacity .15s var(--ease-soft), visibility .15s var(--ease-soft);
-}
-.studio-media-input .project-card-placeholder[data-ready] {
-  background: var(--media-scrim);
-  color: var(--media-scrim-text);
-}
-.studio-media-input .project-card-placeholder[data-covered] {
-  opacity: 0;
-  visibility: hidden;
-}
-.studio-media-output > video {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
-
-/* Contents of a project or a submission, each with a checkbox. */
-.studio-choices {
-  display: flex;
-  flex-direction: column;
-  max-height: 232px;
-  padding: 6px var(--control-inset);
-  overflow-y: auto;
-  border-radius: var(--radius-md);
-  background: var(--control-field-bg);
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar) transparent;
-}
-.studio-choice {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  font-size: var(--font-size-body);
-}
-.studio-choice > input[type="checkbox"] {
-  flex: none;
-  margin: 0;
-}
-.studio-choice-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.studio-choice-hint {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  font-size: 12px;
-  color: var(--studio-text-3);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.studio-choice.is-group { font-weight: 600; }
-.studio-choice.is-group:not(:first-child) { margin-top: 4px; }
 /* ── Keep-Alive Workspace Panes ─────────────────────────────────────────── */
 .workspace-pane {
   position: relative;

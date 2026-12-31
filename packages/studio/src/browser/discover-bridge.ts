@@ -358,6 +358,7 @@ export function parseDiscoverMessage(raw: unknown): DiscoverToShellMessage | und
         }
         case "openSubmit": {
           const packId = parsePackId(record.packId);
+          if (record.packId !== undefined && packId === undefined) return undefined;
           return { type: "hypit:action", action: "openSubmit", ...(packId === undefined ? {} : { packId }) };
         }
         case "editProfile":

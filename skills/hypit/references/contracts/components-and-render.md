@@ -32,9 +32,9 @@ place):
 - **Audio DSP (`audio/`)**: `audio/gain`, `audio/filter`, `audio/eq`, `audio/channel-map`,
   `audio/compressor`, `audio/limiter`, `audio/deesser`, `audio/reverb`, `audio/delay`, `audio/pitch`,
   `audio/denoise`, `audio/loudness`, and bus sidechain `audio/duck`
-- **Packs of the community**: search `hypit pack search [query]`, download one with
-  `hypit pack download <packId>`, then copy the components and assets you need into
-  `<project>/components/` and `<project>/assets/` as ordinary editable source.
+- **Community Packs**: [start a project from a Pack](pack-authoring.md#download-and-use).
+  Its components and assets are ordinary editable project files. When reusing a component in
+  another project, copy its dependencies too and preserve relative paths.
 
 ---
 

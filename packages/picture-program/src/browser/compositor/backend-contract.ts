@@ -343,6 +343,15 @@ export type CompositorBackendDriver = Omit<
 > & {
   /** Shaders can sample a decoded frame directly. Read only by the video importer. */
   readonly bindsVideoFrames: boolean;
+  /**
+   * Reuse or allocate a persistent RGBA8 texture sized for this backend's upload API
+   * (`visibleRect` storage pixels on WebGL 2, display-scaled pixels on WebGPU) and upload `source`.
+   */
+  uploadVideoToTexture(
+    existing: BackendTexture | undefined,
+    source: VideoSourceLike,
+    opts: { readonly opaque: boolean; readonly premultiplied: boolean; readonly evict: () => void },
+  ): BackendTexture;
   createSurfaceTexture(input: CreateSurfaceTextureInput): BackendTexture;
   onBeforeSurfaceRelease?(surface: CompositorSurface): void;
   onBeforeSurfacePoolClear?(): void;

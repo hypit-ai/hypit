@@ -1,5 +1,7 @@
 import { HypitError, type LocalizedText } from "@hypit/project";
 
+export const packManifestFile = "pack.json";
+export const packSkillFile = "SKILL.md";
 export const packManifestFormat = "hypit.pack.v1" as const;
 
 export const maxPackIdLength = 64 as const;
@@ -99,10 +101,10 @@ export type PackManifest = {
   readonly format: typeof packManifestFormat;
   readonly id: string;
   readonly title: LocalizedText;
-  readonly summary: LocalizedText;
+  readonly summary?: LocalizedText;
   readonly description?: LocalizedText;
   readonly author: PackAuthor;
-  readonly prompt: LocalizedText;
+  readonly prompt?: LocalizedText;
 };
 
 /** A Pack of the community as the signed-in account sees it. */
@@ -141,8 +143,13 @@ export type PacksProjection = {
   readonly total: number;
 };
 
+/** Each transfer has its own job, even when multiple projects start from the same Pack. */
+export const packJobPrefix = { download: "pack.download:", submit: "pack.submit:" } as const;
+
 export type DownloadPackInput = {
   readonly packId: string;
+  /** Optional per-request UUID for a caller observing this download's progress. */
+  readonly downloadId?: string;
   /** Destination directory; must not exist yet or must be empty. */
   readonly destinationDir: string;
   readonly signal?: AbortSignal;
@@ -151,17 +158,10 @@ export type DownloadPackInput = {
 export type DownloadPackResult = {
   readonly packId: string;
   readonly directory: string;
+  readonly skillPath?: string;
   readonly bytes: number;
   readonly hasTimeline: boolean;
   readonly hasCanvas: boolean;
-};
-
-/** An image, video or audio file of a Pack on this computer. */
-export type ResolvedPackFile = {
-  readonly relPath: string;
-  readonly absPath: string;
-  readonly mediaType: string;
-  readonly bytes: number;
 };
 
 /** The Packs of the community. A downloaded Pack is an ordinary directory. */

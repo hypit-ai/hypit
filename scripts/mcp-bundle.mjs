@@ -30,6 +30,7 @@ import { fileURLToPath } from "node:url";
 import { build as esbuild } from "esbuild";
 import { unzipSync, zipSync } from "fflate";
 import { queryLiveMcpServer, validateToolsListCompliance } from "./mcp-tools-list.mjs";
+import { skillEntries } from "./public-skill.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..");
@@ -55,7 +56,7 @@ await mkdir(outDir, { recursive: true });
 // 1. Read spec resources to embed directly into standalone hypit-mcp.mjs so resources/read
 //    works identically even when hypit-mcp.mjs is moved alone or installed inside a plugin.
 const svmlText = await readFile(join(repoRoot, "packages", "nle", "SVML.md"), "utf8");
-const sdkText = await readFile(join(repoRoot, "skills", "hypit", "references", "contracts", "components-and-render.md"), "utf8");
+const sdkText = skillEntries["skills/hypit/references/contracts/components-and-render.md"].toString("utf8");
 const embeddedResourcesBanner =
   `globalThis.__HYPIT_MCP_EMBEDDED_RESOURCES__ = ${JSON.stringify({
     "hypit://spec/svml": svmlText,
@@ -191,6 +192,7 @@ async function collectDirEntries(targetMap, relPath, destPrefix = relPath) {
 
 // 5. Build the exact installable plugin ZIP (`hypit-plugin-<version>-<profile>.zip`).
 const pluginZipEntries = {
+  ...skillEntries,
   "plugin.json": Buffer.from(portableManifestJson, "utf8"),
   ".codex-plugin/plugin.json": Buffer.from(codexManifestJson, "utf8"),
   ".mcp.json": Buffer.from(mcpConfigJson, "utf8"),
@@ -198,7 +200,6 @@ const pluginZipEntries = {
   "assets/icon.svg": iconBytes,
   "LICENSE": licenseBytes,
 };
-await collectDirEntries(pluginZipEntries, "skills/hypit", "skills/hypit");
 
 const pluginZipBytes = zipSync(pluginZipEntries, { level: 6 });
 const pluginZipPath = join(outDir, `hypit-plugin-${version}-${shippingProfile}.zip`);
@@ -251,6 +252,7 @@ ${destructiveTable}
 `;
 
 const sourceZipEntries = {
+  ...skillEntries,
   "plugin.json": Buffer.from(portableManifestJson, "utf8"),
   ".codex-plugin/plugin.json": Buffer.from(codexManifestJson, "utf8"),
   ".mcp.json": Buffer.from(mcpConfigJson, "utf8"),
@@ -284,9 +286,11 @@ for (const rel of [
   "src/packs",
   "src/project-cover.ts",
   "src/project-media.ts",
+  "src/project-usage.ts",
   "src/release.ts",
   "scripts/mcp-tools-list.mjs",
   "scripts/mcp-bundle.mjs",
+  "scripts/public-skill.mjs",
   "packages/application/src/node/adopt-execution.ts",
   "packages/application/src/node/project-inspect.ts",
   "packages/application/src/node/http",
@@ -295,7 +299,6 @@ for (const rel of [
   "packages/nle/src/session/operations",
   "packages/nle/SVML.md",
   "packages/studio/src/browser/assets/favicon.svg",
-  "skills/hypit",
 ]) {
   await collectDirEntries(sourceZipEntries, rel, rel);
 }

@@ -1,4 +1,4 @@
-import { realpath, stat } from "node:fs/promises";
+import { realpath, lstat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { ApplicationProjection } from "@hypit/application";
 import { definedKind, operationInput } from "@hypit/nle/session/operations";
@@ -26,6 +26,33 @@ export async function resolveProjectRoot(projectOption?: string): Promise<string
     : await resolveNodeProjectBoundary(await realpath(resolve(projectOption)));
 }
 
+/** Resolve the same argument for inspection, editing and removal. An explicit path disambiguates a bookmark. */
+export async function projectTarget(
+  host: LocalHostClient, target: string | undefined, signal: AbortSignal, requireRoot = false,
+): Promise<{ root: string; id?: string }> {
+  const candidate = resolve(target || ".");
+  const exists = await lstat(candidate).then(() => true, (error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  });
+  const app = requireRoot || (target && !isAbsolute(target) && !target.includes("/") && !target.includes("\\"))
+    ? await host.request<ApplicationProjection>("/api/application", { signal }) : undefined;
+  const bookmark = app?.projects.find(item => item.id === target);
+  if (exists && bookmark && await realpath(candidate) !== bookmark.root) {
+    throw new HypitError("conflict", "project-ambiguous", `Choose an explicit path: ${candidate} or ${bookmark.root}.`);
+  }
+  if (bookmark) return { root: bookmark.root, id: bookmark.id };
+  if (!exists) throw new HypitError("not-found", "project-not-found", `Project ${candidate} was not found.`);
+  const root = await resolveProjectRoot(candidate);
+  if (!requireRoot) return { root };
+  if (await realpath(candidate) !== root) {
+    throw new HypitError("invalid-request", "project-root-required", `Specify the project root explicitly: ${root}.`);
+  }
+  const matched = app?.projects.find(item => item.root === root);
+  if (!matched) throw new HypitError("not-found", "project-not-found", `No registered project at ${root}.`);
+  return { root, id: matched.id };
+}
+
 /**
  * Side-effect-free project lease helper: opens any valid on-disk Project Boundary
  * (or bookmarked project ID) via an ephemeral lease without writing `projects.json`,
@@ -37,27 +64,8 @@ export async function withProjectLease<Result>(
   signal: AbortSignal,
   run: (project: { readonly id: string; readonly handle: string; readonly root: string }) => Promise<Result>,
 ): Promise<Result> {
-  let leased: { readonly handle: string; readonly project: string };
-  let root: string;
-  if (projectOption === undefined || projectOption.length === 0) {
-    root = await resolveProjectRoot(undefined);
-    leased = await host.openProject(root, signal);
-  } else {
-    const candidatePath = resolve(projectOption);
-    const existsOnDisk = await stat(candidatePath).then(() => true, () => false);
-    if (existsOnDisk) {
-      root = await resolveProjectRoot(await realpath(candidatePath));
-      leased = await host.openProject(root, signal);
-    } else {
-      const app = await host.request<ApplicationProjection>("/api/application", { signal });
-      const matched = app.projects.find(item => item.id === projectOption);
-      if (matched === undefined) {
-        throw new HypitError("not-found", "project-not-found", `Project ${projectOption} was not found.`);
-      }
-      root = matched.root;
-      leased = await host.openProjectById(matched.id, signal);
-    }
-  }
+  const { root, id } = await projectTarget(host, projectOption, signal);
+  const leased = id === undefined ? await host.openProject(root, signal) : await host.openProjectById(id, signal);
   try {
     return await run({ id: leased.project, handle: leased.handle, root });
   } finally {

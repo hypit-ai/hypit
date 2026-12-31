@@ -48,6 +48,7 @@ export type InFlightSubscriber = {
 
 export type InFlightDecode = {
   readonly key: string;
+  readonly stream: DecoderStream;
   readonly controller: AbortController;
   readonly subscribers: Set<InFlightSubscriber>;
 };

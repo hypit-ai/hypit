@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import { readWaveformPeaks, runBoundedMediaProcess, runMediaProcessLines, type LocalMediaToolchain } from "@hypit/render-local/media";
 
 export type PackMediaKind = "image" | "video" | "audio";
@@ -143,4 +144,22 @@ export async function readPackWaveform(
   const { peaks } = measured;
   const loudest = Math.max(...peaks);
   return loudest === 0 ? peaks : peaks.map(peak => Math.round(peak / loudest * 1000) / 1000);
+}
+
+/** A card is disposable. Unavailable WebP support must not reject valid media. */
+export async function makeCardImage(source: string, target: string, tools: LocalMediaToolchain): Promise<boolean> {
+  try {
+    await runBoundedMediaProcess({
+      executable: tools.ffmpegPath,
+      argv: ["-nostdin", "-v", "error", "-y", ...inputOptions, "-i", source, "-map", "0:v:0",
+        "-frames:v", "1", "-vf", "scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2",
+        "-c:v", "libwebp", "-quality", "76", "-threads", "2", target],
+      timeoutMs: 15_000,
+      maxStdoutBytes: 1024,
+    });
+    const { size } = await stat(target);
+    return size > 0 && size <= 1024 * 1024;
+  } catch {
+    return false;
+  }
 }

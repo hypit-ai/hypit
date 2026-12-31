@@ -31,7 +31,6 @@ import { createCanvasStudioProductProvider } from "@hypit/canvas/session";
 import { canvasStudioNodeProductAdapter } from "@hypit/canvas/session/node";
 import { createNleProject, serializeNleProject } from "@hypit/nle";
 import { projectRenderCacheScope, type NleDeliveryStartHook } from "@hypit/nle/delivery";
-import { seedBuiltinComponents } from "@hypit/nle/node";
 import {
   projectCanvasFile,
   projectCommentsFile,
@@ -42,7 +41,6 @@ import {
 } from "@hypit/project";
 import {
   createNleStudioProductProvider,
-  projectDeliveryService,
 } from "@hypit/nle/session";
 import {
   inspectNleProjectComponents,
@@ -61,8 +59,10 @@ import { openNodeCommunity, openNodeHypiHubAccess } from "./community-node.js";
 import { createNodePackContentGrantResolver } from "./content-grant-node.js";
 import { nodeHypitCacheRoot, nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
 import { openPackAuthoring } from "./packs/authoring.js";
+import { hydrateProject } from "./packs/builtin.js";
 import { hypitRelease } from "./release.js";
 import { assertProjectMediaUnused, rewriteProjectAssetPaths } from "./project-media.js";
+import { inspectProjectUsage } from "./project-usage.js";
 import { createProjectCoverCoordinator } from "./project-cover.js";
 
 export * from "@hypit/application/node";
@@ -203,21 +203,14 @@ export function openNodeHypitApplication(
     defaultProjectsDir: nodeHypitDefaultProjectsDir(),
   });
   const jobs = options.jobs ?? createApplicationJobTracker();
-  const seedBuiltins = async (projectRoot: string): Promise<void> => {
-    await seedBuiltinComponents(projectRoot);
-  };
   const access = openNodeHypiHubAccess(options.credential);
   const community = openNodeCommunity(access);
   const grants = createNodePackContentGrantResolver(access);
   const packs = options.packs ?? openNodeApplicationPacks({ community, grants, jobs });
   const packAuthoring = openPackAuthoring({
     community,
-    grants,
     tools: resolveLocalMediaToolchain(options.localPictureVideo),
     jobs,
-    listingStoreRoot: join(dataRoot, "pack-submissions"),
-    checkoutParent: () => state.settings().defaultProjectsDir,
-    delivery: project => projectDeliveryService(project, renderRuntime.video, trackDelivery),
   });
   const ownsRenderRuntime = options.renderRuntime === undefined;
   const renderRuntime = options.renderRuntime ?? openLocalRenderRuntime({
@@ -315,7 +308,7 @@ export function openNodeHypitApplication(
       mediaRuntime: trackedMediaRuntime,
       projectIdForRoot: root => state.projectByRoot(root)?.id,
       documentProbes: canonicalProjectDocumentProbes,
-      seedNewProject: seedBuiltins,
+      seedNewProject: hydrateProject,
     }),
     products: [createNleStudioProductProvider({
       deliveryExecutor: renderRuntime.video,
@@ -430,6 +423,7 @@ export function openNodeHypitApplicationServer(
     assertMediaUnused: assertProjectMediaUnused,
     rewriteAssetPaths: rewriteProjectAssetPaths,
     componentInspector: inspectNleProjectComponents,
+    usageInspector: inspectProjectUsage,
     release: hypitRelease,
     products: [nleStudioNodeProductAdapter, canvasStudioNodeProductAdapter, ...(options.productAdapters ?? [])],
     ...(options.executionAdapter === undefined ? {} : { executionAdapter: options.executionAdapter }),

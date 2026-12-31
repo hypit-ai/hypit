@@ -12,7 +12,7 @@ import { computeRootOutputDimensions } from "./frame-overrides.js";
 import type { TextureLedgerHandle } from "./gpu-ledger.js";
 import { createOutputPacker } from "./output-pack.js";
 import {
-  extractMediaSourceDimensions,
+  extractMediaSourcePixelDimensions,
   unpremultiplyRgbaBytesInPlace,
 } from "./quad-geometry.js";
 import type { CompositorSessionMetrics } from "./session-metrics.js";
@@ -190,7 +190,7 @@ export function createCompositorPresentation(
   function presentExternalSource(source: CanvasImageSource | VideoFrame, outputDensity = 1): boolean {
     gpu.assertAlive("presentExternalSource-enter");
     if (!source) return false;
-    const { width: srcW, height: srcH } = extractMediaSourceDimensions(source);
+    const { width: srcW, height: srcH } = extractMediaSourcePixelDimensions(source);
     if (srcW <= 0 || srcH <= 0) return false;
     const state = host.getState();
     const canvasW = state.canvas.width;

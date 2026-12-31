@@ -69,7 +69,7 @@
   },
   "files": [
     "dist",
-    "components",
+    "builtin",
     "README.md",
     "SVML.md",
     "LICENSE"

@@ -1,33 +1,16 @@
-import { basename, extname, join } from "node:path";
-import { isUnchangedBuiltin } from "@hypit/nle/pack/node";
-import { componentCodeExtensions, discoverProjectComponents, type DiscoveredProjectComponent } from "@hypit/project/node";
-import { listPackFiles } from "./files.js";
+import { readFile } from "node:fs/promises";
+import { loadPackComponents, type LoadedPackComponents } from "@hypit/nle/pack/node";
+import { projectTimelineFile } from "@hypit/project";
+import { availableAssetPaths } from "./builtin.js";
+import type { PackFile } from "./files.js";
 
-/** The files of one component as they are on disk. */
-export type SourceComponent = {
-  /** Path below `components/`, by which a timeline names it. */
-  readonly name: string;
-  /** The folder, or the file of a component that is a single file. */
-  readonly address: string;
-  readonly isFolder: boolean;
-  /** Relative to the folder. A single file has its own name here. */
-  readonly files: readonly { readonly path: string; readonly address: string }[];
-};
-
-/** The components in a directory that a Pack takes along: those that do not come with Hypit or that somebody changed. */
-export async function findOwnComponents(directory: string): Promise<readonly DiscoveredProjectComponent[]> {
-  const found = await discoverProjectComponents(join(directory, "components"));
-  const unchanged = await Promise.all(found.map(isUnchangedBuiltin));
-  return found.filter((_, index) => !unchanged[index]);
-}
-
-export async function readSourceComponent(component: DiscoveredProjectComponent): Promise<SourceComponent> {
-  const { componentName: name, sourcePath: address } = component;
-  const isFolder = component.sourceKind === "directory";
-  const files = isFolder ? (await listPackFiles(address, { local: true })).files : [{ path: basename(address), address }];
-  return { name, address, isFolder, files };
-}
-
-export function isComponentCode(path: string): boolean {
-  return componentCodeExtensions.has(extname(path));
+/** Load the extracted archive in isolation, using only its saved timeline. */
+export async function loadDirectoryComponents(directory: string, files: readonly PackFile[]): Promise<LoadedPackComponents> {
+  const assets = await availableAssetPaths(files);
+  const timeline = files.find(file => file.path === projectTimelineFile);
+  return loadPackComponents({
+    directory,
+    files: [...assets],
+    ...(timeline ? { timeline: await readFile(timeline.address, "utf8") } : {}),
+  });
 }

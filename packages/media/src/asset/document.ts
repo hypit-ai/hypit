@@ -21,6 +21,8 @@ import {
 import {
   projectAssetOverridesFormat,
   type MediaAssetReference,
+  type ProjectAssetLocalizedText,
+  type ProjectAssetMetadata,
   type ProjectAssetOverridesDocument,
   type ProjectAssetReference,
   type ProjectMediaAssetReinterpretPatch,
@@ -276,31 +278,128 @@ export function applyMediaInterpretationOverride(
   return next;
 }
 
+const maxAssetMetadataLanguages = 40;
+const maxAssetTitleLength = 200;
+const maxAssetDescriptionLength = 1000;
+
+function isValidAssetLocaleTag(value: string): boolean {
+  if (value.length === 0 || value.length > 32 || /\p{Cc}/u.test(value)) return false;
+  try {
+    return new Intl.Locale(value).baseName === value;
+  } catch {
+    return false;
+  }
+}
+
+function assertValidAssetTextValue(
+  value: unknown,
+  subject: string,
+  maxLength: number,
+  multiline: boolean,
+): asserts value is string {
+  assert(typeof value === "string" && /[^\s\p{Cc}]/u.test(value), `${subject} must be a non-empty string.`);
+  assert([...value].length <= maxLength, `${subject} must have at most ${maxLength} characters.`);
+  for (const ch of value) {
+    const code = ch.codePointAt(0)!;
+    if (code === 0) throw new Error(`${subject} must not contain control characters.`);
+    if (multiline && (code === 0x0a || code === 0x09)) continue;
+    if (/\p{Cc}/u.test(ch)) throw new Error(`${subject} must not contain control characters.`);
+  }
+}
+
+export function readProjectAssetLocalizedText(
+  value: unknown,
+  subject: string,
+  options: { readonly maxLength: number; readonly multiline: boolean },
+): ProjectAssetLocalizedText {
+  if (typeof value === "string") {
+    assertValidAssetTextValue(value, subject, options.maxLength, options.multiline);
+    return value;
+  }
+  const raw = object(value, subject);
+  const entries = Object.entries(raw);
+  assert(
+    entries.length > 0 && entries.length <= maxAssetMetadataLanguages,
+    `${subject} must contain between 1 and ${maxAssetMetadataLanguages} languages.`,
+  );
+  const localized: Record<string, string> = {};
+  for (const [locale, text] of entries) {
+    assert(isValidAssetLocaleTag(locale), `${subject}.${locale} must be a valid BCP-47 language tag.`);
+    assertValidAssetTextValue(text, `${subject}.${locale}`, options.maxLength, options.multiline);
+    localized[locale] = text;
+  }
+  return localized;
+}
+
+export function readProjectAssetMetadata(value: unknown, subject = "Project Asset metadata"): ProjectAssetMetadata {
+  const raw = object(value, subject);
+  exactFields(raw, ["title", "description"], subject);
+  const hasTitle = raw.title !== undefined;
+  const hasDescription = raw.description !== undefined;
+  assert(hasTitle || hasDescription, `${subject} must specify at least one of title or description.`);
+  return {
+    ...(hasTitle
+      ? { title: readProjectAssetLocalizedText(raw.title, `${subject}.title`, { maxLength: maxAssetTitleLength, multiline: false }) }
+      : {}),
+    ...(hasDescription
+      ? { description: readProjectAssetLocalizedText(raw.description, `${subject}.description`, { maxLength: maxAssetDescriptionLength, multiline: true }) }
+      : {}),
+  };
+}
+
 export function parseProjectAssetOverrides(source: string | undefined): ProjectAssetOverridesDocument {
   if (source === undefined) {
     return { format: projectAssetOverridesFormat, overrides: {} };
   }
   const document = object(JSON.parse(source), "Project assets.json");
-  exactFields(document, ["format", "overrides"], "Project assets.json");
+  exactFields(document, ["format", "overrides", "metadata"], "Project assets.json");
   assert(
     document.format === projectAssetOverridesFormat,
     `Project assets.json format must be ${projectAssetOverridesFormat}.`,
   );
-  const rawOverrides = object(document.overrides, "Project assets.json overrides");
   const overrides: Record<string, ProjectMediaAssetReinterpretPatch> = {};
-  for (const [path, rawPatch] of Object.entries(rawOverrides)) {
-    assertPortableRelativePath(path, `Project assets.json key ${path}`);
-    overrides[path] = readProjectMediaAssetReinterpretPatch(rawPatch);
+  if (document.overrides !== undefined) {
+    const rawOverrides = object(document.overrides, "Project assets.json overrides");
+    for (const [path, rawPatch] of Object.entries(rawOverrides)) {
+      assertPortableRelativePath(path, `Project assets.json key ${path}`);
+      overrides[path] = readProjectMediaAssetReinterpretPatch(rawPatch);
+    }
   }
-  return { format: projectAssetOverridesFormat, overrides };
+  let metadata: Record<string, ProjectAssetMetadata> | undefined;
+  if (document.metadata !== undefined) {
+    const rawMetadata = object(document.metadata, "Project assets.json metadata");
+    const entries: Record<string, ProjectAssetMetadata> = {};
+    for (const [path, rawMeta] of Object.entries(rawMetadata)) {
+      assertPortableRelativePath(path, `Project assets.json metadata key ${path}`);
+      entries[path] = readProjectAssetMetadata(rawMeta, `Project assets.json metadata[${path}]`);
+    }
+    if (Object.keys(entries).length > 0) metadata = entries;
+  }
+  return {
+    format: projectAssetOverridesFormat,
+    overrides,
+    ...(metadata === undefined ? {} : { metadata }),
+  };
 }
 
 export function serializeProjectAssetOverrides(document: ProjectAssetOverridesDocument): string {
-  const sortedKeys = Object.keys(document.overrides).sort((left, right) => left.localeCompare(right));
+  const sortedOverrideKeys = Object.keys(document.overrides).sort((left, right) => left.localeCompare(right));
   const overrides: Record<string, ProjectMediaAssetReinterpretPatch> = {};
-  for (const key of sortedKeys) {
+  for (const key of sortedOverrideKeys) {
     assertPortableRelativePath(key, `Project assets.json key ${key}`);
     overrides[key] = readProjectMediaAssetReinterpretPatch(document.overrides[key]);
   }
-  return `${JSON.stringify({ format: projectAssetOverridesFormat, overrides }, undefined, 2)}\n`;
+  const sortedMetaKeys = Object.keys(document.metadata ?? {}).sort((left, right) => left.localeCompare(right));
+  const metadata: Record<string, ProjectAssetMetadata> = {};
+  for (const key of sortedMetaKeys) {
+    assertPortableRelativePath(key, `Project assets.json metadata key ${key}`);
+    metadata[key] = readProjectAssetMetadata(document.metadata![key], `Project assets.json metadata[${key}]`);
+  }
+  const hasOverrides = sortedOverrideKeys.length > 0;
+  const hasMetadata = sortedMetaKeys.length > 0;
+  return `${JSON.stringify({
+    format: projectAssetOverridesFormat,
+    ...(hasOverrides || !hasMetadata ? { overrides } : {}),
+    ...(hasMetadata ? { metadata } : {}),
+  }, undefined, 2)}\n`;
 }

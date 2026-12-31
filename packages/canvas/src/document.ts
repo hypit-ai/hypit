@@ -255,6 +255,13 @@ export function bindingValues(binding: CanvasBinding): readonly CanvasValue[] {
   return "items" in binding ? binding.items : [binding];
 }
 
+/** Direct media references authored on a card. A recipe's selected result lives in the document. */
+export function canvasNodeMediaInputs(node: CanvasNode): readonly MediaReference[] {
+  return "recipe" in node
+    ? Object.values(node.recipe.inputs).flatMap(bindingValues).flatMap(value => "media" in value ? [value.media] : [])
+    : [node.media];
+}
+
 export function readCanvas(value: unknown): CanvasDocument {
   const document = record(value, "Canvas document", ["format", "id", "name", "nodes", "layout", "results"]);
   if (document.format !== "hypit.canvas" || !Array.isArray(document.nodes)) throw new CanvasError("invalid-document", "Canvas document is invalid.");

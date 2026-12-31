@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { discoverProjectComponents } from "@hypit/project/node";
 import { collectNleProjectComponents, readNleProject } from "../index.js";
-import { builtinComponents, isUnchangedBuiltin } from "./builtin.js";
+import { builtinComponents } from "./builtin.js";
 import type { LoadedPackComponents, StagedPackComponents } from "./load.js";
 
-export { builtinComponents, builtinFolders, isUnchangedBuiltin } from "./builtin.js";
+export { builtinComponents, builtinFolders, builtinPackDirectory } from "./builtin.js";
 export { componentAssets, componentOfferingTitle, type LoadedPackComponents } from "./load.js";
 
 const loadTimeoutMs = 180_000;
@@ -74,17 +74,15 @@ export async function loadPackComponents(input: {
   readonly timeline?: string;
 }): Promise<LoadedPackComponents> {
   const source = join(input.directory, "components");
-  const own: string[] = [];
-  for (const component of await discoverProjectComponents(source)) {
-    if (!await isUnchangedBuiltin(component)) own.push(component.componentName);
-  }
-  if (own.length === 0 && input.timeline === undefined) return { offerings: [], assets: {}, problems: [] };
+  const own = new Map((await discoverProjectComponents(source)).map(entry => [entry.componentName, entry.relativePath]));
+  if (own.size === 0 && input.timeline === undefined) return { offerings: [], assets: {}, problems: [] };
   const root = await realpath(await mkdtemp(join(tmpdir(), "hypit-pack-load-")));
   try {
     if (existsSync(source)) await cp(source, join(root, "components"), { recursive: true });
     // A new project has the components that come with Hypit. Only those that the timeline uses matter here.
     const shipped = await builtinComponents();
     for (const name of usedComponents(input.timeline)) {
+      if (own.has(name)) continue;
       const component = shipped.get(name);
       const target = join(root, "components", name);
       if (component !== undefined && !existsSync(target)) await cp(component.sourcePath, target, { recursive: true });

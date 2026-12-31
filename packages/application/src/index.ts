@@ -33,7 +33,10 @@ export {
   maxPackIdLength,
   packAccessLevels,
   packCategories,
+  packJobPrefix,
+  packManifestFile,
   packManifestFormat,
+  packSkillFile,
   parsePackId,
   reservedPackNamespaces,
   type ApplicationPacksService,
@@ -46,12 +49,12 @@ export {
   type PackManifest,
   type PacksProjection,
   type ProjectedPack,
-  type ResolvedPackFile,
 } from "./packs.js";
 export {
   checkPackText,
   isPackTextFilled,
   maxPackTags,
+  maxPackVideos,
   packAssetKinds,
   packOfferingKinds,
   packTagPattern,
@@ -59,14 +62,12 @@ export {
   type PackContentsFacts,
   type PackFieldProblem,
   type PackInspectAsset,
-  type PackListing,
-  type PackListingCover,
-  type PackListingVideo,
   type PackOffering,
   type PackOfferingKind,
   type PackOfferingMedium,
   type PackProblem,
   type PackProjectFacts,
+  type PackTextNotice,
 } from "./pack-documents.js";
 export {
   communityErrorCategory,
@@ -84,13 +85,11 @@ export {
 } from "./community.js";
 export type {
   ApplicationPackAuthoringService,
-  BuildPackInput,
-  BuildPackResult,
-  PackContentsProjection,
-  PackDraft,
+  PackInput,
+  PackSubmit,
+  PackUpdate,
   PackSubmissionResult,
   PackValidation,
-  RenderPackShowcaseInput,
 } from "./pack-authoring.js";
 export {
   ApplicationJobTracker,

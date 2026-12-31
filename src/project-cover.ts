@@ -1,4 +1,4 @@
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import type {
   ApplicationHost,
@@ -6,12 +6,9 @@ import type {
   ApplicationProjectId,
   ApplicationProjectLease,
 } from "@hypit/application";
-import { decodeCanvas, selectCanvasCoverAsset, type CanvasDocument } from "@hypit/canvas";
-import { canvasOwnerProvider } from "@hypit/canvas/node";
+import { selectCanvasCoverAsset } from "@hypit/canvas";
 import type { ProjectAssetCatalogEntry } from "@hypit/media/asset/service";
-import { readNleProject, type NleProject } from "@hypit/nle";
 import { NleCompilationCache, planNleCoverFrame, prepareNleCoverFrame } from "@hypit/nle/delivery";
-import { nleProjectOwnerProvider } from "@hypit/nle/node";
 import { projectCanvasFile, projectTimelineFile, type ProjectHost } from "@hypit/project";
 import {
   clearAutoProjectCover,
@@ -21,6 +18,7 @@ import {
   type ProjectCoverMeta,
 } from "@hypit/project/node";
 import { NoRenderClientError, type LocalRenderRuntime } from "@hypit/render-local";
+import { readCanvasSnapshot, readNleSnapshot } from "./project-media.js";
 
 const DEFAULT_EDIT_DEBOUNCE_MS = 2_500;
 const DEFAULT_OPEN_CHECK_DELAY_MS = 1_500;
@@ -66,36 +64,6 @@ function posterExtension(mediaType: string): ProjectCoverExtension | undefined {
       return ".webp";
     default:
       return undefined;
-  }
-}
-
-async function readNleSnapshot(project: ProjectHost): Promise<NleProject | undefined> {
-  const openService = project.documents.current(nleProjectOwnerProvider, projectTimelineFile);
-  if (openService !== undefined) {
-    return openService.snapshot().project;
-  }
-  const timelinePath = join(project.boundary.root, projectTimelineFile);
-  const text = await readFile(timelinePath, "utf8").catch(() => undefined);
-  if (text === undefined) return undefined;
-  try {
-    return readNleProject(text);
-  } catch {
-    return undefined;
-  }
-}
-
-async function readCanvasSnapshot(project: ProjectHost): Promise<CanvasDocument | undefined> {
-  const openCanvas = project.documents.current(canvasOwnerProvider, projectCanvasFile);
-  if (openCanvas !== undefined) {
-    return openCanvas.service.snapshot().document;
-  }
-  const canvasPath = join(project.boundary.root, projectCanvasFile);
-  const text = await readFile(canvasPath, "utf8").catch(() => undefined);
-  if (text === undefined) return undefined;
-  try {
-    return decodeCanvas(text);
-  } catch {
-    return undefined;
   }
 }
 
@@ -237,7 +205,7 @@ export function createProjectCoverCoordinator(
     let deferredNle: "nle" | undefined;
 
     // Tier 1: NLE canonical root composition rendered frame (WYSIWYG).
-    const nleSnapshot = await readNleSnapshot(project);
+    const nleSnapshot = await readNleSnapshot(project).catch(() => undefined);
     signal.throwIfAborted();
     if (nleSnapshot !== undefined) {
       const plan = planNleCoverFrame(nleSnapshot);
@@ -342,7 +310,7 @@ export function createProjectCoverCoordinator(
       }
     }
 
-    const canvasSnapshot = await readCanvasSnapshot(project);
+    const canvasSnapshot = await readCanvasSnapshot(project).catch(() => undefined);
     signal.throwIfAborted();
     if (canvasSnapshot !== undefined) {
       const selected = selectCanvasCoverAsset(canvasSnapshot, (path) => availableVisualByPath.has(path));

@@ -19,17 +19,28 @@ In-flight Execution Invocations mirror into `ApplicationHost.jobs` (`kind: "invo
 (`GET /api/packs`, `POST /api/packs/:id/download`), with streaming progress in `ApplicationHost.jobs`. A download asks
 HypiHub for the current published archive, checks its size and SHA-256, tries again when the connection breaks off, and
 stops when no data arrives for 60 seconds. An archive that unpacks to more than 1 GB or 2,000 files, or that leads out
-of its directory, is refused. The uploaded Pack archive is pure and delivered unchanged (`pack.zip === install.zip`),
-while storefront cover images and demo videos live outside the Pack in the external listing namespace. A downloaded Pack
-becomes a project through the ordinary `initializeDirectory` path.
+of its directory, is refused. The download contains the submitted archive. Storefront covers and demo videos remain separate.
+The download service reports the directory, whether it contains a timeline or canvas, and
+`skillPath` when the archive includes a root `SKILL.md` file. Studio initializes each download
+as an independent project through `initializeDirectory`. Its optional
+`downloadId` UUID identifies one transfer for progress and cancellation. The Host generates a UUID
+when the caller omits it. The Pack ID identifies the community Pack across versions and local copies.
 
 The host product supplies two services that the HTTP server exposes. [Community](src/community.ts) sends requests to
 HypiHub with the account's access token: `/api/community/*` passes `/v1/community/*` through unchanged, and
 `PATCH /api/application/account/profile` and `POST /api/application/account/avatar` edit the profile. The token stays
-in the Host. [Pack authoring](src/pack-authoring.ts) serves `GET /api/projects/:id/pack-contents` and
-`/api/packs/{build,showcase,checkout,validate,submit,draft,draft/media,draft/file}`, which turn a project into a
-pure Pack directory, export its finished video and cover through the delivery service of the project, manage its
-`pack.json` and external storefront listing drafts, check them and submit them.
+in the Host. [Pack authoring](src/pack-authoring.ts) serves `POST /api/packs/{validate,submit,update}`.
+Validation and submission take an absolute `source` path to a directory or ZIP. Validation runs
+locally, including tag format checks. Submission and updates check tag IDs against the community
+before creating a submission. The Host inspects the same private archive that it uploads.
+Supply the validation result's `sha256` as `expectedSha256` on a submission or archive update
+to reject changed contents before loading component code. Optional `cover`,
+`preview` and `videos` refer to separate local files. Updates take `packId`, an optional `source`,
+listing changes and an optional `baseVersion`. Only supplied files are uploaded.
+
+`GET /api/projects/:id/usage` uses the [Project usage inspector](src/node/project-inspect.ts)
+independently of community and Pack services. It reports authored components and available project
+assets, including formats without a community preview. Open documents supply current edits.
 
 The Host stores per-protocol Agent model preferences in `application/settings.json` under `settings.defaultModels`.
 `GET /api/application/execution/defaults` queries the embedded Execution Runtime's live catalog and official

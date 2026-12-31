@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -8,6 +7,9 @@ import type { ApplicationCommunityService, CommunityMyPackState, CommunityPackIt
 import type { ApplicationJobTracker } from "../../jobs.js";
 import {
   assertRemotePackId,
+  packJobPrefix,
+  packManifestFile,
+  packSkillFile,
   type ApplicationPacksService,
   type CommunityPackQuery,
   type DownloadPackInput,
@@ -71,7 +73,7 @@ class PackDownloadError extends Error {
 const maxDownloadAttempts = 3;
 
 /** Downloads the archive of a Pack into a new file. */
-export async function downloadPackArchive(input: {
+async function downloadPackArchive(input: {
   readonly grants: PackContentGrantResolver;
   readonly packId: string;
   readonly target: string;
@@ -143,21 +145,24 @@ export function openNodeApplicationPacks(options: OpenNodeApplicationPacksOption
         grants, packId, target: archive, signal, onProgress: fraction => onProgress(fraction * 0.9),
       });
       await extractZipSafely(archive, contents);
-      const manifestPath = join(contents, "pack.json");
-      if (!existsSync(manifestPath)) throw new Error(`The archive of Pack "${packId}" has no pack.json.`);
+      const files = new Set((await readdir(contents, { withFileTypes: true })).filter(entry => entry.isFile()).map(entry => entry.name));
+      const manifestPath = join(contents, packManifestFile);
+      if (!files.has(packManifestFile)) throw new Error(`The archive of Pack "${packId}" has no pack.json.`);
       const manifest = parsePackManifest(JSON.parse(await readFile(manifestPath, "utf8")));
       if (manifest.id !== packId) throw new Error(`The archive of Pack "${packId}" contains Pack "${manifest.id}".`);
       signal.throwIfAborted();
       // Fails when something was put there in the meantime.
       await rmdir(targetDir).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
       await rename(contents, targetDir);
+      const directory = await realpath(targetDir);
       onProgress(1);
       return {
         packId,
-        directory: await realpath(targetDir),
+        directory,
+        ...(files.has(packSkillFile) ? { skillPath: join(directory, packSkillFile) } : {}),
         bytes: granted.bytes,
-        hasTimeline: existsSync(join(targetDir, projectTimelineFile)),
-        hasCanvas: existsSync(join(targetDir, projectCanvasFile)),
+        hasTimeline: files.has(projectTimelineFile),
+        hasCanvas: files.has(projectCanvasFile),
       };
     } finally {
       await rm(staged, { recursive: true, force: true }).catch(() => undefined);
@@ -175,8 +180,12 @@ export function openNodeApplicationPacks(options: OpenNodeApplicationPacksOption
     const controller = new AbortController();
     const signal = input.signal === undefined ? controller.signal : AbortSignal.any([input.signal, controller.signal]);
     if (jobs === undefined) return await downloadNow(input, targetDir, signal, () => undefined);
+    const id = packJobPrefix.download + (input.downloadId ?? randomUUID());
+    if (jobs.observe().some(job => job.id === id)) {
+      throw new PackDownloadError("download-in-progress", "This download ID is already in use.", 409);
+    }
     return await jobs.track({
-      id: `pack.download:${packId}`,
+      id,
       kind: "pack",
       title: `Downloading ${packId}`,
       progress: 0,

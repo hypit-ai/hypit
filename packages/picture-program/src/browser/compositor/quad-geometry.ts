@@ -185,24 +185,42 @@ export function copyStridedRgbaToImageData(
   if (unpremultiply) unpremultiplyRgbaBytesInPlace(dst);
 }
 
+type MediaSourceDimensionFields = {
+  readonly visibleRect?: { readonly width: number; readonly height: number } | null;
+  readonly displayWidth?: number;
+  readonly displayHeight?: number;
+  readonly codedWidth?: number;
+  readonly codedHeight?: number;
+  readonly videoWidth?: number;
+  readonly videoHeight?: number;
+  readonly naturalWidth?: number;
+  readonly naturalHeight?: number;
+  readonly width?: number;
+  readonly height?: number;
+} | null | undefined;
+
 /**
- * Pixels a `CanvasImageSource` or `VideoFrame` holds, which is the size of a texture it is copied into.
- * A frame with non-square pixels has a different display size; interpretation applies that ratio later.
+ * Stored pixel extent of a `CanvasImageSource` or `VideoFrame` before display SAR scaling.
+ * Used by Layer 2 normalization (`outW = w * sarRatio`), readiness checks, and APIs whose upload
+ * reads visible storage pixels (WebGL 2 `texSubImage2D`).
  */
-export function extractMediaSourceDimensions(source: unknown): { readonly width: number; readonly height: number } {
-  const s = source as {
-    readonly visibleRect?: { readonly width: number; readonly height: number } | null;
-    readonly codedWidth?: number;
-    readonly videoWidth?: number;
-    readonly naturalWidth?: number;
-    readonly width?: number;
-    readonly codedHeight?: number;
-    readonly videoHeight?: number;
-    readonly naturalHeight?: number;
-    readonly height?: number;
-  } | null | undefined;
+export function extractMediaSourcePixelDimensions(source: unknown): { readonly width: number; readonly height: number } {
+  const s = source as MediaSourceDimensionFields;
   return {
     width: s?.visibleRect?.width || s?.codedWidth || s?.videoWidth || s?.naturalWidth || s?.width || 0,
     height: s?.visibleRect?.height || s?.codedHeight || s?.videoHeight || s?.naturalHeight || s?.height || 0,
+  };
+}
+
+/**
+ * Display extent of a `CanvasImageSource` or `VideoFrame` after display SAR scaling.
+ * Used by APIs whose external-image copy operates in display pixel space (WebGPU `copyExternalImageToTexture`
+ * and 2D canvas `drawImage`).
+ */
+export function extractMediaSourceDisplayDimensions(source: unknown): { readonly width: number; readonly height: number } {
+  const s = source as MediaSourceDimensionFields;
+  return {
+    width: s?.displayWidth || s?.visibleRect?.width || s?.codedWidth || s?.videoWidth || s?.naturalWidth || s?.width || 0,
+    height: s?.displayHeight || s?.visibleRect?.height || s?.codedHeight || s?.videoHeight || s?.naturalHeight || s?.height || 0,
   };
 }

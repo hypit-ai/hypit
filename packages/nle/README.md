@@ -1,9 +1,9 @@
 # `@hypit/nle`
 
-Internal workspace package owning NLE final composition (`timeline.svml`), exact rational edit transactions, Editing Surface & Inspector projections, unified authoring SDK (`defineComponent`/`defineProcess`/`defineTransition`/`clientModule`), 47 built-in components organized by category (`components/`), Picture/Audio/Video delivery compilation, and the interactive NLE Product Session.
+Internal workspace package owning NLE final composition (`timeline.svml`), exact rational edit transactions, Editing Surface & Inspector projections, unified authoring SDK (`defineComponent`/`defineProcess`/`defineTransition`/`clientModule`), the built-in Pack (`builtin/pack.json` and `builtin/components/`), Picture/Audio/Video delivery compilation, and the interactive NLE Product Session.
 
 - **SVML specification**: [SVML.md](SVML.md) (complete canonical element, attribute, unified `use="..."`, `<val>` shared value channels, dynamic framing/anchor & 3D→2D point projection, `posterize` & `<media reconstruction="..." />`, `<picture color-space="linear-srgb">`, multi-process `<adjust>`, `<rig>`/`<xform>`, `<stack isolate="false|true">`, `<space>`/`<camera>`/`<shot>`, `<signal>`, `<picture-input>`, `<animate>`, 2.5D/3D pose, `<motion-blur />`, `<mask>`, `<audio>` bus/crossfade, and validation contract).
-- **Exports**: `.`, `./node`, `./surface`, `./sdk`, `./delivery`, `./timeline`, `./session`, `./session/operations`, `./session/protocol`, `./session/shared`, `./session/node`.
+- **Exports**: `.`, `./node`, `./surface`, `./sdk`, `./delivery`, `./timeline`, `./session`, `./session/operations`, `./session/protocol`, `./session/shared`, `./session/node`, `./pack/node`.
 
 ## Picture timing and shutter
 

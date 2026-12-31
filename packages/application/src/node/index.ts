@@ -6,6 +6,7 @@ export {
 } from "./adopt-execution.js";
 export {
   type ProjectComponentInspector,
+  type ProjectUsageInspector,
   type ProjectComponentInspectorInput,
   type ProjectComponentInspectorResult,
   type ProjectedAnimatablePath,
@@ -34,7 +35,6 @@ export {
 } from "./cdn-channel.js";
 export {
   downloadFile,
-  downloadPackArchive,
   extractZipSafely,
   openNodeApplicationPacks,
   packArchiveLimits,

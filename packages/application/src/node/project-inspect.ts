@@ -13,6 +13,7 @@ import { readProjectMediaAssetReinterpretPatch } from "@hypit/media/asset";
 import {
   ProjectMediaPreviewVersionMismatchError,
   type ProjectMediaSourcePreviewQuery,
+  type ProjectAssetKind,
 } from "@hypit/media/asset/service";
 import {
   assertComponentId,
@@ -21,6 +22,7 @@ import {
   HypitError,
   resolveLocalizedText,
   type HypitComponentOfferingMedia,
+  type LocalizedText,
   type ProjectHost,
 } from "@hypit/project";
 import type { NodeProjectHost } from "@hypit/project/node";
@@ -444,6 +446,34 @@ export type ProjectedComponentOffering = {
   readonly usesError?: string;
   readonly parameterSchema?: unknown;
 };
+
+/** Usage hints for the current project, including all available asset kinds. */
+export type ProjectUsageInspector = (project: ProjectHost) => Promise<{
+  readonly hasTimeline: boolean;
+  readonly hasCanvas: boolean;
+  /** Without the components that come with Hypit and that nobody has changed. */
+  readonly components: readonly {
+    /** Path below `components/`. */
+    readonly component: string;
+    /** The timeline uses it. */
+    readonly used: boolean;
+    readonly offerings: readonly {
+      readonly offering: string;
+      readonly title: LocalizedText;
+      /** Covers as project-relative paths. */
+      readonly poster?: string;
+      readonly motion?: string;
+    }[];
+  }[];
+  /** Files from the Project Asset Service. */
+  readonly assets: readonly {
+    /** Starts with `assets/`. */
+    readonly path: string;
+    readonly kind: ProjectAssetKind;
+    readonly bytes?: number;
+    readonly used: boolean;
+  }[];
+}>;
 
 export type ProjectComponentInspectorInput = {
   readonly components: NodeProjectHost["componentEnvironment"];

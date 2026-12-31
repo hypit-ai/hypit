@@ -13,6 +13,7 @@ import {
   type TextureLedgerHandle,
 } from "../../gpu-ledger.js";
 import { createPendingClears, type PendingClears } from "../../pending-clears.js";
+import { extractMediaSourcePixelDimensions } from "../../quad-geometry.js";
 import { createSamplerCache, type SamplerRequest } from "../../sampler-cache.js";
 import { createYuvScratchRing, type YuvPlaneViews } from "../../yuv-scratch.js";
 import {
@@ -105,6 +106,11 @@ export type WebGl2Resources = {
     source: VideoSourceLike,
     opts?: { readonly opaque?: boolean; readonly premultiplied?: boolean },
   ): void;
+  uploadVideoToTexture(
+    existing: BackendTexture | undefined,
+    source: VideoSourceLike,
+    opts: { readonly opaque: boolean; readonly premultiplied: boolean; readonly evict: () => void },
+  ): BackendTexture;
   uploadFloatData(tex: BackendTexture, data: Float32Array): void;
   uploadRgba16Data(tex: BackendTexture, data: Uint16Array): void;
   uploadLut3dData(tex: BackendTexture, size: number, rgba16fData: Uint16Array): void;
@@ -564,6 +570,32 @@ export function createWebGl2Resources(deps: {
     }
   }
 
+  function uploadVideoToTexture(
+    existing: BackendTexture | undefined,
+    source: VideoSourceLike,
+    opts: { readonly opaque: boolean; readonly premultiplied: boolean; readonly evict: () => void },
+  ): BackendTexture {
+    const { width, height } = extractMediaSourcePixelDimensions(source);
+    const w = Math.max(1, Math.min(maxTexSize, width | 0));
+    const h = Math.max(1, Math.min(maxTexSize, height | 0));
+    let texture = existing;
+    let created: BackendTexture | undefined;
+    if (texture === undefined || texture.width !== w || texture.height !== h) {
+      texture = createPersistentTexture({ width: w, height: h, format: OFFSCREEN_FORMAT, evict: opts.evict });
+      created = texture;
+    } else {
+      texture.ledger.touch();
+    }
+    try {
+      uploadImage(texture, source, { opaque: opts.opaque, premultiplied: opts.premultiplied });
+    } catch (err) {
+      created?.destroy();
+      throw err;
+    }
+    if (created !== undefined) existing?.destroy();
+    return texture;
+  }
+
   let yuvUnalignedScratch: Uint16Array | null = null;
   const yuvScratch = createYuvScratchRing<WebGl2BackendTexture>({
     textureLedger,
@@ -756,6 +788,7 @@ export function createWebGl2Resources(deps: {
     discardPendingWork,
     uploadPlanarYuv: yuvScratch.upload,
     uploadImage,
+    uploadVideoToTexture,
     uploadFloatData,
     uploadRgba16Data,
     uploadLut3dData,

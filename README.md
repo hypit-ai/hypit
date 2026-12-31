@@ -24,10 +24,10 @@ Studio / CLI / Canvas -> NLE Project (timeline.svml) -> PictureProgram + AudioPr
 - `@hypit/render-local` — local Chromium (`./chromium`, native `--remote-debugging-pipe` warm worker & Windows D3D12 acceleration) capture, dual-sink WebGPU & pure-FFmpeg video/audio/stems delivery (`./video`), and local media probing/16-bit CST decoding/proxy encoding (`./media`, `./media/probe`).
 - `@hypit/application` — single-engine `ApplicationHost` (UDS/HTTP/WS, handover, settings, per-Surface sessions, community access & Pack download, capability-gated local host actions, embedded HypiHub Execution Runtime).
 - `@hypit/canvas` — Canvas recipe graph (`canvas.json`) and interactive Canvas Product Session (`./session`).
-- `@hypit/nle` — durable SVML composition (`SVML.md`, including unified `use="..."`, built-in `<media reconstruction="..." />`, `<animate>`, 2.5D pose, and `<motion-blur />`), Editing Surface (`./surface`), unified authoring SDK (`./sdk` = `@hypit/sdk`, including typography & color-grade engines), 47 built-in components organized by category (`packages/nle/components/`, seeded directly into every new project), delivery compiler (`./delivery`), DOM-free headless timeline engine (`./timeline`), and interactive NLE Product Session + `stateId`-keyed preview cache (`./session`).
+- `@hypit/nle` — durable SVML composition (`SVML.md`, including unified `use="..."`, built-in `<media reconstruction="..." />`, `<animate>`, 2.5D pose, and `<motion-blur />`), Editing Surface (`./surface`), unified authoring SDK (`./sdk` = `@hypit/sdk`, including typography & color-grade engines), the [bundled Pack](packages/nle/builtin/) with 47 editable components, delivery compiler (`./delivery`), DOM-free headless timeline engine (`./timeline`), and interactive NLE Product Session + `stateId`-keyed preview cache (`./session`).
 - `@hypit/studio` — unified browser SPA (`/new-tab`, `/projects`, `/projects/:projectId/{canvas,timeline,comments}`, `/settings`) with a single Vite build, 2-tab StudioBin (`Assets` + flat `Components` offering grid), pure imperative single Canvas 2D timeline surface, shared immutable preview cache, and shared design tokens.
 - `@hypit/ranking-board` — standalone reference component (`@hypit/ranking-board/hypit`) demonstrating variable-length `p.list` entries, per-row media binding, conditional `p.variant` timings, and configurable showcase fly-in geometry.
-- `@hypit/hypit` — unified Action Catalog (`./actions`), root CLI (`hypit`), stdio MCP server (`hypit-mcp` / `./mcp`), default local Engine distribution, and the [building and checking of Packs](src/packs), which HypiHub runs on submitted Packs through [`dist/pack-check.js`](src/pack-check.ts).
+- `@hypit/hypit` — unified Action Catalog (`./actions`), root CLI (`hypit`), stdio MCP server (`hypit-mcp` / `./mcp`), default local Engine distribution, and the [validation and submission of Packs](src/packs), which HypiHub runs on submitted Packs through [`dist/pack-check.js`](src/pack-check.ts).
 
 ## Quick start
 
@@ -62,6 +62,38 @@ parameter fields, shared records, item animation targets, conditional edits and 
 
 Local media and render executors look up `ffmpeg`, `ffprobe`, and Chrome/Chromium from `PATH` by default,
 or explicit overrides `HYPIT_FFMPEG_PATH`, `HYPIT_FFPROBE_PATH`, and `HYPIT_CHROME_PATH`.
+
+## Sharing a Pack
+
+Choose a trusted directory or ZIP with `pack.json` at its root. Use `hypit project inspect . --usage`
+for asset and component hints. To share only part of a project, copy the chosen files to a separate
+folder and preserve their relative paths. Validation loads component code and reports the paths,
+size and problems without uploading. Directory input skips local project files and exports.
+
+New projects and directories initialized with `project setup init` receive missing content from the
+bundled Pack. Existing single-file components and component folders both take precedence. Its `pack.json` stays with the
+installation. Reopening a project leaves the project files alone.
+
+Validation, submission and updates from a directory omit files identical to the bundled Pack.
+Changing, adding or deleting a file in a component keeps the entire remaining component folder.
+Recipients get omitted content from their installed Hypit version, so a deleted default component
+can return on initialization. Supply a ZIP to preserve specific component copies in the archive.
+ZIP input is checked and uploaded as supplied.
+
+A Pack accepts the same single-file and folder component layouts as a project. Keep relative imports
+inside one component folder. Use `hypit project inspect . --usage` for references across all available
+asset kinds. In `pack validate --json`, `paths` lists the files selected for upload, `assetCount` counts
+their Project assets, and `contents.assets` lists only media eligible for community previews.
+
+```sh
+hypit pack validate ./release --json
+hypit pack validate ./release.zip --json
+```
+
+When ready to publish, run `hypit pack submit ./release.zip`. A submission can go live automatically.
+To change just the cover of an owned Pack, use `hypit pack update author.example --cover cover.jpg`.
+To replace the archive, use `hypit pack update author.example --zip ./release.zip`. Omitted listing
+fields are preserved. See `hypit pack update --help` for version checks and video edits.
 
 ## Find models and check availability
 

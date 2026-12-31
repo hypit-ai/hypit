@@ -86,17 +86,26 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
   const activeAcquireStreams = new Map<string, number>();
   const activeProbeUrls = new Map<string, number>();
   const slotWaiters: Array<() => void> = [];
-  /** Streams that a prefetch must not take a decoder from: clips in use or coming up, and cached segments. */
-  let wantedClips: ReadonlySet<string> = new Set();
-  let wantedSegments: ReadonlySet<string> = new Set();
+  /** Active/upcoming clip and segment stream keys declared by the planner; `null` until declared. */
+  let wantedClips: ReadonlySet<string> | null = null;
+  let wantedSegments: ReadonlySet<string> | null = null;
   let presentedSegment: string | undefined;
   const streamKeyFor = (url: string, streamKey?: string): string => streamKey ? `${streamKey}\u0000${url}` : url;
   const activePrefetches = new Map<string, Set<{ readonly controller: AbortController; readonly decodeIndex: number }>>();
+
+  function isStreamFinished(stream: DecoderStream): boolean {
+    if (stream.activeOps > 0 || stream.waiters.size > 0) return false;
+    if (stream.key.includes("\u0000")) {
+      return wantedClips !== null && !wantedClips.has(stream.key);
+    }
+    return wantedSegments !== null && !wantedSegments.has(stream.key);
+  }
 
   const l1Cache = createWebCodecsL1Cache({
     streams,
     streamsByUrl,
     getMaxGlobalL1Frames: () => maxGlobalL1Frames,
+    isStreamFinished,
   });
 
   function cancelStreamPrefetches(ownKey: string, keepDecodeIndex?: number): void {
@@ -183,11 +192,17 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
 
   function evictOneIdleDecoder(keep?: DecoderStream, finishedOnly = false): boolean {
     let victim: DecoderStream | undefined;
+    let victimFinished = false;
     let victimSeq = Infinity;
     for (const candidate of activeDecoders) {
       if (candidate === keep || candidate.activeOps > 0 || candidate.waiters.size > 0) continue;
-      if (finishedOnly && (wantedClips.has(candidate.key) || wantedSegments.has(candidate.key))) continue;
-      if (candidate.lastUsedSeq < victimSeq) {
+      const finished = isStreamFinished(candidate);
+      if (finishedOnly && !finished) continue;
+      if (
+        (finished && !victimFinished)
+        || (finished === victimFinished && candidate.lastUsedSeq < victimSeq)
+      ) {
+        victimFinished = finished;
         victimSeq = candidate.lastUsedSeq;
         victim = candidate;
       }
@@ -342,21 +357,18 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           const decodeIndex = resolveEmittedDecodeIndex(stream, track, frame.timestamp);
 
           // Synchronously clone caller-owned frames BEFORE L1 storage or eviction can close `frame`.
-          let deliveredToWaiter = false;
           for (const waiter of [...stream.waiters]) {
             if (waiter.targetDecodeIndex === decodeIndex) {
               stream.waiters.delete(waiter);
               try {
-                const owned = frame.clone();
-                deliveredToWaiter = true;
-                waiter.resolve(owned);
+                waiter.resolve(frame.clone());
               } catch (cloneErr) {
                 waiter.reject(cloneErr);
               }
             }
           }
 
-          l1Cache.putL1Frame(stream, decodeIndex, frame, perStreamCap, deliveredToWaiter);
+          l1Cache.putL1Frame(stream, decodeIndex, frame, perStreamCap);
           // WebCodecs emits frames in monotonic PTS order: once emitted PTS passes a fed waiter's
           // target PTS beyond tolerance without emitting it, fail fast instead of waiting 6s.
           for (const waiter of [...stream.waiters]) {
@@ -1293,6 +1305,135 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     };
   }
 
+  async function resolveDecodedFrame(
+    tc: TrackCache,
+    url: string,
+    track: WebCodecsParsedTrack,
+    decodeIdx: number,
+    streamKey: string | undefined,
+    mode: WebCodecsDecodeMode,
+    retainBehindUs: number,
+    signal?: AbortSignal,
+  ): Promise<{ readonly frame: VideoFrame; readonly stream: DecoderStream }> {
+    const ownKey = streamKeyFor(url, streamKey);
+    const target = track.samples[decodeIdx]!;
+    const toleranceUs = sampleToleranceUs(target.durationUs);
+
+    // 1. Lock-free L1 read-only cache hit (checks own stream first, then sibling streams on same URL).
+    let own = streams.get(ownKey);
+    const fastHit = l1Cache.findAndCloneInUrlL1(url, own, decodeIdx);
+    if (fastHit) {
+      noteTrackAccel(track);
+      if (
+        streamKey
+        && own === undefined
+        && fastHit.donor.key === url
+        && fastHit.donor.activeOps === 0
+        && fastHit.donor.waiters.size === 0
+      ) {
+        own = adoptPrefetchStream(fastHit.donor, ownKey);
+      }
+      if (mode === "sequential" && fastHit.donor === own && own.activeOps === 0 && own.lifecycle === "configured") {
+        const effectiveRetain = Math.max(0, retainBehindUs);
+        const keepCutoff = target.ptsUs - toleranceUs - effectiveRetain;
+        own.minKeepPtsUs = keepCutoff;
+        pruneStreamL1Before(own, keepCutoff);
+        feedSyncTopUp(own, track, decodeIdx, target.ptsUs, toleranceUs, keepCutoff);
+      }
+      return { frame: fastHit.frame, stream: fastHit.donor };
+    }
+
+    // 2. Single-flight coalescing per `(streamKey, decodeIdx, mode, retainBehindUs, cancellable)` so
+    //    concurrent callers coalesce safely without letting uncancellable/zero-retain prefetches
+    //    downgrade or stall explicit callers.
+    const retainKey = Math.max(0, Math.round(retainBehindUs));
+    const cancellableKey = signal !== undefined ? 1 : 0;
+    const flightKey = `${ownKey}\u0000${decodeIdx}\u0000${mode}\u0000${retainKey}\u0000${cancellableKey}`;
+    const existingFlight = tc.inFlightDecodes.get(flightKey);
+    let flight = existingFlight && !existingFlight.controller.signal.aborted ? existingFlight : undefined;
+    const isInitiator = flight === undefined;
+    if (!flight) {
+      const stream = selectStreamForDecode(url, track, decodeIdx, streamKey);
+      flight = {
+        key: flightKey,
+        stream,
+        controller: new AbortController(),
+        subscribers: new Set(),
+      };
+      tc.inFlightDecodes.set(flightKey, flight);
+    }
+    const activeFlight = flight;
+
+    const callerFramePromise = new Promise<VideoFrame>((resolve, reject) => {
+      const onAbort = () => {
+        activeFlight.subscribers.delete(sub);
+        reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+        if (activeFlight.subscribers.size === 0) {
+          if (tc.inFlightDecodes.get(flightKey) === activeFlight) {
+            tc.inFlightDecodes.delete(flightKey);
+          }
+          activeFlight.controller.abort(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+        }
+      };
+      const sub: InFlightSubscriber = { signal, onAbort, resolve, reject };
+      activeFlight.subscribers.add(sub);
+      if (signal) {
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      }
+    });
+
+    if (isInitiator) {
+      const stream = activeFlight.stream;
+      const flightSignal = activeFlight.controller.signal;
+      const op = stream.serial.then(() =>
+        executeDecodeWithRecovery(stream, track, decodeIdx, mode, flightSignal, retainBehindUs),
+      );
+      stream.serial = op.then(() => undefined, () => undefined);
+
+      void op.then(
+        (ownedMaster) => {
+          if (tc.inFlightDecodes.get(flightKey) === activeFlight) {
+            tc.inFlightDecodes.delete(flightKey);
+          }
+          const subs = [...activeFlight.subscribers];
+          activeFlight.subscribers.clear();
+          try {
+            for (const sub of subs) {
+              sub.signal?.removeEventListener("abort", sub.onAbort);
+              if (sub.signal?.aborted) continue;
+              try {
+                sub.resolve(ownedMaster.clone());
+              } catch (cloneErr) {
+                sub.reject(cloneErr);
+              }
+            }
+          } finally {
+            try { ownedMaster.close(); } catch { /* ignore */ }
+          }
+        },
+        (err) => {
+          if (tc.inFlightDecodes.get(flightKey) === activeFlight) {
+            tc.inFlightDecodes.delete(flightKey);
+          }
+          const subs = [...activeFlight.subscribers];
+          activeFlight.subscribers.clear();
+          for (const sub of subs) {
+            sub.signal?.removeEventListener("abort", sub.onAbort);
+            sub.reject(err);
+          }
+        },
+      );
+    }
+
+    const ownedFrame = await callerFramePromise;
+    if (signal?.aborted) {
+      try { ownedFrame.close(); } catch { /* ignore */ }
+      signal.throwIfAborted();
+    }
+    return { frame: ownedFrame, stream: activeFlight.stream };
+  }
+
   async function acquireFromDecodeIndex(
     url: string,
     getDecodeIndex: (track: WebCodecsParsedTrack) => number,
@@ -1300,13 +1441,10 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     streamKey?: string,
     mode: WebCodecsDecodeMode = "scrub",
     retainBehindUs = 0,
-    isPrefetch = false,
   ): Promise<WebCodecsAcquiredFrame | null> {
     if (!supported || !url) return null;
     const ownKey = streamKeyFor(url, streamKey);
-    if (!isPrefetch) {
-      activeAcquireStreams.set(ownKey, (activeAcquireStreams.get(ownKey) ?? 0) + 1);
-    }
+    activeAcquireStreams.set(ownKey, (activeAcquireStreams.get(ownKey) ?? 0) + 1);
     try {
       const tc = getOrCreateTrack(url);
       if (tc.unsupported) return null;
@@ -1315,129 +1453,18 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       if (!track) return null;
 
       const decodeIdx = Math.max(0, Math.min(track.samples.length - 1, getDecodeIndex(track)));
-      const target = track.samples[decodeIdx]!;
-      const toleranceUs = sampleToleranceUs(target.durationUs);
-
-      // 1. Lock-free L1 read-only cache hit (checks own stream first, then sibling streams on same URL).
-      if (!isPrefetch) {
-        cancelStreamPrefetches(ownKey, decodeIdx);
+      cancelStreamPrefetches(ownKey, decodeIdx);
+      const resolved = await resolveDecodedFrame(tc, url, track, decodeIdx, streamKey, mode, retainBehindUs, signal);
+      if (resolved.stream.key === ownKey) {
+        l1Cache.markStreamL1Accessed(resolved.stream, decodeIdx);
+      } else {
+        resolved.stream.lastUsedSeq = l1Cache.nextAccessSeq();
       }
-      let own = streams.get(ownKey);
-      const fastHit = l1Cache.findAndCloneInUrlL1(url, own, decodeIdx);
-      if (fastHit) {
-        noteTrackAccel(track);
-        if (
-          streamKey
-          && own === undefined
-          && fastHit.donor.key === url
-          && fastHit.donor.activeOps === 0
-          && fastHit.donor.waiters.size === 0
-        ) {
-          own = adoptPrefetchStream(fastHit.donor, ownKey);
-        }
-        if (mode === "sequential" && fastHit.donor === own && own.activeOps === 0 && own.lifecycle === "configured") {
-          const effectiveRetain = Math.max(0, retainBehindUs);
-          const keepCutoff = target.ptsUs - toleranceUs - effectiveRetain;
-          own.minKeepPtsUs = keepCutoff;
-          pruneStreamL1Before(own, keepCutoff);
-          feedSyncTopUp(own, track, decodeIdx, target.ptsUs, toleranceUs, keepCutoff);
-        }
-        return wrapOwnedFrame(fastHit.frame);
-      }
-
-      // 2. Single-flight coalescing per `(streamKey, decodeIdx, mode, retainBehindUs, cancellable)` so
-      //    concurrent readers coalesce safely without letting uncancellable/zero-retain prefetches
-      //    downgrade or stall explicit callers.
-      const retainKey = Math.max(0, Math.round(retainBehindUs));
-      const cancellableKey = signal !== undefined ? 1 : 0;
-      const flightKey = `${ownKey}\u0000${decodeIdx}\u0000${mode}\u0000${retainKey}\u0000${cancellableKey}`;
-      const existingFlight = tc.inFlightDecodes.get(flightKey);
-      let flight = existingFlight && !existingFlight.controller.signal.aborted ? existingFlight : undefined;
-      const isInitiator = flight === undefined;
-      if (!flight) {
-        flight = {
-          key: flightKey,
-          controller: new AbortController(),
-          subscribers: new Set(),
-        };
-        tc.inFlightDecodes.set(flightKey, flight);
-      }
-      const activeFlight = flight;
-
-      const callerFramePromise = new Promise<VideoFrame>((resolve, reject) => {
-        const onAbort = () => {
-          activeFlight.subscribers.delete(sub);
-          reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
-          if (activeFlight.subscribers.size === 0) {
-            if (tc.inFlightDecodes.get(flightKey) === activeFlight) {
-              tc.inFlightDecodes.delete(flightKey);
-            }
-            activeFlight.controller.abort(signal?.reason ?? new DOMException("Aborted", "AbortError"));
-          }
-        };
-        const sub: InFlightSubscriber = { signal, onAbort, resolve, reject };
-        activeFlight.subscribers.add(sub);
-        if (signal) {
-          if (signal.aborted) onAbort();
-          else signal.addEventListener("abort", onAbort, { once: true });
-        }
-      });
-
-      if (isInitiator) {
-        const stream = selectStreamForDecode(url, track, decodeIdx, streamKey);
-        const flightSignal = activeFlight.controller.signal;
-        const op = stream.serial.then(() =>
-          executeDecodeWithRecovery(stream, track, decodeIdx, mode, flightSignal, retainBehindUs),
-        );
-        stream.serial = op.then(() => undefined, () => undefined);
-
-        void op.then(
-          (ownedMaster) => {
-            if (tc.inFlightDecodes.get(flightKey) === activeFlight) {
-              tc.inFlightDecodes.delete(flightKey);
-            }
-            const subs = [...activeFlight.subscribers];
-            activeFlight.subscribers.clear();
-            try {
-              for (const sub of subs) {
-                sub.signal?.removeEventListener("abort", sub.onAbort);
-                if (sub.signal?.aborted) continue;
-                try {
-                  sub.resolve(ownedMaster.clone());
-                } catch (cloneErr) {
-                  sub.reject(cloneErr);
-                }
-              }
-            } finally {
-              try { ownedMaster.close(); } catch { /* ignore */ }
-            }
-          },
-          (err) => {
-            if (tc.inFlightDecodes.get(flightKey) === activeFlight) {
-              tc.inFlightDecodes.delete(flightKey);
-            }
-            const subs = [...activeFlight.subscribers];
-            activeFlight.subscribers.clear();
-            for (const sub of subs) {
-              sub.signal?.removeEventListener("abort", sub.onAbort);
-              sub.reject(err);
-            }
-          },
-        );
-      }
-
-      const ownedFrame = await callerFramePromise;
-      if (signal?.aborted) {
-        try { ownedFrame.close(); } catch { /* ignore */ }
-        signal.throwIfAborted();
-      }
-      return wrapOwnedFrame(ownedFrame);
+      return wrapOwnedFrame(resolved.frame);
     } finally {
-      if (!isPrefetch) {
-        const next = (activeAcquireStreams.get(ownKey) ?? 1) - 1;
-        if (next <= 0) activeAcquireStreams.delete(ownKey);
-        else activeAcquireStreams.set(ownKey, next);
-      }
+      const next = (activeAcquireStreams.get(ownKey) ?? 1) - 1;
+      if (next <= 0) activeAcquireStreams.delete(ownKey);
+      else activeAcquireStreams.set(ownKey, next);
     }
   }
 
@@ -1506,9 +1533,18 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         for (const key of tc.inFlightDecodes.keys()) {
           if (key.startsWith(inFlightPrefix)) return;
         }
-        // Preparing ahead may only replace what has finished playing.
-        while (activeDecoders.size + pendingDecoderSlots.size >= maxActiveDecoders || l1Cache.totalGlobalL1Count() + 4 > maxGlobalL1Frames) {
+        // Preparing ahead may only replace streams that have finished playing.
+        while (activeDecoders.size + pendingDecoderSlots.size >= maxActiveDecoders) {
           if (!evictOneIdleDecoder(own, true)) return;
+        }
+        if (l1Cache.totalGlobalL1Count() + 4 > maxGlobalL1Frames) {
+          for (const s of streams.values()) {
+            if (s === own || !isStreamFinished(s)) continue;
+            if (s.decoder === null && s.l1Frames.size > 0) clearStreamL1(s);
+          }
+          while (l1Cache.totalGlobalL1Count() + 4 > maxGlobalL1Frames) {
+            if (!evictOneIdleDecoder(own, true)) return;
+          }
         }
         const decodeMode: WebCodecsDecodeMode = target?.mode ?? "sequential";
         const parentSignal = target?.signal;
@@ -1523,8 +1559,10 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         bucket.add(entry);
         const onParentAbort = () => controller.abort(parentSignal?.reason);
         parentSignal?.addEventListener("abort", onParentAbort, { once: true });
-        void acquireFromDecodeIndex(url, () => decodeIdx, controller.signal, streamKey, decodeMode, 0, true)
-          .then((acquired) => { acquired?.release(); })
+        void resolveDecodedFrame(tc, url, track, decodeIdx, streamKey, decodeMode, 0, controller.signal)
+          .then(({ frame }) => {
+            try { frame.close(); } catch { /* ignore */ }
+          })
           .catch(() => undefined)
           .finally(() => {
             parentSignal?.removeEventListener("abort", onParentAbort);
@@ -1674,6 +1712,9 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     },
     clear() {
       cancelAllPrefetches();
+      wantedClips = null;
+      wantedSegments = null;
+      presentedSegment = undefined;
       for (const stream of streams.values()) {
         stream.released = true;
         closeStreamDecoder(stream);
