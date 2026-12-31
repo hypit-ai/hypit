@@ -283,8 +283,10 @@ export function componentMediaUrl(
 }
 
 /** Downloads a Pack into a new folder for projects. Aborting the request stops the download. */
-export function downloadPack(packId: string, signal: AbortSignal): Promise<DownloadPackResult> {
-  return fetchJson(`/api/packs/${encodeURIComponent(packId)}/download`, { method: "POST", body: "{}", signal });
+export function downloadPack(packId: string, downloadId: string, signal: AbortSignal): Promise<DownloadPackResult> {
+  return fetchJson(`/api/packs/${encodeURIComponent(packId)}/download`, {
+    method: "POST", body: JSON.stringify({ downloadId }), signal,
+  });
 }
 
 export function registerProject(root: string): Promise<RegisteredProject> {

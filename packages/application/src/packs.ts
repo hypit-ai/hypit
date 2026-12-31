@@ -141,8 +141,13 @@ export type PacksProjection = {
   readonly total: number;
 };
 
+/** Each transfer has its own job, even when multiple projects start from the same Pack. */
+export const packJobPrefix = { download: "pack.download:", submit: "pack.submit:" } as const;
+
 export type DownloadPackInput = {
   readonly packId: string;
+  /** Optional per-request UUID for a caller observing this download's progress. */
+  readonly downloadId?: string;
   /** Destination directory; must not exist yet or must be empty. */
   readonly destinationDir: string;
   readonly signal?: AbortSignal;
@@ -154,14 +159,6 @@ export type DownloadPackResult = {
   readonly bytes: number;
   readonly hasTimeline: boolean;
   readonly hasCanvas: boolean;
-};
-
-/** An image, video or audio file of a Pack on this computer. */
-export type ResolvedPackFile = {
-  readonly relPath: string;
-  readonly absPath: string;
-  readonly mediaType: string;
-  readonly bytes: number;
 };
 
 /** The Packs of the community. A downloaded Pack is an ordinary directory. */

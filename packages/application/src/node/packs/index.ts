@@ -8,6 +8,7 @@ import type { ApplicationCommunityService, CommunityMyPackState, CommunityPackIt
 import type { ApplicationJobTracker } from "../../jobs.js";
 import {
   assertRemotePackId,
+  packJobPrefix,
   type ApplicationPacksService,
   type CommunityPackQuery,
   type DownloadPackInput,
@@ -71,7 +72,7 @@ class PackDownloadError extends Error {
 const maxDownloadAttempts = 3;
 
 /** Downloads the archive of a Pack into a new file. */
-export async function downloadPackArchive(input: {
+async function downloadPackArchive(input: {
   readonly grants: PackContentGrantResolver;
   readonly packId: string;
   readonly target: string;
@@ -175,8 +176,12 @@ export function openNodeApplicationPacks(options: OpenNodeApplicationPacksOption
     const controller = new AbortController();
     const signal = input.signal === undefined ? controller.signal : AbortSignal.any([input.signal, controller.signal]);
     if (jobs === undefined) return await downloadNow(input, targetDir, signal, () => undefined);
+    const id = packJobPrefix.download + (input.downloadId ?? randomUUID());
+    if (jobs.observe().some(job => job.id === id)) {
+      throw new PackDownloadError("download-in-progress", "This download ID is already in use.", 409);
+    }
     return await jobs.track({
-      id: `pack.download:${packId}`,
+      id,
       kind: "pack",
       title: `Downloading ${packId}`,
       progress: 0,

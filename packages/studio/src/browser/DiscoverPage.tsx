@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { packJobPrefix } from "@hypit/application/projection";
 import { RefreshCw, WifiOff } from "lucide-react";
 import {
   fetchApplicationJobs,
@@ -149,7 +150,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
   const submittingRef = useRef(false);
   useEffect(() => {
     const refresh = () => void fetchApplicationJobs().then(jobs => {
-      const submitting = jobs.some(job => job.id.startsWith("pack.submit:"));
+      const submitting = jobs.some(job => job.id.startsWith(packJobPrefix.submit));
       if (submittingRef.current && !submitting) postToEmbed({ type: "hypit:community-changed" });
       submittingRef.current = submitting;
     }, () => undefined);

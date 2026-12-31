@@ -46,6 +46,7 @@ export {
   maxPackIdLength,
   packAccessLevels,
   packCategories,
+  packJobPrefix,
   packManifestFormat,
   parsePackId,
   reservedPackNamespaces,

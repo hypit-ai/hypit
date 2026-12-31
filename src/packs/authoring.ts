@@ -3,7 +3,7 @@ import { copyFile, lstat, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import {
-  CommunityRequestError,
+  CommunityRequestError, packJobPrefix,
   type ApplicationCommunityService, type ApplicationJobTracker, type ApplicationPackAuthoringService,
   type CommunityMyPackState, type CommunityPackDetail, type CommunitySubmission, type CommunityTag,
   type PackInput, type PackUpdate, type PackSubmissionResult, type PackProblem, type PackValidation,
@@ -134,7 +134,7 @@ export function openPackAuthoring({ community, tools, jobs }: OpenPackAuthoringO
       const controller = new AbortController();
       const stop = AbortSignal.any([signal, controller.signal]);
       return jobs.track({
-        id: `pack.submit:${packId}`, kind: "pack", title: `Submitting ${packId}`, progress: 0,
+        id: packJobPrefix.submit + randomUUID(), kind: "pack", title: `Submitting ${packId}`, progress: 0,
         cancel: () => controller.abort(),
       }, async job => {
         const current = await community.request<CommunityPackDetail & CommunityMyPackState>(

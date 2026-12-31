@@ -19,9 +19,10 @@ In-flight Execution Invocations mirror into `ApplicationHost.jobs` (`kind: "invo
 (`GET /api/packs`, `POST /api/packs/:id/download`), with streaming progress in `ApplicationHost.jobs`. A download asks
 HypiHub for the current published archive, checks its size and SHA-256, tries again when the connection breaks off, and
 stops when no data arrives for 60 seconds. An archive that unpacks to more than 1 GB or 2,000 files, or that leads out
-of its directory, is refused. The uploaded Pack archive is pure and delivered unchanged (`pack.zip === install.zip`),
-while storefront cover images and demo videos live outside the Pack in the external listing namespace. A downloaded Pack
-becomes a project through the ordinary `initializeDirectory` path.
+of its directory, is refused. The download contains the submitted archive. Storefront covers and demo videos remain separate.
+Studio initializes each download as an independent project through `initializeDirectory`. Its optional
+`downloadId` UUID identifies one transfer for progress and cancellation. The Host generates a UUID
+when the caller omits it. The Pack ID identifies the community Pack across versions and local copies.
 
 The host product supplies two services that the HTTP server exposes. [Community](src/community.ts) sends requests to
 HypiHub with the account's access token: `/api/community/*` passes `/v1/community/*` through unchanged, and

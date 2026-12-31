@@ -116,7 +116,7 @@ export function CommunityProvider({ app, onNavigate, onRefresh, children }: {
 
   const finishUse = (session: number, project: { readonly id: string; readonly mode: string }) => {
     setUsing(state => (state?.session === session ? { ...state, open: false } : state));
-    // The number of installations is part of what the page shows.
+    // Refresh the download count on the community page.
     changed();
     void Promise.resolve(onRefresh()).then(() => onNavigate(`/projects/${encodeURIComponent(project.id)}/${project.mode}`));
   };

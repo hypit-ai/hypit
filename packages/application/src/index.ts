@@ -33,6 +33,7 @@ export {
   maxPackIdLength,
   packAccessLevels,
   packCategories,
+  packJobPrefix,
   packManifestFormat,
   parsePackId,
   reservedPackNamespaces,
@@ -46,7 +47,6 @@ export {
   type PackManifest,
   type PacksProjection,
   type ProjectedPack,
-  type ResolvedPackFile,
 } from "./packs.js";
 export {
   checkPackText,

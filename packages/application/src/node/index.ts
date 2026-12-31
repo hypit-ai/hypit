@@ -34,7 +34,6 @@ export {
 } from "./cdn-channel.js";
 export {
   downloadFile,
-  downloadPackArchive,
   extractZipSafely,
   openNodeApplicationPacks,
   packArchiveLimits,

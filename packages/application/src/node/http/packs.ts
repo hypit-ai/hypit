@@ -169,8 +169,14 @@ export async function handlePacksRoutes(
     if (downloadMatch !== null && request.method === "POST") {
       const packId = packIdOf(decodeURIComponent(downloadMatch[1]!));
       const body = record(await jsonBody(request), "Pack download request");
+      const downloadId = body.downloadId;
+      if (downloadId !== undefined && (typeof downloadId !== "string"
+        || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(downloadId))) {
+        throw invalid("downloadId must be a UUID.");
+      }
       sendJson(response, 201, await packs.download({
         packId,
+        ...(downloadId === undefined ? {} : { downloadId }),
         destinationDir: body.root === undefined
           ? join(ctx.application.settings().defaultProjectsDir, `${packId}-${randomUUID().slice(0, 6)}`)
           : localPathOf(body.root),

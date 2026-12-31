@@ -1,4 +1,4 @@
-import type { PackAccess } from "@hypit/application/projection";
+import { packJobPrefix, type PackAccess } from "@hypit/application/projection";
 import { resolveLocalizedText } from "@hypit/project";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
@@ -45,14 +45,14 @@ export function UsePackDialog({ open, request, signedIn, onClose, onSignIn, onDo
   const [error, setError] = useState<string>();
   const [locked, setLocked] = useState<{ readonly access: Exclude<PackAccess, "free">; readonly unlockUrl: string | undefined }>();
   const [code, setCode] = useState("");
-  const [work, setWork] = useState<"download" | "redeem">();
+  const [work, setWork] = useState<{ kind: "download"; downloadId: string } | { kind: "redeem" }>();
   const openRef = useRef(open);
   openRef.current = open;
   // The text stays while the field for the code closes.
   const shownNeed = useRef<Exclude<PackAccess, "free">>("invite");
   if (locked !== undefined) shownNeed.current = locked.access;
   const cancellation = useRef<AbortController>(undefined);
-  const progress = useJobProgress(work === "download" ? `pack.download:${packId}` : undefined);
+  const progress = useJobProgress(work?.kind === "download" ? packJobPrefix.download + work.downloadId : undefined);
 
   useEffect(() => {
     let active = true;
@@ -69,10 +69,11 @@ export function UsePackDialog({ open, request, signedIn, onClose, onSignIn, onDo
   const title = pack === undefined ? packId : resolveLocalizedText(pack.manifest.title, locale) || packId;
   const run = async () => {
     const { signal } = cancellation.current = new AbortController();
-    setWork("download");
+    const downloadId = crypto.randomUUID();
+    setWork({ kind: "download", downloadId });
     setError(undefined);
     try {
-      const downloaded = await downloadPack(packId, signal);
+      const downloaded = await downloadPack(packId, downloadId, signal);
       // The folder is on this computer now, so it becomes a project even when the window was closed in the meantime.
       const project = await initializeProject(downloaded.directory, request.name ?? title);
       if (signal.aborted || !openRef.current) onLeft();
@@ -96,7 +97,7 @@ export function UsePackDialog({ open, request, signedIn, onClose, onSignIn, onDo
   const redeem = async (event: FormEvent) => {
     event.preventDefault();
     if (work !== undefined || code.trim().length === 0) return;
-    setWork("redeem");
+    setWork({ kind: "redeem" });
     setError(undefined);
     let unlocked: string;
     try {
@@ -157,7 +158,7 @@ export function UsePackDialog({ open, request, signedIn, onClose, onSignIn, onDo
       <FieldErrors messages={error === undefined ? [] : [error]}/>
 
       <footer className="studio-modal-footer">
-        <FooterProgress label={work === "download" ? t("use.downloading") : undefined} value={progress}/>
+        <FooterProgress label={work?.kind === "download" ? t("use.downloading") : undefined} value={progress}/>
         <button type="button" className="studio-btn-secondary" onClick={() => {
           cancellation.current?.abort();
           onClose();
