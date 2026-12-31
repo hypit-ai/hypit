@@ -1,0 +1,34 @@
+{
+  "name": "@hypit/provider-seedvideo",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "hypit": {
+    "activation": "./src/activation.ts"
+  },
+  "peerDependencies": {
+    "@hypit/hypit": "workspace:^0.3.1",
+    "@hypit/runtime-local": "workspace:^0.1.1"
+  },
+  "devDependencies": {
+    "@hypit/endpoint": "workspace:*",
+    "@hypit/generation": "workspace:*",
+    "@hypit/hypit": "workspace:*",
+    "@hypit/minimax-h3": "workspace:*",
+    "@hypit/protocol": "workspace:*",
+    "@hypit/runtime": "workspace:*",
+    "@hypit/runtime-local": "workspace:*",
+    "@hypit/seedance": "workspace:*"
+  },
+  "dependencies": {
+    "@hypit/generation": "workspace:^0.1.0"
+  }
+}
