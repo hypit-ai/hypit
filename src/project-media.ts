@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { canvasNodeMediaInputs, decodeCanvas, encodeCanvas, rewriteCanvasAssetPaths, type CanvasDocument, type CanvasNode } from "@hypit/canvas";
+import { canvasNodeMedia, decodeCanvas, encodeCanvas, rewriteCanvasAssetPaths, type CanvasDocument } from "@hypit/canvas";
 import { canvasOwnerProvider } from "@hypit/canvas/node";
 import type { ProjectAssetReference } from "@hypit/media/asset";
 import {
@@ -34,12 +34,6 @@ export async function readNleSnapshot(project: ProjectHost): Promise<NleProject 
 export async function readCanvasSnapshot(project: ProjectHost): Promise<CanvasDocument | undefined> {
   return project.documents.current(canvasOwnerProvider, projectCanvasFile)?.service.snapshot().document
     ?? readSavedDocument(project, projectCanvasFile, decodeCanvas);
-}
-
-export function canvasNodeMedia(document: CanvasDocument, node: CanvasNode): readonly ProjectAssetReference[] {
-  const inputs = canvasNodeMediaInputs(node);
-  const current = "recipe" in node ? document.results[node.id]?.current : undefined;
-  return current?.kind === "media" ? [...inputs, current.media] : inputs;
 }
 
 async function* storedDocuments(directory: string): AsyncGenerator<string> {

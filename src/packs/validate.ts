@@ -11,7 +11,7 @@ import {
   type PackProjectFacts,
 } from "@hypit/application";
 import { packArchiveLimits, sha256File } from "@hypit/application/node";
-import { canvasNodeMediaInputs, decodeCanvas } from "@hypit/canvas";
+import { canvasNodeMedia, decodeCanvas } from "@hypit/canvas";
 import {
   parseProjectAssetOverrides,
   projectAssetOverridesFile,
@@ -388,7 +388,7 @@ async function checkProjectDocuments(scope: Scope, components: ReadonlySet<strin
   }
   const canvas = readDocument(scope, projectCanvasFile, decodeCanvas);
   if (canvas !== undefined) {
-    requireAssets(new Set(canvas.nodes.flatMap(canvasNodeMediaInputs).map(media => media.path)), projectCanvasFile);
+    requireAssets(new Set(canvas.nodes.flatMap(node => canvasNodeMedia(canvas, node)).map(media => media.path)), projectCanvasFile);
     if (Object.keys(canvas.results).length > 0) problems.add(projectCanvasFile, "results", "The canvas still has generation results. Omit the results from the distribution copy.");
   }
   const assetDoc = readDocument(scope, projectAssetOverridesFile, parseProjectAssetOverrides);
