@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { discoverProjectComponents } from "@hypit/project/node";
 import { collectNleProjectComponents, readNleProject } from "../index.js";
-import { builtinComponents, isUnchangedBuiltin } from "./builtin.js";
+import { builtinComponents } from "./builtin.js";
 import type { LoadedPackComponents, StagedPackComponents } from "./load.js";
 
-export { builtinComponents, builtinFolders, isUnchangedBuiltin } from "./builtin.js";
+export { builtinComponents, builtinFolders, builtinPackDirectory } from "./builtin.js";
 export { componentAssets, componentOfferingTitle, type LoadedPackComponents } from "./load.js";
 
 const loadTimeoutMs = 180_000;
@@ -74,10 +74,7 @@ export async function loadPackComponents(input: {
   readonly timeline?: string;
 }): Promise<LoadedPackComponents> {
   const source = join(input.directory, "components");
-  const own: string[] = [];
-  for (const component of await discoverProjectComponents(source)) {
-    if (!await isUnchangedBuiltin(component)) own.push(component.componentName);
-  }
+  const own = (await discoverProjectComponents(source)).map(component => component.componentName);
   if (own.length === 0 && input.timeline === undefined) return { offerings: [], assets: {}, problems: [] };
   const root = await realpath(await mkdtemp(join(tmpdir(), "hypit-pack-load-")));
   try {

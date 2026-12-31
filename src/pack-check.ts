@@ -6,7 +6,6 @@
  * The process ends with 0 whenever it has a result, also when the Pack is refused. Any other end means that the check
  * has to be repeated.
  */
-import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
@@ -22,6 +21,7 @@ import {
 import { classifyProjectAssetFile } from "@hypit/media";
 import { loadPackComponents } from "@hypit/nle/pack/node";
 import { resolveLocalMediaToolchain, type LocalMediaToolchain } from "@hypit/render-local/media";
+import { loadDirectoryComponents } from "./packs/contents.js";
 import { checkListingMediaFile, type ListingMediaUse } from "./packs/documents.js";
 import { classifyPackFile, isPackTextFile, listPackFiles, offeringCoverKind, packTimelineFile, type PackFile } from "./packs/files.js";
 import { makeCardImage } from "./packs/media.js";
@@ -228,12 +228,7 @@ async function load(input: LoadInput, directory: string): Promise<string> {
   let offerings: readonly PackOffering[] = [];
   if (await extract(archive, contents, problems)) {
     const { files } = await listPackFiles(contents, { local: false });
-    const timeline = join(contents, packTimelineFile);
-    const loaded = await loadPackComponents({
-      directory: contents,
-      files: files.map(file => file.path).filter(path => path.startsWith("assets/")),
-      ...(existsSync(timeline) ? { timeline: await readFile(timeline, "utf8") } : {}),
-    });
+    const loaded = await loadDirectoryComponents(contents, files);
     problems.addAll(loaded.problems);
     offerings = loaded.offerings;
   }

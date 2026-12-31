@@ -335,7 +335,7 @@ export const packActions: readonly ActionDefinition[] = [
     id: "pack.validate",
     mcpName: "pack_validate",
     title: "Validate Pack Directory or ZIP",
-    description: "Inspect a trusted Pack and optional media locally. Reports the selected paths and loads component code. Does not save a draft or upload.",
+    description: "Check a trusted Pack and optional media locally. Directory input omits unchanged bundled content. ZIP input stays intact. Returns archive paths and loads component code without uploading.",
     domain: "pack",
     tier: "core",
     annotations: READ_LOCAL,

@@ -24,7 +24,7 @@ import {
   rootNleComposition,
   type NleProject,
 } from "@hypit/nle";
-import { builtinComponents, builtinFolders, isUnchangedBuiltin, type LoadedPackComponents } from "@hypit/nle/pack/node";
+import { builtinComponents, builtinFolders, type LoadedPackComponents } from "@hypit/nle/pack/node";
 import {
   discoverProjectComponents,
   fingerprintComponent,
@@ -33,6 +33,7 @@ import {
   type DiscoveredProjectComponent,
 } from "@hypit/project/node";
 import type { LocalMediaToolchain } from "@hypit/render-local/media";
+import { availableAssetPaths } from "./builtin.js";
 import { checkManifestDocument } from "./documents.js";
 import {
   classifyPackFile,
@@ -144,6 +145,7 @@ type Scope = {
   readonly directory: string;
   readonly problems: PackProblemList;
   readonly files: ReadonlyMap<string, PackFile>;
+  readonly assets: ReadonlySet<string>;
   /** Without the files that are not allowed. */
   readonly kinds: ReadonlyMap<string, PackFileKind>;
   /** Code, and the text files beside the folders. */
@@ -230,7 +232,7 @@ function parseJson(text: string): unknown {
   return value;
 }
 
-/** A component of the Pack that is not an unchanged copy of one that comes with Hypit. */
+/** A component supplied in the archive. */
 type PackComponent = DiscoveredProjectComponent & {
   /** Folder in the Pack, such as `components/caption`. */
   readonly folder: string;
@@ -239,7 +241,7 @@ type PackComponent = DiscoveredProjectComponent & {
 
 /** Finds the components and reports everything that keeps a project from finding them. */
 async function findComponents({ directory, files, kinds, texts, problems }: Scope): Promise<{
-  /** Every component in the Pack, unchanged copies included. */
+  /** Component names present in the archive. */
   readonly names: ReadonlySet<string>;
   readonly components: readonly PackComponent[];
 }> {
@@ -261,14 +263,13 @@ async function findComponents({ directory, files, kinds, texts, problems }: Scop
       problems.add(folder, "", `The component cannot be ${above === undefined ? `in the place of the folder ${name}/` : `inside "${above}"`}, which comes with Hypit. Give it another path.`);
       continue;
     }
-    if (await isUnchangedBuiltin(component)) continue;
     components.push({ ...component, folder, code: [...files.keys()].filter(path => path.startsWith(`${folder}/`) && texts.has(path) && kinds.get(path) === "code") });
   }
   return { names: new Set(found.map(component => component.componentName)), components };
 }
 
 /** Rules for the code of a component that can be checked without running it. */
-async function checkComponentCode({ directory, files, texts, problems, imports }: Scope, { folder, code }: PackComponent): Promise<void> {
+async function checkComponentCode({ directory, assets, texts, problems, imports }: Scope, { folder, code }: PackComponent): Promise<void> {
   for (const { file, specifier, kind } of await readComponentImports({ root: directory, directory: join(directory, folder), files: code })) {
     const line = lineOf(texts.get(file) ?? "", specifier);
     const refuse = (message: string) => problems.add(file, atLine(line), message);
@@ -300,7 +301,7 @@ async function checkComponentCode({ directory, files, texts, problems, imports }
         `The component uses "${api}" of a web page. Components draw in a Worker, which does not have it.`);
     }
     for (const asset of facts.defaultAssets) {
-      if (!files.has(asset)) problems.add(file, atLine(lineOf(text, asset)), `The default asset ${asset} is not in the Pack.`);
+      if (!assets.has(asset)) problems.add(file, atLine(lineOf(text, asset)), `The default asset ${asset} is not in the Pack.`);
     }
   }
 }
@@ -378,9 +379,9 @@ async function checkProjectDocuments(scope: Scope, components: ReadonlySet<strin
   readonly project: PackProjectFacts | null;
   readonly assetMetadata: Readonly<Record<string, ProjectAssetMetadata>> | undefined;
 }> {
-  const { files, problems } = scope;
+  const { assets, problems } = scope;
   const requireAssets = (paths: Iterable<string>, file: string) => {
-    for (const path of paths) if (!files.has(path)) problems.add(file, "", `${path} is used, but it is not in the Pack.`);
+    for (const path of paths) if (!assets.has(path)) problems.add(file, "", `${path} is used, but it is not in the Pack.`);
   };
   const timeline = readDocument(scope, packTimelineFile, text => {
     const project = readNleProject(text);
@@ -403,13 +404,13 @@ async function checkProjectDocuments(scope: Scope, components: ReadonlySet<strin
   const assetDoc = readDocument(scope, projectAssetOverridesFile, parseProjectAssetOverrides);
   if (assetDoc !== undefined) {
     for (const path of Object.keys(assetDoc.overrides)) {
-      if (!path.startsWith("assets/") || !files.has(path)) {
+      if (!assets.has(path)) {
         problems.add(projectAssetOverridesFile, "", `${path} is used, but it is not an asset in the Pack.`);
       }
     }
     if (assetDoc.metadata !== undefined) {
       for (const path of Object.keys(assetDoc.metadata)) {
-        if (!path.startsWith("assets/") || !files.has(path)) {
+        if (!assets.has(path)) {
           problems.add(projectAssetOverridesFile, `metadata.${path}`, `${path} is named in metadata, but it is not an asset in the Pack.`);
         }
       }
@@ -511,7 +512,7 @@ export async function inspectPack(input: InspectPackInput): Promise<PackInspecti
   const { texts, notices } = await readTexts(input, kinds, problems);
   const files = new Map(input.files.map(file => [file.path, file]));
   const directory = await realpath(input.directory);
-  const scope: Scope = { input, directory, problems, files, kinds, texts, imports: [] };
+  const scope: Scope = { input, directory, problems, files, assets: await availableAssetPaths(input.files), kinds, texts, imports: [] };
 
   const manifestBytes = files.get(packManifestFile)?.bytes;
   if (manifestBytes === undefined) problems.add(packManifestFile, "", "The file is missing.");
@@ -533,9 +534,8 @@ export async function inspectPack(input: InspectPackInput): Promise<PackInspecti
   const covers = await findCovers(scope, components);
   const { project, assetMetadata } = await checkProjectDocuments(scope, names);
   const hasTimeline = files.has(packTimelineFile);
-  const hasAssets = [...kinds].some(([path, kind]) => path.startsWith("assets/") && kind !== "text");
-  if (components.length === 0 && !hasTimeline && !texts.get(packSkillFile)?.trim() && !hasAssets) {
-    problems.add("", "", "Include a timeline, a new or modified component, an asset or non-empty SKILL.md.");
+  if (files.size === 1 && files.has(packManifestFile)) {
+    problems.add("", "", "Include at least one file besides pack.json.");
   }
 
   const opened = await openMedia(scope, covers);

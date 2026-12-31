@@ -6,6 +6,7 @@ import { decodeCanvas } from "@hypit/canvas";
 import { collectNleProjectComponents, flattenNleAllItems, indexNleProject, readNleProject, rootNleComposition } from "@hypit/nle";
 import { componentAssets, componentOfferingTitle, loadPackComponents, type LoadedPackComponents } from "@hypit/nle/pack/node";
 import { HypitError, type ProjectHost } from "@hypit/project";
+import { availableAssetPaths } from "./builtin.js";
 import { findOwnComponents } from "./components.js";
 import { classifyPackFile, isShownAsset, listPackFiles, packCanvasFile, packTimelineFile, type PackFile } from "./files.js";
 import { errorText } from "./problems.js";
@@ -72,7 +73,7 @@ export async function projectPackContents(project: ProjectHost): Promise<PackCon
 }
 
 export async function loadDirectoryComponents(directory: string, files: readonly PackFile[]): Promise<LoadedPackComponents> {
-  const assets = files.map(file => file.path).filter(path => path.startsWith("assets/"));
+  const assets = await availableAssetPaths(files);
   const timeline = await readText(join(directory, packTimelineFile));
-  return loadPackComponents({ directory, files: assets, ...(timeline === undefined ? {} : { timeline }) });
+  return loadPackComponents({ directory, files: [...assets], ...(timeline === undefined ? {} : { timeline }) });
 }

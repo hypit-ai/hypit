@@ -157,4 +157,3 @@ export async function openNodeNleProject(
 }
 
 export { nleFileStore } from "./files.js";
-export { builtinComponentsDirectory, seedBuiltinComponents } from "./builtin-components.js";

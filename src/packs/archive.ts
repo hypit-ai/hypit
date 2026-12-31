@@ -4,6 +4,7 @@ import type { PackValidation } from "@hypit/application";
 import { extractZipSafely, packArchiveLimits, sha256File, writePackArchive } from "@hypit/application/node";
 import { HypitError } from "@hypit/project";
 import type { LocalMediaToolchain } from "@hypit/render-local/media";
+import { dehydratePack } from "./builtin.js";
 import { loadDirectoryComponents } from "./contents.js";
 import { isPortablePackPath, listPackFiles, packManifestFile } from "./files.js";
 import { errorText } from "./problems.js";
@@ -26,11 +27,13 @@ export async function prepareArchive(
     signal.throwIfAborted();
     const info = await lstat(source);
     if (info.isDirectory()) {
-      const { files, problems } = await listPackFiles(source, { local: true, workspaceRoot: true });
+      const { files: selected, problems } = await listPackFiles(source, { local: true, workspaceRoot: true });
       if (problems.length) return { problems, contents: null, warnings: [], paths: [] };
-      if (!files.some(file => file.path === packManifestFile)) return fail("Missing at the root of the selected directory.", packManifestFile);
-      const invalid = files.find(file => !isPortablePackPath(file.path));
+      if (!selected.some(file => file.path === packManifestFile)) return fail("Missing at the root of the selected directory.", packManifestFile);
+      const invalid = selected.find(file => !isPortablePackPath(file.path));
       if (invalid) return fail("Choose a portable file name.", invalid.path);
+      const files = await dehydratePack(source, selected);
+      signal.throwIfAborted();
       const total = files.reduce((sum, file) => sum + file.bytes, 0);
       if (total > limits.bytes || files.length > limits.files) {
         return fail(`Selected ${files.length} files (${total} bytes). Limit: ${limits.files} files and ${limits.bytes} bytes. Copy a subset to a separate folder.`);

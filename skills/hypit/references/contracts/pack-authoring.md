@@ -17,8 +17,8 @@ subscription or `hypit pack redeem <code>`.
 ## Prepare a release
 
 A Pack is a directory or ZIP with `pack.json` at the root. The files define the contents.
-Include a timeline, a new or modified component, an asset or nonempty `SKILL.md`. For example, pair
-`assets/sunrise.png` with this manifest.
+Include at least one other file. Scripts and reference documents can stand alone.
+For example, pair `assets/sunrise.png` with this manifest.
 
 ```json
 {
@@ -39,7 +39,9 @@ Use the username from `hypit pack profile` for the ID prefix. Keep the ID on upd
   Keep only relevant asset overrides and localized metadata in `assets.json`.
 - Give each [component](components-and-render.md) its own folder with an entry such as `index.ts`.
 - Directory input skips hidden files, tool directories and root `hypit.project.json`, `comments.json`
-  and `exports/`. ZIP input is checked as supplied. Keep storefront media outside the archive.
+  and `exports/`. Keep storefront media outside the archive.
+- Directory input omits unchanged bundled files and keeps modified components whole.
+  Initialization fills gaps from the recipient's Hypit version. Supply a ZIP to keep exact copies.
 
 ## Validate and publish
 

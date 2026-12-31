@@ -24,7 +24,7 @@ Studio / CLI / Canvas -> NLE Project (timeline.svml) -> PictureProgram + AudioPr
 - `@hypit/render-local` — local Chromium (`./chromium`, native `--remote-debugging-pipe` warm worker & Windows D3D12 acceleration) capture, dual-sink WebGPU & pure-FFmpeg video/audio/stems delivery (`./video`), and local media probing/16-bit CST decoding/proxy encoding (`./media`, `./media/probe`).
 - `@hypit/application` — single-engine `ApplicationHost` (UDS/HTTP/WS, handover, settings, per-Surface sessions, community access & Pack download, capability-gated local host actions, embedded HypiHub Execution Runtime).
 - `@hypit/canvas` — Canvas recipe graph (`canvas.json`) and interactive Canvas Product Session (`./session`).
-- `@hypit/nle` — durable SVML composition (`SVML.md`, including unified `use="..."`, built-in `<media reconstruction="..." />`, `<animate>`, 2.5D pose, and `<motion-blur />`), Editing Surface (`./surface`), unified authoring SDK (`./sdk` = `@hypit/sdk`, including typography & color-grade engines), 47 built-in components organized by category (`packages/nle/components/`, seeded directly into every new project), delivery compiler (`./delivery`), DOM-free headless timeline engine (`./timeline`), and interactive NLE Product Session + `stateId`-keyed preview cache (`./session`).
+- `@hypit/nle` — durable SVML composition (`SVML.md`, including unified `use="..."`, built-in `<media reconstruction="..." />`, `<animate>`, 2.5D pose, and `<motion-blur />`), Editing Surface (`./surface`), unified authoring SDK (`./sdk` = `@hypit/sdk`, including typography & color-grade engines), the [bundled Pack](packages/nle/builtin/) with 47 editable components, delivery compiler (`./delivery`), DOM-free headless timeline engine (`./timeline`), and interactive NLE Product Session + `stateId`-keyed preview cache (`./session`).
 - `@hypit/studio` — unified browser SPA (`/new-tab`, `/projects`, `/projects/:projectId/{canvas,timeline,comments}`, `/settings`) with a single Vite build, 2-tab StudioBin (`Assets` + flat `Components` offering grid), pure imperative single Canvas 2D timeline surface, shared immutable preview cache, and shared design tokens.
 - `@hypit/ranking-board` — standalone reference component (`@hypit/ranking-board/hypit`) demonstrating variable-length `p.list` entries, per-row media binding, conditional `p.variant` timings, and configurable showcase fly-in geometry.
 - `@hypit/hypit` — unified Action Catalog (`./actions`), root CLI (`hypit`), stdio MCP server (`hypit-mcp` / `./mcp`), default local Engine distribution, and the [validation and submission of Packs](src/packs), which HypiHub runs on submitted Packs through [`dist/pack-check.js`](src/pack-check.ts).
@@ -69,6 +69,16 @@ Choose a trusted directory or ZIP with `pack.json` at its root. Use `hypit proje
 for asset and component hints. To share only part of a project, copy the chosen files to a separate
 folder and preserve their relative paths. Validation loads component code and reports the paths,
 size and problems without uploading. Directory input skips local project files and exports.
+
+New projects and directories initialized with `project setup init` receive missing content from the
+bundled Pack. Existing components take precedence as whole folders. Its `pack.json` stays with the
+installation. Reopening a project leaves the project files alone.
+
+Validation, submission and updates from a directory omit files identical to the bundled Pack.
+Changing, adding or deleting a file in a component keeps the entire remaining component folder.
+Recipients get omitted content from their installed Hypit version, so a deleted default component
+can return on initialization. Supply a ZIP to preserve specific component copies in the archive.
+ZIP input is checked and uploaded as supplied.
 
 ```sh
 hypit pack validate ./release --json

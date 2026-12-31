@@ -197,10 +197,15 @@ const TS_EXTS = new Set([".ts", ".tsx", ".mts"]);
 // 3. builtin-components-sdk-only: built-in components import only @hypit/sdk (or sibling files) and never use dynamic Function
 // ---------------------------------------------------------------------------
 {
-  const builtinRoot = join(ROOT, "packages/nle/components");
+  const nleRoot = join(ROOT, "packages/nle");
+  const builtinRoot = join(nleRoot, "builtin/components");
+  const distribution = JSON.parse(readFileSync(join(nleRoot, "package.json"), "utf8"));
+  if (!distribution.files.includes("builtin") || !readdirSync(join(nleRoot, "builtin")).includes("pack.json")) {
+    fail("builtin-components-sdk-only", builtinRoot, "Ship the complete builtin Pack with @hypit/nle.");
+  }
   const files = walkFiles(builtinRoot, TS_EXTS);
   if (files.length === 0) {
-    fail("builtin-components-sdk-only", builtinRoot, "No built-in component TypeScript files found under packages/nle/components/");
+    fail("builtin-components-sdk-only", builtinRoot, "No built-in component TypeScript files found under packages/nle/builtin/components/");
   }
   for (const file of files) {
     const sf = parseTs(file);

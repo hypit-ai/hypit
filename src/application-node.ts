@@ -31,7 +31,6 @@ import { createCanvasStudioProductProvider } from "@hypit/canvas/session";
 import { canvasStudioNodeProductAdapter } from "@hypit/canvas/session/node";
 import { createNleProject, serializeNleProject } from "@hypit/nle";
 import { projectRenderCacheScope, type NleDeliveryStartHook } from "@hypit/nle/delivery";
-import { seedBuiltinComponents } from "@hypit/nle/node";
 import {
   projectCanvasFile,
   projectCommentsFile,
@@ -60,6 +59,7 @@ import { openNodeCommunity, openNodeHypiHubAccess } from "./community-node.js";
 import { createNodePackContentGrantResolver } from "./content-grant-node.js";
 import { nodeHypitCacheRoot, nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
 import { openPackAuthoring } from "./packs/authoring.js";
+import { hydrateProject } from "./packs/builtin.js";
 import { hypitRelease } from "./release.js";
 import { assertProjectMediaUnused, rewriteProjectAssetPaths } from "./project-media.js";
 import { createProjectCoverCoordinator } from "./project-cover.js";
@@ -202,9 +202,6 @@ export function openNodeHypitApplication(
     defaultProjectsDir: nodeHypitDefaultProjectsDir(),
   });
   const jobs = options.jobs ?? createApplicationJobTracker();
-  const seedBuiltins = async (projectRoot: string): Promise<void> => {
-    await seedBuiltinComponents(projectRoot);
-  };
   const access = openNodeHypiHubAccess(options.credential);
   const community = openNodeCommunity(access);
   const grants = createNodePackContentGrantResolver(access);
@@ -310,7 +307,7 @@ export function openNodeHypitApplication(
       mediaRuntime: trackedMediaRuntime,
       projectIdForRoot: root => state.projectByRoot(root)?.id,
       documentProbes: canonicalProjectDocumentProbes,
-      seedNewProject: seedBuiltins,
+      seedNewProject: hydrateProject,
     }),
     products: [createNleStudioProductProvider({
       deliveryExecutor: renderRuntime.video,
