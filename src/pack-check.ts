@@ -7,7 +7,7 @@
  * has to be repeated.
  */
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import type { PackOffering, PackProblem } from "@hypit/application";
@@ -23,7 +23,8 @@ import { classifyProjectAssetFile } from "@hypit/media";
 import { loadPackComponents } from "@hypit/nle/pack/node";
 import { resolveLocalMediaToolchain, type LocalMediaToolchain } from "@hypit/render-local/media";
 import { checkListingMediaFile, type ListingMediaUse } from "./packs/documents.js";
-import { classifyPackFile, listPackFiles, packTimelineFile, type PackFile } from "./packs/files.js";
+import { classifyPackFile, listPackFiles, offeringCoverKind, packTimelineFile, type PackFile } from "./packs/files.js";
+import { makeCardImage } from "./packs/media.js";
 import { errorText, PackProblemList } from "./packs/problems.js";
 import { inspectPack, mapLimit, type PackInspection } from "./packs/validate.js";
 import { hypitRelease } from "./release.js";
@@ -87,7 +88,9 @@ async function verifyListingMedia(
   directory: string,
   tools: LocalMediaToolchain,
   problems: PackProblemList,
-): Promise<void> {
+  thumbnail: string,
+  hasThumbnail: boolean,
+): Promise<boolean> {
   for (const [index, item] of items.entries()) {
     const ext = extname(item.path).toLowerCase();
     const target = join(directory, `listing-media-${index}${ext}`);
@@ -101,6 +104,9 @@ async function verifyListingMedia(
         bytes: item.bytes,
         tools,
       }));
+      if (!hasThumbnail && (item.use === "cover-poster" || item.use === "video" || item.use === "cover-preview")) {
+        hasThumbnail = await makeCardImage(target, thumbnail, tools);
+      }
     } catch (error) {
       if (!(error instanceof TransferMismatchError)) throw error;
       problems.add("listing", item.field, `The uploaded file was damaged. ${error.message} Submit the Pack again.`);
@@ -108,6 +114,7 @@ async function verifyListingMedia(
       await rm(target, { force: true });
     }
   }
+  return hasThumbnail;
 }
 
 async function inspect(input: InspectInput, directory: string): Promise<string> {
@@ -150,6 +157,7 @@ async function inspect(input: InspectInput, directory: string): Promise<string> 
   readable &&= await extract(archive, contents, problems);
 
   let inspection: PackInspection | undefined;
+  let poster: PackFile | undefined;
   if (readable) {
     await mkdir(contents, { recursive: true });
     const { files, problems: unreadable } = await listPackFiles(contents, { local: false });
@@ -167,6 +175,7 @@ async function inspect(input: InspectInput, directory: string): Promise<string> 
     });
     await storeText("files.json", listed);
     if (inspection.contents.hasComponents) {
+      poster = files.find(file => offeringCoverKind(file.path) === "poster");
       await storeArchive("components.zip", files.filter(({ path }) => (
         path.startsWith("components/") || path.startsWith("assets/") || path === packTimelineFile)));
     } else if (inspection.contents.hasTimeline) {
@@ -181,10 +190,21 @@ async function inspect(input: InspectInput, directory: string): Promise<string> 
       })).problems);
     }
   }
-  if (input.listingMedia !== undefined && input.listingMedia.length > 0) {
-    await verifyListingMedia(input.listingMedia, directory, tools, problems);
+  const thumbnail = join(directory, "card.webp");
+  const media = input.listingMedia ?? [];
+  // Only a confirmed Offering poster may be shown. The worker checks the path
+  // against the load step before publishing this derived file.
+  let posterSource: string | undefined;
+  let hasThumbnail = false;
+  if (poster && !media.some(item => item.use === "cover-poster") && await makeCardImage(poster.address, thumbnail, tools)) {
+    posterSource = poster.path;
+    hasThumbnail = true;
   }
+  hasThumbnail = await verifyListingMedia(media, directory, tools, problems, thumbnail, hasThumbnail);
   const found = problems.list();
+  if (hasThumbnail && found.length === 0) {
+    await store("listing/card.webp", thumbnail, (await stat(thumbnail)).size, "image/webp");
+  }
   // The result comes last, so whoever finds it also finds everything else.
   await storeText("inspect.json", {
     format: resultFormat,
@@ -192,6 +212,8 @@ async function inspect(input: InspectInput, directory: string): Promise<string> 
     ok: found.length === 0,
     engineVersion: hypitRelease,
     problems: found,
+    thumbnail: hasThumbnail && found.length === 0,
+    posterSource,
     manifest: inspection?.manifest ?? null,
     contents: inspection?.contents ?? null,
   });
