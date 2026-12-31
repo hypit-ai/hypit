@@ -97,7 +97,17 @@
   "files": [
     "dist",
     "models",
-    "skills",
+    "skills/hypit/SKILL.md",
+    "skills/hypit/agents/openai.yaml",
+    "skills/hypit/references/contracts/aigc-and-canvas.md",
+    "skills/hypit/references/contracts/components-and-render.md",
+    "skills/hypit/references/contracts/install-and-setup.md",
+    "skills/hypit/references/contracts/nle-and-svml.md",
+    "skills/hypit/references/contracts/pack-authoring.md",
+    "skills/hypit/references/contracts/review-and-delivery.md",
+    "skills/hypit/references/contracts/workspace-and-cli.md",
+    "skills/hypit/references/production-notes.md",
+    "skills/hypit/references/toolchain.md",
     "runtime/hypihub-windows-credential.ps1",
     "README.md",
     "LICENSE"
@@ -116,7 +126,7 @@
     "mcp": "node dist/mcp/cli.js",
     "mcp:verify": "node scripts/mcp-tools-list.mjs",
     "mcp:bundle": "node scripts/mcp-bundle.mjs",
-    "prepack": "pnpm build"
+    "prepack": "pnpm build && node scripts/public-skill.mjs"
   },
   "dependencies": {
     "@hypit/application": "workspace:^1.1.0",
