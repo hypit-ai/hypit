@@ -109,36 +109,10 @@ hypit comments remove <comment-id>
 
 ---
 
-## 3. Symmetric Assets, Components & Packs (`1 Pack = 1 .zip`)
+## 3. Project Assets and Components
 
-`ProjectAssetService` (`assets/`) and `ProjectComponentService` (`components/`) keep every project
-100% self-contained: every new project is seeded directly with the
-47 built-in components organized by category in `<project>/components/`, and `ApplicationHost.packs`
-downloads remote Pack `.zip` archives on demand into an ordinary directory. The project directory is
-the sole runtime truth.
-
-### Packs
-
-```sh
-hypit pack search [query] [--author <username>] [--category <category>] [--tag <id>] [--access <level>] [--sort popular|installs|newest] [--cursor <cursor>] [--json]
-hypit pack download <packId> [--dir <path>]
-hypit pack redeem <code>
-hypit pack validate <directory-or-zip> --json
-hypit pack status [packId]
-```
-
-- `pack search` lists the Packs of the Hypit community, and with a login also the hidden Packs of the account.
-- `pack download` needs a login. It downloads and verifies the Pack (streaming progress in
-  `ApplicationHost.jobs`) and extracts it into an empty directory (default `./<packId>`). A Pack is
-  shaped like a project: `pack.json`, optional `components/`, `assets/`, `timeline.svml`,
-  `canvas.json`, `SKILL.md` and `scripts/`. To start work, run
-  `hypit project setup init --directory <downloaded-directory>` in place. Studio already does this
-  when you use a Pack. Inspect the project's code and any `SKILL.md` before following its instructions.
-- Some Packs need a subscription or a redeem code. The error says which, and `pack redeem` unlocks
-  the Pack of a code.
-- Use `hypit project inspect <root> --usage --json` to see component and asset usage before choosing
-  files. [Making & Publishing Packs](pack-authoring.md) covers folder selection, ZIP validation,
-  submission, and updates to an existing release.
+Projects own the files in `assets/` and `components/`. New projects include editable built-in
+components. See [Community Packs](pack-authoring.md) to start from a Pack or share a project.
 
 ### Project Assets (`assets/`)
 
