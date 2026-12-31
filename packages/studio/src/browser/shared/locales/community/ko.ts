@@ -1,21 +1,6 @@
 import type { CommunityMessages } from "./en.js";
 
 const ko: CommunityMessages = {
-
-  "category.creator-styles": "크리에이터 스타일",
-  "category.launch-video": "제품 출시 영상",
-  "category.faceless": "얼굴 없는 영상",
-  "category.fan-edits": "팬 편집 영상",
-  "category.talking-head-ugc": "토킹 헤드 & UGC",
-  "category.effects-motion": "이펙트 & 모션",
-  "category.audio-sfx": "오디오 & SFX",
-  "category.components": "컴포넌트",
-
-  "access.free": "무료",
-  "access.pro": "Pro",
-  "access.ultra": "Ultra",
-  "access.invite": "코드",
-
   "use.title": "Pack으로 새 프로젝트",
   "use.name": "이름",
   "use.packId": "Pack ID",
@@ -41,19 +26,8 @@ const ko: CommunityMessages = {
   "profile.pictureTooLarge": "2MB 이하의 이미지를 선택하세요.",
   "profile.saving": "저장 중",
 
-  "submit.source": "신뢰하는 폴더 또는 ZIP의 절대 경로",
-  "submit.next": "파일 확인",
-  "submit.heading": "Pack 제출",
-  "submit.packId": "Pack ID",
-
-  "submit.action": "제출",
-  "submit.uploading": "업로드 중",
-  "submit.checking": "검사 중",
-
-  "notice.submitted": "“{title}” 제출 완료",
-  "notice.invalid": "“{title}”이(가) 검사를 통과하지 못했습니다",
-  "notice.notFinished": "“{title}” 제출이 완료되지 않았습니다",
-  "notice.view": "보기",
+  "prompt.new": "커뮤니티에 공유할 Pack을 준비해 주세요. 파일을 고르기 전에 무엇을 공유할지 물어봐 주세요. 아직 업로드하지 마세요.",
+  "prompt.update": "Pack {packId} 업데이트를 준비해 주세요. 먼저 무엇을 변경할지 물어봐 주세요. 아직 업로드하지 마세요.",
 
   "error.signIn": "Hypit에 다시 로그인하세요.",
   "error.handleReserved": "예약된 사용자 이름입니다.",

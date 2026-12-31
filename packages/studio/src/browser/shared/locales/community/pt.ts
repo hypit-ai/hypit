@@ -1,21 +1,6 @@
 import type { CommunityMessages } from "./en.js";
 
 const pt: CommunityMessages = {
-
-  "category.creator-styles": "Estilos de criadores",
-  "category.launch-video": "Vídeos de lançamento",
-  "category.faceless": "Sem mostrar o rosto",
-  "category.fan-edits": "Edições de fãs",
-  "category.talking-head-ugc": "Talking head e UGC",
-  "category.effects-motion": "Efeitos e movimento",
-  "category.audio-sfx": "Áudio e SFX",
-  "category.components": "Componentes",
-
-  "access.free": "Grátis",
-  "access.pro": "Pro",
-  "access.ultra": "Ultra",
-  "access.invite": "Código",
-
   "use.title": "Novo projeto a partir do Pack",
   "use.name": "Nome",
   "use.packId": "ID do Pack",
@@ -41,19 +26,8 @@ const pt: CommunityMessages = {
   "profile.pictureTooLarge": "Escolha uma imagem de até 2 MB.",
   "profile.saving": "Salvando",
 
-  "submit.source": "Caminho absoluto da pasta ou ZIP de confiança",
-  "submit.next": "Verificar arquivos",
-  "submit.heading": "Enviar Pack",
-  "submit.packId": "ID do Pack",
-
-  "submit.action": "Enviar",
-  "submit.uploading": "Enviando",
-  "submit.checking": "Verificando",
-
-  "notice.submitted": "“{title}” enviado",
-  "notice.invalid": "“{title}” não passou na verificação",
-  "notice.notFinished": "O envio de “{title}” não terminou",
-  "notice.view": "Ver",
+  "prompt.new": "Ajude-me a preparar um Pack para a comunidade. Pergunte o que quero compartilhar antes de escolher os arquivos. Ainda não envie nada.",
+  "prompt.update": "Ajude-me a preparar uma atualização do Pack {packId}. Pergunte primeiro o que quero mudar. Ainda não envie nada.",
 
   "error.signIn": "Entre no Hypit novamente.",
   "error.handleReserved": "Este nome de usuário é reservado.",

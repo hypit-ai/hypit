@@ -1,21 +1,6 @@
 import type { CommunityMessages } from "./en.js";
 
 const zhCN: CommunityMessages = {
-
-  "category.creator-styles": "创作者风格",
-  "category.launch-video": "产品发布片",
-  "category.faceless": "不露脸视频",
-  "category.fan-edits": "粉丝混剪",
-  "category.talking-head-ugc": "口播与 UGC",
-  "category.effects-motion": "特效与动效",
-  "category.audio-sfx": "音频与音效",
-  "category.components": "组件库",
-
-  "access.free": "免费",
-  "access.pro": "Pro",
-  "access.ultra": "Ultra",
-  "access.invite": "兑换码",
-
   "use.title": "用 Pack 新建项目",
   "use.name": "名称",
   "use.packId": "Pack ID",
@@ -41,19 +26,8 @@ const zhCN: CommunityMessages = {
   "profile.pictureTooLarge": "请选择不超过 2 MB 的图片。",
   "profile.saving": "保存中",
 
-  "submit.source": "可信目录或 ZIP 的绝对路径",
-  "submit.next": "检查文件",
-  "submit.heading": "投稿",
-  "submit.packId": "Pack ID",
-
-  "submit.action": "提交",
-  "submit.uploading": "上传中",
-  "submit.checking": "检查中",
-
-  "notice.submitted": "已提交“{title}”",
-  "notice.invalid": "「{title}」检查未通过",
-  "notice.notFinished": "「{title}」提交未完成",
-  "notice.view": "查看",
+  "prompt.new": "帮我准备一个社区 Pack。先问我想分享什么，再选文件。暂时不要上传。",
+  "prompt.update": "帮我准备更新 Pack {packId}。先问我想改什么，暂时不要上传。",
 
   "error.signIn": "请重新登录 Hypit 账号。",
   "error.handleReserved": "这个用户名已被保留。",

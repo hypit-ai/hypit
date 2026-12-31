@@ -1,21 +1,6 @@
 import type { CommunityMessages } from "./en.js";
 
 const ja: CommunityMessages = {
-
-  "category.creator-styles": "クリエイター風",
-  "category.launch-video": "製品発表動画",
-  "category.faceless": "顔出しなし",
-  "category.fan-edits": "ファン編集",
-  "category.talking-head-ugc": "トーキングヘッド & UGC",
-  "category.effects-motion": "エフェクト・モーション",
-  "category.audio-sfx": "オーディオ・効果音",
-  "category.components": "コンポーネント",
-
-  "access.free": "無料",
-  "access.pro": "Pro",
-  "access.ultra": "Ultra",
-  "access.invite": "コード",
-
   "use.title": "Pack から新規プロジェクト",
   "use.name": "名前",
   "use.packId": "Pack ID",
@@ -41,19 +26,8 @@ const ja: CommunityMessages = {
   "profile.pictureTooLarge": "2 MB 以下の画像を選んでください。",
   "profile.saving": "保存中",
 
-  "submit.source": "信頼できるフォルダーまたは ZIP の絶対パス",
-  "submit.next": "ファイルを確認",
-  "submit.heading": "Pack を投稿",
-  "submit.packId": "Pack ID",
-
-  "submit.action": "投稿する",
-  "submit.uploading": "アップロード中",
-  "submit.checking": "チェック中",
-
-  "notice.submitted": "「{title}」を送信しました",
-  "notice.invalid": "「{title}」はチェックに合格しませんでした",
-  "notice.notFinished": "「{title}」の投稿が完了しませんでした",
-  "notice.view": "表示",
+  "prompt.new": "コミュニティ向けの Pack を準備したいです。ファイルを選ぶ前に、何を共有したいか聞いてください。まだアップロードしないでください。",
+  "prompt.update": "Pack {packId} の更新を準備したいです。まず変更したい内容を聞いてください。まだアップロードしないでください。",
 
   "error.signIn": "Hypit にもう一度サインインしてください。",
   "error.handleReserved": "このユーザー名は予約されています。",

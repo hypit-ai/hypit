@@ -1,10 +1,4 @@
-import type {
-  PackValidation,
-  CommunityMe,
-  CommunityPackDetail,
-  CommunitySubmission,
-  PackSubmissionResult,
-} from "@hypit/application";
+import type { CommunityMe, CommunityPackDetail } from "@hypit/application";
 import { useEffect, useState } from "react";
 import {
   ApplicationApiError,
@@ -29,14 +23,6 @@ function community<T>(method: string, path: string, body?: unknown): Promise<T> 
     method,
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-}
-
-function postHost<T>(path: string, body: unknown, options: { readonly method?: string; readonly signal?: AbortSignal } = {}): Promise<T> {
-  return fetchJson<T>(path, { method: "POST", ...options, body: JSON.stringify(body) });
-}
-
-function uploadFile<T>(url: string, file: Blob): Promise<T> {
-  return fetchJson<T>(url, { method: "POST", body: file, headers: { "content-type": file.type || "application/octet-stream" } });
 }
 
 /** Forwards one request of the community page. Status 0 means it got no answer. */
@@ -64,8 +50,6 @@ export async function forwardCommunityRequest(request: {
 export const fetchMe = () => community<CommunityMe>("GET", "me");
 export const setHandle = (handle: string) => community<CommunityMe>("PUT", "me", { handle });
 export const redeemCode = (code: string) => community<{ readonly packId: string }>("POST", "redeem", { code });
-export const fetchSubmission = (id: string) => community<CommunitySubmission>("GET", `submissions/${encodeURIComponent(id)}`);
-
 /** Hidden Packs answer 404 publicly and are found with the login. */
 function whenVisible<T>(answer: Promise<T>): Promise<T | undefined> {
   return answer.catch((error: unknown) => {
@@ -81,19 +65,13 @@ export async function fetchCommunityPack(packId: string): Promise<CommunityPack 
 }
 
 export function saveProfile(profile: { readonly name?: string; readonly bio?: string }): Promise<{ readonly account: ApplicationAccountProjection }> {
-  return postHost("/api/application/account/profile", profile, { method: "PATCH" });
+  return fetchJson("/api/application/account/profile", { method: "PATCH", body: JSON.stringify(profile) });
 }
 
 export function uploadAvatar(file: Blob): Promise<{ readonly account: ApplicationAccountProjection }> {
-  return uploadFile("/api/application/account/avatar", file);
-}
-
-export function validatePack(source: string, signal: AbortSignal): Promise<PackValidation> {
-  return postHost("/api/packs/validate", { source }, { signal });
-}
-
-export function submitPack(source: string, expectedSha256: string, packId: string | undefined, signal: AbortSignal): Promise<PackSubmissionResult> {
-  return postHost(packId ? "/api/packs/update" : "/api/packs/submit", { source, expectedSha256, packId }, { signal });
+  return fetchJson("/api/application/account/avatar", {
+    method: "POST", body: file, headers: { "content-type": file.type || "application/octet-stream" },
+  });
 }
 
 const jobEvents: ReadonlySet<string> = new Set(["jobs.changed"]);

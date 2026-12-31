@@ -10,10 +10,8 @@ import { Notice } from "../shared/Notice.js";
 import { fetchMe } from "./api.js";
 import { errorText } from "./errors.js";
 import { useCommunityT } from "./i18n.js";
-import type { SubmitOutcome, SubmitWork } from "./SubmitPackDialog.js";
 import type { UsePackRequest } from "./UsePackDialog.js";
 
-const SubmitPackDialog = lazy(() => import("./SubmitPackDialog.js").then(module => ({ default: module.SubmitPackDialog })));
 const EditProfileDialog = lazy(() => import("./EditProfileDialog.js").then(module => ({ default: module.EditProfileDialog })));
 const UsePackDialog = lazy(() => import("./UsePackDialog.js").then(module => ({ default: module.UsePackDialog })));
 const RedeemCodeDialog = lazy(() => import("./RedeemCodeDialog.js").then(module => ({ default: module.RedeemCodeDialog })));
@@ -21,8 +19,6 @@ const RedeemCodeDialog = lazy(() => import("./RedeemCodeDialog.js").then(module 
 export type CommunityWindows = {
   /** Makes a project from a Pack. */
   readonly use: (request: UsePackRequest) => void;
-  /** Without a Pack ID it submits a new Pack. Opens the sign-in page first when nobody is signed in. */
-  readonly submit: (packId?: string) => void;
   readonly editProfile: () => void;
   /** Opens the profile of the user. An account without a username chooses one first. */
   readonly openMyPage: () => void;
@@ -47,20 +43,11 @@ type WindowState<Request> = {
   readonly request: Request;
 };
 
-type SubmitWindow = WindowState<{ readonly packId?: string }> & {
-  readonly work?: SubmitWork | undefined;
-  /** The submission finished, so the form is not continued when it opens again. */
-  readonly finished?: boolean;
-};
-
 type WindowNotice = {
   readonly id: number;
   readonly message: string;
-  readonly kind: "success" | "error";
-  readonly action?: { readonly label: string; readonly onClick: () => void };
 };
 
-/** Hosts the community windows for every page, so that a running submission survives moving between pages. */
 export function CommunityProvider({ app, onNavigate, onRefresh, children }: {
   readonly app: ApplicationProjection;
   readonly onNavigate: (route: string) => void;
@@ -71,61 +58,34 @@ export function CommunityProvider({ app, onNavigate, onRefresh, children }: {
   const { account } = app;
   const signedIn = account.status === "signed-in" || account.status === "needs-refresh";
   const [using, setUsing] = useState<WindowState<UsePackRequest>>();
-  /** The open window, and closed ones whose upload or check is still running. */
-  const [submitting, setSubmitting] = useState<readonly SubmitWindow[]>([]);
   const [profile, setProfile] = useState<WindowState<{ readonly thenOpenPage: boolean }>>();
   const [redeeming, setRedeeming] = useState<WindowState<undefined>>();
   const [notice, setNotice] = useState<WindowNotice>();
   const sequence = useRef(0);
-  const submitAfterSignIn = useRef<{ readonly packId?: string }>(undefined);
   const listeners = useRef(new Set<() => void>());
 
-  const show = useCallback((message: string, kind: WindowNotice["kind"], action?: WindowNotice["action"]) => {
-    sequence.current += 1;
-    setNotice({ id: sequence.current, message, kind, ...(action === undefined ? {} : { action }) });
+  const showError = useCallback((message: string) => {
+    setNotice({ id: ++sequence.current, message });
   }, []);
   useEffect(() => {
     if (notice === undefined) return;
-    const timer = window.setTimeout(() => setNotice(undefined), notice.action !== undefined ? 12_000 : 4_000);
+    const timer = window.setTimeout(() => setNotice(undefined), 4_000);
     return () => window.clearTimeout(timer);
   }, [notice]);
 
   const changed = useCallback(() => { for (const listener of listeners.current) listener(); }, []);
   const start = <Request,>(request: Request): WindowState<Request> => ({ session: ++sequence.current, open: true, request });
   const closed = <Request,>(state: WindowState<Request> | undefined) => (state === undefined ? undefined : { ...state, open: false });
-  const changeSubmit = useCallback((session: number, change: Partial<SubmitWindow>) => {
-    setSubmitting(windows => windows.map(entry => (entry.session === session ? { ...entry, ...change } : entry)));
-  }, []);
-
   const signIn = useCallback(() => {
-    void launchAccountLoginInNewTab().then(onRefresh, (error: unknown) => show(errorText(error, t), "error"));
-  }, [onRefresh, show, t]);
+    void launchAccountLoginInNewTab().then(onRefresh, (error: unknown) => showError(errorText(error, t)));
+  }, [onRefresh, showError, t]);
 
-  const openSubmit = useCallback((packId?: string) => {
-    const next = start(packId === undefined ? {} : { packId });
-    setSubmitting(windows => {
-      // Opening the window again continues what was being filled in. A new Pack does not wait for the check of another.
-      const unfinished = windows.find(entry => entry.finished !== true && entry.request.packId === packId
-        && (packId !== undefined || entry.work !== "check"));
-      if (unfinished !== undefined) return windows.map(entry => ({ ...entry, open: entry === unfinished }));
-      return [...windows.filter(entry => entry.work !== undefined).map(entry => ({ ...entry, open: false })), next];
-    });
-  }, []);
-
-  const signingIn = account.pendingLogin !== undefined;
   useEffect(() => {
-    const pending = submitAfterSignIn.current;
-    if (signedIn) {
-      submitAfterSignIn.current = undefined;
-      if (pending !== undefined) openSubmit(pending.packId);
-    } else {
-      // These belong to the account that was signed in.
-      setSubmitting([]);
+    if (!signedIn) {
       setProfile(undefined);
       setRedeeming(undefined);
-      if (!signingIn) submitAfterSignIn.current = undefined;
     }
-  }, [signedIn, signingIn, openSubmit]);
+  }, [signedIn]);
 
   const openPage = useCallback((route: Readonly<Record<string, string>>) => {
     onNavigate(`/new-tab?${new URLSearchParams(route)}`);
@@ -133,14 +93,6 @@ export function CommunityProvider({ app, onNavigate, onRefresh, children }: {
 
   const windows = useMemo<CommunityWindows>(() => ({
     use: request => setUsing(start(request)),
-    submit: packId => {
-      if (signedIn) {
-        openSubmit(packId);
-        return;
-      }
-      submitAfterSignIn.current = packId === undefined ? {} : { packId };
-      signIn();
-    },
     editProfile: () => {
       if (signedIn) setProfile(start({ thenOpenPage: false }));
       else signIn();
@@ -151,7 +103,7 @@ export function CommunityProvider({ app, onNavigate, onRefresh, children }: {
         else openPage({ view: "user", handle });
       }, (error: unknown) => {
         if (isPackAuthError(error)) signIn();
-        else show(errorText(error, t), "error");
+        else showError(errorText(error, t));
       });
     },
     redeem: () => setRedeeming(start(undefined)),
@@ -160,28 +112,13 @@ export function CommunityProvider({ app, onNavigate, onRefresh, children }: {
       listeners.current.add(listener);
       return () => { listeners.current.delete(listener); };
     },
-  }), [openSubmit, openPage, show, signIn, signedIn, t]);
+  }), [openPage, showError, signIn, signedIn, t]);
 
   const finishUse = (session: number, project: { readonly id: string; readonly mode: string }) => {
     setUsing(state => (state?.session === session ? { ...state, open: false } : state));
     // The number of installations is part of what the page shows.
     changed();
     void Promise.resolve(onRefresh()).then(() => onNavigate(`/projects/${encodeURIComponent(project.id)}/${project.mode}`));
-  };
-
-  const finishSubmit = (session: number, { title, status }: SubmitOutcome) => {
-    if (status === "submitted") {
-      changeSubmit(session, { open: false, finished: true });
-      show(t("notice.submitted", { title }), "success");
-      return;
-    }
-    show(t(status === "invalid" ? "notice.invalid" : "notice.notFinished", { title }), "error", {
-      label: t("notice.view"),
-      onClick: () => {
-        setNotice(undefined);
-        setSubmitting(windows => windows.map(entry => ({ ...entry, open: entry.session === session })));
-      },
-    });
   };
 
   const rawAvatarUrl = signedIn ? account.profile?.avatarUrl : undefined;
@@ -192,14 +129,7 @@ export function CommunityProvider({ app, onNavigate, onRefresh, children }: {
       {using !== undefined && <Suspense fallback={null}>
         <UsePackDialog key={using.session} open={using.open} request={using.request} signedIn={signedIn}
           onClose={() => setUsing(closed)} onSignIn={signIn} onDone={project => finishUse(using.session, project)}
-          onLeft={onRefresh} onFailed={message => show(message, "error")}/>
-      </Suspense>}
-      {submitting.length > 0 && <Suspense fallback={null}>
-        {submitting.map(({ session, open, request }) => (
-          <SubmitPackDialog key={session} open={open} {...(request.packId === undefined ? {} : { packId: request.packId })}
-            onClose={() => changeSubmit(session, { open: false })} onChanged={changed} onWork={work => changeSubmit(session, { work })}
-            onFinished={outcome => finishSubmit(session, outcome)}/>
-        ))}
+          onLeft={onRefresh} onFailed={showError}/>
       </Suspense>}
       {profile !== undefined && <Suspense fallback={null}>
         <EditProfileDialog key={profile.session} open={profile.open}
@@ -220,11 +150,7 @@ export function CommunityProvider({ app, onNavigate, onRefresh, children }: {
             if (isOpen) openPage({ view: "pack", id: packId });
           }}/>
       </Suspense>}
-      <Notice message={notice?.message} kind={notice?.kind ?? "status"} noticeKey={notice?.id} onClose={() => setNotice(undefined)}>
-        {notice?.action !== undefined && (
-          <button type="button" className="button primary" onClick={notice.action.onClick}>{notice.action.label}</button>
-        )}
-      </Notice>
+      <Notice message={notice?.message} noticeKey={notice?.id} onClose={() => setNotice(undefined)}/>
     </CommunityContext.Provider>
   );
 }

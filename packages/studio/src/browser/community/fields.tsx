@@ -72,7 +72,7 @@ export function Field({ label, errors = noErrors, action, children }: {
   );
 }
 
-/** An input whose fixed beginning cannot be edited, such as the author's part of a Pack ID. */
+/** An input whose fixed beginning cannot be edited, such as @ before a username. */
 export function PrefixInput({ id, prefix, value, disabled, autoFocus, onChange }: {
   readonly id: string;
   readonly prefix: string;
