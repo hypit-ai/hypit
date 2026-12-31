@@ -1,6 +1,6 @@
 import { assertComponentId } from "@hypit/project";
 
-/** Project-unique component name (flat directory or file under `<project>/components/`). */
+/** Component ID derived from its path under `<project>/components/`, such as `color/grade`. */
 export type ComponentId = string;
 
 export { assertComponentId };
