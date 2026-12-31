@@ -2,6 +2,8 @@ import { readFile, realpath } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import {
   isValidRemotePackId,
+  packManifestFile,
+  packSkillFile,
   type PackContentsFacts,
   type PackTextNotice,
   type PackFieldProblem,
@@ -26,6 +28,7 @@ import {
   type NleProject,
 } from "@hypit/nle";
 import { builtinComponents, builtinFolders, type LoadedPackComponents } from "@hypit/nle/pack/node";
+import { projectCanvasFile, projectTimelineFile } from "@hypit/project";
 import {
   discoverProjectComponents,
   fingerprintComponent,
@@ -43,10 +46,6 @@ import {
   isPortablePackPath,
   isShownAsset,
   offeringCoverKind,
-  packCanvasFile,
-  packManifestFile,
-  packSkillFile,
-  packTimelineFile,
   type PackFile,
   type PackFileKind,
 } from "./files.js";
@@ -374,7 +373,7 @@ async function checkProjectDocuments(scope: Scope, components: ReadonlySet<strin
   const requireAssets = (paths: Iterable<string>, file: string) => {
     for (const path of paths) if (!assets.has(path)) problems.add(file, "", `${path} is used, but it is not in the Pack.`);
   };
-  const timeline = readDocument(scope, packTimelineFile, text => {
+  const timeline = readDocument(scope, projectTimelineFile, text => {
     const project = readNleProject(text);
     return { project, facts: timelineFacts(project) };
   });
@@ -382,15 +381,15 @@ async function checkProjectDocuments(scope: Scope, components: ReadonlySet<strin
     const { project } = timeline;
     const shipped = await builtinComponents();
     for (const name of collectNleProjectComponents(project)) {
-      if (!components.has(name) && !shipped.has(name)) problems.add(packTimelineFile, "", `"${name}" is used, but components/${name} is not in the Pack.`);
+      if (!components.has(name) && !shipped.has(name)) problems.add(projectTimelineFile, "", `"${name}" is used, but components/${name} is not in the Pack.`);
     }
-    requireAssets(indexNleProject(project).assetPaths(), packTimelineFile);
-    if (flattenNleAllItems(rootNleComposition(project)).length === 0) problems.add(packTimelineFile, "", "The timeline is empty.");
+    requireAssets(indexNleProject(project).assetPaths(), projectTimelineFile);
+    if (flattenNleAllItems(rootNleComposition(project)).length === 0) problems.add(projectTimelineFile, "", "The timeline is empty.");
   }
-  const canvas = readDocument(scope, packCanvasFile, decodeCanvas);
+  const canvas = readDocument(scope, projectCanvasFile, decodeCanvas);
   if (canvas !== undefined) {
-    requireAssets(new Set(canvas.nodes.flatMap(canvasNodeMediaInputs).map(media => media.path)), packCanvasFile);
-    if (Object.keys(canvas.results).length > 0) problems.add(packCanvasFile, "results", "The canvas still has generation results. Omit the results from the distribution copy.");
+    requireAssets(new Set(canvas.nodes.flatMap(canvasNodeMediaInputs).map(media => media.path)), projectCanvasFile);
+    if (Object.keys(canvas.results).length > 0) problems.add(projectCanvasFile, "results", "The canvas still has generation results. Omit the results from the distribution copy.");
   }
   const assetDoc = readDocument(scope, projectAssetOverridesFile, parseProjectAssetOverrides);
   if (assetDoc !== undefined) {
@@ -524,7 +523,7 @@ export async function inspectPack(input: InspectPackInput): Promise<PackInspecti
   }
   const covers = await findCovers(scope, components);
   const { project, assetMetadata } = await checkProjectDocuments(scope, names);
-  const hasTimeline = files.has(packTimelineFile);
+  const hasTimeline = files.has(projectTimelineFile);
   if (files.size === 1 && files.has(packManifestFile)) {
     problems.add("", "", "Include at least one file besides pack.json.");
   }

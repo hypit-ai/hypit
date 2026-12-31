@@ -2,13 +2,9 @@ import { lstat, readdir } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type { PackProblem } from "@hypit/application";
 import { classifyProjectAssetFile, type ClassifiedProjectAssetKind } from "@hypit/media";
-import { componentCodeExtensions } from "@hypit/project/node";
+import { projectCommentsFile } from "@hypit/project";
+import { componentCodeExtensions, projectManifestFile } from "@hypit/project/node";
 import type { PackMediaKind } from "./media.js";
-
-export const packManifestFile = "pack.json";
-export const packTimelineFile = "timeline.svml";
-export const packCanvasFile = "canvas.json";
-export const packSkillFile = "SKILL.md";
 
 /** Extensions under `assets/` that the community storefront can preview directly (matches CDN `publicTypes`, excluding SVG). */
 const shownAssetExtensions: ReadonlySet<string> = new Set([
@@ -83,7 +79,7 @@ export function isPackTextFile(path: string, kind: PackFileKind): boolean {
 
 const attachedText = /(?:\.(?:txt|md|json)|(?:^|\/|-)LICENSE)$/u;
 /** Files and folders that belong only to a local project workspace, never to a Pack. */
-const reservedRootFiles = new Set(["hypit.project.json", "comments.json"]);
+const reservedRootFiles = new Set([projectManifestFile, projectCommentsFile]);
 const reservedTopFolders = new Set(["exports"]);
 
 /** Formats of the picture and the short video of an Offering, which lie beside its JSON file. */

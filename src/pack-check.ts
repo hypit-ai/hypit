@@ -20,10 +20,11 @@ import {
 } from "@hypit/application/node";
 import { classifyProjectAssetFile } from "@hypit/media";
 import { loadPackComponents } from "@hypit/nle/pack/node";
+import { projectTimelineFile } from "@hypit/project";
 import { resolveLocalMediaToolchain, type LocalMediaToolchain } from "@hypit/render-local/media";
 import { loadDirectoryComponents } from "./packs/components.js";
 import { checkListingMediaFile, type ListingMediaUse } from "./packs/documents.js";
-import { classifyPackFile, isPackTextFile, listPackFiles, offeringCoverKind, packTimelineFile, type PackFile } from "./packs/files.js";
+import { classifyPackFile, isPackTextFile, listPackFiles, offeringCoverKind, type PackFile } from "./packs/files.js";
 import { makeCardImage } from "./packs/media.js";
 import { errorText, PackProblemList } from "./packs/problems.js";
 import { inspectPack, mapLimit, type PackInspection } from "./packs/validate.js";
@@ -177,7 +178,7 @@ async function inspect(input: InspectInput, directory: string): Promise<string> 
     if (inspection.contents.hasComponents) {
       poster = files.find(file => offeringCoverKind(file.path) === "poster");
       await storeArchive("components.zip", files.filter(({ path }) => (
-        path.startsWith("components/") || path.startsWith("assets/") || path === packTimelineFile)));
+        path.startsWith("components/") || path.startsWith("assets/") || path === projectTimelineFile)));
     } else if (inspection.contents.hasTimeline) {
       // Without components there is no second step. The timeline opens here with those that come with Hypit. The
       // directory is empty, so nothing of the Pack can run.
@@ -186,7 +187,7 @@ async function inspect(input: InspectInput, directory: string): Promise<string> 
       problems.addAll((await loadPackComponents({
         directory: builtinOnly,
         files: [],
-        timeline: await readFile(join(contents, packTimelineFile), "utf8"),
+        timeline: await readFile(join(contents, projectTimelineFile), "utf8"),
       })).problems);
     }
   }

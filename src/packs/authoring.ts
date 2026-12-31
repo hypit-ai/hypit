@@ -3,7 +3,7 @@ import { copyFile, lstat, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import {
-  CommunityRequestError, maxPackVideos, packJobPrefix,
+  CommunityRequestError, maxPackVideos, packJobPrefix, packManifestFile,
   type ApplicationCommunityService, type ApplicationJobTracker, type ApplicationPackAuthoringService,
   type CommunityMyPackState, type CommunityPackDetail, type CommunitySubmission, type CommunityTag,
   type PackSubmit, type PackUpdate, type PackSubmissionResult, type PackValidation,
@@ -104,7 +104,7 @@ export function openPackAuthoring({ community, tools, jobs }: OpenPackAuthoringO
     const problems = [...(result?.problems ?? []), ...media.problems];
     const packId = "packId" in input ? input.packId : result?.packId;
     if (result?.packId && result.packId !== packId) {
-      problems.push({ file: "pack.json", path: "id", message: `Expected ${packId}, found ${result.packId}.` });
+      problems.push({ file: packManifestFile, path: "id", message: `Expected ${packId}, found ${result.packId}.` });
     }
     const validation: PackValidation = {
       ...(packId === undefined ? {} : { packId }), problems, contents: result?.contents ?? null,

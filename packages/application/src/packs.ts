@@ -1,5 +1,7 @@
 import { HypitError, type LocalizedText } from "@hypit/project";
 
+export const packManifestFile = "pack.json";
+export const packSkillFile = "SKILL.md";
 export const packManifestFormat = "hypit.pack.v1" as const;
 
 export const maxPackIdLength = 64 as const;
@@ -156,6 +158,7 @@ export type DownloadPackInput = {
 export type DownloadPackResult = {
   readonly packId: string;
   readonly directory: string;
+  readonly skillPath?: string;
   readonly bytes: number;
   readonly hasTimeline: boolean;
   readonly hasCanvas: boolean;

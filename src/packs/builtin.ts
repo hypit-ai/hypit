@@ -1,10 +1,11 @@
 import { constants, lstatSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { packManifestFile } from "@hypit/application";
 import { sha256File } from "@hypit/application/node";
 import { builtinComponents, builtinPackDirectory } from "@hypit/nle/pack/node";
 import { discoverProjectComponents } from "@hypit/project/node";
-import { listPackFiles, packManifestFile, type PackFile } from "./files.js";
+import { listPackFiles, type PackFile } from "./files.js";
 
 /** A component directory moves as one unit. All other files move independently. */
 async function readBase(directory: string) {

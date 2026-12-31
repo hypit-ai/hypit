@@ -1,12 +1,12 @@
 import { copyFile, lstat } from "node:fs/promises";
 import { join } from "node:path";
-import type { PackValidation } from "@hypit/application";
+import { packManifestFile, type PackValidation } from "@hypit/application";
 import { extractZipSafely, packArchiveLimits, sha256File, writePackArchive } from "@hypit/application/node";
 import { HypitError } from "@hypit/project";
 import type { LocalMediaToolchain } from "@hypit/render-local/media";
 import { dehydratePack } from "./builtin.js";
 import { loadDirectoryComponents } from "./components.js";
-import { isPortablePackPath, listPackFiles, packManifestFile } from "./files.js";
+import { isPortablePackPath, listPackFiles } from "./files.js";
 import { errorText } from "./problems.js";
 import { addLoadedComponents, inspectPack } from "./validate.js";
 

@@ -1,5 +1,4 @@
-import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   communityErrorCategory,
@@ -277,14 +276,12 @@ export const packActions: readonly ActionDefinition[] = [
         body: { root: resolve(text(input.dir) ?? packId) },
         signal: ctx.signal,
       });
-      const skillPath = join(downloaded.directory, "SKILL.md");
-      const hasSkill = existsSync(skillPath);
       return {
-        value: { ...downloaded, ...(hasSkill ? { skillPath } : {}) },
+        value: downloaded,
         text: [
           `Downloaded ${downloaded.packId} (${formatBytes(downloaded.bytes)})`,
           `directory: ${downloaded.directory}`,
-          ...(hasSkill ? [`skill: ${skillPath}`] : []),
+          ...(downloaded.skillPath ? [`skill: ${downloaded.skillPath}`] : []),
         ].join("\n"),
       };
     },
