@@ -102,7 +102,8 @@ function packInput(input: Input) {
   const videos = text(input.video) ? [String(input.video)] : texts(input.videos);
   const source = text(input.source) ?? text(input.zip);
   return {
-    source: source && resolve(source),
+    // Require the Host to accept static inspection before it opens an archive.
+    ...(source && { requireStaticCheck: true, source: resolve(source) }),
     cover: text(input.cover) && resolve(String(input.cover)),
     preview: text(input.preview) && resolve(String(input.preview)),
     videos: videos?.map(path => resolve(path)),

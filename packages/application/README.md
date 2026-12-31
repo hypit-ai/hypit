@@ -40,10 +40,15 @@ Only free releases also expose supported assets and the root `SKILL.md` separate
 receive every archive file, including Canvas recipes and saved results. Pending tasks block sharing.
 Empty timelines, missing media references found in documents and literal defaults, missing optional
 Offering covers and stale asset metadata produce warnings. Missing timeline components block submission.
-The Host never executes Pack code during validation, submission or updates. It reads Offering documents
+The Host never executes Pack code during validation, submission or updates. CLI and MCP send
+`requireStaticCheck: true` with archive requests so a Host that does not recognize the requirement
+rejects the request before opening the source. This field stays local. The Host reads Offering documents
 through Project and lists selected cover paths. Only the community computes fingerprints and waveforms
 and loads submitted components to determine the final Offerings. Its component loading step receives
 the component sources and optional timeline. Pack assets stay in the inspection step.
+Offering titles allow 200 Unicode code points per language on a single line. Descriptions allow
+1,000 per language, including tabs and line feeds. Both support up to 40 languages.
+The checker also validates titles supplied by the component when it loads.
 Submission and updates require sign-in before local preparation. Supply the validation result's
 `sha256` as `expectedSha256` to reject changed archives before extraction. Optional `cover`,
 `preview` and `videos` refer to separate local files. Updates take `packId`, an optional `source`,
