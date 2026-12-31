@@ -28,7 +28,9 @@ HypiHub with the account's access token: `/api/community/*` passes `/v1/communit
 `PATCH /api/application/account/profile` and `POST /api/application/account/avatar` edit the profile. The token stays
 in the Host. [Pack authoring](src/pack-authoring.ts) serves `GET /api/projects/:id/usage` and
 `POST /api/packs/{validate,submit,update}`. Validation and submission take an absolute `source` path
-to a directory or ZIP. The Host inspects the same private archive that it uploads. Optional `cover`,
+to a directory or ZIP. The Host inspects the same private archive that it uploads.
+Supply the validation result's `sha256` as `expectedSha256` on a submission or archive update
+to reject changed contents before loading component code. Optional `cover`,
 `preview` and `videos` refer to separate local files. Updates take `packId`, an optional `source`,
 listing changes and an optional `baseVersion`. Only changed files are uploaded.
 

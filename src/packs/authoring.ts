@@ -103,10 +103,9 @@ function checkPatch(input: PackUpdate, current: CommunityPackDetail): number {
 
 export function openPackAuthoring({ community, tools, jobs }: OpenPackAuthoringOptions): ApplicationPackAuthoringService {
   async function prepare(input: Input, directory: string, signal: AbortSignal) {
-    const result = input.source === undefined ? undefined : await prepareArchive(input.source, directory, tools, signal);
-    if (input.expectedSha256 !== undefined && result?.sha256 !== input.expectedSha256) {
-      throw new HypitError("conflict", "pack-source-changed", "The source changed. Check the files again before submitting.");
-    }
+    if (input.expectedSha256 !== undefined && input.source === undefined) invalid("An archive hash requires a directory or ZIP.");
+    const result = input.source === undefined ? undefined
+      : await prepareArchive(input.source, directory, tools, signal, input.expectedSha256);
     const media = await prepareListing(input, directory, tools, signal);
     const problems = [...(result?.problems ?? []), ...media.problems];
     const packId = "packId" in input ? input.packId : result?.packId;

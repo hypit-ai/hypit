@@ -86,8 +86,10 @@ hypit pack validate ./release.zip --cover ./poster.jpg --json
 
 Check `paths`, `contents`, `problems` and the archive `sha256`. Fix reported issues in the
 distribution copy. Review the files for private material even if validation passes. Validation
-leaves the source untouched, uploads nothing and saves no storefront draft. To submit exactly
-the ZIP you checked, keep that ZIP unchanged and pass the desired listing flags again.
+leaves the source untouched, uploads nothing and saves no storefront draft. To submit the exact
+archive you checked, pass its `sha256` as `--expected-sha256` (`expectedSha256` in MCP) on
+`submit` or an `update` with `--zip`. This works for directories and ZIPs. Check separate listing
+media independently and pass the desired listing flags again.
 
 ## Submit a new Pack
 

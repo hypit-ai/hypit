@@ -2,6 +2,7 @@ import { copyFile, lstat } from "node:fs/promises";
 import { join } from "node:path";
 import type { PackValidation } from "@hypit/application";
 import { extractZipSafely, packArchiveLimits, sha256File, writePackArchive } from "@hypit/application/node";
+import { HypitError } from "@hypit/project";
 import type { LocalMediaToolchain } from "@hypit/render-local/media";
 import { loadDirectoryComponents } from "./contents.js";
 import { isPortablePackPath, listPackFiles, packManifestFile } from "./files.js";
@@ -12,7 +13,7 @@ export type Archive = { address: string; bytes: number; sha256: string };
 
 /** Inspect the actual upload in a private temporary directory. Only a local folder gets workspace exclusions. */
 export async function prepareArchive(
-  source: string, temporary: string, tools: LocalMediaToolchain, signal: AbortSignal,
+  source: string, temporary: string, tools: LocalMediaToolchain, signal: AbortSignal, expectedSha256?: string,
 ): Promise<PackValidation & { archive?: Archive }> {
   const address = join(temporary, "pack.zip");
   const directory = join(temporary, "contents");
@@ -42,6 +43,15 @@ export async function prepareArchive(
       archive = { address, bytes: (await lstat(address)).size, sha256: await sha256File(address) };
     }
     if (archive.bytes > limits.archiveBytes) return fail(`ZIP exceeds ${limits.archiveBytes} bytes.`);
+  } catch (error) {
+    signal.throwIfAborted();
+    return fail(errorText(error));
+  }
+  // Reject a changed snapshot before extracting it or loading component code.
+  if (expectedSha256 !== undefined && archive.sha256 !== expectedSha256) {
+    throw new HypitError("conflict", "pack-source-changed", "The source changed. Check the files again before submitting.");
+  }
+  try {
     await extractZipSafely(address, directory);
   } catch (error) {
     signal.throwIfAborted();

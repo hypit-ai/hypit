@@ -81,6 +81,10 @@ const countOf = (count: number, one: string, many = `${one}s`) => `${count} ${co
 
 const accessSchema = s.enum(packAccessLevels, "Who may download the Pack, as wished by the author: free (everyone), pro (Pro and Ultra), ultra, or invite (only with a redeem code or an invitation). Only accounts with permission may choose anything but free, and only until the Pack was approved for the first time.");
 const localPath = s.string({ minLength: 1, description: "Path to a Pack directory or ZIP with pack.json at its root." });
+const expectedSha256 = s.string({
+  pattern: "^[0-9a-f]{64}$",
+  description: "Only submit the directory or ZIP checked by pack_validate. Use its sha256. Does not cover separate listing media.",
+});
 const videoPath = s.string({ minLength: 1, description: "MP4 or WebM path." });
 const mediaFields = {
   cover: s.string({ minLength: 1, description: "Optional JPG, PNG or WebP poster up to 1 MB." }),
@@ -175,7 +179,7 @@ async function sendPack(ctx: ActionContext, input: Input, action: "submit" | "up
   const result = await host.request<PackSubmissionResult>(`/api/packs/${action}`, {
     method: "POST",
     body: {
-      ...packInput(input), packId: input.packId, baseVersion: input.baseVersion,
+      ...packInput(input), packId: input.packId, baseVersion: input.baseVersion, expectedSha256: input.expectedSha256,
       remove: input.remove, appendVideos: texts(input.appendVideos)?.map(path => resolve(path)),
     },
     signal: ctx.signal,
@@ -351,6 +355,7 @@ export const packActions: readonly ActionDefinition[] = [
           problems.length === 0 ? "No problems found." : `${countOf(problems.length, "problem")} found:`,
           ...problemLines(problems),
           ...warnings,
+          ...(sha256 ? [`Archive SHA-256: ${sha256}`] : []),
           ...(facts === null ? [] : [
             ...(project == null || project.width === null ? [] : [`timeline: ${project.width}x${project.height}, ${project.durationSeconds} s, ${countOf(project.trackCount ?? 0, "track")}`]),
             ...(project?.canvasNodeCount == null ? [] : [`canvas: ${countOf(project.canvasNodeCount, "node")}`]),
@@ -374,7 +379,7 @@ export const packActions: readonly ActionDefinition[] = [
     tier: "core",
     annotations: WRITE_OPEN,
     cli: { group: "pack", action: "submit", positional: "source" },
-    inputSchema: s.object({ source: localPath, ...mediaFields, access: accessSchema, wait }, { required: ["source"] }),
+    inputSchema: s.object({ source: localPath, expectedSha256, ...mediaFields, access: accessSchema, wait }, { required: ["source"] }),
     execute: (ctx, input) => sendPack(ctx, input, "submit"),
   }),
 
@@ -390,6 +395,7 @@ export const packActions: readonly ActionDefinition[] = [
     inputSchema: s.object({
       packId: s.id("Published Pack ID."),
       zip: localPath,
+      expectedSha256,
       ...mediaFields,
       appendVideos: s.array(videoPath, { minItems: 1, maxItems: 3, description: "Append videos without replacing existing ones." }),
       remove: s.array(s.string({ minLength: 1 }), { minItems: 1, description: "Remove cover, preview, videos or video:<id>." }),
