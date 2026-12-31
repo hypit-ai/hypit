@@ -107,42 +107,6 @@ export type PackManifest = {
   readonly prompt?: LocalizedText;
 };
 
-/** A Pack of the community as the signed-in account sees it. */
-export type ProjectedPack = {
-  readonly id: string;
-  readonly title: LocalizedText;
-  readonly description?: LocalizedText;
-  readonly author: PackAuthor;
-  readonly access: PackAccess;
-  readonly category: PackCategory;
-  readonly tags: readonly string[];
-  readonly version: number;
-  readonly bytes: number;
-  readonly approvedAt: string;
-  readonly hasTimeline: boolean;
-  readonly hasComponents: boolean;
-  readonly hasSkill: boolean;
-};
-
-/** Conditions for the list, the parameters of `GET /v1/community/packs`. */
-export type CommunityPackQuery = {
-  readonly q?: string;
-  readonly author?: string;
-  readonly category?: string;
-  readonly tag?: string;
-  readonly access?: string;
-  readonly sort?: string;
-  readonly cursor?: string;
-  readonly limit?: number;
-};
-
-export type PacksProjection = {
-  readonly packs: readonly ProjectedPack[];
-  readonly nextCursor: string | null;
-  /** Public Packs that match. */
-  readonly total: number;
-};
-
 /** Each transfer has its own job, even when multiple projects start from the same Pack. */
 export const packJobPrefix = { download: "pack.download:", submit: "pack.submit:" } as const;
 
@@ -163,10 +127,3 @@ export type DownloadPackResult = {
   readonly hasTimeline: boolean;
   readonly hasCanvas: boolean;
 };
-
-/** The Packs of the community. A downloaded Pack is an ordinary directory. */
-export interface ApplicationPacksService {
-  observe(query?: CommunityPackQuery): Promise<PacksProjection>;
-  /** Download and verify a Pack and write its contents into an empty destination directory. */
-  download(input: DownloadPackInput): Promise<DownloadPackResult>;
-}

@@ -51,9 +51,3 @@ export type PackSubmissionResult = {
   readonly warnings: readonly string[];
   readonly problems: readonly PackProblem[];
 };
-
-export interface ApplicationPackAuthoringService {
-  validate(input: PackInput): Promise<PackValidation>;
-  submit(input: PackSubmit): Promise<PackSubmissionResult>;
-  update(input: PackUpdate): Promise<PackSubmissionResult>;
-}

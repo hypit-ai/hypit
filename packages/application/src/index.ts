@@ -39,16 +39,12 @@ export {
   packSkillFile,
   parsePackId,
   reservedPackNamespaces,
-  type ApplicationPacksService,
-  type CommunityPackQuery,
   type DownloadPackInput,
   type DownloadPackResult,
   type PackAccess,
   type PackAuthor,
   type PackCategory,
   type PackManifest,
-  type PacksProjection,
-  type ProjectedPack,
 } from "./packs.js";
 export {
   checkPackText,
@@ -84,7 +80,6 @@ export {
   type CommunityTag,
 } from "./community.js";
 export type {
-  ApplicationPackAuthoringService,
   PackInput,
   PackSubmit,
   PackUpdate,

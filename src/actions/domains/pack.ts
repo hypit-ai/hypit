@@ -8,15 +8,14 @@ import {
   packCategories,
   type CommunityMe,
   type CommunityMyPackState,
+  type CommunityPackItem,
   type CommunityPackVersion,
   type CommunitySubmission,
   type CommunityTag,
   type DownloadPackResult,
   type PackProblem,
-  type PacksProjection,
   type PackSubmissionResult,
   type PackValidation,
-  type ProjectedPack,
 } from "@hypit/application";
 import { HypitError, resolveLocalizedText, type LocalizedText } from "@hypit/project";
 import { LocalHostError, type LocalHostClient } from "../../cli/client.js";
@@ -66,7 +65,7 @@ async function askCommunity<Result>(
   }
 }
 
-function packContentWords(pack: ProjectedPack): string {
+function packContentWords(pack: CommunityPackItem): string {
   return [
     ...(pack.hasTimeline ? ["timeline"] : []),
     ...(pack.hasComponents ? ["components"] : []),
@@ -227,7 +226,7 @@ export const packActions: readonly ActionDefinition[] = [
     mcpName: "pack_search",
     title: "Search Packs of the Community",
     description:
-      "Search the Packs of the Hypit community (templates, components, assets and skills). When an account is signed in, the hidden Packs it may download are included.",
+      "Search the Packs of the Hypit community (templates, components, assets and skills).",
     domain: "pack",
     tier: "core",
     annotations: READ_OPEN,
@@ -248,8 +247,17 @@ export const packActions: readonly ActionDefinition[] = [
       for (const [name, value] of Object.entries({
         q: input.query, author: input.author, category: input.category, tag: input.tag, access: input.access, sort: input.sort, limit: input.limit, cursor: input.cursor,
       })) if (value !== undefined && value !== "") parameters.set(name, String(value));
-      const found = await host.request<PacksProjection>(`/api/packs?${parameters}`, { signal: ctx.signal });
-      const lines = found.packs.map(pack => [
+      const page = await askCommunity<{ items: CommunityPackItem[]; nextCursor: string | null; total: number }>(
+        host, `packs?${parameters}`, { signal: ctx.signal },
+      );
+      const found = {
+        packs: page.items.map(({ stats: _stats, summary, author, ...pack }) => ({
+          ...pack, description: summary, author: { name: author.name, handle: author.handle },
+        })),
+        nextCursor: page.nextCursor,
+        total: page.total,
+      };
+      const lines = page.items.map(pack => [
         pack.id.padEnd(32), pack.access.padEnd(6), `v${pack.version}`.padEnd(4), packContentWords(pack).padEnd(26), shownText(pack.title) || pack.id,
       ].join("  ").trimEnd());
       return {
@@ -464,7 +472,7 @@ export const packActions: readonly ActionDefinition[] = [
       const pack = found?.owned === true ? found : undefined;
       if (pack === undefined && submissions.length === 0) throw new HypitError("not-found", "pack-not-found", `You have not submitted a Pack ${packId}.`);
       const state = pack === undefined ? undefined : {
-        status: pack.status, visibility: pack.visibility, liveVersion: pack.liveVersion, reason: pack.reason,
+        status: pack.status, liveVersion: pack.liveVersion, reason: pack.reason,
         versions: pack.versions.map(({ version, approvedAt, live }) => ({ version, approvedAt, live })),
       };
       return {

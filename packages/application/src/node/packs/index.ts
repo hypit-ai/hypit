@@ -3,20 +3,14 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, rmdir, stat } 
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { projectCanvasFile, projectTimelineFile } from "@hypit/project";
-import type { ApplicationCommunityService, CommunityMyPackState, CommunityPackItem } from "../../community.js";
 import type { ApplicationJobTracker } from "../../jobs.js";
 import {
   assertRemotePackId,
   packJobPrefix,
   packManifestFile,
   packSkillFile,
-  type ApplicationPacksService,
-  type CommunityPackQuery,
   type DownloadPackInput,
   type DownloadPackResult,
-  type PackCategory,
-  type PacksProjection,
-  type ProjectedPack,
 } from "../../packs.js";
 import { parsePackManifest } from "./parse.js";
 import { downloadFile, TransferHttpError } from "./transfer.js";
@@ -40,28 +34,11 @@ export type PackContentGrantResolver = {
   }): Promise<PackGrantedObject>;
 };
 
-export type OpenNodeApplicationPacksOptions = {
-  readonly community: ApplicationCommunityService;
+export type DownloadPackOptions = {
   readonly grants: PackContentGrantResolver;
   /** Tracker that shows the progress of downloads and can cancel them. */
   readonly jobs?: ApplicationJobTracker;
 };
-
-/** The conditions of the public list, applied to Packs that only the signed-in account sees. */
-function matchesQuery(item: CommunityPackItem, query: CommunityPackQuery): boolean {
-  const needle = query.q?.trim().toLowerCase() ?? "";
-  const titles = typeof item.title === "string" ? [item.title] : Object.values(item.title);
-  return (needle === "" || titles.some(title => title.toLowerCase().includes(needle)))
-    && (query.author === undefined || item.author.handle === query.author)
-    && (query.category === undefined || item.category === query.category)
-    && (query.tag === undefined || item.tags.includes(query.tag))
-    && (query.access === undefined || item.access === query.access);
-}
-
-function projectPack(item: CommunityPackItem): ProjectedPack {
-  const { stats: _stats, summary, author, category, ...pack } = item;
-  return { ...pack, description: summary, author: { name: author.name, handle: author.handle }, category: category as PackCategory };
-}
 
 class PackDownloadError extends Error {
   constructor(readonly code: string, message: string, readonly status: number) {
@@ -105,36 +82,20 @@ async function downloadPackArchive(input: {
   }
 }
 
-export function openNodeApplicationPacks(options: OpenNodeApplicationPacksOptions): ApplicationPacksService {
-  const { community, grants, jobs } = options;
-
-  async function observe(query: CommunityPackQuery = {}): Promise<PacksProjection> {
-    const parameters = new URLSearchParams(Object.entries(query)
-      .flatMap(([name, value]) => value === undefined || value === "" ? [] : [[name, String(value)]]));
-    const page = await community.request<{ items: readonly CommunityPackItem[]; nextCursor: string | null; total: number }>(
-      `/v1/community/packs?${parameters}`,
-    );
-    // Hidden Packs, and those their author took down, are in no public list. The account finds them among its own.
-    const mine = query.cursor === undefined && await community.signedIn()
-      ? (await community.request<{ packs: readonly (CommunityPackItem & CommunityMyPackState)[] }>("/v1/community/me/packs")
-          .catch(() => ({ packs: [] }))).packs
-          .filter(item => item.liveVersion !== null && matchesQuery(item, query)
-            && (item.status === "unpublished" || (item.status === "active" && item.visibility === "entitled")))
-      : [];
-    const listed = new Set(page.items.map(item => item.id));
-    return {
-      packs: [...mine.filter(item => !listed.has(item.id)), ...page.items].map(projectPack),
-      nextCursor: page.nextCursor,
-      total: page.total,
-    };
+export async function downloadPack(
+  { grants, jobs }: DownloadPackOptions, input: DownloadPackInput,
+): Promise<DownloadPackResult> {
+  const { packId } = input;
+  assertRemotePackId(packId, "Pack id");
+  const targetDir = resolve(input.destinationDir);
+  const existing = await stat(targetDir).catch(() => undefined);
+  if (existing !== undefined && (!existing.isDirectory() || (await readdir(targetDir)).length > 0)) {
+    throw new PackDownloadError("pack-directory-occupied", `${targetDir} is already in use. Choose a directory that is empty or does not exist.`, 409);
   }
+  const controller = new AbortController();
+  const signal = input.signal === undefined ? controller.signal : AbortSignal.any([input.signal, controller.signal]);
 
-  async function downloadNow(
-    { packId }: DownloadPackInput,
-    targetDir: string,
-    signal: AbortSignal,
-    onProgress: (fraction: number) => void,
-  ): Promise<DownloadPackResult> {
+  async function downloadNow(onProgress: (fraction: number) => void): Promise<DownloadPackResult> {
     await mkdir(dirname(targetDir), { recursive: true });
     // Beside the destination, so that the finished directory only has to be renamed.
     const staged = await mkdtemp(join(dirname(targetDir), `.${basename(targetDir)}.`));
@@ -169,29 +130,16 @@ export function openNodeApplicationPacks(options: OpenNodeApplicationPacksOption
     }
   }
 
-  async function download(input: DownloadPackInput): Promise<DownloadPackResult> {
-    const { packId } = input;
-    assertRemotePackId(packId, "Pack id");
-    const targetDir = resolve(input.destinationDir);
-    const existing = await stat(targetDir).catch(() => undefined);
-    if (existing !== undefined && (!existing.isDirectory() || (await readdir(targetDir)).length > 0)) {
-      throw new PackDownloadError("pack-directory-occupied", `${targetDir} is already in use. Choose a directory that is empty or does not exist.`, 409);
-    }
-    const controller = new AbortController();
-    const signal = input.signal === undefined ? controller.signal : AbortSignal.any([input.signal, controller.signal]);
-    if (jobs === undefined) return await downloadNow(input, targetDir, signal, () => undefined);
-    const id = packJobPrefix.download + (input.downloadId ?? randomUUID());
-    if (jobs.observe().some(job => job.id === id)) {
-      throw new PackDownloadError("download-in-progress", "This download ID is already in use.", 409);
-    }
-    return await jobs.track({
-      id,
-      kind: "pack",
-      title: `Downloading ${packId}`,
-      progress: 0,
-      cancel: () => controller.abort(new Error(`The download of ${packId} was cancelled.`)),
-    }, job => downloadNow(input, targetDir, signal, progress => job.update({ progress })));
+  if (jobs === undefined) return await downloadNow(() => undefined);
+  const id = packJobPrefix.download + (input.downloadId ?? randomUUID());
+  if (jobs.observe().some(job => job.id === id)) {
+    throw new PackDownloadError("download-in-progress", "This download ID is already in use.", 409);
   }
-
-  return { observe, download };
+  return await jobs.track({
+    id,
+    kind: "pack",
+    title: `Downloading ${packId}`,
+    progress: 0,
+    cancel: () => controller.abort(new Error(`The download of ${packId} was cancelled.`)),
+  }, job => downloadNow(progress => job.update({ progress })));
 }
