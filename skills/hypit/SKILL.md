@@ -93,6 +93,7 @@ live Host (add `--json` when scripting or verifying, or call the equivalent MCP 
 | Check active Studio surfaces, comments, or jobs | `hypit studio context`, `hypit comments list`, `hypit jobs list` / `studio_context`, `comments_list`, `jobs_list` |
 | Inspect project, accepted assets, or media metadata | `hypit project inspect`, `hypit asset inspect [path]` / `project_inspect`, `asset_inspect` |
 | Search or download Packs of the community | `hypit pack search [query]`, `hypit pack download <id> [--dir <path>]`, `hypit pack redeem <code>` / `pack_search`, `pack_download`, `pack_redeem` |
+| Start from a Pack | In Studio use the project already opened. After a CLI download run `hypit project setup init --directory <downloaded-directory>` / `project_setup` with `mode=init`. |
 | Prepare a directory or ZIP, validate locally, submit or patch an owned Pack | `hypit project inspect --usage`, `hypit pack validate`, `hypit pack submit`, `hypit pack update`, `hypit pack status` / `pack_*` (see [Making & Publishing Packs](references/contracts/pack-authoring.md)) |
 | Inspect, read, or check project components | `hypit component inspect [name[#offering]\|--mode check]` / `component_inspect`, `component_read` |
 | Inspect timeline overview, item, track, mix, stack at `t`, or SVML | `hypit nle inspect [--mode overview\|item\|track\|mix\|at\|svml]` / `nle_inspect` |

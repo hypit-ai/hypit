@@ -141,6 +141,13 @@ hypit pack update lin.sunrise --clear-tags
 
 ## Download and use
 
-Run `hypit pack download lin.sunrise` to extract into an empty directory. Copy the files needed
-by an existing project, or run `hypit project setup init --directory lin.sunrise` to use the
-download itself as a project. Keep `pack.json` in place.
+Studio opens the new project when you use a Pack. Work directly in that project. For a fresh
+copy from the CLI, run these commands from the parent directory you want to use.
+
+```sh
+hypit pack download lin.sunrise --dir ./sunrise-edit
+hypit project setup init --directory ./sunrise-edit
+```
+
+Keep `pack.json` in place. Each copy has its own `hypit.project.json`, editable files and local
+project identity. Read the project's `SKILL.md` if present and inspect unfamiliar code before use.

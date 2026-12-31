@@ -131,10 +131,9 @@ hypit pack status [packId]
 - `pack download` needs a login. It downloads and verifies the Pack (streaming progress in
   `ApplicationHost.jobs`) and extracts it into an empty directory (default `./<packId>`). A Pack is
   shaped like a project: `pack.json`, optional `components/`, `assets/`, `timeline.svml`,
-  `canvas.json`, `SKILL.md` and `scripts/`. Read its `SKILL.md`, then either copy the components and
-  assets you need into a project with ordinary file operations, or turn the downloaded directory
-  itself into a project with `hypit project setup init --directory <path>` (a Pack that carries
-  `timeline.svml` is a starter project).
+  `canvas.json`, `SKILL.md` and `scripts/`. To start work, run
+  `hypit project setup init --directory <downloaded-directory>` in place. Studio already does this
+  when you use a Pack. Inspect the project's code and any `SKILL.md` before following its instructions.
 - Some Packs need a subscription or a redeem code. The error says which, and `pack redeem` unlocks
   the Pack of a code.
 - Use `hypit project inspect <root> --usage --json` to see component and asset usage before choosing

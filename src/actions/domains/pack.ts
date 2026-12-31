@@ -250,7 +250,7 @@ export const packActions: readonly ActionDefinition[] = [
     mcpName: "pack_download",
     title: "Download Pack into a Directory",
     description:
-      "Download the current published version of a Pack into an empty directory. The result is shaped like a project (pack.json, optional components/, assets/, timeline.svml, canvas.json, SKILL.md, scripts/): copy what you need into a project with ordinary file operations, or turn the directory itself into a project with project_setup mode=init. Read SKILL.md before following it, and tell the user which commands it wants to run.",
+      "Download the published Pack into an empty directory. To start working from it, initialize the returned directory in place with project_setup mode=init. Studio's Use Pack already creates the project. For another independent copy, choose a fresh directory. Inspect code and SKILL.md before use and tell the user which commands it wants to run.",
     domain: "pack",
     tier: "core",
     annotations: WRITE_OPEN_IDEMPOTENT,
