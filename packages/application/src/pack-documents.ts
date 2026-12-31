@@ -3,10 +3,11 @@ import { isValidLocaleTag, type LocalizedText } from "@hypit/project";
 /*
  * Shared Pack inspection, Offering, Asset, and external storefront listing types.
  * A Pack carries only `pack.json` inside its archive; storefront cover, demo videos,
- * and platform shelf metadata (category, tags) live outside the Pack in `listing`.
+ * and community metadata live outside the archive.
  */
 
 export const maxPackTags = 5 as const;
+export const maxPackVideos = 3 as const;
 /** A tag ID. Its names in each language are kept by the community. */
 export const packTagPattern = /^[a-z0-9][a-z0-9-]{0,28}[a-z0-9]$/u;
 
@@ -49,6 +50,9 @@ export type PackProjectFacts = {
   readonly canvasNodeCount: number | null;
 };
 
+/** A line of code or instructions to review before using a Pack. */
+export type PackTextNotice = { readonly file: string; readonly line: number; readonly text: string };
+
 /** What a Pack contains, extracted from its files. */
 export type PackContentsFacts = {
   readonly hasTimeline: boolean;
@@ -62,6 +66,7 @@ export type PackContentsFacts = {
   readonly components: number;
   readonly offerings?: readonly PackOffering[];
   readonly assets: readonly PackInspectAsset[];
+  readonly notices: readonly PackTextNotice[];
 };
 
 /** One rule a submission breaks. `path` locates it in the file, for example `videos[0].src`. */

@@ -1,5 +1,4 @@
-/** One line of a text file, for people to look at. */
-export type PackTextNotice = { readonly file: string; readonly line: number; readonly text: string };
+import type { PackTextNotice } from "@hypit/application";
 
 const maxNoticeLength = 300;
 

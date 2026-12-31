@@ -16,19 +16,6 @@ import { errorText } from "./problems.js";
 
 export type ListingMediaUse = "cover-poster" | "cover-preview" | "video" | "video-poster";
 
-export type ListingMediaRef = {
-  /** Request-local media path (e.g. `listing/cover.webp`). */
-  readonly file: string;
-  readonly use: ListingMediaUse;
-  /** Field path in the listing object (e.g. `cover.poster`, `videos[0].src`). */
-  readonly field: string;
-};
-
-export type CheckedPackListing = {
-  readonly problems: readonly PackFieldProblem[];
-  readonly media: readonly ListingMediaRef[];
-};
-
 type Report = (path: string, message: string) => void;
 type Fields = Readonly<Record<string, unknown>>;
 
@@ -44,7 +31,6 @@ export const listingMediaRules: Readonly<Record<ListingMediaUse, {
   "video-poster": { kind: "image", extensions: [".jpg", ".jpeg", ".png", ".webp"], names: "a JPG, PNG or WebP image", maxBytes: 1024 * 1024 },
 };
 
-export const maxVideos = 3;
 const maxTitleLength = 200;
 const maxSummaryLength = 1000;
 const maxPromptLength = 4000;
@@ -114,94 +100,16 @@ export function checkManifestDocument(raw: unknown, context: {
   }
 }
 
-/** Validates external storefront listing metadata against the supplied media files. */
-export function checkListingDocument(raw: unknown, context: {
-  readonly listingFiles: ReadonlyMap<string, { readonly address: string; readonly bytes: number }>;
-}): CheckedPackListing {
-  const problems: PackFieldProblem[] = [];
-  const media: ListingMediaRef[] = [];
-  const result = { problems, media };
-  const report: Report = (path, message) => { problems.push({ path, message }); };
-  if (!isFields(raw)) {
-    report("", "The storefront listing must be a JSON object.");
-    return result;
-  }
-
-  const refer = (value: unknown, use: ListingMediaUse, field: string, required: boolean): void => {
-    const rule = listingMediaRules[use];
-    if (value === undefined || value === "") {
-      if (required) report(field, `This needs ${rule.names}.`);
-      return;
-    }
-    if (typeof value !== "string" || !value.startsWith("listing/")) {
-      report(field, "Choose a cover or video file.");
-      return;
-    }
-    if (!context.listingFiles.has(value)) {
-      report(field, `${value} does not exist.`);
-      return;
-    }
-    media.push({ file: value, use, field });
-    if (!rule.extensions.includes(extname(value).toLowerCase())) {
-      report(field, `${value} must be ${rule.names}.`);
-    }
-  };
-
-  const aspect = (value: unknown, field: string): void => {
-    if (value !== undefined && value !== "" && !(typeof value === "string" && /^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/u.test(value))) {
-      report(field, 'The aspect must be written as width and height, such as "16:9".');
-    }
-  };
-
-  reportUnknown(raw, ["tags", "cover", "videos"], "", report);
-  if (raw.tags !== undefined) {
-    if (!Array.isArray(raw.tags)) {
-      report("tags", "Tags must be a list of tag IDs.");
-    } else {
-      const tags = raw.tags;
-      if (tags.length > maxPackTags) report("tags", `At most ${maxPackTags} tags are allowed.`);
-      tags.forEach((tag, index) => {
-        if (typeof tag !== "string" || !packTagPattern.test(tag)) report(`tags[${index}]`, "This is not a tag ID.");
-        else if (tags.indexOf(tag) !== index) report(`tags[${index}]`, `The tag "${tag}" is repeated.`);
-      });
-    }
-  }
-
-  if (raw.cover !== undefined && !isFields(raw.cover)) report("cover", "The cover must be a JSON object.");
-  else {
-    const cover: Fields = raw.cover ?? {};
-    reportUnknown(cover, ["aspect", "focus", "poster", "preview"], "cover.", report);
-    aspect(cover.aspect, "cover.aspect");
-    if (cover.focus !== undefined && cover.focus !== "" && !isPackTextFilled(cover.focus)) {
-      report("cover.focus", 'The focus must be a text such as "50% 30%".');
-    }
-    refer(cover.poster, "cover-poster", "cover.poster", false);
-    refer(cover.preview, "cover-preview", "cover.preview", false);
-  }
-
-  if (raw.videos !== undefined && !Array.isArray(raw.videos)) report("videos", "The videos must be a list.");
-  else {
-    const videos: readonly unknown[] = raw.videos ?? [];
-    if (videos.length > maxVideos) report("videos", `At most ${maxVideos} videos are allowed.`);
-    const ids = new Set<string>();
-    videos.forEach((video, index) => {
-      const at = `videos[${index}]`;
-      if (!isFields(video)) return report(at, "A video must be a JSON object.");
-      reportUnknown(video, ["id", "title", "src", "poster", "aspect"], `${at}.`, report);
-      if (!isPackTextFilled(video.id)) report(`${at}.id`, missing);
-      else if (ids.has(video.id)) report(`${at}.id`, `The ID "${video.id}" is repeated.`);
-      else ids.add(video.id);
-      if (video.title !== undefined) {
-        problems.push(...checkPackText(video.title, `${at}.title`));
-        checkTextBounds(video.title, `${at}.title`, maxTitleLength, report);
-      }
-      aspect(video.aspect, `${at}.aspect`);
-      refer(video.src, "video", `${at}.src`, true);
-      refer(video.poster, "video-poster", `${at}.poster`, false);
-    });
-  }
-
-  return result;
+/** Local checks only. The community owns the set of available tags. */
+export function checkPackTags(tags: readonly string[]): PackProblem[] {
+  const problems: PackProblem[] = [];
+  const report = (path: string, message: string) => problems.push({ file: "listing", path, message });
+  if (tags.length > maxPackTags) report("tags", `At most ${maxPackTags} tags are allowed.`);
+  tags.forEach((tag, index) => {
+    if (!packTagPattern.test(tag)) report(`tags[${index}]`, "This is not a tag ID.");
+    else if (tags.indexOf(tag) !== index) report(`tags[${index}]`, `The tag "${tag}" is repeated.`);
+  });
+  return problems;
 }
 
 function megabytes(bytes: number): string {

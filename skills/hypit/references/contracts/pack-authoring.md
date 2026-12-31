@@ -49,7 +49,7 @@ Use the username from `hypit pack profile` for the ID prefix. Keep the ID on upd
 Run `hypit pack validate ./release --json` on a trusted directory or ZIP. Validation loads component
 code locally and uploads nothing. Check `problems` and review the full file list in `paths` for private or unused files.
 Pass the returned `sha256` as `--expected-sha256` (`expectedSha256` in MCP) to pin the archive.
-Review separate media independently.
+Review separate media independently. Check tag IDs with `hypit pack tags` before submission.
 
 Only publish with explicit authorization. A submission may go live immediately or await review.
 Cover, preview and demo videos are optional even with a timeline. Export separately if requested.
@@ -59,7 +59,7 @@ hypit pack submit ./release
 hypit pack status lin.sunrise
 ```
 
-For an owned Pack, change only the requested fields. Omitted fields are preserved.
+For an owned, published Pack, change only the requested fields. Omitted fields are preserved.
 These are independent examples.
 
 ```sh

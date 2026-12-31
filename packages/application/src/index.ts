@@ -52,6 +52,7 @@ export {
   checkPackText,
   isPackTextFilled,
   maxPackTags,
+  maxPackVideos,
   packAssetKinds,
   packOfferingKinds,
   packTagPattern,
@@ -64,6 +65,7 @@ export {
   type PackOfferingMedium,
   type PackProblem,
   type PackProjectFacts,
+  type PackTextNotice,
 } from "./pack-documents.js";
 export {
   communityErrorCategory,
@@ -82,6 +84,7 @@ export {
 export type {
   ApplicationPackAuthoringService,
   PackInput,
+  PackSubmit,
   PackUpdate,
   PackSubmissionResult,
   PackValidation,

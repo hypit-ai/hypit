@@ -2,6 +2,9 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  communityErrorCategory,
+  maxPackTags,
+  maxPackVideos,
   packAccessLevels,
   packCategories,
   type CommunityMe,
@@ -10,7 +13,6 @@ import {
   type CommunitySubmission,
   type CommunityTag,
   type DownloadPackResult,
-  type PackContentsFacts,
   type PackProblem,
   type PacksProjection,
   type PackSubmissionResult,
@@ -90,8 +92,8 @@ const mediaFields = {
   cover: s.string({ minLength: 1, description: "Optional JPG, PNG or WebP poster up to 1 MB." }),
   preview: s.string({ minLength: 1, description: "Optional MP4 or WebM hover preview up to 5 MB." }),
   video: videoPath,
-  videos: s.array(videoPath, { minItems: 1, maxItems: 3, description: "Replace the complete video list." }),
-  tags: s.array(s.string({ minLength: 1 }), { maxItems: 5, description: "Community tag IDs." }),
+  videos: s.array(videoPath, { minItems: 1, maxItems: maxPackVideos, description: "Replace the complete video list." }),
+  tags: s.array(s.string({ minLength: 1 }), { maxItems: maxPackTags, description: "Community tag IDs." }),
 };
 const wait = s.boolean("Wait for the server check (default true).");
 
@@ -111,7 +113,8 @@ function packInput(input: Input) {
 }
 
 const unfinishedStatuses: ReadonlySet<string> = new Set(["uploading", "checking"]);
-const openStatuses: ReadonlySet<string> = new Set(["uploading", "checking", "in_review"]);
+const openStatuses: ReadonlySet<string> = new Set([...unfinishedStatuses, "in_review"]);
+const failedStatuses: ReadonlySet<string> = new Set(["invalid", "failed", "withdrawn", "returned", "removed"]);
 
 const submissionStatusTexts: Readonly<Record<string, string>> = {
   uploading: "The upload is not complete.",
@@ -125,11 +128,17 @@ const submissionStatusTexts: Readonly<Record<string, string>> = {
   removed: "An administrator took this version down.",
 };
 
+function submissionDetails(submission: CommunitySubmission): readonly string[] {
+  return [
+    submissionStatusTexts[submission.status] ?? "",
+    ...(submission.reason ? [`reason: ${submission.reason}`] : []),
+  ].filter(Boolean);
+}
+
 function submissionLines(submission: CommunitySubmission): readonly string[] {
   return [
     `submission ${submission.id}: ${submission.status}${submission.version === null ? "" : `, version ${submission.version}`}, ${submission.createdAt}`,
-    `  ${submissionStatusTexts[submission.status] ?? ""}`,
-    ...(submission.reason === null || submission.reason === "" ? [] : [`  reason: ${submission.reason}`]),
+    ...submissionDetails(submission).map(line => `  ${line}`),
     ...problemLines(submission.problems),
   ];
 }
@@ -156,7 +165,8 @@ async function waitForCheck(ctx: ActionContext, host: LocalHostClient, submitted
       failures = 0;
     } catch (error) {
       ctx.signal.throwIfAborted();
-      // The check goes on without this connection, so a few failed requests do not matter.
+      // Retry transport failures and transient HTTP errors, never a rejected request.
+      if (error instanceof HypitError || (error instanceof LocalHostError && communityErrorCategory(error.status) !== "unavailable")) throw error;
       failures += 1;
       if (failures >= maxFailedPolls) throw error;
     }
@@ -196,11 +206,11 @@ async function sendPack(ctx: ActionContext, input: Input, action: "submit" | "up
     value: { submission, problems: submission.problems },
     text: [
       `${submission.packId}: ${submission.status}`,
-      submissionStatusTexts[submission.status] ?? "",
+      ...submissionDetails(submission),
       ...problemLines(submission.problems),
       ...(unfinishedStatuses.has(submission.status) ? [`See the result with hypit pack status ${submission.packId}`] : []),
-    ].filter(line => line !== "").join("\n"),
-    ...(["invalid", "failed", "withdrawn"].includes(submission.status) ? { failed: true } : {}),
+    ].join("\n"),
+    ...(failedStatuses.has(submission.status) ? { failed: true } : {}),
   };
 }
 
@@ -343,10 +353,9 @@ export const packActions: readonly ActionDefinition[] = [
     inputSchema: s.object({ source: localPath, ...mediaFields }, { required: ["source"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
-      const { problems, contents, warnings, paths, assetCount, packId, sha256 } = await host.request<PackValidation>("/api/packs/validate", {
+      const { problems, contents: facts, warnings, paths, assetCount, packId, sha256 } = await host.request<PackValidation>("/api/packs/validate", {
         method: "POST", body: packInput(input), signal: ctx.signal,
       });
-      const facts = contents as (PackContentsFacts & { readonly notices?: readonly unknown[] }) | null;
       const project = facts?.project;
       const assets = (facts?.assets ?? []).map(({ waveform: _waveform, ...asset }) => asset);
       return {
@@ -362,7 +371,7 @@ export const packActions: readonly ActionDefinition[] = [
             `${packId ?? "Pack"}: ${facts.files} files, ${formatBytes(facts.bytes)}, ${facts.components} components`,
             `offerings: ${facts.offerings?.length ?? 0}`,
             `assets: ${assetCount} (${assets.length} previewable)`,
-            ...(facts.notices === undefined || facts.notices.length === 0 ? [] : [`code and text notices: ${facts.notices.length}`]),
+            ...(facts.notices.length === 0 ? [] : [`code and text notices: ${facts.notices.length}`]),
           ]),
         ].join("\n"),
         ...(problems.length === 0 ? {} : { cliExitCode: 1, failed: true }),
@@ -397,7 +406,7 @@ export const packActions: readonly ActionDefinition[] = [
       zip: localPath,
       expectedSha256,
       ...mediaFields,
-      appendVideos: s.array(videoPath, { minItems: 1, maxItems: 3, description: "Append videos without replacing existing ones." }),
+      appendVideos: s.array(videoPath, { minItems: 1, maxItems: maxPackVideos, description: "Append videos without replacing existing ones." }),
       remove: s.array(s.string({ minLength: 1 }), { minItems: 1, description: "Remove cover, preview, videos or video:<id>." }),
       clearTags: s.boolean("Remove all community tags."),
       baseVersion: s.integer({ minimum: 1, description: "Refuse if the published version has changed." }),
@@ -424,7 +433,12 @@ export const packActions: readonly ActionDefinition[] = [
       const packId = text(input.packId);
       const submissions = await mySubmissions(host, ctx.signal, packId);
       if (packId === undefined) {
-        const latest = [...new Map([...submissions].reverse().map(entry => [entry.packId, entry])).values()];
+        const seen = new Set<string>();
+        const latest = submissions.filter(entry => {
+          if (seen.has(entry.packId)) return false;
+          seen.add(entry.packId);
+          return true;
+        });
         return {
           value: { submissions: latest },
           text: latest.length === 0 ? "You have not submitted a Pack." : latest.flatMap(entry => [entry.packId, ...submissionLines(entry).map(line => `  ${line}`)]).join("\n"),

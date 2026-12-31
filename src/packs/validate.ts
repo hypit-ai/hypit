@@ -3,6 +3,7 @@ import { basename, extname, join } from "node:path";
 import {
   isValidRemotePackId,
   type PackContentsFacts,
+  type PackTextNotice,
   type PackFieldProblem,
   type PackInspectAsset,
   type PackProjectFacts,
@@ -51,14 +52,13 @@ import {
 } from "./files.js";
 import { readPackMedia, readPackWaveform, type PackMediaFacts } from "./media.js";
 import { errorText, PackProblemList } from "./problems.js";
-import { decodePackText, findInstructionNotices, findPrivateText, isSvgText, type PackTextNotice } from "./text.js";
+import { decodePackText, findInstructionNotices, findPrivateText, isSvgText } from "./text.js";
 
 type PackFingerprint = { readonly kind: "component" | "asset"; readonly name: string; readonly sha256: string };
 
 /** What was read from a Pack. The admin page shows `notices`, and `fingerprints` find copies of restricted content. */
 export type ExtractedPackContents = PackContentsFacts & {
   readonly fingerprints: readonly PackFingerprint[];
-  readonly notices: readonly PackTextNotice[];
 };
 
 export type PackInspection = {

@@ -92,13 +92,17 @@ function communityQuery(parameters: URLSearchParams): CommunityPackQuery {
 }
 
 async function handleAuthoringRoutes(
-  service: ApplicationPackAuthoringService, request: IncomingMessage, response: ServerResponse,
+  service: ApplicationPackAuthoringService | undefined, request: IncomingMessage, response: ServerResponse,
   path: string, signal: AbortSignal,
 ): Promise<boolean> {
   if (request.method !== "POST" || (path !== "validate" && path !== "submit" && path !== "update")) return false;
+  if (!service) {
+    fail(response, "unavailable", "pack-authoring-unavailable", "Pack authoring is unavailable on this Host.");
+    return true;
+  }
   const body = record(await jsonBody(request), "Pack request");
   const allowed = ["source", ...(path === "validate" ? [] : ["expectedSha256"]), "cover", "preview", "videos", "tags", ...(path === "update"
-    ? ["packId", "remove", "baseVersion", "appendVideos"] : ["access"])];
+    ? ["packId", "remove", "baseVersion", "appendVideos"] : path === "submit" ? ["access"] : [])];
   for (const key of Object.keys(body)) if (!allowed.includes(key)) throw invalid(`Unknown Pack field: ${key}.`);
   const files = (value: unknown) => names(value, "videos").map(localPathOf);
   const media = {
@@ -145,24 +149,23 @@ export async function handlePacksRoutes(
     return true;
   }
   const { packs, packAuthoring } = ctx.application;
-  if (packs === undefined) {
-    fail(response, "unavailable", "packs-unavailable", "Packs service is unavailable on this Host.");
-    return true;
-  }
-
   const disconnected = new AbortController();
   response.once("close", () => disconnected.abort());
 
   try {
+    if (await handleAuthoringRoutes(
+      packAuthoring, request, response, url.pathname.slice("/api/packs/".length), disconnected.signal,
+    )) return true;
+
+    if (packs === undefined) {
+      fail(response, "unavailable", "packs-unavailable", "Packs service is unavailable on this Host.");
+      return true;
+    }
     // GET /api/packs?q=...
     if (request.method === "GET" && url.pathname === "/api/packs") {
       sendJson(response, 200, await packs.observe(communityQuery(url.searchParams)));
       return true;
     }
-
-    if (packAuthoring !== undefined && await handleAuthoringRoutes(
-      packAuthoring, request, response, url.pathname.slice("/api/packs/".length), disconnected.signal,
-    )) return true;
 
     // POST /api/packs/:packId/download
     const downloadMatch = /^\/api\/packs\/([^/]+)\/download$/u.exec(url.pathname);

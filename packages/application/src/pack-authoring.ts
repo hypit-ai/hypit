@@ -1,21 +1,24 @@
 import type { CommunitySubmission } from "./community.js";
-import type { PackProblem } from "./pack-documents.js";
+import type { PackContentsFacts, PackProblem } from "./pack-documents.js";
 import type { PackAccess } from "./packs.js";
 
 /** Absolute paths on the local Host. No paths are sent to the community. */
 export type PackInput = {
   readonly source: string;
-  /** Refuse changes between a preview and its explicit confirmation. */
-  readonly expectedSha256?: string;
   readonly cover?: string;
   readonly preview?: string;
   readonly videos?: readonly string[];
   readonly tags?: readonly string[];
-  readonly access?: PackAccess;
   readonly signal?: AbortSignal;
 };
 
-export type PackUpdate = Omit<PackInput, "source" | "access"> & {
+export type PackSubmit = PackInput & {
+  /** Refuse changes since local validation. */
+  readonly expectedSha256?: string;
+  readonly access?: PackAccess;
+};
+
+export type PackUpdate = Omit<PackSubmit, "source" | "access"> & {
   readonly packId: string;
   readonly source?: string;
   readonly baseVersion?: number;
@@ -31,7 +34,7 @@ export type PackValidation = {
   readonly assetCount: number;
   readonly problems: readonly PackProblem[];
   /** What the server will extract from the Pack, or null when it cannot be read. */
-  readonly contents: Readonly<Record<string, unknown>> | null;
+  readonly contents: PackContentsFacts | null;
   /** Checks that could not be made, and things to know that do not keep the Pack from being submitted. */
   readonly warnings: readonly string[];
 };
@@ -44,6 +47,6 @@ export type PackSubmissionResult = {
 
 export interface ApplicationPackAuthoringService {
   validate(input: PackInput): Promise<PackValidation>;
-  submit(input: PackInput): Promise<PackSubmissionResult>;
+  submit(input: PackSubmit): Promise<PackSubmissionResult>;
   update(input: PackUpdate): Promise<PackSubmissionResult>;
 }

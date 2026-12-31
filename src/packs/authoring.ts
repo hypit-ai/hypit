@@ -3,16 +3,16 @@ import { copyFile, lstat, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import {
-  CommunityRequestError, packJobPrefix,
+  CommunityRequestError, maxPackVideos, packJobPrefix,
   type ApplicationCommunityService, type ApplicationJobTracker, type ApplicationPackAuthoringService,
   type CommunityMyPackState, type CommunityPackDetail, type CommunitySubmission, type CommunityTag,
-  type PackInput, type PackUpdate, type PackSubmissionResult, type PackProblem, type PackValidation,
+  type PackSubmit, type PackUpdate, type PackSubmissionResult, type PackValidation,
 } from "@hypit/application";
 import { sha256File, uploadFile } from "@hypit/application/node";
 import { HypitError } from "@hypit/project";
 import type { LocalMediaToolchain } from "@hypit/render-local/media";
 import { prepareArchive, type Archive } from "./archive.js";
-import { checkListingDocument, checkListingMediaFile, listingMediaRules, maxVideos, type ListingMediaUse } from "./documents.js";
+import { checkPackTags, checkListingMediaFile, listingMediaRules, type ListingMediaUse } from "./documents.js";
 
 export type OpenPackAuthoringOptions = {
   readonly community: ApplicationCommunityService;
@@ -21,7 +21,7 @@ export type OpenPackAuthoringOptions = {
 };
 
 type Target = { method: string; url: string; headers: Readonly<Record<string, string>> };
-type Input = PackInput | PackUpdate;
+type Input = PackSubmit | PackUpdate;
 
 function invalid(message: string): never {
   throw new HypitError("invalid-request", "invalid-pack-input", message);
@@ -41,8 +41,8 @@ async function prepareListing(input: Input, directory: string, tools: LocalMedia
   const append = "appendVideos" in input ? input.appendVideos : undefined;
   const paths = input.videos ?? append;
   const files = new Map<string, Archive>();
-  const problems: PackProblem[] = [];
-  const snapshot = async (source: string, stem: string, use: ListingMediaUse) => {
+  const problems = checkPackTags(input.tags ?? []);
+  const snapshot = async (source: string, stem: string, use: ListingMediaUse, field: string) => {
     signal.throwIfAborted();
     const name = stem + extname(source).toLowerCase();
     const address = join(directory, name);
@@ -53,32 +53,27 @@ async function prepareListing(input: Input, directory: string, tools: LocalMedia
     });
     const limit = listingMediaRules[use].maxBytes;
     if (!info?.isFile() || info.size < 1 || info.size > limit) {
-      problems.push({ file, path: "", message: `Expected a regular file between 1 and ${limit} bytes.` });
+      problems.push({ file: "listing", path: field, message: `Expected a regular file between 1 and ${limit} bytes.` });
       return file;
     }
     await copyFile(source, address);
-    files.set(file, { address, bytes: (await lstat(address)).size, sha256: await sha256File(address) });
+    const bytes = (await lstat(address)).size;
+    const issues = await checkListingMediaFile({ file, use, field, address, bytes, tools, signal });
+    problems.push(...issues);
+    if (!issues.length) files.set(file, { address, bytes, sha256: await sha256File(address) });
     return file;
   };
-  if (paths && (paths.length === 0 || paths.length > maxVideos)) invalid("Specify one to three videos.");
+  if (paths && (paths.length === 0 || paths.length > maxPackVideos)) invalid("Specify one to three videos.");
   const cover = {
-    ...(input.cover === undefined ? {} : { poster: await snapshot(input.cover, "cover", "cover-poster") }),
-    ...(input.preview === undefined ? {} : { preview: await snapshot(input.preview, "cover-preview", "cover-preview") }),
+    ...(input.cover === undefined ? {} : { poster: await snapshot(input.cover, "cover", "cover-poster", "cover.poster") }),
+    ...(input.preview === undefined ? {} : { preview: await snapshot(input.preview, "cover-preview", "cover-preview", "cover.preview") }),
   };
   const videos = [];
   for (const [index, path] of (paths ?? []).entries()) {
     videos.push({
       id: append ? `demo-${randomUUID().slice(0, 12)}` : `video-${index + 1}`,
-      src: await snapshot(path, `video-${index + 1}`, "video"),
+      src: await snapshot(path, `video-${index + 1}`, "video", `videos[${index}].src`),
     });
-  }
-  if (problems.length) return { cover, videos, files, problems };
-  const checked = checkListingDocument({ cover, videos, tags: input.tags }, { listingFiles: files });
-  for (const issue of checked.problems) problems.push({ file: "listing", ...issue });
-  if (!problems.length) {
-    for (const ref of checked.media) {
-      problems.push(...await checkListingMediaFile({ ...ref, ...files.get(ref.file)!, tools, signal }));
-    }
   }
   return { cover, videos, files, problems };
 }
@@ -96,7 +91,7 @@ function checkPatch(input: PackUpdate, current: CommunityPackDetail): number {
   }
   if (input.videos && input.appendVideos) invalid("Choose either replacement or additional videos.");
   const retained = remove.includes("videos") ? 0 : old.filter(video => !remove.includes(`video:${video.id}`)).length;
-  if (input.appendVideos && retained + input.appendVideos.length > maxVideos) invalid("At most three videos may remain.");
+  if (input.appendVideos && retained + input.appendVideos.length > maxPackVideos) invalid("At most three videos may remain.");
   return input.appendVideos ? retained : 0;
 }
 
@@ -111,13 +106,12 @@ export function openPackAuthoring({ community, tools, jobs }: OpenPackAuthoringO
     if (result?.packId && result.packId !== packId) {
       problems.push({ file: "pack.json", path: "id", message: `Expected ${packId}, found ${result.packId}.` });
     }
-    if (input.tags && new Set(input.tags).size !== input.tags.length) {
-      problems.push({ file: "listing", path: "tags", message: "Duplicate tags." });
-    }
     const validation: PackValidation = {
       ...(packId === undefined ? {} : { packId }), problems, contents: result?.contents ?? null,
       ...(result?.sha256 && { sha256: result.sha256 }),
-      paths: result?.paths ?? [], assetCount: result?.assetCount ?? 0, warnings: result?.warnings ?? [],
+      paths: result?.paths ?? [], assetCount: result?.assetCount ?? 0,
+      warnings: input.tags?.length && !media.problems.length
+        ? ["Tag IDs were checked locally for format only. Use hypit pack tags to check availability."] : [],
     };
     return { validation, media, archive: result?.archive };
   }
@@ -156,7 +150,7 @@ export function openPackAuthoring({ community, tools, jobs }: OpenPackAuthoringO
         }
         if (input.tags?.length) {
           const { tags } = await community.request<{ tags: CommunityTag[] }>("/v1/community/tags", { signal: stop });
-          for (const id of input.tags) if (!tags.some(tag => tag.id === id)) invalid(`Unknown tag: ${id}.`);
+          for (const id of input.tags) if (!tags.some(tag => tag.id === id)) invalid(`Unknown tag: ${id}. Run hypit pack tags to list available IDs.`);
         }
         const uploads = new Map<string, Archive>();
         const declare = (file: string, name = file) => {

@@ -12,14 +12,16 @@ import { addLoadedComponents, inspectPack } from "./validate.js";
 
 export type Archive = { address: string; bytes: number; sha256: string };
 
+type ArchiveValidation = Omit<PackValidation, "warnings">;
+
 /** Inspect the actual upload in a private temporary directory. Only a local folder gets workspace exclusions. */
 export async function prepareArchive(
   source: string, temporary: string, tools: LocalMediaToolchain, signal: AbortSignal, expectedSha256?: string,
-): Promise<PackValidation & { archive?: Archive }> {
+): Promise<ArchiveValidation & { archive?: Archive }> {
   const address = join(temporary, "pack.zip");
   const directory = join(temporary, "contents");
-  const fail = (message: string, file = ""): PackValidation => ({
-    problems: [{ file, path: "", message }], contents: null, warnings: [], paths: [], assetCount: 0,
+  const fail = (message: string, file = ""): ArchiveValidation => ({
+    problems: [{ file, path: "", message }], contents: null, paths: [], assetCount: 0,
   });
   const limits = packArchiveLimits;
   let archive: Archive;
@@ -28,7 +30,7 @@ export async function prepareArchive(
     const info = await lstat(source);
     if (info.isDirectory()) {
       const { files: selected, problems } = await listPackFiles(source, { local: true, workspaceRoot: true });
-      if (problems.length) return { problems, contents: null, warnings: [], paths: [], assetCount: 0 };
+      if (problems.length) return { problems, contents: null, paths: [], assetCount: 0 };
       if (!selected.some(file => file.path === packManifestFile)) return fail("Missing at the root of the selected directory.", packManifestFile);
       const invalid = selected.find(file => !isPortablePackPath(file.path));
       if (invalid) return fail("Choose a portable file name.", invalid.path);
@@ -70,6 +72,6 @@ export async function prepareArchive(
   const { fingerprints: _private, ...shown } = contents;
   return {
     archive, sha256: archive.sha256, ...(inspection.packId === undefined ? {} : { packId: inspection.packId }),
-    contents: shown, assetCount: inspection.assetCount, paths: files.map(file => file.path), problems: inspection.problems.list(), warnings: [],
+    contents: shown, assetCount: inspection.assetCount, paths: files.map(file => file.path), problems: inspection.problems.list(),
   };
 }
