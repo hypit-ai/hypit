@@ -74,14 +74,15 @@ export async function loadPackComponents(input: {
   readonly timeline?: string;
 }): Promise<LoadedPackComponents> {
   const source = join(input.directory, "components");
-  const own = (await discoverProjectComponents(source)).map(component => component.componentName);
-  if (own.length === 0 && input.timeline === undefined) return { offerings: [], assets: {}, problems: [] };
+  const own = new Map((await discoverProjectComponents(source)).map(entry => [entry.componentName, entry.relativePath]));
+  if (own.size === 0 && input.timeline === undefined) return { offerings: [], assets: {}, problems: [] };
   const root = await realpath(await mkdtemp(join(tmpdir(), "hypit-pack-load-")));
   try {
     if (existsSync(source)) await cp(source, join(root, "components"), { recursive: true });
     // A new project has the components that come with Hypit. Only those that the timeline uses matter here.
     const shipped = await builtinComponents();
     for (const name of usedComponents(input.timeline)) {
+      if (own.has(name)) continue;
       const component = shipped.get(name);
       const target = join(root, "components", name);
       if (component !== undefined && !existsSync(target)) await cp(component.sourcePath, target, { recursive: true });

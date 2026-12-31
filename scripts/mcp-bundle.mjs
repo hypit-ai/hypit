@@ -284,6 +284,7 @@ for (const rel of [
   "src/packs",
   "src/project-cover.ts",
   "src/project-media.ts",
+  "src/project-usage.ts",
   "src/release.ts",
   "scripts/mcp-tools-list.mjs",
   "scripts/mcp-bundle.mjs",

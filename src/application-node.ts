@@ -62,6 +62,7 @@ import { openPackAuthoring } from "./packs/authoring.js";
 import { hydrateProject } from "./packs/builtin.js";
 import { hypitRelease } from "./release.js";
 import { assertProjectMediaUnused, rewriteProjectAssetPaths } from "./project-media.js";
+import { inspectProjectUsage } from "./project-usage.js";
 import { createProjectCoverCoordinator } from "./project-cover.js";
 
 export * from "@hypit/application/node";
@@ -422,6 +423,7 @@ export function openNodeHypitApplicationServer(
     assertMediaUnused: assertProjectMediaUnused,
     rewriteAssetPaths: rewriteProjectAssetPaths,
     componentInspector: inspectNleProjectComponents,
+    usageInspector: inspectProjectUsage,
     release: hypitRelease,
     products: [nleStudioNodeProductAdapter, canvasStudioNodeProductAdapter, ...(options.productAdapters ?? [])],
     ...(options.executionAdapter === undefined ? {} : { executionAdapter: options.executionAdapter }),

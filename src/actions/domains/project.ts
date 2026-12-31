@@ -45,7 +45,7 @@ export const projectActions: readonly ActionDefinition[] = [
     cli: { group: "project", action: "inspect", positional: "target" },
     inputSchema: s.object({
       target: s.string({ minLength: 1, description: "Project directory path or registered project ID. Defaults to nearest ancestor project of cwd." }),
-      usage: s.boolean("Include authored components, offerings, assets and document usage hints."),
+      usage: s.boolean("Include authored components, offerings and all available project asset kinds with usage hints."),
     }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();

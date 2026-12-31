@@ -21,7 +21,7 @@ import {
 import { classifyProjectAssetFile } from "@hypit/media";
 import { loadPackComponents } from "@hypit/nle/pack/node";
 import { resolveLocalMediaToolchain, type LocalMediaToolchain } from "@hypit/render-local/media";
-import { loadDirectoryComponents } from "./packs/contents.js";
+import { loadDirectoryComponents } from "./packs/components.js";
 import { checkListingMediaFile, type ListingMediaUse } from "./packs/documents.js";
 import { classifyPackFile, isPackTextFile, listPackFiles, offeringCoverKind, packTimelineFile, type PackFile } from "./packs/files.js";
 import { makeCardImage } from "./packs/media.js";

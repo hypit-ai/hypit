@@ -12,7 +12,6 @@ import { sha256File, uploadFile } from "@hypit/application/node";
 import { HypitError } from "@hypit/project";
 import type { LocalMediaToolchain } from "@hypit/render-local/media";
 import { prepareArchive, type Archive } from "./archive.js";
-import { projectPackContents } from "./contents.js";
 import { checkListingDocument, checkListingMediaFile, listingMediaRules, maxVideos, type ListingMediaUse } from "./documents.js";
 
 export type OpenPackAuthoringOptions = {
@@ -118,7 +117,7 @@ export function openPackAuthoring({ community, tools, jobs }: OpenPackAuthoringO
     const validation: PackValidation = {
       ...(packId === undefined ? {} : { packId }), problems, contents: result?.contents ?? null,
       ...(result?.sha256 && { sha256: result.sha256 }),
-      paths: result?.paths ?? [], warnings: result?.warnings ?? [],
+      paths: result?.paths ?? [], assetCount: result?.assetCount ?? 0, warnings: result?.warnings ?? [],
     };
     return { validation, media, archive: result?.archive };
   }
@@ -213,7 +212,6 @@ export function openPackAuthoring({ community, tools, jobs }: OpenPackAuthoringO
   }
 
   return {
-    projectContents: projectPackContents,
     validate: input => temporaryFiles(async directory =>
       (await prepare(input, directory, input.signal ?? new AbortController().signal)).validation),
     submit: send,

@@ -71,7 +71,7 @@ folder and preserve their relative paths. Validation loads component code and re
 size and problems without uploading. Directory input skips local project files and exports.
 
 New projects and directories initialized with `project setup init` receive missing content from the
-bundled Pack. Existing components take precedence as whole folders. Its `pack.json` stays with the
+bundled Pack. Existing single-file components and component folders both take precedence. Its `pack.json` stays with the
 installation. Reopening a project leaves the project files alone.
 
 Validation, submission and updates from a directory omit files identical to the bundled Pack.
@@ -79,6 +79,11 @@ Changing, adding or deleting a file in a component keeps the entire remaining co
 Recipients get omitted content from their installed Hypit version, so a deleted default component
 can return on initialization. Supply a ZIP to preserve specific component copies in the archive.
 ZIP input is checked and uploaded as supplied.
+
+A Pack accepts the same single-file and folder component layouts as a project. Keep relative imports
+inside one component folder. Use `hypit project inspect . --usage` for references across all available
+asset kinds. In `pack validate --json`, `paths` lists the files selected for upload, `assetCount` counts
+their Project assets, and `contents.assets` lists only media eligible for community previews.
 
 ```sh
 hypit pack validate ./release --json

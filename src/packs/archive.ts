@@ -5,7 +5,7 @@ import { extractZipSafely, packArchiveLimits, sha256File, writePackArchive } fro
 import { HypitError } from "@hypit/project";
 import type { LocalMediaToolchain } from "@hypit/render-local/media";
 import { dehydratePack } from "./builtin.js";
-import { loadDirectoryComponents } from "./contents.js";
+import { loadDirectoryComponents } from "./components.js";
 import { isPortablePackPath, listPackFiles, packManifestFile } from "./files.js";
 import { errorText } from "./problems.js";
 import { addLoadedComponents, inspectPack } from "./validate.js";
@@ -19,7 +19,7 @@ export async function prepareArchive(
   const address = join(temporary, "pack.zip");
   const directory = join(temporary, "contents");
   const fail = (message: string, file = ""): PackValidation => ({
-    problems: [{ file, path: "", message }], contents: null, warnings: [], paths: [],
+    problems: [{ file, path: "", message }], contents: null, warnings: [], paths: [], assetCount: 0,
   });
   const limits = packArchiveLimits;
   let archive: Archive;
@@ -28,7 +28,7 @@ export async function prepareArchive(
     const info = await lstat(source);
     if (info.isDirectory()) {
       const { files: selected, problems } = await listPackFiles(source, { local: true, workspaceRoot: true });
-      if (problems.length) return { problems, contents: null, warnings: [], paths: [] };
+      if (problems.length) return { problems, contents: null, warnings: [], paths: [], assetCount: 0 };
       if (!selected.some(file => file.path === packManifestFile)) return fail("Missing at the root of the selected directory.", packManifestFile);
       const invalid = selected.find(file => !isPortablePackPath(file.path));
       if (invalid) return fail("Choose a portable file name.", invalid.path);
@@ -70,6 +70,6 @@ export async function prepareArchive(
   const { fingerprints: _private, ...shown } = contents;
   return {
     archive, sha256: archive.sha256, ...(inspection.packId === undefined ? {} : { packId: inspection.packId }),
-    contents: shown, paths: files.map(file => file.path), problems: inspection.problems.list(), warnings: [],
+    contents: shown, assetCount: inspection.assetCount, paths: files.map(file => file.path), problems: inspection.problems.list(), warnings: [],
   };
 }

@@ -8,7 +8,7 @@ import {
   type PackProjectFacts,
 } from "@hypit/application";
 import { packArchiveLimits, sha256File } from "@hypit/application/node";
-import { bindingValues, decodeCanvas, type CanvasDocument } from "@hypit/canvas";
+import { canvasNodeMediaInputs, decodeCanvas } from "@hypit/canvas";
 import {
   parseProjectAssetOverrides,
   projectAssetOverridesFile,
@@ -68,6 +68,7 @@ export type PackInspection = {
   /** `pack.json` as parsed JSON, or null when missing/unparseable. */
   readonly manifest: unknown;
   readonly contents: ExtractedPackContents;
+  readonly assetCount: number;
 };
 
 export type InspectPackInput = {
@@ -234,8 +235,6 @@ function parseJson(text: string): unknown {
 
 /** A component supplied in the archive. */
 type PackComponent = DiscoveredProjectComponent & {
-  /** Folder in the Pack, such as `components/caption`. */
-  readonly folder: string;
   readonly code: readonly string[];
 };
 
@@ -252,25 +251,23 @@ async function findComponents({ directory, files, kinds, texts, problems }: Scop
   const [shipped, folders] = await Promise.all([builtinComponents(), builtinFolders()]);
   const components: PackComponent[] = [];
   for (const component of found) {
-    const { componentName: name, relativePath: folder } = component;
-    if (component.sourceKind === "file") {
-      problems.add(folder, "", `A component of a Pack is a folder. Move the code to components/${name}/index${extname(folder)}.`);
-      continue;
-    }
+    const { componentName: name, relativePath } = component;
     // A new project gets the components of Hypit too, which would not be found inside or below this one.
     const above = [...shipped.keys()].find(entry => name.startsWith(`${entry}/`));
     if (folders.has(name) || above !== undefined) {
-      problems.add(folder, "", `The component cannot be ${above === undefined ? `in the place of the folder ${name}/` : `inside "${above}"`}, which comes with Hypit. Give it another path.`);
+      problems.add(relativePath, "", `The component cannot be ${above === undefined ? `in the place of the folder ${name}/` : `inside "${above}"`}, which comes with Hypit. Give it another path.`);
       continue;
     }
-    components.push({ ...component, folder, code: [...files.keys()].filter(path => path.startsWith(`${folder}/`) && texts.has(path) && kinds.get(path) === "code") });
+    const code = component.sourceKind === "file" ? [relativePath]
+      : [...files.keys()].filter(path => path.startsWith(`${relativePath}/`) && kinds.get(path) === "code");
+    components.push({ ...component, code: code.filter(path => texts.has(path)) });
   }
   return { names: new Set(found.map(component => component.componentName)), components };
 }
 
 /** Rules for the code of a component that can be checked without running it. */
-async function checkComponentCode({ directory, assets, texts, problems, imports }: Scope, { folder, code }: PackComponent): Promise<void> {
-  for (const { file, specifier, kind } of await readComponentImports({ root: directory, directory: join(directory, folder), files: code })) {
+async function checkComponentCode({ directory, assets, texts, problems, imports }: Scope, { componentDirReal, code }: PackComponent): Promise<void> {
+  for (const { file, specifier, kind } of await readComponentImports({ root: directory, directory: componentDirReal, files: code })) {
     const line = lineOf(texts.get(file) ?? "", specifier);
     const refuse = (message: string) => problems.add(file, atLine(line), message);
     switch (kind) {
@@ -285,7 +282,7 @@ async function checkComponentCode({ directory, assets, texts, problems, imports 
           : `The component imports the npm package "${specifier}". Copy the code it needs into the component.`);
         break;
       case "outside":
-        refuse(`The component imports "${specifier}", which is outside its folder. Move the file into the component.`);
+        refuse(`The component imports "${specifier}" from outside its source. Put related files together in a component folder.`);
         break;
       case "url":
         refuse(`The component imports code from "${specifier}". Copy the code into the component.`);
@@ -311,7 +308,8 @@ type OfferingCoverRef = { readonly file: string; readonly use: "poster" | "motio
 /** The covers of the Offerings, which the community shows. Files that no Offering uses are reported. */
 async function findCovers({ files, problems }: Scope, components: readonly PackComponent[]): Promise<readonly OfferingCoverRef[]> {
   const covers: OfferingCoverRef[] = [];
-  for (const { folder } of components) {
+  for (const { relativePath: folder, sourceKind } of components) {
+    if (sourceKind === "file") continue;
     const inside = [...files.keys()].filter(path => path.startsWith(`${folder}/offerings/`) && path.split("/").length === folder.split("/").length + 2);
     const names = new Set<string>();
     for (const path of inside.filter(entry => entry.endsWith(".json"))) {
@@ -356,13 +354,6 @@ async function fingerprintComponents(components: readonly PackComponent[]): Prom
   });
 }
 
-/** Media that a canvas uses. Results of past generations do not count, because a Pack does not contain them. */
-export function canvasMediaPaths(canvas: CanvasDocument): readonly string[] {
-  return [...new Set(canvas.nodes.flatMap(node => ("recipe" in node
-    ? Object.values(node.recipe.inputs).flatMap(bindingValues).flatMap(value => ("media" in value ? [value.media.path] : []))
-    : [node.media.path])))];
-}
-
 function timelineFacts(timeline: NleProject): Omit<PackProjectFacts, "canvasNodeCount"> {
   const root = rootNleComposition(timeline);
   const { ticks, timeBase } = nleProjectDuration(timeline);
@@ -398,7 +389,7 @@ async function checkProjectDocuments(scope: Scope, components: ReadonlySet<strin
   }
   const canvas = readDocument(scope, packCanvasFile, decodeCanvas);
   if (canvas !== undefined) {
-    requireAssets(canvasMediaPaths(canvas), packCanvasFile);
+    requireAssets(new Set(canvas.nodes.flatMap(canvasNodeMediaInputs).map(media => media.path)), packCanvasFile);
     if (Object.keys(canvas.results).length > 0) problems.add(packCanvasFile, "results", "The canvas still has generation results. Omit the results from the distribution copy.");
   }
   const assetDoc = readDocument(scope, projectAssetOverridesFile, parseProjectAssetOverrides);
@@ -546,6 +537,7 @@ export async function inspectPack(input: InspectPackInput): Promise<PackInspecti
     packId,
     problems,
     manifest: manifest ?? null,
+    assetCount: [...kinds].filter(([path, kind]) => path.startsWith("assets/") && kind !== "text").length,
     contents: {
       hasTimeline,
       hasComponents: components.length > 0,
@@ -578,7 +570,7 @@ export function addLoadedComponents(inspection: PackInspection, loaded: LoadedPa
     if (unresolved !== undefined && reported.some(entry => entry.file === problem.file && entry.message.includes(`"${unresolved}"`))) continue;
     // A missing file may already be known from the code.
     const missing = /assets\/\S+(?=, which is not in the Pack)/u.exec(problem.message)?.[0];
-    if (missing !== undefined && reported.some(entry => entry.file.startsWith(`${problem.file}/`) && entry.message.includes(missing))) continue;
+    if (missing !== undefined && reported.some(entry => (entry.file === problem.file || entry.file.startsWith(`${problem.file}/`)) && entry.message.includes(missing))) continue;
     problems.add(problem.file, problem.path, problem.message);
   }
   return {

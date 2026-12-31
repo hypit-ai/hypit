@@ -13,7 +13,7 @@ import {
   type HostHealthActiveWork,
   type HostHealthResponse,
 } from "../../index.js";
-import type { ProjectComponentInspector } from "../project-inspect.js";
+import type { ProjectComponentInspector, ProjectUsageInspector } from "../project-inspect.js";
 import { upgradeApplicationWebSocket, upgradeJsonWebSocket, type JsonWebSocketConnection } from "../ws.js";
 import { handleCommunityRoutes } from "./community.js";
 import { handleControlRoutes, handleDeepLinkOpen, type ControlRouteContext } from "./control.js";
@@ -116,6 +116,8 @@ export type OpenNodeApplicationServerOptions = {
   readonly idleTimeoutMs?: number;
   /** Product-supplied component/offering inspector for `GET /api/projects/:id/components`. */
   readonly componentInspector?: ProjectComponentInspector;
+  /** Project owner snapshots and asset references for GET /api/projects/:id/usage. */
+  readonly usageInspector?: ProjectUsageInspector;
   /** Cross-document media reference check invoked before removing assets or folders. */
   readonly assertMediaUnused?: (project: ProjectHost, assets: readonly { readonly path: string }[]) => Promise<void>;
   /** Cross-document path synchronization invoked when moving or renaming assets or folders. */
@@ -163,6 +165,7 @@ export class NodeApplicationServer {
   readonly #renderStageAdapter: NodeApplicationRenderStageAdapter | undefined;
   readonly #renderWorkerAdapter: NodeApplicationRenderWorkerAdapter | undefined;
   readonly #componentInspector: ProjectComponentInspector | undefined;
+  readonly #usageInspector: ProjectUsageInspector | undefined;
   readonly #assertMediaUnused: ((project: ProjectHost, assets: readonly { readonly path: string }[]) => Promise<void>) | undefined;
   readonly #rewriteAssetPaths: ((project: ProjectHost, rewrites: ReadonlyMap<string, string>) => Promise<void>) | undefined;
   readonly #server: Server;
@@ -205,6 +208,7 @@ export class NodeApplicationServer {
     this.#renderStageAdapter = options.renderStageAdapter;
     this.#renderWorkerAdapter = options.renderWorkerAdapter;
     this.#componentInspector = options.componentInspector;
+    this.#usageInspector = options.usageInspector;
     this.#assertMediaUnused = options.assertMediaUnused;
     this.#rewriteAssetPaths = options.rewriteAssetPaths;
     if (this.token.length < 32) throw new Error("Application server token is too short.");
@@ -563,6 +567,7 @@ export class NodeApplicationServer {
       security: this.#security,
       shutdownSignal: this.#shutdown.signal,
       products: this.#products,
+      ...(this.#usageInspector === undefined ? {} : { usageInspector: this.#usageInspector }),
       ...(this.#componentInspector === undefined ? {} : { componentInspector: this.#componentInspector }),
       ...(this.#assertMediaUnused === undefined ? {} : { assertMediaUnused: this.#assertMediaUnused }),
       ...(this.#rewriteAssetPaths === undefined ? {} : { rewriteAssetPaths: this.#rewriteAssetPaths }),

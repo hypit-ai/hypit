@@ -1,15 +1,17 @@
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { discoverProjectComponents, type DiscoveredProjectComponent } from "@hypit/project/node";
-import { dehydratePack } from "./builtin.js";
-import { listPackFiles } from "./files.js";
+import { loadPackComponents, type LoadedPackComponents } from "@hypit/nle/pack/node";
+import { availableAssetPaths } from "./builtin.js";
+import { packTimelineFile, type PackFile } from "./files.js";
 
-/** Show the same component selection as directory publication. */
-export async function findOwnComponents(directory: string): Promise<readonly DiscoveredProjectComponent[]> {
-  const root = join(directory, "components");
-  if (!existsSync(root)) return [];
-  const found = await discoverProjectComponents(root);
-  const { files } = await listPackFiles(root, { local: true });
-  const selected = await dehydratePack(directory, files.map(file => ({ ...file, path: `components/${file.path}` })));
-  return found.filter(({ relativePath }) => selected.some(file => file.path === relativePath || file.path.startsWith(`${relativePath}/`)));
+/** Load the extracted archive in isolation, using only its saved timeline. */
+export async function loadDirectoryComponents(directory: string, files: readonly PackFile[]): Promise<LoadedPackComponents> {
+  const assets = await availableAssetPaths(files);
+  const timeline = join(directory, packTimelineFile);
+  return loadPackComponents({
+    directory,
+    files: [...assets],
+    ...(existsSync(timeline) ? { timeline: await readFile(timeline, "utf8") } : {}),
+  });
 }

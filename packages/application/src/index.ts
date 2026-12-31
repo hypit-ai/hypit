@@ -83,7 +83,6 @@ export type {
   ApplicationPackAuthoringService,
   PackInput,
   PackUpdate,
-  PackContentsProjection,
   PackSubmissionResult,
   PackValidation,
 } from "./pack-authoring.js";

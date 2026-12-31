@@ -25,8 +25,8 @@ export type LoadedPackComponents = {
 export type StagedPackComponents = {
   /** A project folder with the components of the Pack and those of Hypit that its timeline uses. */
   readonly root: string;
-  /** Components that belong to the Pack. */
-  readonly own: readonly string[];
+  /** Component ID to its file or folder in the archive. */
+  readonly own: ReadonlyMap<string, string>;
   /** Paths of the files in `assets/`, relative to the Pack. */
   readonly files: readonly string[];
   /** The timeline of the Pack as text. */
@@ -101,12 +101,12 @@ function timelineProblems(environment: ProjectComponentEnvironment, text: string
 /** Compiles and loads the components of a Pack, which runs their code, and lists what they offer. */
 export async function loadStagedPackComponents(input: StagedPackComponents): Promise<LoadedPackComponents> {
   const manifest = createProjectManifest({ name: "Pack" });
-  const own = new Set(input.own);
+  const { own } = input;
   const service = await openNodeProjectComponentService({ root: input.root, manifest, watch: false });
   try {
     const { environment } = service;
     const problems = service.diagnostics().filter(entry => own.has(entry.component)).flatMap(compileProblems);
-    const problem = (component: string, message: string) => problems.push({ file: `components/${component}`, path: "", message });
+    const problem = (component: string, message: string) => problems.push({ file: own.get(component)!, path: "", message });
     const loaded = environment.components().filter(name => own.has(name));
 
     let kinds: ReadonlyMap<string, OfferingClassification>;

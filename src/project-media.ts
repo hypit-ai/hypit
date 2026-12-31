@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { bindingValues, decodeCanvas, encodeCanvas, rewriteCanvasAssetPaths, type CanvasDocument } from "@hypit/canvas";
+import { canvasNodeMediaInputs, decodeCanvas, encodeCanvas, rewriteCanvasAssetPaths, type CanvasDocument, type CanvasNode } from "@hypit/canvas";
 import { canvasOwnerProvider } from "@hypit/canvas/node";
 import type { ProjectAssetReference } from "@hypit/media/asset";
 import {
@@ -13,7 +13,34 @@ import {
   type NleProject,
 } from "@hypit/nle";
 import { nleProjectOwnerProvider } from "@hypit/nle/node";
-import { projectCanvasFile, type ProjectHost } from "@hypit/project";
+import { HypitError, projectCanvasFile, projectTimelineFile, type ProjectHost } from "@hypit/project";
+
+async function readSavedDocument<T>(project: ProjectHost, file: string, parse: (text: string) => T): Promise<T | undefined> {
+  try {
+    return parse(await readFile(join(project.boundary.root, file), "utf8"));
+  } catch (cause) {
+    if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return undefined;
+    const message = cause instanceof Error ? cause.message : String(cause);
+    throw new HypitError("precondition", "project-document-invalid", `${file} of the project cannot be read. ${message}`, { cause });
+  }
+}
+
+/** An open owner has the current edits. Only closed documents are read from disk. */
+export async function readNleSnapshot(project: ProjectHost): Promise<NleProject | undefined> {
+  return project.documents.current(nleProjectOwnerProvider, projectTimelineFile)?.snapshot().project
+    ?? readSavedDocument(project, projectTimelineFile, readNleProject);
+}
+
+export async function readCanvasSnapshot(project: ProjectHost): Promise<CanvasDocument | undefined> {
+  return project.documents.current(canvasOwnerProvider, projectCanvasFile)?.service.snapshot().document
+    ?? readSavedDocument(project, projectCanvasFile, decodeCanvas);
+}
+
+export function canvasNodeMedia(document: CanvasDocument, node: CanvasNode): readonly ProjectAssetReference[] {
+  const inputs = canvasNodeMediaInputs(node);
+  const current = "recipe" in node ? document.results[node.id]?.current : undefined;
+  return current?.kind === "media" ? [...inputs, current.media] : inputs;
+}
 
 async function* storedDocuments(directory: string): AsyncGenerator<string> {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -85,16 +112,7 @@ export async function assertProjectMediaUnused(
   };
   const inspectCanvas = async (document: CanvasDocument, path: string) => {
     for (const node of document.nodes) {
-      const currentResult = "recipe" in node ? document.results[node.id]?.current : undefined;
-      const references = !("recipe" in node)
-        ? [node.media]
-        : [
-            ...Object.values(node.recipe.inputs)
-              .flatMap(bindingValues)
-              .flatMap(value => "media" in value ? [value.media] : []),
-            ...(currentResult?.kind === "media" ? [currentResult.media] : []),
-          ];
-      for (const reference of references) {
+      for (const reference of canvasNodeMedia(document, node)) {
         if (await matches(resolve(root, reference.path))) uses.add(`${path} · ${node.id}`);
       }
     }

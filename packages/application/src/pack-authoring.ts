@@ -1,35 +1,6 @@
-import type { LocalizedText, ProjectHost } from "@hypit/project";
 import type { CommunitySubmission } from "./community.js";
 import type { PackProblem } from "./pack-documents.js";
 import type { PackAccess } from "./packs.js";
-
-/** Components and media of a project or of a Pack directory. */
-export type PackContentsProjection = {
-  readonly hasTimeline: boolean;
-  readonly hasCanvas: boolean;
-  /** Without the components that come with Hypit and that nobody has changed. */
-  readonly components: readonly {
-    /** Path below `components/`. */
-    readonly component: string;
-    /** The timeline uses it. */
-    readonly used: boolean;
-    readonly offerings: readonly {
-      readonly offering: string;
-      readonly title: LocalizedText;
-      /** Covers as paths in the project or Pack directory. */
-      readonly poster?: string;
-      readonly motion?: string;
-    }[];
-  }[];
-  /** Showable image, video and audio files under `assets/`. */
-  readonly assets: readonly {
-    /** Starts with `assets/`. */
-    readonly path: string;
-    readonly kind: "image" | "video" | "audio";
-    readonly bytes: number;
-    readonly used: boolean;
-  }[];
-};
 
 /** Absolute paths on the local Host. No paths are sent to the community. */
 export type PackInput = {
@@ -56,6 +27,8 @@ export type PackValidation = {
   readonly sha256?: string;
   readonly packId?: string;
   readonly paths: readonly string[];
+  /** Project assets actually present in the archive, including non-previewable formats. */
+  readonly assetCount: number;
   readonly problems: readonly PackProblem[];
   /** What the server will extract from the Pack, or null when it cannot be read. */
   readonly contents: Readonly<Record<string, unknown>> | null;
@@ -70,7 +43,6 @@ export type PackSubmissionResult = {
 };
 
 export interface ApplicationPackAuthoringService {
-  projectContents(project: ProjectHost): Promise<PackContentsProjection>;
   validate(input: PackInput): Promise<PackValidation>;
   submit(input: PackInput): Promise<PackSubmissionResult>;
   update(input: PackUpdate): Promise<PackSubmissionResult>;

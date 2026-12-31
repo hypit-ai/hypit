@@ -34,10 +34,11 @@ Use the username from `hypit pack profile` for the ID prefix. Keep the ID on upd
 
 - For a subset, copy selected files and dependencies into a fresh directory outside the project.
   Preserve relative paths. Use `hypit project inspect . --usage` for hints. Leave the original intact.
-- Use Project formats in `assets/`, including 3D models, Lottie and data. The `--usage` asset
-  list and community previews cover only supported images, videos and audio.
+- Use Project formats in `assets/`. `--usage` includes all available asset kinds. Only supported
+  images, videos and audio appear in community previews.
   Keep only relevant asset overrides and localized metadata in `assets.json`.
-- Give each [component](components-and-render.md) its own folder with an entry such as `index.ts`.
+- A [component](components-and-render.md) can be a single file such as `components/title.ts`.
+  Use a folder with an `index.ts` entry for helper files or Offerings.
 - Directory input skips hidden files, tool directories and root `hypit.project.json`, `comments.json`
   and `exports/`. Keep storefront media outside the archive.
 - Directory input omits unchanged bundled files and keeps modified components whole.

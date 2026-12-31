@@ -343,14 +343,14 @@ export const packActions: readonly ActionDefinition[] = [
     inputSchema: s.object({ source: localPath, ...mediaFields }, { required: ["source"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
-      const { problems, contents, warnings, paths, packId, sha256 } = await host.request<PackValidation>("/api/packs/validate", {
+      const { problems, contents, warnings, paths, assetCount, packId, sha256 } = await host.request<PackValidation>("/api/packs/validate", {
         method: "POST", body: packInput(input), signal: ctx.signal,
       });
       const facts = contents as (PackContentsFacts & { readonly notices?: readonly unknown[] }) | null;
       const project = facts?.project;
       const assets = (facts?.assets ?? []).map(({ waveform: _waveform, ...asset }) => asset);
       return {
-        value: { packId, sha256, paths, problems, contents: facts === null ? null : { ...facts, assets }, warnings },
+        value: { packId, sha256, paths, assetCount, problems, contents: facts === null ? null : { ...facts, assets }, warnings },
         text: [
           problems.length === 0 ? "No problems found." : `${countOf(problems.length, "problem")} found:`,
           ...problemLines(problems),
@@ -361,7 +361,7 @@ export const packActions: readonly ActionDefinition[] = [
             ...(project?.canvasNodeCount == null ? [] : [`canvas: ${countOf(project.canvasNodeCount, "node")}`]),
             `${packId ?? "Pack"}: ${facts.files} files, ${formatBytes(facts.bytes)}, ${facts.components} components`,
             `offerings: ${facts.offerings?.length ?? 0}`,
-            `assets: ${assets.length}`,
+            `assets: ${assetCount} (${assets.length} previewable)`,
             ...(facts.notices === undefined || facts.notices.length === 0 ? [] : [`code and text notices: ${facts.notices.length}`]),
           ]),
         ].join("\n"),
