@@ -29,6 +29,13 @@ Studio / CLI / Canvas -> NLE Project (timeline.svml) -> PictureProgram + AudioPr
 - `@hypit/ranking-board` — standalone reference component (`@hypit/ranking-board/hypit`) demonstrating variable-length `p.list` entries, per-row media binding, conditional `p.variant` timings, and configurable showcase fly-in geometry.
 - `@hypit/hypit` — unified Action Catalog (`./actions`), root CLI (`hypit`), stdio MCP server (`hypit-mcp` / `./mcp`), default local Engine distribution, and the [validation and submission of Packs](src/packs), which HypiHub runs on submitted Packs through [`dist/pack-check.js`](src/pack-check.ts).
 
+## Building from source
+
+Run `pnpm build` to build the workspace in dependency order. Each package clears its own generated
+output before compiling. Studio keeps the previous browser page available until Vite writes the new
+bundle, then removes files the new page no longer ships. After building dependencies, use
+`pnpm --filter @hypit/project build` to rebuild one package. Packing a workspace package also runs its build.
+
 ## Quick start
 
 For AI coding agents (Claude Code, Codex, etc.), install the Hypit Skill first so the agent can
