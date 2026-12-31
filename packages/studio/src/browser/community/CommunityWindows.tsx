@@ -49,7 +49,7 @@ type WindowState<Request> = {
 
 type SubmitWindow = WindowState<{ readonly packId?: string }> & {
   readonly work?: SubmitWork | undefined;
-  /** Its Pack is in review, so the form is not continued when it opens again. */
+  /** The submission finished, so the form is not continued when it opens again. */
   readonly finished?: boolean;
 };
 
@@ -170,7 +170,7 @@ export function CommunityProvider({ app, onNavigate, onRefresh, children }: {
   };
 
   const finishSubmit = (session: number, { title, status }: SubmitOutcome) => {
-    if (status === "in-review") {
+    if (status === "submitted") {
       changeSubmit(session, { open: false, finished: true });
       show(t("notice.submitted", { title }), "success");
       return;
@@ -196,7 +196,7 @@ export function CommunityProvider({ app, onNavigate, onRefresh, children }: {
       </Suspense>}
       {submitting.length > 0 && <Suspense fallback={null}>
         {submitting.map(({ session, open, request }) => (
-          <SubmitPackDialog key={session} open={open} projects={app.projects} {...(request.packId === undefined ? {} : { packId: request.packId })}
+          <SubmitPackDialog key={session} open={open} {...(request.packId === undefined ? {} : { packId: request.packId })}
             onClose={() => changeSubmit(session, { open: false })} onChanged={changed} onWork={work => changeSubmit(session, { work })}
             onFinished={outcome => finishSubmit(session, outcome)}/>
         ))}

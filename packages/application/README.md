@@ -26,10 +26,11 @@ becomes a project through the ordinary `initializeDirectory` path.
 The host product supplies two services that the HTTP server exposes. [Community](src/community.ts) sends requests to
 HypiHub with the account's access token: `/api/community/*` passes `/v1/community/*` through unchanged, and
 `PATCH /api/application/account/profile` and `POST /api/application/account/avatar` edit the profile. The token stays
-in the Host. [Pack authoring](src/pack-authoring.ts) serves `GET /api/projects/:id/pack-contents` and
-`/api/packs/{build,showcase,checkout,validate,submit,draft,draft/media,draft/file}`, which turn a project into a
-pure Pack directory, export its finished video and cover through the delivery service of the project, manage its
-`pack.json` and external storefront listing drafts, check them and submit them.
+in the Host. [Pack authoring](src/pack-authoring.ts) serves `GET /api/projects/:id/usage` and
+`POST /api/packs/{validate,submit,update}`. Validation and submission take an absolute `source` path
+to a directory or ZIP. The Host inspects the same private archive that it uploads. Optional `cover`,
+`preview` and `videos` refer to separate local files. Updates take `packId`, an optional `source`,
+listing changes and an optional `baseVersion`. Only changed files are uploaded.
 
 The Host stores per-protocol Agent model preferences in `application/settings.json` under `settings.defaultModels`.
 `GET /api/application/execution/defaults` queries the embedded Execution Runtime's live catalog and official

@@ -35,7 +35,7 @@ export function isLocalOnlyName(name: string): boolean {
  * Every file of a Pack directory in a fixed order. `local` leaves out what belongs to the computer instead of the
  * Pack, such as `.DS_Store`. Links are not followed.
  */
-export async function listPackFiles(directory: string, options: { readonly local: boolean }): Promise<{
+export async function listPackFiles(directory: string, options: { readonly local: boolean; readonly workspaceRoot?: boolean }): Promise<{
   readonly files: readonly PackFile[];
   readonly problems: readonly PackProblem[];
 }> {
@@ -43,7 +43,8 @@ export async function listPackFiles(directory: string, options: { readonly local
   const problems: PackProblem[] = [];
   const walk = async (folder: string, prefix: string): Promise<void> => {
     for (const entry of await readdir(folder, { withFileTypes: true })) {
-      if (options.local && isLocalOnlyName(entry.name)) continue;
+      if (options.local && (isLocalOnlyName(entry.name) || (options.workspaceRoot && prefix === "" &&
+          (reservedRootFiles.has(entry.name) || reservedTopFolders.has(entry.name))))) continue;
       const path = `${prefix}${entry.name}`;
       const address = join(folder, entry.name);
       if (entry.isDirectory()) await walk(address, `${path}/`);
@@ -103,7 +104,7 @@ export function classifyPackFile(path: string): { readonly kind: PackFileKind } 
   if (segments.some(isLocalOnlyName)) return { refused: "Hidden files and files of the system or of tools are not allowed." };
   const [folder] = segments;
   if (segments.length === 1) {
-    if (reservedRootFiles.has(path)) return { refused: "Hypit writes this file itself for a local project. Remove it." };
+    if (reservedRootFiles.has(path)) return { refused: "Exclude this local project file from the ZIP." };
     if (path === packTimelineFile) return { kind: "text" };
     return { kind: assetKind(path) ?? "text" };
   }

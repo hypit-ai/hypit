@@ -1,7 +1,7 @@
 import type { LocalizedText, ProjectHost } from "@hypit/project";
 import type { CommunitySubmission } from "./community.js";
-import type { PackListing, PackProblem } from "./pack-documents.js";
-import type { PackAccess, ResolvedPackFile } from "./packs.js";
+import type { PackProblem } from "./pack-documents.js";
+import type { PackAccess } from "./packs.js";
 
 /** Components and media of a project or of a Pack directory. */
 export type PackContentsProjection = {
@@ -31,39 +31,31 @@ export type PackContentsProjection = {
   }[];
 };
 
-/**
- * A Pack directory (`manifest` from `pack.json`) paired with its external storefront `listing`
- * (cover, demo videos, category and tags) stored outside the Pack directory.
- */
-export type PackDraft = {
-  readonly directory: string;
-  readonly packId: string;
-  readonly manifest: Readonly<Record<string, unknown>>;
-  readonly listing: Readonly<Record<string, unknown>>;
-  readonly contents: PackContentsProjection;
-};
-
-export type BuildPackInput = {
-  readonly project: ProjectHost;
-  /** Second half of the Pack ID. The first half is the username of the author. */
-  readonly id: string;
-  /** Defaults to `<id>-pack` beside the project, with a number added when something else is there. */
-  readonly directory?: string;
-  /** Pack only these components and assets, without the timeline and the canvas. */
-  readonly only?: readonly string[];
-  /** Components and assets to add to the ones that are in use. */
-  readonly include?: readonly string[];
+/** Absolute paths on the local Host. No paths are sent to the community. */
+export type PackInput = {
+  readonly source: string;
+  /** Refuse changes between a preview and its explicit confirmation. */
+  readonly expectedSha256?: string;
+  readonly cover?: string;
+  readonly preview?: string;
+  readonly videos?: readonly string[];
+  readonly tags?: readonly string[];
+  readonly access?: PackAccess;
   readonly signal?: AbortSignal;
 };
 
-export type BuildPackResult = PackDraft & {
-  /** False when the directory existed and only its generated files were replaced. */
-  readonly created: boolean;
-  /** Things to know that do not keep the Pack from being built. */
-  readonly warnings: readonly string[];
+export type PackUpdate = Omit<PackInput, "source" | "access"> & {
+  readonly packId: string;
+  readonly source?: string;
+  readonly baseVersion?: number;
+  readonly remove?: readonly string[];
+  readonly appendVideos?: readonly string[];
 };
 
 export type PackValidation = {
+  readonly sha256?: string;
+  readonly packId?: string;
+  readonly paths: readonly string[];
   readonly problems: readonly PackProblem[];
   /** What the server will extract from the Pack, or null when it cannot be read. */
   readonly contents: Readonly<Record<string, unknown>> | null;
@@ -77,52 +69,9 @@ export type PackSubmissionResult = {
   readonly problems: readonly PackProblem[];
 };
 
-export type RenderPackShowcaseInput = {
-  /** The project that the Pack directory was built from. */
-  readonly project: ProjectHost;
-  readonly directory: string;
-  readonly signal?: AbortSignal;
-};
-
-/** Makes, checks and submits Packs. The Pack directory holds pure Pack files; storefront media is staged outside it. */
 export interface ApplicationPackAuthoringService {
   projectContents(project: ProjectHost): Promise<PackContentsProjection>;
-  build(input: BuildPackInput): Promise<BuildPackResult>;
-  /**
-   * Exports the timeline of the project and takes the cover from the finished video. Both become the listing draft of
-   * the Pack. Stored render segments are used again.
-   */
-  renderShowcase(input: RenderPackShowcaseInput): Promise<PackDraft>;
-  readDraft(directory: string): Promise<PackDraft>;
-  /** Replaces `pack.json` inside the Pack directory and/or the given fields of the external storefront `listing` draft. */
-  writeDraft(input: {
-    readonly directory: string;
-    readonly manifest?: Readonly<Record<string, unknown>>;
-    readonly listing?: Readonly<Record<string, unknown>>;
-  }): Promise<PackDraft>;
-  /** Saves a storefront cover or showcase video outside the Pack directory and returns `listing/<name>`. */
-  writeDraftMedia(input: {
-    readonly directory: string;
-    readonly name: string;
-    readonly content: AsyncIterable<Uint8Array>;
-  }): Promise<{ readonly path: string }>;
-  /** Deletes one external storefront file (`listing/...`). */
-  deleteDraftMedia(directory: string, path: string): Promise<void>;
-  /** Resolves an external storefront file (`listing/...`). */
-  resolveDraftFile(directory: string, path: string): Promise<ResolvedPackFile | undefined>;
-  validate(input: {
-    readonly directory: string;
-    readonly access?: PackAccess;
-    readonly listing?: PackListing;
-    readonly signal?: AbortSignal;
-  }): Promise<PackValidation>;
-  /** Checks, uploads the pure Pack archive plus external listing media, and submits for review. */
-  submit(input: {
-    readonly directory: string;
-    readonly access?: PackAccess;
-    readonly listing?: PackListing;
-    readonly signal?: AbortSignal;
-  }): Promise<PackSubmissionResult>;
-  /** Downloads a published Pack of this account as a pure Pack directory and restores its external listing draft. */
-  checkout(input: { readonly packId: string; readonly directory?: string; readonly signal?: AbortSignal }): Promise<PackDraft>;
+  validate(input: PackInput): Promise<PackValidation>;
+  submit(input: PackInput): Promise<PackSubmissionResult>;
+  update(input: PackUpdate): Promise<PackSubmissionResult>;
 }

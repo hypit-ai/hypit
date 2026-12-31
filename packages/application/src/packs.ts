@@ -99,10 +99,10 @@ export type PackManifest = {
   readonly format: typeof packManifestFormat;
   readonly id: string;
   readonly title: LocalizedText;
-  readonly summary: LocalizedText;
+  readonly summary?: LocalizedText;
   readonly description?: LocalizedText;
   readonly author: PackAuthor;
-  readonly prompt: LocalizedText;
+  readonly prompt?: LocalizedText;
 };
 
 /** A Pack of the community as the signed-in account sees it. */

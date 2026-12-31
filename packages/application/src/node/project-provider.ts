@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { ApplicationProjectProvider, IdentifiedApplicationProject } from "../index.js";
-import { createProjectManifest } from "@hypit/project";
+import { createProjectManifest, HypitError } from "@hypit/project";
 import {
   assertNodeProjectBoundaryNotNested,
   openNodeProjectHost,
@@ -53,10 +53,9 @@ async function createBlankNodeApplicationProject(
   await mkdir(target, { recursive: true });
   const root = await realpath(target);
   const manifest = createProjectManifest({ name: options.name.trim() });
-  await writeNodeProjectManifest(root, manifest);
-  if (seedNewProject !== undefined) {
-    await seedNewProject(root);
-  }
+  // The manifest marks a completed initialization. Leave interrupted seeding retryable.
+  await seedNewProject?.(root);
+  await writeNodeProjectManifest(root, manifest, "create");
   return {
     key: root,
     input: { root } satisfies NodeApplicationProjectInput,
@@ -72,7 +71,10 @@ async function initializeNodeApplicationDirectory(
   const info = await stat(requested);
   if (!info.isDirectory()) throw new Error(`Directory ${requested} does not exist.`);
   const root = await realpath(requested);
-  const existing = await readNodeProjectManifest(root).catch(() => undefined);
+  const existing = await readNodeProjectManifest(root).catch((error: unknown) => {
+    if (error instanceof HypitError && error.code === "project-manifest-not-found") return undefined;
+    throw error;
+  });
   if (existing !== undefined) {
     return {
       key: root,
@@ -83,10 +85,9 @@ async function initializeNodeApplicationDirectory(
   await assertNodeProjectBoundaryNotNested(root);
   const projectName = options.name?.trim() || basename(root) || "Untitled Project";
   const manifest = createProjectManifest({ name: projectName });
-  await writeNodeProjectManifest(root, manifest);
-  if (seedNewProject !== undefined) {
-    await seedNewProject(root);
-  }
+  // The manifest marks a completed initialization. Leave interrupted seeding retryable.
+  await seedNewProject?.(root);
+  await writeNodeProjectManifest(root, manifest, "create");
   return {
     key: root,
     input: { root } satisfies NodeApplicationProjectInput,

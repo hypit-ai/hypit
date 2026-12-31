@@ -42,7 +42,6 @@ import {
 } from "@hypit/project";
 import {
   createNleStudioProductProvider,
-  projectDeliveryService,
 } from "@hypit/nle/session";
 import {
   inspectNleProjectComponents,
@@ -212,12 +211,8 @@ export function openNodeHypitApplication(
   const packs = options.packs ?? openNodeApplicationPacks({ community, grants, jobs });
   const packAuthoring = openPackAuthoring({
     community,
-    grants,
     tools: resolveLocalMediaToolchain(options.localPictureVideo),
     jobs,
-    listingStoreRoot: join(dataRoot, "pack-submissions"),
-    checkoutParent: () => state.settings().defaultProjectsDir,
-    delivery: project => projectDeliveryService(project, renderRuntime.video, trackDelivery),
   });
   const ownsRenderRuntime = options.renderRuntime === undefined;
   const renderRuntime = options.renderRuntime ?? openLocalRenderRuntime({

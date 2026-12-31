@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
   HypitError,
@@ -22,14 +22,15 @@ export async function readNodeProjectManifest(root: string): Promise<ProjectMani
   return parseProjectManifest(raw);
 }
 
-export async function writeNodeProjectManifest(root: string, manifest: ProjectManifest): Promise<void> {
+export async function writeNodeProjectManifest(root: string, manifest: ProjectManifest, mode: "create" | "replace" = "replace"): Promise<void> {
   const target = resolve(root, projectManifestFile);
   const serialized = serializeProjectManifest(manifest);
   await mkdir(root, { recursive: true });
   const temp = resolve(root, `.hypit.project.${randomUUID()}.tmp`);
   try {
     await writeFile(temp, serialized, "utf8");
-    await rename(temp, target);
+    if (mode === "create") await link(temp, target);
+    else await rename(temp, target);
   } finally {
     await unlink(temp).catch(() => undefined);
   }

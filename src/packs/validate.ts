@@ -253,7 +253,7 @@ async function findComponents({ directory, files, kinds, texts, problems }: Scop
   for (const component of found) {
     const { componentName: name, relativePath: folder } = component;
     if (component.sourceKind === "file") {
-      problems.add(folder, "", `A component of a Pack is a folder. Move the code to components/${name}/index${extname(folder)}, or build the Pack again with \`hypit pack build\`.`);
+      problems.add(folder, "", `A component of a Pack is a folder. Move the code to components/${name}/index${extname(folder)}.`);
       continue;
     }
     // A new project gets the components of Hypit too, which would not be found inside or below this one.
@@ -399,7 +399,7 @@ async function checkProjectDocuments(scope: Scope, components: ReadonlySet<strin
   const canvas = readDocument(scope, packCanvasFile, decodeCanvas);
   if (canvas !== undefined) {
     requireAssets(canvasMediaPaths(canvas), packCanvasFile);
-    if (Object.keys(canvas.results).length > 0) problems.add(packCanvasFile, "results", "The canvas still has generation results. `hypit pack build` removes them.");
+    if (Object.keys(canvas.results).length > 0) problems.add(packCanvasFile, "results", "The canvas still has generation results. Omit the results from the distribution copy.");
   }
   const assetDoc = readDocument(scope, projectAssetOverridesFile, parseProjectAssetOverrides);
   if (assetDoc !== undefined) {
@@ -535,8 +535,8 @@ export async function inspectPack(input: InspectPackInput): Promise<PackInspecti
   const covers = await findCovers(scope, components);
   const { project, assetMetadata } = await checkProjectDocuments(scope, names);
   const hasTimeline = files.has(packTimelineFile);
-  if (names.size === 0 && !hasTimeline && ![...kinds].some(([path, kind]) => path.startsWith("assets/") && kind !== "text")) {
-    problems.add("", "", "The Pack needs a timeline, a component or an asset.");
+  if (names.size === 0 && !hasTimeline && !texts.get(packSkillFile)?.trim() && ![...kinds].some(([path, kind]) => path.startsWith("assets/") && kind !== "text")) {
+    problems.add("", "", "Include a timeline, a component, an asset or non-empty SKILL.md.");
   }
 
   const opened = await openMedia(scope, covers);

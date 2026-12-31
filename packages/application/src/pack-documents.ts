@@ -1,5 +1,4 @@
 import { isValidLocaleTag, type LocalizedText } from "@hypit/project";
-import type { PackCategory } from "./packs.js";
 
 /*
  * Shared Pack inspection, Offering, Asset, and external storefront listing types.
@@ -70,31 +69,6 @@ export type PackProblem = {
   readonly file: string;
   readonly path: string;
   readonly message: string;
-};
-
-/** Storefront cover configuration (files live outside the Pack in the external listing store). */
-export type PackListingCover = {
-  readonly aspect?: string;
-  readonly focus?: string;
-  readonly poster?: string;
-  readonly preview?: string;
-};
-
-/** Storefront showcase video configuration (files live outside the Pack). */
-export type PackListingVideo = {
-  readonly id: string;
-  readonly title?: LocalizedText;
-  readonly src: string;
-  readonly poster?: string;
-  readonly aspect?: string;
-};
-
-/** External storefront listing metadata (never packed inside the Pack archive). */
-export type PackListing = {
-  readonly category?: PackCategory;
-  readonly tags?: readonly string[];
-  readonly cover?: PackListingCover;
-  readonly videos?: readonly PackListingVideo[];
 };
 
 /** One rule a document breaks. `path` locates the field, for example `title`. */

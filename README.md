@@ -27,7 +27,7 @@ Studio / CLI / Canvas -> NLE Project (timeline.svml) -> PictureProgram + AudioPr
 - `@hypit/nle` — durable SVML composition (`SVML.md`, including unified `use="..."`, built-in `<media reconstruction="..." />`, `<animate>`, 2.5D pose, and `<motion-blur />`), Editing Surface (`./surface`), unified authoring SDK (`./sdk` = `@hypit/sdk`, including typography & color-grade engines), 47 built-in components organized by category (`packages/nle/components/`, seeded directly into every new project), delivery compiler (`./delivery`), DOM-free headless timeline engine (`./timeline`), and interactive NLE Product Session + `stateId`-keyed preview cache (`./session`).
 - `@hypit/studio` — unified browser SPA (`/new-tab`, `/projects`, `/projects/:projectId/{canvas,timeline,comments}`, `/settings`) with a single Vite build, 2-tab StudioBin (`Assets` + flat `Components` offering grid), pure imperative single Canvas 2D timeline surface, shared immutable preview cache, and shared design tokens.
 - `@hypit/ranking-board` — standalone reference component (`@hypit/ranking-board/hypit`) demonstrating variable-length `p.list` entries, per-row media binding, conditional `p.variant` timings, and configurable showcase fly-in geometry.
-- `@hypit/hypit` — unified Action Catalog (`./actions`), root CLI (`hypit`), stdio MCP server (`hypit-mcp` / `./mcp`), default local Engine distribution, and the [building and checking of Packs](src/packs), which HypiHub runs on submitted Packs through [`dist/pack-check.js`](src/pack-check.ts).
+- `@hypit/hypit` — unified Action Catalog (`./actions`), root CLI (`hypit`), stdio MCP server (`hypit-mcp` / `./mcp`), default local Engine distribution, and the [validation and submission of Packs](src/packs), which HypiHub runs on submitted Packs through [`dist/pack-check.js`](src/pack-check.ts).
 
 ## Quick start
 
@@ -62,6 +62,23 @@ parameter fields, shared records, item animation targets, conditional edits and 
 
 Local media and render executors look up `ffmpeg`, `ffprobe`, and Chrome/Chromium from `PATH` by default,
 or explicit overrides `HYPIT_FFMPEG_PATH`, `HYPIT_FFPROBE_PATH`, and `HYPIT_CHROME_PATH`.
+
+## Sharing a Pack
+
+Choose a trusted directory or ZIP with `pack.json` at its root. Use `hypit project inspect . --usage`
+for asset and component hints. To share only part of a project, copy the chosen files to a separate
+folder and preserve their relative paths. Validation loads component code and reports the paths,
+size and problems without uploading. Directory input skips local project files and exports.
+
+```sh
+hypit pack validate ./release --json
+hypit pack validate ./release.zip --json
+```
+
+When ready to publish, run `hypit pack submit ./release.zip`. A submission can go live automatically.
+To change just the cover of an owned Pack, use `hypit pack update author.example --cover cover.jpg`.
+To replace the archive, use `hypit pack update author.example --zip ./release.zip`. Omitted listing
+fields are preserved. See `hypit pack update --help` for version checks and video edits.
 
 ## Find models and check availability
 

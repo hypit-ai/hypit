@@ -4,7 +4,6 @@ import {
   isPackTextFilled,
   isValidRemotePackId,
   maxPackTags,
-  packCategories,
   packManifestFormat,
   packTagPattern,
   type PackFieldProblem,
@@ -18,7 +17,7 @@ import { errorText } from "./problems.js";
 export type ListingMediaUse = "cover-poster" | "cover-preview" | "video" | "video-poster";
 
 export type ListingMediaRef = {
-  /** Relative path in the local listing staging directory (e.g. `listing/cover.webp`). */
+  /** Request-local media path (e.g. `listing/cover.webp`). */
   readonly file: string;
   readonly use: ListingMediaUse;
   /** Field path in the listing object (e.g. `cover.poster`, `videos[0].src`). */
@@ -45,7 +44,7 @@ export const listingMediaRules: Readonly<Record<ListingMediaUse, {
   "video-poster": { kind: "image", extensions: [".jpg", ".jpeg", ".png", ".webp"], names: "a JPG, PNG or WebP image", maxBytes: 1024 * 1024 },
 };
 
-const maxVideos = 3;
+export const maxVideos = 3;
 const maxTitleLength = 200;
 const maxSummaryLength = 1000;
 const maxPromptLength = 4000;
@@ -87,7 +86,7 @@ export function checkManifestDocument(raw: unknown, context: {
   problems.push(...checkPackText(raw.title, "title"));
   checkTextBounds(raw.title, "title", maxTitleLength, report);
 
-  problems.push(...checkPackText(raw.summary, "summary"));
+  if (raw.summary !== undefined) problems.push(...checkPackText(raw.summary, "summary"));
   checkTextBounds(raw.summary, "summary", maxSummaryLength, report);
 
   if (raw.description !== undefined) {
@@ -95,7 +94,7 @@ export function checkManifestDocument(raw: unknown, context: {
     checkTextBounds(raw.description, "description", maxPromptLength, report);
   }
 
-  problems.push(...checkPackText(raw.prompt, "prompt"));
+  if (raw.prompt !== undefined) problems.push(...checkPackText(raw.prompt, "prompt"));
   checkTextBounds(raw.prompt, "prompt", maxPromptLength, report);
 
   if (!isFields(author)) report("author", 'Name the author, such as { "name": "Lin", "handle": "lin" }.');
@@ -115,9 +114,8 @@ export function checkManifestDocument(raw: unknown, context: {
   }
 }
 
-/** Validates external storefront listing metadata against locally staged listing media files. */
+/** Validates external storefront listing metadata against the supplied media files. */
 export function checkListingDocument(raw: unknown, context: {
-  readonly hasTimeline: boolean;
   readonly listingFiles: ReadonlyMap<string, { readonly address: string; readonly bytes: number }>;
 }): CheckedPackListing {
   const problems: PackFieldProblem[] = [];
@@ -155,10 +153,7 @@ export function checkListingDocument(raw: unknown, context: {
     }
   };
 
-  reportUnknown(raw, ["category", "tags", "cover", "videos"], "", report);
-  if (!(packCategories as readonly unknown[]).includes(raw.category)) {
-    report("category", `Choose one of ${packCategories.join(", ")}.`);
-  }
+  reportUnknown(raw, ["tags", "cover", "videos"], "", report);
   if (raw.tags !== undefined) {
     if (!Array.isArray(raw.tags)) {
       report("tags", "Tags must be a list of tag IDs.");
@@ -180,14 +175,13 @@ export function checkListingDocument(raw: unknown, context: {
     if (cover.focus !== undefined && cover.focus !== "" && !isPackTextFilled(cover.focus)) {
       report("cover.focus", 'The focus must be a text such as "50% 30%".');
     }
-    refer(cover.poster, "cover-poster", "cover.poster", true);
+    refer(cover.poster, "cover-poster", "cover.poster", false);
     refer(cover.preview, "cover-preview", "cover.preview", false);
   }
 
   if (raw.videos !== undefined && !Array.isArray(raw.videos)) report("videos", "The videos must be a list.");
   else {
     const videos: readonly unknown[] = raw.videos ?? [];
-    if (videos.length === 0 && context.hasTimeline) report("videos", "A Pack with a timeline needs at least one finished video.");
     if (videos.length > maxVideos) report("videos", `At most ${maxVideos} videos are allowed.`);
     const ids = new Set<string>();
     videos.forEach((video, index) => {

@@ -59,9 +59,6 @@ export {
   type PackContentsFacts,
   type PackFieldProblem,
   type PackInspectAsset,
-  type PackListing,
-  type PackListingCover,
-  type PackListingVideo,
   type PackOffering,
   type PackOfferingKind,
   type PackOfferingMedium,
@@ -84,13 +81,11 @@ export {
 } from "./community.js";
 export type {
   ApplicationPackAuthoringService,
-  BuildPackInput,
-  BuildPackResult,
+  PackInput,
+  PackUpdate,
   PackContentsProjection,
-  PackDraft,
   PackSubmissionResult,
   PackValidation,
-  RenderPackShowcaseInput,
 } from "./pack-authoring.js";
 export {
   ApplicationJobTracker,

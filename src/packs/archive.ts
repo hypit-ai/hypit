@@ -1,0 +1,62 @@
+import { copyFile, lstat } from "node:fs/promises";
+import { join } from "node:path";
+import type { PackValidation } from "@hypit/application";
+import { extractZipSafely, packArchiveLimits, sha256File, writePackArchive } from "@hypit/application/node";
+import type { LocalMediaToolchain } from "@hypit/render-local/media";
+import { loadDirectoryComponents } from "./contents.js";
+import { isPortablePackPath, listPackFiles, packManifestFile } from "./files.js";
+import { errorText } from "./problems.js";
+import { addLoadedComponents, inspectPack } from "./validate.js";
+
+export type Archive = { address: string; bytes: number; sha256: string };
+
+/** Inspect the actual upload in a private temporary directory. Only a local folder gets workspace exclusions. */
+export async function prepareArchive(
+  source: string, temporary: string, tools: LocalMediaToolchain, signal: AbortSignal,
+): Promise<PackValidation & { archive?: Archive }> {
+  const address = join(temporary, "pack.zip");
+  const directory = join(temporary, "contents");
+  const fail = (message: string, file = ""): PackValidation => ({
+    problems: [{ file, path: "", message }], contents: null, warnings: [], paths: [],
+  });
+  const limits = packArchiveLimits;
+  let archive: Archive;
+  try {
+    signal.throwIfAborted();
+    const info = await lstat(source);
+    if (info.isDirectory()) {
+      const { files, problems } = await listPackFiles(source, { local: true, workspaceRoot: true });
+      if (problems.length) return { problems, contents: null, warnings: [], paths: [] };
+      if (!files.some(file => file.path === packManifestFile)) return fail("Missing at the root of the selected directory.", packManifestFile);
+      const invalid = files.find(file => !isPortablePackPath(file.path));
+      if (invalid) return fail("Choose a portable file name.", invalid.path);
+      const total = files.reduce((sum, file) => sum + file.bytes, 0);
+      if (total > limits.bytes || files.length > limits.files) {
+        return fail(`Selected ${files.length} files (${total} bytes). Limit: ${limits.files} files and ${limits.bytes} bytes. Copy a subset to a separate folder.`);
+      }
+      archive = { address, ...await writePackArchive(address, files, { signal }) };
+    } else {
+      if (!info.isFile()) return fail("Choose a regular ZIP file or directory.");
+      if (info.size > limits.archiveBytes) return fail(`ZIP exceeds ${limits.archiveBytes} bytes.`);
+      await copyFile(source, address);
+      archive = { address, bytes: (await lstat(address)).size, sha256: await sha256File(address) };
+    }
+    if (archive.bytes > limits.archiveBytes) return fail(`ZIP exceeds ${limits.archiveBytes} bytes.`);
+    await extractZipSafely(address, directory);
+  } catch (error) {
+    signal.throwIfAborted();
+    return fail(errorText(error));
+  }
+  signal.throwIfAborted();
+  const { files, problems } = await listPackFiles(directory, { local: false });
+  const inspection = await inspectPack({ directory, files, tools, signal });
+  inspection.problems.addAll(problems);
+  signal.throwIfAborted();
+  const contents = inspection.problems.list().length
+    ? inspection.contents : addLoadedComponents(inspection, await loadDirectoryComponents(directory, files));
+  const { fingerprints: _private, ...shown } = contents;
+  return {
+    archive, sha256: archive.sha256, ...(inspection.packId === undefined ? {} : { packId: inspection.packId }),
+    contents: shown, paths: files.map(file => file.path), problems: inspection.problems.list(), warnings: [],
+  };
+}

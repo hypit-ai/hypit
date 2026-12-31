@@ -1,10 +1,9 @@
-import { createReadStream, existsSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   packAccessLevels,
   packCategories,
-  type BuildPackResult,
   type CommunityMe,
   type CommunityMyPackState,
   type CommunityPackVersion,
@@ -12,8 +11,6 @@ import {
   type CommunityTag,
   type DownloadPackResult,
   type PackContentsFacts,
-  type PackContentsProjection,
-  type PackDraft,
   type PackProblem,
   type PacksProjection,
   type PackSubmissionResult,
@@ -22,7 +19,6 @@ import {
 } from "@hypit/application";
 import { HypitError, resolveLocalizedText, type LocalizedText } from "@hypit/project";
 import { LocalHostError, type LocalHostClient } from "../../cli/client.js";
-import { withProjectLease } from "../nle-helpers.js";
 import { s } from "../schema.js";
 import {
   defineAction,
@@ -83,22 +79,32 @@ function problemLines(problems: readonly PackProblem[]): readonly string[] {
 
 const countOf = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
-function contentsLines(contents: PackContentsProjection): readonly string[] {
-  return [
-    `timeline: ${contents.hasTimeline ? "yes" : "no"}`,
-    `canvas: ${contents.hasCanvas ? "yes" : "no"}`,
-    `components: ${contents.components.length}`,
-    ...contents.components.flatMap(component => [
-      `  ${component.component}${component.used || !contents.hasTimeline ? "" : "  (not used in the timeline)"}`,
-      ...component.offerings.map(({ offering, title, poster }) => `    ${offering}  ${shownText(title)}${poster === undefined ? "  (no picture)" : ""}`),
-    ]),
-    `assets: ${contents.assets.length}`,
-    ...contents.assets.map(asset => `  ${asset.path}  ${asset.kind}  ${formatBytes(asset.bytes)}${asset.used || !contents.hasTimeline ? "" : "  (not used)"}`),
-  ];
-}
-
 const accessSchema = s.enum(packAccessLevels, "Who may download the Pack, as wished by the author: free (everyone), pro (Pro and Ultra), ultra, or invite (only with a redeem code or an invitation). Only accounts with permission may choose anything but free, and only until the Pack was approved for the first time.");
-const packDirectorySchema = s.string({ minLength: 1, description: "Pack directory made by pack_build or pack_checkout." });
+const localPath = s.string({ minLength: 1, description: "Path to a Pack directory or ZIP with pack.json at its root." });
+const videoPath = s.string({ minLength: 1, description: "MP4 or WebM path." });
+const mediaFields = {
+  cover: s.string({ minLength: 1, description: "Optional JPG, PNG or WebP poster up to 1 MB." }),
+  preview: s.string({ minLength: 1, description: "Optional MP4 or WebM hover preview up to 5 MB." }),
+  video: videoPath,
+  videos: s.array(videoPath, { minItems: 1, maxItems: 3, description: "Replace the complete video list." }),
+  tags: s.array(s.string({ minLength: 1 }), { maxItems: 5, description: "Community tag IDs." }),
+};
+const wait = s.boolean("Wait for the server check (default true).");
+
+function packInput(input: Input) {
+  if (input.video && input.videos) throw new HypitError("invalid-request", "invalid-pack-input", "Choose either --video or --videos.");
+  if (input.clearTags && input.tags) throw new HypitError("invalid-request", "invalid-pack-input", "Choose either --tags or --clear-tags.");
+  const videos = text(input.video) ? [String(input.video)] : texts(input.videos);
+  const source = text(input.source) ?? text(input.zip);
+  return {
+    source: source && resolve(source),
+    cover: text(input.cover) && resolve(String(input.cover)),
+    preview: text(input.preview) && resolve(String(input.preview)),
+    videos: videos?.map(path => resolve(path)),
+    tags: input.clearTags ? [] : input.tags,
+    access: input.access,
+  };
+}
 
 const unfinishedStatuses: ReadonlySet<string> = new Set(["uploading", "checking"]);
 const openStatuses: ReadonlySet<string> = new Set(["uploading", "checking", "in_review"]);
@@ -164,66 +170,34 @@ async function changePublication(ctx: ActionContext, input: Input, action: "publ
   };
 }
 
-/** Stages optional CLI-provided listing media/fields into the Host's external listing store before validating/submitting. */
-async function stageCliListing(
-  host: LocalHostClient,
-  directory: string,
-  input: Input,
-  signal: AbortSignal,
-): Promise<void> {
-  const coverPath = text(input.cover);
-  const previewPath = text(input.preview);
-  const videoPaths = texts(input.videos) ?? (text(input.video) === undefined ? undefined : [text(input.video)!]);
-  const category = text(input.category);
-  const tags = texts(input.tags);
-  if (coverPath === undefined && previewPath === undefined && videoPaths === undefined && category === undefined && tags === undefined) {
-    return;
-  }
-
-  const uploadListingFile = async (localFile: string, name: string): Promise<string> => {
-    const query = new URLSearchParams({ directory, name });
-    const response = await host.send(`/api/packs/draft/media?${query}`, {
-      method: "POST",
-      headers: { "content-type": "application/octet-stream" },
-      body: createReadStream(resolve(localFile)),
-      signal,
-    });
-    const body = await response.json().catch(() => undefined) as { readonly path?: string; readonly message?: string; readonly error?: string } | undefined;
-    if (typeof body?.path !== "string") {
-      throw new HypitError("invalid-request", "invalid-pack-media", body?.message ?? body?.error ?? `Failed to stage ${localFile}.`);
-    }
-    return body.path;
-  };
-
-  const draft = await host.request<PackDraft>(`/api/packs/draft?${new URLSearchParams({ directory })}`, { signal });
-  const currentListing = draft.listing as Readonly<Record<string, unknown>>;
-  const currentCover = (currentListing.cover !== null && typeof currentListing.cover === "object" && !Array.isArray(currentListing.cover))
-    ? currentListing.cover as Readonly<Record<string, unknown>>
-    : {};
-  const nextCover: Record<string, unknown> = { ...currentCover };
-  if (coverPath !== undefined) nextCover.poster = await uploadListingFile(coverPath, `cover-${basename(coverPath)}`);
-  if (previewPath !== undefined) nextCover.preview = await uploadListingFile(previewPath, `cover-preview-${basename(previewPath)}`);
-
-  const nextListing: Record<string, unknown> = {
-    ...currentListing,
-    ...(category === undefined ? {} : { category }),
-    ...(tags === undefined ? {} : { tags }),
-    cover: nextCover,
-  };
-  if (videoPaths !== undefined) {
-    const stagedVideos = [];
-    for (const [index, videoFile] of videoPaths.entries()) {
-      const src = await uploadListingFile(videoFile, `video-${index + 1}-${basename(videoFile)}`);
-      stagedVideos.push({ id: `video-${index + 1}`, src });
-    }
-    nextListing.videos = stagedVideos;
-  }
-
-  await host.request<PackDraft>("/api/packs/draft", {
-    method: "PUT",
-    body: { directory, listing: nextListing },
-    signal,
+async function sendPack(ctx: ActionContext, input: Input, action: "submit" | "update"): Promise<ActionResult> {
+  const host = await ctx.connectHost();
+  const result = await host.request<PackSubmissionResult>(`/api/packs/${action}`, {
+    method: "POST",
+    body: {
+      ...packInput(input), packId: input.packId, baseVersion: input.baseVersion,
+      remove: input.remove, appendVideos: texts(input.appendVideos)?.map(path => resolve(path)),
+    },
+    signal: ctx.signal,
   });
+  if (result.submission === null) {
+    return {
+      value: result,
+      text: [`Nothing was uploaded, because the check on this computer found ${countOf(result.problems.length, "problem")}:`, ...problemLines(result.problems)].join("\n"),
+      failed: true,
+    };
+  }
+  const submission = input.wait === false ? result.submission : await waitForCheck(ctx, host, result.submission);
+  return {
+    value: { submission, problems: submission.problems },
+    text: [
+      `${submission.packId}: ${submission.status}`,
+      submissionStatusTexts[submission.status] ?? "",
+      ...problemLines(submission.problems),
+      ...(unfinishedStatuses.has(submission.status) ? [`See the result with hypit pack status ${submission.packId}`] : []),
+    ].filter(line => line !== "").join("\n"),
+    ...(["invalid", "failed", "withdrawn"].includes(submission.status) ? { failed: true } : {}),
+  };
 }
 
 export const packActions: readonly ActionDefinition[] = [
@@ -354,116 +328,25 @@ export const packActions: readonly ActionDefinition[] = [
   }),
 
   defineAction({
-    id: "pack.contents",
-    mcpName: "pack_contents",
-    title: "Show What a Project Can Put Into a Pack",
-    description:
-      "List the components that a project adds to those of Hypit, with their Offerings, and the showable images, videos and sounds in assets/, and whether the timeline uses them. Use it to choose what pack_build includes.",
+    id: "pack.validate",
+    mcpName: "pack_validate",
+    title: "Validate Pack Directory or ZIP",
+    description: "Inspect a trusted Pack and optional media locally. Reports the selected paths and loads component code. Does not save a draft or upload.",
     domain: "pack",
     tier: "core",
     annotations: READ_LOCAL,
-    cli: { group: "pack", action: "contents", positional: "project" },
-    inputSchema: s.object({
-      project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
-    }),
+    cli: { group: "pack", action: "validate", positional: "source" },
+    inputSchema: s.object({ source: localPath, ...mediaFields }, { required: ["source"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
-      return await withProjectLease(host, text(input.project), ctx.signal, async (project) => {
-        const contents = await host.request<PackContentsProjection>(`/api/projects/${encodeURIComponent(project.id)}/pack-contents`, { signal: ctx.signal });
-        return { value: contents, text: contentsLines(contents).join("\n") };
-      });
-    },
-  }),
-
-  defineAction({
-    id: "pack.build",
-    mcpName: "pack_build",
-    title: "Build Pure Pack Directory from a Project",
-    description:
-      "Copy a project into a pure Pack directory: its timeline and canvas with every asset they use and every component that does not come with Hypit or was changed. Paths stay the same. For an existing directory of the same Pack only timeline.svml, canvas.json, assets.json, components/, assets/ and scripts/ are generated again; pack.json, SKILL.md, agents/, references/, Offering covers and custom folders stay. With a timeline it also exports the finished video, using prerendered segments again, and takes the cover and the hover preview from it. Afterwards write the summary in pack.json; the title and the prompt are filled in and can be changed. Needs a username, see pack_profile.",
-    domain: "pack",
-    tier: "core",
-    annotations: WRITE_OPEN_IDEMPOTENT,
-    cli: { group: "pack", action: "build", positional: ["project", "directory"] },
-    inputSchema: s.object({
-      project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
-      directory: s.string({ minLength: 1, description: "Directory of the Pack (default: <id>-pack beside the project, with a number added when something else is there)." }),
-      id: s.id("Short ID, the second half of the Pack ID, such as talking-captions. The first half is the username."),
-      only: s.array(s.string({ minLength: 1 }), { minItems: 1, description: "Pack only these components (caption, titles/neon) and assets (assets/voice.wav), without timeline, canvas and scripts." }),
-      include: s.array(s.string({ minLength: 1 }), { minItems: 1, description: "Components and assets to add to those that are in use." }),
-    }, { required: ["id"] }),
-    async execute(ctx, input) {
-      const only = texts(input.only);
-      const include = texts(input.include);
-      const directory = text(input.directory);
-      const host = await ctx.connectHost();
-      return await withProjectLease(host, text(input.project), ctx.signal, async (project) => {
-        const built = await host.request<BuildPackResult>("/api/packs/build", {
-          method: "POST",
-          body: {
-            projectId: project.id,
-            id: String(input.id).trim(),
-            ...(directory === undefined ? {} : { directory: resolve(directory) }),
-            ...(only === undefined ? {} : { only }),
-            ...(include === undefined ? {} : { include }),
-          },
-          signal: ctx.signal,
-        });
-        const { hasTimeline } = built.contents;
-        const { listing } = hasTimeline
-          ? await host.request<PackDraft>("/api/packs/showcase", {
-              method: "POST", body: { projectId: project.id, directory: built.directory }, signal: ctx.signal,
-            })
-          : built;
-        return {
-          value: { ...built, listing },
-          text: [
-            `${built.created ? "Created" : "Updated"} ${built.packId}`,
-            `directory: ${built.directory}`,
-            ...contentsLines(built.contents),
-            ...built.warnings,
-            ...(hasTimeline ? ["Exported the finished video and took the cover from it."] : []),
-            `Next: write the summary in pack.json, then run hypit pack validate ${JSON.stringify(built.directory)} --category <category>${hasTimeline ? "" : " --cover <image>"}`,
-          ].join("\n"),
-        };
-      });
-    },
-  }),
-
-  defineAction({
-    id: "pack.validate",
-    mcpName: "pack_validate",
-    title: "Check Pack Directory and Listing",
-    description:
-      "Check a Pack directory and its staged storefront listing with the rules of the server and list every problem with its file and field. Also shows what the server will extract from the files (project facts, component Offerings and showable assets). Repeat it until no problems are left.",
-    domain: "pack",
-    tier: "core",
-    annotations: READ_OPEN,
-    cli: { group: "pack", action: "validate", positional: "directory" },
-    inputSchema: s.object({
-      directory: packDirectorySchema,
-      access: accessSchema,
-      cover: s.string({ minLength: 1, description: "Storefront cover image (.jpg, .png, .webp, <= 1 MB) in place of the one from the finished video. Needed when the Pack has no timeline." }),
-      preview: s.string({ minLength: 1, description: "Optional storefront hover preview video (.mp4, .webm, <= 5 MB)." }),
-      video: s.string({ minLength: 1, description: "Finished showcase video (.mp4, .webm) in place of the exported one." }),
-      videos: s.array(s.string({ minLength: 1 }), { minItems: 1, maxItems: 3, description: "Optional list of up to 3 showcase videos (.mp4, .webm)." }),
-      category: s.enum(packCategories, "Category of the Pack in the community. Every Pack needs one."),
-      tags: s.array(s.string({ minLength: 1 }), { maxItems: 5, description: "Tag IDs from pack_tags." }),
-    }, { required: ["directory"] }),
-    async execute(ctx, input) {
-      const host = await ctx.connectHost();
-      const directory = resolve(String(input.directory));
-      await stageCliListing(host, directory, input, ctx.signal);
-      const { problems, contents, warnings } = await host.request<PackValidation>("/api/packs/validate", {
-        method: "POST",
-        body: { directory, ...(input.access === undefined ? {} : { access: input.access }) },
-        signal: ctx.signal,
+      const { problems, contents, warnings, paths, packId, sha256 } = await host.request<PackValidation>("/api/packs/validate", {
+        method: "POST", body: packInput(input), signal: ctx.signal,
       });
       const facts = contents as (PackContentsFacts & { readonly notices?: readonly unknown[] }) | null;
       const project = facts?.project;
       const assets = (facts?.assets ?? []).map(({ waveform: _waveform, ...asset }) => asset);
       return {
-        value: { problems, contents: facts === null ? null : { ...facts, assets }, warnings },
+        value: { packId, sha256, paths, problems, contents: facts === null ? null : { ...facts, assets }, warnings },
         text: [
           problems.length === 0 ? "No problems found." : `${countOf(problems.length, "problem")} found:`,
           ...problemLines(problems),
@@ -471,12 +354,13 @@ export const packActions: readonly ActionDefinition[] = [
           ...(facts === null ? [] : [
             ...(project == null || project.width === null ? [] : [`timeline: ${project.width}x${project.height}, ${project.durationSeconds} s, ${countOf(project.trackCount ?? 0, "track")}`]),
             ...(project?.canvasNodeCount == null ? [] : [`canvas: ${countOf(project.canvasNodeCount, "node")}`]),
+            `${packId ?? "Pack"}: ${facts.files} files, ${formatBytes(facts.bytes)}, ${facts.components} components`,
             `offerings: ${facts.offerings?.length ?? 0}`,
             `assets: ${assets.length}`,
-            ...(facts.notices === undefined || facts.notices.length === 0 ? [] : [`lines that an administrator will look at closely: ${facts.notices.length}`]),
+            ...(facts.notices === undefined || facts.notices.length === 0 ? [] : [`code and text notices: ${facts.notices.length}`]),
           ]),
         ].join("\n"),
-        ...(problems.length === 0 ? {} : { cliExitCode: 1 }),
+        ...(problems.length === 0 ? {} : { cliExitCode: 1, failed: true }),
       };
     },
   }),
@@ -484,52 +368,36 @@ export const packActions: readonly ActionDefinition[] = [
   defineAction({
     id: "pack.submit",
     mcpName: "pack_submit",
-    title: "Submit Pack to the Community",
-    description:
-      "Check a Pack directory and its storefront listing, upload the pure Pack archive and listing media, and hand it in for review by an administrator. Submit only when the user has explicitly asked for it. Waits for the check on the server, which can take some minutes, and lists every problem; with wait=false it returns after the upload, and pack_status shows the result later.",
+    title: "Submit a New Pack",
+    description: "Validate and submit a directory or ZIP with optional listing media. Can publish immediately. Requires explicit authorization.",
     domain: "pack",
     tier: "core",
     annotations: WRITE_OPEN,
-    cli: { group: "pack", action: "submit", positional: "directory" },
+    cli: { group: "pack", action: "submit", positional: "source" },
+    inputSchema: s.object({ source: localPath, ...mediaFields, access: accessSchema, wait }, { required: ["source"] }),
+    execute: (ctx, input) => sendPack(ctx, input, "submit"),
+  }),
+
+  defineAction({
+    id: "pack.update",
+    mcpName: "pack_update",
+    title: "Update an Owned Pack",
+    description: "Only replace specified files or fields. Use the current published version unless baseVersion is supplied. Requires explicit authorization.",
+    domain: "pack",
+    tier: "core",
+    annotations: WRITE_OPEN,
+    cli: { group: "pack", action: "update", positional: "packId" },
     inputSchema: s.object({
-      directory: packDirectorySchema,
-      access: accessSchema,
-      cover: s.string({ minLength: 1, description: "Storefront cover image (.jpg, .png, .webp, <= 1 MB) in place of the one from the finished video. Needed when the Pack has no timeline." }),
-      preview: s.string({ minLength: 1, description: "Optional storefront hover preview video (.mp4, .webm, <= 5 MB)." }),
-      video: s.string({ minLength: 1, description: "Finished showcase video (.mp4, .webm) in place of the exported one." }),
-      videos: s.array(s.string({ minLength: 1 }), { minItems: 1, maxItems: 3, description: "Optional list of up to 3 showcase videos (.mp4, .webm)." }),
-      category: s.enum(packCategories, "Category of the Pack in the community. Every Pack needs one."),
-      tags: s.array(s.string({ minLength: 1 }), { maxItems: 5, description: "Tag IDs from pack_tags." }),
-      wait: s.boolean("Wait for the result of the check on the server (default true)."),
-    }, { required: ["directory"] }),
-    async execute(ctx, input) {
-      const host = await ctx.connectHost();
-      const directory = resolve(String(input.directory));
-      await stageCliListing(host, directory, input, ctx.signal);
-      const result = await host.request<PackSubmissionResult>("/api/packs/submit", {
-        method: "POST",
-        body: { directory, ...(input.access === undefined ? {} : { access: input.access }) },
-        signal: ctx.signal,
-      });
-      if (result.submission === null) {
-        return {
-          value: result,
-          text: [`Nothing was uploaded, because the check on this computer found ${countOf(result.problems.length, "problem")}:`, ...problemLines(result.problems)].join("\n"),
-          failed: true,
-        };
-      }
-      const submission = input.wait === false ? result.submission : await waitForCheck(ctx, host, result.submission);
-      return {
-        value: { submission, problems: submission.problems },
-        text: [
-          `${submission.packId}: ${submission.status}`,
-          submissionStatusTexts[submission.status] ?? "",
-          ...problemLines(submission.problems),
-          ...(unfinishedStatuses.has(submission.status) ? [`See the result with hypit pack status ${submission.packId}`] : []),
-        ].filter(line => line !== "").join("\n"),
-        ...(["invalid", "failed", "withdrawn"].includes(submission.status) ? { failed: true } : {}),
-      };
-    },
+      packId: s.id("Published Pack ID."),
+      zip: localPath,
+      ...mediaFields,
+      appendVideos: s.array(videoPath, { minItems: 1, maxItems: 3, description: "Append videos without replacing existing ones." }),
+      remove: s.array(s.string({ minLength: 1 }), { minItems: 1, description: "Remove cover, preview, videos or video:<id>." }),
+      clearTags: s.boolean("Remove all community tags."),
+      baseVersion: s.integer({ minimum: 1, description: "Refuse if the published version has changed." }),
+      wait,
+    }, { required: ["packId"] }),
+    execute: (ctx, input) => sendPack(ctx, input, "update"),
   }),
 
   defineAction({
@@ -626,39 +494,13 @@ export const packActions: readonly ActionDefinition[] = [
     mcpName: "pack_publish",
     title: "Publish Own Pack Again",
     description:
-      "Make a Pack available again that the signed-in account took down with pack_unpublish. A new Pack is published by the review after pack_submit. Use it only when the user has asked for it.",
+      "Make a Pack available again that the signed-in account took down with pack_unpublish. Use pack_submit for a new Pack. Use it only when the user has asked for it.",
     domain: "pack",
     tier: "core",
     annotations: WRITE_OPEN_IDEMPOTENT,
     cli: { group: "pack", action: "publish", positional: "packId" },
     inputSchema: s.object({ packId: s.id("Pack ID.") }, { required: ["packId"] }),
     execute: (ctx, input) => changePublication(ctx, input, "publish"),
-  }),
-
-  defineAction({
-    id: "pack.checkout",
-    mcpName: "pack_checkout",
-    title: "Download Own Pack for Editing",
-    description:
-      "Download the current version of a published Pack of the signed-in account as a pure Pack directory, and restore its storefront cover, demo videos, category and tags into the local submission staging store so it can be edited and submitted again.",
-    domain: "pack",
-    tier: "core",
-    annotations: WRITE_OPEN,
-    cli: { group: "pack", action: "checkout", positional: ["packId", "directory"] },
-    inputSchema: s.object({
-      packId: s.id("Pack ID."),
-      directory: s.string({ minLength: 1, description: "New or empty directory (default: <id>-pack in the folder for projects, with a number added when it exists)." }),
-    }, { required: ["packId"] }),
-    async execute(ctx, input) {
-      const host = await ctx.connectHost();
-      const directory = text(input.directory);
-      const draft = await host.request<PackDraft>("/api/packs/checkout", {
-        method: "POST",
-        body: { packId: String(input.packId).trim(), ...(directory === undefined ? {} : { directory: resolve(directory) }) },
-        signal: ctx.signal,
-      });
-      return { value: draft, text: [`Downloaded ${draft.packId}`, `directory: ${draft.directory}`, ...contentsLines(draft.contents)].join("\n") };
-    },
   }),
 
   defineAction({

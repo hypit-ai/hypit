@@ -44,20 +44,20 @@ export function parsePackManifest(raw: unknown): PackManifest {
   assertRemotePackId(raw.id, "Pack manifest id");
   const id = raw.id;
   const title = parseLocalizedText(raw.title, `Pack "${id}".title`);
-  const summary = parseLocalizedText(raw.summary, `Pack "${id}".summary`);
+  const summary = raw.summary === undefined ? undefined : parseLocalizedText(raw.summary, `Pack "${id}".summary`);
   const description = raw.description === undefined
     ? undefined
     : parseLocalizedText(raw.description, `Pack "${id}".description`);
   const author = parseAuthor(raw.author, `Pack "${id}".author`);
-  const prompt = parseLocalizedText(raw.prompt, `Pack "${id}".prompt`);
+  const prompt = raw.prompt === undefined ? undefined : parseLocalizedText(raw.prompt, `Pack "${id}".prompt`);
 
   return {
     format: packManifestFormat,
     id,
     title,
-    summary,
+    ...(summary === undefined ? {} : { summary }),
     ...(description === undefined ? {} : { description }),
     author,
-    prompt,
+    ...(prompt === undefined ? {} : { prompt }),
   };
 }

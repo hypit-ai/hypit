@@ -220,7 +220,7 @@ export async function handleUnifiedProjectRoutes(
     return true;
   }
 
-  if (namespace === "pack-contents" && rest === "" && request.method === "GET") {
+  if (namespace === "usage" && rest === "" && request.method === "GET") {
     if (!ctx.security.authorized(request, trustedSocket)) {
       fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
       return true;

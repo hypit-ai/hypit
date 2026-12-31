@@ -1,17 +1,8 @@
 import type {
-  BuildPackResult,
+  PackValidation,
   CommunityMe,
-  CommunityMyPackState,
   CommunityPackDetail,
-  CommunityPackItem,
   CommunitySubmission,
-  CommunityTag,
-  PackAccess,
-  PackContentsProjection,
-  PackDraft as StoredPackDraft,
-  PackListing,
-  PackListingVideo,
-  PackManifest,
   PackSubmissionResult,
 } from "@hypit/application";
 import { useEffect, useState } from "react";
@@ -23,29 +14,15 @@ import {
   subscribeApplicationEvents,
   type ApplicationAccountProjection,
 } from "../api.js";
-import { readableDraft } from "./draft.js";
 
 /*
  * Requests to the local Host for the community windows. HypiHub's community API is reached through
  * `/api/community/*`, where the Host adds the login. The formats are in docs/design/community/API.md of hypihub.
  */
 
-export type { CommunityMe, CommunitySubmission, CommunityTag, PackContentsProjection, PackListingVideo as PackVideo };
+export type { CommunityMe };
 
 export type CommunityPack = CommunityPackDetail;
-
-export type MyPack = CommunityPackItem & CommunityMyPackState;
-
-/** A document while it is being filled in. Undefined fields are left out of the file. */
-type Unfinished<Document> = { readonly [Key in keyof Document]?: Document[Key] | undefined };
-
-export type PackListingDraft = Unfinished<PackListing>;
-
-/** A Pack directory (`manifest` from `pack.json`) paired with its external storefront `listing`. */
-export type PackDraft = Omit<StoredPackDraft, "manifest" | "listing"> & {
-  readonly manifest: Unfinished<PackManifest>;
-  readonly listing: PackListingDraft;
-};
 
 function community<T>(method: string, path: string, body?: unknown): Promise<T> {
   return fetchJson<T>(`/api/community/${path}`, {
@@ -89,20 +66,6 @@ export const setHandle = (handle: string) => community<CommunityMe>("PUT", "me",
 export const redeemCode = (code: string) => community<{ readonly packId: string }>("POST", "redeem", { code });
 export const fetchSubmission = (id: string) => community<CommunitySubmission>("GET", `submissions/${encodeURIComponent(id)}`);
 
-export async function fetchTags(): Promise<readonly CommunityTag[]> {
-  return (await community<{ readonly tags: readonly CommunityTag[] }>("GET", "tags")).tags;
-}
-
-export async function fetchMyPacks(): Promise<readonly MyPack[]> {
-  return (await community<{ readonly packs: readonly MyPack[] }>("GET", "me/packs")).packs;
-}
-
-/** Everything this account has handed in, the latest first. */
-export async function fetchMySubmissions(): Promise<readonly CommunitySubmission[]> {
-  const { submissions } = await community<{ readonly submissions: readonly CommunitySubmission[] }>("GET", "me/submissions");
-  return [...submissions].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-}
-
 /** Hidden Packs answer 404 publicly and are found with the login. */
 function whenVisible<T>(answer: Promise<T>): Promise<T | undefined> {
   return answer.catch((error: unknown) => {
@@ -125,59 +88,12 @@ export function uploadAvatar(file: Blob): Promise<{ readonly account: Applicatio
   return uploadFile("/api/application/account/avatar", file);
 }
 
-export function fetchProjectPackContents(projectId: string): Promise<PackContentsProjection> {
-  return fetchJson(`/api/projects/${encodeURIComponent(projectId)}/pack-contents`);
+export function validatePack(source: string, signal: AbortSignal): Promise<PackValidation> {
+  return postHost("/api/packs/validate", { source }, { signal });
 }
 
-export async function fetchPackDraft(directory: string): Promise<PackDraft> {
-  return readableDraft(await fetchJson<PackDraft>(`/api/packs/draft?${new URLSearchParams({ directory })}`));
-}
-
-/** Creates the Pack directory of a project, or updates its project files and keeps what was filled in. */
-export async function buildPack(input: {
-  readonly projectId: string;
-  readonly id: string;
-  readonly directory?: string;
-  readonly only?: readonly string[];
-}, signal: AbortSignal): Promise<PackDraft & Pick<BuildPackResult, "created" | "warnings">> {
-  return readableDraft(await postHost<PackDraft & Pick<BuildPackResult, "created" | "warnings">>("/api/packs/build", input, { signal }));
-}
-
-/** Downloads a published Pack of this account as a Pack directory and restores its external listing draft. */
-export async function checkoutPack(packId: string, signal: AbortSignal): Promise<PackDraft> {
-  return readableDraft(await postHost<PackDraft>("/api/packs/checkout", { packId }, { signal }));
-}
-
-/** Saves what the form can change. The Host writes the finished video and its cover into the listing itself. */
-export function savePackDraft({ directory, manifest, listing, contents }: PackDraft): Promise<StoredPackDraft> {
-  return postHost("/api/packs/draft", {
-    directory,
-    manifest,
-    listing: { category: listing.category, tags: listing.tags, ...(contents.hasTimeline ? {} : { cover: listing.cover }) },
-  }, { method: "PUT" });
-}
-
-/** Exports the finished video of a project and takes the cover from it. */
-export async function renderPackShowcase(projectId: string, directory: string, signal: AbortSignal): Promise<PackDraft> {
-  return readableDraft(await postHost<PackDraft>("/api/packs/showcase", { projectId, directory }, { signal }));
-}
-
-export async function uploadDraftMedia(directory: string, name: string, file: Blob): Promise<string> {
-  const query = new URLSearchParams({ directory, name });
-  return (await uploadFile<{ readonly path: string }>(`/api/packs/draft/media?${query}`, file)).path;
-}
-
-export function deleteDraftMedia(directory: string, path: string): Promise<void> {
-  return fetchJson(`/api/packs/draft/media?${new URLSearchParams({ directory, path })}`, { method: "DELETE" });
-}
-
-export function draftFileUrl(directory: string, path: string, version: number): string {
-  return `/api/packs/draft/file?${new URLSearchParams({ directory, path, v: String(version) })}`;
-}
-
-/** Checks, uploads the pure Pack archive and listing media, and hands in the submission. */
-export function submitPack(directory: string, access: PackAccess | undefined, signal: AbortSignal): Promise<PackSubmissionResult> {
-  return postHost("/api/packs/submit", { directory, ...(access === undefined ? {} : { access }) }, { signal });
+export function submitPack(source: string, expectedSha256: string, packId: string | undefined, signal: AbortSignal): Promise<PackSubmissionResult> {
+  return postHost(packId ? "/api/packs/update" : "/api/packs/submit", { source, expectedSha256, packId }, { signal });
 }
 
 const jobEvents: ReadonlySet<string> = new Set(["jobs.changed"]);
