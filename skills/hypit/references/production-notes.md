@@ -78,7 +78,7 @@ before designing a graph. Four control patterns outperform blind text-to-video:
 
 ## 4. Reference-to-Target Adaptation Boundaries
 
-When the user asks to recreate or adapt an existing reference video (local file or URL downloaded
+When the user asks to adapt an existing reference video (local file or URL downloaded
 via `yt-dlp` to a scratch/reference directory):
 
 1. **Keep reference truth and target truth strictly isolated:** never accidentally leak reference

@@ -19,10 +19,10 @@ passed explicitly.
 hypit project list
 hypit project setup create --name "Product Launch" [--dir ~/Documents/Hypit/Projects]
 hypit project setup init [--directory <dir>] [--name "Product Launch"]
-hypit project inspect [directory-or-id] --json
+hypit project inspect [directory-or-id] [--usage] --json
 hypit project setup rename --name "Product Launch v2" [--project <directory>]
-hypit project unregister [directory-or-id]   # Removes from registry and clears project caches, keeps files on disk
-hypit project trash [directory-or-id]        # Moves project folder to OS Trash & clears caches (requires localFilesystem)
+hypit project unregister [root-or-id]   # Removes from registry and clears project caches, keeps files on disk
+hypit project trash [root-or-id]        # Moves project folder to OS Trash & clears caches (requires localFilesystem)
 ```
 
 To create a project in an exact custom directory path outside `defaultProjectsDir`, create the
@@ -123,6 +123,8 @@ the sole runtime truth.
 hypit pack search [query] [--author <username>] [--category <category>] [--tag <id>] [--access <level>] [--sort popular|installs|newest] [--cursor <cursor>] [--json]
 hypit pack download <packId> [--dir <path>]
 hypit pack redeem <code>
+hypit pack validate <directory-or-zip> --json
+hypit pack status [packId]
 ```
 
 - `pack search` lists the Packs of the Hypit community, and with a login also the hidden Packs of the account.
@@ -135,7 +137,9 @@ hypit pack redeem <code>
   `timeline.svml` is a starter project).
 - Some Packs need a subscription or a redeem code. The error says which, and `pack redeem` unlocks
   the Pack of a code.
-- [Making & Publishing Packs](pack-authoring.md) describes the commands for authors.
+- Use `hypit project inspect <root> --usage --json` to see component and asset usage before choosing
+  files. [Making & Publishing Packs](pack-authoring.md) covers folder selection, ZIP validation,
+  submission, and updates to an existing release.
 
 ### Project Assets (`assets/`)
 

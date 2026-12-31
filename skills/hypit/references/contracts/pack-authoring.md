@@ -1,212 +1,144 @@
-# Making & Publishing Packs
+# Making and publishing Packs
 
-A Pack shares self-contained production material with other people: a timeline to start from,
-components (with their Offerings and covers), assets, and instructions for an Agent. Authors submit
-the pure Pack together with external storefront cover/videos to the Hypit community, a server checks
-both, an administrator reviews them, and afterwards everybody can download the exact Pack archive
-unchanged.
+A Pack is a directory or ZIP with `pack.json` at its root. The files you include determine what
+people download. You can keep multiple working copies of the same Pack anywhere on disk.
 
-**Submit, publish or take down a Pack only when the user has explicitly asked for it.** Building and
-checking stay on this computer and need no permission.
+## Choose the files
 
----
+- **Prepared folder or ZIP.** Validate it directly. A registered project is optional.
+- **Whole project.** Put `pack.json` beside `hypit.project.json` if the user wants to share all
+  eligible files. Directory input skips hidden files, tool directories and the root entries
+  `hypit.project.json`, `comments.json` and `exports/`. Unused media, bundled components, scripts
+  and reference material can still be included.
+- **Part of a project.** Run `hypit project inspect <root> --usage --json` for hints about components,
+  Offerings and media. Copy the selected files, dependencies and licenses into a fresh folder
+  outside the project. Preserve relative paths. Leave the original project intact. A timeline can
+  help locate dependencies, but it cannot tell you which examples the user wants to share.
 
-## 1. From a Project to a Published Pack
+Keep storefront covers, previews and demo videos outside the selected directory. If making a ZIP
+manually, zip the contents without a surrounding folder. ZIP validation checks the supplied archive
+as it stands. Make sure it contains only files intended for distribution.
 
-```sh
-hypit auth login                                            # Once. The community needs an account
-hypit pack profile                                          # Shows the username
-hypit pack profile --handle lin                             # Chooses it. Ask the user, it is part of every Pack ID
+## Write the manifest
 
-hypit pack contents <project>                               # Components, Offerings and assets of a project
-hypit pack build <project> --id talking-captions            # Writes <project>/../talking-captions-pack and exports its video
-hypit pack tags whiteboard                                  # Finds optional storefront tags, in any language
-hypit pack validate <directory> --category launch-video
-hypit pack submit <directory>
-hypit pack status lin.talking-captions                      # Status, problems, reasons of the administrator
-```
-
-1. **Build.** `pack build` creates a pure Pack directory with everything taken from the project and
-   fills in the Pack ID, the author, the title and a prompt in `pack.json`. When the Pack has a
-   timeline, it also exports the finished video through the export of the project, which uses
-   prerendered segments again, and takes the cover and the hover preview from it. They are kept
-   outside the Pack directory. Studio's Submit Pack dialog does the same.
-2. **Fill in.** Write the `summary` in `pack.json`, change `title` and `prompt` when they do not fit,
-   put a picture beside each Offering under `components/<path>/offerings/`, and write `SKILL.md`.
-3. **Validate.** Choose the `--category`. It is kept for the next command. A Pack without a timeline
-   also needs `--cover`. `--cover`, `--preview`, `--video` and `--videos` replace what was exported,
-   until the next `pack build`. `--tags` is optional. Each problem names the file and the field, for
-   example `pack.json summary` or `listing cover.poster`. The command ends with exit code 1 while
-   problems exist.
-4. **Submit** when the user asks for it. The Host packs the pure Pack directory unchanged
-   (`pack.zip === install.zip`), uploads it alongside the external storefront listing media, and
-   waits until the server has checked them. In MCP mode pass `wait: false` when a call must be
-   short, and read the result with `pack_status`.
-5. An administrator reviews the Pack, sets its `access` and approves or returns it. `pack status`
-   shows `in_review`, `approved` or `returned` with the reason.
-
-### Updating a Pack
-
-Change the project and run the same `pack build` again. In an existing directory it replaces only
-`timeline.svml`, `canvas.json`, `assets.json`, `components/`, `assets/` and `scripts/`. `pack.json`,
-`SKILL.md`, `agents/`, `references/` and any other author-owned files stay as written, and so do the
-pictures of Offerings when the project has none. Then validate and submit.
-
-- Without the original directory, `hypit pack checkout lin.talking-captions [directory]` downloads the
-  published pure Pack archive and restores its storefront listing cover/videos into the Host's
-  external listing staging store.
-- Until the update is approved, everybody gets the published release before it. The server tracks
-  release versions automatically; Packs themselves carry no internal version field.
-- One submission of a Pack can be open at a time. `hypit pack withdraw <packId>` takes it back.
-- `hypit pack unpublish <packId>` takes the Pack down and `hypit pack publish <packId>` brings it back
-  without another review. Projects made from it keep working.
-
----
-
-## 2. What a Build Copies
-
-| Command | Content |
-| --- | --- |
-| `pack build <project> --id <short-id> [directory]` | Timeline, canvas, and the components and assets they use, and `scripts/` |
-| `--include logo,assets/extra.wav` | Also these components and assets |
-| `--only caption,titles/neon,assets/voice.wav` | Only these components and assets with what they need |
-
-- **Paths stay the same.** `components/titles/neon` and `assets/logo.png` have the same path in the
-  project and in the Pack, so the timeline and the canvas need no changes. A component that is one
-  file, such as `badge.ts`, becomes the folder `badge/index.ts` and keeps its name `badge`.
-- **Components that come with Hypit** (`effects/blur`, `transitions/dissolve`, ...) are copied only
-  when the project changed them. Every new project has the others already.
-- `canvas.json` keeps its recipes. Generated results and their history stay in the project.
-- The build stops and lists the reasons when a component imports an npm package or a file outside its
-  own folder, or when something that is used does not exist.
-
----
-
-## 3. Pure Pack Layout vs. External Storefront Listing
-
-A Pack carries only production files and a single metadata document (`pack.json`). Storefront cover
-images, demo videos and shelf metadata live **outside** the Pack so downloaded Packs stay clean and
-never need repacking on the server.
-
-```text
-talking-captions-pack/
-├── pack.json          Title, summary, optional description, author and starter prompt (single metadata file)
-├── SKILL.md           Instructions for the Agent of the person who uses it (optional)
-├── timeline.svml      Starting point of a project (optional)
-├── canvas.json        Generation recipes (optional)
-├── assets.json        Asset interpretation overrides (optional)
-├── assets/            Images, videos, audio, fonts and .cube files (showable media appear automatically on the Pack page)
-├── components/        Source code, one folder for each component, with its Offerings and their covers
-├── scripts/           Scripts that belong to the workflow (optional)
-├── agents/            Further instructions for Agents (optional)
-├── references/        Reference files (optional)
-└── ...                Any other author-chosen folders/files (UTF-8 text <= 16 MB or valid media/font/LUT)
-```
-
-At least one of a timeline, a component and an asset is needed. The Pack directory structure is free:
-authors may keep additional folders such as `docs/`, `examples/` or `media/` as long as every file
-is portable and safe (no symlinks, no hidden/system files, no project leftovers like
-`hypit.project.json`, `comments.json`, `exports/` or `node_modules/`, no secrets or local absolute
-paths). A Pack may have up to 2,000 files, 1 GB unpacked, and 500 MB zipped.
-
-Texts for people are written as a string or a locale map `{ "en": "...", "zh-CN": "..." }`. At least
-one language is needed. Readers of other languages see English, or the first language there is.
-
-### `pack.json` (`hypit.pack.v1`)
+This example is a complete manifest for a Pack that includes an image at `assets/sunrise.png`.
 
 ```json
 {
   "format": "hypit.pack.v1",
-  "id": "lin.talking-captions",
-  "title": { "en": "Talking Captions" },
-  "summary": { "en": "Explain a product in three sentences" },
-  "description": { "en": "A vertical talking-head template with captions that appear sentence by sentence." },
-  "author": { "name": "Lin", "handle": "lin" },
-  "prompt": { "en": "Introduce my product with this template" }
+  "id": "lin.sunrise",
+  "title": { "en": "Sunrise", "zh-CN": "日出" },
+  "author": { "name": "Lin" }
 }
 ```
 
-- Required: `format`, `id`, `title` (<= 200 chars), `summary` (<= 1,000 chars), `author.name`,
-  `prompt` (<= 4,000 chars; what someone puts in their prompt box to use the Pack).
-- Optional: `description` (<= 4,000 chars), `author.handle`, `author.url` (`https://...`).
+Use `hypit pack profile` to check the signed-in account and username. For a new Pack, use
+`<username>.<short-id>`. The short ID is 2–48 lowercase letters or digits with single hyphens
+between groups. Keep the ID unchanged for updates.
 
-### Pictures of Offerings & Automatic Asset Showcase
+The required fields are `format`, `id`, `title` and `author.name`. Optional fields include
+`summary`, `description`, `prompt`, `author.handle` and `author.url`. Use plain text or locale
+maps for the title, summary, description and prompt. Limit each language to 200 characters
+for the title, 1,000 for the summary and 4,000 each for description and prompt.
 
-- **Offerings**: The details page shows every component through its Offerings automatically. Title
-  and description come from `components/<path>/offerings/<id>.json`, and the cover files sit beside
-  it:
+Include at least one timeline, component, asset or nonempty `SKILL.md`. Keep the archive within
+2,000 files, 1 GiB unpacked and 500 MiB compressed. Avoid symlinks, secrets and local absolute paths.
 
-```text
-components/titles/neon/
-├── index.ts
-└── offerings/
-    ├── warm.json     { "title": { "en": "Warm" }, "parameters": { "label": "WARM" } }
-    ├── warm.webp     Picture: WebP, PNG or JPG, up to 1 MB
-    └── warm.mp4      Optional video: MP4 or WebM, up to 10 seconds and 5 MB, played under the pointer
+## Keep the contents usable
+
+- **Components.** Follow the [component contract](components-and-render.md). Give each component
+  a folder with an `index.ts`, `index.tsx`, `index.js` or `index.mjs` entry. For a single-file
+  component, copy `components/titles/neon.ts` to `components/titles/neon/index.ts` in the release
+  folder and check relative imports. Its component ID remains `titles/neon`. Keep helper code
+  inside that folder. Include media, fonts and LUTs under `assets/`.
+- **Offerings.** A preset at `components/titles/neon/offerings/warm.json` can have a sibling
+  `warm.webp` and `warm.mp4`. Posters accept WebP, PNG or JPEG up to 1 MiB. Motion previews accept
+  MP4 or WebM up to 10 seconds and 5 MiB. For a component without presets, the default Offering
+  is named `default`. Pictures are optional.
+- **Assets.** The community indexes supported images, video and audio under `assets/`. To supply
+  localized titles, use the optional `metadata` in `assets.json`. When sharing a subset, keep only
+  overrides and metadata for files in the release folder.
+
+```json
+{
+  "format": "hypit.assets.v1",
+  "overrides": {},
+  "metadata": {
+    "assets/sunrise.png": { "title": { "en": "Sunrise", "zh-CN": "日出" } }
+  }
+}
 ```
 
-  A component without `offerings/` has one Offering named `default`. Give it
-  `offerings/default.json` with a title and `offerings/default.webp`. Render the picture from the
-  component, for example with `hypit nle preview-frames` or a short `hypit nle export`. The editor
-  and the community details page show the same cover.
-- **Assets**: Every showable image, video and audio file in `assets/` (excluding SVG, fonts and
-  `.cube` LUTs) is automatically indexed by `pack validate` and shown on the details page—including
-  duration and a 48-point waveform for audio files. No manual card manifest is needed.
+- **Project documents.** Include `timeline.svml` when sharing an edit. Check relative paths in
+  timelines, `canvas.json` and scripts. Omit generation results from the distributed Canvas copy.
+- **Guidance.** A Pack's optional `SKILL.md` can explain editable parameters, suggested workflow,
+  timing, licenses and commands. Link to files by their path inside the Pack.
 
-### External Storefront Listing (Outside the Pack)
+## Validate locally
 
-The storefront listing travels beside the pure Pack archive. `pack build` makes the cover and the
-video of a Pack with a timeline. A video over 500 MB is encoded once more to fit:
+Validation loads component code in a worker. Inspect unfamiliar code and instructions before
+running them. Check only trusted sources. Choose the command for the source at hand.
 
-| Field | Required | Content |
-| --- | --- | --- |
-| `cover.poster` | yes | JPG, PNG or WebP, up to 1 MB |
-| `cover.preview` | no | MP4 or WebM up to 5 MB, played while the pointer rests on the cover |
-| `videos` | with a timeline | 1 to 3 finished videos (MP4 or WebM, up to 500 MB each), each with optional `poster` (up to 1 MB) |
-| `category` | yes | One of `creator-styles`, `launch-video`, `faceless`, `fan-edits`, `talking-head-ugc`, `effects-motion`, `audio-sfx`, `components` |
-| `tags` | no | Up to 5 existing tag IDs (`hypit pack tags [text]`) |
+```sh
+hypit pack validate ./release --json
+hypit pack validate ./release.zip --cover ./poster.jpg --json
+```
 
----
+Check `paths`, `contents`, `problems` and the archive `sha256`. Fix reported issues in the
+distribution copy. Review the files for private material even if validation passes. Validation
+leaves the source untouched, uploads nothing and saves no storefront draft. To submit exactly
+the ZIP you checked, keep that ZIP unchanged and pass the desired listing flags again.
 
-## 4. Components in a Pack
+## Submit a new Pack
 
-The [component contract](components-and-render.md) applies. In a Pack also:
+Submit or update only with explicit authorization. The service checks every submission.
+Accounts with automatic approval can go live as soon as checks pass. Other submissions may
+wait for administrator review. Use `hypit pack status lin.sunrise` to check the actual outcome.
 
-- Each component is a folder that holds all of its code. It imports files of its own folder, `@hypit/sdk`
-  and modules of Node.js such as `node:crypto`. Code of npm packages has to be copied into the folder.
-- The entry is `index.ts` (`.tsx`, `.js` and `.mjs` work too). The path of the folder is the name of the
-  component: `components/titles/neon/index.ts` is `titles/neon`, with up to 6 names.
-- The folders of Hypit (`components/audio`, `color`, `effects`, `elements`, `transitions`, `typography`)
-  can hold further components, but cannot be a component themselves.
-- Fonts, images, sounds and tables of a component are files in `assets/`, bound with
-  `p.asset({ label, defaultAsset: "assets/fonts/title.woff2" })`. The path is relative to the
-  project, as in `timeline.svml`. The `assets` of an Offering are written the same way.
-- Components draw in a Worker, without `document`, `window` and other parts of a web page.
+```sh
+hypit pack submit ./release.zip --cover ./poster.jpg --video ./demo.mp4
+```
 
-## 5. Timeline, Canvas and Scripts
+A directory works in place of the ZIP. All listing media are optional, even with a timeline.
+No video is rendered during submission. Administrators manage categories. A suitable cover,
+Offering poster or video can supply a thumbnail.
 
-- `timeline.svml` and `canvas.json` name files as `assets/...` and components by their path, such as
-  `use="titles/neon"`. A component has to be in the Pack or come with Hypit.
-- Scripts read and write files of the project they run in, with paths relative to it.
-- Passwords, tokens and paths such as `/Users/lin/...` are refused in every text file.
+| Option | What to supply |
+| --- | --- |
+| `--cover` | JPEG, PNG or WebP up to 1 MiB |
+| `--preview` | MP4 or WebM hover preview up to 5 MiB |
+| `--video` or `--videos` | One path or up to three comma-separated paths to MP4 or WebM files up to 500 MiB each |
+| `--tags` | Up to five comma-separated IDs from `hypit pack tags` |
+| `--access` | For a new Pack, choose `free`, or with permission `pro`, `ultra` or `invite` |
 
-## 6. `SKILL.md`
+## Update an owned Pack
 
-The Agent of the person who downloads the Pack reads this file. Write what a director needs: rhythm,
-structure of the shots, which parameters and assets to replace, sound balance, licenses.
+Only send the changes. Omitted fields are preserved. Each command below is an independent
+example. For a change based on a known version, set `--base-version` to that version. When
+omitted, the client reads the current version. If another edit has gone live, review the
+changes before retrying.
 
-- Link files of the Pack by their path in it (`timeline.svml`, `components/caption/README.md`). They
-  have the same path in a project made from the Pack.
-- People get the Pack with `hypit pack download <packId>`. The directory becomes a project with
-  `hypit project setup init --directory <packId>`, or its components and assets are copied into another
-  project.
-- An administrator reads every line that runs a command or opens an address, so keep to what is needed.
+```sh
+hypit pack update lin.sunrise --cover ./poster.jpg
+hypit pack update lin.sunrise --preview ./hover.mp4
+hypit pack update lin.sunrise --zip ./release.zip --base-version 3
+hypit pack update lin.sunrise --videos ./one.mp4,./two.mp4
+hypit pack update lin.sunrise --append-videos ./extra.mp4
+hypit pack update lin.sunrise --remove video:video-1
+hypit pack update lin.sunrise --remove cover,preview,videos
+hypit pack update lin.sunrise --clear-tags
+```
 
-## 7. Restricted Packs
+- To change text or download contents, edit the distribution copy and supply the complete
+  replacement directory or ZIP with `--zip`. Keep the same Pack ID. A cover-only update needs
+  no archive.
+- Both `--video` and `--videos` replace the entire demo list. To delete one video, use its actual
+  ID from the published Pack's `community.videos`. At most three videos may remain.
+- Use `hypit pack withdraw <id>` for an open submission. Use `hypit pack unpublish <id>` and
+  `hypit pack publish <id>` to take down or restore an existing release.
 
-Accounts with permission can suggest that a new Pack be restricted:
-`hypit pack submit <directory> --access pro` (Pro and Ultra), `ultra`, or `invite` (redeem code or
-invitation). The administrator decides the final access tier on approval and can change it later.
-Public visitors still see the external storefront cover, showcase videos, Offering covers, and audio
-waveforms/metadata, while raw asset downloads (`assets/*`) and `SKILL.md` stay protected behind
-entitlement.
+## Download and use
+
+Run `hypit pack download lin.sunrise` to extract into an empty directory. Copy the files needed
+by an existing project, or run `hypit project setup init --directory lin.sunrise` to use the
+download itself as a project. Keep `pack.json` in place.
