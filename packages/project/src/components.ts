@@ -11,6 +11,8 @@ export type ProjectComponentSourceKind = "file" | "directory";
 export type ProjectComponentDiagnostic = {
   readonly component: string;
   readonly offering?: string;
+  /** A missing optional preview leaves the Offering usable. */
+  readonly code?: "missing-offering-media";
   readonly path: string;
   readonly message: string;
 };

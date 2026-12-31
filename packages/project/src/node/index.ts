@@ -21,6 +21,8 @@ export {
 } from "./module-bridge.js";
 export {
   discoverProjectComponents,
+  offeringMediaExtensions,
+  readComponentOfferings,
   openNodeProjectComponentService,
   type DiscoveredProjectComponent,
   type NodeProjectComponentService,
