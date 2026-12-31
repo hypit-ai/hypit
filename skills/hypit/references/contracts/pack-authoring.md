@@ -37,6 +37,7 @@ Use the username from `hypit pack profile` for the ID prefix. Keep the ID on upd
 - Use Project formats in `assets/`. `--usage` includes all available asset kinds. Only supported
   images, videos and audio appear in community previews.
   Keep only relevant asset overrides and localized metadata in `assets.json`.
+- Canvas keeps recipes, history and selected outputs. Finish or detach pending tasks before sharing.
 - A [component](components-and-render.md) can be a single file such as `components/title.ts`.
   Use a folder with an `index.ts` entry for helper files or Offerings.
 - Directory input skips hidden files, tool directories and root `hypit.project.json`, `comments.json`
@@ -46,8 +47,10 @@ Use the username from `hypit pack profile` for the ID prefix. Keep the ID on upd
 
 ## Validate and publish
 
-Run `hypit pack validate ./release --json` on a trusted directory or ZIP. Validation loads component
-code locally and uploads nothing. Check `problems` and review the full file list in `paths` for private or unused files.
+Run `hypit pack validate ./release --json` on a directory or ZIP. It runs no Pack code and uploads
+nothing. The community checks component loading after submission. Fix `problems` and review `warnings`.
+Check all archive `paths` for private content. `publicPreview` lists files that may also appear
+separately, including unused media on free Packs. Match `--access` to the release (default `free`).
 Pass the returned `sha256` as `--expected-sha256` (`expectedSha256` in MCP) to pin the archive.
 Review separate media independently. Check tag IDs with `hypit pack tags` before submission.
 

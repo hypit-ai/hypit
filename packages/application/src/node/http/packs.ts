@@ -102,7 +102,7 @@ async function handleAuthoringRoutes(
   }
   const body = record(await jsonBody(request), "Pack request");
   const allowed = ["source", ...(path === "validate" ? [] : ["expectedSha256"]), "cover", "preview", "videos", "tags", ...(path === "update"
-    ? ["packId", "remove", "baseVersion", "appendVideos"] : path === "submit" ? ["access"] : [])];
+    ? ["packId", "remove", "baseVersion", "appendVideos"] : ["access"])];
   for (const key of Object.keys(body)) if (!allowed.includes(key)) throw invalid(`Unknown Pack field: ${key}.`);
   const files = (value: unknown) => names(value, "videos").map(localPathOf);
   const media = {

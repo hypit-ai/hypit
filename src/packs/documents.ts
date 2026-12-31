@@ -88,7 +88,7 @@ export function checkManifestDocument(raw: unknown, context: {
     reportUnknown(author, ["name", "handle", "url"], "author.", report);
     if (!isPackTextFilled(author.name)) report("author.name", missing);
     if (author.handle !== undefined && !isPackTextFilled(author.handle)) report("author.handle", "This text is empty.");
-    if (author.url !== undefined && !(isPackTextFilled(author.url) && /^https?:\/\//u.test(author.url))) report("author.url", "The address must start with https://.");
+    if (author.url !== undefined && !(isPackTextFilled(author.url) && /^https?:\/\//u.test(author.url))) report("author.url", "The address must start with http:// or https://.");
   }
 
   if (problems.length > 0) return problems;

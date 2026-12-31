@@ -127,6 +127,10 @@ const submissionStatusTexts: Readonly<Record<string, string>> = {
   removed: "An administrator took this version down.",
 };
 
+function warningLines(warnings: readonly string[] = []): string[] {
+  return warnings.map(warning => `  Warning: ${warning}`);
+}
+
 function submissionDetails(submission: CommunitySubmission): readonly string[] {
   return [
     submissionStatusTexts[submission.status] ?? "",
@@ -139,6 +143,7 @@ function submissionLines(submission: CommunitySubmission): readonly string[] {
     `submission ${submission.id}: ${submission.status}${submission.version === null ? "" : `, version ${submission.version}`}, ${submission.createdAt}`,
     ...submissionDetails(submission).map(line => `  ${line}`),
     ...problemLines(submission.problems),
+    ...warningLines(submission.warnings),
   ];
 }
 
@@ -196,17 +201,19 @@ async function sendPack(ctx: ActionContext, input: Input, action: "submit" | "up
   if (result.submission === null) {
     return {
       value: result,
-      text: [`Nothing was uploaded, because the check on this computer found ${countOf(result.problems.length, "problem")}:`, ...problemLines(result.problems)].join("\n"),
+      text: [`Nothing was uploaded, because the check on this computer found ${countOf(result.problems.length, "problem")}:`, ...problemLines(result.problems), ...warningLines(result.warnings)].join("\n"),
       failed: true,
     };
   }
   const submission = input.wait === false ? result.submission : await waitForCheck(ctx, host, result.submission);
+  const warnings = [...new Set([...(result.warnings ?? []), ...(submission.warnings ?? [])])];
   return {
-    value: { submission, problems: submission.problems },
+    value: { submission, problems: submission.problems, warnings },
     text: [
-      `${submission.packId}: ${submission.status}`,
+      `${submission.packId}: ${submission.status} (${submission.access})`,
       ...submissionDetails(submission),
       ...problemLines(submission.problems),
+      ...warningLines(warnings),
       ...(unfinishedStatuses.has(submission.status) ? [`See the result with hypit pack status ${submission.packId}`] : []),
     ].join("\n"),
     ...(failedStatuses.has(submission.status) ? { failed: true } : {}),
@@ -342,32 +349,36 @@ export const packActions: readonly ActionDefinition[] = [
     id: "pack.validate",
     mcpName: "pack_validate",
     title: "Validate Pack Directory or ZIP",
-    description: "Check a trusted Pack and optional media locally. Directory input omits unchanged bundled content. ZIP input stays intact. Returns archive paths and loads component code without uploading.",
+    description: "Check a Pack and optional media locally. Directory input omits unchanged bundled content. ZIP input stays intact. Lists archive paths and public preview candidates for the requested access (default free). Does not execute Pack code or upload files. The community checks component loading after submission.",
     domain: "pack",
     tier: "core",
     annotations: READ_LOCAL,
     cli: { group: "pack", action: "validate", positional: "source" },
-    inputSchema: s.object({ source: localPath, ...mediaFields }, { required: ["source"] }),
+    inputSchema: s.object({ source: localPath, ...mediaFields, access: accessSchema }, { required: ["source"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
-      const { problems, contents: facts, warnings, paths, assetCount, packId, sha256 } = await host.request<PackValidation>("/api/packs/validate", {
+      const { problems, contents: facts, warnings, paths, access, publicPreview, assetCount, packId, sha256 } = await host.request<PackValidation>("/api/packs/validate", {
         method: "POST", body: packInput(input), signal: ctx.signal,
       });
       const project = facts?.project;
-      const assets = (facts?.assets ?? []).map(({ waveform: _waveform, ...asset }) => asset);
       return {
-        value: { packId, sha256, paths, assetCount, problems, contents: facts === null ? null : { ...facts, assets }, warnings },
+        value: { packId, sha256, paths, access, publicPreview, assetCount, problems, contents: facts, warnings },
         text: [
-          problems.length === 0 ? "No problems found." : `${countOf(problems.length, "problem")} found:`,
+          problems.length === 0 ? "No blocking problems found in static checks." : `${countOf(problems.length, "problem")} found:`,
           ...problemLines(problems),
-          ...warnings,
+          ...warningLines(warnings),
           ...(sha256 ? [`Archive SHA-256: ${sha256}`] : []),
           ...(facts === null ? [] : [
             ...(project == null || project.width === null ? [] : [`timeline: ${project.width}x${project.height}, ${project.durationSeconds} s, ${countOf(project.trackCount ?? 0, "track")}`]),
             ...(project?.canvasNodeCount == null ? [] : [`canvas: ${countOf(project.canvasNodeCount, "node")}`]),
             `${packId ?? "Pack"}: ${facts.files} files, ${formatBytes(facts.bytes)}, ${facts.components} components`,
-            `offerings: ${facts.offerings?.length ?? 0}`,
-            `assets: ${assetCount} (${assets.length} previewable)`,
+            ...(facts.hasComponents ? ["Component code was not run. The community checks loading after submission."] : []),
+            `assets: ${assetCount} (${facts.assets.length} previewable)`,
+            ...(facts.hasAgentFiles || facts.hasSkill ? ["Includes Agent instructions. Review them before use."] : []),
+            `Public preview candidates (${access} access):`,
+            ...publicPreview.archive.map(path => `  Pack: ${path}`),
+            ...publicPreview.listing.map(path => `  Listing: ${path}`),
+            ...(!publicPreview.archive.length && !publicPreview.listing.length ? ["  None found."] : []),
             ...(facts.notices.length === 0 ? [] : [`code and text notices: ${facts.notices.length}`]),
           ]),
         ].join("\n"),

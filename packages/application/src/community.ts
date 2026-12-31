@@ -160,6 +160,7 @@ export type CommunitySubmission = {
   readonly coverUrl: string | null;
   readonly access: PackAccess;
   readonly problems: readonly PackProblem[];
+  readonly warnings?: readonly string[];
   /** Why it was returned or taken down. */
   readonly reason: string | null;
   readonly createdAt: string;

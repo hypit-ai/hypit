@@ -37,8 +37,8 @@ function lineCounter(text: string): (index: number) => number {
 }
 
 /** Credentials and paths of a personal computer in a text. The message never repeats a credential. */
-export function findPrivateText(text: string): readonly { readonly line: number; readonly message: string }[] {
-  const found: { line: number; message: string }[] = [];
+export function findPrivateText(text: string): readonly { readonly line: number; readonly message: string; readonly personalPath?: boolean }[] {
+  const found: { line: number; message: string; personalPath?: boolean }[] = [];
   for (const { name, pattern } of secretPatterns) {
     const lineOf = lineCounter(text);
     for (const match of text.matchAll(pattern)) {
@@ -47,7 +47,7 @@ export function findPrivateText(text: string): readonly { readonly line: number;
   }
   const lineOf = lineCounter(text);
   for (const match of text.matchAll(personalPath)) {
-    found.push({ line: lineOf(match.index), message: `"${match[0]}" is a path on your computer. Use a path relative to the project.` });
+    found.push({ line: lineOf(match.index), personalPath: true, message: "A local home path may disclose a username. Review it before publishing." });
   }
   return found.sort((a, b) => a.line - b.line);
 }
@@ -82,7 +82,7 @@ export function findInstructionNotices(file: string, text: string): readonly Pac
     const at = fence === "shell" && !line.trimStart().startsWith("#")
       ? 0
       : [commandLine.exec(line)?.index, address.exec(line)?.index].find(found => found !== undefined);
-    if (at !== undefined) notices.push({ file, line: index + 1, text: excerpt(line, at) });
+    if (at !== undefined) notices.push({ file, line: index + 1, text: excerpt(line.replace(personalPath, "[local path]/"), at) });
   }
   return notices;
 }

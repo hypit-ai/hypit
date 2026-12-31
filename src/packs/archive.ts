@@ -5,23 +5,23 @@ import { extractZipSafely, packArchiveLimits, sha256File, writePackArchive } fro
 import { HypitError } from "@hypit/project";
 import type { LocalMediaToolchain } from "@hypit/render-local/media";
 import { dehydratePack } from "./builtin.js";
-import { loadDirectoryComponents } from "./components.js";
 import { isPortablePackPath, listPackFiles } from "./files.js";
 import { errorText } from "./problems.js";
-import { addLoadedComponents, inspectPack } from "./validate.js";
+import { inspectPack } from "./validate.js";
 
 export type Archive = { address: string; bytes: number; sha256: string };
 
-type ArchiveValidation = Omit<PackValidation, "warnings">;
+type ArchiveValidation = Omit<PackValidation, "access" | "publicPreview">;
 
 /** Inspect the actual upload in a private temporary directory. Only a local folder gets workspace exclusions. */
 export async function prepareArchive(
-  source: string, temporary: string, tools: LocalMediaToolchain, signal: AbortSignal, expectedSha256?: string,
-): Promise<ArchiveValidation & { archive?: Archive }> {
+  source: string, temporary: string, tools: LocalMediaToolchain, signal: AbortSignal,
+  options: { expectedSha256?: string; packId?: string },
+): Promise<ArchiveValidation & { archive?: Archive; covers?: readonly string[] }> {
   const address = join(temporary, "pack.zip");
   const directory = join(temporary, "contents");
   const fail = (message: string, file = ""): ArchiveValidation => ({
-    problems: [{ file, path: "", message }], contents: null, paths: [], assetCount: 0,
+    problems: [{ file, path: "", message }], warnings: [], contents: null, paths: [], assetCount: 0,
   });
   const limits = packArchiveLimits;
   let archive: Archive;
@@ -30,7 +30,7 @@ export async function prepareArchive(
     const info = await lstat(source);
     if (info.isDirectory()) {
       const { files: selected, problems } = await listPackFiles(source, { local: true, workspaceRoot: true });
-      if (problems.length) return { problems, contents: null, paths: [], assetCount: 0 };
+      if (problems.length) return { problems, warnings: [], contents: null, paths: [], assetCount: 0 };
       if (!selected.some(file => file.path === packManifestFile)) return fail("Missing at the root of the selected directory.", packManifestFile);
       const invalid = selected.find(file => !isPortablePackPath(file.path));
       if (invalid) return fail("Choose a portable file name.", invalid.path);
@@ -52,8 +52,8 @@ export async function prepareArchive(
     signal.throwIfAborted();
     return fail(errorText(error));
   }
-  // Reject a changed snapshot before extracting it or loading component code.
-  if (expectedSha256 !== undefined && archive.sha256 !== expectedSha256) {
+  // Reject a changed snapshot before extracting it.
+  if (options.expectedSha256 !== undefined && archive.sha256 !== options.expectedSha256) {
     throw new HypitError("conflict", "pack-source-changed", "The source changed. Check the files again before submitting.");
   }
   try {
@@ -64,14 +64,13 @@ export async function prepareArchive(
   }
   signal.throwIfAborted();
   const { files, problems } = await listPackFiles(directory, { local: false });
-  const inspection = await inspectPack({ directory, files, tools, signal });
+  const inspection = await inspectPack({ directory, files, tools, signal, ...(options.packId && { packId: options.packId }) });
   inspection.problems.addAll(problems);
   signal.throwIfAborted();
-  const contents = inspection.problems.list().length
-    ? inspection.contents : addLoadedComponents(inspection, await loadDirectoryComponents(directory, files));
-  const { fingerprints: _private, ...shown } = contents;
   return {
     archive, sha256: archive.sha256, ...(inspection.packId === undefined ? {} : { packId: inspection.packId }),
-    contents: shown, assetCount: inspection.assetCount, paths: files.map(file => file.path), problems: inspection.problems.list(),
+    contents: inspection.contents, covers: inspection.covers.map(cover => cover.file),
+    assetCount: inspection.assetCount, paths: files.map(file => file.path),
+    warnings: inspection.warnings, problems: inspection.problems.list(),
   };
 }

@@ -37,8 +37,6 @@ export type PackInspectAsset = {
   readonly title: LocalizedText;
   readonly bytes: number;
   readonly durationSeconds?: number;
-  /** Normalized [0, 1] peak samples of an audio asset. */
-  readonly waveform?: readonly number[];
 };
 
 /** Facts about the project inside a Pack. The timeline facts are `null` without a timeline, the node count without a canvas. */
@@ -58,13 +56,12 @@ export type PackContentsFacts = {
   readonly hasTimeline: boolean;
   readonly hasComponents: boolean;
   readonly hasSkill: boolean;
-  /** Whether it has files for Agents under `agents/` or `references/`. */
+  /** Agent documents besides the root SKILL.md, including nested instructions. */
   readonly hasAgentFiles: boolean;
   readonly project: PackProjectFacts | null;
   readonly files: number;
   readonly bytes: number;
   readonly components: number;
-  readonly offerings?: readonly PackOffering[];
   readonly assets: readonly PackInspectAsset[];
   readonly notices: readonly PackTextNotice[];
 };

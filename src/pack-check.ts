@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /*
- * Checks a submitted Pack on the server. HypiHub starts it twice for each submission, each time in a new container
+ * Checks a submitted Pack on the server. HypiHub runs each step in a new container
  * without permissions: `inspect` reads the uploaded pure Pack archive plus external `listingMedia`, and `load` runs
- * the components of the Pack. Formats are those of docs/design/community/API.md in the hypihub repository.
+ * components only after inspection passes. Formats are those of docs/design/community/API.md in the hypihub repository.
  * The process ends with 0 whenever it has a result, also when the Pack is refused. Any other end means that the check
  * has to be repeated.
  */
@@ -22,12 +22,12 @@ import { classifyProjectAssetFile } from "@hypit/media";
 import { loadPackComponents } from "@hypit/nle/pack/node";
 import { projectTimelineFile } from "@hypit/project";
 import { resolveLocalMediaToolchain, type LocalMediaToolchain } from "@hypit/render-local/media";
-import { loadDirectoryComponents } from "./packs/components.js";
+import { communityContents } from "./packs/community.js";
 import { checkListingMediaFile, type ListingMediaUse } from "./packs/documents.js";
-import { classifyPackFile, isPackTextFile, listPackFiles, offeringCoverKind, type PackFile } from "./packs/files.js";
+import { classifyPackFile, isPackTextFile, listPackFiles, type PackFile } from "./packs/files.js";
 import { makeCardImage } from "./packs/media.js";
 import { errorText, PackProblemList } from "./packs/problems.js";
-import { inspectPack, mapLimit, type PackInspection } from "./packs/validate.js";
+import { inspectPack, mapLimit } from "./packs/validate.js";
 import { hypitRelease } from "./release.js";
 
 const resultFormat = "hypit.pack-check.v1";
@@ -157,12 +157,14 @@ async function inspect(input: InspectInput, directory: string): Promise<string> 
   }
   readable &&= await extract(archive, contents, problems);
 
-  let inspection: PackInspection | undefined;
+  let manifest: unknown = null;
+  let facts: Awaited<ReturnType<typeof communityContents>> | null = null;
+  let componentFiles: readonly PackFile[] = [];
   let poster: PackFile | undefined;
   if (readable) {
     await mkdir(contents, { recursive: true });
     const { files, problems: unreadable } = await listPackFiles(contents, { local: false });
-    inspection = await inspectPack({
+    const inspection = await inspectPack({
       directory: contents,
       files,
       packId,
@@ -175,18 +177,21 @@ async function inspect(input: InspectInput, directory: string): Promise<string> 
       return { path: file.path, bytes: file.bytes, sha256: await sha256File(file.address) };
     });
     await storeText("files.json", listed);
-    if (inspection.contents.hasComponents) {
-      poster = files.find(file => offeringCoverKind(file.path) === "poster");
-      await storeArchive("components.zip", files.filter(({ path }) => (
-        path.startsWith("components/") || path.startsWith("assets/") || path === projectTimelineFile)));
-    } else if (inspection.contents.hasTimeline) {
+    manifest = inspection.manifest;
+    facts = await communityContents(inspection, files, listed, tools);
+    const valid = !problems.list().length;
+    if (valid && inspection.contents.hasComponents) {
+      const selected = inspection.covers.find(cover => cover.use === "poster");
+      poster = files.find(file => file.path === selected?.file);
+      componentFiles = files.filter(({ path }) =>
+        path.startsWith("components/") || path === projectTimelineFile);
+    } else if (valid && inspection.contents.hasTimeline) {
       // Without components there is no second step. The timeline opens here with those that come with Hypit. The
       // directory is empty, so nothing of the Pack can run.
       const builtinOnly = join(directory, "builtin-only");
       await mkdir(builtinOnly);
       problems.addAll((await loadPackComponents({
         directory: builtinOnly,
-        files: [],
         timeline: await readFile(join(contents, projectTimelineFile), "utf8"),
       })).problems);
     }
@@ -203,6 +208,7 @@ async function inspect(input: InspectInput, directory: string): Promise<string> 
   }
   hasThumbnail = await verifyListingMedia(media, directory, tools, problems, thumbnail, hasThumbnail);
   const found = problems.list();
+  if (!found.length && componentFiles.length) await storeArchive("components.zip", componentFiles);
   if (hasThumbnail && found.length === 0) {
     await store("listing/card.webp", thumbnail, (await stat(thumbnail)).size, "image/webp");
   }
@@ -215,8 +221,8 @@ async function inspect(input: InspectInput, directory: string): Promise<string> 
     problems: found,
     thumbnail: hasThumbnail && found.length === 0,
     posterSource,
-    manifest: inspection?.manifest ?? null,
-    contents: inspection?.contents ?? null,
+    manifest,
+    contents: facts,
   });
   return found.length === 0 ? "passed" : `refused with ${found.length} problems`;
 }
@@ -229,7 +235,11 @@ async function load(input: LoadInput, directory: string): Promise<string> {
   let offerings: readonly PackOffering[] = [];
   if (await extract(archive, contents, problems)) {
     const { files } = await listPackFiles(contents, { local: false });
-    const loaded = await loadDirectoryComponents(contents, files);
+    const timeline = files.find(file => file.path === projectTimelineFile);
+    const loaded = await loadPackComponents({
+      directory: contents,
+      ...(timeline && { timeline: await readFile(timeline.address, "utf8") }),
+    });
     problems.addAll(loaded.problems);
     offerings = loaded.offerings;
   }
