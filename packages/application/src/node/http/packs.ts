@@ -101,9 +101,12 @@ async function handleAuthoringRoutes(
     return true;
   }
   const body = record(await jsonBody(request), "Pack request");
-  const allowed = ["source", ...(path === "validate" ? [] : ["expectedSha256"]), "cover", "preview", "videos", "tags", ...(path === "update"
-    ? ["packId", "remove", "baseVersion", "appendVideos"] : path === "submit" ? ["access"] : [])];
+  const allowed = ["source", "requireStaticCheck", ...(path === "validate" ? [] : ["expectedSha256"]), "cover", "preview", "videos", "tags", ...(path === "update"
+    ? ["packId", "remove", "baseVersion", "appendVideos"] : ["access"])];
   for (const key of Object.keys(body)) if (!allowed.includes(key)) throw invalid(`Unknown Pack field: ${key}.`);
+  if (body.requireStaticCheck !== undefined && body.requireStaticCheck !== true) {
+    throw invalid("Pack authoring only supports static checks on this Host.");
+  }
   const files = (value: unknown) => names(value, "videos").map(localPathOf);
   const media = {
     ...(body.expectedSha256 === undefined ? {} : { expectedSha256: requiredText(body.expectedSha256, "expectedSha256") }),

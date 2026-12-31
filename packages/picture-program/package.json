@@ -1,6 +1,6 @@
 {
   "name": "@hypit/picture-program",
-  "version": "1.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Picture, audio, and video programme intermediate representations",
   "license": "SEE LICENSE IN LICENSE",
@@ -36,8 +36,8 @@
     "build": "tsc -p tsconfig.build.json && tsc -p tsconfig.browser.json --noEmit && node scripts/build-browser-runtime.mjs"
   },
   "dependencies": {
-    "@hypit/media": "workspace:^1.1.0",
-    "@hypit/temporal": "workspace:^1.1.0",
+    "@hypit/media": "workspace:^1.0.0",
+    "@hypit/temporal": "workspace:^1.0.0",
     "naga-wasm": "31.1.0"
   }
 }

@@ -256,10 +256,17 @@ export function bindingValues(binding: CanvasBinding): readonly CanvasValue[] {
 }
 
 /** Direct media references authored on a card. A recipe's selected result lives in the document. */
-export function canvasNodeMediaInputs(node: CanvasNode): readonly MediaReference[] {
+function canvasNodeMediaInputs(node: CanvasNode): readonly MediaReference[] {
   return "recipe" in node
     ? Object.values(node.recipe.inputs).flatMap(bindingValues).flatMap(value => "media" in value ? [value.media] : [])
     : [node.media];
+}
+
+/** Direct inputs and selected outputs are live references. Unselected history may be absent. */
+export function canvasNodeMedia(document: CanvasDocument, node: CanvasNode): readonly MediaReference[] {
+  const inputs = canvasNodeMediaInputs(node);
+  const current = "recipe" in node && Object.hasOwn(document.results, node.id) ? document.results[node.id]?.current : undefined;
+  return current?.kind === "media" ? [...inputs, current.media] : inputs;
 }
 
 export function readCanvas(value: unknown): CanvasDocument {

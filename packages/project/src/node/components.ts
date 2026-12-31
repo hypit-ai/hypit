@@ -16,7 +16,6 @@ import {
   parseLocalizedText,
   type HypitComponentModule,
   type HypitComponentOffering,
-  type HypitComponentOfferingMedia,
   type ProjectComponentChange,
   type ProjectComponentDiagnostic,
   type ProjectComponentListener,
@@ -33,8 +32,11 @@ import {
 const codeExtensions = [".tsx", ".ts", ".mjs", ".js"] as const;
 const entryBasenames = ["index.tsx", "index.ts", "index.mjs", "index.js"] as const;
 const browserEntryBasenames = ["scene.tsx", "scene.ts", "scene.mjs", "scene.js", "client.tsx", "client.ts", "client.mjs", "client.js"] as const;
-const posterExtensions = [".webp", ".png", ".jpg", ".jpeg"] as const;
-const motionExtensions = [".mp4", ".webm"] as const;
+/** Same-name files are tried in this order only when no explicit file is specified. */
+export const offeringMediaExtensions = {
+  poster: [".webp", ".png", ".jpg", ".jpeg"],
+  motion: [".mp4", ".webm"],
+} as const;
 const offeringJsonAllowedKeys = new Set([
   "title",
   "description",
@@ -467,17 +469,20 @@ async function resolveOfferingMediaFile(
   };
 }
 
-async function scanComponentOfferings(options: {
+/** Read the Project's Offering documents and media without importing the component. */
+export async function readComponentOfferings(options: {
   readonly componentName: string;
   readonly componentDirReal: string | undefined;
-  readonly module: HypitComponentModule;
+  readonly title?: string;
+  /** When provided, only parse documents in this prechecked project-relative text snapshot. */
+  readonly documents?: ReadonlyMap<string, string>;
   readonly diagnostics: ProjectComponentDiagnostic[];
 }): Promise<readonly HypitComponentOffering[]> {
-  const { componentName, componentDirReal, module, diagnostics } = options;
+  const { componentName, componentDirReal, diagnostics } = options;
 
   const syntheticDefault = (): readonly HypitComponentOffering[] => [{
     id: "default",
-    title: module.title ?? componentName,
+    title: options.title ?? componentName,
     synthetic: true,
   }];
 
@@ -502,7 +507,9 @@ async function scanComponentOfferings(options: {
     return syntheticDefault();
   }
 
-  const entries = (await readdir(offeringsDirReal, { withFileTypes: true }))
+  const children = await readdir(offeringsDirReal, { withFileTypes: true });
+  const filenames = new Set(children.map(entry => entry.name));
+  const entries = children
     .filter(entry => entry.isFile() && !entry.name.startsWith(".") && !entry.name.startsWith("_") && entry.name.endsWith(".json"))
     .sort((a, b) => a.name.localeCompare(b.name));
 
@@ -524,8 +531,10 @@ async function scanComponentOfferings(options: {
       continue;
     }
     try {
-      const fullPath = join(offeringsDirReal, entry.name);
-      const [rawText, fileStat] = await Promise.all([readFile(fullPath, "utf8"), stat(fullPath)]);
+      const rawText = options.documents === undefined
+        ? await readFile(join(offeringsDirReal, entry.name), "utf8")
+        : options.documents.get(relJsonPath);
+      if (rawText === undefined) continue;
       const raw = JSON.parse(rawText) as unknown;
       if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
         throw new Error("Offering JSON must be an object.");
@@ -538,7 +547,7 @@ async function scanComponentOfferings(options: {
       }
       const title = record.title !== undefined
         ? parseLocalizedText(record.title, `${componentName}#${offeringId} title`)
-        : (module.title ?? offeringId);
+        : (options.title ?? offeringId);
       const description = record.description === undefined
         ? undefined
         : parseLocalizedText(record.description, `${componentName}#${offeringId} description`);
@@ -562,69 +571,33 @@ async function scanComponentOfferings(options: {
         if (Object.keys(out).length > 0) assets = out;
       }
 
-      let poster: string | undefined;
-      let posterVersion: string | undefined;
-      if (record.poster !== undefined) {
-        if (typeof record.poster !== "string") throw new Error("Offering poster must be a relative filename.");
-        const rel = normalizeOfferingMediaRelPath(record.poster, posterExtensions, "Offering poster");
-        const found = await resolveOfferingMediaFile(offeringsDirReal, componentDirReal, rel);
-        if (found === undefined) {
-          diagnostics.push({
-            component: componentName,
-            offering: offeringId,
-            path: relJsonPath,
-            message: `Offering poster file "${rel}" not found inside offerings/.`,
-          });
-        } else {
-          poster = found.relPath;
-          posterVersion = found.version;
+      const resolveMedia = async (use: keyof typeof offeringMediaExtensions) => {
+        const extensions = offeringMediaExtensions[use];
+        const explicit = record[use];
+        if (explicit !== undefined && typeof explicit !== "string") {
+          throw new Error(`Offering ${use} must be a relative filename.`);
         }
-      } else {
-        for (const ext of posterExtensions) {
-          const found = await resolveOfferingMediaFile(offeringsDirReal, componentDirReal, `${offeringId}${ext}`);
-          if (found !== undefined) {
-            poster = found.relPath;
-            posterVersion = found.version;
-            break;
-          }
+        const names = explicit === undefined
+          ? extensions.map(ext => offeringId + ext)
+          : [normalizeOfferingMediaRelPath(explicit, extensions, `Offering ${use}`)];
+        for (const name of names) {
+          // Keep direct filename matches identical on case-sensitive and case-insensitive hosts.
+          if (!name.includes("/") && !filenames.has(name)) continue;
+          const found = await resolveOfferingMediaFile(offeringsDirReal, componentDirReal, name);
+          if (found) return found;
         }
-      }
-
-      let motion: string | undefined;
-      let motionVersion: string | undefined;
-      if (record.motion !== undefined) {
-        if (typeof record.motion !== "string") throw new Error("Offering motion must be a relative filename.");
-        const rel = normalizeOfferingMediaRelPath(record.motion, motionExtensions, "Offering motion");
-        const found = await resolveOfferingMediaFile(offeringsDirReal, componentDirReal, rel);
-        if (found === undefined) {
-          diagnostics.push({
-            component: componentName,
-            offering: offeringId,
-            path: relJsonPath,
-            message: `Offering motion file "${rel}" not found inside offerings/.`,
-          });
-        } else {
-          motion = found.relPath;
-          motionVersion = found.version;
-        }
-      } else {
-        for (const ext of motionExtensions) {
-          const found = await resolveOfferingMediaFile(offeringsDirReal, componentDirReal, `${offeringId}${ext}`);
-          if (found !== undefined) {
-            motion = found.relPath;
-            motionVersion = found.version;
-            break;
-          }
-        }
-      }
-
-      const media: HypitComponentOfferingMedia | undefined =
-        poster !== undefined || motion !== undefined
-          ? {
-              ...(poster === undefined ? {} : { poster, ...(posterVersion === undefined ? {} : { posterVersion }) }),
-              ...(motion === undefined ? {} : { motion, ...(motionVersion === undefined ? {} : { motionVersion }) }),
-            }
-          : undefined;
+        if (explicit !== undefined) diagnostics.push({
+          component: componentName, offering: offeringId, path: relJsonPath, code: "missing-offering-media",
+          message: `Offering ${use} file "${names[0]}" not found inside offerings/.`,
+        });
+        return undefined;
+      };
+      const poster = await resolveMedia("poster");
+      const motion = await resolveMedia("motion");
+      const media = poster || motion ? {
+        ...(poster && { poster: poster.relPath, posterVersion: poster.version }),
+        ...(motion && { motion: motion.relPath, motionVersion: motion.version }),
+      } : undefined;
 
       parsedOfferings.push({
         id: offeringId,
@@ -909,10 +882,10 @@ async function scanAndLoadComponents(options: {
           ...(candidate.browserEntryFile === undefined ? {} : { browserEntryFile: candidate.browserEntryFile }),
         });
         const offeringDiags: ProjectComponentDiagnostic[] = [];
-        const offerings = await scanComponentOfferings({
+        const offerings = await readComponentOfferings({
           componentName: candidate.componentName,
           componentDirReal: candidate.componentDirReal,
-          module: baseMod,
+          ...(baseMod.title !== undefined && { title: baseMod.title }),
           diagnostics: offeringDiags,
         });
         const module: HypitComponentModule = defineHypitComponent({

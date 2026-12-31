@@ -21,7 +21,7 @@ function workerEnvironment(): NodeJS.ProcessEnv {
 }
 
 function runLoadWorker(staged: StagedPackComponents): Promise<LoadedPackComponents> {
-  const failed = (message: string): LoadedPackComponents => ({ offerings: [], assets: {}, problems: [{ file: "components/", path: "", message }] });
+  const failed = (message: string): LoadedPackComponents => ({ offerings: [], problems: [{ file: "components/", path: "", message }] });
   return new Promise(resolve => {
     const worker = new Worker(new URL("./load-worker.js", import.meta.url), {
       workerData: staged,
@@ -68,14 +68,12 @@ function usedComponents(timeline: string | undefined): readonly string[] {
  */
 export async function loadPackComponents(input: {
   readonly directory: string;
-  /** Paths of the files in `assets/`, relative to the Pack. */
-  readonly files: readonly string[];
   /** The timeline of the Pack as text. */
   readonly timeline?: string;
 }): Promise<LoadedPackComponents> {
   const source = join(input.directory, "components");
   const own = new Map((await discoverProjectComponents(source)).map(entry => [entry.componentName, entry.relativePath]));
-  if (own.size === 0 && input.timeline === undefined) return { offerings: [], assets: {}, problems: [] };
+  if (own.size === 0 && input.timeline === undefined) return { offerings: [], problems: [] };
   const root = await realpath(await mkdtemp(join(tmpdir(), "hypit-pack-load-")));
   try {
     if (existsSync(source)) await cp(source, join(root, "components"), { recursive: true });
@@ -87,7 +85,7 @@ export async function loadPackComponents(input: {
       const target = join(root, "components", name);
       if (component !== undefined && !existsSync(target)) await cp(component.sourcePath, target, { recursive: true });
     }
-    return await runLoadWorker({ root, own, files: input.files, ...(input.timeline === undefined ? {} : { timeline: input.timeline }) });
+    return await runLoadWorker({ root, own, ...(input.timeline === undefined ? {} : { timeline: input.timeline }) });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

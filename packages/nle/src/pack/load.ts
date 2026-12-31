@@ -17,8 +17,6 @@ import { resolveNleComponentDefinitions } from "../surface/component-definition.
 export type LoadedPackComponents = {
   /** Offerings of the components that belong to the Pack. */
   readonly offerings: readonly PackOffering[];
-  /** Project-relative paths of the asset files that the Offerings and defaults of each component name. */
-  readonly assets: Readonly<Record<string, readonly string[]>>;
   readonly problems: readonly PackProblem[];
 };
 
@@ -27,8 +25,6 @@ export type StagedPackComponents = {
   readonly root: string;
   /** Component ID to its file or folder in the archive. */
   readonly own: ReadonlyMap<string, string>;
-  /** Paths of the files in `assets/`, relative to the Pack. */
-  readonly files: readonly string[];
   /** The timeline of the Pack as text. */
   readonly timeline?: string;
 };
@@ -105,7 +101,9 @@ export async function loadStagedPackComponents(input: StagedPackComponents): Pro
   const service = await openNodeProjectComponentService({ root: input.root, manifest, watch: false });
   try {
     const { environment } = service;
-    const problems = service.diagnostics().filter(entry => own.has(entry.component)).flatMap(compileProblems);
+    const problems = service.diagnostics()
+      .filter(entry => own.has(entry.component) && entry.code !== "missing-offering-media")
+      .flatMap(compileProblems);
     const problem = (component: string, message: string) => problems.push({ file: own.get(component)!, path: "", message });
     const loaded = environment.components().filter(name => own.has(name));
 
@@ -126,15 +124,7 @@ export async function loadStagedPackComponents(input: StagedPackComponents): Pro
       })));
     }
 
-    const files = new Set(input.files);
-    const assets: Record<string, readonly string[]> = {};
-    if (problems.length === 0) {
-      for (const component of loaded) {
-        assets[component] = componentAssets(environment, component);
-        for (const path of assets[component]) if (!files.has(path)) problem(component, `The component uses ${path}, which is not in the Pack.`);
-      }
-      if (input.timeline !== undefined) problems.push(...timelineProblems(environment, input.timeline));
-    }
+    if (problems.length === 0 && input.timeline !== undefined) problems.push(...timelineProblems(environment, input.timeline));
 
     return {
       offerings: environment.offerings().flatMap((entry): readonly PackOffering[] => {
@@ -151,7 +141,6 @@ export async function loadStagedPackComponents(input: StagedPackComponents): Pro
           ...(entry.media?.motion === undefined ? {} : { motion: cover(entry.media.motion) }),
         }];
       }),
-      assets,
       problems,
     };
   } finally {

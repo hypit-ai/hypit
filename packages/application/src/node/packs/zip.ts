@@ -103,7 +103,7 @@ async function extractEntries(
     readonly name: string; readonly path: string; readonly method: number; readonly crc: number;
     readonly compressed: number; readonly size: number; readonly header: number;
   }[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, string>();
   let total = 0;
   let cursor = 0;
   for (let index = 0; index < entryCount; index += 1) {
@@ -135,8 +135,12 @@ async function extractEntries(
     if (entry.method !== 0 && entry.method !== 8) {
       throw new Error(`Pack archive uses unsupported ZIP compression method ${entry.method} for "${name}".`);
     }
-    if (seen.has(located.path)) throw new Error(`Pack archive repeats "${name}".`);
-    seen.add(located.path);
+    // Reject collisions before the filesystem can merge names or expose its temporary path.
+    const key = located.path.normalize("NFC").toLowerCase();
+    const previous = seen.get(key);
+    if (previous === name) throw new Error(`Pack archive repeats "${name}".`);
+    if (previous !== undefined) throw new Error(`Pack archive names "${previous}" and "${name}" conflict. Rename one of them.`);
+    seen.set(key, name);
     total += entry.size;
     if (total > limits.bytes) {
       throw new Error(`Pack archive unpacks to more than ${Math.floor(limits.bytes / (1024 * 1024))} MB.`);

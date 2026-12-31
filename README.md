@@ -67,8 +67,9 @@ or explicit overrides `HYPIT_FFMPEG_PATH`, `HYPIT_FFPROBE_PATH`, and `HYPIT_CHRO
 
 Choose a trusted directory or ZIP with `pack.json` at its root. Use `hypit project inspect . --usage`
 for asset and component hints. To share only part of a project, copy the chosen files to a separate
-folder and preserve their relative paths. Validation loads component code and reports the paths,
-size and problems without uploading. Directory input skips local project files and exports.
+folder and preserve their relative paths. Validation reports paths, sizes and problems without
+uploading or running Pack code. The community checks component loading after submission.
+Directory input skips local project files and exports.
 
 New projects and directories initialized with `project setup init` receive missing content from the
 bundled Pack. Existing single-file components and component folders both take precedence. Its `pack.json` stays with the

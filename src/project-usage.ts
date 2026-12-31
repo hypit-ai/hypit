@@ -1,11 +1,12 @@
 import { join } from "node:path";
 import type { ProjectUsageInspector } from "@hypit/application/node";
+import { canvasNodeMedia } from "@hypit/canvas";
 import { collectNleProjectComponents, flattenNleAllItems, indexNleProject, rootNleComposition } from "@hypit/nle";
 import { componentAssets, componentOfferingTitle } from "@hypit/nle/pack/node";
 import type { ProjectHost } from "@hypit/project";
 import { dehydratePack } from "./packs/builtin.js";
 import { listPackFiles } from "./packs/files.js";
-import { canvasNodeMedia, readCanvasSnapshot, readNleSnapshot } from "./project-media.js";
+import { readCanvasSnapshot, readNleSnapshot } from "./project-media.js";
 
 /** Match the directory upload selection against the Component Service's loaded records. */
 async function authoredComponents(project: ProjectHost): Promise<readonly string[]> {

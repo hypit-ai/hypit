@@ -3,7 +3,7 @@ import { copyFile, lstat, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import {
-  CommunityRequestError, maxPackVideos, packJobPrefix, packManifestFile,
+  CommunityRequestError, maxPackVideos, packJobPrefix, packSkillFile,
   type ApplicationCommunityService, type ApplicationJobTracker, type ApplicationPackAuthoringService,
   type CommunityMyPackState, type CommunityPackDetail, type CommunitySubmission, type CommunityTag,
   type PackSubmit, type PackUpdate, type PackSubmissionResult, type PackValidation,
@@ -98,32 +98,36 @@ function checkPatch(input: PackUpdate, current: CommunityPackDetail): number {
 export function openPackAuthoring({ community, tools, jobs }: OpenPackAuthoringOptions): ApplicationPackAuthoringService {
   async function prepare(input: Input, directory: string, signal: AbortSignal) {
     if (input.expectedSha256 !== undefined && input.source === undefined) invalid("An archive hash requires a directory or ZIP.");
-    const result = input.source === undefined ? undefined
-      : await prepareArchive(input.source, directory, tools, signal, input.expectedSha256);
     const media = await prepareListing(input, directory, tools, signal);
+    const result = input.source === undefined ? undefined
+      : await prepareArchive(input.source, directory, tools, signal, {
+        ...("packId" in input && { packId: input.packId }),
+        ...(input.expectedSha256 !== undefined && { expectedSha256: input.expectedSha256 }),
+      });
     const problems = [...(result?.problems ?? []), ...media.problems];
     const packId = "packId" in input ? input.packId : result?.packId;
-    if (result?.packId && result.packId !== packId) {
-      problems.push({ file: packManifestFile, path: "id", message: `Expected ${packId}, found ${result.packId}.` });
+    const warnings = [...(result?.warnings ?? [])];
+    if (input.tags?.length && !media.problems.length) {
+      warnings.push("Tag IDs were checked locally for format only. Use hypit pack tags to check availability.");
     }
-    const validation: PackValidation = {
+    const validation = {
       ...(packId === undefined ? {} : { packId }), problems, contents: result?.contents ?? null,
       ...(result?.sha256 && { sha256: result.sha256 }),
       paths: result?.paths ?? [], assetCount: result?.assetCount ?? 0,
-      warnings: input.tags?.length && !media.problems.length
-        ? ["Tag IDs were checked locally for format only. Use hypit pack tags to check availability."] : [],
+      warnings,
     };
-    return { validation, media, archive: result?.archive };
+    return { validation, media, archive: result?.archive, covers: result?.covers };
   }
 
   async function send(input: Input): Promise<PackSubmissionResult> {
     const signal = input.signal ?? new AbortController().signal;
+    signal.throwIfAborted();
+    if (!await community.signedIn()) throw new CommunityRequestError(401, "missing_token", "Run hypit auth login first.");
     return temporaryFiles(async directory => {
       const { validation, media, archive } = await prepare(input, directory, signal);
       const { problems, packId } = validation;
-      if (problems.length) return { submission: null, problems };
+      if (problems.length) return { submission: null, problems, warnings: validation.warnings };
       if (!packId) return invalid("Missing Pack ID.");
-      if (!await community.signedIn()) throw new CommunityRequestError(401, "missing_token", "Run hypit auth login first.");
       const controller = new AbortController();
       const stop = AbortSignal.any([signal, controller.signal]);
       return jobs.track({
@@ -200,14 +204,23 @@ export function openPackAuthoring({ community, tools, jobs }: OpenPackAuthoringO
           `/v1/community/submissions/${encodeURIComponent(created.submission.id)}/complete`, { method: "POST", signal: stop },
         );
         job.update({ progress: 1 });
-        return { submission, problems: [] };
+        return { submission, problems: [], warnings: validation.warnings };
       });
     });
   }
 
   return {
-    validate: input => temporaryFiles(async directory =>
-      (await prepare(input, directory, input.signal ?? new AbortController().signal)).validation),
+    validate: input => temporaryFiles(async (directory): Promise<PackValidation> => {
+      const { validation, media, covers } = await prepare(input, directory, input.signal ?? new AbortController().signal);
+      const access = input.access ?? "free";
+      const { contents } = validation;
+      const archive = new Set(covers);
+      if (access === "free" && contents) {
+        for (const asset of contents.assets) archive.add(asset.path);
+        if (contents.hasSkill) archive.add(packSkillFile);
+      }
+      return { ...validation, access, publicPreview: { archive: [...archive].sort(), listing: [...media.files.keys()] } };
+    }),
     submit: send,
     update: send,
   };

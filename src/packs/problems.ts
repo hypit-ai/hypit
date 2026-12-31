@@ -1,7 +1,7 @@
 import type { PackProblem } from "@hypit/application";
 
-const maxProblems = 200;
-const maxMessageLength = 500;
+export const maxProblems = 200;
+export const maxMessageLength = 500;
 
 /** Collects everything that is wrong with a Pack, each thing once. */
 export class PackProblemList {

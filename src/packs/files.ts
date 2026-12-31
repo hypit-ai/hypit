@@ -3,7 +3,7 @@ import { extname, join } from "node:path";
 import type { PackProblem } from "@hypit/application";
 import { classifyProjectAssetFile, type ClassifiedProjectAssetKind } from "@hypit/media";
 import { projectCommentsFile } from "@hypit/project";
-import { componentCodeExtensions, projectManifestFile } from "@hypit/project/node";
+import { componentCodeExtensions, offeringMediaExtensions, projectManifestFile } from "@hypit/project/node";
 import type { PackMediaKind } from "./media.js";
 
 /** Extensions under `assets/` that the community storefront can preview directly (matches CDN `publicTypes`, excluding SVG). */
@@ -82,16 +82,14 @@ const attachedText = /(?:\.(?:txt|md|json)|(?:^|\/|-)LICENSE)$/u;
 const reservedRootFiles = new Set([projectManifestFile, projectCommentsFile]);
 const reservedTopFolders = new Set(["exports"]);
 
-/** Formats of the picture and the short video of an Offering, which lie beside its JSON file. */
-export const offeringCoverExtensions = { poster: [".webp", ".png", ".jpg", ".jpeg"], motion: [".mp4", ".webm"] } as const;
 const offeringCover = /^components\/(?:[^/]+\/)+offerings\/[^/]+$/u;
 
 /** Which cover of an Offering a file is, decided by its place and its format. */
 export function offeringCoverKind(path: string): "poster" | "motion" | undefined {
   const extension = extname(path).toLowerCase();
   if (!offeringCover.test(path)) return undefined;
-  if ((offeringCoverExtensions.poster as readonly string[]).includes(extension)) return "poster";
-  return (offeringCoverExtensions.motion as readonly string[]).includes(extension) ? "motion" : undefined;
+  if ((offeringMediaExtensions.poster as readonly string[]).includes(extension)) return "poster";
+  return (offeringMediaExtensions.motion as readonly string[]).includes(extension) ? "motion" : undefined;
 }
 
 function attachmentKind(path: string): PackFileKind {
