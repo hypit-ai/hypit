@@ -17,7 +17,7 @@ subscription or `hypit pack redeem <code>`.
 ## Prepare a release
 
 A Pack is a directory or ZIP with `pack.json` at the root. The files define the contents.
-Include a timeline, component, asset or nonempty `SKILL.md`. For example, pair
+Include a timeline, a new or modified component, an asset or nonempty `SKILL.md`. For example, pair
 `assets/sunrise.png` with this manifest.
 
 ```json
@@ -34,15 +34,17 @@ Use the username from `hypit pack profile` for the ID prefix. Keep the ID on upd
 
 - For a subset, copy selected files and dependencies into a fresh directory outside the project.
   Preserve relative paths. Use `hypit project inspect . --usage` for hints. Leave the original intact.
-- Give each [component](components-and-render.md) its own folder with an entry such as `index.ts`.
+- Use Project formats in `assets/`, including 3D models, Lottie and data. The `--usage` asset
+  list and community previews cover only supported images, videos and audio.
   Keep only relevant asset overrides and localized metadata in `assets.json`.
+- Give each [component](components-and-render.md) its own folder with an entry such as `index.ts`.
 - Directory input skips hidden files, tool directories and root `hypit.project.json`, `comments.json`
   and `exports/`. ZIP input is checked as supplied. Keep storefront media outside the archive.
 
 ## Validate and publish
 
 Run `hypit pack validate ./release --json` on a trusted directory or ZIP. Validation loads component
-code locally and uploads nothing. Check `problems` and review `paths` for private or unused files.
+code locally and uploads nothing. Check `problems` and review the full file list in `paths` for private or unused files.
 Pass the returned `sha256` as `--expected-sha256` (`expectedSha256` in MCP) to pin the archive.
 Review separate media independently.
 

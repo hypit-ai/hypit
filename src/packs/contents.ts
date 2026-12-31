@@ -1,23 +1,22 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { join } from "node:path";
 import type { PackContentsProjection } from "@hypit/application";
 import { decodeCanvas } from "@hypit/canvas";
 import { collectNleProjectComponents, flattenNleAllItems, indexNleProject, readNleProject, rootNleComposition } from "@hypit/nle";
 import { componentAssets, componentOfferingTitle, loadPackComponents, type LoadedPackComponents } from "@hypit/nle/pack/node";
 import { HypitError, type ProjectHost } from "@hypit/project";
 import { findOwnComponents } from "./components.js";
-import { classifyPackFile, isPackMediaKind, listPackFiles, packCanvasFile, packTimelineFile, shownAssetExtensions, type PackFile } from "./files.js";
+import { classifyPackFile, isShownAsset, listPackFiles, packCanvasFile, packTimelineFile, type PackFile } from "./files.js";
 import { errorText } from "./problems.js";
 import { canvasMediaPaths } from "./validate.js";
 
 /** The images, videos and sounds in `assets/` that a card can show. */
 function shownAssets(files: readonly PackFile[], used: ReadonlySet<string>): PackContentsProjection["assets"] {
   return files.flatMap(({ path, bytes }) => {
-    const classified = path.startsWith("assets/") ? classifyPackFile(path) : undefined;
-    const kind = classified !== undefined && "kind" in classified ? classified.kind : undefined;
-    return isPackMediaKind(kind) && shownAssetExtensions.has(extname(path).toLowerCase())
-      ? [{ path, kind, bytes, used: used.has(path) }]
+    const classified = classifyPackFile(path);
+    return "kind" in classified && isShownAsset(path, classified.kind)
+      ? [{ path, kind: classified.kind, bytes, used: used.has(path) }]
       : [];
   });
 }

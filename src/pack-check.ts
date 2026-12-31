@@ -23,7 +23,7 @@ import { classifyProjectAssetFile } from "@hypit/media";
 import { loadPackComponents } from "@hypit/nle/pack/node";
 import { resolveLocalMediaToolchain, type LocalMediaToolchain } from "@hypit/render-local/media";
 import { checkListingMediaFile, type ListingMediaUse } from "./packs/documents.js";
-import { classifyPackFile, listPackFiles, offeringCoverKind, packTimelineFile, type PackFile } from "./packs/files.js";
+import { classifyPackFile, isPackTextFile, listPackFiles, offeringCoverKind, packTimelineFile, type PackFile } from "./packs/files.js";
 import { makeCardImage } from "./packs/media.js";
 import { errorText, PackProblemList } from "./packs/problems.js";
 import { inspectPack, mapLimit, type PackInspection } from "./packs/validate.js";
@@ -77,7 +77,7 @@ async function extract(archive: string, directory: string, problems: PackProblem
 /** Text is never served as a type that a browser would run. */
 function contentType(path: string): string {
   const classified = classifyPackFile(path);
-  const media = "refused" in classified || classified.kind === "text" || classified.kind === "code" || classified.kind === "lut" || /\.svg$/iu.test(path)
+  const media = "refused" in classified || classified.kind === "lut" || isPackTextFile(path, classified.kind)
     ? undefined
     : classifyProjectAssetFile(path)?.mediaType;
   return media ?? "text/plain; charset=utf-8";

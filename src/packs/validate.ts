@@ -2,7 +2,6 @@ import { readFile, realpath } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import {
   isValidRemotePackId,
-  type PackAssetKind,
   type PackContentsFacts,
   type PackFieldProblem,
   type PackInspectAsset,
@@ -38,13 +37,14 @@ import { checkManifestDocument } from "./documents.js";
 import {
   classifyPackFile,
   isPackMediaKind,
+  isPackTextFile,
   isPortablePackPath,
+  isShownAsset,
   offeringCoverKind,
   packCanvasFile,
   packManifestFile,
   packSkillFile,
   packTimelineFile,
-  shownAssetExtensions,
   type PackFile,
   type PackFileKind,
 } from "./files.js";
@@ -127,7 +127,6 @@ function lineOf(text: string, part: string): number {
   return quoted.length === 0 ? 0 : text.slice(0, Math.min(...quoted)).split("\n").length;
 }
 
-const isSvg = (path: string) => /\.svg$/iu.test(path);
 const isAgentDoc = (path: string) =>
   /^(?:agents|references)\//u.test(path) || /(?:^|\/)(?:SKILL|AGENTS|CLAUDE|GEMINI)\.md$/iu.test(path);
 
@@ -182,8 +181,8 @@ async function readTexts(input: InspectPackInput, kinds: ReadonlyMap<string, Pac
   const notices: PackTextNotice[] = [];
   for (const { path, address, bytes } of input.files) {
     const kind = kinds.get(path);
-    const svg = kind === "image" && isSvg(path);
-    if (kind !== "text" && kind !== "code" && !svg) continue;
+    if (kind === undefined || !isPackTextFile(path, kind)) continue;
+    const svg = kind === "image";
     input.signal?.throwIfAborted();
     if (bytes > maxTextBytes) {
       problems.add(path, "", `The file has ${megabytes(bytes)}, at most ${megabytes(maxTextBytes)} are allowed for text.`);
@@ -192,7 +191,7 @@ async function readTexts(input: InspectPackInput, kinds: ReadonlyMap<string, Pac
     const raw = await readFile(address);
     const text = decodePackText(raw);
     if (text === undefined || (svg && !isSvgText(text))) {
-      problems.add(path, "", svg ? "The file is not an SVG image." : "The file is not UTF-8 text. Only text, images, videos, audio and fonts are allowed here.");
+      problems.add(path, "", svg ? "The file is not an SVG image." : "The file is not UTF-8 text.");
       continue;
     }
     if (!path.includes("/") && path.endsWith(".json") && bytes >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf) {
@@ -430,7 +429,7 @@ async function openMedia({ input, kinds, problems }: Scope, covers: readonly Off
   const { signal, tools } = input;
   const media = input.files.flatMap(file => {
     const kind = kinds.get(file.path);
-    return isPackMediaKind(kind) && !isSvg(file.path) ? [{ ...file, kind }] : [];
+    return isPackMediaKind(kind) && !isPackTextFile(file.path, kind) ? [{ ...file, kind }] : [];
   });
   const read = await mapLimit(media, concurrency, async ({ address, kind }) => {
     signal?.throwIfAborted();
@@ -459,20 +458,19 @@ async function openMedia({ input, kinds, problems }: Scope, covers: readonly Off
   return opened;
 }
 
-/** Extracts showable images, videos and sounds under `assets/` (excluding SVG, fonts, LUTs) for PackDetail display. */
+/** Extracts the media the community can preview. */
 async function extractShowableAssets(
   { input, kinds }: Scope,
   opened: ReadonlyMap<string, PackMediaFacts>,
   assetMetadata: Readonly<Record<string, ProjectAssetMetadata>> | undefined,
 ): Promise<readonly PackInspectAsset[]> {
   const candidates = input.files.flatMap(file => {
-    if (!file.path.startsWith("assets/")) return [];
     const kind = kinds.get(file.path);
-    if (!isPackMediaKind(kind) || !shownAssetExtensions.has(extname(file.path).toLowerCase())) return [];
+    if (!isShownAsset(file.path, kind)) return [];
     const facts = opened.get(file.path);
     if (facts === undefined) return [];
     if (kind === "video" && !facts.picture) return [];
-    return [{ file, kind: kind as PackAssetKind, facts }];
+    return [{ file, kind, facts }];
   });
   return await mapLimit(candidates, concurrency, async ({ file, kind, facts }) => {
     input.signal?.throwIfAborted();
@@ -535,8 +533,9 @@ export async function inspectPack(input: InspectPackInput): Promise<PackInspecti
   const covers = await findCovers(scope, components);
   const { project, assetMetadata } = await checkProjectDocuments(scope, names);
   const hasTimeline = files.has(packTimelineFile);
-  if (names.size === 0 && !hasTimeline && !texts.get(packSkillFile)?.trim() && ![...kinds].some(([path, kind]) => path.startsWith("assets/") && kind !== "text")) {
-    problems.add("", "", "Include a timeline, a component, an asset or non-empty SKILL.md.");
+  const hasAssets = [...kinds].some(([path, kind]) => path.startsWith("assets/") && kind !== "text");
+  if (components.length === 0 && !hasTimeline && !texts.get(packSkillFile)?.trim() && !hasAssets) {
+    problems.add("", "", "Include a timeline, a new or modified component, an asset or non-empty SKILL.md.");
   }
 
   const opened = await openMedia(scope, covers);
