@@ -38,7 +38,7 @@ import {
 } from "@hypit/project/node";
 import type { LocalMediaToolchain } from "@hypit/render-local/media";
 import { availableAssetPaths } from "./builtin.js";
-import { checkManifestDocument } from "./documents.js";
+import { checkManifestDocument, checkOfferingText } from "./documents.js";
 import {
   classifyPackFile,
   isPackMediaKind,
@@ -317,7 +317,10 @@ async function findCovers({ files, texts, assets, problems, warn }: Scope, compo
       if (diagnostic.code === "missing-offering-media") warn(diagnostic.path, diagnostic.message);
       else problems.add(diagnostic.path, "", diagnostic.message);
     }
-    for (const { id, media, assets: slots } of offerings) {
+    for (const offering of offerings) {
+      if (offering.synthetic) continue;
+      const { id, media, assets: slots } = offering;
+      checkOfferingText(offering, (field, message) => problems.add(`${prefix}${id}.json`, field, message));
       for (const asset of Object.values(slots ?? {})) {
         if (!assets.has(asset)) warn(`${prefix}${id}.json`, `The asset ${asset} is not in the Pack.`);
       }

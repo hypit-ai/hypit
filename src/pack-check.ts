@@ -23,7 +23,7 @@ import { loadPackComponents } from "@hypit/nle/pack/node";
 import { projectTimelineFile } from "@hypit/project";
 import { resolveLocalMediaToolchain, type LocalMediaToolchain } from "@hypit/render-local/media";
 import { communityContents } from "./packs/community.js";
-import { checkListingMediaFile, type ListingMediaUse } from "./packs/documents.js";
+import { checkListingMediaFile, checkOfferingText, type ListingMediaUse } from "./packs/documents.js";
 import { classifyPackFile, isPackTextFile, listPackFiles, type PackFile } from "./packs/files.js";
 import { makeCardImage } from "./packs/media.js";
 import { errorText, PackProblemList } from "./packs/problems.js";
@@ -241,7 +241,12 @@ async function load(input: LoadInput, directory: string): Promise<string> {
       ...(timeline && { timeline: await readFile(timeline.address, "utf8") }),
     });
     problems.addAll(loaded.problems);
-    offerings = loaded.offerings;
+    // The component itself may supply the default title and its translations.
+    for (const offering of loaded.offerings) {
+      checkOfferingText(offering, (field, message) =>
+        problems.add(`components/${offering.component}`, `${offering.offering}.${field}`, message));
+    }
+    if (!problems.list().length) offerings = loaded.offerings;
   }
   const found: readonly PackProblem[] = problems.list();
   const result = JSON.stringify({ format: resultFormat, step: "load", ok: found.length === 0, problems: found, offerings });

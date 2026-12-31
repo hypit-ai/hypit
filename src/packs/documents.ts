@@ -31,10 +31,12 @@ export const listingMediaRules: Readonly<Record<ListingMediaUse, {
   "video-poster": { kind: "image", extensions: [".jpg", ".jpeg", ".png", ".webp"], names: "a JPG, PNG or WebP image", maxBytes: 1024 * 1024 },
 };
 
-const maxTitleLength = 200;
-const maxSummaryLength = 1000;
-const maxPromptLength = 4000;
+// HypiHub stores localized titles and listing text with limits per Unicode code point.
 const maxLanguages = 40;
+const titleRule = { length: 200, multiline: false };
+const summaryRule = { length: 1000, multiline: false };
+const longTextRule = { length: 4000, multiline: true };
+const offeringDescriptionRule = { ...summaryRule, multiline: true };
 
 function isFields(value: unknown): value is Fields {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -44,11 +46,31 @@ function reportUnknown(value: Fields, allowed: readonly string[], prefix: string
   for (const field of Object.keys(value)) if (!allowed.includes(field)) report(`${prefix}${field}`, "This field is unknown.");
 }
 
-function checkTextBounds(raw: unknown, field: string, maxLength: number, report: Report): void {
-  const texts = isFields(raw) ? Object.values(raw) : [raw];
-  if (texts.length > maxLanguages || texts.some(text => typeof text === "string" && [...text].length > maxLength)) {
-    report(field, `This text may have at most ${maxLength} characters per language, in at most ${maxLanguages} languages.`);
+function checkTextBounds(raw: unknown, field: string, rule: { length: number; multiline: boolean }, report: Report): void {
+  if (raw === undefined) return;
+  const entries = isFields(raw) ? Object.entries(raw) : [[undefined, raw] as const];
+  if (!entries.length) report(field, "Provide text in at least one language.");
+  if (entries.length > maxLanguages) report(field, `Use at most ${maxLanguages} languages.`);
+  for (const [locale, text] of entries) {
+    const path = locale === undefined ? field : `${field}.${locale}`;
+    if (locale !== undefined && (!locale || Buffer.byteLength(locale) > 32 || /\p{Cc}/u.test(locale))) {
+      report(field, "Language keys must be non-empty, at most 32 bytes and free of control characters.");
+    }
+    if (!isPackTextFilled(text)) {
+      report(path, "This text is empty.");
+      continue;
+    }
+    if ([...text].length > rule.length) report(path, `Use at most ${rule.length} characters per language.`);
+    if (/\p{Cc}/u.test(rule.multiline ? text.replace(/[\n\t]/gu, "") : text)) {
+      report(path, rule.multiline ? "Only line feeds and tabs are allowed as control characters." : "Use a single line without control characters.");
+    }
   }
+}
+
+/** Project documents and loaded components can both supply the text of an Offering. */
+export function checkOfferingText(offering: { readonly title: unknown; readonly description?: unknown }, report: Report): void {
+  checkTextBounds(offering.title, "title", titleRule, report);
+  if (offering.description !== undefined) checkTextBounds(offering.description, "description", offeringDescriptionRule, report);
 }
 
 const missing = "This field is missing.";
@@ -69,19 +91,13 @@ export function checkManifestDocument(raw: unknown, context: {
   else if (!isValidRemotePackId(id)) report("id", `"${id}" is not a Pack ID. It consists of a username and a short ID, such as lin.talking-captions.`);
   else if (context.packId !== undefined && id !== context.packId) report("id", `The Pack was submitted as "${context.packId}".`);
 
-  problems.push(...checkPackText(raw.title, "title"));
-  checkTextBounds(raw.title, "title", maxTitleLength, report);
-
-  if (raw.summary !== undefined) problems.push(...checkPackText(raw.summary, "summary"));
-  checkTextBounds(raw.summary, "summary", maxSummaryLength, report);
-
-  if (raw.description !== undefined) {
-    problems.push(...checkPackText(raw.description, "description"));
-    checkTextBounds(raw.description, "description", maxPromptLength, report);
+  for (const [field, rule] of Object.entries({ title: titleRule, summary: summaryRule, description: longTextRule, prompt: longTextRule })) {
+    const value = raw[field];
+    if (value === undefined && field !== "title") continue;
+    const issues = checkPackText(value, field);
+    if (issues.length) problems.push(...issues);
+    else checkTextBounds(value, field, rule, report);
   }
-
-  if (raw.prompt !== undefined) problems.push(...checkPackText(raw.prompt, "prompt"));
-  checkTextBounds(raw.prompt, "prompt", maxPromptLength, report);
 
   if (!isFields(author)) report("author", 'Name the author, such as { "name": "Lin", "handle": "lin" }.');
   else {
