@@ -109,7 +109,7 @@ async function mountDriverWithLayer2Pool(
     return driver.createPersistentTexture({ ...input, format });
   }
 
-  const videoImporter = createVideoImporter(driver, ledgerCtrl.textureLedger, createPersistentTexture);
+  const videoImporter = createVideoImporter(driver, ledgerCtrl.textureLedger);
 
   return {
     kind: driver.kind,

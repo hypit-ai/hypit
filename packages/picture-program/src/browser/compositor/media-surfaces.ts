@@ -24,7 +24,7 @@ import { computeMipLevelCount } from "./gpu-ledger.js";
 import type { OpticalFlowEngine } from "./optical-flow.js";
 import type { ShaderAndGradePasses } from "./passes.js";
 import type { CompositorPresentation } from "./presentation.js";
-import { extractMediaSourceDimensions } from "./quad-geometry.js";
+import { extractMediaSourcePixelDimensions } from "./quad-geometry.js";
 import type { CompositorSessionMetrics } from "./session-metrics.js";
 import {
   FLOAT16_FORMAT,
@@ -488,7 +488,7 @@ export function createMediaSurfaces(
     const src = input.source;
     const planarYuv = input.planarYuv;
     if (!src && !planarYuv) return null;
-    const { width: w, height: h } = planarYuv ?? extractMediaSourceDimensions(src);
+    const { width: w, height: h } = planarYuv ?? extractMediaSourcePixelDimensions(src);
     if (w <= 0 || h <= 0) return null;
 
     const isStackedAlpha = input.packedAlpha === "vertical-stack" && h >= 2;
@@ -769,7 +769,7 @@ export function createMediaSurfaces(
     // Fast path 2: a copied frame that needs no normalization, linear conversion, stacked-alpha unpack, or mipmaps.
     const texture = imported?.texture ?? null;
     if (texture !== null && spec.norm === null && !spec.outputLinear && !spec.isStackedAlpha && !mipmapped) {
-      return { tex: texture, view: texture.view, width: spec.w, height: spec.h, region: node.reference, pooled: false, contentToken: "" };
+      return { tex: texture, view: texture.view, width: texture.width, height: texture.height, region: node.reference, pooled: false, contentToken: "" };
     }
 
     const out = gpu.acquireSurface(spec.outW, spec.outH, node.reference, spec.outFmt, mipmapped);

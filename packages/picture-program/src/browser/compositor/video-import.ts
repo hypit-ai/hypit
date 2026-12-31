@@ -2,11 +2,9 @@ import {
   isOpaqueVideoSource,
   type BackendTexture,
   type CompositorBackendDriver,
-  type CreatePersistentTextureInput,
 } from "./backend-contract.js";
 import type { GpuTextureLedger } from "./gpu-ledger.js";
-import { extractMediaSourceDimensions } from "./quad-geometry.js";
-import { OFFSCREEN_FORMAT, type VideoSourceLike } from "./types.js";
+import type { VideoSourceLike } from "./types.js";
 
 /** A decoded frame ready to be sampled: bound where it is, or copied into a texture. */
 export type ImportedVideo =
@@ -21,9 +19,8 @@ export type VideoImporter = {
 };
 
 export function createVideoImporter(
-  driver: Pick<CompositorBackendDriver, "bindsVideoFrames" | "uploadImage">,
+  driver: Pick<CompositorBackendDriver, "bindsVideoFrames" | "uploadVideoToTexture">,
   textureLedger: GpuTextureLedger,
-  createPersistentTexture: (input: CreatePersistentTextureInput) => BackendTexture,
 ): VideoImporter {
   const textures = new Map<string, BackendTexture>();
   const release = (slot: string): void => {
@@ -38,17 +35,13 @@ export function createVideoImporter(
       if (driver.bindsVideoFrames && opaque && typeof VideoFrame === "function" && source instanceof VideoFrame) {
         return { frame: source, texture: null };
       }
-      const { width, height } = extractMediaSourceDimensions(source);
-      let texture = textures.get(slot);
-      if (texture === undefined || texture.width !== width || texture.height !== height) {
-        release(slot);
-        texture = createPersistentTexture({ width, height, format: OFFSCREEN_FORMAT, evict: () => release(slot) });
-        textures.set(slot, texture);
-      } else {
-        texture.ledger.touch();
-      }
+      const texture = driver.uploadVideoToTexture(textures.get(slot), source, {
+        opaque,
+        premultiplied: options?.premultiplied === true,
+        evict: () => release(slot),
+      });
+      textures.set(slot, texture);
       textureLedger.pinForFrame(texture.ledger);
-      driver.uploadImage(texture, source, { opaque, premultiplied: options?.premultiplied === true });
       return { frame: null, texture };
     },
     releaseImportedVideo(keep) {

@@ -228,6 +228,7 @@ export async function createWebGl2Backend(
     onBeforeSurfaceRelease: res.onBeforeSurfaceRelease,
     onBeforeSurfacePoolClear: res.onBeforeSurfacePoolClear,
     createPersistentTexture: res.createPersistentTexture,
+    uploadVideoToTexture: res.uploadVideoToTexture,
     uploadImage: res.uploadImage,
     uploadFloatData: res.uploadFloatData,
     uploadRgba16Data: res.uploadRgba16Data,

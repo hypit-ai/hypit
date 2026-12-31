@@ -102,6 +102,26 @@ function hasWaiterForDecodeIndex(stream: DecoderStream, decodeIndex: number): bo
   return false;
 }
 
+/**
+ * Latest real-reader access sequence on `stream`, or `-Infinity` if no cached frame has been read yet.
+ * That entry is the clip's current active frame (still reread by held, slowed, or incoming-transition clips),
+ * so it must not be treated as a zero-reset-cost consumed eviction candidate while within `minKeepPtsUs`.
+ */
+function streamActiveReadSeq(stream: DecoderStream): number {
+  let lastReadSeq = -Infinity;
+  for (const entry of stream.l1Frames.values()) {
+    if (entry.lastAccessSeq > entry.insertedSeq && entry.lastAccessSeq > lastReadSeq) {
+      lastReadSeq = entry.lastAccessSeq;
+    }
+  }
+  return lastReadSeq;
+}
+
+/** True when `entry` was consumed by a real reader and already superseded by a newer read on the same stream. */
+function isSupersededConsumedEntry(entry: DecodedL1Entry, activeReadSeq: number): boolean {
+  return entry.lastAccessSeq > entry.insertedSeq && entry.lastAccessSeq < activeReadSeq;
+}
+
 function noteMonotoneEviction(stream: DecoderStream, evictedPtsUs: number): void {
   // Only advance `minRetainedPtsUs` for monotone prefix evictions; evicting a future lookahead
   // frame from an idle stream must not poison `minRetainedPtsUs` for earlier retained frames.
@@ -115,6 +135,7 @@ export type WebCodecsL1CacheDeps = {
   readonly streams: ReadonlyMap<string, DecoderStream>;
   readonly streamsByUrl: ReadonlyMap<string, ReadonlySet<DecoderStream>>;
   readonly getMaxGlobalL1Frames: () => number;
+  readonly isStreamFinished: (stream: DecoderStream) => boolean;
 };
 
 export type WebCodecsL1Cache = {
@@ -130,7 +151,6 @@ export type WebCodecsL1Cache = {
     decodeIndex: number,
     frame: VideoFrame,
     perStreamCap: number,
-    alreadyConsumed?: boolean,
   ): void;
   findAndCloneInStreamL1(stream: DecoderStream, targetDecodeIndex: number): VideoFrame | null;
   findAndCloneInUrlL1(
@@ -138,11 +158,12 @@ export type WebCodecsL1Cache = {
     preferredStream: DecoderStream | undefined,
     targetDecodeIndex: number,
   ): { readonly frame: VideoFrame; readonly donor: DecoderStream } | null;
+  markStreamL1Accessed(stream: DecoderStream, decodeIndex: number): void;
   hasUrlL1DecodeIndex(url: string, decodeIndex: number): boolean;
 };
 
 export function createWebCodecsL1Cache(deps: WebCodecsL1CacheDeps): WebCodecsL1Cache {
-  const { streams, streamsByUrl, getMaxGlobalL1Frames } = deps;
+  const { streams, streamsByUrl, getMaxGlobalL1Frames, isStreamFinished } = deps;
   let l1AccessSeq = 0;
   let statPeakL1Frames = 0;
 
@@ -159,12 +180,14 @@ export function createWebCodecsL1Cache(deps: WebCodecsL1CacheDeps): WebCodecsL1C
       let victimStream: DecoderStream | null = null;
       let victimKey: number | undefined;
       let victimSeq = Infinity;
-      // 1. Reclaim frames from streams without an active/configured decoder, or past sequential
-      //    frames from other idle streams (never yanking lookahead from an active decode).
+      // 1. Reclaim frames from finished streams, streams without an active/configured decoder,
+      //    or strictly past frames from other idle streams (never yanking lookahead from live streams).
       for (const s of streams.values()) {
         if (s === protectedStream || s.activeOps > 0 || s.waiters.size > 0 || s.l1Frames.size === 0) continue;
-        const isLiveConfigured = s.decoder !== null && (s.lifecycle === "configured" || s.lifecycle === "flushing");
-        const protectedFloor = isLiveConfigured
+        const isLiveWanted = !isStreamFinished(s)
+          && s.decoder !== null
+          && (s.lifecycle === "configured" || s.lifecycle === "flushing");
+        const protectedFloor = isLiveWanted
           ? (Number.isFinite(s.minKeepPtsUs) ? s.minKeepPtsUs : -Infinity)
           : Infinity;
         for (const [decodeIndex, entry] of s.l1Frames.entries()) {
@@ -176,16 +199,17 @@ export function createWebCodecsL1Cache(deps: WebCodecsL1CacheDeps): WebCodecsL1C
           }
         }
       }
-      // 2a. Next, reclaim already-consumed frames (`lastAccessSeq > insertedSeq`) from idle live
-      //     streams before ever touching unconsumed future lookahead (`k+1..k+n`), so forward
-      //     sequential playback across concurrent tracks never loses its next frame and resets.
+      // 2a. Next, reclaim superseded consumed frames from idle live streams before touching the
+      //     stream's active current frame or unconsumed future lookahead (`k+1..k+n`), so forward
+      //     sequential playback and held/incoming clips never lose their needed frame and reset.
       if (victimStream === null || victimKey === undefined) {
         let oldestConsumedPts = Infinity;
         let oldestConsumedSeq = Infinity;
         for (const s of streams.values()) {
           if (s === protectedStream || s.activeOps > 0 || s.waiters.size > 0 || s.l1Frames.size === 0) continue;
+          const activeReadSeq = streamActiveReadSeq(s);
           for (const [decodeIndex, entry] of s.l1Frames.entries()) {
-            if (entry.lastAccessSeq <= entry.insertedSeq) continue;
+            if (!isSupersededConsumedEntry(entry, activeReadSeq)) continue;
             if (
               s.lastUsedSeq < oldestConsumedSeq
               || (s.lastUsedSeq === oldestConsumedSeq && entry.ptsUs < oldestConsumedPts)
@@ -199,18 +223,18 @@ export function createWebCodecsL1Cache(deps: WebCodecsL1CacheDeps): WebCodecsL1C
         }
       }
       // 2b. Multi-track concurrency guard: reclaim already-past (`< minKeepPtsUs`) or
-      //     already-consumed (`lastAccessSeq > insertedSeq`) frames from active sibling streams
-      //     (`activeOps > 0`) that have no active waiter — zero reset cost — before ever touching
-      //     unconsumed future lookahead on idle streams.
+      //     superseded consumed frames from active sibling streams (`activeOps > 0`) that have no
+      //     active waiter — zero reset cost — before ever touching active/unconsumed frames.
       if (victimStream === null || victimKey === undefined) {
         for (const s of streams.values()) {
           if (s === protectedStream || s.l1Frames.size === 0) continue;
           const keepFloor = Number.isFinite(s.minKeepPtsUs) ? s.minKeepPtsUs : -Infinity;
+          const activeReadSeq = streamActiveReadSeq(s);
           for (const [decodeIndex, entry] of s.l1Frames.entries()) {
             if (hasWaiterForDecodeIndex(s, decodeIndex)) continue;
             const isPast = entry.ptsUs < keepFloor;
-            const isConsumed = entry.lastAccessSeq > entry.insertedSeq;
-            if (!isPast && !isConsumed) continue;
+            const isSuperseded = isSupersededConsumedEntry(entry, activeReadSeq);
+            if (!isPast && !isSuperseded) continue;
             if (entry.lastAccessSeq < victimSeq) {
               victimSeq = entry.lastAccessSeq;
               victimStream = s;
@@ -219,15 +243,16 @@ export function createWebCodecsL1Cache(deps: WebCodecsL1CacheDeps): WebCodecsL1C
           }
         }
       }
-      // 2c. Reclaim already-past or already-consumed frames from `protectedStream` itself
-      //     (zero reset cost) before evicting any unconsumed future lookahead.
+      // 2c. Reclaim already-past or superseded consumed frames from `protectedStream` itself
+      //     (zero reset cost) before evicting any active frame or unconsumed future lookahead.
       if ((victimStream === null || victimKey === undefined) && protectedStream !== null) {
         const protectedFloor = Number.isFinite(protectedStream.minKeepPtsUs) ? protectedStream.minKeepPtsUs : -Infinity;
+        const activeReadSeq = streamActiveReadSeq(protectedStream);
         for (const [decodeIndex, entry] of protectedStream.l1Frames.entries()) {
           if (decodeIndex === protectedDecodeIndex || hasWaiterForDecodeIndex(protectedStream, decodeIndex)) continue;
           const isPast = entry.ptsUs < protectedFloor;
-          const isConsumed = entry.lastAccessSeq > entry.insertedSeq;
-          if (!isPast && !isConsumed) continue;
+          const isSuperseded = isSupersededConsumedEntry(entry, activeReadSeq);
+          if (!isPast && !isSuperseded) continue;
           if (entry.insertedSeq < victimSeq) {
             victimSeq = entry.insertedSeq;
             victimStream = protectedStream;
@@ -272,16 +297,16 @@ export function createWebCodecsL1Cache(deps: WebCodecsL1CacheDeps): WebCodecsL1C
     let reclaimed = 0;
     for (const s of streams.values()) {
       if (s === keepStream || s.activeOps > 0 || s.waiters.size > 0 || s.l1Frames.size === 0) continue;
+      const finished = isStreamFinished(s);
       const keepFloor = Number.isFinite(s.minKeepPtsUs) ? s.minKeepPtsUs : -Infinity;
-      // The frame read last is still the current one: a held or slowed clip, or one whose first frame
-      // was prepared early, reads it again.
-      let lastReadSeq = -Infinity;
-      for (const entry of s.l1Frames.values()) {
-        if (entry.lastAccessSeq > entry.insertedSeq) lastReadSeq = Math.max(lastReadSeq, entry.lastAccessSeq);
-      }
+      const activeReadSeq = onlyConsumedOrPast && !finished ? streamActiveReadSeq(s) : -Infinity;
       for (const [decodeIndex, entry] of [...s.l1Frames.entries()]) {
-        const isUnread = entry.lastAccessSeq <= entry.insertedSeq;
-        if (onlyConsumedOrPast && entry.ptsUs >= keepFloor && (isUnread || entry.lastAccessSeq === lastReadSeq)) {
+        if (
+          onlyConsumedOrPast
+          && !finished
+          && entry.ptsUs >= keepFloor
+          && !isSupersededConsumedEntry(entry, activeReadSeq)
+        ) {
           continue;
         }
         s.l1Frames.delete(decodeIndex);
@@ -317,7 +342,6 @@ export function createWebCodecsL1Cache(deps: WebCodecsL1CacheDeps): WebCodecsL1C
     decodeIndex: number,
     frame: VideoFrame,
     perStreamCap: number,
-    alreadyConsumed = false,
   ): void {
     if (stream.released) {
       try { frame.close(); } catch { /* ignore */ }
@@ -335,9 +359,8 @@ export function createWebCodecsL1Cache(deps: WebCodecsL1CacheDeps): WebCodecsL1C
       stream.l1Frames.delete(decodeIndex);
     }
     const insertedSeq = ++l1AccessSeq;
-    const lastAccessSeq = alreadyConsumed ? ++l1AccessSeq : insertedSeq;
-    stream.l1Frames.set(decodeIndex, { decodeIndex, ptsUs, frame, insertedSeq, lastAccessSeq });
-    stream.lastUsedSeq = lastAccessSeq;
+    stream.l1Frames.set(decodeIndex, { decodeIndex, ptsUs, frame, insertedSeq, lastAccessSeq: insertedSeq });
+    stream.lastUsedSeq = insertedSeq;
 
     // Evict strictly past frames (`entry.ptsUs < stream.minKeepPtsUs`) first; if still over `perStreamCap`,
     // evict by oldest `insertedSeq` (never evicting high-PTS future frames that already passed
@@ -381,11 +404,7 @@ export function createWebCodecsL1Cache(deps: WebCodecsL1CacheDeps): WebCodecsL1C
     const exact = stream.l1Frames.get(targetDecodeIndex);
     if (!exact) return null;
     try {
-      const owned = exact.frame.clone();
-      const seq = ++l1AccessSeq;
-      exact.lastAccessSeq = seq;
-      stream.lastUsedSeq = seq;
-      return owned;
+      return exact.frame.clone();
     } catch {
       stream.l1Frames.delete(targetDecodeIndex);
       closeL1Entry(exact);
@@ -412,6 +431,14 @@ export function createWebCodecsL1Cache(deps: WebCodecsL1CacheDeps): WebCodecsL1C
     return null;
   }
 
+  function markStreamL1Accessed(stream: DecoderStream, decodeIndex: number): void {
+    const exact = stream.l1Frames.get(decodeIndex);
+    if (!exact) return;
+    const seq = ++l1AccessSeq;
+    exact.lastAccessSeq = seq;
+    stream.lastUsedSeq = seq;
+  }
+
   function hasUrlL1DecodeIndex(url: string, decodeIndex: number): boolean {
     const urlStreams = streamsByUrl.get(url);
     if (!urlStreams) return false;
@@ -432,6 +459,7 @@ export function createWebCodecsL1Cache(deps: WebCodecsL1CacheDeps): WebCodecsL1C
     putL1Frame,
     findAndCloneInStreamL1,
     findAndCloneInUrlL1,
+    markStreamL1Accessed,
     hasUrlL1DecodeIndex,
   };
 }

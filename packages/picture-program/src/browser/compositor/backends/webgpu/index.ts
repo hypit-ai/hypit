@@ -269,6 +269,7 @@ export async function createWebGpuBackend(
       onBeforeSurfacePoolClear: resources.onBeforeSurfacePoolClear,
       onDriverEndFrame: resources.onDriverEndFrame,
       createPersistentTexture: resources.createPersistentTexture,
+      uploadVideoToTexture: resources.uploadVideoToTexture,
       uploadImage: resources.uploadImage,
       uploadFloatData: resources.uploadFloatData,
       uploadRgba16Data: resources.uploadRgba16Data,

@@ -14,6 +14,7 @@
  *   8. `directFastPath` multi-layer video + shape Sink A (`encoded-h264` MP4) verifying mid-frame `flush()` never leaks partial frames
  *   9. 4K (`3840x2160`) 16-bit ProRes 422 HQ verifying 8 B/px `RGBA32UI` WebGL 2 readback stays within the 320 MiB constrained 4K ledger cap
  *  10. R5.2 cinema optics & `<signal>` inferno depth suite (`directional-blur`, `zoom-blur`, `lens-distortion`, `film-gate-weave`, `anamorphic-flare`, `anisotropic-bokeh`, `depth-fog`, `depth-grade`)
+ *  11. Non-square pixel (`SAR > 1` 4:3 + `SAR < 1` 3:4) dual-backend upload & normalization parity
  */
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -29,6 +30,7 @@ import {
   loadPackages,
   meanAbsRgbDiff,
   mediaItem,
+  pixelAt,
   repoRoot,
   sec,
   writeRgbSequence,
@@ -179,7 +181,7 @@ export async function runDualBackendParity() {
     ]);
 
     // Case 1: 2D compositing + semi-transparent PNG + rotation + blur + multiply blend
-    console.log("\n[parity] 1/10: 2D + semi-transparent PNG + rotation + blur + blend");
+    console.log("\n[parity] 1/11: 2D + semi-transparent PNG + rotation + blur + blend");
     await writeTimeline("parity-2d.svml", {
       id: "parity-2d", name: "parity-2d", width: w, height: h,
       pictureTracks: [
@@ -219,7 +221,7 @@ export async function runDualBackendParity() {
     assert(p1Psnr >= 45 && p1Mad <= 1.0, `parity.2d diverged: PSNR=${p1Psnr} MAD=${p1Mad}`);
 
     // Case 2: 3D BSP intersecting planes + custom WGSL fragment shader (depth AOV)
-    console.log("[parity] 2/10: 3D BSP intersecting planes + custom WGSL fragment depth AOV");
+    console.log("[parity] 2/11: 3D BSP intersecting planes + custom WGSL fragment depth AOV");
     const compDir = join(projRoot, "components", "parity-depth-op");
     await mkdir(compDir, { recursive: true });
     await writeFile(join(compDir, "index.ts"), [
@@ -294,7 +296,7 @@ export async function runDualBackendParity() {
     assert(p2Psnr >= 42 && p2Mad <= 1.5, `parity.3d-depth diverged: PSNR=${p2Psnr} MAD=${p2Mad}`);
 
     // Case 3: 10-bit YUV + 16-bit PNG + linear-srgb grade + 16-bit ProRes 422 HQ (`rgbaPack16`)
-    console.log("[parity] 3/10: 10-bit YUV + 16-bit PNG + linear-srgb grade + 16-bit ProRes 422 HQ");
+    console.log("[parity] 3/11: 10-bit YUV + 16-bit PNG + linear-srgb grade + 16-bit ProRes 422 HQ");
     await writeTimeline("parity-16bit.svml", {
       id: "parity-16bit", name: "parity-16bit", width: w, height: h, colorSpace: "linear-srgb",
       pictureTracks: [
@@ -337,7 +339,7 @@ export async function runDualBackendParity() {
     assert(p3Mad16 <= 128, `parity.16bit-prores diverged: 16-bit MAD=${p3Mad16}`);
 
     // Case 4: Optical-flow 0.5x slow-motion interpolation + pixel motion blur
-    console.log("[parity] 4/10: Optical-flow interpolation + pixel motion blur");
+    console.log("[parity] 4/11: Optical-flow interpolation + pixel motion blur");
     await writeTimeline("parity-flow.svml", {
       id: "parity-flow", name: "parity-flow", width: w, height: h,
       pictureTracks: [{
@@ -366,7 +368,7 @@ export async function runDualBackendParity() {
     assert(p4Psnr >= 38 && p4Mad <= 2.0, `parity.optical-flow diverged: PSNR=${p4Psnr} MAD=${p4Mad}`);
 
     // Case 5: Single-surface 3D video perspective minification (verifies WebGL 2 single-surface mipmap parity)
-    console.log("[parity] 5/10: Single-surface 3D video perspective minification + mipmap");
+    console.log("[parity] 5/11: Single-surface 3D video perspective minification + mipmap");
     await writeTimeline("parity-3d-video-mip.svml", {
       id: "parity-3d-video-mip", name: "parity-3d-video-mip", width: w, height: h,
       pictureTracks: [{
@@ -396,7 +398,7 @@ export async function runDualBackendParity() {
     assert(p5Psnr >= 42 && p5Mad <= 1.5, `parity.3d-video-mip diverged: PSNR=${p5Psnr} MAD=${p5Mad}`);
 
     // Case 6: linear-srgb + AgX & Filmic display transforms + persistent rgba16f trail feedback
-    console.log("[parity] 6/10: linear-srgb + AgX/Filmic + persistent rgba16f feedback");
+    console.log("[parity] 6/11: linear-srgb + AgX/Filmic + persistent rgba16f feedback");
     const mkFeedbackTracks = () => [{
       id: "stk-fb", kind: "stack", isolate: true, enabled: true,
       processes: [
@@ -453,7 +455,7 @@ export async function runDualBackendParity() {
     assert(p6FilPsnr >= 42 && p6FilMad <= 1.5, `parity.filmic-feedback diverged: PSNR=${p6FilPsnr} MAD=${p6FilMad}`);
 
     // Case 7: canvas-leaf with live GPU input handoff (`context.input(name)` async PBO path on WebGL 2)
-    console.log("[parity] 7/10: canvas-leaf live context.input() GPU->Canvas2D handoff");
+    console.log("[parity] 7/11: canvas-leaf live context.input() GPU->Canvas2D handoff");
     const leafDir = join(projRoot, "components", "parity-canvas-input");
     await mkdir(leafDir, { recursive: true });
     await writeFile(join(leafDir, "scene.ts"), [
@@ -521,7 +523,7 @@ export async function runDualBackendParity() {
     assert(p7Psnr >= 42 && p7Mad <= 1.5, `parity.canvas-leaf-input diverged: PSNR=${p7Psnr} MAD=${p7Mad}`);
 
     // Case 8: directFastPath (`encoded-h264` MP4) with multi-layer video upload (mid-frame `gpu.flush()`) + foreground overlay
-    console.log("[parity] 8/10: directFastPath Sink A MP4 with mid-frame video flush + overlay");
+    console.log("[parity] 8/11: directFastPath Sink A MP4 with mid-frame video flush + overlay");
     await writeTimeline("parity-direct-fastpath.svml", {
       id: "parity-direct-fastpath", name: "parity-direct-fastpath", width: w, height: h,
       pictureTracks: [
@@ -561,7 +563,7 @@ export async function runDualBackendParity() {
     assert(p8Psnr >= 35 && p8Mad <= 3.0, `parity.direct-fastpath diverged: PSNR=${p8Psnr} MAD=${p8Mad}`);
 
     // Case 9: 4K (`3840x2160`) 16-bit ProRes 422 HQ verifying 8 B/px `RGBA32UI` WebGL 2 PBO ledger bound (<= 320 MiB constrained cap)
-    console.log("[parity] 9/10: 4K 16-bit ProRes 422 HQ WebGL 2 8 B/px RGBA32UI ledger bound");
+    console.log("[parity] 9/11: 4K 16-bit ProRes 422 HQ WebGL 2 8 B/px RGBA32UI ledger bound");
     const w4k = 3840;
     const h4k = 2160;
     await writeTimeline("parity-4k-16bit.svml", {
@@ -602,7 +604,7 @@ export async function runDualBackendParity() {
     assert(p9Mad16 <= 128, `parity.4k-16bit-ledger diverged: 16-bit MAD=${p9Mad16}`);
 
     // Case 10: R5.2 cinema optics + film gate weave + <signal> inferno depth suite parity (WebGPU vs WebGL 2)
-    console.log("[parity] 10/10: R5.2 cinema optics + film gate weave + <signal> inferno depth suite");
+    console.log("[parity] 10/11: R5.2 cinema optics + film gate weave + <signal> inferno depth suite");
     const r52DepthRaw = join(mediaDir, "parity-r52-depth.rgb");
     const r52DepthMp4 = join(mediaDir, "parity-r52-depth.mp4");
     await writeRgbSequence(r52DepthRaw, w, h, 8, (_f, x, y) => {
@@ -651,9 +653,88 @@ export async function runDualBackendParity() {
     console.log(`  PASS parity.r52-cinema | PSNR=${p10Psnr}dB MAD=${p10Mad.toFixed(3)}`);
     assert(p10Psnr >= 40 && p10Mad <= 1.5, `parity.r52-cinema diverged: PSNR=${p10Psnr} MAD=${p10Mad}`);
 
+    // Case 11: Non-square pixel (SAR > 1 4:3 and SAR < 1 3:4) dual-backend upload & normalization parity
+    console.log("[parity] 11/11: Non-square pixel (SAR 4:3 + SAR 3:4) upload & normalization parity");
+    const sarW = 480;
+    const sarH = 180;
+    const sarRaw = join(mediaDir, "parity-sar-split.rgb");
+    const sarWideMp4 = join(mediaDir, "parity-sar-43.mp4");
+    const sarNarrowMp4 = join(mediaDir, "parity-sar-34.mp4");
+    await writeRgbSequence(sarRaw, 180, 136, 1, (_f, x) => (x < 90 ? [40, 200, 210] : [210, 50, 190]));
+    await Promise.all([
+      ffmpeg([
+        "-stream_loop", "5", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "180x136", "-r", "30", "-i", sarRaw,
+        "-frames:v", "6", "-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt709,setsar=4/3",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-movflags", "+faststart", sarWideMp4,
+      ]),
+      ffmpeg([
+        "-stream_loop", "5", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "180x136", "-r", "30", "-i", sarRaw,
+        "-frames:v", "6", "-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt709,setsar=3/4",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-movflags", "+faststart", sarNarrowMp4,
+      ]),
+    ]);
+    const [sarWideAsset, sarNarrowAsset] = await Promise.all([
+      adopt(sarWideMp4, "video/mp4"),
+      adopt(sarNarrowMp4, "video/mp4"),
+    ]);
+    await writeTimeline("parity-non-square-sar.svml", {
+      id: "parity-non-square-sar", name: "parity-non-square-sar", width: sarW, height: sarH,
+      pictureTracks: [
+        {
+          id: "v1", kind: "picture", enabled: true,
+          items: [mediaItem("sar-wide", sarWideAsset, 0, sec(6, 30), {
+            frame: { width: 240, height: 180, fit: "contain" }, transform: { x: 0, y: 0 },
+          })],
+        },
+        {
+          id: "v2", kind: "picture", enabled: true,
+          items: [mediaItem("sar-narrow", sarNarrowAsset, 0, sec(6, 30), {
+            frame: { width: 200, height: 136, fit: "contain" }, transform: { x: 260, y: 22 },
+          })],
+        },
+      ],
+    });
+    const p11 = await runOnBoth(
+      "parity.non-square-sar",
+      "parity-non-square-sar.svml",
+      { picture: { width: sarW, height: sarH, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", format: "png", frames: [2] } },
+      "exports/parity-non-square-sar.png",
+    );
+    const p11Gpu = await decodeFrameRgb24(p11.webgpu.resource.address, 0);
+    const p11Gl2 = await decodeFrameRgb24(p11.webgl2.resource.address, 0);
+    const p11Psnr = computeRgbPsnr(p11Gpu, p11Gl2);
+    const p11Mad = meanAbsRgbDiff(p11Gpu, p11Gl2);
+    const cyan = [40, 200, 210];
+    const magenta = [210, 50, 190];
+    const black = [0, 0, 0];
+    // Probe 25%, 62.5% (catches 25% right crop from pixel-vs-display mismatch), 91%, and aspect letterbox/pillarbox bars.
+    const sarProbes = [
+      ["wide-top-bar", 120, 8, black],
+      ["wide-bot-bar", 120, 172, black],
+      ["wide-25-cyan", 60, 90, cyan],
+      ["wide-62-magenta", 150, 90, magenta],
+      ["wide-91-magenta", 220, 90, magenta],
+      ["narrow-left-bar", 270, 90, black],
+      ["narrow-right-bar", 450, 90, black],
+      ["narrow-25-cyan", 325, 90, cyan],
+      ["narrow-62-magenta", 376, 90, magenta],
+      ["narrow-91-magenta", 415, 90, magenta],
+    ];
+    for (const [label, x, y, expected] of sarProbes) {
+      for (const [bk, rgb] of [["webgpu", p11Gpu], ["webgl2", p11Gl2]]) {
+        const got = pixelAt(rgb, sarW, x, y);
+        const diff = Math.max(Math.abs(got[0] - expected[0]), Math.abs(got[1] - expected[1]), Math.abs(got[2] - expected[2]));
+        assert(diff <= 14, `parity.non-square-sar[${bk}] "${label}" (${x},${y}): expected=${expected} got=${got} diff=${diff}`);
+      }
+    }
+    console.log(`  PASS parity.non-square-sar | SAR 4:3 + 3:4 (10 pts) | PSNR=${p11Psnr}dB MAD=${p11Mad.toFixed(3)}`);
+    assert(p11Psnr >= 40 && p11Mad <= 1.5, `parity.non-square-sar diverged: PSNR=${p11Psnr} MAD=${p11Mad}`);
+
     delWebGpu.close();
     delWebGl2.close();
-    console.log("\nALL 10 DUAL-BACKEND PIXEL-PARITY CHECKS PASSED (WebGPU vs WebGL 2)!");
+    console.log("\nALL 11 DUAL-BACKEND PIXEL-PARITY CHECKS PASSED (WebGPU vs WebGL 2)!");
   } finally {
     await lease.close().catch(() => undefined);
     await app.close().catch(() => undefined);

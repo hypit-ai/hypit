@@ -77,7 +77,7 @@ import type { MediaSurfaces } from "./media-surfaces.js";
 import type { OpticalFlowEngine } from "./optical-flow.js";
 import type { ShaderAndGradePasses } from "./passes.js";
 import type { CompositorPresentation } from "./presentation.js";
-import { extractMediaSourceDimensions } from "./quad-geometry.js";
+import { extractMediaSourcePixelDimensions } from "./quad-geometry.js";
 import type { CompositorSessionMetrics } from "./session-metrics.js";
 import type { ShaderFeedbackManager } from "./shader-feedback.js";
 import {
@@ -1248,7 +1248,7 @@ export function createFrameRenderer(
         if (hit.planarYuv) return hit.planarYuv.width > 0 && hit.planarYuv.height > 0;
         const src = hit.source;
         if (!src) return false;
-        const { width, height } = extractMediaSourceDimensions(src);
+        const { width, height } = extractMediaSourcePixelDimensions(src);
         return width > 0 && height > 0;
       };
       const seen = new Set<string>();
