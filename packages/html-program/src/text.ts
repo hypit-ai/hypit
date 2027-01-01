@@ -172,6 +172,29 @@ function glyphPaintLayers(paints: readonly VisualTextPaintLayer[]): GlyphPaintLa
   return paints.filter((paint): paint is GlyphPaintLayer => paint.kind !== "box");
 }
 
+function isOutsideStroke(paint: GlyphPaintLayer): boolean {
+  return paint.kind === "stroke" && paint.placement === "outside";
+}
+
+/**
+ * Place every outside stroke beneath the first glyph fill.
+ *
+ * An outside stroke is drawn as a doubled, centred CSS stroke: its outer half is the authored
+ * outline, and its inner half is covered by a fill painted above it. Keeping that invariant here
+ * means a Style that writes Fill before Stroke renders the same as one that writes Stroke before
+ * Fill, rather than painting the stroke over the whole glyph. The relative order of every other
+ * layer is preserved.
+ */
+function orderedGlyphPaintLayers(paints: readonly VisualTextPaintLayer[]): GlyphPaintLayer[] {
+  const layers = glyphPaintLayers(paints);
+  const firstFill = layers.findIndex((paint) => paint.kind === "fill");
+  if (firstFill === -1) return layers;
+  const above = layers.slice(firstFill);
+  const strokes = above.filter(isOutsideStroke);
+  if (strokes.length === 0) return layers;
+  return [...layers.slice(0, firstFill), ...strokes, ...above.filter((paint) => !isOutsideStroke(paint))];
+}
+
 function usesGlyphFilter(paint: GlyphPaintLayer): paint is FilterGlyphPaint {
   return paint.kind === "shadow" || paint.kind === "glow"
     || (paint.kind === "stroke" && paint.placement !== "outside");
@@ -274,19 +297,20 @@ function glyphLayerCss(
     ];
   }
   if (paint.kind === "stroke" && paint.placement === "outside") {
-    // CSS centres a stroke on the glyph edge. Doubling the requested width and drawing the body
-    // again in the following fill layer covers the inner half, leaving exactly the authored width
-    // outside without passing the descender through an SVG filter input box first.
+    // CSS centres a stroke on the glyph edge. Doubling the requested width and leaving this layer's
+    // glyph body transparent lets the fill layer — which always paints above an outside stroke —
+    // cover the inner half, leaving exactly the authored width outside without passing the
+    // descender through an SVG filter input box first. The body stays transparent when no fill is
+    // authored, so the layer never floods the glyph in the stroke color.
     const color = solidPaint(paint.paint);
     if (color === undefined) {
       throw new Error("HTML renderer outside Text stroke requires solid color; materialize a gradient stroke as a Surface.");
     }
     return [
       ...common,
-      `color:${color}`,
-      `-webkit-text-fill-color:${color}`,
+      "color:transparent",
+      "-webkit-text-fill-color:transparent",
       `-webkit-text-stroke:${number(paint.widthPx * 2)}px ${color}`,
-      "paint-order:stroke fill",
     ];
   }
   return [
@@ -305,7 +329,7 @@ function renderGlyphPaint(
   paints: readonly VisualTextPaintLayer[],
   context: TextRenderContext,
 ): string {
-  const layers = glyphPaintLayers(paints);
+  const layers = orderedGlyphPaintLayers(paints);
   if (layers.length === 0) return context.escape(value);
   const singleSolidFill = layers.length === 1 && layers[0]?.kind === "fill" && layers[0].paint.kind === "solid";
   return layers.map((paint, index) => `<span aria-hidden="${index === layers.length - 1 ? "false" : "true"}" data-hypit-text-paint-layer="${index}"${styleAttribute(glyphLayerCss(paint, singleSolidFill, context), context.escape)}>${context.escape(value)}</span>`).join("");
