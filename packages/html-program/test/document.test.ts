@@ -123,6 +123,48 @@ test("HTML renderer flattens generic peer visual Track Presents without absorbin
   assert.doesNotMatch(document.html, /speech-visual-track|caption-track/u);
 });
 
+function glyphPaintLayersHtml(html: string): Array<{ index: number; style: string }> {
+  return [...html.matchAll(/<span aria-hidden="(?:true|false)" data-hypit-text-paint-layer="(\d+)" style="([^"]*)">/gu)]
+    .map(match => ({ index: Number(match[1]), style: match[2]! }));
+}
+
+test("an outside stroke paints beneath the glyph fill whatever the authored order", () => {
+  const { composition, timeline } = fixture();
+  const changed = structuredClone(composition);
+  const upper = changed.tracks.find(track => track.kind === "visual" && track.id === "upper");
+  assert.ok(upper?.kind === "visual");
+  const text = upper.presents[0]!.elements.find(element => element.kind === "text");
+  assert.ok(text?.kind === "text");
+  Object.assign(text, { paints: [
+    { kind: "fill", paint: { kind: "solid", color: "#ffffff" } },
+    { kind: "stroke", placement: "outside", widthPx: 2, paint: { kind: "solid", color: "#000000" } },
+  ] });
+  const layers = glyphPaintLayersHtml(compileHtmlProgram(changed, timeline).html);
+  assert.deepEqual(layers.map(layer => layer.index), [0, 1]);
+  assert.match(layers[0]!.style, /-webkit-text-stroke:4px #000000/u);
+  assert.match(layers[0]!.style, /color:transparent;-webkit-text-fill-color:transparent/u);
+  assert.doesNotMatch(layers[0]!.style, /-webkit-text-fill-color:#000000/u,
+    "the outside stroke layer never fills the glyph body with the stroke color");
+  assert.match(layers[1]!.style, /color:#ffffff/u);
+});
+
+test("an outside stroke without a fill leaves the glyph body transparent", () => {
+  const { composition, timeline } = fixture();
+  const changed = structuredClone(composition);
+  const upper = changed.tracks.find(track => track.kind === "visual" && track.id === "upper");
+  assert.ok(upper?.kind === "visual");
+  const text = upper.presents[0]!.elements.find(element => element.kind === "text");
+  assert.ok(text?.kind === "text");
+  Object.assign(text, { paints: [
+    { kind: "stroke", placement: "outside", widthPx: 2, paint: { kind: "solid", color: "#000000" } },
+  ] });
+  const layers = glyphPaintLayersHtml(compileHtmlProgram(changed, timeline).html);
+  assert.equal(layers.length, 1);
+  assert.match(layers[0]!.style, /-webkit-text-stroke:4px #000000/u);
+  assert.match(layers[0]!.style, /color:transparent;-webkit-text-fill-color:transparent/u);
+  assert.doesNotMatch(layers[0]!.style, /-webkit-text-fill-color:#000000/u);
+});
+
 test("equal-z Presents use stable Track identity and Track-local order", () => {
   const timeline = sealTimeline({
     id: "paint-order",

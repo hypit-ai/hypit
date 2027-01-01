@@ -318,6 +318,7 @@ export const textFineMarkupSurfaces = [
 </text:Style>`,
         notes: [
           "A Style requires at least one `<Fill>` or `<Stroke>`, so that the glyphs are visible; the Paint children paint in the order they are written.",
+          "An outside `<Stroke>` always paints beneath the glyph fills, so writing `<Fill>` before `<Stroke placement=\"outside\">` draws the same outline outside the glyph as writing the stroke first.",
           "The Recipe is refused when it carries a property name outside the table above.",
           "Every paint states itself as `color` or as one `<Linear angle>` or `<Radial x y>` child, never both; a gradient carries at least two `<Stop>` children, each requiring `offset` and `color` and accepting a normalized `opacity`, written empty and in ascending offset order.",
           "`<Box>` takes `padding`, `radius` and `border-width` as one, two or four non-negative numbers, and draws a border only when `border-color` and a non-zero `border-width` are written together.",
